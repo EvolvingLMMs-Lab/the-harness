@@ -7,7 +7,6 @@ and ``harness.sdk`` atomic persistence helpers only.
 """
 from __future__ import annotations
 
-import ast
 import contextlib
 import copy
 import hashlib
@@ -25,6 +24,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock
 
+from harness_agent.world.sandbox import SandboxAbort, load_source, source_error
+
 SCHEMA = "open-objects-v2"
 
 ENTITY_STATES: frozenset[str] = frozenset(
@@ -33,14 +34,7 @@ ENTITY_STATES: frozenset[str] = frozenset(
 CAP_TOKENS: frozenset[str] = frozenset({"read", "reversible", "irreversible"})
 _EFFECT_RANK: dict[str, int] = {"read": 1, "reversible": 2, "irreversible": 3}
 
-_MAX_ACTION_CODE_CHARS = 65_536
 _DEFAULT_STEP_LIMIT = 50_000
-_MAX_RANGE_SPAN = 20_000
-_MAX_SEQ_REPEAT = 100_000
-_MAX_SHIFT_BITS = 4_096
-_MAX_EXP_RESULT_BITS = 16_384
-_MAX_TRIVIAL_EXP = 1_000_000
-_MAX_MUL_BITS = 32_768
 
 
 @dataclass(frozen=True)
@@ -648,313 +642,14 @@ def validate_declarative_view(
 # Zero-LLM AST sandbox validator and deterministic step/timeout executor
 # ---------------------------------------------------------------------------
 
-class _SandboxAbort(BaseException):
-    """Deterministic step/timeout/resource abort inheriting directly from BaseException."""
-
-
-_FORBIDDEN_NAMES: frozenset[str] = frozenset(
-    {
-        "open",
-        "exec",
-        "eval",
-        "compile",
-        "__import__",
-        "getattr",
-        "setattr",
-        "delattr",
-        "hasattr",
-        "globals",
-        "locals",
-        "vars",
-        "dir",
-        "type",
-        "super",
-        "object",
-        "input",
-        "breakpoint",
-        "help",
-        "memoryview",
-        "bytearray",
-        "classmethod",
-        "staticmethod",
-        "property",
-        "exit",
-        "quit",
-        "os",
-        "sys",
-        "subprocess",
-        "socket",
-        "pathlib",
-        "shutil",
-        "ctypes",
-        "importlib",
-        "builtins",
-        "BaseException",
-        "SystemExit",
-        "KeyboardInterrupt",
-        "GeneratorExit",
-    }
-)
-
-_FORBIDDEN_ATTRS: frozenset[str] = frozenset(
-    {
-        "format",
-        "format_map",
-        "gi_frame",
-        "gi_code",
-        "gi_yieldfrom",
-        "cr_frame",
-        "cr_code",
-        "cr_await",
-        "ag_frame",
-        "ag_code",
-        "f_globals",
-        "f_locals",
-        "f_builtins",
-        "f_back",
-        "f_code",
-        "tb_frame",
-        "tb_next",
-        "mro",
-    }
-)
-
-_TRY_STAR_TYPE = getattr(ast, "TryStar", None)
-_FORBIDDEN_AST_NODES: tuple[type[ast.AST], ...] = tuple(
-    t
-    for t in (
-        ast.Import,
-        ast.ImportFrom,
-        ast.ClassDef,
-        ast.Global,
-        ast.Nonlocal,
-        ast.With,
-        ast.AsyncWith,
-        ast.AsyncFunctionDef,
-        ast.AsyncFor,
-        ast.Await,
-        ast.Yield,
-        ast.YieldFrom,
-        _TRY_STAR_TYPE,
-    )
-    if t is not None
-)
-
-
-def _check_identifier_safe(ident: str) -> tuple[bool, str]:
-    if "__" in ident:
-        return False, f"dunder identifier {ident!r} is forbidden"
-    if ident.startswith(("_guard", "_safe")):
-        return False, f"reserved sandbox identifier {ident!r} is forbidden"
-    if ident in _FORBIDDEN_NAMES:
-        return False, f"identifier {ident!r} is forbidden in sandboxed actions"
-    return True, ""
+_ACTION_PARAMETERS = ("state", "args", "ctx")
 
 
 def validate_action_code(code: str) -> tuple[bool, str]:
     """Statically validate pure-Python action source defining ``def run(state, args, ctx)``."""
-    if not isinstance(code, str) or not code.strip():
-        return False, "action code must be a non-empty string"
-    if len(code) > _MAX_ACTION_CODE_CHARS:
-        return False, f"action code exceeds {_MAX_ACTION_CODE_CHARS} character limit"
-    try:
-        tree = ast.parse(code, mode="exec")
-    except (SyntaxError, ValueError, RecursionError) as exc:
-        return False, f"action code syntax error: {exc}"
+    err = source_error(code, _ACTION_PARAMETERS)
+    return not err, err
 
-    run_defs = [
-        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run"
-    ]
-    if len(run_defs) != 1:
-        return False, "action code must define a single top-level 'def run(state, args, ctx)'"
-    run_def = run_defs[0]
-    if run_def.decorator_list:
-        return False, "decorators on 'run' are forbidden"
-    fn_args = run_def.args
-    if (
-        fn_args.posonlyargs
-        or len(fn_args.args) != 3
-        or fn_args.vararg is not None
-        or fn_args.kwonlyargs
-        or fn_args.kwarg is not None
-        or fn_args.defaults
-    ):
-        return False, "'def run(state, args, ctx)' must take exactly 3 positional arguments"
-
-    for node in ast.walk(tree):
-        if isinstance(node, _FORBIDDEN_AST_NODES):
-            return False, f"AST construct {type(node).__name__} is forbidden in sandbox"
-        if isinstance(node, ast.FunctionDef):
-            if node.decorator_list:
-                return False, "function decorators are forbidden in sandbox"
-            ok, err = _check_identifier_safe(node.name)
-            if not ok:
-                return False, err
-        elif isinstance(node, ast.arg):
-            ok, err = _check_identifier_safe(node.arg)
-            if not ok:
-                return False, err
-        elif isinstance(node, ast.Name):
-            ok, err = _check_identifier_safe(node.id)
-            if not ok:
-                return False, err
-        elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("_"):
-                return False, f"underscore attribute access '.{node.attr}' is forbidden"
-            if node.attr in _FORBIDDEN_ATTRS:
-                return False, f"attribute access '.{node.attr}' is forbidden"
-        elif isinstance(node, ast.ExceptHandler):
-            if node.type is None:
-                return False, "bare 'except:' is forbidden in sandbox; catch specific Exception"
-            if node.name:
-                ok, err = _check_identifier_safe(node.name)
-                if not ok:
-                    return False, err
-
-    return True, ""
-
-
-class _SandboxInstrumenter(ast.NodeTransformer):
-    """Inject deterministic step/deadline ticks and binary-op resource guards into validated AST."""
-
-    @staticmethod
-    def _tick_call() -> ast.Call:
-        return ast.Call(func=ast.Name(id="_guard_tick", ctx=ast.Load()), args=[], keywords=[])
-
-    def _tick_stmt(self) -> ast.Expr:
-        return ast.Expr(value=self._tick_call())
-
-    def visit_Module(self, node: ast.Module) -> ast.AST:
-        self.generic_visit(node)
-        node.body.insert(0, self._tick_stmt())
-        return node
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        node.returns = None
-        for a in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-        ):
-            a.annotation = None
-        if node.args.vararg is not None:
-            node.args.vararg.annotation = None
-        if node.args.kwarg is not None:
-            node.args.kwarg.annotation = None
-        self.generic_visit(node)
-        node.body.insert(0, self._tick_stmt())
-        return node
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
-        self.generic_visit(node)
-        if node.value is None:
-            return ast.Pass()
-        target = node.target
-        return ast.Assign(targets=[target], value=node.value)
-
-    def visit_While(self, node: ast.While) -> ast.AST:
-        self.generic_visit(node)
-        node.body.insert(0, self._tick_stmt())
-        return node
-
-    def visit_For(self, node: ast.For) -> ast.AST:
-        self.generic_visit(node)
-        node.iter = ast.Call(
-            func=ast.Name(id="_guard_iter", ctx=ast.Load()),
-            args=[node.iter],
-            keywords=[],
-        )
-        node.body.insert(0, self._tick_stmt())
-        return node
-
-    def visit_comprehension(self, node: ast.comprehension) -> ast.AST:
-        self.generic_visit(node)
-        node.iter = ast.Call(
-            func=ast.Name(id="_guard_iter", ctx=ast.Load()),
-            args=[node.iter],
-            keywords=[],
-        )
-        return node
-
-    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-        self.generic_visit(node)
-        node.body = ast.Subscript(
-            value=ast.Tuple(elts=[self._tick_call(), node.body], ctx=ast.Load()),
-            slice=ast.Constant(value=1),
-            ctx=ast.Load(),
-        )
-        return node
-
-    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
-        self.generic_visit(node)
-        op_tag: str | None = None
-        if isinstance(node.op, ast.Pow):
-            op_tag = "pow"
-        elif isinstance(node.op, ast.LShift):
-            op_tag = "lshift"
-        elif isinstance(node.op, ast.Mult):
-            op_tag = "mult"
-        if op_tag is None:
-            return node
-        return ast.Call(
-            func=ast.Name(id="_guard_binop", ctx=ast.Load()),
-            args=[ast.Constant(value=op_tag), node.left, node.right],
-            keywords=[],
-        )
-
-
-def _compile_sandboxed_action(code: str) -> Any:
-    ok, err = validate_action_code(code)
-    if not ok:
-        raise ValueError(err)
-    tree = ast.parse(code, mode="exec")
-    instrumented = _SandboxInstrumenter().visit(tree)
-    ast.fix_missing_locations(instrumented)
-    return compile(instrumented, "<open_object_action>", "exec")
-
-
-def _safe_range(*args: int) -> range:
-    r = range(*args)
-    if len(r) > _MAX_RANGE_SPAN:
-        raise _SandboxAbort(f"range span {len(r)} exceeds {_MAX_RANGE_SPAN}")
-    return r
-
-
-_SAFE_BUILTINS: dict[str, Any] = {
-    "None": None,
-    "False": False,
-    "True": True,
-    "bool": bool,
-    "int": int,
-    "float": float,
-    "str": str,
-    "tuple": tuple,
-    "list": list,
-    "dict": dict,
-    "set": set,
-    "frozenset": frozenset,
-    "len": len,
-    "min": min,
-    "max": max,
-    "sum": sum,
-    "abs": abs,
-    "round": round,
-    "sorted": sorted,
-    "reversed": reversed,
-    "enumerate": enumerate,
-    "zip": zip,
-    "all": all,
-    "any": any,
-    "isinstance": isinstance,
-    "range": _safe_range,
-    "Exception": Exception,
-    "ValueError": ValueError,
-    "KeyError": KeyError,
-    "IndexError": IndexError,
-    "TypeError": TypeError,
-    "ZeroDivisionError": ZeroDivisionError,
-    "RuntimeError": RuntimeError,
-}
 
 _ALLOWED_RETURN_KEYS: frozenset[str] = frozenset(
     {"payload_patch", "payload", "refs", "state", "expires_at", "result"}
@@ -973,10 +668,9 @@ def _execute_sandboxed_action(
     max_steps: int = _DEFAULT_STEP_LIMIT,
 ) -> dict[str, Any]:
     """Execute ``action.code`` in a 0-LLM deterministic sandbox and validate output."""
-    try:
-        compiled = _compile_sandboxed_action(action.code)
-    except ValueError as exc:
-        return {"ok": False, "error": "invalid_action_code", "reason": str(exc)}
+    ok, err = validate_action_code(action.code)
+    if not ok:
+        return {"ok": False, "error": "invalid_action_code", "reason": err}
 
     steps = 0
     deadline = time.perf_counter() + float(action.timeout_s)
@@ -985,62 +679,20 @@ def _execute_sandboxed_action(
         nonlocal steps
         steps += 1
         if steps > max_steps:
-            raise _SandboxAbort(f"step limit exceeded ({max_steps})")
+            raise SandboxAbort(f"step limit exceeded ({max_steps})")
         if (steps & 63) == 0 or steps == 1:
             if time.perf_counter() > deadline:
-                raise _SandboxAbort(f"action timeout exceeded ({action.timeout_s}s)")
+                raise SandboxAbort(f"action timeout exceeded ({action.timeout_s}s)")
         return True
 
-    def _guard_iter(iterable: Any) -> Any:
-        _guard_tick()
-        for item in iterable:
-            _guard_tick()
-            yield item
-
-    def _guard_binop(op_tag: str, left: Any, right: Any) -> Any:
-        _guard_tick()
-        if op_tag == "pow":
-            if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-                if abs(right) > _MAX_TRIVIAL_EXP:
-                    raise _SandboxAbort("exponent magnitude limit exceeded")
-                if isinstance(left, int) and isinstance(right, int) and right > 0 and abs(left) > 1:
-                    est_bits = right * max(1, abs(left).bit_length() - 1)
-                    if est_bits > _MAX_EXP_RESULT_BITS:
-                        raise _SandboxAbort("exponent bit-size limit exceeded")
-            return left**right
-        if op_tag == "lshift":
-            if isinstance(right, int) and (right < 0 or right > _MAX_SHIFT_BITS):
-                raise _SandboxAbort("bit-shift limit exceeded")
-            return left << right
-        if op_tag == "mult":
-            if isinstance(left, (str, bytes, list, tuple)) and isinstance(right, int):
-                if len(left) * max(0, right) > _MAX_SEQ_REPEAT:
-                    raise _SandboxAbort("sequence repetition limit exceeded")
-            elif isinstance(right, (str, bytes, list, tuple)) and isinstance(left, int):
-                if len(right) * max(0, left) > _MAX_SEQ_REPEAT:
-                    raise _SandboxAbort("sequence repetition limit exceeded")
-            elif isinstance(left, int) and isinstance(right, int):
-                if left.bit_length() + right.bit_length() > _MAX_MUL_BITS:
-                    raise _SandboxAbort("integer multiplication size limit exceeded")
-            return left * right
-        raise _SandboxAbort(f"unsupported guarded op {op_tag!r}")
-
-    sandbox_globals: dict[str, Any] = {
-        "__builtins__": dict(_SAFE_BUILTINS),
-        "_guard_tick": _guard_tick,
-        "_guard_iter": _guard_iter,
-        "_guard_binop": _guard_binop,
-    }
-
     try:
-        exec(compiled, sandbox_globals, sandbox_globals)  # noqa: S102
-        run_fn = sandbox_globals.get("run")
+        run_fn = load_source(action.code, _ACTION_PARAMETERS, _guard_tick)
         if not callable(run_fn):
             return {"ok": False, "error": "missing_entrypoint", "reason": "run is not callable"}
         raw_out = run_fn(state_view, call_args, ctx_view)
         if time.perf_counter() > deadline:
-            raise _SandboxAbort(f"action timeout exceeded ({action.timeout_s}s)")
-    except _SandboxAbort as exc:
+            raise SandboxAbort(f"action timeout exceeded ({action.timeout_s}s)")
+    except SandboxAbort as exc:
         return {"ok": False, "error": "sandbox_limit_exceeded", "reason": str(exc)}
     except RecursionError:
         return {"ok": False, "error": "sandbox_limit_exceeded", "reason": "recursion depth exceeded"}

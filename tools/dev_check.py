@@ -196,15 +196,12 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_v2_tree_first_world_loop",
     "test_v2_runtime_world_wiring",
     "test_v2_m4_integration",
-    "test_v2_world_substrate",
-    "test_v2_event_topology",
-    "test_v2_objective_broadcast",
-    "test_v2_kernel_dag_gate",
-    "test_v2_wave1_integration",
-    "test_v2_app_object",
-    "test_v2_browser_object",
-    "test_v2_terminal_object",
-    "test_v2_wave2_integration",
+    "test_moments_rooms_and_message_meta",
+    "test_browser_shield_local_pages",
+    "test_world_objects",
+    "test_world_programs",
+    "test_world_locations",
+    "test_world_events",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (

@@ -1,0 +1,361 @@
+"""Programs of objects: who may call them, what one can do while it is executed, and what is recorded.
+
+A program is what the content of an object holds that can be executed. An execution changes only the
+content of the object the program belongs to; to change another object it calls a program of that object.
+"""
+
+from __future__ import annotations
+
+import base64
+import functools
+import json
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from harness_agent.world.backends import Failed, NoSuchObject, Refused, WorldError
+from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
+from harness_agent.world.sandbox import SandboxAbort, load_source
+
+if TYPE_CHECKING:
+    from harness_agent.world.objects import World, WorldObject
+
+PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
+CALL_DEPTH = 32  # executions inside one another, the first included
+STEPS = 200_000  # of source, in one execution for an event or a startup and all it calls
+VALUE_SIZE = 200_000  # in one value handed from one program to another
+ANYONE = "*"
+
+
+def allowed_when_unwritten(caller: WorldObject, called: WorldObject, program: str) -> bool:
+    """Whether a call is allowed when the called object says nothing about it.
+
+    PROVISIONAL: which default holds is not decided. This function is the only place that knows it.
+    """
+    return True
+
+
+def allows(written: Any, caller: WorldObject, called: WorldObject, program: str) -> bool:
+    """Whether an object lets another call one of its programs.
+
+    `written` is what its content says: `{program: {object id: true or false}}`, with `"*"` for every
+    object not named. What cannot be read that way allows nothing.
+    """
+    rules = {} if written is None else written.get(program, {}) if isinstance(written, dict) else None
+    if not isinstance(rules, dict):
+        return False
+    for who in (caller.id, ANYONE):
+        if who in rules:
+            return rules[who] is True
+    return allowed_when_unwritten(caller, called, program)
+
+
+def copied(value: Any) -> Any:
+    """A value as it passes from one program to another: JSON or bytes, sharing nothing with the original."""
+    left = VALUE_SIZE
+
+    def copy(item: Any) -> Any:
+        nonlocal left
+        left -= 1
+        if left < 0:
+            raise Refused(f"a value holds more than {VALUE_SIZE} values")
+        kind = type(item)
+        if item is None or kind in (bool, int, str, bytes) or kind is float and math.isfinite(item):
+            return item
+        if kind is list:
+            return [copy(inner) for inner in item]
+        if kind is dict and all(type(name) is str for name in item):
+            return {name: copy(inner) for name, inner in item.items()}
+        raise Refused(f"a value is JSON or bytes, not {kind.__name__}")
+
+    try:
+        return copy(value)
+    except RecursionError:
+        raise Refused("a value is nested too deeply") from None
+
+
+# Records are JSON, which has no bytes: they are written as {"$bytes": base64}, and a name of a field that
+# begins with "$" gets one more.
+
+
+def _written(value: Any) -> Any:
+    if isinstance(value, bytes):
+        return {"$bytes": base64.b64encode(value).decode("ascii")}
+    if isinstance(value, list):
+        return [_written(item) for item in value]
+    if isinstance(value, dict):
+        return {"$" + name if name.startswith("$") else name: _written(item) for name, item in value.items()}
+    return value
+
+
+def _read(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_read(item) for item in value]
+    if isinstance(value, dict):
+        if set(value) == {"$bytes"}:
+            return base64.b64decode(value["$bytes"])
+        return {name[1:] if name.startswith("$") else name: _read(item) for name, item in value.items()}
+    return value
+
+
+def _cause_written(cause: Cause) -> list[Any]:
+    if isinstance(cause, Call):
+        return ["call", cause.number, cause.object.id, cause.path, cause.program]
+    return ["event", cause.kind] if isinstance(cause, Event) else ["startup"]
+
+
+def _cause_read(written: list[Any], named: Callable[[str], WorldObject]) -> Cause:
+    what, *rest = written
+    if what == "call":
+        number, obj, path, program = rest
+        return Call(number, named(obj), path, program)
+    return Event(*rest) if what == "event" else Startup()
+
+
+@dataclass(frozen=True)
+class Changed:
+    """One object an execution changed. `how`: "created", "changed", or "removed" with all it contained."""
+
+    how: str
+    object: WorldObject
+    path: str
+
+
+@dataclass
+class Execution:
+    """One finished execution of a program. Paths are those of the time."""
+
+    number: int
+    cause: Cause
+    object: WorldObject
+    path: str
+    program: str
+    arguments: dict[str, Any]
+    result: Any = None
+    changed: list[Changed] = field(default_factory=list)
+
+    def text(self) -> str:
+        try:
+            return json.dumps({
+                "cause": _cause_written(self.cause),
+                "object": self.object.id,
+                "path": self.path,
+                "program": self.program,
+                "arguments": _written(self.arguments),
+                "result": _written(self.result),
+                "changed": [[change.how, change.object.id, change.path] for change in self.changed],
+            }, allow_nan=False)
+        except (ValueError, RecursionError) as err:
+            raise Refused(f"the execution cannot be recorded: {err}") from None
+
+    @classmethod
+    def from_text(cls, number: int, text: str, named: Callable[[str], WorldObject]) -> Execution:
+        """`named` gives the object with an id."""
+        row = json.loads(text)
+        return cls(
+            number, _cause_read(row["cause"], named),
+            named(row["object"]), row["path"], row["program"], _read(row["arguments"]), _read(row["result"]),
+            [Changed(how, named(obj), path) for how, obj, path in row["changed"]],
+        )
+
+
+class Stopped(BaseException):
+    """Ends every execution up to the first. Not an `Exception`: all of it takes effect or none of it, so
+    no program on the way can go on without what failed."""
+
+
+class ExecutionTree:
+    """One execution for a startup or an event, with every execution it causes by calls."""
+
+    def __init__(self, world: World, first: int) -> None:
+        self._world = world
+        self._first = first
+        self._depth = 0
+        self._steps = 0
+        self.executions: list[Execution] = []
+        self.failure: WorldError | None = None
+
+    def stop(self, error: BaseException) -> Stopped:
+        """Nothing of this tree takes effect any more, whatever a program does with the exception."""
+        if self.failure is None:
+            self.failure = error if isinstance(error, WorldError) else Failed(f"{type(error).__name__}: {error}")
+        return Stopped()
+
+    def _tick(self) -> None:
+        self._steps += 1
+        if self._steps > STEPS:
+            raise self.stop(Failed(f"more than {STEPS} steps"))
+
+    def call(self, caller: Execution, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
+        """Execute a program because another one calls it, if the called object allows that."""
+        if not allows(self._world._permissions(obj), caller.object, obj, name):
+            raise Refused(f"{self._world.path(obj)!r} does not let {caller.path!r} call {name!r}")
+        return self.execute(Call(caller.number, caller.object, caller.path, caller.program), obj, name, arguments)
+
+    def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
+        world = self._world
+        path = world.path(obj)
+        if self._depth >= CALL_DEPTH:
+            raise Refused(f"more than {CALL_DEPTH} executions inside one another")
+        program = world._program(obj, name)
+        execution = Execution(
+            self._first + len(self.executions), cause, obj, path, name, copied(dict(arguments)),
+        )
+        self.executions.append(execution)
+        self._depth += 1
+        try:
+            if isinstance(program, str):
+                program = load_source(program, PARAMETERS, self._tick)
+            execution.result = copied(program(Own(self, execution), copied(execution.arguments)))
+        except (Exception, SandboxAbort) as err:
+            reason = str(err) if isinstance(err, (WorldError, SandboxAbort)) else f"{type(err).__name__}: {err}"
+            raise self.stop(Failed(f"{name!r} of {path!r}: {reason}")) from err
+        finally:
+            self._depth -= 1
+        if self.failure is not None:
+            raise Stopped
+        return copied(execution.result)
+
+
+def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(what)
+    def asked(self: Own, *values: Any, **named: Any) -> Any:
+        if self._tree.failure is not None:
+            raise Stopped
+        try:
+            return what(self, *values, **named)
+        except Exception as err:
+            raise self._tree.stop(err) from err
+
+    return asked
+
+
+class Own:
+    """What a program is given as `me`: the object it belongs to, and calls to other objects.
+
+    A path is relative to this object. Whatever fails here ends the whole tree of executions.
+    """
+
+    __slots__ = ("_tree", "_execution")
+
+    def __init__(self, tree: ExecutionTree, execution: Execution) -> None:
+        self._tree = tree
+        self._execution = execution
+
+    @property
+    def _world(self) -> World:
+        return self._tree._world
+
+    def _did(self, how: str, obj: WorldObject, path: str) -> None:
+        self._execution.changed.append(Changed(how, obj, path))
+
+    def _create(self, container: WorldObject | None, name: str, content: Any) -> str:
+        made = self._world._create(container, name, copied({} if content is None else content))
+        self._did("created", made, self._world.path(made))
+        return made.id
+
+    def _at(self, path: str) -> WorldObject:
+        found = self._world.resolve(path, self._execution.object)
+        if found is None:
+            raise Refused("the top level is not an object")
+        return found
+
+    @_operation
+    def content(self) -> dict[str, Any]:
+        """The content of this object."""
+        return self._world.content(self._execution.object)
+
+    @_operation
+    def change(self, content: dict[str, Any]) -> None:
+        """Replace the content of this object."""
+        self._world._change(self._execution.object, copied(content))
+        self._did("changed", self._execution.object, self._execution.path)
+
+    @_operation
+    def create(self, name: str, content: dict[str, Any] | None = None) -> str:
+        """Create an object in this one and return its id."""
+        return self._create(self._execution.object, name, content)
+
+    @_operation
+    def create_at_top_level(self, name: str, content: dict[str, Any] | None = None) -> str:
+        """Create an object at the top level and return its id."""
+        return self._create(None, name, content)
+
+    @_operation
+    def remove(self, name: str | None = None) -> None:
+        """Remove the object with this name in this one; without a name, this object itself."""
+        obj = self._execution.object
+        if name is not None:
+            container, obj = obj, self._world._component(obj, name)
+            if obj is None:
+                raise NoSuchObject(f"{self._world.path(container)!r} contains no {name!r}")
+        path = self._world.path(obj)
+        self._world._remove(obj)
+        self._did("removed", obj, path)
+
+    @_operation
+    def call(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
+        """Execute a program of the object at a path and return its result."""
+        return self._tree.call(self._execution, self._at(path), program, {} if arguments is None else arguments)
+
+    @_operation
+    def wait(self, event: str, program: str, time: float | None = None) -> None:
+        """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
+        when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
+        event is waited for with a time and occurs once; the others are waited for until `cancel_wait`. A signal
+        occurs for this object when it arrives at its current location. The field `waits` of the content shows
+        what the object waits for. Waiting twice for the same is waiting once."""
+        if self._world._wait(self._execution.object, waiting_for(event, program, time)):
+            self._did("changed", self._execution.object, self._execution.path)
+
+    @_operation
+    def cancel_wait(self, event: str, program: str, time: float | None = None) -> None:
+        """This object no longer waits for what it asked for with the same words."""
+        self._world._cancel_wait(self._execution.object, waiting_for(event, program, time))
+        self._did("changed", self._execution.object, self._execution.path)
+
+    @_operation
+    def path(self, path: str = ".") -> str | None:
+        """The path from the top level of what a path names; None if there is nothing."""
+        try:
+            return self._world.path(self._world.resolve(path, self._execution.object))
+        except NoSuchObject:
+            return None
+
+    @_operation
+    def id(self, path: str = ".") -> str | None:
+        """The id of the object at a path, by which `permissions` names it; None if there is none."""
+        try:
+            return self._at(path).id
+        except NoSuchObject:
+            return None
+
+    @_operation
+    def components(self, path: str = ".") -> list[str]:
+        """The names of the objects in the object at a path, or at the top level."""
+        return [name for name, _ in self._world.components(self._world.resolve(path, self._execution.object))]
+
+    @_operation
+    def location(self) -> str:
+        """The path from the top level of the current location of this object."""
+        return self._world.path(self._world.location(self._execution.object))
+
+    @_operation
+    def adjacent_objects(self) -> list[str]:
+        """The names of the objects that the current location of this object contains."""
+        return [name for name, _ in self._world.adjacent_objects(self._execution.object)]
+
+    @_operation
+    def move(self, step: str) -> str:
+        """Move this object by one step and return its current location. The step is the name of an adjacent
+        object, where a link leads to what it points to, or `..` for the container of the current location;
+        at the top level `..` stays there."""
+        if self._world._move(self._execution.object, step):
+            self._did("changed", self._execution.object, self._execution.path)
+        return self._world.path(self._world.location(self._execution.object))
+
+    @_operation
+    def programs(self, path: str = ".") -> list[str]:
+        """The names of the programs of the object at a path."""
+        return self._world.programs(self._at(path))
