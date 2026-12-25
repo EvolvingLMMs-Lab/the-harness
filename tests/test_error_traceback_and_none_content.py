@@ -30,7 +30,6 @@ from harness.runtime.decision.messages import (
 from harness.runtime.decision.model import _read_responses_sse, _read_sse
 from harness.runtime.execution.kernel import KernelDied
 from harness.runtime.task.run import TaskRun
-from harness_agent.runtime.session import Session
 
 
 class _RecordingTrace:
@@ -133,48 +132,6 @@ class TracebackPersistenceTests(unittest.TestCase):
             self.assertIn("KernelDied: kernel exited unexpectedly", tb)
             error_events = [data for kind, data in run.trace.events if kind == "error"]
             self.assertEqual(error_events[-1].get("traceback"), tb)
-
-    def test_session_preserves_error_traceback_without_polluting_message(self):
-        sess = Session.__new__(Session)
-        sess.stopping = None
-        sess._turn_injected_nodes = set()
-        sess._turn_event = threading.Event()
-        sess._turn_outcome = None
-        sess._last_error = None
-        sess._last_spending = None
-        sess._task_thread = None
-        sess._driver_alive = True
-        sess.whose = "owner"
-        sess.authority = "owner"
-        sess.chat = SimpleNamespace()
-        sess.explain = None
-        sess._host_tools = lambda run: {}
-        sess._live = lambda *a, **kw: None
-        sess._sync_state_messages = lambda: None
-        sess._save = lambda: None
-
-        expected_tb = (
-            "Traceback (most recent call last):\n"
-            '  File "run.py", line 2719, in _summary_request\n'
-            "TypeError: 'NoneType' object is not iterable"
-        )
-        fake_run = SimpleNamespace(
-            summary={
-                "error": "TypeError: 'NoneType' object is not iterable",
-                "error_traceback": expected_tb,
-            },
-            send_message=lambda text, **kw: (
-                setattr(sess, "_turn_outcome", ("error", None)),
-                sess._turn_event.set(),
-            ),
-        )
-        sess._ensure_run = lambda: fake_run
-
-        with self.assertRaises(RuntimeError) as ctx:
-            sess._execute_turn("hello")
-
-        self.assertEqual(str(ctx.exception), "TypeError: 'NoneType' object is not iterable")
-        self.assertEqual(getattr(ctx.exception, "error_traceback", None), expected_tb)
 
     def test_bounded_traceback_keeps_innermost_frames_when_truncated(self):
         from harness.runtime.task.run import _format_bounded_traceback

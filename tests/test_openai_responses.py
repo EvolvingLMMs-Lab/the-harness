@@ -18,7 +18,6 @@ from harness.runtime.decision.model import (
     _read_responses_sse,
     chat_url,
     endpoint_url,
-    responses_sse_transport,
     uses_native_tools_config,
 )
 from harness.runtime.safety.isolation import endpoints as isolation_endpoints
@@ -696,50 +695,6 @@ class OpenAIResponsesRuntimeIntegrationTests(unittest.TestCase):
         })
         with self.assertRaises(Preempted):
             model.complete("sys", [{"role": "user", "content": "hi"}], cancellation=cancel)
-
-    def test_titles_non_streaming_works_with_openai_responses(self):
-        from pathlib import Path
-        import sys
-
-        agent_pkg = str(Path(__file__).resolve().parent.parent / "packages" / "agent")
-        if agent_pkg not in sys.path:
-            sys.path.insert(0, agent_pkg)
-        from harness_agent.identity.titles import build_title_model_config, complete_title_from_config
-
-        cfg = {
-            "backend": "openai_responses",
-            "model": "gpt-5",
-            "base_url": "https://api.openai.com/v1",
-            "stream": True,
-        }
-        title_cfg = build_title_model_config(cfg)
-        self.assertIsNotNone(title_cfg)
-        self.assertFalse(title_cfg["stream"])
-
-        seen: list[dict] = []
-
-        def fake_transport(url, headers, payload, timeout):
-            seen.append(payload)
-            return {
-                "id": "resp_title",
-                "status": "completed",
-                "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Responses API Setup"}]}],
-                "usage": {"input_tokens": 12, "output_tokens": 4},
-            }
-
-        import tempfile
-        import time
-
-        from harness_agent.world import Model
-
-        with tempfile.TemporaryDirectory() as folder:  # a title is an execution of the world's model like any other
-            title = complete_title_from_config(cfg, "Help me configure OpenAI Responses API", transport=fake_transport,
-                                               world_model=Model(folder, clock=time.time))
-        self.assertEqual(title, "Responses API Setup")
-        self.assertEqual(len(seen), 1)
-        self.assertNotIn("stream", seen[0])
-        self.assertIs(seen[0]["store"], False)
-
 
 class OpenAIResponsesRealHttpE2ETests(unittest.TestCase):
     """End-to-end tests over real local TCP sockets (`ThreadingHTTPServer`) exercising

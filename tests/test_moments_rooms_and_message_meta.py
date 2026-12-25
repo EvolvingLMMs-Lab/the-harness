@@ -24,14 +24,8 @@ for _rel in ("src", "packages/agent", "packages/avatar"):
 
 from harness_agent import host as agent_host
 from harness_agent.memory import state
-from harness_agent.places.chats import Chats
 from harness_agent.places.commons import CommonsAccessError, CommonsSpace
 from harness_agent.places.moments import MAX_MOMENT_IMAGE_BYTES, MomentsStore
-from harness_agent.runtime.session import (
-    Session,
-    pop_pending_message_meta,
-    register_pending_message_meta,
-)
 from harness_avatar import (
     IrisSkin,
     MountSpec,
@@ -176,36 +170,6 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
         mr = self.store.mark_read("owner", [mids[4], mids[3]])
         self.assertEqual(mr["unread_count"], 3)
         self.assertEqual(mr["watermark"], mids[4])
-
-    def test_pending_message_meta_survives_disk_reload_and_normalizes_strictly(self) -> None:
-        agents_dir = self.root / "agents"
-        ident = state.create("tester", root=agents_dir)
-        chats1 = Chats(ident)
-        try:
-            meta = Session._normalize_optional_msg_meta(
-                source_moment_id="mom-abc123",
-                burst_id="b-9",
-                burst_index=2,
-            )
-            register_pending_message_meta(chats1, "main", "cid-77", meta)
-        finally:
-            chats1.close()
-
-        chats2 = Chats(ident)
-        try:
-            recovered = pop_pending_message_meta(chats2, "main", "cid-77")
-            self.assertEqual(
-                recovered,
-                {"source_moment_id": "mom-abc123", "burst_id": "b-9", "burst_index": 2},
-            )
-            self.assertEqual(pop_pending_message_meta(chats2, "main", "cid-77"), {})
-        finally:
-            chats2.close()
-
-        with self.assertRaises(ValueError):
-            Session._normalize_optional_msg_meta(burst_index=-1)
-        with self.assertRaises(ValueError):
-            Session._normalize_optional_msg_meta(burst_index=True)  # type: ignore[arg-type]
 
 class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
     """Contract §2.4: atomic explicit rooms, workspace binding, ACLs, and global member isolation."""

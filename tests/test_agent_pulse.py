@@ -36,7 +36,6 @@ class Pulse(unittest.TestCase):
             home = root / "agents" / name
             home.mkdir(parents=True)
             chats = Chats(SimpleNamespace(id=name, name=name, directory=home))
-            self.addCleanup(chats.close)
             self.lives[name] = SimpleNamespace(
                 identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, problem=None,
                 state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False),
@@ -58,7 +57,7 @@ class Pulse(unittest.TestCase):
 
     def test_each_change_moves_its_own_part_only(self):
         changes = {
-            "chats": lambda: self.lives["echo"].chats.notify("main"),
+            "chats": lambda: self.lives["echo"].chats.notify(),
             "life": lambda: setattr(self.lives["nova"], "busy", ["main"]),
             "moments": lambda: self.moments.publish(actor_id="nova", text="hello"),
             "commons": lambda: self.space.post_message("lounge", "hi", sender_id="nova", sender_name="Nova"),
@@ -74,7 +73,7 @@ class Pulse(unittest.TestCase):
 
     def test_it_waits_for_a_change_and_not_longer_than_it_holds(self):
         before = self.pulse()
-        timer = threading.Timer(0.15, lambda: self.lives["echo"].chats.notify("main"))
+        timer = threading.Timer(0.15, lambda: self.lives["echo"].chats.notify())
         started = time.monotonic()
         timer.start()
         after = self.pulse(before["token"])

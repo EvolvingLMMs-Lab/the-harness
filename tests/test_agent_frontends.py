@@ -144,26 +144,6 @@ class FrontendTests(Base):
         self.assertIn("claimed", err)
         self.assertEqual(life.showcase.rows(), [])
 
-    def test_skills_and_memory_with_scope_and_source(self):
-        from harness_agent.frontends import library_main
-        from harness_agent.sdk import Agent
-
-        life = self.life()
-        identity = life.identity
-        identity.remember("pr-english", "Pull requests are always in English", source="main",
-                          expected=identity.memory()["revision"])
-        identity.remember("meeting", "This group meets at 7:30", source="qq", scope="chat", chat="place-qq-group-1",
-                          expected=identity.memory()["revision"])
-        status, out, _ = run(library_main, "memory")
-        self.assertEqual(status, 0)
-        self.assertRegex(out, r"Pull requests are always in English +private")
-        self.assertRegex(out, r"This group meets at 7:30 +this chat +place-qq-group-1")
-        self.assertEqual(set(Agent().memory()["entries"]), {"pr-english", "meeting"})
-        status, out, _ = run(library_main, "skills")
-        self.assertIn("no skills yet", out)
-        learned = Agent().learned()
-        self.assertEqual((learned["skills"], set(learned["memory"])), ([], {"pr-english", "meeting"}))
-
     def test_chats_and_usage_come_from_the_host(self):
         from harness_agent.sdk import Agent
 

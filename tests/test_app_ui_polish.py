@@ -27,26 +27,9 @@ sys.path.insert(0, str(helpers.ROOT / "packages" / "app"))
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
 
 from harness.host.http import Server  # noqa: E402
-from harness.runtime.decision.model import ChatModel, ChatReply  # noqa: E402
-from harness_agent.identity import titles  # noqa: E402
 from harness_agent.places.chats import Chats  # noqa: E402
-from harness_agent.runtime.session import Session  # noqa: E402
 from harness_agent.memory.state import Identity  # noqa: E402
 from harness_app import host as app_host  # noqa: E402
-
-
-class _FakeModel:
-    def __init__(self, reply_text="Reply from assistant"):
-        self.reply_text = reply_text
-        self.calls = 0
-
-    def complete(self, system, messages, **kwargs):
-        self.calls += 1
-        return ChatReply(
-            text=self.reply_text,
-            reasoning="",
-            usage={},
-        )
 
 
 def _start_server(root: Path, lives: dict):
@@ -197,15 +180,15 @@ class AppUiPolishTests(TestCase):
 
     def test_attachment_serving_security_edge_cases_and_static_katex(self):
         chats = Chats(self.identity)
-        chat_id = chats.new()
+        chat_id = "main"
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
         pdf_bytes = b"%PDF-1.4\n%test\n"
         svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 
-        png_row = chats.attach(chat_id, "diagram.png", png_bytes, "image/png")
-        dots_row = chats.attach(chat_id, "report..v2.pdf", pdf_bytes, "application/pdf")
-        svg_row = chats.attach(chat_id, "vector.svg", svg_bytes, "image/svg+xml")
-        mislabeled_svg = chats.attach(chat_id, "mislabeled.svg", svg_bytes, "application/pdf")
+        png_row = chats.attach("diagram.png", png_bytes, "image/png")
+        dots_row = chats.attach("report..v2.pdf", pdf_bytes, "application/pdf")
+        svg_row = chats.attach("vector.svg", svg_bytes, "image/svg+xml")
+        mislabeled_svg = chats.attach("mislabeled.svg", svg_bytes, "application/pdf")
 
         self.assertEqual(png_row["mime"], "image/png")
         self.assertEqual(png_row["size"], len(png_bytes))
@@ -214,7 +197,7 @@ class AppUiPolishTests(TestCase):
         # Plant a secret outside files/ and unsafe index entries
         secret = self.identity.directory / "secret.txt"
         secret.write_text("TOP_SECRET", encoding="utf-8")
-        files_dir = chats.folder(chat_id) / "files"
+        files_dir = chats.root / chat_id / "files"
         idx_path = files_dir / "index.json"
         entries = json.loads(idx_path.read_text(encoding="utf-8"))
         entries.append({"id": "fescape0001", "name": "escape.txt", "mime": "text/plain", "file": "../../../secret.txt", "size": 10})
@@ -302,107 +285,9 @@ class AppUiPolishTests(TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_session_with_files_omits_empty_input_text(self):
-        from harness.runtime.decision.messages import attachment_parts
-
-        chats = Chats(self.identity)
-        chat_id = chats.new()
-        png_row = chats.attach(chat_id, "shot.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 8, "image/png")
-        pdf_row = chats.attach(chat_id, "notes.pdf", b"%PDF-1.4\n", "application/pdf")
-        sess = Session(self.identity, _FakeModel(), session=chat_id, chats=chats)
-
-        # Image-only message (text == "") produces valid input_image parts with NO empty input_text
-        img_paths, img_notes = sess._prepare_attachments([png_row])
-        self.assertEqual(len(img_paths), 1)
-        self.assertEqual(img_notes, "")
-        parts = attachment_parts(img_paths)
-        self.assertTrue(any(p.get("type") == "input_image" for p in parts))
-        self.assertFalse(any(p.get("type") == "input_text" and p.get("text") == "" for p in parts))
-
-        # Verify real ChatModel.payload accepts image parts cleanly
-        cm = ChatModel({"backend": "openai_chat", "base_url": "http://127.0.0.1:9", "model": "demo"})
-        payload = cm.payload("sys", [{"role": "user", "content": parts}])
-        self.assertTrue(any(p.get("type") == "image_url" for p in payload["messages"][1]["content"]))
-
-        # File-only attachment produces clean path note (non-image file not passed as inline image)
-        file_paths, file_notes = sess._prepare_attachments([pdf_row])
-        self.assertEqual(file_paths, [])
-        self.assertIn("notes.pdf", file_notes)
-        self.assertTrue(file_notes.lstrip().startswith("Files attached"))
-
     # ── (b) Native Auto-Title: UI defaults, one-shot ChatModel + billing, non-HTTP fallback, race guard & SSE ──
 
     # ── (c) Overview aggregate endpoint against REAL Life.context(), Life.intend(), sessions & tasks ──
-
-    def test_inline_title_parser_and_stream_filter(self):
-        """Pure inline `<chat_title>` parser handles plain text, blocks, partial chunks, refusals, and unclosed tags."""
-
-        # Plain text & block extraction
-        t, rest = titles.extract_inline_title("<chat_title>排查附件预览问题</chat_title>\n好的，我来看看。")
-        self.assertEqual(t, "排查附件预览问题")
-        self.assertEqual(rest, "好的，我来看看。")
-
-        t2, rest2 = titles.extract_inline_title("  <chat_title>「修复自动标题」。</chat_title>\n<python>\nprint(1)\n</python>")
-        self.assertEqual(t2, "修复自动标题")
-        self.assertEqual(rest2, "<python>\nprint(1)\n</python>")
-
-        # Preserves leading indentation of next line
-        t3, rest3 = titles.extract_inline_title("<chat_title>缩进测试</chat_title>\n    indented()")
-        self.assertEqual(t3, "缩进测试")
-        self.assertEqual(rest3, "    indented()")
-
-        # Refusal strings are rejected as titles while tag is still stripped
-        t4, rest4 = titles.extract_inline_title("<chat_title>I cannot generate a title</chat_title>\nHello!")
-        self.assertIsNone(t4)
-        self.assertEqual(rest4, "Hello!")
-
-        # Non-leading tag is untouched
-        t5, rest5 = titles.extract_inline_title("Normal text mentioning <chat_title>demo</chat_title>")
-        self.assertIsNone(t5)
-        self.assertEqual(rest5, "Normal text mentioning <chat_title>demo</chat_title>")
-
-        # Incremental streaming filter
-        self.assertEqual(titles.strip_inline_title_stream("你好"), (None, "你好", False))
-        self.assertEqual(titles.strip_inline_title_stream("<div>"), (None, "<div>", False))
-        self.assertEqual(titles.strip_inline_title_stream("<chat_"), (None, "", True))
-        self.assertEqual(titles.strip_inline_title_stream("<chat_title>排查"), (None, "", True))
-        self.assertEqual(
-            titles.strip_inline_title_stream("<chat_title>排查问题</chat_title>\n正文开始"),
-            ("排查问题", "正文开始", False),
-        )
-        # Unclosed malformed tag releases once blank line or max length is exceeded
-        unclosed = "<chat_title>forgot to close\n\nActual reply body"
-        self.assertEqual(titles.strip_inline_title_stream(unclosed), (None, unclosed, False))
-        long_unclosed = "<chat_title>" + ("a" * 170)
-        self.assertEqual(titles.strip_inline_title_stream(long_unclosed), (None, long_unclosed, False))
-
-    def test_sidebar_filter_ssh_list_and_docked_overview_ui(self):
-        """Sidebar filter menu, vertical SSH host list, and desktop-docked Overview are wired cleanly."""
-        root = Path(__file__).resolve().parents[1]
-        static = root / "packages" / "app" / "ui" / "static"
-        sidebar_js = (static / "js" / "sidebar.js").read_text(encoding="utf-8")
-        composer_js = (static / "js" / "composer.js").read_text(encoding="utf-8")
-        panel_js = (static / "js" / "panel.js").read_text(encoding="utf-8")
-        css = (static / "app.css").read_text(encoding="utf-8")
-
-        # 1. Sidebar filter menu & sort/group/mark-read actions
-        self.assertIn("chats-filter", sidebar_js)
-        self.assertIn("Mark All as Read", sidebar_js)
-        self.assertIn("Sort Conversations", sidebar_js)
-        self.assertIn("Group By", sidebar_js)
-
-        # 2. SSH dialog uses vertical scrollable list (.ssh-list / .ssh-row), not wrapped preset pill cloud
-        self.assertIn("class=\"ssh-list\"", composer_js)
-        self.assertIn("class=\"ssh-row", composer_js)
-        self.assertNotIn("presets ssh-hosts", composer_js)
-        self.assertIn(".ssh-list {", css)
-
-        # 3. Dual-state Right Side Panel vs Floating Overview (>= 1040px)
-        self.assertIn("(min-width: 1040px)", panel_js)
-        self.assertIn("overview.card", panel_js)
-        self.assertIn("sidePanelOpen", panel_js)
-        self.assertIn("@media (max-width: 1039px)", css)
-        self.assertNotIn("border-radius: 0;", css.splitlines()[15])
 
     def test_fetch_prs_sync_preserves_draft_flag_and_state(self):
         """Local and SSH PR queries request isDraft and expose draft boolean alongside state."""

@@ -12,9 +12,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
 import time
-from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -30,7 +28,7 @@ from harness_agent.world import Model, open_model
 from harness_external_agents.acp import AcpSession
 from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.agents import ExternalAgent
-from harness_external_agents.conversation import AcpConversationRun, blank_complete_acp
+from harness_external_agents.conversation import blank_complete_acp
 from quota_helper import use_up
 
 HTTP = {"backend": "openai_chat", "base_url": "https://api.example.com/v1", "model": "m"}
@@ -216,79 +214,6 @@ class AcpTests(Entries):
     def prompts(self) -> list:
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()] if self.log.exists() else []
 
-    def conversation(self, name="run", **runtime):
-        config = SimpleNamespace(main={"backend": "acp", "agent": "acp:one", "model": "default"}, runtime=runtime)
-        run = AcpConversationRun(config, self.root / name, self.argv, cwd=self.root, peer_pool=self.pool)
-        run.world_model, run.ends = self.model, []
-        run.on_turn_done = lambda reason, result: run.ends.append((reason, result))
-        thread = threading.Thread(target=run.run, daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (run.close(), thread.join(10)))
-        self.wait(lambda: run.status == "IDLE")
-        return run
-
-    def turn(self, run, text):
-        before = len(run.ends)
-        run.send_message(text)
-        self.wait(lambda: len(run.ends) > before)
-        return run.ends[-1]
-
-    def used_up_by_the_first(self):
-        """The first prompt that ends has used the quota up."""
-        report = self.model.report
-
-        def reported(execution, usage=None, **end):
-            return report(execution, {**(usage or {}), "cost_usd": 500.0} if end.get("finished") else usage, **end)
-
-        return mock.patch.object(self.model, "report", reported)
-
-    def test_a_turn(self):
-        run = self.conversation()
-        self.none_then_some(self.model, lambda: self.turn(run, "hello"), lambda: len(self.prompts()))
-        self.assertEqual([reason for reason, _ in run.ends], ["spending", "reply"])
-        self.assertIsInstance(run.ends[0][1], SpendingLimit)
-
-    def test_an_agent_whose_provider_refuses_is_asked_again_with_the_next_message(self):
-        for asked in (1, 2, 3, 4):      # a run that failed is over: the next message has one of its own
-            self.assertEqual(self.turn(self.conversation(f"run-{asked}"), "LIMIT")[0], "error")
-            self.assertEqual(len(self.prompts()), asked)
-        self.assertEqual((self.model.change()["left"], self.model._shared.running), (100, []))
-        self.assertEqual(self.turn(self.conversation(), "hello"), ("reply", "said"))
-
-    def test_a_message_put_in_while_a_turn_goes_on(self):
-        run = self.conversation()
-        self.model.change(limit=300)
-        with self.used_up_by_the_first():
-            run.send_message("SLOW")
-            self.wait(self.prompts)
-            run.send_message("and this")            # the prompt is ended, and this is the next of the turn
-            self.wait(lambda: run.ends)
-        self.assertEqual((run.ends[0][0], len(self.prompts())), ("spending", 1))
-        self.model.change(limit=None)
-        self.assertEqual(self.turn(run, "and this"), ("reply", "said"))
-
-    def test_the_compaction_in_a_turn(self):
-        run = self.conversation(compact_at_tokens=1000)
-        self.turn(run, "FILL")
-        self.assertEqual(len(self.prompts()), 1)
-        self.none_then_some(self.model, lambda: self.turn(run, "next"), lambda: len(self.prompts()))
-        self.assertIn("Summarize our conversation", self.prompts()[1])
-
-    def test_a_compaction_asked_for(self):
-        run = self.conversation()
-        self.none_then_some(self.model, lambda: self.assertRefused(run.compact), lambda: len(self.prompts()))
-
-    def test_the_prompt_after_a_step_was_refused(self):
-        run = self.conversation()
-        run.approval_handler = lambda _request: (False, "the policy says no")
-        self.model.change(limit=3)
-        with self.used_up_by_the_first():
-            reason, _ = self.turn(run, "REFUSED")
-        self.assertEqual((reason, len(self.prompts())), ("spending", 1))
-        self.model.change(limit=None)
-        self.turn(run, "REFUSED")
-        self.assertEqual(len(self.prompts()), 3)
-
     def test_a_prompt_without_a_conversation(self):
         self.none_then_some(self.model, lambda: self.assertRefused(
             blank_complete_acp, "acp:one", self.argv, prompt="grow", peer_pool=self.pool, world_model=self.model),
@@ -312,34 +237,6 @@ class AcpTests(Entries):
             self.wait(lambda: self.model.remaining().left == 0)      # it tells what it costs, and is cancelled
             self.wait(lambda: session.status == "IDLE")
             self.assertEqual((len(self.prompts()), self.model._shared.running), (before + 1, []))
-
-    def test_a_prompt_is_cancelled_and_settled_when_the_quota_runs_out(self):
-        from harness.spending import Account
-
-        run = self.conversation()
-        run.account = Account(self.root / "usage")
-        self.model.change(limit=3)          # $1, and it tells $0.05 more every 0.05 seconds
-        reason, error = self.turn(run, "SLOW")
-        self.assertEqual((reason, type(error)), ("spending", SpendingLimit))
-        self.assertEqual((self.model.remaining().left, self.model._shared.running), (0, []))
-        there = self.model._now()[0]["there"]
-        self.assertTrue(-0.25 <= there <= 0.01, there)
-        # A turn that was cut short is charged as well: what it would have cost, under the plan it runs on.
-        day = run.account.day()
-        self.assertEqual((day["calls"], day["cost_usd"]), (1, 0.0))
-        self.assertGreaterEqual(run.account.calls()[0]["plan_usd"], 1.0)
-        self.model.change(limit=None)
-        self.assertEqual(self.turn(run, "hello"), ("reply", "said"))
-
-    def test_a_prompt_that_is_stopped_is_settled_with_what_it_used(self):
-        run = self.conversation()
-        self.model.change(limit=300)
-        run.send_message("SLOW")
-        self.wait(lambda: self.model.remaining().left < 100)
-        run.cancel()
-        self.wait(lambda: run.ends)
-        self.assertEqual((run.ends[0][0], self.model._shared.running), ("interrupted", []))
-
 
 del Entries
 if __name__ == "__main__":

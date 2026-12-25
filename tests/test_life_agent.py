@@ -180,7 +180,6 @@ class SaidTests(AgentCase):
                 self.assertTrue(until(lambda: ("echo.send", {"text": f"hello {thing}"}, thing) in echo.did))
                 self.assertTrue(until(lambda: [state for *_, state in self.talk(self.ada, name)] == ["received", "sent"]))
                 self.settled(self.ada)
-        self.assertEqual(self.ask("approvals"), {"pending": []})
         self.assertFalse((self.ada.identity.directory / "approvals.json").exists())
         self.assertEqual(len(echo.did), 2)
 
@@ -273,7 +272,7 @@ class StoppedTests(AgentCase):
         self.both_come()
         self.assertEqual(self.ask("life")["entering"], 2)
         shown = self.ask("chat")
-        self.assertEqual((shown["records"], [row["text"] for row in shown["queue"]["queued"]], shown["queue"]["held"]), ([], ["hello"], True))
+        self.assertEqual((shown["records"], [row["text"] for row in shown["waiting"]], shown["state"]), ([], ["hello"], "paused"))
         time.sleep(2.5)  # the time of the entry passes
         self.assertEqual((self.everything(self.ada), self.ada.given_ask.asked), (still, []))
         file = self.ada.identity.directory / "world-entering.json"
@@ -428,7 +427,7 @@ class EarlierWorldTests(LifeWorldCase):
             for name, obj in world.components(container):
                 here = f"{path}/{name}"
                 if here != "/Agent":
-                    found[here] = world.content(obj)
+                    found[here] = {name: value for name, value in world.content(obj).items() if name != "accounts"}  # what it is called comes after
                     ahead.append((here, obj))
         return found | {"at": world.path(world.location(world.resolve("/Agent")))}
 

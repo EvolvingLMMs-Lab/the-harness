@@ -16,7 +16,6 @@ EXAMPLES = (
     ROOT / "examples/minimal-package",
     ROOT / "examples/minimal-channel",
 )
-FOLDER_TRIAGE = ROOT / "examples/folder-triage-skill"
 
 
 class StarterExamplesTests(unittest.TestCase):
@@ -30,7 +29,7 @@ class StarterExamplesTests(unittest.TestCase):
                 self.assertEqual(problems, [], f"{folder.name} failed tools/check.py: {problems}")
 
     def test_examples_offline_unit_tests_pass(self):
-        for folder in (*EXAMPLES, FOLDER_TRIAGE):
+        for folder in EXAMPLES:
             with self.subTest(example=folder.name):
                 tests_dir = folder / "tests"
                 self.assertTrue(tests_dir.is_dir())

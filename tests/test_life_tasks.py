@@ -60,7 +60,7 @@ class TasksTests(ExchangeCase):
             self.assertGreater(last, before)
             return [(one.path.replace(path, "CLAIMED").replace(made, "MADE"), one.program,
                      [(change.how, change.path.replace(path, "CLAIMED").replace(made, "MADE")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App")]
+                    for one in self.records(self.ada, after=last) if one.path.startswith("/App") and one.program != "accounts"]
 
         by_person = programs(USER)
         self.assertGreater(len(by_person), 5)

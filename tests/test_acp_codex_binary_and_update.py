@@ -29,8 +29,6 @@ for _p in (
 from harness import onboarding, providers
 from harness.host import connectors
 from harness_external_agents import codex_config, host as ext_host, registry
-from harness_external_agents.conversation import AcpConversationRun
-from test_acp_conversation_run import _DummyConfig
 
 
 def _write_pkg(pkg_dir: Path, name: str, version: str) -> Path:
@@ -125,20 +123,6 @@ class TestCodexBinaryResolution(unittest.TestCase):
                 self.assertIsNone(
                     codex_config.resolve_codex_binary_path("acp:codex-acp", ["codex", "app-server"], {})
                 )
-
-    def test_conversation_run_propagates_codex_path_and_scope_key(self):
-        local_exe = self._make_local_codex("0.177.1")
-        run_dir = self.root / "conv"
-        run_dir.mkdir()
-        cfg = _DummyConfig(agent="acp:codex-acp", model="gpt-6.3-astra")
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("CODEX_PATH", None)
-            with mock.patch.object(providers, "which_agent", return_value=local_exe):
-                run = AcpConversationRun(cfg, run_dir, self.argv, cwd=self.root, environment={})
-                _, launch_env = run._prepare_peer_launch()
-                self.assertEqual((launch_env or {}).get("CODEX_PATH"), local_exe)
-                self.assertIn(f"codex_path={local_exe}", run._compute_peer_scope_key() or "")
-
 
 class TestRegistryAdapterUpgradeAndCatalogFreshness(unittest.TestCase):
     def setUp(self):

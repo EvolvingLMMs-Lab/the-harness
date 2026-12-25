@@ -1,5 +1,4 @@
-"""The app package's part of the session host: its pages and typefaces, an identity's persona
-files (only those) and a place chat's changes; `harness app` prints
+"""The app package's part of the session host: its pages and typefaces, and the changes of a place; `harness app` prints
 the address and opens no browser."""
 import io
 import os
@@ -80,18 +79,6 @@ class AppHostTests(TestCase):
             os.environ.pop("HARNESS_APP_SHELL", None)
             self.assertEqual(shell.find(), exe)
 
-    def test_persona_reads_and_writes_only_the_persona_files(self):
-        server = server_with([])
-        found = host.persona(server, {"identity": "default"})
-        self.assertEqual([f["name"] for f in found["files"]], list(host.PERSONA))
-        self.assertEqual(found["files"][1]["text"], "Keep it short.\n")
-        host.persona(server, {"identity": "default", "file": "USER.md", "text": "Hikes on weekends.\n"})
-        self.assertEqual((self.identity / "USER.md").read_text(encoding="utf-8"), "Hikes on weekends.\n")
-        with self.assertRaises(ValueError):
-            host.persona(server, {"identity": "default", "file": "identity.json", "text": "{}"})
-        with self.assertRaises(ValueError):
-            host.persona(server, {"identity": "nobody"})
-
     def test_a_folder_place_shows_its_changes_and_files_and_a_space_shows_none(self):
         project = self.root / "project"
         project.mkdir()
@@ -99,39 +86,15 @@ class AppHostTests(TestCase):
         for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
             subprocess.run(["git", "-C", str(project), *args], check=True, capture_output=True)
         (project / "parser.py").write_text("def parse(text):\n    return []\n", encoding="utf-8")
-        metas = {"place-project": {"kind": "place", "place": "project"}, "place-qq": {"kind": "place", "place": "qq"}}
         places = {"project": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(project)}),
                   "qq": SimpleNamespace(kind="space", row={"kind": "space", "address": "ws://x"}, folder=str(self.identity))}
-        life = SimpleNamespace(chats=SimpleNamespace(meta=lambda chat: metas.get(chat, {"kind": "main"})), places=places)
+        life = SimpleNamespace(places=places)
         server = server_with([], {"default": life})
-        found = host.place(server, {"identity": "default", "chat": "place-project"})
-        self.assertEqual(found["folder"], "project")
-        self.assertIn("+    return []", found["diff"])
-        self.assertEqual([f["name"] for f in found["files"]], ["parser.py"])
-        self.assertEqual(host.place(server, {"identity": "default", "chat": "place-qq"})["folder"], None)
-
-    def test_a_chat_in_an_isolated_copy_shows_the_copy_and_open_folder_lists_folders(self):
-        from harness.problems import Problem
-
-        project, copy = self.root / "project", self.root / "copy"
-        for folder, text in ((project, "old\n"), (copy, "new\n")):
-            folder.mkdir()
-            (folder / "notes.txt").write_text(text, encoding="utf-8")
-        (project / ".git").mkdir()
-        (self.root / ".hidden").mkdir()
-        metas = {"chat-1": {"kind": "new", "place": "project", "copy": {"folder": str(copy)}}}
-        places = {"project": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(project)})}
-        life = SimpleNamespace(chats=SimpleNamespace(meta=lambda chat: metas.get(chat, {"kind": "main"})), places=places)
-        # the files and changes on the right are those of the copy the chat works in
-        self.assertEqual(host.place(server_with([], {"default": life}), {"identity": "default", "chat": "chat-1"})["folder"], "copy")
-        # "Open folder": the folders inside one, without the hidden ones, and where a repository starts
-        found = host.folders(None, {"path": [str(self.root)]})
-        self.assertEqual([(row["name"], row["git"]) for row in found["folders"]], [("agents", False), ("copy", False), ("project", True)])
-        self.assertEqual((found["path"], found["parent"]), (str(self.root.resolve()), str(self.root.resolve().parent)))
-        self.assertTrue(host.folders(None, {})["path"])  # without a path: the home folder
-        with self.assertRaises(Problem) as missing:
-            host.folders(None, {"path": str(self.root / "nowhere")})
-        self.assertEqual(missing.exception.code, "no_folder")
+        changed = host.place_changes(server, {"identity": "default", "place": "project"})
+        self.assertEqual(changed["folder"], "project")
+        self.assertIn("+    return []", changed["files"][0]["diff"])
+        self.assertEqual([f["name"] for f in host.place_tree(server, {"identity": "default", "place": "project"})["entries"]], ["parser.py"])
+        self.assertIsNone(host.place_tree(server, {"identity": "default", "place": "qq"})["folder"])
 
     def test_harness_app_prints_the_address_and_opens_no_browser(self):
         fake = SimpleNamespace(page=lambda: "http://127.0.0.1:8780/?token=key")

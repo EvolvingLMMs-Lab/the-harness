@@ -66,7 +66,7 @@ class AgentSelfHealingTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_heal_identity_quarantines_corrupt_json_and_stale_git_lock_without_touching_persona(self):
+    def test_heal_identity_quarantines_corrupt_json_and_touches_nothing_else(self):
         ident = state.Identity("default")
         (ident.directory / "SOUL.md").write_text("# Soul\nkeep me\n", encoding="utf-8")
         (ident.directory / "life-state.json").write_text("{corrupt json", encoding="utf-8")
@@ -78,12 +78,12 @@ class AgentSelfHealingTests(unittest.TestCase):
         actions = heal_identity(ident.directory)
 
         self.assertTrue(any("life-state.json" in a for a in actions), actions)
-        self.assertTrue(any("index.lock" in a for a in actions), actions)
+        self.assertEqual(len(actions), 1)
         self.assertFalse((ident.directory / "life-state.json").exists())
         backups = list(ident.directory.glob("life-state.json.corrupt.*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "{corrupt json")
-        self.assertFalse(index_lock.exists())
+        self.assertEqual(index_lock.read_text(encoding="utf-8"), "stale")  # of an earlier version
         self.assertEqual((ident.directory / "SOUL.md").read_text(encoding="utf-8"), "# Soul\nkeep me\n")
 
     def test_service_start_isolates_broken_identity_and_starts_healthy_ones(self):

@@ -13,11 +13,9 @@ from unittest import mock
 import helpers  # noqa: F401
 from harness import cli as harness_cli
 from harness import settings as harness_settings
-from harness import terminal
 from harness.host import http as host_http
 from harness.sdk import Agent, Ghost
 from harness_agent import cli as agent_cli
-from harness_agent.identity import commands as slash_commands
 from harness_agent import host as agent_host
 from harness_agent.memory import state as agent_state
 
@@ -94,24 +92,9 @@ class GhostEquivalenceTests(unittest.TestCase):
             self.assertIn("the-harness", script)
             self.assertIn("harness", script)
 
-    def test_slash_commands_ghost_and_agent_are_equivalent(self):
-        self.assertEqual(terminal.find("ghost"), terminal.find("agent"))
-        self.assertEqual(terminal.find("ghost"), terminal.find("profile"))
-        found = terminal.find("ghost")
-        self.assertIsNotNone(found)
-        self.assertEqual(found[0], "ghost")
-        # External /agents sub-agents stays separate
-        agents_cmd = terminal.find("agents")
-        self.assertIsNotNone(agents_cmd)
-        self.assertEqual(agents_cmd[0], "agents")
-
-        action_by_name = {row["name"]: row for row in slash_commands.BUILTIN_ACTIONS}
-        self.assertIn("ghost", action_by_name)
-        self.assertIn("agent", action_by_name["ghost"]["aliases"])
-
     def test_http_api_ghost_routes_match_agent_routes(self):
         self.assertIn("ghost", getattr(agent_host, "api_aliases", ()))
-        for endpoint in ("identities", "calendar", "settings", "say", "chats", "stream", "learned"):
+        for endpoint in ("identities", "calendar", "settings", "say", "chats", "stream", "memory"):
             self.assertIs(
                 host_http.package_api(f"/api/ghost/{endpoint}"),
                 host_http.package_api(f"/api/agent/{endpoint}"),
@@ -120,24 +103,24 @@ class GhostEquivalenceTests(unittest.TestCase):
             self.assertIsNotNone(host_http.package_api(f"/api/ghost/{endpoint}"))
 
     def test_settings_ghost_prefix_aliases_agent_canonically(self):
-        self.assertEqual(harness_settings.split("ghost.proactive"), ("agent", "proactive"))
-        self.assertEqual(harness_settings.split("agent.proactive"), ("agent", "proactive"))
-        self.assertEqual(harness_settings.check("ghost", "proactive", "on"), "on")
-        self.assertEqual(harness_settings.page_of("ghost", "proactive"), harness_settings.page_of("agent", "proactive"))
+        self.assertEqual(harness_settings.split("ghost.reasoning_effort"), ("agent", "reasoning_effort"))
+        self.assertEqual(harness_settings.split("agent.reasoning_effort"), ("agent", "reasoning_effort"))
+        self.assertEqual(harness_settings.check("ghost", "reasoning_effort", "low"), "low")
+        self.assertEqual(harness_settings.page_of("ghost", "reasoning_effort"), harness_settings.page_of("agent", "reasoning_effort"))
 
         store = harness_settings.Settings(self.home)
-        updated = store.update({"ghost": {"stale_hours": 12.5}})
-        self.assertEqual(updated["agent"]["stale_hours"], 12.5)
-        self.assertEqual(store.get()["agent"]["stale_hours"], 12.5)
-        store.reset("ghost", "stale_hours")
-        self.assertEqual(store.get()["agent"]["stale_hours"], harness_settings.SCHEMA["agent"]["stale_hours"].default)
+        updated = store.update({"ghost": {"workspace_path": "C:/somewhere"}})
+        self.assertEqual(updated["agent"]["workspace_path"], "C:/somewhere")
+        self.assertEqual(store.get()["agent"]["workspace_path"], "C:/somewhere")
+        store.reset("ghost", "workspace_path")
+        self.assertEqual(store.get()["agent"]["workspace_path"], harness_settings.SCHEMA["agent"]["workspace_path"].default)
 
         # Identity-scoped settings accept both ghost.* and agent.*
         ident = agent_state.Identity("default")
-        ident.set_setting("proactive", "learn_only", "ghost")
-        self.assertEqual(ident.effective()["agent.proactive"], "learn_only")
-        self.assertEqual(agent_host.setting_name({"key": "ghost.proactive"}), ("agent", "proactive"))
-        self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "stale_hours"}), ("agent", "stale_hours"))
+        ident.set_setting("reasoning_effort", "high", "ghost")
+        self.assertEqual(ident.effective()["agent.reasoning_effort"], "high")
+        self.assertEqual(agent_host.setting_name({"key": "ghost.reasoning_effort"}), ("agent", "reasoning_effort"))
+        self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "workspace_path"}), ("agent", "workspace_path"))
 
     def test_thought_queue_handles_infinite_timeout_without_json_inf_or_wait_overflow(self):
         import math

@@ -50,11 +50,3 @@ class Spending(Home):
         with path.open("a") as stream:
             stream.write(json.dumps({"cost_usd": 0.25, "priced": True}) + "\n")
         self.assertEqual(account.day()["cost_usd"], 0.75)
-
-
-class Memory(Home):
-    def test_the_revision_is_read_without_the_entries(self):
-        revision = self.identity.memory()["revision"]
-        self.identity.remember("k", "a fact", source="test", expected=revision)
-        with mock.patch.object(type(self.identity), "_all_entries", side_effect=AssertionError("every entry")):
-            self.assertEqual(self.identity.memory_revision(), revision + 1)

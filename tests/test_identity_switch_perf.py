@@ -86,202 +86,33 @@ class WorkspaceUsageCacheTests(unittest.TestCase):
 
 
 class ChatsSqlitePaginationAndSseTests(unittest.TestCase):
-    def test_legacy_jsonl_migration_strips_model_request_messages_and_paginates(self):
-        import json
-
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.places.chats import Chats
-            from harness_agent.memory.state import Identity
-
-            ident = Identity("perf-sqlite")
-            chats = Chats(ident)
-            try:
-                # Seed a legacy events.jsonl containing oversized model_request payloads + 550 records.
-                ev_path = chats.folder("main") / "events.jsonl"
-                huge_msg = [{"role": "user", "content": "X" * 50_000}]
-                lines = []
-                for i in range(1, 551):
-                    if i % 5 == 0:
-                        row = {"seq": i, "event": "model_request", "time": 1000.0 + i, "model": "test/m", "messages": huge_msg}
-                    elif i % 2 == 1:
-                        row = {"seq": i, "event": "user", "time": 1000.0 + i, "text": f"msg-{i}"}
-                    else:
-                        row = {"seq": i, "event": "reply", "time": 1000.0 + i, "text": f"reply-{i}"}
-                    lines.append(json.dumps(row, ensure_ascii=False))
-                ev_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-                # Initial page: latest 200 records, has_more=True, oldest_seq=351
-                page1 = chats.read_page("main", limit=200, slim=True)
-                self.assertEqual(len(page1["records"]), 200)
-                self.assertTrue(page1["has_more"])
-                self.assertEqual(page1["oldest_seq"], 351)
-                self.assertEqual(page1["newest_seq"], 550)
-
-                # SQLite DB must stay compact (oversized model_request.messages stripped during migration).
-                db_bytes = chats.db_path.stat().st_size
-                self.assertLess(db_bytes, 512_000, f"chats.db should not retain multi-MB model_request blobs (got {db_bytes})")
-
-                # Walk backward via `before` cursor all the way to seq=1.
-                page2 = chats.read_page("main", before=page1["oldest_seq"], limit=200, slim=True)
-                self.assertEqual((len(page2["records"]), page2["has_more"], page2["oldest_seq"], page2["newest_seq"]),
-                                 (200, True, 151, 350))
-                page3 = chats.read_page("main", before=page2["oldest_seq"], limit=200, slim=True)
-                self.assertEqual((len(page3["records"]), page3["has_more"], page3["oldest_seq"], page3["newest_seq"]),
-                                 (150, False, 1, 150))
-
-                # Forward incremental read at tail returns [] in O(1) without touching legacy events.jsonl again.
-                ev_path_orig_open = Path.open
-                open_calls = []
-
-                def spy_open(p, *a, **kw):
-                    if p.name == "events.jsonl":
-                        open_calls.append(p)
-                    return ev_path_orig_open(p, *a, **kw)
-
-                with mock.patch.object(Path, "open", spy_open):
-                    delta = chats.read_page("main", after=550, limit=0, slim=True)
-                    self.assertEqual(delta["records"], [])
-                    self.assertFalse(delta["has_more"])
-                    self.assertEqual(open_calls, [], "migrated chats must never re-open legacy events.jsonl")
-
-                # Cross-page reaction attached onto an older user message (seq=1) persists across `before` pagination.
-                chats.react("main", "👍", target_seq=1, from_owner=True)
-                old_page = chats.read_page("main", before=50, limit=50, slim=True)
-                first_msg = next(r for r in old_page["records"] if r["seq"] == 1)
-                self.assertEqual(len(first_msg.get("reactions") or []), 1)
-                self.assertEqual(first_msg["reactions"][0]["reaction"], "👍")
-            finally:
-                chats.close()
-
     def test_backup_and_restore_preserves_live_sqlite_wal_records(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
             from harness_agent.identity import take
-            from harness_agent.places.chats import Chats, close_chats_under
+            import sqlite3
             from harness_agent.memory.state import Identity
 
-            self.addCleanup(lambda: close_chats_under(folder))
-            ident = Identity("wal-bot")
-            chats = Chats(ident)
-            chats.record("main", "user", text="wal-persisted-hello", from_owner=True)
-            chats.record("main", "reply", text="wal-persisted-reply")
+            ident = Identity("wal-bot")  # with the conversations of an earlier version
+            file = ident.directory / "sessions" / "chats.db"
+            held = sqlite3.connect(file)
+            self.addCleanup(held.close)
+            held.execute("PRAGMA journal_mode=WAL")
+            held.execute("CREATE TABLE records (text)")
+            held.execute("INSERT INTO records VALUES ('hello')")
+            held.commit()
 
-            # Backup while `chats` WAL connection is still open and active.
+            # The connection is still open, and what it wrote is only beside the database.
             bak = Path(folder) / "wal-bot.hbak"
             take.backup(ident, bak, "secret-passphrase")
-            chats.close()
-
-            # Restore into a separate agents root and verify every record survived intact.
             restored_root = Path(folder) / "restored-agents"
             take.restore(bak, "secret-passphrase", root=restored_root)
-            restored_ident = Identity("wal-bot", root=restored_root, create=False)
-            restored_chats = Chats(restored_ident)
-            try:
-                recs = restored_chats.read("main", limit=None)
-                self.assertEqual([(r["event"], r["text"]) for r in recs],
-                                 [("user", "wal-persisted-hello"), ("reply", "wal-persisted-reply")])
-            finally:
-                restored_chats.close()
+            restored = sqlite3.connect(restored_root / "wal-bot" / "sessions" / "chats.db")
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.execute("SELECT text FROM records").fetchall(), [("hello",)])
+            restored.close()
+            held.close()
 
-    def test_chats_meta_cache_avoids_rereads_and_invalidates_on_change(self):
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.places import chats as chats_mod
-            from harness_agent.places.chats import Chats
-            from harness_agent.memory.state import Identity
-
-            ident = Identity("perf-meta-cache")
-            chats = Chats(ident)
-            try:
-                # Prime cache once.
-                m1 = chats.meta("main")
-                self.assertEqual(m1["kind"], "main")
-                # Mutating returned dict must never poison the cache.
-                m1["title"] = "MUTATED_BY_CALLER"
-
-                read_calls = 0
-                orig_read = chats_mod.read
-
-                def counting_read(path, *a, **kw):
-                    nonlocal read_calls
-                    if Path(path).name == "meta.json":
-                        read_calls += 1
-                    return orig_read(path, *a, **kw)
-
-                with mock.patch.object(chats_mod, "read", counting_read):
-                    for _ in range(20):
-                        got = chats.meta("main")
-                        self.assertEqual(got["title"], "Main conversation")
-                    self.assertEqual(read_calls, 0, "steady-state chats.meta() must hit stat-validated cache")
-
-                    # Updating meta invalidates via (mtime_ns, size) change and serves updated title immediately.
-                    chats.update("main", title="Renamed Main Conversation")
-                    got2 = chats.meta("main")
-                    self.assertEqual(got2["title"], "Renamed Main Conversation")
-                    self.assertEqual(read_calls, 1)
-
-                    # Subsequent reads hit cache again.
-                    for _ in range(10):
-                        self.assertEqual(chats.meta("main")["title"], "Renamed Main Conversation")
-                    self.assertEqual(read_calls, 1)
-            finally:
-                chats.close()
-
-    def test_context_summary_caches_state_and_conversation_disk_reads(self):
-        import json
-
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.dict(os.environ, {"HARNESS_HOME": folder, "HARNESS_DATA": folder}):
-            from harness_agent.memory.state import Identity
-            from harness_agent.runtime import life_context as lc_mod
-
-            ident = Identity("perf-ctx-cache")
-            sess_dir = ident.directory / "sessions" / "main"
-            (sess_dir / "run").mkdir(parents=True, exist_ok=True)
-            state_path = sess_dir / "state.json"
-            conv_path = sess_dir / "run" / "conversation.json"
-            state_path.write_text(
-                json.dumps({"context": {"context_tokens": 1234, "window": 200000, "model": "m1"}, "messages": [{"role": "user", "content": "x" * 10000}]}),
-                encoding="utf-8",
-            )
-            conv_path.write_text(json.dumps({"backend_session": {"agent": "antigravity"}}), encoding="utf-8")
-
-            class DummyLife(lc_mod._LifeContextMixin):
-                def __init__(self, identity):
-                    self.identity = identity
-                    self.sessions = {}
-
-                def _chat(self, chat):
-                    return str(chat)
-
-            life = DummyLife(ident)
-            s1 = life.context_summary("main")
-            self.assertEqual(s1["context_tokens"], 1234)
-            self.assertTrue(s1["external"])
-
-            reads = []
-            orig_read = lc_mod.read
-
-            def spy_read(path, *a, **kw):
-                reads.append(Path(path).name)
-                return orig_read(path, *a, **kw)
-
-            with mock.patch.object(lc_mod, "read", spy_read):
-                for _ in range(25):
-                    s = life.context_summary("main")
-                    self.assertEqual(s["context_tokens"], 1234)
-                    self.assertTrue(s["external"])
-                self.assertEqual(reads, [], "unchanged state.json and conversation.json must not be re-read on context_summary()")
-
-                # Updating state.json invalidates immediately.
-                state_path.write_text(
-                    json.dumps({"context": {"context_tokens": 56789, "window": 200000, "model": "m1"}}),
-                    encoding="utf-8",
-                )
-                s2 = life.context_summary("main")
-                self.assertEqual(s2["context_tokens"], 56789)
-                self.assertEqual(reads, ["state.json"])
 
 if __name__ == "__main__":
     unittest.main()

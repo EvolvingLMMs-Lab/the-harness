@@ -49,7 +49,7 @@ def chat(**fields):
         host=None, start=None, learning=None, armed={}, model=None, workspace=None,
         seen=[], answers=[], skills=[], printed=[], lanes=Lanes(), names={}, program=None, last_program=None,
         programs=0, said=None, keymap=keymap.Keymap(keymap.defaults()), attachments=editing.Attachments(),
-        history=History(HISTORY.name, "here"), queue={"held": False, "running": None, "queued": []})
+        history=History(HISTORY.name, "here"))
     found.console = Console(file=io.StringIO(), force_terminal=False, width=80)
     found.app = SimpleNamespace(output=DummyOutput(), invalidate=lambda: None, is_running=False, loop=None)
     found.notes, found.sent = [], []

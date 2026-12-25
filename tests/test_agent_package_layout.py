@@ -6,13 +6,8 @@ Verifies:
    subpackages of `EXPECTED_SUBPACKAGES`.
 2. Zero non-canonical flat `harness_agent.<moved>` imports remain inside
    `packages/agent/` or `packages/app/`.
-3. Every legacy flat alias (`import harness_agent.<old>` and `from harness_agent import <old>`)
-   resolves to the exact same `ModuleType` object (`is`) as its canonical
-   `harness_agent.<subpkg>.<old>` module in `sys.modules`, preventing double-module state splits.
-   For `harness_agent.places` (subpackage + module name), attribute delegation resolves to the
-   exact canonical objects on `harness_agent.places.places`.
-4. All `packages/agent/package.toml` command/host entrypoints and `harness_agent.sdk` load cleanly.
-5. `harness.packages.archive.files(Path("packages/agent"))` recursively includes every
+3. All `packages/agent/package.toml` command/host entrypoints and `harness_agent.sdk` load cleanly.
+4. `harness.packages.archive.files(Path("packages/agent"))` recursively includes every
    subpackage Python file.
 """
 
@@ -46,34 +41,29 @@ EXPECTED_ROOT_FILES = frozenset({"__init__.py", "cli.py", "frontends.py", "host.
 LIFE_MIXIN_MODULES: dict[str, str] = {
     "life_world": "_LifeWorldMixin",
 }
-# Of the way an agent worked before its world had it: nothing calls them.
-EARLIER_LIFE_MODULES = frozenset({"life_context", "life_skills", "life_commons", "life_chats", "life_tree"})
-
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
-    "tree": frozenset({"reactions", "tree_git", "dynamics", "evolution", "policy_compiler", "cdl_codec", "migration", "share"}),
     "runtime": frozenset(
-        {"life", "session", "worker", "maintenance", "recover", "scope", "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms"}
-        | set(LIFE_MIXIN_MODULES) | EARLIER_LIFE_MODULES
+        {"life", "recover", "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms"}
+        | set(LIFE_MIXIN_MODULES)
     ),
-    "memory": frozenset({"activity", "state", "experience", "learning", "sources", "task_board"}),
+    "memory": frozenset({"activity", "state"}),
     "places": frozenset({
         "places", "chats", "commons", "channels", "feeds", "showcase",
         "moments",
     }),
-    "safety": frozenset({"approvals", "keys", "contribute", "novelty"}),
+    "safety": frozenset({"keys"}),
     "world": frozenset({"objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals"}),
     "app": frozenset({"storage", "component", "exchange", "initial_state", "chat", "browser", "terminal", "group_chat", "moments", "calendar", "showcase"}),
     "agent": frozenset({"initial", "situation", "thresholds", "nodes", "behavior_tree", "blackboard", "memory", "context", "callers", "tick", "wake", "executions", "growth", "records"}),
-    "identity": frozenset({"presets", "cards", "take", "commands", "titles", "optimize"}),
+    "identity": frozenset({"presets", "cards", "take"}),
 }
 
 SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
-    "dynamics", "evolution", "novelty", "optimize", "share",
     "moments",
     "objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals",
     "storage", "component", "exchange", "initial_state", "chat", "browser", "terminal", "group_chat",
     "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "world_showcase", "life_chat", "life_group_chat", "group_platforms", "activity",
-}) | set(LIFE_MIXIN_MODULES) | EARLIER_LIFE_MODULES
+}) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {
     mod: subpkg
@@ -161,83 +151,6 @@ class TestAgentPackageLayout(unittest.TestCase):
 
         self.assertEqual(violations, [], "Non-canonical flat harness_agent imports found:\n" + "\n".join(violations))
 
-    def test_legacy_aliases_resolve_to_identical_canonical_module_objects(self) -> None:
-        import harness_agent
-
-        for mod_name, subpkg in sorted(MOVED_TO_SUBPKG.items()):
-            canonical_name = f"harness_agent.{subpkg}.{mod_name}"
-            canonical_mod = importlib.import_module(canonical_name)
-            self.assertIsInstance(canonical_mod, ModuleType)
-
-            if mod_name == "places":
-                # `harness_agent.places` is a real subpackage; verify legacy attribute access
-                # delegates to the exact canonical `harness_agent.places.places` objects.
-                places_pkg = importlib.import_module("harness_agent.places")
-                self.assertIsInstance(places_pkg, ModuleType)
-                self.assertIs(places_pkg.FolderPlace, canonical_mod.FolderPlace)
-                self.assertIs(places_pkg.SpacePlace, canonical_mod.SpacePlace)
-                self.assertIs(places_pkg.Place, canonical_mod.Place)
-                self.assertIs(places_pkg.load, canonical_mod.load)
-                self.assertIs(places_pkg.add, canonical_mod.add)
-                self.assertIs(places_pkg.places, canonical_mod)
-                continue
-
-            legacy_name = f"harness_agent.{mod_name}"
-            # 1. `import harness_agent.<old>` via importlib.import_module
-            imported_legacy = importlib.import_module(legacy_name)
-            self.assertIs(
-                imported_legacy,
-                canonical_mod,
-                f"import_module({legacy_name!r}) did not return canonical {canonical_name!r}",
-            )
-            self.assertIs(
-                sys.modules[legacy_name],
-                sys.modules[canonical_name],
-                f"sys.modules[{legacy_name!r}] is not identical to sys.modules[{canonical_name!r}]",
-            )
-            # 2. `from harness_agent import <old>` via package attribute / __getattr__
-            attr_legacy = getattr(harness_agent, mod_name)
-            self.assertIs(
-                attr_legacy,
-                canonical_mod,
-                f"getattr(harness_agent, {mod_name!r}) did not return canonical {canonical_name!r}",
-            )
-
-    def test_legacy_first_import_order_resolves_to_same_canonical_object(self) -> None:
-        import subprocess
-
-        code = (
-            "import sys\n"
-            "import harness_agent.life as legacy_life\n"
-            "from harness_agent import reactions as legacy_reactions\n"
-            "from harness_agent.places import FolderPlace as legacy_fp\n"
-            "import harness_agent.runtime.life as canon_life\n"
-            "import harness_agent.tree.reactions as canon_reactions\n"
-            "import harness_agent.places.places as canon_places\n"
-            "assert legacy_life is canon_life\n"
-            "assert sys.modules['harness_agent.life'] is sys.modules['harness_agent.runtime.life']\n"
-            "assert legacy_reactions is canon_reactions\n"
-            "assert sys.modules['harness_agent.reactions'] is sys.modules['harness_agent.tree.reactions']\n"
-            "assert legacy_fp is canon_places.FolderPlace\n"
-            "assert canon_life.__name__ == 'harness_agent.runtime.life'\n"
-            "assert canon_reactions.__name__ == 'harness_agent.tree.reactions'\n"
-        )
-        env = dict(__import__("os").environ)
-        env["PYTHONPATH"] = __import__("os").pathsep.join([
-            str(_ROOT / "src"),
-            str(_ROOT / "packages" / "agent"),
-            str(_ROOT / "packages" / "external-agents"),
-            str(_ROOT / "packages" / "workspace"),
-        ])
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, f"Legacy-first import check failed:\n{proc.stdout}\n{proc.stderr}")
-
     def test_package_toml_entrypoints_and_sdk_load_cleanly(self) -> None:
         manifest = tomllib.loads((_AGENT_PKG_DIR / "package.toml").read_text(encoding="utf-8"))
         provides = manifest.get("provides") or {}
@@ -309,16 +222,38 @@ class TestAgentPackageLayout(unittest.TestCase):
                     owners[attr_name] = cls.__name__
         self.assertEqual(conflicts, [], "Life mixin MRO shadowing/duplicate definitions:\n" + "\n".join(conflicts))
 
-    def test_the_life_imports_nothing_of_the_way_an_agent_worked_before(self) -> None:
-        import subprocess
+    def test_nothing_imports_what_is_gone(self) -> None:
+        """Every import of the package, also one inside a function, names a module and a name that are there."""
+        missing = []
+        for path in (*_AGENT_CODE_DIR.rglob("*.py"), *_APP_CODE_DIR.rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                named = [(node.module, alias.name) for alias in node.names] if isinstance(node, ast.ImportFrom) and not node.level else \
+                    [(alias.name, None) for alias in node.names] if isinstance(node, ast.Import) else []
+                for module, name in named:
+                    if not (module or "").startswith("harness"):
+                        continue
+                    try:
+                        if name is not None and not hasattr(importlib.import_module(module), name):
+                            importlib.import_module(f"{module}.{name}")
+                        elif name is None:
+                            importlib.import_module(module)
+                    except ImportError as error:
+                        missing.append(f"{path.relative_to(_ROOT).as_posix()}:{node.lineno}: {error}")
+        self.assertEqual(missing, [])
 
-        code = ("import sys\nimport harness_agent.host, harness_agent.cli, harness_agent.runtime.life\n"
-                "print(sorted(name for name in sys.modules if name.startswith('harness_agent.runtime.') or name.startswith('harness_agent.tree.')))")
-        env = dict(__import__("os").environ)
-        env["PYTHONPATH"] = __import__("os").pathsep.join(str(_ROOT / sub) for sub in ("src", "packages/agent", "packages/external-agents", "packages/workspace"))
-        proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
-        loaded = {name.rpartition(".")[2] for name in ast.literal_eval(proc.stdout)}
-        self.assertEqual(loaded & (EARLIER_LIFE_MODULES | EXPECTED_SUBPACKAGES["tree"] | {"session", "maintenance", "worker"}), set())
+    def test_the_model_executes_only_in_a_wake(self) -> None:
+        """What has a model execute is asked for in `runtime/world_ask.py` and done by `world/model.py`. The one is used only by the function that
+        a life gives to `agent/executions.py`, whose `_ask_and_call` calls it (the tests of the lives look at the stack of each execution)."""
+        asking, using = set(), set()
+        for path in _AGENT_CODE_DIR.rglob("*.py"):
+            name, tree = path.relative_to(_AGENT_CODE_DIR).as_posix(), ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "complete" \
+                        or isinstance(node, ast.Constant) and node.value in ("complete_with_tool", "blank_complete", "conversation_runner"):
+                    asking.add(name)
+                if isinstance(node, ast.Name) and node.id == "ask_of" and isinstance(node.ctx, ast.Load):
+                    using.add(name)
+        self.assertEqual((asking, using), ({"runtime/world_ask.py", "world/model.py"}, {"runtime/life_world.py"}))
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ from harness_app import update  # noqa: E402
 class FakeServer:
     def __init__(self, directory, busy=(), running=False):
         self.app = SimpleNamespace(directory=Path(directory), settings=Settings(directory))
-        self.life = SimpleNamespace(alive=True, busy=set(busy))
+        self.life = SimpleNamespace(alive=True, busy=set(busy), executing=lambda: False)
         self.background = {"agent": SimpleNamespace(lives={"default": self.life})}
         self._running = running
 

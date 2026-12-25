@@ -28,7 +28,7 @@ class UsageTests(Base):
                     {"cost_usd": 0.01, "priced": True, "basis": "reported", "model": "a/b",
                      "source": {"kind": "task", "id": "run-7", "title": "sort the photos"}}],
                 2: [{"cost_usd": 0.0, "priced": False, "basis": "local", "model": "llama",
-                     "source": {"kind": "learning", "id": "main", "whose": "own"}}],
+                     "source": {"kind": "learning", "id": "chat-1", "whose": "own"}}],
                 9: [{"cost_usd": 0.5, "priced": True, "basis": "estimated", "model": "a/b",
                      "source": {"kind": "chat", "id": "gone-chat"}}]}
         for back, calls in rows.items():
@@ -41,15 +41,18 @@ class UsageTests(Base):
 
         life = self.life()
         self.ledger(life.identity)
+        kept = life.identity.directory / "sessions" / "chat-1" / "meta.json"  # of an earlier version
+        kept.parent.mkdir(parents=True)
+        kept.write_text(json.dumps({"title": "Photos"}), encoding="utf-8")
         week = Agent().usage("week")
         self.assertEqual((week["range"], week["cost_usd"], week["plan_usd"]), ("week", 0.03, 0.4))
         self.assertEqual(week["calls"], {"total": 4, "priced": 2, "plan": 1, "unpriced": 1})
         self.assertEqual((len(week["days"]), week["days"][-1]["calls"], week["days"][-1]["plan_calls"],
                           week["days"][-3]["unpriced_calls"], week["days"][0]["calls"]), (7, 3, 1, 1, 0))
         self.assertEqual([(row["chat"], row["title"], row["calls"], row["plan_usd"]) for row in week["by_chat"]],
-                         [("main", "Main conversation", 2, 0.4)])
+                         [("main", "main", 2, 0.4)])
         self.assertEqual([(row["kind"], row["title"], row["cost_usd"]) for row in week["by_task"]],
-                         [("task", "sort the photos", 0.01), ("learning", "Main conversation", 0.0)])
+                         [("task", "sort the photos", 0.01), ("learning", "Photos", 0.0)])
         self.assertEqual(week["quota"], {"limit": None, "left": 100, "next": None})
         # The month reaches the older day; a chat that is gone is said to be.
         month = Agent().usage("month")
@@ -152,27 +155,28 @@ class SettingTests(Base):
         from harness.sdk import Agent
 
         life = self.life()
-        # The whole name as the key; the section and the key; and the section given twice
-        # (what the page sent, which used to end as "no setting agent.agent.stale_hours"
-        # and then change the global value).
-        self.assertEqual(self.post(key="agent.stale_hours", value=3.5)["own"], {"agent.stale_hours": 3.5})
-        self.post(section="agent", key="keep_days", value=9)
-        found = self.post(section="agent", key="agent.proactive", value="learn_only")
-        self.assertEqual(found["own"], {"agent.stale_hours": 3.5, "agent.keep_days": 9, "agent.proactive": "learn_only"})
-        self.assertEqual(found["values"]["agent.stale_hours"], 3.5)
-        self.assertEqual(settings.Settings(data()).get()["agent"]["stale_hours"], 0.0)   # the global one is untouched
-        self.assertEqual(life.identity.settings()["stale_hours"], 3.5)
-        self.assertEqual(self.post(key="learning.mode", value="review_first")["values"]["learning.mode"], "review_first")
-        self.assertEqual(self.post(key="learning.admission", value="by_environment")["own"]["learning.admission"],
-                         "by_environment")
+        # The whole name as the key; the section and the key; and the section given twice.
+        folder = str(life.identity.directory.parent.parent / "elsewhere")
+        self.assertEqual(self.post(key="agent.workspace_path", value=folder)["own"], {"agent.workspace_path": folder})
+        self.post(section="agent", key="reasoning_effort", value="default")
+        found = self.post(section="agent", key="agent.model_options", value={"thinking": "on"})
+        self.assertEqual(found["own"], {"agent.workspace_path": folder, "agent.reasoning_effort": "default", "agent.model_options": {"thinking": "on"}})
+        self.assertEqual(found["values"]["agent.reasoning_effort"], "default")
+        self.assertEqual(settings.Settings(data()).get()["agent"]["reasoning_effort"], "")   # the global one is untouched
+        self.assertEqual(life.identity.settings()["reasoning_effort"], "default")
         # null: the global value again. Python reads and writes the same.
-        self.assertNotIn("agent.stale_hours", self.post(key="agent.stale_hours", value=None)["own"])
-        self.assertEqual(Agent().set("agent.keep_days", 30)["values"]["agent.keep_days"], 30)
-        self.assertEqual(Agent().settings()["own"]["agent.keep_days"], 30)
+        self.assertNotIn("agent.workspace_path", self.post(key="agent.workspace_path", value=None)["own"])
+        self.assertEqual(Agent().set("agent.reasoning_effort", "default")["values"]["agent.reasoning_effort"], "default")
+        self.assertEqual(Agent().settings()["own"]["agent.reasoning_effort"], "default")
+        # A switch for the web that an earlier version kept holds, with the names it had besides.
+        self.assertTrue(life.identity.allows("web_search"))
+        kept = self.post(key="access.capabilities", value={"web_search": False, "desktop": True})["own"]["access.capabilities"]
+        self.assertEqual(kept, {"web_search": False, "browser": True, "desktop": True})
+        self.assertEqual((life.identity.allows("web_search"), life.identity.allows("browser")), (False, True))
         for body, code in ((dict(key="general.theme", value="dark"), "global_setting"),
-                           (dict(key="agent.proactive", value="sometimes"), "setting_value"),
+                           (dict(key="agent.reasoning_effort", value="sometimes"), "setting_value"),
                            (dict(key="agent.nothing", value=1), "no_setting"), (dict(key="budget", value=1), "no_setting"),
-                           (dict(key="spaces.nowhere.proactive", value="do"), "no_place")):
+                           (dict(key="agent.proactive", value="on"), "no_setting"), (dict(key="learning.mode", value="off"), "global_setting")):
             with self.assertRaises(Problem) as refused:
                 self.post(**body)
             self.assertEqual(refused.exception.code, code, body)
@@ -180,13 +184,9 @@ class SettingTests(Base):
     def test_every_setting_is_described_for_a_person_in_two_languages(self):
         self.life()
         schema = self.host.get("/api/agent/settings?identity=default")["schema"]
-        row = schema["agent.proactive"]
-        self.assertEqual((row["title"], row["type"], row["scope"]), ({"en": "Autonomous mode", "zh": "自主运行模式"},
-                                                                    "choice", "identity"))
-        self.assertEqual((row["choices"], row["labels"]["learn_only"], row["options"][1]),
-                         (["on", "learn_only", "off"], {"en": "Only to learn", "zh": "只为学习"},
-                          {"value": "learn_only", "en": "Only to learn", "zh": "只为学习"}))
-        self.assertTrue(row["about"]["zh"].startswith("on："))
+        row = schema["agent.reasoning_effort"]
+        self.assertEqual((row["title"], row["type"], row["scope"]), ({"en": "Reasoning effort", "zh": "默认思考强度"}, "choice", "identity"))
+        self.assertEqual((row["labels"]["low"], row["options"][row["choices"].index("low")]), ({"en": "Low", "zh": "低"}, {"value": "low", "en": "Low", "zh": "低"}))
         self.assertEqual(row["about"], row["description"])
         described = settings.described()
         for section, keys in settings._CORE_SCHEMA.items():
@@ -221,7 +221,6 @@ class SettingTests(Base):
         # earlier version kept. Tuning few people need is marked, not hidden.
         hidden = sorted(f"{section}.{key}" for section, keys in described.items() for key, found in keys.items()
                         if not found["shown"])
-        self.assertEqual(hidden, ["model.think_interval", "model.think_while_acting", "personal.about",
-                                  "personal.instructions"])
+        self.assertEqual(hidden, ["access.capabilities", "model.think_interval", "model.think_while_acting"])
         self.assertTrue(described["computer"]["vm_accel"]["advanced"])
         self.assertFalse(described["computer"]["mode"]["advanced"])

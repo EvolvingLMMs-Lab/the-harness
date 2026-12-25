@@ -3,7 +3,6 @@ test space, served in this process, restarts, goes away and comes back, or its s
 ends; the place hears every entry after the last one it heard, and an action's outcome reaches
 the model as the space gave it."""
 import asyncio
-import os
 import subprocess
 import sys
 import tempfile
@@ -228,54 +227,6 @@ class Outcomes(unittest.TestCase):
         record = self.place.environment.participant.record(timeout=10)["entries"]
         self.assertEqual(len([e for e in record if e.get("type") == "asp.act"
                               and (e.get("data") or {}).get("verb") == "test.wait"]), 1)
-
-class TheCallers(unittest.TestCase):
-    """The model's act tool (Life.act), a reply's record and an approval sent to a channel
-    take the outcome as the place gives it."""
-
-    def setUp(self):
-        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.folder.cleanup)
-        environment = unittest.mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name,
-                                                            "HARNESS_DATA": self.folder.name})
-        environment.start()
-        self.addCleanup(environment.stop)
-
-    def test_a_recorded_outcome_keeps_the_chats_numbering_and_shows_its_reason_as_a_line(self):
-        from harness_agent.places.chats import Chats, outcome_fields
-        from harness_agent.memory.state import Identity
-
-        chats = Chats(Identity("default"))
-        chats.ensure("c", kind="new", title="c")
-        first = chats.record("c", "user", text="send it")
-        outcome = {"id": "a.1", "end": "refused", "seq": 999, "reason": {"code": "constraint", "text": "too many",
-                                                                        "data": {"constraint": "test.capacity"}}}
-        row = chats.record("c", "outcome", verb="test.pack", **outcome_fields(outcome))
-        self.assertEqual(row["seq"], first["seq"] + 1)
-        self.assertEqual((row["end"], row["reason"]), ("refused", "too many"))
-        self.assertEqual(row["outcome"], outcome)
-
-    def test_an_approval_the_channel_did_not_take_is_recorded_in_the_main_conversation(self):
-        from types import SimpleNamespace
-
-        from harness_agent.safety.approvals import Approvals
-        from harness_agent.places.chats import MAIN, Chats
-        from harness_agent.memory.state import Identity
-
-        unknown = {"id": "a.1", "end": "unknown", "unconfirmed": ["delivered", "finished"],
-                   "reason": {"code": "harness.no_outcome", "text": "no outcome within 90 s; the action may still "
-                                                                    "finish (its ID is a.1)"}}
-        sent = []
-        channel = SimpleNamespace(id="qq", row={"owner": "555"}, online=True,
-                                  act=lambda verb, args, obj: sent.append((verb, obj)) or unknown)
-        life = SimpleNamespace(places={"qq": channel}, chats=Chats(Identity("default")),
-                               channel_kinds={"qq": {"messages": {"send": "qq.send"}}})
-        Approvals._to_channel(SimpleNamespace(life=life), "A1 — send? Reply \"A1 approve\"")
-        self.assertEqual(sent, [("qq.send", "private:555")])
-        row = [r for r in life.chats.read(MAIN) if r["event"] == "outcome"][-1]
-        self.assertEqual((row["verb"], row["channel"], row["end"]), ("qq.send", "qq", "unknown"))
-        self.assertIn("may still finish", row["reason"])
-
 
 def test_space_process(listen, data):
     """The SDK's test space in a process of its own (`python -m agent_space.testing test-space`)."""

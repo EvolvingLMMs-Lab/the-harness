@@ -111,7 +111,7 @@ class MainConversationTests(TalkCase):
         self.assertEqual(self.names(self.ada, f"/App/{PERSON}"), ["1"])
 
     def test_there_is_no_other_conversation_with_the_person(self):
-        for route in ("say", "steer", "dialogue"):
+        for route in ("say", "dialogue"):
             with self.subTest(route), self.assertRaises(Problem):
                 self.ask(route, text="hi", chat="chat-other")
         self.assertEqual(self.names(self.ada, "/App/chat"), [])
@@ -254,7 +254,7 @@ class AnyParticipantTests(TalkCase):
             self.assertTrue(until(lambda: name in self.names(self.ada, "/App/chat")))
             self.settled(self.ada)
             return [(one.path.replace(name, "WHO"), one.program, [(change.how, change.path.replace(name, "WHO")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App/chat")]
+                    for one in self.records(self.ada, after=last) if one.path.startswith("/App/chat") and one.program != "accounts"]
 
         person = programs(f"harness:{USER}", lambda: self.say("hi"))
         agent = programs("harness:bo", lambda: self.send(self.bo, "ada", "hi"))

@@ -1,5 +1,5 @@
 """Tests for unified Settings SSOT catalog, TUI parity, spending seconds accounting,
-and atomic New Identity creation with selective cloning and initial settings."""
+and atomic New Identity creation with initial settings."""
 
 import os
 from pathlib import Path
@@ -23,7 +23,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in pages if p["scope"] == "global"],
                          ["general", "model", "safety", "rules", "skills", "mcp", "packages", "about"])
         self.assertEqual([p["id"] for p in pages if p["scope"] == "identity"],
-                         ["profile", "access", "learned", "channels", "budget", "usage"])
+                         ["profile", "channels", "budget", "usage"])
 
         desc = core_settings.described()
         for section, keys in desc.items():
@@ -55,8 +55,7 @@ class SettingsCatalogSSOTTests(unittest.TestCase):
             rows = {row["name"]: row for row in tui_settings.settings_rows(desc, {}, lang=lang)}
             for section, key in (("approvals", "programs"),):
                 self.assertEqual(rows[f"{section}.{key}"]["hint"], desc[section][key]["hint"][lang])
-            for section, key in (("instructions", "root_markers"), ("computer", "browser_area"),
-                                 ("agent", "workspace_quota_mb"), ("limits", "max_steps")):
+            for section, key in (("instructions", "root_markers"), ("computer", "browser_area"), ("limits", "max_steps")):
                 row = rows[f"{section}.{key}"]
                 self.assertFalse(row["hint"])
                 self.assertEqual(row["placeholder"], desc[section][key]["placeholder"][lang])
@@ -141,60 +140,21 @@ class SpendingSecondsBugFixTests(unittest.TestCase):
 
 
 class AtomicIdentityCreationTests(unittest.TestCase):
-    def test_create_with_selective_clone_initial_settings_and_rollback(self):
+    def test_create_with_initial_settings_and_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "agents"
-            prev_home = os.environ.get("HARNESS_DATA_DIR")
-            os.environ["HARNESS_DATA_DIR"] = tmp
-            try:
-                src = state.Identity("base", root=root)
-                (src.directory / "SOUL.md").write_text("# Soul\nBase persona\n", encoding="utf-8")
-                src.remember("fav_lang", "Python", source="test", expected=src.memory()["revision"])
-
-                # Clone with memory=True + initial settings
-                created = state.create(
-                    "coder",
-                    display="Code Helper",
-                    source="base",
-                    root=root,
-                    clone={"persona": True, "skills": True, "memory": True},
-                    settings={"agent.model": "openai/gpt-5", "agent.stale_hours": 12.5,
-                              "agent.proactive": "learn_only"},
-                )
-                self.assertEqual(created.name, "Code Helper")
-                self.assertIn("Base persona", (created.directory / "SOUL.md").read_text(encoding="utf-8"))
-                self.assertIn("fav_lang", created.memory()["entries"])
-                eff = created.own()
-                self.assertEqual(eff["agent.model"], "openai/gpt-5")
-                self.assertEqual(eff["agent.stale_hours"], 12.5)
-                self.assertEqual(eff["agent.proactive"], "learn_only")
-                info = created.to_dict()
-                self.assertEqual(info["model"], "openai/gpt-5")
-                self.assertGreater(info["last_active"], 0)
-
-                # Clone with persona=False, memory=False + starter soul
-                fresh = state.create(
-                    "fresh",
-                    display="Fresh",
-                    source="base",
-                    root=root,
-                    clone={"persona": False, "skills": False, "memory": False},
-                    soul="Focus strictly on code review.",
-                )
-                self.assertNotIn("Base persona", (fresh.directory / "SOUL.md").read_text(encoding="utf-8"))
-                self.assertIn("Focus strictly on code review.", (fresh.directory / "SOUL.md").read_text(encoding="utf-8"))
-                self.assertNotIn("fav_lang", fresh.memory()["entries"])
-
-                # Invalid initial setting fails upfront and leaves no partial directory
-                with self.assertRaises(state.IdentityError):
-                    state.create("broken", root=root, settings={"agent.stale_hours": -5})
-                self.assertFalse((root / "broken").exists())
-                self.assertFalse((root / ".keys" / "broken.json").exists())
-            finally:
-                if prev_home is None:
-                    os.environ.pop("HARNESS_DATA_DIR", None)
-                else:
-                    os.environ["HARNESS_DATA_DIR"] = prev_home
+            created = state.create("coder", display="Code Helper", root=root, text="Focus strictly on code review.",
+                                   settings={"agent.model": "openai/gpt-5", "agent.reasoning_effort": "low"})
+            self.assertEqual((created.name, created.beginning()), ("Code Helper", "Focus strictly on code review."))
+            self.assertEqual(created.own(), {"agent.model": "openai/gpt-5", "agent.reasoning_effort": "low"})
+            info = created.to_dict()
+            self.assertEqual(info["model"], "openai/gpt-5")
+            self.assertGreater(info["last_active"], 0)
+            # Invalid initial setting fails upfront and leaves no partial directory
+            with self.assertRaises(state.IdentityError):
+                state.create("broken", root=root, settings={"agent.reasoning_effort": "sometimes"})
+            self.assertFalse((root / "broken").exists())
+            self.assertFalse((root / ".keys" / "broken.json").exists())
 
     def test_tui_pick_model_catalog_browsing_and_bilingual_goes_with(self) -> None:
         import asyncio

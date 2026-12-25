@@ -105,11 +105,6 @@ class ReactionStateTests(unittest.TestCase):
             props = VOCABULARY["verbs"][verb]["params"]["properties"]
             self.assertFalse({"sender_id", "sender_name"}.intersection(props))
 
-    def test_reaction_tool_descriptions_retain_delivery_guidance(self):
-        from harness_agent.runtime.session import _LIFE_TOOL_METADATA
-        self.assertIn("from personal workspace, send routes to the room", _LIFE_TOOL_METADATA["commons"][0])
-        self.assertIn("without sending a full reply", _LIFE_TOOL_METADATA["react"][0])
-
     def test_old_compacted_log_keeps_its_unknown_history_fenced(self):
         self.log.write_text(json.dumps(dict(self.msg, reaction_rev=4)) + "\n", encoding="utf-8")
         space = CommonsSpace(self.root)

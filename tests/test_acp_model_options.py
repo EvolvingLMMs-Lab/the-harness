@@ -183,7 +183,7 @@ class AgentConfigOptionsTests(unittest.TestCase):
 
         with patch.object(ext_host.os, "name", "nt"):
             self.assertEqual(ext_host._unwrap_windows_node_cmd(cmd), [str(node), str(js)])
-            with patch.object(ext_host.shutil, "which", return_value=str(cmd)):
+            with patch("shutil.which", return_value=str(cmd)):
                 self.assertEqual(
                     ext_host.command({"argv": [str(cmd), "acp"]}),
                     [str(node.resolve()), str(js.resolve()), "acp"],

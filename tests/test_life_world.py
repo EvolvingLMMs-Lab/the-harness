@@ -146,7 +146,6 @@ class OpeningTests(LifeWorldCase):
         # The folder may be there for the quota of the world's model, which is no object; the world itself is not.
         self.assertEqual([file.name for file in (life.identity.directory / "world").glob("*.db")], [])
         self.assertIsNone(life.world_view())
-        life.chats.close()
 
     def test_two_agents_have_two_worlds(self):
         ada, bo = self.life("ada"), self.life("bo")

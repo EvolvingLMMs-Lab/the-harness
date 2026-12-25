@@ -47,20 +47,16 @@ class RepeatLocalTimeTests(TestCase):
                 self.assertLess(before, expected.timestamp())
                 self.assertEqual((self.local(before).time(), self.local(following)), (first.time(), expected))
 
-    def test_week_and_day_snapshot_place_repeats_at_their_local_time(self):
+    def test_a_week_has_repeats_at_their_local_time(self):
         now = datetime(2026, 3, 9, 8, 30)
         first = datetime(2026, 3, 5, 9)
-        calendar = LifeCalendar(SimpleNamespace(clock=now.timestamp, paused_own=False, _world_onward=None,
-                                                activity=SimpleNamespace(shown=lambda *a: [])))
+        calendar = LifeCalendar(SimpleNamespace(clock=now.timestamp, paused=False, activity=SimpleNamespace(shown=lambda *a: [])))
         calendar._rows = [{"id": "1", "title": "stand-up", "at": first.timestamp(), "until": first.timestamp() + 900, "kind": "task",
                            "repeat": "daily", "by": "owner", "chat": "main", "note": "", "done": None}]
         week = calendar.week(start=datetime(2026, 3, 5).timestamp(), end=datetime(2026, 3, 12).timestamp())
         starts = [self.local(row["start"]) for row in week["entries"]]
         self.assertEqual([at.date().day for at in starts], [5, 6, 7, 8, 9, 10, 11])
         self.assertEqual({at.time() for at in starts}, {datetime(2026, 1, 1, 9).time()})
-        snapshot = calendar.slot_snapshot(now.timestamp())
-        self.assertEqual(self.local(snapshot["next_block"]["start"]), datetime(2026, 3, 9, 9))
-        self.assertEqual(snapshot["free_slot_minutes"], 30)
 
     def test_tomorrow_at_a_time_is_the_next_local_date(self):
         for now, expected in ((datetime(2026, 3, 7, 10), datetime(2026, 3, 8, 9)),

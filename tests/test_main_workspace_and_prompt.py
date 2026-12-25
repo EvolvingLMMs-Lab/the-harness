@@ -44,11 +44,10 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
         created = agent_state.create(
             "custom-bot",
             display="Custom Bot",
-            settings={"agent.workspace_path": str(custom_ws), "agent.workspace_quota_mb": 256},
+            settings={"agent.workspace_path": str(custom_ws)},
         )
         self.assertEqual(created.workspace_dir(create=False), custom_ws)
         self.assertTrue(custom_ws.is_dir())
-        self.assertEqual(created.workspace_quota_mb(), 256)
 
         # Reject relative path, identity runtime directory, ancestor containing identity dir, and internal subdirs.
         for bad in (
@@ -61,13 +60,8 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"expected rejection for {bad!r}"):
                 created.set_setting("workspace_path", bad)
 
-        # Host init settings extraction supports workspace_path and workspace_quota_mb.
-        extracted = agent_host._extract_init_settings({
-            "workspace_path": str(custom_ws),
-            "workspace_quota_mb": 0,
-        })
-        self.assertEqual(extracted["agent.workspace_path"], str(custom_ws))
-        self.assertEqual(extracted["agent.workspace_quota_mb"], 0)
+        self.assertEqual(agent_host._first_settings({"workspace_path": str(custom_ws)}), {"agent.workspace_path": str(custom_ws)})
+
 
 if __name__ == "__main__":
     unittest.main()

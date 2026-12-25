@@ -301,8 +301,8 @@ class HostAgentSettingsPruningAndValidationTests(unittest.TestCase):
         self.assertNotIn("agent.model_options", switched_plain["own"])
         self.assertEqual(switched_plain["values"]["agent.model_options"], {})
 
-        # _extract_init_settings accepts reasoning_effort and model_options
-        extracted = agent_host._extract_init_settings({
+        # _first_settings accepts reasoning_effort and model_options
+        extracted = agent_host._first_settings({
             "model": self.grok["id"],
             "reasoning_effort": "xhigh",
             "model_options": {"context": "500k"},

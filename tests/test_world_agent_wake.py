@@ -153,7 +153,7 @@ class CallTests(WakeCase):
         self.assertEqual(self.steps(last), [
             ("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
             ("/Agent", "trigger"), ("/Agent/blackboard", "read"), ("/Agent/memory", "record"), (FIRST + "/1", "trigger"),
-            ("/Agent", "write_facts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
+            ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
             ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), (FIRST + "/1", "read"), (FIRST, "insert"),
             (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete")])
         self.assertEqual(self.sent, [])

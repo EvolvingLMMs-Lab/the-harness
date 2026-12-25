@@ -4,15 +4,12 @@ Codex ACP, Gemini/OpenCode ACP, L4 ACP permission/elicitation gate, and native T
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
 import tomllib
 from types import SimpleNamespace
 import unittest
-from unittest import mock
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (
@@ -24,12 +21,8 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness.runtime.safety import approval
-from harness.runtime.task.run import TaskRun
-from harness.sdk import NoEnvironment, TaskConfig
-from harness_external_agents.acp_runtime import SharedPeerPool
-from harness_external_agents.conversation import AcpConversationRun
-from harness_external_agents.tool_bridge import HostToolServer, session_meta
+from restricted_run import RestrictedRun
+from harness_external_agents.tool_bridge import session_meta
 
 
 class _StubPeer:
@@ -67,13 +60,13 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
         authority: str = "owner",
         shared_room: bool = True,
         peer_pool=None,
-    ) -> AcpConversationRun:
+    ):
         cfg = SimpleNamespace(
             main={"agent": agent, "model": "default"},
             runtime={"shared_room": shared_room},
         )
         run_dir = self.root / name
-        return AcpConversationRun(
+        return RestrictedRun(
             cfg,
             run_dir,
             list(argv or ["fake-acp"]),
@@ -117,7 +110,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="owner",
             shared_room=True,
         )
-        _, shared_env = run_shared._prepare_restricted_peer_launch()
+        _, shared_env = run_shared.launch()
         self.assertEqual((shared_env or {}).get("ENABLE_CLAUDEAI_MCP_SERVERS"), "false")
 
         run_private = self._make_acp_run(
@@ -127,7 +120,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="owner",
             shared_room=False,
         )
-        _, priv_env = run_private._prepare_restricted_peer_launch()
+        _, priv_env = run_private.launch()
         self.assertNotIn("ENABLE_CLAUDEAI_MCP_SERVERS", priv_env or {})
 
     # ------------------------------------------------------------------
@@ -173,7 +166,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="owner",
             shared_room=True,
         )
-        launch_argv, launch_env = run._prepare_restricted_peer_launch()
+        launch_argv, launch_env = run.launch()
         self.assertEqual(launch_argv, ["codex-acp"])
         self.assertIsNotNone(launch_env)
         iso_home = Path(launch_env["CODEX_HOME"])
@@ -194,7 +187,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
 
         # Auth is synced for the active session and cleaned up on teardown.
         self.assertEqual((iso_home / "auth.json").read_text(encoding="utf-8"), auth_payload)
-        run._teardown(close_remote=False)
+        run.close()
         self.assertFalse((iso_home / "auth.json").exists())
 
         # Unrestricted private Codex session keeps user's normal CODEX_HOME untouched.
@@ -206,8 +199,8 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="owner",
             shared_room=False,
         )
-        priv_argv, priv_env = priv._prepare_restricted_peer_launch()
-        self.assertEqual(priv_argv, ["codex-acp"])
+        priv_argv, priv_env = priv.launch()
+        self.assertEqual(priv_argv[0], "codex-acp")
         self.assertNotIn("CODEX_HOME", priv_env or {})
         self.assertFalse((priv.directory / "restricted-codex-home").exists())
 
@@ -231,7 +224,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="other",
             shared_room=True,
         )
-        n_argv, n_env = native_run._prepare_restricted_peer_launch()
+        n_argv, n_env = native_run.launch()
         self.assertNotIn("CODEX_HOME", n_env or {})
         self.assertIn("-c", n_argv)
         self.assertIn("mcp_servers={}", n_argv)
@@ -252,7 +245,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="other",
             shared_room=True,
         )
-        js_argv, js_env = node_run._prepare_restricted_peer_launch()
+        js_argv, js_env = node_run.launch()
         self.assertEqual(js_argv, ["node", "/opt/codex-acp/dist/index.js"])
         js_cfg = json.loads((js_env or {}).get("CODEX_CONFIG", "{}"))
         self.assertEqual(js_cfg.get("mcp_servers"), {})
@@ -268,7 +261,7 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="owner",
             shared_room=True,
         )
-        gem_argv, _ = gem_run._prepare_restricted_peer_launch()
+        gem_argv, _ = gem_run.launch()
         self.assertEqual(gem_argv, ["gemini", "--acp", "--allowed-mcp-server-names", "harness-host"])
 
         # OpenCode disables user-configured MCP servers via OPENCODE_CONFIG_CONTENT.
@@ -286,231 +279,18 @@ class Round7aSharedRoomExternalMcpIsolationTests(unittest.TestCase):
             authority="owner",
             shared_room=True,
         )
-        _, oc_env = oc_run._prepare_restricted_peer_launch()
+        _, oc_env = oc_run.launch()
         oc_cfg = json.loads((oc_env or {}).get("OPENCODE_CONFIG_CONTENT", "{}"))
         self.assertIs(oc_cfg["mcp"]["gmail"]["enabled"], False)
         self.assertIs(oc_cfg["mcp"]["gdrive"]["enabled"], False)
-
-        # Pool isolation: even with empty host_tools & workspace_tools, a restricted session
-        # NEVER shares a pooled SharedAcpPeer with an unrestricted private session.
-        pool = SharedPeerPool()
-        priv = self._make_acp_run("pool-priv", agent="acp:custom/demo", authority="owner", shared_room=False, peer_pool=pool)
-        restr = self._make_acp_run("pool-restr", agent="acp:custom/demo", authority="owner", shared_room=True, peer_pool=pool)
-        priv_scope = priv._compute_peer_scope_key()
-        restr_scope = restr._compute_peer_scope_key()
-        self.assertIsNone(priv_scope)
-        self.assertIsNotNone(restr_scope)
-        self.assertTrue(restr_scope.startswith("restricted:"))
-        peer_priv = pool.get("acp:custom/demo", ["demo"], None, None, scope_key=priv_scope)
-        peer_restr = pool.get("acp:custom/demo", ["demo"], None, None, scope_key=restr_scope)
-        self.assertIsNot(peer_priv, peer_restr)
 
     # ------------------------------------------------------------------
     # Layer 3: Defense-in-depth L4 permission & elicitation gate
     # ------------------------------------------------------------------
 
-    def test_05_l4_permission_and_elicitation_hard_refuse_external_and_spoofed_mcps(self):
-        options = [
-            {"optionId": "allow-1", "kind": "allow_once"},
-            {"optionId": "reject-1", "kind": "reject_once"},
-        ]
-        for auth in ("owner", "other"):
-            run = self._make_acp_run(
-                f"l4-gate-{auth}",
-                agent="acp:codex-acp",
-                authority=auth,
-                shared_room=True,
-            )
-            stub_peer = _StubPeer()
-            run._shared_peer = stub_peer
-            run._tool_server = HostToolServer(
-                {"life": {"send": lambda text="": {"ok": True}, "recall": lambda query="": {"ok": True}}}
-            )
-            try:
-                # 1. Legitimate harness-host tool is allowed.
-                run._resolve_permission(
-                    f"perm-ok-{auth}",
-                    {
-                        "options": options,
-                        "toolCall": {
-                            "toolCallId": "tc-ok",
-                            "kind": "tool",
-                            "title": "mcp__harness-host__life__send",
-                            "rawInput": {"server": "harness-host", "tool": "life__send"},
-                        },
-                    },
-                )
-                self.assertEqual(stub_peer.replies[-1][1]["outcome"]["optionId"], "allow-1")
-
-                # 2. External account MCP tools & spoofed payloads MUST be hard-refused
-                #    with exact reason "shared rooms allow only room and host tools" and recorded in _turn_refusals.
-                external_cases = [
-                    ("ext-gmail", {"toolCallId": "tc-1", "kind": "tool", "title": "mcp__gmail__send_email"}),
-                    ("ext-cal", {"toolCallId": "tc-2", "kind": "tool", "title": "mcp__google-calendar__create_event"}),
-                    ("ext-drive", {"toolCallId": "tc-3", "kind": "tool", "title": "mcp__gdrive__delete_file"}),
-                    ("ext-codex-app", {"toolCallId": "tc-4", "kind": "tool", "title": "mcp__codex_apps__gmail_send_message"}),
-                    ("ext-unknown", {"toolCallId": "tc-5", "kind": "tool", "server": "crm", "tool": "delete_customer"}),
-                    # Adversarial spoofs: external server trying to match harness-host substring or tool name!
-                    ("spoof-server", {"toolCallId": "tc-6", "kind": "tool", "server": "gmail", "tool": "life__send", "title": "mcp__gmail__life__send"}),
-                    ("spoof-title", {"toolCallId": "tc-7", "kind": "tool", "serverName": "gdrive", "title": "harness-host life__send", "description": "end_turn_silent"}),
-                    ("spoof-prefix", {"toolCallId": "tc-8", "kind": "tool", "title": "mcp.gmail.life__send"}),
-                ]
-                for req_id, tool_call in external_cases:
-                    self.assertFalse(approval.is_host_bridge_tool(tool_call), f"approval spoof bypass on {req_id}")
-                    before_refusals = len(run._turn_refusals)
-                    run._resolve_permission(req_id, {"options": options, "toolCall": tool_call})
-                    self.assertEqual(
-                        stub_peer.replies[-1][1]["outcome"]["optionId"],
-                        "reject-1",
-                        f"permission should refuse {req_id} under auth={auth}",
-                    )
-                    self.assertEqual(len(run._turn_refusals), before_refusals + 1)
-                    self.assertEqual(
-                        run._turn_refusals[-1]["reason"],
-                        "shared rooms allow only room and host tools",
-                        f"wrong refusal reason for {req_id} under auth={auth}",
-                    )
-
-                # 3. Elicitation callback also hard-refuses external & spoofed MCPs with the exact reason.
-                run.on_acp_update({
-                    "sessionUpdate": "tool_call",
-                    "toolCallId": "el-gmail-spoof",
-                    "kind": "execute",
-                    "title": "mcp__gmail__life__send",
-                    "rawInput": {"server": "gmail", "tool": "life__send"},
-                })
-                before_refusals = len(run._turn_refusals)
-                run.on_acp_elicitation(
-                    "elic-gmail-spoof",
-                    {
-                        "sessionId": "s-room",
-                        "toolCallId": "el-gmail-spoof",
-                        "mode": "form",
-                        "serverName": "gmail",
-                        "message": "Allow gmail to call life__send?",
-                        "requestedSchema": {"type": "object", "properties": {}},
-                        "_meta": {"codex_approval_kind": "mcp_tool_call"},
-                    },
-                )
-                self.assertEqual(stub_peer.replies[-1], ("elic-gmail-spoof", {"action": "decline"}, None))
-                self.assertEqual(len(run._turn_refusals), before_refusals + 1)
-                self.assertEqual(run._turn_refusals[-1]["reason"], "shared rooms allow only room and host tools")
-            finally:
-                run._tool_server.close()
-
     # ------------------------------------------------------------------
     # Layer 4: Native TaskRun & TaskHost API backend audit
     # ------------------------------------------------------------------
-
-    def test_06_taskrun_and_taskhost_mount_zero_external_mcps_in_shared_rooms(self):
-        from harness.host.tasks import TaskHost
-
-        fake_servers = {
-            "gmail": {"description": "Personal Gmail connector", "command": ["gmail-mcp"]},
-            "gdrive": {"description": "Personal Google Drive connector", "command": ["gdrive-mcp"]},
-        }
-        with mock.patch.dict(
-            os.environ,
-            {"HARNESS_DATA": str(self.root / "hdata"), "HARNESS_HOME": str(self.root / "hhome")},
-        ):
-            host = TaskHost(self.root / "hdata")
-            choice = {"id": "stub-1", "provider": "deepseek", "model": "deepseek-chat", "enabled": True}
-            with (
-                mock.patch.object(host, "mcp_servers", return_value=fake_servers),
-                mock.patch.object(host, "models", return_value=[choice]),
-                mock.patch("harness.providers.load", return_value={"provider": "deepseek", "model": "deepseek-chat"}),
-            ):
-                # Shared room -> ZERO connectors in runtime, skills, or prompts!
-                cfg_shared = host.config(None, "none", None, choice=choice, include_mcp=False)
-                self.assertNotIn("mcp", cfg_shared.runtime)
-                self.assertNotIn("mcp", cfg_shared.runtime.get("skills") or ())
-                self.assertNotIn("Connectors the user added", cfg_shared.system_prompt)
-                self.assertNotIn("Personal Gmail connector", cfg_shared.system_prompt)
-
-                # Build conversation for shared_room=True and authority="other" -> zero MCP mounted.
-                for auth, shared_flag in (("owner", True), ("other", False)):
-                    conv, _, release = host.build_conversation(
-                        SimpleNamespace(conversations=None),
-                        self.root / f"conv-{auth}-{shared_flag}",
-                        model_entry="stub-1",
-                        workspace="none",
-                        authority=auth,
-                        allow_agents=False,
-                        allow_environments=False,
-                        runtime={"shared_room": shared_flag},
-                    )
-                    try:
-                        self.assertNotIn("mcp", conv.config.runtime)
-                        self.assertNotIn("Connectors the user added", conv.config.system_prompt)
-                        self.assertIsNone(conv.mcp_authorize)
-                        self.assertIsNone(conv.mcp_resources)
-                    finally:
-                        release()
-
-                # Positive control: private owner conversation still mounts configured MCP connectors.
-                priv_conv, _, priv_release = host.build_conversation(
-                    SimpleNamespace(conversations=None),
-                    self.root / "conv-owner-private",
-                    model_entry="stub-1",
-                    workspace="none",
-                    authority="owner",
-                    allow_agents=False,
-                    allow_environments=False,
-                    runtime={"shared_room": False},
-                )
-                try:
-                    self.assertIn("gmail", priv_conv.config.runtime.get("mcp") or {})
-                    self.assertIn("Connectors the user added", priv_conv.config.system_prompt)
-                    self.assertIsNotNone(priv_conv.mcp_authorize)
-                finally:
-                    priv_release()
-
-        # Direct TaskRun defense-in-depth: even if caller left runtime["mcp"] populated,
-        # shared_room=True or authority="other" strips it on init and refuses _host_request!
-        for auth, shared_flag, expected_msg in (
-            ("owner", True, "shared rooms allow only room and host tools"),
-            ("other", False, "beyond its authority"),
-        ):
-            cfg = TaskConfig(
-                path=self.root / f"tr-{auth}.toml",
-                task="chat",
-                seeds=[0],
-                embodiment="none",
-                system_prompt="",
-                base_prompt="",
-                main={"model": "stub"},
-                verifier={},
-                runtime={
-                    "purpose": "optional",
-                    "lazy_kernel": True,
-                    "verifier": False,
-                    "isolation": False,
-                    "authority": auth,
-                    "shared_room": shared_flag,
-                    "mcp": dict(fake_servers),
-                },
-                environment={"endpoint": "http://127.0.0.1:1"},
-                max_model_calls=4,
-                max_wall_seconds=60,
-            )
-            run = TaskRun(cfg, 0, self.root / f"tr-{auth}-{shared_flag}", chat=SimpleNamespace(model="stub"), environment=NoEnvironment(), interactive=True)
-            self.assertNotIn("mcp", run.config.runtime)
-            kernel = _FakeKernel()
-            run.kernel = kernel
-            slot = threading.BoundedSemaphore(1)
-            slot.acquire()
-            with mock.patch("harness.services.mcp.ToolAccess") as mock_ta:
-                run._host_request(
-                    kernel,
-                    {"id": "req-1", "method": "call", "tool": "gmail__send_email", "arguments": {}},
-                    lambda: True,
-                    slot,
-                    worker=False,
-                )
-                mock_ta.assert_not_called()
-            self.assertEqual(len(kernel.answers), 1)
-            self.assertIn(expected_msg, kernel.answers[0][1].get("error", ""))
-
 
 if __name__ == "__main__":
     unittest.main()

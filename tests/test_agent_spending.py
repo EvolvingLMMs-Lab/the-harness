@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
 import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -19,7 +18,6 @@ from harness.runtime.decision.model import ChatModel, ChatReply, ScriptedChat
 from harness.runtime.decision.thoughts import Thought
 from harness.spending import Account, SpendingLimit
 from harness_agent.memory import state
-from harness_agent.runtime.session import Session
 from harness_agent.world import Model, open_model
 
 
@@ -153,29 +151,3 @@ class ConversationTests(TestCase):
         self.assertEqual(meta["identity"], "work")
         self.assertEqual(spent["calls"], 1)
         self.assertEqual(spent["by_source"][0]["kind"], "task")
-
-
-class DialogueTests(TestCase):
-    def test_the_dialogue_stops_calling_the_model_at_the_limit(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, \
-                mock.patch.dict(os.environ, {"HARNESS_DATA": str(Path(root) / "data"), "HARNESS_HOME": str(Path(root) / "home")}):
-            identity = state.create("work", root=Path(root) / "agents")
-            world_model = open_model(identity, clock=time.time)
-            world_model.change(limit=1.0)
-            chat = Counting(["hi"] * 3, usage={"cost_usd": 0.6}, provider="openrouter")
-            session = Session(identity, chat)
-            try:
-                self.assertEqual(session.turn("hello"), "hi")  # the call that uses the quota up finishes
-                with self.assertRaisesRegex(SpendingLimit, "quota is used up"):
-                    session.turn("again")
-                self.assertEqual(chat.asked, 1)
-                self.assertEqual(identity.account().day()["by_source"], [
-                    {"kind": "chat", "id": session.id, "whose": "owner", "cost_usd": 0.6, "calls": 1}])
-                world_model.change(fill=True)
-            finally:
-                session.close()
-            resumed = Session(identity, chat, session=session.id)
-            try:
-                self.assertEqual(resumed.turn("now?"), "hi")
-            finally:
-                resumed.close()

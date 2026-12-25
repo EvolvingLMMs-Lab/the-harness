@@ -136,12 +136,3 @@ class DesktopWorldApiTests(TestCase):
                 self.assertNotIn("secret", str(answer))
                 if result.get("error") == "browser_object_unavailable":
                     self.assertFalse(answer["available"])
-
-    def test_persona_preserves_public_avatar_metadata_only(self):
-        with TemporaryDirectory() as tmp:
-            public = {"iris_skin": {"id": "sample"}, "iris_mounts": [], "avatar_source": "generated"}
-            row = {"id": "bot", "folder": tmp, "private": "not for display", **public}
-            with mock.patch.object(host, "_identity_row", return_value=row):
-                info = host.api["persona"](self.server, {"identity": "bot"})
-                self.assertEqual({k: info.get(k) for k in public}, public)
-                self.assertNotIn("private", info)

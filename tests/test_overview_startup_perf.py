@@ -245,14 +245,13 @@ class OverviewOptimizationTests(unittest.TestCase):
     def test_overview_monkeypatch_bypasses_git_cache(self):
         ident = Identity("default")
         life = Life(ident)
-        chat = life.chats.new("Patch test")
         server = SimpleNamespace(
             background={"agent": SimpleNamespace(life=lambda ident_id=None: life)},
             conversations=SimpleNamespace(sessions=lambda: []),
         )
         custom = {"is_git": True, "branch": "patched-br", "dirty_count": 7, "diff_added": 11, "diff_removed": 3}
         with mock.patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(ident.directory)}),                 mock.patch.object(app_host, "_place_folder", return_value=ident.directory),                 mock.patch.object(overview_mod, "_git_info", return_value=custom),                 mock.patch.object(overview_mod, "_cached_prs", return_value=[]):
-            snap = overview_mod.overview(server, {"identity": "default", "chat": chat})
+            snap = overview_mod.overview(server, {"identity": "default"})
         self.assertFalse(snap["git_pending"])
         self.assertEqual(snap["workspace"]["branch"], "patched-br")
         self.assertEqual(snap["workspace"]["dirty_count"], 7)
@@ -330,7 +329,6 @@ class OverviewOptimizationTests(unittest.TestCase):
 
         ident = Identity("default")
         life = Life(ident)
-        chat = life.chats.new("Refresh param test")
         server = SimpleNamespace(
             background={"agent": SimpleNamespace(life=lambda ident_id=None: life)},
             conversations=SimpleNamespace(sessions=lambda: []),
@@ -353,20 +351,20 @@ class OverviewOptimizationTests(unittest.TestCase):
                 mock.patch.object(app_host, "_place_folder", return_value=folder), \
                 mock.patch.object(overview_mod, "_fetch_prs_sync", return_value=[{"number": 294, "title": "new", "state": "OPEN"}]) as pr_mock:
             # Normal call hits warm cache
-            snap1 = overview_mod.overview(server, {"identity": "default", "chat": chat})
+            snap1 = overview_mod.overview(server, {"identity": "default"})
             self.assertFalse(snap1["pull_requests_pending"])
             self.assertEqual([p["number"] for p in snap1["pull_requests"]], [293])
             pr_mock.assert_not_called()
 
             # Explicit refresh=1 bypasses TTL and marks pull_requests_pending=True
-            snap2 = overview_mod.overview(server, {"identity": "default", "chat": chat, "refresh": "1"})
+            snap2 = overview_mod.overview(server, {"identity": "default", "refresh": "1"})
             self.assertTrue(snap2["pull_requests_pending"])
 
             # Follow-up normal poll receives updated PR list with pending=False
             deadline = time.monotonic() + 2.0
             snap3 = snap2
             while time.monotonic() < deadline:
-                snap3 = overview_mod.overview(server, {"identity": "default", "chat": chat})
+                snap3 = overview_mod.overview(server, {"identity": "default"})
                 if not snap3["pull_requests_pending"] and [p["number"] for p in snap3["pull_requests"]] == [294]:
                     break
                 time.sleep(0.02)

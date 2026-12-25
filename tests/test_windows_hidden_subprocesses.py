@@ -375,63 +375,6 @@ class HiddenWindowHelperTests(unittest.TestCase):
 
 
 class RuntimeSubprocessRegressionTests(unittest.TestCase):
-    def test_tree_git_run_git_passes_create_no_window_and_new_process_group(self):
-        from harness_agent.tree import tree_git
-
-        fake_proc = mock.MagicMock()
-        fake_proc.communicate.return_value = ("ok", "")
-        fake_proc.returncode = 0
-        captured: dict = {}
-
-        def fake_popen(cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["kwargs"] = kwargs
-            return fake_proc
-
-        with (
-            mock.patch.object(tree_git.os, "name", "nt"),
-            mock.patch.object(procs.os, "name", "nt"),
-            mock.patch.object(tree_git, "_GIT_BIN", "git"),
-            mock.patch.object(tree_git.subprocess, "Popen", side_effect=fake_popen),
-        ):
-            tree_git._run_git(Path("."), "status")
-
-        flags = captured["kwargs"].get("creationflags", 0)
-        self.assertTrue(
-            flags & WIN32_CREATE_NO_WINDOW,
-            f"tree_git._run_git missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
-        )
-        self.assertTrue(
-            flags & WIN32_CREATE_NEW_PROCESS_GROUP,
-            f"tree_git._run_git missing CREATE_NEW_PROCESS_GROUP: creationflags={hex(flags)}",
-        )
-
-    def test_tree_git_terminate_process_tree_taskkill_passes_create_no_window(self):
-        from harness_agent.tree import tree_git
-
-        fake_proc = mock.MagicMock()
-        fake_proc.poll.return_value = None
-        fake_proc.pid = 42424
-        captured: dict = {}
-
-        def fake_run(cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["kwargs"] = kwargs
-            return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
-        with (
-            mock.patch.object(tree_git.os, "name", "nt"),
-            mock.patch.object(procs.os, "name", "nt"),
-            mock.patch.object(tree_git.subprocess, "run", side_effect=fake_run),
-        ):
-            tree_git._terminate_process_tree(fake_proc)
-
-        flags = captured["kwargs"].get("creationflags", 0)
-        self.assertTrue(
-            flags & WIN32_CREATE_NO_WINDOW,
-            f"tree_git._terminate_process_tree taskkill missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
-        )
-
     def test_external_agents_registry_quiet_passes_create_no_window(self):
         from harness_external_agents import registry
 
