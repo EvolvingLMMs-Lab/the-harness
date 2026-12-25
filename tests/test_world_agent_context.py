@@ -74,12 +74,24 @@ class ContextCase(WakeCase):
         return next(iter(self.stand_in.asked[before:]), None)
 
     def many_records(self, count, one):
+        """So many records like this one, as if they had come one after another."""
         with mock.patch("os.fsync"), self.w._changing():
             obj = self.w.resolve("/Agent/memory")
             own = self.w.content(obj)
             for number in range(own["records"] + 1, own["records"] + count + 1):
                 self.w._create(obj, str(number), one | {"time": self.world_clock.now})
+                own["about"] += memory._line(number, memory._paths_of(memory.in_brief(one)))
             self.w._change(obj, own | {"records": own["records"] + count})
+
+    def as_earlier(self):
+        """The memory as it was when it did not have what each record is about."""
+        with self.w._changing():
+            obj = self.w.resolve("/Agent/memory")
+            self.w._change(obj, {name: value for name, value in self.w.content(obj).items() if name != "about"})
+
+    def reads(self, after):
+        """How many records were read since an execution."""
+        return sum(one.program == "read" and one.path.startswith("/Agent/memory/") for one in self.w.executions(after))
 
 
 class EventTests(ContextCase):
@@ -327,6 +339,93 @@ class RecordTests(ContextCase):
         self.many_records(memory.FOUND + 5, about)
         numbers = [int(one["record"].rpartition("/")[2]) for one in records_in(self.says("hi"))]
         self.assertEqual(numbers, list(range(memory.FOUND + 5, 5, -1)))
+
+
+class AboutTests(ContextCase):
+    """What each record is about is kept by the memory, so only those that are found are read."""
+
+    def scanned(self, **asked):
+        """The records about something, the latest first, found by looking at the content of every one."""
+        about, found, creations = set(), [], [one for one in self.w.executions(object=self.w.resolve("/Agent/memory"), program="create")]
+        wakes = {one.result: next(self.w.executions(one.cause.number - 1)).arguments["record"] for one in creations if one.cause.program == "wake"}
+        for number in range(1, self.content("/Agent/memory")["records"] + 1):
+            path, record = f"/Agent/memory/{number}", self.content(f"/Agent/memory/{number}")
+            if "text" in record:
+                holds = wakes.get(path) in about
+            else:
+                cause, result = record["situation"]["items"][record["situation"]["cause"]], record["result"] or {}
+                paths = [cause["object"], *(path for one in result.get("changed_by", ()) for how in ("created", "changed", "removed") for path in one.get(how, ()))]
+                holds = cause["what"] == asked.get("cause") or any(
+                    path == one or (path or "").startswith(one + "/") for path in paths for one in asked.get("objects", ()))
+            if holds:
+                about.add(path)
+                found.insert(0, path)
+        return found
+
+    def find(self, **asked):
+        return [one["record"] for one in self.do("/Agent/memory", "find", limit=100, **asked)["records"]]
+
+    def test_a_find_leaves_as_many_executions_however_large_the_memory_is(self):
+        self.says("I like tea", ADA, call("/Agent/memory", "create", text="Ada likes tea"), call("/App/chat", "send", participant=ADA, content={"text": "so do I"}))
+        counts = []
+        for more in (3000, 10_000):
+            self.many_records(more, RecordTests.OTHER)
+            before = self.last()
+            found = self.find(objects=[CHAT])
+            counts.append(self.last() - before)
+            self.assertEqual(found, self.scanned(objects=[CHAT]))
+            self.assertEqual(found, ["/Agent/memory/2", "/Agent/memory/1"])
+        self.assertEqual(counts, [3, 3])  # `find` itself, and the records it gives
+        before = self.last()
+        self.assertEqual([one["record"] for one in records_in(self.says("me again"))], found)
+        self.assertLess(self.reads(before), 10)
+
+    def test_what_is_found_is_what_looking_at_every_record_finds(self):
+        with self.w._changing():
+            self.w._create(self.w.resolve("/App/probe"), "tea\u2028 \n5 [", {})
+        odd = "/App/probe/tea\u2028 \n5 ["
+        self.says("hi", ADA, call("/Agent/memory", "create", text="of Ada"), call("/App/chat", "send", participant=BOB, content={"text": "hello"}))
+        self.says("hi", BOB, call("/Agent/memory", "create", text="of Bob"))
+        self.clock_event(call("/App/chat", "send", participant=ADA, content={"text": "good morning"}), call("/Agent/memory", "create", text="of the time"))
+        self.enters("probe", "a", object=odd)
+        self.says("again")
+        for asked in ({"objects": [CHAT]}, {"objects": [f"{CHAT}/1"]}, {"objects": ["/App/chat/test:bob"]}, {"objects": ["/App/chat"]}, {"objects": ["/App/chat/test"]},
+                      {"objects": [odd]}, {"objects": ["/App/probe", f"{CHAT}/2"]}, {"cause": CLOCK_EVENT}, {"cause": "external event chat/message"}):
+            with self.subTest(asked):
+                expected = self.scanned(**asked)
+                self.assertEqual(self.find(**asked), expected)
+                self.assertEqual([number for number in self.find(**asked, before=5)], [path for path in expected if int(path.rpartition("/")[2]) < 5])
+        self.assertEqual(self.find(objects=["/App/chat/test"]), [])
+        self.assertEqual(len(self.find(objects=[odd])), 1)
+
+    def test_a_memory_that_does_not_have_it_yet(self):
+        self.says("I like tea", ADA, call("/Agent/memory", "create", text="Ada likes tea"))
+        self.says("hi", BOB)
+        self.many_records(500, RecordTests.OTHER)
+        whole = self.content("/Agent/memory")["about"]
+        expected = ["/Agent/memory/2", "/Agent/memory/1"]
+        self.as_earlier()
+        self.assertEqual(self.w.given_by("/Agent/memory", "find", {"objects": [CHAT]})["records"][0]["record"], expected[0])  # also for one that only reads
+        self.assertNotIn("about", self.content("/Agent/memory"))
+        for looked_at_all in (True, False):
+            before = self.last()
+            given = self.says("me again", ADA, call("/App/probe", "ok", n=1))
+            self.assertEqual([one["record"] for one in records_in(given)], expected)
+            self.assertEqual(self.reads(before) > 500, looked_at_all)
+            expected = [self.ended[-1].record, *expected]
+        self.assertTrue(self.content("/Agent/memory")["about"].startswith(whole))
+
+    def test_a_result_is_there_at_once(self):
+        self.enters("probe", "a", object="/App/probe")
+        self.assertEqual(self.find(objects=[CHAT]), [])
+        self.clock_event(call("/App/chat", "send", participant=ADA, content={"text": "good morning"}))
+        self.assertEqual(self.find(objects=[CHAT]), [self.ended[-1].record])
+        self.add(leaf("ok", 0, happens("b")) | {"action": {"kind": "call"} | call("/App/chat", "send", participant=ADA, content={"text": "by a node"})}, position=0)
+        self.happen("b")
+        self.settled()
+        self.assertEqual(self.find(objects=[f"{CHAT}/2"]), self.scanned(objects=[f"{CHAT}/2"]))
+        self.assertEqual(len(self.find(objects=[f"{CHAT}/2"])), 1)
+        self.assertEqual(self.content("/Agent/memory")["about"].count("\n"), self.content("/Agent/memory")["records"])
 
 
 class TogetherTests(ContextCase):

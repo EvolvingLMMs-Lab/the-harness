@@ -142,6 +142,7 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         me.call(arguments["node"], "settle", {"due": due})
         result = result | {"due": due}
     me.call(arguments["record"], "complete", {"result": result})
+    me.call(memory.NAME, "record", {"completed": arguments["record"]})
     if str(number) in me.content()[CONTEXTS] and me.execution()["cause"]["program"] == WAKE:
         me.change(context.drop(me.content(), number))
     return {"grown": grown, "due": result.get("due")}
