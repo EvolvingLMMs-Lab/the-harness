@@ -6,6 +6,7 @@ from __future__ import annotations
 import inspect
 import itertools
 import os
+import stat
 import random
 import sys
 import tempfile
@@ -370,7 +371,7 @@ class WorkDirectoryTests(WorldCase):
         out = self.made(self.w, work, "out")
         execute(self.w, out, "create", {"name": "a b.bin", "data": b"\r\n\x00"})
         self.assertEqual((self.dir / "out" / "a b.bin").read_bytes(), b"\r\n\x00")
-        os.chmod(self.dir / "out" / "a b.bin", 0o444)
+        os.chmod(self.dir / "out" / "a b.bin", stat.S_IREAD)
         execute(self.w, out, "remove", {"name": "a b.bin"})
         self.assertEqual(list((self.dir / "out").iterdir()), [])
         execute(self.w, work, "remove", {"name": "src"})
