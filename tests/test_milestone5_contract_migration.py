@@ -200,7 +200,7 @@ class ContractMigrationTests(unittest.TestCase):
         moved_on = {**_gated_generation(), MAINT: new_maint, PROBE: new_probe}
         # A leaf the gate is told to treat as an untouched builtin that answers idle ticks.
         Tree(ident).add("idle_fallback_sim", do={"nothing": True}, about="stand-in builtin idle absorber",
-                        when={"all": [{"event": "world.idle"}, {"fact": "unread_world_changes", "lte": 0}]},
+                        when={"all": [{"event": "world.idle"}, {"fact": "has_pending_work", "is": False}]},
                         parent="paced_own", authority="own")
         builtin = frozenset(migration.SEED_NODE_NAMES) | {"idle_fallback_sim"}
         with mock.patch.dict(migration._CANONICAL_ALL_BY_NAME, moved_on), \
@@ -372,8 +372,8 @@ class ContractMigrationTests(unittest.TestCase):
     def test_a_target_that_takes_events_from_learned_leaves_or_the_fallback_is_refused(self) -> None:
         ident = self._resident_on_the_gated_generation("m5-preempt")
         tree = Tree(ident)
-        tree.add("learned_idle_quiet", when={"all": [{"event": "world.idle"}, {"fact": "unread_world_changes", "lte": 0}]},
-                 do={"nothing": True}, about="learned: an idle tick with nothing unread needs no wake",
+        tree.add("learned_idle_quiet", when={"all": [{"event": "world.idle"}, {"fact": "has_pending_work", "is": False}]},
+                 do={"nothing": True}, about="learned: an idle tick with nothing pending needs no wake",
                  parent="paced_own", authority="own")
         tree.add("learned_changed_quiet", when={"event": "world.changed"}, do={"nothing": True},
                  about="learned: this kind of change needs no wake", parent="paced_own", authority="own")
@@ -422,7 +422,7 @@ class ContractMigrationTests(unittest.TestCase):
     def test_idle_leaves_moved_under_a_new_selector_behind_the_resident_leaves_upgrade(self) -> None:
         ident = self._resident_on_the_gated_generation("m5-rehome")
         tree = Tree(ident)
-        tree.add("learned_idle_quiet", when={"all": [{"event": "world.idle"}, {"fact": "unread_world_changes", "lte": 0}]},
+        tree.add("learned_idle_quiet", when={"all": [{"event": "world.idle"}, {"fact": "has_pending_work", "is": False}]},
                  do={"nothing": True}, about="learned idle absorber", parent="paced_own", authority="own")
         tree.add("custom_world_quiet", when={"event": "world.custom"}, do={"nothing": True},
                  about="agent-grown absorber inside the group", parent=GROUP, authority="own")

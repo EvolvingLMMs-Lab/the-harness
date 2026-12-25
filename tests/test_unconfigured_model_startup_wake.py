@@ -342,6 +342,7 @@ class TestUnconfiguredModelStartupWake(unittest.TestCase):
             stub = _RecordingChat("qwen3:8b", "ollama", on_call=called)
             life2.runner_factory = None
             life2.model_factory = lambda *_a, **_kw: stub
+            life2.blank_llm_fn = lambda *_a, **_k: ""   # growth after the wake asks a model of its own
             try:
                 life2.start()
                 self.assertTrue(called.wait(timeout=5.0))
@@ -381,6 +382,7 @@ class TestUnconfiguredModelStartupWake(unittest.TestCase):
             stub3 = _RecordingChat("qwen3:8b", "ollama", on_call=called3)
             life3.runner_factory = None
             life3.model_factory = lambda *_a, **_kw: stub3
+            life3.blank_llm_fn = lambda *_a, **_k: ""   # growth after the wake asks a model of its own
             try:
                 life3.start()
                 self.assertTrue(called3.wait(timeout=5.0))

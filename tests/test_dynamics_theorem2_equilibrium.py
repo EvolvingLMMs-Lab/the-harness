@@ -1,4 +1,4 @@
-"""Theorem 2 contracts: frozen model, one reward, and the wake-rate equilibrium `(lambda, gamma)`.
+"""Theorem 2 contracts: frozen model and the wake-rate equilibrium `(lambda, gamma)`.
 
 (a) Between events the closed form of `(lambda(t), gamma(t))` equals a fine-step RK4 integration of
     the projected dynamics (`gamma` kept in `[gamma_min, gamma_max]`, leaving a bound the instant
@@ -13,7 +13,7 @@
     zero and branches lifted by open-loop tension cannot walk through a saturated gate.
 (c) Enlarging `S` keeps `lambda` at `lambda*`, lowers `gamma*`, and moves exactly the absorbed
     passive wake rate over to active branches.
-(d) `c(lambda)` is strictly increasing inside `(0, 1)`; `r = y - c(lambda)` keeps its sign.
+(d) `c(lambda)` is strictly increasing inside `(0, 1)`.
 (e) The event-level process (wakes drawn from the same field, `lambda` jumping by `1/tau`) stays
     bounded and its long-run wake rate settles on `lambda*`; the state survives a reload and old
     call forms keep their behaviour.
@@ -43,7 +43,6 @@ for _p in (
 
 from harness_agent.tree.dynamics import (  # noqa: E402
     DEFAULT_AIMD_BETA,
-    DEFAULT_COST_MIN,
     DEFAULT_SERIAL_CAPACITY_RATE,
     DEFAULT_TAU_WAKE_RATE,
     DEFAULT_THRESHOLD_GAIN,
@@ -378,42 +377,6 @@ class CostAndRewardTests(TestCase):
             prev_mu = c_mu
         self.assertGreater(wake_cost(LSTAR, capacity=LSTAR), wake_cost(LSTAR, capacity=10.0 * LSTAR))
 
-    def test_reward_sign_invariants_and_cost_follows_the_wake_rate(self):
-        dyn = CognitiveDynamics(path=None, capacity_rate=LSTAR)
-        t = 5_000.0
-        last_cost = None
-        for k in range(40):
-            state = dyn.record_wake(t, woke=True, persist=False)
-            self.assertAlmostEqual(dyn.marginal_cost(t), state["cost"], places=15)
-            self.assertLess(dyn.net_reward(0, now=t), 0.0)
-            self.assertGreater(dyn.net_reward(1, now=t), 0.0)
-            self.assertAlmostEqual(dyn.net_reward(1, now=t) - dyn.net_reward(0, now=t), 1.0, places=12)
-            if last_cost is not None:
-                self.assertGreater(state["cost"], last_cost)
-            last_cost = state["cost"]
-            t += 20.0
-        # Resting lowers the rate, hence the cost, hence a redundant wake costs less afterwards.
-        busy = dyn.net_reward(0, now=t)
-        rested = dyn.net_reward(0, now=t + 6.0 * 3600.0)
-        self.assertGreater(rested, busy)
-        self.assertLess(rested, 0.0)
-
-    def test_reinforce_chain_accepts_the_chain_form_and_the_legacy_form(self):
-        a = CognitiveDynamics(path=None)
-        b = CognitiveDynamics(path=None)
-        new = a.reinforce_chain(["leaf", "near", "far"], reward=-0.6, now=100.0, persist=False)
-        old = b.reinforce_chain("leaf", ("near", "far"), net_value=-0.6, now=100.0, persist=False)
-        self.assertEqual(set(new), {"leaf", "near", "far"})
-        self.assertAlmostEqual(new["leaf"], old["target_weight"], places=12)
-        self.assertAlmostEqual(new["near"], old["precursors"]["near"], places=12)
-        self.assertAlmostEqual(new["far"], old["precursors"]["far"], places=12)
-        self.assertLess(new["leaf"], new["near"])
-        self.assertLess(new["near"], new["far"])
-        self.assertEqual(a.reinforce_chain([], reward=1.0, now=1.0, persist=False), {})
-        with self.assertRaises(TypeError):
-            a.reinforce_chain(["leaf"], now=1.0, persist=False)
-
-
 class EventLevelProcessTests(TestCase):
     def _run(self, pop: list[dict], *, hours: float, seed: int, lam0: float, gam0: float):
         """Opportunities arrive as a Poisson stream per branch; one passes with the same logistic
@@ -576,9 +539,8 @@ class GateBoundTests(TestCase):
             drive = dyn.gate_drive(node, now=at, loops=loops, precise=True)
             worst = max(worst, drive)
             self.assertLessEqual(drive, GATE_DRIVE_SUPREMUM + 1e-12, (name, drive))
-        # repeated maximal reward cannot push a weight, and with it the drive, past the bound
-        for k in range(200):
-            dyn.reinforce_chain(["habit"], reward=1.5, now=now + k, persist=False)
+        # no weight, and with it no drive, can be set past the bound
+        dyn.set_slow_weight("habit", 50.0, now=now, persist=False)
         strong = {"name": "habit", "tags": ["world"]}
         flood = [{"status": "active", "created_at": now - 1e7, "salience": 100.0, "tau_seconds": 60.0,
                   "tags": ["world"]}]
@@ -588,8 +550,7 @@ class GateBoundTests(TestCase):
         self.assertAlmostEqual(top, GATE_DRIVE_SUPREMUM, places=9)
         self.assertGreater(worst, 0.9 * GATE_DRIVE_SUPREMUM)
         shut = _anchored(5.0 * LSTAR, G_HI, now)
-        for k in range(200):
-            shut.reinforce_chain(["habit"], reward=1.5, now=now + k, persist=False)
+        shut.set_slow_weight("habit", 50.0, now=now, persist=False)
         self.assertLess(shut.gate_drive(strong, now=now + 300.0, loops=flood, precise=True), shut.wake_threshold(now + 300.0))
 
     def test_tension_lifted_branches_meet_an_interior_threshold_not_a_saturated_one(self):
@@ -809,27 +770,6 @@ class KKTPhysicalCapacityAndAIMDTests(TestCase):
         self.assertGreater(max_tier["aimd_per_hour"], 2.0 * pro["aimd_per_hour"])
         self.assertLessEqual(max_tier["aimd_per_hour"], 1.1 * 18.0)
         self.assertGreater(max_tier["accepted_per_hour"], 2.0 * pro["accepted_per_hour"])
-
-    def test_opportunity_bound_branches_self_tune_to_world_novelty_rate(self):
-        # Unlimited local compute (mu = 0): fast-changing world keeps high weight & short cadence,
-        # dead world (p = 0) gets negative reward r = -c_0 and suppresses itself below gamma_0.
-        dyn = CognitiveDynamics(path=None)
-        t = 50_000.0
-        for _step in range(80):
-            t += 120.0
-            dyn.record_activation("alive_world", now=t, persist=False)
-            dyn.record_activation("dead_world", now=t, persist=False)
-            r_alive = dyn.net_reward(1, now=t)
-            r_dead = dyn.net_reward(0, now=t)
-            self.assertAlmostEqual(r_alive, 1.0 - DEFAULT_COST_MIN, delta=0.02)
-            self.assertAlmostEqual(r_dead, -DEFAULT_COST_MIN, delta=0.02)
-            dyn.reinforce_chain(["alive_world"], reward=r_alive, now=t, persist=False)
-            dyn.reinforce_chain(["dead_world"], reward=r_dead, now=t, persist=False)
-        self.assertEqual(dyn.equilibrium_state(t)["mu"], 0.0)
-        # Even after local fatigue fully decays, alive stays well above gamma_0 and dead stays suppressed below gamma_0.
-        rested_t = t + 3_600.0
-        self.assertGreater(dyn.gate_drive("alive_world", now=rested_t, precise=True), dyn.wake_threshold(rested_t))
-        self.assertLess(dyn.gate_drive("dead_world", now=rested_t, precise=True), dyn.wake_threshold(rested_t))
 
     def test_real_life_runtime_wires_budget_turn_metrics_and_429_aimd(self):
         import os

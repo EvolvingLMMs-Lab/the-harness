@@ -553,7 +553,7 @@ test('snapshot dimensions pad the whole projection and bound raster allocation',
     assert.throws(() => snapshotDimensions({ x: 0, y: 0, width: 0, height: 50 }), /Empty snapshot/)
 })
 
-test('formatAgentStateChips renders SSOT health, maintenance, body, and optional world in en/zh', () => {
+test('formatAgentStateChips renders SSOT health, maintenance, and body in en/zh', () => {
     const sampleState = {
         health: { wake_value_ratio: 0.8, zero_llm_ratio: 0.75 },
         maintenance: {
@@ -565,7 +565,6 @@ test('formatAgentStateChips renders SSOT health, maintenance, body, and optional
             counterexample_splits: 1,
         },
         body: { mood: 'calm', activity: 'idle', gesture: 'rest' },
-        world: { version: 12, entities_count: 4, collisions_count: 2 },
     }
     setLanguage('en')
     const enChips = formatAgentStateChips(sampleState)
@@ -574,13 +573,7 @@ test('formatAgentStateChips renders SSOT health, maintenance, body, and optional
         '0-LLM 75%',
         'Blank 5 · Solidified 2 · Splits 1',
         'Body calm · idle',
-        'World v12 · 4 entities · 2 collisions',
     ])
-
-    // Graceful degradation when optional `world` is absent
-    const noWorld = { ...sampleState }
-    delete noWorld.world
-    assert.deepEqual(formatAgentStateChips(noWorld), enChips.slice(0, 4))
 
     setLanguage('zh')
     const zhChips = formatAgentStateChips(sampleState)
@@ -589,7 +582,6 @@ test('formatAgentStateChips renders SSOT health, maintenance, body, and optional
         '免模型 75%',
         '白模 5 · 固化 2 · 拆细 1',
         '身体 calm · idle',
-        '世界 v12 · 4 实体 · 2 碰撞',
     ])
     assert.deepEqual(formatAgentStateChips(null), [])
     setLanguage('en')

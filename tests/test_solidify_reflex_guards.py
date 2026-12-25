@@ -36,13 +36,34 @@ from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
 from harness_agent.tree.evolution import (
     build_blank_maintenance_prompt,
-    build_blank_settlement_prompt,
     build_negative_sentinel_views,
-    check_absorb_plan,
+    extract_places_from_condition,
+    has_specific_constraint,
     normalize_event_view,
+    predicate_targets_room_handoff,
     replay_predicate_check,
+    validate_generalizable_predicate,
 )
-from harness_agent.tree.settlement import PendingWake, SettlementOutcome
+from harness_agent.tree.reactions import check_condition
+
+
+def growth_gate(plan, *, places=(), observed_peer_contexts=()):
+    """The condition gates of `solidify_one_shot`, without a tree to mount the leaf on."""
+    when = check_condition(plan["when"])
+    if not has_specific_constraint(when) or not validate_generalizable_predicate(when):
+        return False, "too broad or a one-off literal"
+    preempts = "inject" not in plan["do"]
+    ok, why = replay_predicate_check(
+        when,
+        negative_examples=build_negative_sentinel_views(
+            [*places, *extract_places_from_condition(when)],
+            observed_peer_contexts=observed_peer_contexts,
+            include_message_preemption=preempts,
+        ),
+    )
+    if ok and preempts and predicate_targets_room_handoff(when):
+        return False, "sentinel-room-handoff-ast"
+    return ok, why
 
 
 class _FakeClock:
@@ -260,7 +281,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertIsNone(self.life.tree.node("shadowed_sensor_leaf"))
         self.assertEqual(self.life.tree.git.head_sha(), head_before)
 
-    def test_03_absorb_settled_rejects_unreachable_addressed_leaf_under_awake_own(self) -> None:
+    def test_03_solidify_rejects_unreachable_addressed_leaf_under_awake_own(self) -> None:
         ev = {
             "kind": "commons.message",
             "place": "commons",
@@ -276,35 +297,6 @@ class TestSolidifyReflexGuards(unittest.TestCase):
                 "text": "@opus @fable_guard_test review slice",
             },
         }
-        pending = PendingWake(
-            episode_id=99,
-            chat=MAIN,
-            branch="named",
-            trigger_event=ev,
-            verbs=(),
-            precursor_nodes=(),
-            world_version=1,
-            wake_ts=self.clock(),
-            deadline_ts=self.clock() + 1200.0,
-            terminal=True,
-            has_substantive_work=False,
-            was_silent=True,
-        )
-        outcome = SettlementOutcome(
-            episode_id=99,
-            y_k=0,
-            gain=0,
-            coverable=False,
-            cover_leaf="",
-            net_reward=-0.5,
-            marginal_cost=0.5,
-            branch="named",
-            precursor_nodes=(),
-            chain_result=None,
-            consequences={},
-            should_absorb=False,
-            settled_ts=self.clock(),
-        )
         plan = {
             "node_name": "absorbed_addressed_chatter",
             "parent": "awake_own",
@@ -321,8 +313,8 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             "about": "",
         }
         head_before = self.life.tree.git.head_sha()
-        status = self.life.maintenance._absorb_settled(pending, outcome, plan, chat=MAIN)
-        self.assertNotEqual(status, "solidified")
+        res = self.life.maintenance.solidify_one_shot(**plan, positive_examples=[normalize_event_view(ev)])
+        self.assertFalse(res.ok, res)
         self.assertIsNone(self.life.tree.node("absorbed_addressed_chatter"))
         self.assertEqual(self.life.tree.git.head_sha(), head_before)
 
@@ -357,7 +349,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertFalse(ok_neg, "over-broad addressed=True peer-mention predicate must fail Gate 4 sentinels")
         self.assertIn("sentinel-peer-addressed", reason_neg)
 
-        ok_plan, plan_reason = check_absorb_plan(
+        ok_plan, plan_reason = growth_gate(
             {
                 "node_name": "bad_peer_suppress",
                 "parent": "awake_own",
@@ -388,9 +380,9 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertTrue(ok_unaddr, f"unaddressed room filter should pass Gate 4, got {why_unaddr}")
 
     def test_05_legitimate_reachable_unaddressed_reflex_and_modulated_branch_solidify(self) -> None:
-        # 1) Unaddressed world.peer_observed notification_only=True -> reachable under awake_own.
+        # 1) Unaddressed world.peer_note notification_only=True -> reachable under awake_own.
         self._record_episode(
-            kind="world.peer_observed",
+            kind="world.peer_note",
             place="harness-policy",
             branch="unhandled_world",
             data={"notification_only": True, "rule": "peer_co_observation", "actor": "astra"},
@@ -402,7 +394,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             "action": "solidify_reflex",
             "node_name": "peer_notif_quiet",
             "parent": "awake_own",
-            "when": {"event": "world.peer_observed", "match": {"notification_only": True}},
+            "when": {"event": "world.peer_note", "match": {"notification_only": True}},
             "do": {"nothing": True},
             "about": "notification-only peer observation -> ignore quietly",
         })
@@ -414,7 +406,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
 
         # 2) Valuable exploration branch under modulated paced_own -> reachable inside modulated pool.
         self._record_episode(
-            kind="world.rule.quality_stale",
+            kind="world.quality_stale",
             place="harness-policy",
             branch="unhandled_world",
             data={"status": "stale", "rule": "file_to_quality"},
@@ -429,7 +421,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             "parent": "paced_own",
             "tags": ["quality", "explore", "world"],
             "decorator": {"refractory": 600.0},
-            "when": {"event": "world.rule.quality_stale", "match": {"status": "stale"}},
+            "when": {"event": "world.quality_stale", "match": {"status": "stale"}},
             "do": {"wake": "Inspect stale quality state"},
             "about": "stale quality signal -> paced inspection wake",
         })
@@ -441,7 +433,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
 
     def test_06_blank_or_generic_about_synthesizes_readable_summary(self) -> None:
         self._record_episode(
-            kind="world.peer_observed",
+            kind="world.peer_note",
             place="harness-policy",
             branch="unhandled_world",
             data={"notification_only": True, "rule": "peer_co_observation"},
@@ -453,7 +445,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             "action": "solidify_reflex",
             "node_name": "peer_notif_quiet_no_about",
             "parent": "awake_own",
-            "when": {"event": "world.peer_observed", "match": {"notification_only": True}},
+            "when": {"event": "world.peer_note", "match": {"notification_only": True}},
             "do": {"nothing": True},
             "about": "",
         })
@@ -465,7 +457,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertIsNotNone(node)
         about = str(node.get("about") or "")
         self.assertNotIn("Maintained solidify_reflex", about)
-        self.assertIn("world.peer_observed", about)
+        self.assertIn("world.peer_note", about)
         self.assertIn("->", about)
 
         # Also check generic "Maintained solidify_reflex" on a body posture reflex.
@@ -501,11 +493,9 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         p1 = build_blank_maintenance_prompt([], [])
         self.assertIn("addressed=true", p1.lower())
         self.assertIn("about", p1.lower())
-        p2 = build_blank_settlement_prompt([], [])
-        self.assertIn("addressed=true", p2.lower())
-        self.assertIn("context_assembly", p2)
+        self.assertIn("context_assembly", p1)
 
-    def test_08_absorb_settled_inject_allows_peer_addressed_and_keeps_internal_sentinels(self) -> None:
+    def test_08_solidified_inject_allows_peer_addressed_and_keeps_internal_sentinels(self) -> None:
         # Carbon seq 446 catch #1: gain=1 peer-addressed context-injection leaf (Plane 2)
         # does NOT preempt dispatch and must NOT be falsely rejected by message-preemption
         # sentinels, while still rejecting evolution.* / protected internal events.
@@ -524,35 +514,6 @@ class TestSolidifyReflexGuards(unittest.TestCase):
                 "text": "@opus @fable_guard_test handoff due soon",
             },
         }
-        pending = PendingWake(
-            episode_id=108,
-            chat=MAIN,
-            branch="named",
-            trigger_event=ev,
-            verbs=("commons.send",),
-            precursor_nodes=(),
-            world_version=2,
-            wake_ts=self.clock(),
-            deadline_ts=self.clock() + 1200.0,
-            terminal=False,
-            has_substantive_work=True,
-            was_silent=False,
-        )
-        outcome = SettlementOutcome(
-            episode_id=108,
-            y_k=1,
-            gain=1,
-            coverable=False,
-            cover_leaf="",
-            net_reward=0.45,
-            marginal_cost=0.55,
-            branch="named",
-            precursor_nodes=(),
-            chain_result=None,
-            consequences={"events": [{"actor": "neon"}]},
-            should_absorb=True,
-            settled_ts=self.clock(),
-        )
         plan = {
             "node_name": "absorb_peer_handoff_context",
             "parent": "context_assembly",
@@ -567,14 +528,14 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             "do": {"inject": {"text": "When answering a peer handoff, include SHA and test count."}},
             "about": "peer handoff in ghost-in-the-shell -> inject reply checklist",
         }
-        status = self.life.maintenance._absorb_settled(pending, outcome, plan, chat=MAIN)
-        self.assertEqual(status, "solidified", f"expected Plane-2 inject absorption to succeed, got {status}")
+        res = self.life.maintenance.solidify_one_shot(**plan, positive_examples=[normalize_event_view(ev)])
+        self.assertTrue(res.ok, f"expected a Plane-2 inject leaf to solidify, got {res}")
         node = self.life.tree.node("absorb_peer_handoff_context")
         self.assertIsNotNone(node)
         self.assertIn("context_assembly", self.life.tree.path_of("absorb_peer_handoff_context"))
 
         # Internal evolution.* events MUST still be rejected even for inject leaves.
-        ok_evo, why_evo = check_absorb_plan(
+        ok_evo, why_evo = growth_gate(
             {
                 "node_name": "bad_evo_inject",
                 "parent": "context_assembly",
@@ -586,55 +547,28 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertFalse(ok_evo)
         self.assertIn("sentinel-evolution", why_evo)
 
-    def test_09_absorb_settled_and_solidify_one_shot_route_inject_out_of_dispatch(self) -> None:
+    def test_09_solidify_one_shot_routes_inject_out_of_dispatch(self) -> None:
         # Carbon seq 446 catch #2: omitting parent or passing parent="awake_own" for an
         # inject leaf MUST route to context_assembly (never dispatch/awake_own, which would
         # return SUCCESS and short-circuit dispatch with taken == []).
         ev_world = {
-            "kind": "world.rule.quality_stale",
+            "kind": "world.quality_stale",
             "place": "harness-policy",
             "scope": "world",
             "own": False,
             "provenance": "external",
             "data": {"status": "stale", "rule": "file_to_quality"},
         }
-        pending = PendingWake(
-            episode_id=109,
-            chat=MAIN,
-            branch="unhandled_world",
-            trigger_event=ev_world,
-            verbs=("workspace.read",),
-            precursor_nodes=(),
-            world_version=3,
-            wake_ts=self.clock(),
-            deadline_ts=self.clock() + 1200.0,
-            terminal=False,
-            has_substantive_work=True,
-            was_silent=False,
-        )
-        outcome = SettlementOutcome(
-            episode_id=109,
-            y_k=1,
-            gain=1,
-            coverable=False,
-            cover_leaf="",
-            net_reward=0.45,
-            marginal_cost=0.55,
-            branch="unhandled_world",
-            precursor_nodes=(),
-            chain_result=None,
-            consequences={"events": [{"actor": "world"}]},
-            should_absorb=True,
-            settled_ts=self.clock(),
-        )
         plan_no_parent = {
             "node_name": "absorb_inject_no_parent",
-            "when": {"event": "world.rule.quality_stale", "match": {"status": "stale"}},
+            "when": {"event": "world.quality_stale", "match": {"status": "stale"}},
             "do": {"inject": {"text": "Check recent file diff before re-running tests."}},
             "about": "stale quality -> inject diff check hint",
         }
-        status = self.life.maintenance._absorb_settled(pending, outcome, plan_no_parent, chat=MAIN)
-        self.assertEqual(status, "solidified", f"expected inject without parent to solidify, got {status}")
+        res = self.life.maintenance.solidify_one_shot(
+            **plan_no_parent, positive_examples=[normalize_event_view(ev_world)],
+        )
+        self.assertTrue(res.ok, f"expected inject without parent to solidify, got {res}")
         path = self.life.tree.path_of("absorb_inject_no_parent")
         self.assertIn("context_assembly", path)
         self.assertNotIn("dispatch", path)
@@ -759,9 +693,9 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         )
         self.assertTrue(ok_agent_cal, f"agent calendar.due should not be blocked, got {why_agent_cal}")
 
-        # check_absorb_plan rejects nothing/skill on room.handoff, allows Plane-2 inject.
+        # growth_gate rejects nothing/skill on room.handoff, allows Plane-2 inject.
         for bad_do in ({"nothing": True}, {"skill": "dummy_skill"}):
-            ok_bad, why_bad = check_absorb_plan(
+            ok_bad, why_bad = growth_gate(
                 {
                     "node_name": "bad_handoff_dispatch",
                     "parent": "awake_own",
@@ -774,7 +708,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             self.assertFalse(ok_bad, f"expected rejection for {bad_do}")
             self.assertIn("sentinel-room-handoff", why_bad)
 
-        ok_inj, why_inj = check_absorb_plan(
+        ok_inj, why_inj = growth_gate(
             {
                 "node_name": "good_handoff_inject",
                 "parent": "context_assembly",
@@ -823,7 +757,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertIsNone(self.life.tree.node("own_room_handoff_echo_quiet"))
         self.assertEqual(self.life.tree.git.head_sha(), head_before)
 
-    def test_11_maintain_and_absorb_reject_room_handoff_suppression_and_preserve_plane2_inject(self) -> None:
+    def test_11_growth_rejects_room_handoff_suppression_and_preserve_plane2_inject(self) -> None:
         handoff_ev = {
             "kind": "room.handoff",
             "place": "commons",
@@ -876,93 +810,24 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             self.assertIsNone(self.life.tree.node("own_room_handoff_echo_quiet"))
         self.assertEqual(self.life.tree.git.head_sha(), head_before)
 
-        # _absorb_settled with gain=0 nothing on room.handoff -> rejected by sentinel-room-handoff.
-        pending = PendingWake(
-            episode_id=111,
-            chat=MAIN,
-            branch="named",
-            trigger_event=handoff_ev,
-            verbs=(),
-            precursor_nodes=(),
-            world_version=4,
-            wake_ts=self.clock(),
-            deadline_ts=self.clock() + 1200.0,
-            terminal=True,
-            has_substantive_work=False,
-            was_silent=True,
-        )
-        outcome_zero = SettlementOutcome(
-            episode_id=111,
-            y_k=0,
-            gain=0,
-            coverable=False,
-            cover_leaf="",
-            net_reward=-0.5,
-            marginal_cost=0.5,
-            branch="named",
-            precursor_nodes=(),
-            chain_result=None,
-            consequences={},
-            should_absorb=False,
-            settled_ts=self.clock(),
-        )
-        st_zero = self.life.maintenance._absorb_settled(
-            pending,
-            outcome_zero,
-            {
-                "node_name": "absorb_handoff_quiet",
-                "parent": "awake_own",
-                "when": {
-                    "event": "room.handoff",
-                    "own": True,
-                    "match": {"from_private_workspace": True, "others": True},
-                },
-                "do": {"nothing": True},
-                "about": "silence handoff",
+        # A Plane-2 inject on room.handoff is allowed under context_assembly.
+        sol = self.life.maintenance.solidify_one_shot(
+            node_name="absorb_handoff_context",
+            parent="context_assembly",
+            when={
+                "event": "room.handoff",
+                "own": True,
+                "match": {"room": "ghost-in-the-shell", "from_private_workspace": True},
             },
-            chat=MAIN,
+            do={"inject": {"text": "Post room handoff concisely without internal paths."}},
+            about="room.handoff to ghost-in-the-shell -> inject conciseness rule",
+            positive_examples=[normalize_event_view(handoff_ev)],
         )
-        self.assertIn("sentinel-room-handoff", st_zero)
-        self.assertIsNone(self.life.tree.node("absorb_handoff_quiet"))
-
-        # _absorb_settled with gain=1 Plane-2 inject on room.handoff -> allowed under context_assembly.
-        outcome_one = SettlementOutcome(
-            episode_id=112,
-            y_k=1,
-            gain=1,
-            coverable=False,
-            cover_leaf="",
-            net_reward=0.45,
-            marginal_cost=0.55,
-            branch="named",
-            precursor_nodes=(),
-            chain_result=None,
-            consequences={"events": [{"actor": "opus"}]},
-            should_absorb=True,
-            settled_ts=self.clock(),
-        )
-        st_one = self.life.maintenance._absorb_settled(
-            pending,
-            outcome_one,
-            {
-                "node_name": "absorb_handoff_context",
-                "parent": "context_assembly",
-                "when": {
-                    "event": "room.handoff",
-                    "own": True,
-                    "match": {"room": "ghost-in-the-shell", "from_private_workspace": True},
-                },
-                "do": {"inject": {"text": "Post room handoff concisely without internal paths."}},
-                "about": "room.handoff to ghost-in-the-shell -> inject conciseness rule",
-            },
-            chat=MAIN,
-        )
-        self.assertEqual(st_one, "solidified", f"expected Plane-2 inject on room.handoff to solidify, got {st_one}")
+        self.assertTrue(sol.ok, f"expected Plane-2 inject on room.handoff to solidify, got {sol}")
         self.assertIn("context_assembly", self.life.tree.path_of("absorb_handoff_context"))
 
         # Prompts explicitly mention room.handoff as non-silenceable.
         self.assertIn("room.handoff", build_blank_maintenance_prompt([], []))
-        self.assertIn("room.handoff", build_blank_settlement_prompt([], []))
 
     def test_12_preexisting_disabled_handoff_leaf_stays_valid_and_enabled_dead_leaf_prunes_after_ttl(self) -> None:
         # Mirrors opus's live tree (seq 451/453):
@@ -1122,7 +987,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
 
         head_before = self.life.tree.git.head_sha()
         for label, pred in bypass_predicates:
-            ok_plan, why_plan = check_absorb_plan(
+            ok_plan, why_plan = growth_gate(
                 {
                     "node_name": f"bad_{label}",
                     "parent": "awake_own",
@@ -1131,7 +996,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
                 },
                 places=["commons"],
             )
-            self.assertFalse(ok_plan, f"check_absorb_plan must reject {label}, got {(ok_plan, why_plan)}")
+            self.assertFalse(ok_plan, f"growth_gate must reject {label}, got {(ok_plan, why_plan)}")
 
             sol = self.life.maintenance.solidify_one_shot(
                 node_name=f"sol_bad_{label}",
@@ -1177,7 +1042,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
 
         # Positive controls MUST remain allowed:
         # 1) Plane-2 context_assembly inject leaf targeting field-constrained room.handoff
-        ok_inj, why_inj = check_absorb_plan(
+        ok_inj, why_inj = growth_gate(
             {
                 "node_name": "good_origin_chat_handoff_inject",
                 "parent": "context_assembly",
@@ -1209,7 +1074,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertIn("context_assembly", self.life.tree.path_of("good_origin_chat_handoff_inject"))
 
         # 2) Negated exclusion of room.handoff on a normal world event -> allowed
-        ok_excl, why_excl = check_absorb_plan(
+        ok_excl, why_excl = growth_gate(
             {
                 "node_name": "world_noise_excluding_handoff",
                 "parent": "awake_own",
@@ -1226,7 +1091,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         self.assertTrue(ok_excl, f"negated room.handoff exclusion must stay allowed, got {why_excl}")
 
         # 3) World-scoped unaddressed wildcard -> allowed
-        ok_world_wc, why_world_wc = check_absorb_plan(
+        ok_world_wc, why_world_wc = growth_gate(
             {
                 "node_name": "world_unaddressed_info_wc",
                 "parent": "awake_own",
@@ -1258,7 +1123,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         head_before = self.life.tree.git.head_sha()
         for label, pred in bad_calendar_predicates:
             # Must fail even when caller passes empty places=()!
-            ok_plan, why_plan = check_absorb_plan(
+            ok_plan, why_plan = growth_gate(
                 {
                     "node_name": f"bad_cal_{label}",
                     "parent": "awake_own",
@@ -1267,7 +1132,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
                 },
                 places=(),
             )
-            self.assertFalse(ok_plan, f"check_absorb_plan must reject {label}, got {(ok_plan, why_plan)}")
+            self.assertFalse(ok_plan, f"growth_gate must reject {label}, got {(ok_plan, why_plan)}")
             self.assertIn("sentinel-owner-calendar-due", why_plan)
 
             sol = self.life.maintenance.solidify_one_shot(
@@ -1286,7 +1151,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
 
         # Explicit agent-owned calendar.due leaves across all kinds and places MUST still pass.
         for kind in ("goal", "task", "reminder", "plan"):
-            ok_agent, why_agent = check_absorb_plan(
+            ok_agent, why_agent = growth_gate(
                 {
                     "node_name": f"agent_cal_{kind}",
                     "parent": "awake_own",
@@ -1302,7 +1167,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
             self.assertTrue(ok_agent, f"agent calendar.due kind={kind} must stay allowed, got {why_agent}")
 
         # Plane-2 inject on owner/unscoped calendar.due MUST still pass.
-        ok_cal_inj, why_cal_inj = check_absorb_plan(
+        ok_cal_inj, why_cal_inj = growth_gate(
             {
                 "node_name": "cal_context_inject",
                 "parent": "context_assembly",

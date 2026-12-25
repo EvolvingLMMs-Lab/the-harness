@@ -5,7 +5,7 @@
   and every custom/learned child, which keep their place and declared order (tie-break only).
 - Branches written for the current event outrank generic ones, silence absorbers (`nothing`)
   outrank wakes of the same specificity, and within a tier drive decides (a `body` rest competes
-  on drive), so positive reinforcement makes a branch win the next competition.
+  on drive), so a branch with a higher weight wins the next competition.
 - Declared pacing is a soft `refractory` (fatigue time constant) solved by the flip clock, not a
   wall-clock cooldown; open-loop tension brings the branch back sooner.
 - Posture/silence nodes never enter the causal chain; sub-baseline weights recover over time.
@@ -123,7 +123,7 @@ class ModulatedAutonomousDispatchTests(TestCase):
         self.assertEqual(migration.doctor(ident)["status"], "current")
         self.assertFalse(migration.doctor(ident)["modulated_dispatch_pending"])
 
-    # 2 ─ specificity, then drive; reinforcement wins the next competition ───────
+    # 2 ─ specificity, then drive; a higher weight wins the next competition ───────
     def test_event_specific_branch_beats_generic_even_with_lower_drive(self):
         tree = Tree(Identity("specificity"))
         tree.dynamics.set_slow_weight("active_idle", 2.0, now=1000.0, persist=False)
@@ -150,15 +150,14 @@ class ModulatedAutonomousDispatchTests(TestCase):
         loud = _taken(tree, _view(1001.0, cm, room_addressed_other=False))
         self.assertIn("project_room_message", loud)
 
-    def test_positive_reinforcement_makes_a_branch_win_the_next_competition(self):
-        tree = Tree(Identity("reinforce-wins"))
+    def test_a_higher_weight_makes_a_branch_win_the_next_competition(self):
+        tree = Tree(Identity("weight-wins"))
         ev = {"kind": "world.changed", "scope": "world", "place": "commons", "data": {}}
         # Two seed branches that both accept this moment generically: drive decides.
         tree.dynamics.set_slow_weight("active_idle", 1.3, now=1000.0, persist=False)
         tree.dynamics.set_slow_weight("unhandled_world", 1.0, now=1000.0, persist=False)
         self.assertIn("active_idle", _taken(tree, _view(1000.0, ev)))
-        for _ in range(6):
-            tree.dynamics.reinforce_chain("unhandled_world", (), net_value=1.0, now=1001.0, persist=False)
+        tree.dynamics.set_slow_weight("unhandled_world", 1.5, now=1001.0, persist=False)
         taken = _taken(tree, _view(1002.0, ev))
         self.assertIn("unhandled_world", taken)
         self.assertNotIn("active_idle", taken)
@@ -177,7 +176,7 @@ class ModulatedAutonomousDispatchTests(TestCase):
             )
         first = [n for n in _taken(tree, _view(1003.0, ev)) if n.startswith("grown_")]
         self.assertEqual(first, ["grown_digest_a"])  # tie -> declared order/name
-        tree.dynamics.reinforce_chain("grown_digest_b", (), net_value=1.0, now=1004.0, persist=False)
+        tree.dynamics.set_slow_weight("grown_digest_b", 1.5, now=1004.0, persist=False)
         second = [n for n in _taken(tree, _view(1005.0, ev)) if n.startswith("grown_")]
         self.assertEqual(second, ["grown_digest_b"])
 
@@ -252,22 +251,13 @@ class ModulatedAutonomousDispatchTests(TestCase):
         self.assertAlmostEqual(dyn.recovery_drive("x", now=507.0), rec_ref, places=4)
         self.assertGreater(dyn.effective_drive("x", now=507.0), drv_ref + 0.1)
 
-    # 4 ─ causal credit: posture/silence nodes are not blamed ───────────────────
-    def test_passive_precursors_get_no_blame_and_never_enter_the_chain(self):
+    # 4 ─ precursors: posture/silence nodes are never one ───────────────────
+    def test_passive_nodes_are_never_recorded_as_precursors(self):
         tree = Tree(Identity("causal"))
         passive = tree.dynamics.passive_nodes
         self.assertIn("body_idle_settle", passive)
         self.assertIn("commons_sidebar_quiet", passive)
         self.assertNotIn("cognitive_world_probe", passive)
-        res = tree.dynamics.reinforce_chain(
-            "cognitive_world_probe", ["body_idle_settle", "some_skill_leaf"],
-            net_value=-1.25, fatigue_delta=0.25, now=2000.0, persist=False,
-        )
-        self.assertEqual(res.get("skipped_passive"), ["body_idle_settle"])
-        self.assertNotIn("body_idle_settle", res["precursors"])
-        self.assertLess(res["precursors"]["some_skill_leaf"], 1.0)
-        self.assertEqual(tree.dynamics.current_weight("body_idle_settle", now=2000.0), 1.0)
-
         life = SimpleNamespace(tree=tree)
         _LifeTreeMixin._record_precursor(life, "body_idle_settle", "world.idle", MAIN, 2000.0)
         self.assertEqual(getattr(life, "_recent_precursors", []), [])
@@ -390,10 +380,7 @@ class ModulatedCompositeChildSortingTests(TestCase):
 
     def test_ordered_composite_silence_absorber_beats_higher_drive_wakes(self):
         """Opus seq=460 regression: `paced_own -> known_quiet_events(always) -> shared_feed_items(nothing)`
-        must beat higher-drive `unhandled_world` and same-event wakes on matching events,
-        and align with `EvolutionSettler.is_coverable`."""
-        from harness_agent.tree.settlement import EvolutionSettler
-
+        must beat higher-drive `unhandled_world` and same-event wakes on matching events."""
         tree = Tree(Identity("composite-quiet"))
         tree.add(
             "known_quiet_events",
@@ -440,10 +427,6 @@ class ModulatedCompositeChildSortingTests(TestCase):
         self.assertIn("shared_feed_items", taken)
         self.assertNotIn("unhandled_world", taken)
         self.assertNotIn("feed_item_wake", taken)
-        self.assertEqual(
-            EvolutionSettler.is_coverable(list(tree.data["nodes"]), _view(1000.0, hn_ev)),
-            (True, "shared_feed_items"),
-        )
 
         # Non-matching payload: composite must not falsely block `feed_item_wake`.
         other_ev = {"kind": "feed.item", "scope": "world", "place": "feeds", "data": {"source": "arxiv"}}
@@ -454,8 +437,6 @@ class ModulatedCompositeChildSortingTests(TestCase):
     def test_ordered_composite_wake_before_nothing_gets_no_absorber_bonus(self):
         """Opus seq=462 counterexample: an ordered sub-selector whose first matching leaf is
         `wake` followed by `nothing` must NOT receive a silence-absorber bonus."""
-        from harness_agent.tree.settlement import EvolutionSettler
-
         tree = Tree(Identity("composite-wake-first"))
         tree.add(
             "mixed_sub",
@@ -506,10 +487,6 @@ class ModulatedCompositeChildSortingTests(TestCase):
         taken = _taken(tree, _view(1000.0, ev))
         self.assertIn("peer_wake", taken)
         self.assertNotIn("mixed_wake", taken)
-        self.assertEqual(
-            EvolutionSettler.is_coverable(list(tree.data["nodes"]), _view(1000.0, ev)),
-            (False, ""),
-        )
 
         # Even if `mixed_sub` has higher drive, a real silence absorber sibling must beat it.
         tree.add(

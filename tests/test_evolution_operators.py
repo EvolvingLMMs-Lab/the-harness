@@ -1,14 +1,10 @@
-"""Tree evolution operators: the three contracts the evolution closure rests on.
+"""Tree evolution operators: the two contracts growth rests on.
 
-(a) The settlement prompt carries only `(x_k, a_k, tau_k)` and a summary of soft leaves: nothing
-    else a caller leaves on an item reaches the model. It asks for a binary `gain` and an optional
-    reversible absorb plan, and `check_absorb_plan` (Gate 0 on declared effects, generalizable
-    specific `when`, safety sentinels) decides whether a returned plan may grow.
-(b) A counterexample split is `keep = phi and not psi`, `exception = phi and psi`, verified with
+(a) A counterexample split is `keep = phi and not psi`, `exception = phi and psi`, verified with
     the tree's own evaluator: the positive event stays on the zero-model leaf, the counterexample
     goes back to `wake`, on a real tree. A `psi` cut from a one-off literal is refused.
-(c) Dead-leaf selection does not depend on a weight that recovers by itself: a branch that woke
-    for nothing and went quiet is still selected after its recovered weight is back at baseline.
+(b) Dead-leaf selection does not depend on a weight that recovers by itself: a branch whose
+    stored weight is under the floor is still selected after its recovered weight is back at baseline.
 """
 
 from __future__ import annotations
@@ -37,8 +33,6 @@ from harness_agent.memory.state import Identity  # noqa: E402
 from harness_agent.tree.dynamics import CognitiveDynamics  # noqa: E402
 from harness_agent.tree.evolution import (  # noqa: E402
     SplitPlan,
-    build_blank_settlement_prompt,
-    check_absorb_plan,
     plan_counterexample_split,
     select_prunable_soft_leaves,
 )
@@ -63,71 +57,6 @@ URGENT = {"kind": "world.ping", "scope": "world", "place": "commons",
 def _view(event: dict) -> dict:
     return {"event": {**event, "own": False}, "facts": dict(FREE), "now": 1_000.0,
             "action": {"name": "wake", "verb": "wake"}}
-
-
-class SettlementPromptTests(TestCase):
-    def test_prompt_carries_only_x_a_tau_and_the_soft_leaf_summary(self):
-        items = [{
-            "episode_id": 7,
-            "branch": "unhandled_world",
-            "trigger_event": {"kind": "commons.message", "place": "commons", "data": {"text": "X_MARK"}},
-            "verbs": ["commons.send", "A_MARK"],
-            "consequences": {"events": [{"kind": "commons.message", "data": {"text": "TAU_MARK"}}], "to_version": 12},
-            "persona": "PERSONA_LEAK", "soul": "SOUL_LEAK", "memory": {"k": "MEMORY_LEAK"},
-            "messages": [{"role": "user", "content": "HISTORY_LEAK"}], "history": "HISTORY_LEAK_2",
-            "summary": "SUMMARY_LEAK",
-        }]
-        soft = [
-            dict(PING_LEAF, about="ABOUT_LEAK", origin={"by": "agent", "note": "ORIGIN_LEAK"}),
-            {"name": "hard_guard", "kind": "leaf", "invariant": "hard", "when": {"event": "a"}, "do": {"stop": True}},
-            {"name": "some_selector", "kind": "selector", "invariant": "soft"},
-            {"name": "switched_off", "kind": "leaf", "invariant": "soft", "enabled": False,
-             "when": {"event": "b"}, "do": {"nothing": True}},
-        ]
-        prompt = build_blank_settlement_prompt(items, soft)
-        for kept in ("X_MARK", "A_MARK", "TAU_MARK", "quiet_ping", '"episode_id": 7'):
-            self.assertIn(kept, prompt)
-        for leaked in ("PERSONA_LEAK", "SOUL_LEAK", "MEMORY_LEAK", "HISTORY_LEAK", "SUMMARY_LEAK",
-                       "ABOUT_LEAK", "ORIGIN_LEAK", "hard_guard", "some_selector", "switched_off"):
-            self.assertNotIn(leaked, prompt)
-        # what it asks for: a binary gain and an optional reversible plan, with Gate 0 stated
-        self.assertIn("gain (0 or 1)", prompt)
-        for kind in ('"skill"', '"nothing"', '"inject"'):
-            self.assertIn(kind, prompt)
-        for barred in ("deletes", "sends", "publishes", "pays", "irreversible"):
-            self.assertIn(barred, prompt)
-        example = json.loads(prompt.rsplit("e.g.:\n", 1)[1])
-        self.assertEqual([s["gain"] for s in example["settlements"]], [0, 1])
-
-    def test_absorb_plan_gate_refuses_irreversible_and_unsafe_plans(self):
-        when = {"event": "world.ping", "match": {"severity": "info"}}
-        for do in ({"nothing": True}, {"inject": {"text": "check the queue first"}},
-                   {"skill": "digest_feed", "args": {}}):
-            self.assertEqual(check_absorb_plan({"when": when, "do": do}), (True, "ok"), do)
-        # Gate 0 on declared effects, wherever they are declared
-        for effect in ("delete", "send", "publish", "pay", "irreversible", "send:room", "external_irreversible"):
-            for kwargs, do in (
-                ({}, {"skill": "s", "effects": [effect]}),
-                ({"effects": [effect]}, {"skill": "s"}),
-                ({"skill_row": {"name": "s", "effects": [effect]}}, {"skill": "s"}),
-            ):
-                ok, why = check_absorb_plan({"when": when, "do": do}, **kwargs)
-                self.assertFalse(ok, (effect, do, kwargs))
-                self.assertTrue(why.startswith("gate0"), why)
-        # only zero-model actions can be absorbed
-        self.assertFalse(check_absorb_plan({"when": when, "do": {"wake": True}})[0])
-        self.assertFalse(check_absorb_plan({"when": when, "do": {"skill": "s", "nothing": True}})[0])
-        # catch-alls, one-off literals, and anything that would swallow the owner or the evolution pass
-        for bad_when in (
-            {"always": True},
-            {"event": "*"},
-            {"event": "world.ping", "match": {"request_id": "r-5521"}},
-            {"event": "world.ping", "match": {"note": "9b2d6c1e-0f4a-4c1b-8a57-3e1d2c4b5a69"}},
-            {"event": "owner.message"},
-            {"event": "evolution.maintain_settled"},
-            {"event": "commons.message", "match": {"tags": {"contains": "room"}}},
-        ):
-            self.assertFalse(check_absorb_plan({"when": bad_when, "do": {"nothing": True}})[0], bad_when)
 
 
 class CounterexampleSplitTests(TestCase):
@@ -212,13 +141,12 @@ class DeadLeafSelectionTests(TestCase):
         return {"name": name, "kind": "leaf", "invariant": "soft", "parent": "paced_own",
                 "when": {"event": "world.idle"}, "do": {"wake": True}, "enabled": True, **over}
 
-    def test_a_branch_that_woke_for_nothing_is_selected_after_its_weight_recovered(self):
+    def test_a_branch_stored_under_the_floor_is_selected_after_its_weight_recovered(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = Path(tmp) / "tree-dynamics.json"
             dyn = CognitiveDynamics(path=path)
-            for k in range(8):
-                dyn.reinforce_chain(["vain_branch"], reward=-1.5, now=self.T0 + k, persist=True)
-            dyn.reinforce_chain(["earning_branch"], reward=1.0, now=self.T0, persist=True)
+            dyn.set_slow_weight("vain_branch", 0.1, now=self.T0 + 7)
+            dyn.set_slow_weight("earning_branch", 1.08, now=self.T0)
             later = self.T0 + 2 * self.DAY
             # the weight the dispatcher sees has drifted back to baseline: a rule reading it never fires
             self.assertGreater(dyn.current_weight("vain_branch", now=later), 0.99)

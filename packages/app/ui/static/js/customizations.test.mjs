@@ -84,7 +84,6 @@ globalThis.fetch = async (url, init = {}) => {
             health: { wake_value_ratio: 0.75, valuable_wakes: 3, wasted_wakes: 1, zero_llm_ratio: 0.5 },
             maintenance: { blank_maintenance_runs: 2, oneshot_solidified: 1, counterexample_splits: 0 },
             body: { mood: 'calm', activity: 'idle' },
-            world: { version: 3, entity_count: 2, recent_collisions: [] },
         }
     }
     return {
@@ -215,7 +214,6 @@ test('Behavior Tree dry run renders single header, posts the probe, expands and 
     assert.match(hostEl.innerHTML, /class="bt-shell mode-canvas"/)
     assert.match(hostEl.innerHTML, /75% \(3\/4\)/)
     assert.match(hostEl.innerHTML, /50%/)
-    assert.match(hostEl.innerHTML, /v3/)
     assert.match(hostEl.innerHTML, /data-bt-view="canvas"/)
     assert.match(hostEl.innerHTML, /data-bt-view="list"/)
     assert.match(canvas.innerHTML, /<svg class="st-svg"/)

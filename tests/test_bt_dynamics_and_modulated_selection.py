@@ -457,9 +457,8 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
             tree1.add("opt_x", when={"event": "studio.work"}, do={"nothing": True}, parent="persist_sel", order=100.0, authority="owner")
             tree1.add("opt_y", when={"event": "studio.work"}, do={"nothing": True}, parent="persist_sel", order=110.0, authority="owner")
 
-            tree1.dynamics.set_slow_weight("opt_x", 1.42, now=3000.0)
+            tree1.dynamics.set_slow_weight("opt_x", 1.5, now=3000.0)
             tree1.dynamics.set_edge("opt_x", "opt_y", -0.45)
-            tree1.dynamics.reinforce("opt_x", reward=1.0, now=3000.0)
 
             res1 = tree1.tick(
                 {

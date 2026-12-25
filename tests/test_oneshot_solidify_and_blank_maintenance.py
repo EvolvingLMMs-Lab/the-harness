@@ -836,11 +836,10 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
     def test_08_blank_prompts_avoid_role_hijack_duplicate_outline_and_3600_char_truncation(self) -> None:
         from harness_agent.tree.evolution import (
             build_blank_maintenance_prompt,
-            build_blank_settlement_prompt,
             build_split_counterexample_prompt,
         )
 
-        # 1. All three blank-model prompt builders use neutral stateless JSON framing
+        # 1. Both blank-model prompt builders use neutral stateless JSON framing
         #    (no role-hijack wording that triggers coding-agent ACP prompt-injection refusals).
         p_maint = build_blank_maintenance_prompt(
             [{"episode_id": 1, "branch": "unhandled_world", "trigger_kind": "world.ping", "trigger_data": {"topic": "tail_marker_991"}}],
@@ -851,11 +850,7 @@ class TestOneShotSolidifyAndBlankMaintenance(unittest.TestCase):
             {"kind": "ci.notice", "data": {"branch": "dev"}},
             {"kind": "ci.notice", "data": {"branch": "release"}},
         )
-        p_settle = build_blank_settlement_prompt(
-            [{"episode_id": 1, "branch": "unhandled_world", "trigger_event": {"kind": "world.ping"}, "verbs": [], "consequences": {}}],
-            [],
-        )
-        for label, text in (("maintenance", p_maint), ("split", p_split), ("settlement", p_settle)):
+        for label, text in (("maintenance", p_maint), ("split", p_split)):
             low = text.lower()
             self.assertNotIn("you are an objective behavior tree evolution engine", low, f"{label} prompt must not use role-hijack opening")
             self.assertNotIn("inspect the resident", low, f"{label} prompt must not reference 'resident'")

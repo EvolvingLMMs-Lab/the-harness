@@ -1,7 +1,7 @@
 """Milestone 5, route 2: the life loop sleeps until something is due instead of polling.
 
 `Life._loop()` blocks on its inbox until the earliest instant a time-driven clock comes due
-(`Life._next_loop_wake_time`): the flip clock, a settlement deadline, an intention, a calendar
+(`Life._next_loop_wake_time`): the flip clock, an intention, a calendar
 entry, a cooldown release, the day rollover, a feed check, or an event-free situation condition
 changing truth. Each test runs a real `Life` on a real clock and checks *when* it looked."""
 
@@ -166,41 +166,6 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self._assert_looked_at(life, at, after=n)
         self.assertEqual(life.loop_idle_wakeups, 0)
 
-    def test_settlement_deadline_wakes_and_settles(self):
-        life = self._life()
-        self._settle_asleep(life, beyond=6.0)
-        at = life.clock() + 0.6
-        settled: list[float] = []
-        maint = life.maintenance
-        maint.next_settlement_deadline = lambda: (at if not settled else None)
-        maint.has_due_settlement = lambda now: bool(not settled and now >= at)
-        maint.settle_due_wakes = lambda **kw: settled.append(life.clock()) or []
-        n = len(life.looks)
-        life._rearm_loop()
-        self._assert_looked_at(life, at, after=n)
-        self.assertTrue(_wait(lambda: bool(settled), timeout=2))
-        self.assertGreaterEqual(settled[0], at - LOOP_WAKE_SLACK)
-        self.assertLess(settled[0] - at, LATE)
-
-    def test_arrived_consequence_settles_before_the_loop_blocks_again(self):
-        life = self._life()
-        self._settle_asleep(life, beyond=6.0)
-        deadline = life.clock() + 60.0
-        arrived = threading.Event()
-        settled: list[float] = []
-        maint = life.maintenance
-        maint.next_settlement_deadline = lambda: (deadline if not settled else None)
-        maint.has_due_settlement = lambda now: bool(not settled and (arrived.is_set() or now >= deadline))
-        maint.settle_due_wakes = lambda **kw: settled.append(life.clock()) or []
-        life._rearm_loop()
-        time.sleep(0.2)
-        self.assertEqual(settled, [])
-        arrived.set()
-        t0 = life.clock()
-        life.inbox.put(("feed_items", []))   # the world event carrying the reply
-        self.assertTrue(_wait(lambda: bool(settled), timeout=2))
-        self.assertLess(settled[0] - t0, 0.2)
-
     def test_intention_added_by_a_tool_while_asleep_wakes_at_its_instant(self):
         life = self._life()
         life.start()
@@ -279,24 +244,18 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self._assert_looked_at(life, at, after=n)
         self.assertTrue(_wait(lambda: "probe_idle_falls" not in life.held, timeout=2))
 
-    # ── Settlement registration and re-plan signals from outside the loop ──
+    # ── What a wake leaves behind ──
 
-    def _spy_settlement(self, life: Life) -> tuple[list[dict], list[float]]:
-        """Record `record_settled_episode` calls; a registered wake is due at once."""
+    def _spy_episodes(self, life: Life) -> list[dict]:
         recorded: list[dict] = []
-        settled: list[float] = []
-        maint = life.maintenance
-        real = maint.record_settled_episode
+        real = life.maintenance.record_settled_episode
 
         def record(**kw):
             recorded.append(kw)
             return real(**kw)
 
-        maint.record_settled_episode = record
-        maint.next_settlement_deadline = lambda: None
-        maint.has_due_settlement = lambda now: bool(len(recorded) > len(settled))
-        maint.settle_due_wakes = lambda **kw: settled.append(life.clock()) or []
-        return recorded, settled
+        life.maintenance.record_settled_episode = record
+        return recorded
 
     def _raising_life(self, error, name: str) -> Life:
         ident = Identity(name)
@@ -305,113 +264,38 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self.addCleanup(life.close)
         return life
 
-    def test_failed_wake_is_registered_once_with_its_dispatch_stamp(self):
-        life = self._raising_life(RuntimeError("model exploded"), "fail-registers")
-        recorded, _settled = self._spy_settlement(life)
-        job = Job("wake", MAIN, why=["probe failure"], whose="own", paced=False)
-        job.started = life.clock()
-        life._stamp_wake_dispatch(job)
-        stamp = job.data["world_version"]
-        with self.assertRaises(RuntimeError):
-            life._run(MAIN, job)
-        failed = [kw for kw in recorded if kw.get("status") == "failed"]
-        self.assertEqual(len(recorded), 1, recorded)
-        self.assertEqual(len(failed), 1)
-        self.assertEqual(failed[0]["world_version"], stamp)
-        self.assertIs(failed[0]["wake_tree"], job.wake_tree_snapshot)
-        self.assertIsNotNone(job.wake_tree_snapshot)
-
-    def test_failure_after_registration_does_not_register_twice(self):
-        life = self._life(name="fail-after-register")
-        recorded, _settled = self._spy_settlement(life)
-        real_persist = life._persist
-
-        def persist(*a, **k):
-            if recorded:   # the episode is in: fail on the way out of the turn
-                raise RuntimeError("after the episode was recorded")
-            return real_persist(*a, **k)
-
-        life._persist = persist
-        self.addCleanup(lambda: setattr(life, "_persist", real_persist))
-        job = Job("wake", MAIN, why=[], whose="own", paced=False)
-        job.started = life.clock()
-        life._stamp_wake_dispatch(job)
-        with self.assertRaises(RuntimeError):
-            life._run(MAIN, job)
-        self.assertEqual([kw.get("status") for kw in recorded], ["completed"])
-
-    def test_budget_sleep_and_interruption_are_not_failures(self):
-        # Raised where the session raises them: the spending check opening the turn, and the stop
-        # check right after it.
-        for error in (SpendingLimit("probe limit"), Interrupted("probe stop")):
+    def test_a_wake_that_did_not_end_leaves_no_episode(self):
+        # Raised by the model, or where the session raises them: the spending check opening the
+        # turn, and the stop check right after it.
+        for error in (RuntimeError("model exploded"), SpendingLimit("probe limit"), Interrupted("probe stop")):
             with self.subTest(error=type(error).__name__):
-                life = self._life(name=f"not-failed-{type(error).__name__.lower()}")
-                recorded, _settled = self._spy_settlement(life)
-                session = life._session(MAIN)
+                life = self._raising_life(error, f"not-ended-{type(error).__name__.lower()}")
+                recorded = self._spy_episodes(life)
+                refused = isinstance(error, (SpendingLimit, Interrupted))
+                if refused:
+                    def refuse(error=error):
+                        raise error
 
-                def refuse(error=error):
-                    raise error
-
-                session._check_spending_before = refuse
+                    life._session(MAIN)._check_spending_before = refuse
                 job = Job("wake", MAIN, why=["probe"], whose="own", paced=False)
                 job.started = life.clock()
-                life._stamp_wake_dispatch(job)
-                out = life._run(MAIN, job)
-                self.assertIn("asleep" if isinstance(error, SpendingLimit) else "chat", out or {})
-                self.assertEqual([kw for kw in recorded if kw.get("status") == "failed"], [])
-
-    def test_paused_or_asleep_life_does_not_settle_on_its_own(self):
-        for state in ("paused", "asleep"):
-            with self.subTest(state=state):
-                life = self._life(name=f"no-settle-{state}")
-                recorded, settled = self._spy_settlement(life)
-                self._settle_asleep(life, beyond=6.0)
-                if state == "paused":
-                    life.paused = True
+                if refused:
+                    out = life._run(MAIN, job)
+                    self.assertIn("asleep" if isinstance(error, SpendingLimit) else "chat", out or {})
                 else:
-                    life.asleep_since = life.clock()
-                recorded.append({"status": "completed"})   # a queued wake whose reply arrived
-                theirs = {"kind": "world.room_updated", "actor": "peer-agent", "version": 3}
-                threading.Thread(target=lambda: life._on_world_rule_event(theirs)).start()
-                life.inbox.put(("feed_items", []))
-                time.sleep(0.4)
-                self.assertEqual(settled, [])
-                life.paused, life.asleep_since = False, None
-                life.inbox.put(("feed_items", []))
-                self.assertTrue(_wait(lambda: bool(settled), timeout=2), "settles once it may act again")
+                    with self.assertRaises(RuntimeError):
+                        life._run(MAIN, job)
+                self.assertEqual(recorded, [])
 
-    def test_wake_registered_in_another_chat_wakes_the_loop_to_settle(self):
-        life = self._life(name="room-wake-settles")
-        recorded, settled = self._spy_settlement(life)
+    def test_a_wake_that_ended_in_another_chat_gets_one_look(self):
+        life = self._life(name="room-wake-look")
+        recorded = self._spy_episodes(life)
         self._settle_asleep(life, beyond=6.0)
         chat = life.chats.new("Probe project")
-        job = Job("wake", chat, why=["probe room wake"], whose="own", paced=False)
-        job.started = life.clock()
-        life._stamp_wake_dispatch(job)
-        worker = threading.Thread(target=lambda: life._run(chat, job))
-        worker.start()
-        worker.join(15)
-        self.assertTrue(recorded, "setup: the wake was not recorded")
+        life.wake(chat, "probe room wake", paced=False)
+        self.assertTrue(_wait(lambda: bool(recorded)), "setup: the wake was not recorded")
         done_at = life.clock()
-        self.assertTrue(_wait(lambda: bool(settled), timeout=2), "the loop never re-checked settlement")
-        self.assertLess(settled[0] - done_at, 0.3)
-
-    def test_world_event_from_another_actor_rechecks_settlement_without_a_turn(self):
-        life = self._life(name="world-rechecks")
-        recorded, settled = self._spy_settlement(life)
-        self._settle_asleep(life, beyond=6.0)
-        recorded.append({"status": "completed"})   # one queued wake whose reply is now in the world
-        busy_before = set(life.busy)
-        mine = {"kind": "world.room_updated", "actor": life.identity.id, "version": 1}
-        threading.Thread(target=lambda: life._on_world_rule_event(mine)).start()
-        time.sleep(0.3)
-        self.assertEqual(settled, [], "its own write is not a consequence")
-        t0 = life.clock()
-        theirs = {"kind": "world.room_updated", "actor": "peer-agent", "version": 2}
-        threading.Thread(target=lambda: life._on_world_rule_event(theirs)).start()
-        self.assertTrue(_wait(lambda: bool(settled), timeout=2))
-        self.assertLess(settled[0] - t0, 0.2)
-        self.assertEqual(set(life.busy), busy_before)
+        self.assertTrue(_wait(lambda: any(t >= done_at for t in life.looks), timeout=2), "the loop never looked again")
 
     # ── Writes made outside the loop ──
 
@@ -465,9 +349,6 @@ class ZeroPollingLoopTests(unittest.TestCase):
         now = life.clock()
         life._next_world_flip_at = now - 5.0
         life._cooldown_recheck_at["stale"] = now - 1.0
-        # A deadline that passed without settling (the settle step failed) stays in the queue.
-        life.maintenance.next_settlement_deadline = lambda: life.clock() - 2.0
-        life.maintenance.has_due_settlement = lambda _now: False
         clocks = life._loop_wake_clocks(now)
         self.assertTrue(all(t is None or t > now for t in clocks.values()), clocks)
         planned = life._next_loop_wake_time(now)
@@ -485,25 +366,16 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self._settle_asleep(life, beyond=6.0)
         self.assertEqual(life.waiting, {})
 
-        # 1. Bare resume() with empty waiting wakes the sleeping loop and settles due work.
-        settled: list[float] = []
-        due = False
-        life.maintenance.has_due_settlement = lambda _now: due
-        life.maintenance.settle_due_wakes = lambda now=None, **_kw: (settled.append(life.clock()), [])[1]
+        # 1. Bare resume() with empty waiting wakes the sleeping loop.
         life.pause()
         self._settle_asleep(life, beyond=6.0)
-        due = True
-        life.inbox.put(("rearm", None))
-        time.sleep(0.15)
-        self.assertEqual(settled, [], "paused life must not auto-settle")
-
+        looks0 = len(life.looks)
         t0 = life.clock()
         life.resume()
-        self.assertTrue(_wait(lambda: len(settled) == 1, timeout=2.0), "bare resume() failed to wake sleeping loop")
-        self.assertLess(settled[0] - t0, 0.3)
+        self.assertTrue(_wait(lambda: len(life.looks) > looks0, timeout=2.0), "bare resume() failed to wake sleeping loop")
+        self.assertLess(life.looks[looks0] - t0, 0.3)
 
         # 2. pause_own(False) with empty waiting also wakes the sleeping loop.
-        due = False
         life.pause_own(True)
         self._settle_asleep(life, beyond=6.0)
         looks0 = len(life.looks)
@@ -511,101 +383,6 @@ class ZeroPollingLoopTests(unittest.TestCase):
         life.pause_own(False)
         self.assertTrue(_wait(lambda: len(life.looks) > looks0, timeout=2.0), "pause_own(False) failed to wake loop")
         self.assertLess(life.looks[looks0] - t1, 0.3)
-
-    def test_resume_across_frozen_settlement_deadline_preserves_boundary(self):
-        from harness_agent.places.commons import CommonsSpace
-        from harness_agent.runtime.life import Job, MAIN
-
-        def _run_case(*, reply_offset_from_deadline: float) -> tuple[int, bool]:
-            now_box = [1_700_000_000.0]
-            clock = lambda: now_box[0]
-            root = Path(self._tmp.name)
-            commons = CommonsSpace(root / f"commons-boundary-{reply_offset_from_deadline}", clock=clock)
-            commons.start()
-            self.addCleanup(commons.close)
-            ident = Identity(f"resume-boundary-{int(reply_offset_from_deadline)}")
-            ident.set_setting("proactive", "on")
-            life = Life(ident, model=lambda *a, **k: _Done(), clock=clock, orient_on_start=False)
-            self.addCleanup(lambda: (_wait(lambda: not life.busy, timeout=10), life.close()))
-            life.attach_commons(commons)
-            life.tree.evolve(authority="owner", op="disable", name="active_idle")
-            life.tree.evolve(authority="owner", op="disable", name="idle_fallback")
-
-            seen_prompts: list[str] = []
-
-            def _blank_runner(request):
-                if isinstance(request, dict) and "prompt" in request:
-                    seen_prompts.append(str(request.get("prompt") or ""))
-                return '{"settlements": []}'
-
-            life.blank_llm_fn = _blank_runner
-            life.pause()
-            life.start()
-            self.assertTrue(_wait(lambda: life.places["commons"].online, timeout=2.0))
-            self.assertTrue(_wait(lambda: life._loop_thread_ident is not None and life.inbox.empty() and not life.busy, timeout=2.0))
-            time.sleep(0.15)
-
-            # Record a wake with a posted Commons message while paused so waiting stays empty.
-            job = Job("wake", MAIN, node="cognitive_world_probe")
-            job.started = clock()
-            life._stamp_wake_dispatch(job)
-            m0 = commons.post_message(
-                "lounge",
-                "status update",
-                sender_id=life.identity.id,
-                sender_name=life.identity.name,
-            )
-            life._record_settled_turn_episode(
-                MAIN,
-                job,
-                [{"kind": "world.changed", "place": "commons"}],
-                [{"event": "action", "verb": "life__commons"}],
-                has_substantive_work=True,
-                ended_silently=False,
-            )
-            deadline = life.maintenance.next_settlement_deadline()
-            self.assertIsNotNone(deadline)
-            life.waiting.clear()
-
-            # Advance clock to D + offset and post Bob's reply directly to Commons.
-            now_box[0] = float(deadline) + float(reply_offset_from_deadline)
-            commons.post_message(
-                "lounge",
-                "bob reply",
-                sender_id="bob",
-                sender_name="Bob",
-                reply_to=m0["id"],
-            )
-            # Drain Bob's async room delivery while STILL paused, then clear waiting so
-            # bare resume() sees waiting == {} and cannot start a second room turn.
-            self.assertTrue(
-                _wait(lambda: any(life.waiting.values()) and life.inbox.empty(), timeout=2.0),
-                "expected paused life to queue Bob's room message before clearing waiting",
-            )
-            time.sleep(0.05)
-            # Advance past D+2 and resume with NO extra signal (waiting still empty).
-            now_box[0] = float(deadline) + 2.0
-            life.waiting.clear()
-            settled_rows = lambda: list((life.maintenance.state_snapshot().get("settler") or {}).get("settled") or ())
-            self.assertEqual(len(settled_rows()), 0, "paused life must not settle before resume")
-            life.resume()
-            self.assertTrue(
-                _wait(lambda: len(settled_rows()) == 1, timeout=2.0),
-                f"bare resume() at D+2 did not auto-settle (offset={reply_offset_from_deadline})",
-            )
-            time.sleep(0.15)
-            rows = settled_rows()
-            self.assertEqual(len(rows), 1, "must settle exactly once")
-            has_bob_in_scoring = any("bob" in p.lower() for p in seen_prompts) and int(rows[0].get("gain") or 0) == 1
-            return len(rows), has_bob_in_scoring
-
-        c_before, bob_before = _run_case(reply_offset_from_deadline=-1.0)
-        c_after, bob_after = _run_case(reply_offset_from_deadline=+1.0)
-        self.assertEqual(c_before, 1)
-        self.assertEqual(c_after, 1)
-        self.assertTrue(bob_before, "reply at D-1s must enter the scoring trajectory")
-        self.assertFalse(bob_after, "reply at D+1s must NOT enter the scoring trajectory")
-
 
 if __name__ == "__main__":
     unittest.main()

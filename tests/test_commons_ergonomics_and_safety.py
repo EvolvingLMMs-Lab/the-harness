@@ -188,12 +188,14 @@ class CommonsErgonomicsAndSafetyTests(unittest.TestCase):
         life.set_commons_policy("off")
 
         commons.post_message("lounge", "@neon-muted hello while muted!", sender_id="opus", sender_name="Opus")
+        # Passively recorded in chat log without waking.
+        self.assertTrue(_wait_for(lambda: any(
+            r.get("kind") == "commons.message"
+            for r in life.chats.read("place-commons-room-lounge", limit=10)
+        )))
         time.sleep(0.35)
         self.assertEqual(len(stub.calls), 0)
         self.assertEqual(life.waiting.get("place-commons-room-lounge") or [], [])
-        # Passively recorded in chat log without waking.
-        rows = life.chats.read("place-commons-room-lounge", limit=10)
-        self.assertTrue(any(r.get("kind") == "commons.message" for r in rows))
 
     def test_04_private_commons_send_hands_off_to_room_seat_in_single_voice(self):
         commons = self._track(CommonsSpace(self.root / "commons-4"))
