@@ -1,7 +1,7 @@
 """What an identity keeps of its conversations outside its world, in sessions/: the files that are sent in the conversation at the frontends, the
 model that is chosen there, and the titles of the conversations of earlier versions, by which its spending names them. Each has a folder,
-sessions/<chat>/, with meta.json and files/. The messages are in the world (`runtime.life_chat`). The records of earlier versions
-(sessions/chats.db, events.jsonl, state.json) are read by nothing here, and stay as they are.
+sessions/<chat>/, with meta.json and files/. The messages are in the world (`runtime.life_chat`). What was said
+before they were (sessions/chats.db, events.jsonl) comes into it once (`runtime.earlier_files`); these files stay as they are.
 
 It also tells the frontends that something is another than before (`notify`)."""
 import mimetypes

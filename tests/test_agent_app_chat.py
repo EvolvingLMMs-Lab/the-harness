@@ -132,12 +132,13 @@ class ReceivingTests(ChatCase):
         kept = [{"sender": ADA, "content": {"text": "then"}, "time": 7, "state": "received",
                  "event": exchange.event_key({"kind": MESSAGE, "participant": ADA, "id": "e1"})},
                 {"sender": {"object": "/caller"}, "content": {"text": "too"}, "time": 8, "state": "not sent", "reason": "offline"}]
-        self.external("chat", KEPT, content={"participant": ADA, "messages": kept})
-        self.assertEqual((self.texts()[0], self.states(), self.sent), (["now", "then", "too"], ["received", "received", "not sent"], []))
+        happened = gave(self, "chat", lambda: self.external("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": kept[::-1]}]}))
+        self.assertEqual(happened, [{"kind": "kept", "object": "/App/chat"}])
+        self.assertEqual((self.texts()[0], self.states(), self.sent), (["then", "too", "now"], ["received", "received", "not sent"], []))
         self.assertEqual([self.content(f"/App/chat/mail:ada/{number}")["time"] for number in (1, 2, 3)], [100, 7, 8])
         self.external("chat", MESSAGE, participant=ADA, content={"text": "then"}, id="e1")  # it came before
         self.assertEqual(len(self.names("/App/chat/mail:ada")), 3)
-        self.refused(exchanged("chat", KEPT, participant=ADA, content={"participant": BOB, "messages": kept}))
+        self.refused(exchanged("chat", KEPT, participant=ADA, content={"conversations": [{"participant": BOB, "messages": kept}]}))
 
     def test_what_is_remembered_of_events_is_of_a_limited_size(self):
         self.begin()

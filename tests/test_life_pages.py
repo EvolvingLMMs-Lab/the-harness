@@ -231,13 +231,13 @@ class BeginningTests(AgentCase):
 
 
 class LeftOverTests(AgentCase):
-    """The folder of an identity that earlier versions used."""
+    """The folder of an identity that earlier versions used. What of it comes into the world is in `test_life_earlier_files`; this is the rest."""
 
     SECRET = "only an earlier version knew this"
 
     def left(self):
         folder = Identity("cy").directory
-        for name in ("SOUL.md", "USER.md", "MEMORY.md", "memory/one.md", "memory/archive/two.md", "memory/.state.json", "tree/.git/HEAD", "tree/manifest.json",
+        for name in ("MEMORY.md", "memory/one.md", "memory/archive/two.md", "memory/.state.json", "tree/.git/HEAD", "tree/manifest.json",
                      "tree/.git/index.lock", "skills/fetch/SKILL.md", "skills/fetch/program.py", "sessions/main/events.jsonl", "sessions/main/state.json",
                      "sessions/chat-1/meta.json", "worktrees/chat-1/notes.txt", "worktrees/chat-2/.git", "intentions.json", "norms.json", "approvals.json",
                      "tree-stats.json", "novelty-state.json", "library/skills/fetch.py", "global-skill-approvals.json"):
@@ -246,7 +246,9 @@ class LeftOverTests(AgentCase):
             file.write_text(f"{self.SECRET}: {name}", encoding="utf-8")
         db = sqlite3.connect(folder / "sessions" / "chats.db")
         db.execute("CREATE TABLE records (chat, seq, event, time, payload)")
-        db.execute("INSERT INTO records VALUES ('main', 1, 'user', 1.0, ?)", (json.dumps({"text": self.SECRET}),))
+        db.execute("CREATE TABLE migrated_legacy (chat, size, mtime_ns)")
+        for chat, event in (("main", "commentary"), ("main", "task_step"), ("chat-1", "user")):
+            db.execute("INSERT INTO records VALUES (?, 1, ?, 1.0, ?)", (chat, event, json.dumps({"event": event, "text": self.SECRET})))
         db.commit()
         db.close()
         return folder

@@ -19,7 +19,8 @@ The group chat sends out `MESSAGE`, with the content `{"group": group, "message"
   one that was to be left is left with it; with `NOT_SENT` it is as it was before.
 - `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
   longer, whoever brought that about.
-- `KEPT` as for a conversation of the chat, with `{"group": group, "state": state, "messages": [...]}`.
+- `KEPT`, which no participant can bring about, has messages of a group of an earlier world, each with its fields as they were and the `event` it
+  was created for: `{"group": group, "state": state, "messages": [...]}`.
 
 The object of `MESSAGE` is the message, of `EARLIER` the group, and of the others the message or the group.
 """
@@ -29,7 +30,7 @@ from __future__ import annotations
 from typing import Any
 
 # A group is read, and a message in it kept, as in a conversation of the chat.
-from harness_agent.app.chat import (CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _keep_messages, _read_conversation, _read_message,
+from harness_agent.app.chat import (CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _read_conversation, _read_message,
                                     _settle)
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
@@ -211,9 +212,14 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
 
 
 def _keep(me: Any, arguments: dict[str, Any]) -> None:
-    """What was asked for in the earlier world, to join or to leave, is not known to have been done."""
-    _keep_messages(me, arguments["messages"], _message)
-    me.change(me.content() | {"state": JOINED if arguments["state"] in _IN else NOT_JOINED})
+    """Create messages after those there are, as they were in an earlier world. What was asked for there, to join or to leave, is not known to
+    have been done."""
+    own, container = me.content(), me.id("..")
+    for message in arguments["messages"]:
+        number = own["messages"] + 1
+        own = remembering(own | {"messages": number}, message.pop("event", None), str(number))
+        me.create(str(number), _message(message, container))
+    me.change(own | {"state": JOINED if arguments["state"] in _IN else NOT_JOINED})
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:

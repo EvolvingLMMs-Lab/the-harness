@@ -5,6 +5,7 @@ changes after creation; the first one is `default`:
 
     IDENTITY.md     its display name (any language, changed with rename)
     beginning.json  the text its world began with, or will begin with, if it was given one
+    SOUL.md         that text as earlier versions had it
     world/          its world: the App, the Agent with its behavior tree, blackboard and memory
     sessions/main/  the files sent in the conversation at the frontends, and the model chosen there
     workspace/      the files of the top level of its world, unless they are elsewhere
@@ -21,8 +22,8 @@ holds agents/<id>/.life.lock; another process of the same data directory attache
 life, one of another data directory is refused until the holder ends (the system releases
 the lock of a process that died).
 
-What earlier versions kept there besides (persona files, memory/, tree/, skills/, sessions, worktrees/ and others) is
-read by nothing here, and stays as it is."""
+What earlier versions kept there besides stays as it is. USER.md, memory/ and what was said, in sessions/, come into the
+world once (runtime.earlier_files); the rest (tree/, skills/, worktrees/ and others) is read by nothing here."""
 import base64
 from collections.abc import Mapping
 import json
@@ -212,6 +213,15 @@ def terminal_choice(found):
             return answer
 
 
+def persona_text(file: Path) -> str | None:
+    """What somebody wrote in a persona file of an earlier version, without the heading and the comments it was created with. None if that is
+    nothing."""
+    if not file.is_file():
+        return None
+    text = re.sub(r"<!--.*?-->", "", file.read_text(encoding="utf-8", errors="replace"), flags=re.S).strip()
+    return re.sub(r"\A# (?:Soul|User)[ \t]*(?:\n|\Z)", "", text).strip() or None
+
+
 def display_name(directory: Path) -> str:
     path = Path(directory) / "IDENTITY.md"
     if path.is_file():
@@ -313,7 +323,7 @@ class Identity:
         self.begin_with(text)
 
     def beginning(self) -> str | None:
-        return read(self.directory / BEGINNING, {}, recover=True).get("text")
+        return read(self.directory / BEGINNING, {}, recover=True).get("text") or persona_text(self.directory / "SOUL.md")
 
     @property
     def public_key(self) -> bytes:

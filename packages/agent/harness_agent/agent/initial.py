@@ -12,6 +12,7 @@ Agent itself and of what it contains. What comes by one change of the world has 
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, memory, situation
@@ -23,7 +24,10 @@ from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, Worl
 
 START = "start"
 RENEW = "renew"
-FIRST_RECORD = "first_record"  # the field with the text that whoever has a world begin gives the Agent, until `start` has made it a record
+# What whoever has a world begin gives the Agent, the arguments of `renew` and until `start` has made records of them fields of the content: a
+# text that the first node writes to the context of each wake, and what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`.
+FIRST_RECORD = "first_record"
+EARLIER_RECORDS = "earlier_records"
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -37,7 +41,9 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     me.create(blackboard.NAME, blackboard.content(me.id()))
     me.create(memory.NAME, memory.content(me.id()))
     own = me.content()
-    text = own.pop(FIRST_RECORD, None)
+    text, earlier = own.pop(FIRST_RECORD, None), own.pop(EARLIER_RECORDS, None)
+    if earlier:
+        me.call(memory.NAME, "keep", {"records": earlier})
     me.call(behavior_tree.NAME, "plant", {} if text is None else {"record": me.call(memory.NAME, "create", {"text": text})})
     permissions = {name: rule if name in (START, TICK) else rule | {me.id(): True} for name, rule in own["permissions"].items()}
     me.change(own | {"permissions": permissions})
@@ -46,17 +52,19 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL, together=True)
 
 
-def _renew(me: Any, _arguments: dict[str, Any]) -> None:
-    """The Agent of an earlier version becomes this one, as if a world began with it. Of what it was only its current location stays."""
+def _renew(me: Any, arguments: dict[str, Any]) -> None:
+    """The Agent of an earlier version becomes this one, as if a world began with it and with what is given. Of what it was only its current
+    location stays."""
     for wait in me.content().get("waits", []):
         me.cancel_wait(**wait)
-    me.change(_content("") | {name: value for name, value in me.content().items() if name in ("waits", "location")})
+    me.change(_content("") | arguments | {name: value for name, value in me.content().items() if name in ("waits", "location")})
     _start(me, {})
 
 
-def renewed(world: World) -> bool:
-    """Have the Agent of a world that began with one of an earlier version become this one. That is one change of the world, and is done
-    once. The earlier one did all it did by the execution of `start`, which goes on until it has executed this. Whether it was done now."""
+def renewed(world: World, given: Callable[[], dict[str, Any]] = dict) -> bool:
+    """Have the Agent of a world that began with one of an earlier version become this one, with what is `given` (`beginning`). That is one
+    change of the world, and is done once. The earlier one did all it did by the execution of `start`, which goes on until it has executed
+    this. Whether it was done now."""
     agent = world.resolve(f"/{InitialAgent.name}")
     left = [one for one in world.unfinished() if one.object == agent and one.record.program not in (TICK, WAKE)]
     earlier = TICK not in world.content(agent)["programs"]
@@ -66,7 +74,7 @@ def renewed(world: World) -> bool:
             raise WorldError("the Agent is of an earlier version and has no execution that goes on")
         start.revise(lambda own: own | {"programs": own["programs"] | {RENEW: native(f"Agent.{RENEW}")},
                                         "permissions": own["permissions"] | {RENEW: only(agent.id)}})
-        start.call(".", RENEW)
+        start.call(".", RENEW, given())
     for one in left:
         one.end()
     return earlier
@@ -210,9 +218,13 @@ INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, progr
                              | behavior_tree.NATIVES | blackboard.NATIVES | memory.NATIVES)
 
 
-def initial_agent(text: str | None = None) -> InitialAgent:
-    """The Agent of a world that is to begin. A `text` becomes the first record of its memory, and the node there is at the beginning writes
-    that record to the context of each wake."""
-    if not text:
-        return INITIAL_AGENT
-    return InitialAgent(lambda app: _content(app) | {FIRST_RECORD: text}, INITIAL_AGENT.natives)
+def beginning(text: str | None = None, records: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """What an Agent begins with. A `text` becomes a record of its memory, and the node there is at the beginning writes that record to the
+    context of each wake. The `records`, each with a `text` and a `time`, are what it had recorded before: no node writes them anywhere."""
+    records = list(records)
+    return ({FIRST_RECORD: text} if text else {}) | ({EARLIER_RECORDS: records} if records else {})
+
+
+def initial_agent(given: dict[str, Any]) -> InitialAgent:
+    """The Agent of a world that is to begin, with what is given (`beginning`)."""
+    return InitialAgent(lambda app: _content(app) | given, INITIAL_AGENT.natives)

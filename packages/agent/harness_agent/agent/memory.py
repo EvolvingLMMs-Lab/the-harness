@@ -1,11 +1,11 @@
 """The memory: an object that the Agent contains. It contains records, numbered from 1 in the order they were created, each an object with the
-time it was created.
+time it was created, or of what the Agent had recorded before it had this memory, the time it was recorded.
 
-There is one kind of record. What the model records has a `text`. What is recorded of a trigger has the `node` that was triggered, the
-`situation` then, all of it, the number of the `tick`, and the `result`. That is, of a leaf, `{"calls": [{"path", "program", "arguments",
-"result" or "failed"}, ...]}` and what it `returned`; if it woke the model, in place of that how the wake `ended`, the `reason`, whether the model
-`executed` at all, and if it did whether it was `due` to be woken. Of another node it is only what it `returned`. The record is created with
-the trigger, and has None as the result until that is over.
+There is one kind of record. What the model records has a `text`, and so has what was recorded before. What is recorded of a trigger has the
+`node` that was triggered, the `situation` then, all of it, the number of the `tick`, and the `result`. That is, of a leaf, `{"calls":
+[{"path", "program", "arguments", "result" or "failed"}, ...]}` and what it `returned`; if it woke the model, in place of that how the wake `ended`, the `reason`, whether the
+model `executed` at all, and if it did whether it was `due` to be woken. Of another node it is only what it `returned`. The record is created
+with the trigger, and has None as the result until that is over.
 
 CHOICE, REPLACEABLE: a record is never removed and never joined with another. The records of one node are found by the executions of its
 program `trigger`, which the world gives without looking at others."""
@@ -29,7 +29,7 @@ LOOKED_AT = 200  # records at most, for one `find`
 
 
 def content(agent: str) -> dict[str, Any]:
-    return {"records": 0} | having(**{name: (native(f"Agent.memory.{name}"), only(agent)) for name in ("create", "find", "read", "record")})
+    return {"records": 0} | having(**{name: (native(f"Agent.memory.{name}"), only(agent)) for name in ("create", "find", "keep", "read", "record")})
 
 
 @takes({"text": "what the record says"})
@@ -41,18 +41,27 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     return _new(me, {"text": text})
 
 
+def _keep(me: Any, arguments: dict[str, Any]) -> None:
+    """Create the records that the Agent had before it had this memory, each with its `text` and its `time`. That is only while there are no
+    others: the records are in the order of their times."""
+    if me.content()["records"]:
+        raise ValueError("what was recorded before comes before all other records")
+    for one in sorted(arguments["records"], key=lambda one: one["time"]):
+        _new(me, {"text": one["text"]}, time=min(one["time"], me.time()))
+
+
 def _record(me: Any, arguments: dict[str, Any]) -> str:
     """Record that a `node` is triggered in a `situation`. Gives the path of the record."""
     only_in(me, me.id(".."), TRIGGER)
     return _new(me, {"node": arguments["node"], "tick": arguments["tick"], "situation": arguments["situation"], "result": None})
 
 
-def _new(me: Any, fields: dict[str, Any]) -> str:
+def _new(me: Any, fields: dict[str, Any], *, time: float | None = None) -> str:
     own = me.content()
     name = str(own["records"] + 1)
     me.change(own | {"records": own["records"] + 1})
-    me.create(name, fields | {"time": me.time()} | having(read=(native("Agent.memory.record.read"), ANYONE),
-                                                          complete=(native("Agent.memory.record.complete"), only(me.id("..")))))
+    me.create(name, fields | {"time": me.time() if time is None else time} | having(
+        read=(native("Agent.memory.record.read"), ANYONE), complete=(native("Agent.memory.record.complete"), only(me.id("..")))))
     return me.path(name)
 
 
@@ -128,5 +137,5 @@ def _complete(me: Any, arguments: dict[str, Any]) -> None:
     me.change(me.content() | {"result": arguments["result"]})
 
 
-NATIVES = {"Agent.memory.create": _create, "Agent.memory.record": _record, "Agent.memory.record.complete": _complete,
+NATIVES = {"Agent.memory.create": _create, "Agent.memory.keep": _keep, "Agent.memory.record": _record, "Agent.memory.record.complete": _complete,
            "Agent.memory.find": _find, "Agent.memory.read": _read, "Agent.memory.record.read": _read_record}

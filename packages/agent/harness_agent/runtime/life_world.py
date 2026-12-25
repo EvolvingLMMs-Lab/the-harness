@@ -4,6 +4,9 @@
 has a way to another. What the Agent does there it does by itself: its ticks and its wakes are carried out by `AgentExecutions`, and the
 model is asked by `_ask`.
 
+A world begins with what the agent had in files of an earlier version, or an existing one gets it when its Agent becomes the present one: the
+memory with the Agent (`_beginning`), and what was said right after, by one event (`LifeChat.bring_over`).
+
 The world goes on or it is stopped (`why_stopped`): while whoever runs it has paused it, and while there is no model that can execute in it.
 Then no program is executed: no clock event occurs, and an external event does not enter. It is kept outside the world, in the file `ENTERING`
 of the identity, and enters when the world goes on, in the order it came. What has not begun or was opened while it is stopped waits for that
@@ -29,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial_agent, renewed
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
 from harness_agent.agent.context import TICK
 from harness_agent.agent.nodes import WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
@@ -38,7 +41,7 @@ from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import state
 from harness_agent.memory.state import read, save
-from harness_agent.runtime import group_platforms
+from harness_agent.runtime import earlier_files, group_platforms
 from harness_agent.runtime.world_ask import ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
@@ -172,7 +175,8 @@ class _LifeWorldMixin:
         storages = {"top_level": {AGENT_STORAGE: agent}, "attached": {STORAGE: app}}
         # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
-            create_initial_objects(world, agent=initial_agent(self.identity.beginning()))
+            if not world.begun():
+                create_initial_objects(world, agent=initial_agent(self._beginning()))
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -188,6 +192,10 @@ class _LifeWorldMixin:
         world.resolve(f"/{AGENT}")
         self.world_chat.open(folder)
         self._world_taken_up = False
+
+    def _beginning(self) -> dict[str, Any]:
+        """What the Agent of this world begins with: the text that the identity has for that, and what it had in its memory before it had this one."""
+        return beginning(self.identity.beginning(), earlier_files.records(self.identity.directory, self._world_warning))
 
     def _drop_world(self) -> None:
         self._world_stopped = NOT_OPEN
@@ -263,7 +271,7 @@ class _LifeWorldMixin:
             return
         if not self._world_taken_up:
             if self.world.begun():
-                renewed(self.world)
+                renewed(self.world, self._beginning)
                 self._executions.resume(self.world)
             self.world.begin()
             self._world_outside.resume({one["answers"] for one in self._entering})
@@ -279,6 +287,7 @@ class _LifeWorldMixin:
         if (aside := read(folder / ASIDE, None, recover=True)) is not None:
             self._bring_from(folder.with_name(aside))
             (folder / ASIDE).unlink()
+        self.world_chat.bring_over()  # before what comes now, which can be about it
         self.world_chat.name_account()
         while self._entering:
             one = self._entering[0]

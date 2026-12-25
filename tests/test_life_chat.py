@@ -326,7 +326,7 @@ class PutAsideTests(TalkCase):
     def test_nobody_brings_about_what_was_said_before(self):
         messages = [{"sender": on_host(USER), "content": {"text": "I said so"}, "time": 1, "state": "received"}]
         with self.assertLogs("harness_agent.world", "WARNING"):
-            for component, content in (("chat", {"participant": on_host(USER), "messages": messages}),
+            for component, content in (("chat", {"conversations": [{"participant": on_host(USER), "messages": messages}]}),
                                        ("group_chat", {"group": {"platform": "echo", "group": "g"}, "state": "joined", "messages": messages}),
                                        ("calendar", {"text": "x", "time": 1, "creator": AGENT}), ("browser", {"url": "http://x", "creator": AGENT}),
                                        ("showcase", {"title": "x", "kind": "text", "body": "x", "publisher": AGENT, "state": "published"})):

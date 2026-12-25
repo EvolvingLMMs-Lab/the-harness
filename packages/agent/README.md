@@ -32,8 +32,12 @@ that nobody outside the world changes its memory or its behavior tree; tell the 
 Every command acts on `--identity`, else the current identity (`use`), else the only one. One identity lives in one host at a time: the
 process that runs it holds `.life.lock`, and another data directory is refused until it ends.
 
-What earlier versions kept in the folder (`SOUL.md`, `USER.md`, `MEMORY.md`, `memory/`, `tree/`, `skills/`, `library/`, `chats.db`, working
-copies of projects) stays there and is read by nothing. `/api/agent/worktrees` lists the working copies.
+Of what earlier versions kept in the folder, this comes into the world once (`runtime/earlier_files.py`), when the world begins or its Agent
+becomes the present one, and when the world goes on for the first time after that: the text of `SOUL.md` as that of `beginning.json`, unless
+there is one; `USER.md` and each entry of `memory/` that is neither archived nor only proposed, as records of the memory; and what was said in
+the main conversation and in private chats on connected platforms (`sessions/chats.db`, `sessions/<chat>/events.jsonl`), as messages. All the
+files stay as they are, and the others (`MEMORY.md`, `tree/`, `skills/`, `library/`, working copies of projects) are read by nothing.
+`/api/agent/worktrees` lists the working copies.
 
 ## The world
 
