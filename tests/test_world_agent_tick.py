@@ -216,7 +216,7 @@ class CompositionTests(AgentCase):
         [judgment] = leaf["condition"]
         self.assertEqual((set(judgment), judgment["item"], judgment["direction"]), ({"item", "direction", "threshold"}, "cause", "not below"))
         self.assertEqual({name: sorted(self.content(path)["programs"]) for name, path in (("tree", "/Agent/behavior_tree"), ("node", FIRST), ("leaf", FIRST + "/1"))},
-                         {"tree": ["add", "grow", "read"]} | dict.fromkeys(("node", "leaf"), ["determine", "insert", "read", "settle", "split", "trigger"]))
+                         {"tree": ["add", "grow", "plant", "read"]} | dict.fromkeys(("node", "leaf"), ["determine", "insert", "read", "settle", "split", "trigger"]))
 
 
 class WalkTests(AgentCase):

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from harness_agent.world.backends import Native, takes  # noqa: F401  (`takes` is for the components)
-from harness_agent.world.objects import InitialState, WorldObject
 
 # Who may call a program, as the permissions of an object say it.
 ANYONE: dict[str, bool] = {"*": True}
@@ -58,11 +57,10 @@ class InitialAgent:
     """The Agent when a world begins.
 
     `content` and `natives` are as for a `Component`, the names of the natives beginning with `Agent.`. A startup can
-    have the object wait for external events, which it is told of as `Component.receive` says, and for the clock.
-    `contain` creates, in the same initial state, what the Agent contains when a world begins; it is given that state and the Agent.
+    have the object wait for external events, which it is told of as `Component.receive` says, and for the clock, and creates what it
+    contains from the beginning.
     """
 
     content: Callable[[str], dict[str, Any]]
     natives: Mapping[str, Native] = field(default_factory=dict)
-    contain: Callable[[InitialState, WorldObject], None] | None = None
     name: ClassVar[str] = "Agent"

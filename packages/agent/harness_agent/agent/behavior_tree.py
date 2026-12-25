@@ -1,7 +1,8 @@
 """The behavior tree: an object that the Agent contains. It contains one node, the root, and each Selector, Sequence and Parallel contains
 its nodes. A node is named by a number that says nothing about the order.
 
-The tree has programs to `add` a node and to `read` the nodes; by `grow` a node is added at the end of a wake (`growth`). None removes a node. A
+The tree has programs to `add` a node and to `read` the nodes; by `plant` the Agent gives a tree without nodes its root, and by `grow` a node is
+added at the end of a wake (`growth`). None removes a node. A
 node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
 Agent. How the tree is walked is in `tick`."""
 
@@ -36,7 +37,7 @@ _NODE = {
 def content(agent: str) -> dict[str, Any]:
     """The content of the tree, from the id of the Agent."""
     return having(add=(native("Agent.behavior_tree.add"), only(agent)), read=(native("Agent.behavior_tree.read"), only(agent)),
-                  grow=(native("Agent.behavior_tree.grow"), only(agent)))
+                  grow=(native("Agent.behavior_tree.grow"), only(agent)), plant=(native("Agent.behavior_tree.plant"), only(agent)))
 
 
 def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
@@ -50,6 +51,16 @@ def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
 
 
 # Programs of the tree.
+
+
+def _plant(me: Any, _arguments: dict[str, Any]) -> None:
+    """Create the root with the nodes there are at the beginning (`initial`)."""
+    if me.components():
+        raise ValueError("the behavior tree has a root")
+    root = initial(me.drawn)
+    me.create("1", nodes.content(root | {"children": []}, me.id(), me.id(".."), me.time()))
+    for number, child in enumerate(root["children"]):
+        _put_in(me, f"{me.path()}/1", child, number)
 
 
 @takes({"kind": '"leaf", "Selector", "Sequence" or "Parallel"'}, _NODE)
@@ -77,6 +88,11 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
     in_order = not nodes.in_order(children) or nodes.in_order([*children[:position], node, *children[position:]])
     if selects and not (in_order and (position < len(children) or not nodes.wakes(children[-1]))):
         raise ValueError(nodes.LAST)
+    return _put_in(me, under, node, position)
+
+
+def _put_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
+    """Create a node, with those it contains, in the one at a path. Gives its path."""
     added = None
     ahead = deque([(under, node, position)])
     while ahead:
@@ -207,6 +223,7 @@ NATIVES = {
     "Agent.behavior_tree.add": _add,
     "Agent.behavior_tree.read": _read,
     "Agent.behavior_tree.grow": _grow,
+    "Agent.behavior_tree.plant": _plant,
     "Agent.behavior_tree.node.insert": _insert,
     "Agent.behavior_tree.node.read": _read_node,
     "Agent.behavior_tree.node.trigger": _trigger,

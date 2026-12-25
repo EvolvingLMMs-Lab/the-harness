@@ -81,9 +81,7 @@ def create_initial_objects(world: World, components: Iterable[Component] = COMPO
         if agent is None:
             state.create(None, AGENT)
         else:
-            created = state.create(None, AGENT, agent.content(app.id), stored_in=AGENT_STORAGE)
-            if agent.contain is not None:
-                agent.contain(state, created)
+            state.create(None, AGENT, agent.content(app.id), stored_in=AGENT_STORAGE)
 
 
 def _app_content(components: tuple[Component, ...]) -> dict[str, Any]:

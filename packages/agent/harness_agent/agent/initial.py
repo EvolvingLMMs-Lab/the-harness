@@ -1,6 +1,9 @@
 """The Agent as a world begins with it: its content, its own programs, and the three objects it contains, the behavior tree, the blackboard
 and the memory.
 
+It creates them by `start`, which is executed when the world begins. The Agent of a world that began with an earlier one becomes this one by
+`renew`, once: `renewed` has it executed.
+
 Its programs are for itself, whether a node calls them or the model does, and no other object may call them. `tick` is executed for the
 events the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
 Agent itself and of what it contains. What comes by one change of the world has it executed once
@@ -11,15 +14,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.agent import behavior_tree, blackboard, context, memory, nodes, situation
+from harness_agent.agent import behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TRIGGER, WAKE
-from harness_agent.app.component import NOBODY, InitialAgent, having, native, takes
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL
-from harness_agent.world.objects import InitialState, WorldObject
+from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
 
 START = "start"
+RENEW = "renew"
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -29,12 +32,42 @@ LISTED_AT_MOST = 200
 
 
 def _start(me: Any, _arguments: dict[str, Any]) -> None:
+    me.create(behavior_tree.NAME, behavior_tree.content(me.id()))
+    me.create(blackboard.NAME, blackboard.content(me.id()))
+    me.create(memory.NAME, memory.content(me.id()))
+    me.call(behavior_tree.NAME, "plant")
     own = me.content()
     permissions = {name: rule if name in (START, TICK) else rule | {me.id(): True} for name, rule in own["permissions"].items()}
     me.change(own | {"permissions": permissions})
     me.wait(EXTERNAL_EVENT, TICK, together=True)
     me.wait(SIGNAL, TICK, without=".", together=True)
     me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL, together=True)
+
+
+def _renew(me: Any, _arguments: dict[str, Any]) -> None:
+    """The Agent of an earlier version becomes this one, as if a world began with it. Of what it was only its current location stays."""
+    for wait in me.content().get("waits", []):
+        me.cancel_wait(**wait)
+    me.change(_content("") | {name: value for name, value in me.content().items() if name in ("waits", "location")})
+    _start(me, {})
+
+
+def renewed(world: World) -> bool:
+    """Have the Agent of a world that began with one of an earlier version become this one. That is one change of the world, and is done
+    once. The earlier one did all it did by the execution of `start`, which goes on until it has executed this. Whether it was done now."""
+    agent = world.resolve(f"/{InitialAgent.name}")
+    left = [one for one in world.unfinished() if one.object == agent and one.record.program not in (TICK, WAKE)]
+    earlier = TICK not in world.content(agent)["programs"]
+    if earlier:
+        start = next((one for one in left if one.record.program == START), None)
+        if start is None:
+            raise WorldError("the Agent is of an earlier version and has no execution that goes on")
+        start.revise(lambda own: own | {"programs": own["programs"] | {RENEW: native(f"Agent.{RENEW}")},
+                                        "permissions": own["permissions"] | {RENEW: only(agent.id)}})
+        start.call(".", RENEW)
+    for one in left:
+        one.end()
+    return earlier
 
 
 def _tick(me: Any, arguments: dict[str, Any]) -> None:
@@ -171,17 +204,5 @@ def _content(_app: str) -> dict[str, Any]:
     return {"startup": START, CONTEXTS: {}, ANSWERED: []} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
 
 
-def _contain(state: InitialState, agent: WorldObject) -> None:
-    tree = state.create(agent, behavior_tree.NAME, behavior_tree.content(agent.id))
-    state.create(agent, blackboard.NAME, blackboard.content(agent.id))
-    state.create(agent, memory.NAME, memory.content(agent.id))
-    ahead = [(tree, "1", behavior_tree.initial(state.drawn))]
-    while ahead:
-        container, name, node = ahead.pop()
-        children = {str(number): child for number, child in enumerate(node.get("children", []), 1)}
-        made = state.create(container, name, nodes.content(node | {"children": list(children)} if "children" in node else node, tree.id, agent.id, state.time()))
-        ahead += [(made, *child) for child in children.items()]
-
-
-INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in _PROGRAMS.items()}
-                             | behavior_tree.NATIVES | blackboard.NATIVES | memory.NATIVES, _contain)
+INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in (_PROGRAMS | {RENEW: _renew}).items()}
+                             | behavior_tree.NATIVES | blackboard.NATIVES | memory.NATIVES)
