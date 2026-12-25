@@ -11,7 +11,7 @@ import { icon } from './icons.js'
 import { perChat } from './prefs.js'
 import { renderFeed, fmtDur, isMessageRecord } from './chat.js'
 import { label } from './keys.js'
-import { hydrateLocalMedia } from './local_media.js'
+import { hydrateLocalMedia } from './place_media.js'
 
 // Pixels from the bottom within which the chat counts as "at the latest".
 const NEAR = 48
