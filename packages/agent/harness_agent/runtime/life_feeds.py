@@ -10,6 +10,8 @@ is no part of the subscription. It is kept beside the world, with what came of t
 The subscriptions that the Commons shares are kept and looked at by `harness_agent.places.feeds.FeedWatch`. In the world they are
 subscriptions like all others, created by whoever has the account `SHARED_BY` there: what is new in one comes the same way
 (`shared_items`), and only who looks at the source is another.
+
+A notification of a connected platform is a new item of each subscription to what it is about (`notified`). Without one it does not reach the world.
 """
 
 from __future__ import annotations
@@ -200,6 +202,21 @@ class LifeFeeds:
             occurred = self._life._world_event(exchanged(NAME, NEW_ITEM, object=f"{BROWSER}/{subscription_name(url)}", content=content))
             if not occurred.entered and not isinstance(occurred, Held):
                 self._life._world_warning(f"an item of {url} is not in the world: {occurred.reason}")
+
+    def notified(self, place: str, data: dict[str, Any]) -> None:
+        """A connected platform tells something that is not what a participant said. What it is about are the URLs in `url` and `sources`. In the
+        thread of the loop."""
+        about = [url for url in (data.get("url"), *(data["sources"] if isinstance(data.get("sources"), list) else ())) if isinstance(url, str) and url]
+        found = {row["id"]: row for url in about for row in self.rows() if row["url"].rstrip("/") == url.rstrip("/")}
+        text = next((" ".join(one.split()) for one in (data.get("text"), data.get("title")) if isinstance(one, str) and one.strip()), None)
+        if text is None or not about:
+            return
+        item = {"id": data.get("message"), "title": text[:TITLE], "url": about[0], "summary": data.get("body")}
+        item = {name: value for name, value in item.items() if isinstance(value, str) and value}
+        for path in found:
+            occurred = self._life._world_event(exchanged(NAME, NEW_ITEM, object=path, content=item))
+            if not occurred.entered and not isinstance(occurred, Held):
+                self._life._world_warning(f"a notification from {place} is not in {path}: {occurred.reason}")
 
     def shared_are(self, urls: set[str]) -> None:
         """The Commons shares the subscriptions to these: what it shared before is removed. In the thread of the loop."""

@@ -11,12 +11,25 @@ in the field `ABOUT`, by its path, contains a link to that object, `about`, whic
 it is not sent out with the message. The other programs are steps of these and of what the App hands in, and only the object that needs a step
 may call it.
 
-External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
-`NOT_SENT` for a message that was sent out. The object of each is the message. The chat sends out `MESSAGE`. `KEPT`, which
+External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; `SENT` or
+`NOT_SENT` for a message that was sent out, with `{"message": fields}` if the platform says what else belongs to it now, such as what it is called
+there; and `CHANGED`, a message became another where it was said. The object of each is the message. The chat sends out `MESSAGE`. `KEPT`, which
 no participant can bring about, has what was said before this world had it, `{"conversations": [{"participant": participant,
 "messages": [...]}, ...]}`, each message with its fields as they were and the `event` it was created for; the object is the chat. `NAMED`,
 which no participant can bring about either, says what the account that this App is of is called on a platform: the participant is that
 account itself, and the content `{"name": name}`. `accounts` gives these. That is nothing that happened to another object, so nobody is told of it.
+
+The content of `CHANGED` says in `change` what was done, and the message itself writes it down (`_changed`):
+
+- `EDITED`, with the new `text`. The message has it from then on, and in `edited` when that was.
+- `WITHDRAWN`: whoever is in the conversation cannot read it any more. `withdrawn` is when that was; what it said stays.
+- `REACTION`, with the `reaction` as text, and `removed` if it is taken back. `reactions` has each with its `participant`.
+
+The participant is who did it, None if the platform does not say. Only who sent a message edits or withdraws it, so for another whom the platform
+lets do that it is None. For what is so already nobody is told anything. The group chat has the same event.
+
+A private conversation of a connected platform that an earlier App took for a group is in the group chat. With the next message of the
+participant the conversation creates the messages of that group in itself, before the new one, once (`_bring_from_group`); `was_group` says that it did.
 """
 
 from __future__ import annotations
@@ -31,13 +44,21 @@ from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, e
 
 NAME = "chat"
 MESSAGE = "message"
+CHANGED = "changed"
 KEPT = "kept"
 NAMED = "named"
 ABOUT = "about"  # the field of a content with the path of an object, and the name of the link to it
 
+# What was done with a message that `CHANGED`.
+EDITED = "edited"
+WITHDRAWN = "withdrawn"
+REACTION = "reaction"
+
 # The states of a message, besides `SENT` and `NOT_SENT`.
 RECEIVED = "received"
 SENDING = "sending"
+
+READABLE = ("sender", "content", "time", "state", "reason", "edited", "withdrawn", "reactions")  # what a message holds besides its programs
 
 READ = 50  # messages at once, if the reader does not say
 READ_AT_MOST = 100
@@ -109,17 +130,37 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         path = me.call(_conversation_with(me, value["participant"]), "receive",
                        {"content": value["content"], "event": event_key(value)})
     elif value["kind"] in (SENT, NOT_SENT):
-        path = me.path(value["object"])
-        if path is None or not path.startswith(me.path() + "/"):
-            raise ValueError(f"the chat contains no {value['object']!r}")
-        me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
+        path, content = contained(me, value["object"]), value["content"] or {}
+        me.call(path, "settle", {"state": value["kind"], "reason": content.get("reason"), "message": content.get("message")})
+    elif value["kind"] == CHANGED:
+        return change_message(me, value, participant_name(value["participant"]))
     elif value["kind"] == KEPT and value["participant"] is None:
         for one in value["content"]["conversations"]:
-            me.call(_conversation_with(me, one["participant"]), "keep", {"messages": one["messages"]})
+            me.call(_conversation_with(me, one["participant"]), "keep", {"messages": one["messages"], "was_group": one.get("was_group")})
         path = me.path()
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the chat")
     return {"kind": value["kind"], "object": path}
+
+
+def contained(me: Any, path: Any) -> str:
+    """The whole path of an object in this one."""
+    found = me.path(path) if isinstance(path, str) else None
+    if found is None or not found.startswith(me.path() + "/"):
+        raise ValueError(f"{me.path()!r} contains no {path!r}")
+    return found
+
+
+def change_message(me: Any, value: dict[str, Any], within: str = "") -> dict[str, Any] | None:
+    """Have a message do with itself what the event `CHANGED` says. Gives what happened, None if it was so already. `within`: it has to be in the
+    object with this name."""
+    path = contained(me, value["object"])
+    if within and not path.startswith(f"{me.path()}/{within}/"):
+        raise ValueError(f"{path!r} is not a message of {within!r}")
+    change = value["content"] | {"participant": value["participant"]}
+    if not me.call(path, "settle", {"change": change}):
+        return None
+    return {"kind": CHANGED, "object": path, "change": change["change"]}
 
 
 def _conversation_with(me: Any, participant: Any) -> str:
@@ -177,6 +218,7 @@ def _with_one_more(own: dict[str, Any]) -> dict[str, Any]:
 
 
 def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
+    _bring_from_group(me, arguments["content"])
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
         return me.path(name)
@@ -190,10 +232,52 @@ def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     return path
 
 
+def _bring_from_group(me: Any, content: Any) -> None:
+    """Create here what was said in this conversation as long as it was taken for a group, if it was and that is not done yet. That group has the name
+    the platform gives the chat, which a message has with what the platform handed over, as `entry`. It stays as it is. As long as one of its
+    messages is being sent this waits for the next message: what becomes of that one is told to the group."""
+    own, said_in = me.content(), _handed_over(content).get("chat")
+    if "was_group" in own or not isinstance(said_in, str) or not said_in:
+        return
+    group = f"../../group_chat/{participant_name({'platform': own['participant']['platform'], 'account': said_in})}"
+    if (path := me.path(group)) is None:
+        return
+    messages, before = [], {}
+    while before is not None:
+        page = me.call(group, "read", {"limit": READ_AT_MOST} | before)
+        messages, before = page["messages"] + messages, None if page["before"] is None else {"before": page["before"]}
+    if any(message["state"] == SENDING for message in messages):
+        return
+    _keep(me, {"messages": [_as_received(message) for message in messages], "was_group": {"path": path, "after": own["messages"]}})
+
+
+def _handed_over(content: Any) -> dict[str, Any]:
+    """What a connected platform says of a message."""
+    entry = content.get("entry") if isinstance(content, dict) else None
+    data = entry.get("data") if isinstance(entry, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _as_received(message: dict[str, Any]) -> dict[str, Any]:
+    """A message as a group gives it to read, as `_keep` takes it, with the event it was created for, by which the platform can repeat it."""
+    fields = {name: value for name, value in message.items() if name != "number"}
+    if not isinstance(about := fields["content"].get(ABOUT, "/"), str) or not about:  # in a group this is a field like others
+        fields["content"] = {name: value for name, value in fields["content"].items() if name != ABOUT}
+    id = _handed_over(fields["content"]).get("message")
+    if fields["state"] != RECEIVED or not isinstance(id, str) or not id:
+        return fields
+    return fields | {"event": event_key({"kind": MESSAGE, "participant": fields["sender"], "id": id})}
+
+
 def _keep(me: Any, arguments: dict[str, Any]) -> None:
-    """Create messages that were said before, as they were. Each has its place by its time, after what was said here at the same time."""
+    """Create messages that were said before, as they were. Each has its place by its time, after what was said here at the same time. One whose
+    event created a message here already is that one. With `was_group` they are those of the group that this conversation was taken for."""
     own, container = me.content(), me.id("..")
-    messages, before = sorted(arguments["messages"], key=_time), own["messages"]
+    if arguments.get("was_group") is not None and "was_group" not in own:
+        own["was_group"] = arguments["was_group"]
+        me.change(own)
+    messages = sorted((message for message in arguments["messages"] if created_for(own, message.get("event")) is None), key=_time)
+    before = own["messages"]
     if not messages:
         return
     events, found = [], []
@@ -290,7 +374,7 @@ def _read_conversation(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 @takes()
 def _read_message(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    return {name: value for name, value in me.content().items() if name in ("sender", "content", "time", "state", "reason")}
+    return {name: value for name, value in me.content().items() if name in READABLE}
 
 
 def _contain_link(me: Any, arguments: dict[str, Any]) -> None:
@@ -298,13 +382,43 @@ def _contain_link(me: Any, arguments: dict[str, Any]) -> None:
     me.create(ABOUT, {"link": arguments["id"]})
 
 
-def _settle(me: Any, arguments: dict[str, Any]) -> None:
-    """What became of a message that was sent out. It stays, and is not sent again."""
+def _settle(me: Any, arguments: dict[str, Any]) -> bool | None:
+    """What became of a message: of one that was sent out, which stays and is not sent again; or, with a `change`, what was done with it where it was
+    said, and then this gives whether it is another now."""
     own = me.content()
+    if "change" in arguments:
+        if (changed := _changed(own, arguments["change"], me.time())) == own:
+            return False
+        me.change(changed)
+        return True
     if own["state"] != SENDING:
         raise ValueError(f"the message is not being sent: it is {own['state']}")
+    if more := arguments.get("message"):
+        own["content"] |= more
     reason = arguments["reason"]
     me.change(own | {"state": arguments["state"]} | ({} if reason is None else {"reason": reason}))
+
+
+def _changed(own: dict[str, Any], change: dict[str, Any], time: float) -> dict[str, Any]:
+    """The content of a message after a change, the same if it was so already."""
+    what, participant = change.get("change"), change["participant"]
+    if what == REACTION:
+        participant_name(participant)  # it is one
+        if not isinstance(change["reaction"], str) or not change["reaction"]:
+            raise ValueError("a reaction is text and not empty")
+        one, there = {"participant": participant, "reaction": change["reaction"]}, own.get("reactions", [])
+        if (one in there) != bool(change.get("removed")):
+            return own
+        return own | {"reactions": [other for other in there if other != one] if change.get("removed") else [*there, one]}
+    if participant not in (None, own["sender"]):
+        raise ValueError("a message is edited or withdrawn by who sent it")
+    if what == WITHDRAWN:
+        return own if WITHDRAWN in own else own | {WITHDRAWN: time}
+    if what != EDITED:
+        raise ValueError(f"a message is not changed by {what!r}")
+    if not isinstance(change.get("text"), str):
+        raise ValueError("the text of an edited message is text")
+    return own if change["text"] == own["content"]["text"] else own | {"content": own["content"] | {"text": change["text"]}, EDITED: time}
 
 
 CHAT = Component(NAME, _chat, "receive", {

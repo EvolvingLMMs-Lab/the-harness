@@ -410,14 +410,17 @@ class Life(_LifeWorldMixin):
         return presence is not None and entry.get("source") == f"presence/{presence}"
 
     def _event(self, place: str | None, entry: dict[str, Any]) -> None:
-        """What a place pushed that is not the message of a participant. No component of the App has that a platform is there
-        or not or asks for a login: it does not reach the world."""
+        """What a place pushed that the chat and the group chat have nothing to do with. A notification is a new item of the subscription to what
+        it is about, if there is one (`LifeFeeds.notified`). No component of the App has that a platform is there or not or asks for a
+        login: it does not reach the world."""
         kind, data = entry.get("type") or "", entry.get("data") if isinstance(entry.get("data"), dict) else {}
         if place == COMMONS and self.commons_space is not None:
             if kind == "place.online" and (presence := getattr(self.places.get(COMMONS), "presence", None)):
                 self.commons_space.bind_presence(presence, self.identity.id, self.identity.name)
             self.group_chat.takes(entry)
         channel = self.channel_kinds.get(place) or {}
+        if kind and kind == (channel.get("notifications") or {}).get("event") and not self._own(place, entry):
+            self.feeds.notified(place, data)
         if channel.get("owner") and kind == channel["owner"]["bound"] and place in self.places:
             rows = places_module.load(self.identity)
             for row in rows:

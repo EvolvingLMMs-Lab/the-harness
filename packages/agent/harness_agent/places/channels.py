@@ -31,6 +31,8 @@ and event the life uses, comes from that table.
     list = "example.groups"                             # -> {groups: [{group, name, entered}]}
     enter = "example.enter_group"                       # args {group, mode}
     leave = "example.leave_group"                       # args {group}
+    member = "example.membership"                       # the event (data: chat, member: true or false) that the
+                                                        # account is in the group now, or no longer
     modes = [{ value = "mention", en = "When it is named", zh = "被点名时" }, ...]   # the first is the default
 
     [channel.owner]                                     # step 4: binding the owner's own account
@@ -46,9 +48,25 @@ and event the life uses, comes from that table.
     [channel.messages]
     event = "example.message"                           # a message came in (data: chat, text, message,
                                                         # name, owner, addressed); a chat is
-                                                        # "private:<user>" or anything else for a group
+                                                        # `private` and the user, or anything else for a group
+    private = "private:"                                # what the name of a private chat begins with; this
+                                                        # if it is left out
     reply = "example.reply"                             # object: the message; args {text}
-    send = "example.send"                               # object: the chat; args {text}
+    send = "example.send"                               # object: the chat; args {text}. With `message` in the
+                                                        # result of these two, what the message is called, a
+                                                        # later change of it finds it
+    changed = "example.changed"                         # a message became another (data: chat, message, from if
+                                                        # it is known who did it, and change: "edited" with the
+                                                        # new text, "withdrawn", or "reaction" with reaction, a
+                                                        # text, and removed: true if it is taken back)
+
+    [channel.notifications]                             # what is told besides messages; left out if nothing is
+    event = "example.notification"                      # the event, which can be that of the messages; its data say in
+    said = ["comment"]                                  # `what` which kind it is, and of these kinds are those that a
+                                                        # participant said: they are messages, with the same data.
+                                                        # Every other is a new item of a subscription to its `url` or
+                                                        # one of its `sources`, URLs of what it belongs to
+                                                        # (data: text or title, message, body), and else dropped
 
 An account is one place of an identity (places.json, `channel`: its kind). Its file
 channels/<account>.json in the identity's folder is made here with `identity` and the values
@@ -65,6 +83,7 @@ from harness.sdk import Credentials, Problem, data
 
 from harness_agent.memory.state import read, save
 
+PRIVATE = "private:"  # what the name of a private chat begins with, if the channel does not say
 STEPS = ("policies", "login", "groups", "owner")
 KINDS_OF_FIELD = ("choice", "text", "bool", "secret")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -156,14 +175,25 @@ def checked(kind: str, package: str, space: dict) -> dict:
         "groups": None, "owner": None, "pairing": None,
         "messages": {"event": _verb(messages, "event", "messages", problems, required=True),
                      "reply": _verb(messages, "reply", "messages", problems),
-                     "send": _verb(messages, "send", "messages", problems)},
+                     "send": _verb(messages, "send", "messages", problems),
+                     "changed": _verb(messages, "changed", "messages", problems),
+                     "private": _verb(messages, "private", "messages", problems) or PRIVATE},
+        "notifications": None,
     }
+    if isinstance(table.get("notifications"), dict):
+        notifications = table["notifications"]
+        said = notifications.get("said", [])
+        if not isinstance(said, list) or any(not isinstance(what, str) for what in said):
+            problems.append("notifications.said is the list of the kinds that a participant said")
+            said = []
+        found["notifications"] = {"event": _verb(notifications, "event", "notifications", problems, required=True), "said": list(said)}
     if groups is not None:
         modes = [{"value": mode.get("value"), **words(mode, mode.get("value"))}
                  for mode in groups.get("modes") or () if isinstance(mode, dict) and "value" in mode]
         found["groups"] = {"list": _verb(groups, "list", "groups", problems, required=True),
                            "enter": _verb(groups, "enter", "groups", problems, required=True),
-                           "leave": _verb(groups, "leave", "groups", problems), "modes": modes}
+                           "leave": _verb(groups, "leave", "groups", problems),
+                           "member": _verb(groups, "member", "groups", problems), "modes": modes}
     if owner is not None:
         found["owner"] = {"code": _verb(owner, "code", "owner", problems, required=True),
                           "bound": _verb(owner, "bound", "owner", problems, required=True),

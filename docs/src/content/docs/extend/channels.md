@@ -98,6 +98,7 @@ once the `online` event said so, or once its list of groups answers.
 list = "chat.groups"          # -> {groups: [{group, name, entered}]}
 enter = "chat.enter_group"    # args {group, mode}
 leave = "chat.leave_group"    # args {group}
+member = "chat.membership"    # optional: the event that the account is in a group now or no longer (data: chat, member)
 modes = [
     { value = "mention", en = "When it is named", zh = "被点名时" },
     { value = "all", en = "Every message", zh = "每条消息" },
@@ -126,6 +127,12 @@ event comes, that account is the owner.
 event = "chat.message"   # data: chat, text, message, name, owner, addressed, group_name
 reply = "chat.reply"     # object: the message; args {text}
 send = "chat.send"       # object: the chat; args {text}
+private = "private:"     # optional: what `chat` begins with for a private chat, the user follows
+changed = "chat.changed" # optional: a message became another (data: chat, message, change, ...)
+
+[channel.notifications]  # optional: what the service tells besides messages
+event = "chat.notification"
+said = ["comment"]       # the kinds, in `what` of the data, that are what somebody said
 
 [channel.pairing]
 requested = "chat.pairing_requested"   # data: user, name, code, expires
@@ -133,10 +140,19 @@ approve = "chat.pair"                  # args {code} -> {user}
 revoke = "chat.unpair"                 # args {user}
 ```
 
-In a message event, `chat` is `private:<user>` for a private chat and anything else for a
-group; `owner` says the sender is the bound owner; `addressed` that it names the account or
+In a message event, `chat` is `private:<user>` for a private chat, or begins with what `private`
+declares, and is anything else for a group; `owner` says the sender is the bound owner; `addressed` that it names the account or
 is meant for it; `message` is what `reply` takes as its object. A pairing request is
 listed with the account.
+
+The event `changed` says of a `message` in a `chat` what became of it, in `change`: `edited` with the new
+`text`, `withdrawn`, or `reaction` with the `reaction` as text, and `removed: true` when it is taken
+back. `from` is who did it, and is left out when the service does not say. Put `message` in the result of
+`send` and `reply` too, and a reaction to what the agent sent finds it.
+
+A notification whose `what` is among `said` is a message, with the same data. Every other is a new item
+of the agent's subscription to its `url`, or to one of its `sources` (the URLs of what it belongs to);
+without such a subscription it is dropped. Its title is `text`.
 
 The space keeps what it learns in the account's file under these names, which is where the
 list of accounts reads them: `owner`, `paired` (a list), `pending` (`{code: {user, name,

@@ -47,6 +47,7 @@ VOCABULARY = {
     "events": {
         "slack.online": {"line": "The Socket Mode connection changed."},
         "slack.message": {"line": "An external DM, channel mention or thread reply."},
+        "slack.changed": {"line": "A message that was handed on was edited or deleted (`change`: edited, withdrawn)."},
         "slack.sent": {"line": "Slack confirmed a message."},
         "slack.reacted": {"line": "Slack confirmed a reaction."},
     },
@@ -115,9 +116,27 @@ class SlackChannel:
 
     def remember(self, kind, data):
         if kind == "slack.message":
-            self.recent.append(data)
+            self.recent.append(dict(data))  # its text can change here, and not in the record
             self.chats[data["chat"]] = data["channel"]
         self.threads.append((data["channel"], data.get("thread_ts") or data["ts"]))
+
+    def changed(self, event):
+        """A message was edited or deleted. Slack also says that a message changed when it only shows it otherwise, as
+        with the preview of a link; and it tells of messages that were not for this account. Only a recent
+        one that was handed on, and that has another text now, is told."""
+        now = event.get("message") if event["subtype"] == "message_changed" else None
+        now = now if isinstance(now, dict) else {}
+        # A deleted message that has replies stays in its thread as a tombstone.
+        withdrawn = event["subtype"] == "message_deleted" or now.get("subtype") == "tombstone"
+        message = f"slack:{event.get('channel')}:{event.get('deleted_ts') if event['subtype'] == 'message_deleted' else now.get('ts')}"
+        known = next((m for m in self.recent if m["message"] == message), None)
+        text = now.get("text")
+        if known is None or known.get("withdrawn") or not withdrawn and (not isinstance(text, str) or text == known["text"]):
+            return
+        change = {"change": "withdrawn"} if withdrawn else {"change": "edited", "text": text, "from": known["from"]}
+        self.space.emit("slack.changed", {"chat": known["chat"], "message": message} | change,
+                        things=[known["chat"], message], source="outside")
+        known.update({"withdrawn": True} if withdrawn else {"text": text})
 
     def receive(self, payload):
         if (not isinstance(payload, dict) or payload.get("type") != "event_callback"
@@ -130,6 +149,8 @@ class SlackChannel:
         ):
             return
         event = payload.get("event")
+        if isinstance(event, dict) and event.get("type") == "message" and event.get("subtype") in ("message_changed", "message_deleted"):
+            return self.changed(event)
         if (not isinstance(event, dict) or event.get("type") not in ("message", "app_mention")
                 or event.get("bot_id") or event.get("subtype") or event.get("hidden")):
             return
@@ -142,7 +163,7 @@ class SlackChannel:
         if channel.startswith("D"):
             if event.get("channel_type") != "im" or event["type"] != "message" or user not in self.allowed:
                 return
-            # A Slack DM is still external. The host reserves private: for private context.
+            # The declaration of the channel says that a private chat is named so (spaces/slack.toml).
             chat, kind = f"dm:{user}", "dm"
         elif channel in self.allowed and event.get("channel_type") not in ("im", "mpim"):
             chat = f"group:{channel}"
@@ -198,7 +219,7 @@ class SlackChannel:
                                    unfurl_links=False, unfurl_media=False, **thread)
         if response.get("channel") != channel or not matches(r"[0-9]+\.[0-9]+", response.get("ts")):
             raise Uncertain("slack.delivery_unknown", "Slack did not confirm a message ID in this chat")
-        result = {"chat": chat, "channel": channel, "ts": response["ts"], **thread}
+        result = {"chat": chat, "message": f"slack:{channel}:{response['ts']}", "channel": channel, "ts": response["ts"], **thread}
         ctx.emit("slack.sent", result, things=[chat])
         self.remember("slack.sent", result)
         return {"result": result}

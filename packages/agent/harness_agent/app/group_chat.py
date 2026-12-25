@@ -17,6 +17,7 @@ The group chat sends out `MESSAGE`, with the content `{"group": group, "message"
 - `SENT` or `NOT_SENT` for what was sent out. With `{"message": fields}` the platform says what else belongs to the
   message now that it is sent, such as what it is called there. A group that was to be joined is so with `SENT`, and
   one that was to be left is left with it; with `NOT_SENT` it is as it was before.
+- `CHANGED` for a message, as in the chat (`harness_agent.app.chat`).
 - `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
   longer, whoever brought that about.
 - `KEPT`, which no participant can bring about, has messages of a group of an earlier world, each with its fields as they were and the `event` it
@@ -30,8 +31,8 @@ from __future__ import annotations
 from typing import Any
 
 # A group is read, and a message in it kept, as in a conversation of the chat.
-from harness_agent.app.chat import (KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _read_conversation, _read_message,
-                                    _settle)
+from harness_agent.app.chat import (CHANGED, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _read_conversation, _read_message,
+                                    _settle, change_message, contained)
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
@@ -112,7 +113,7 @@ def _leave(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the message or the group."""
     kind, content = value["kind"], value["content"]
     if kind == MESSAGE:
@@ -124,10 +125,10 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
             me.call(name, "receive", {"content": one["message"], "sender": one["participant"], "event": event_key({"kind": MESSAGE} | one)})
         path = me.path(name)
     elif kind in (SENT, NOT_SENT):
-        path = me.path(value["object"])
-        if path is None or not path.startswith(me.path() + "/"):
-            raise ValueError(f"the group chat contains no {value['object']!r}")
+        path = contained(me, value["object"])
         me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason"), "message": (content or {}).get("message")})
+    elif kind == CHANGED:
+        return change_message(me, value)
     elif kind in (JOINED, NOT_JOINED):
         path = me.path(_group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"]))
         me.call(path, "settle", {"state": kind, "reason": content.get("reason")})
@@ -242,13 +243,6 @@ def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str
     return me.path(str(number))
 
 
-def _settle_message(me: Any, arguments: dict[str, Any]) -> None:
-    _settle(me, arguments)
-    if arguments["message"]:
-        own = me.content()
-        me.change(own | {"content": own["content"] | arguments["message"]})
-
-
 @takes(optional=MESSAGES)
 def _read_group(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = me.content()
@@ -269,5 +263,5 @@ GROUP_CHAT = Component(NAME, _group_chat, "receive", {
     "group_chat.group.keep": _keep,
     "group_chat.group.settle": _settle_group,
     "group_chat.message.read": _read_message,
-    "group_chat.message.settle": _settle_message,
+    "group_chat.message.settle": _settle,
 })

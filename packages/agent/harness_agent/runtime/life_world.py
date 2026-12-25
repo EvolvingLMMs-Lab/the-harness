@@ -403,7 +403,7 @@ class _LifeWorldMixin:
             if self._world_stopped:
                 return self._held(value, answers) if hold else Occurred(False, f"the world is stopped: {self._world_stopped}")
             try:
-                return self.world.event_occurred(EXTERNAL_EVENT, value)
+                return self.world.event_occurred(EXTERNAL_EVENT, self.world_chat.located(value))
             except (WorldError, sqlite3.Error) as error:
                 return Occurred(False, str(error))
             finally:

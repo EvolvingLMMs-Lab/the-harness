@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
-from harness_agent.app.chat import KEPT, MESSAGE, _message
+from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, READ_AT_MOST, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from test_agent_app import AppCase
 from test_world_objects import execute
@@ -76,6 +76,108 @@ class ChatCase(AppCase):
     def texts(self, **asked):
         found = self.ask("read", **{"participant": ADA} | asked)
         return [message["content"]["text"] for message in found["messages"]], found["before"]
+
+
+class ChangedTests(ChatCase):
+    """A message becomes another where it was said. It is the message itself that writes it down, and nobody is told of what is so already."""
+
+    def change(self, path, participant=ADA, component="chat", **content):
+        return gave(self, component, lambda: self.external(component, CHANGED, participant=participant, object=path, content=content))
+
+    def test_it_is_edited_withdrawn_and_reacted_to(self):
+        self.begin()
+        self.comes(ADA, "tea at 4")
+        path, before = "/App/chat/mail:ada/1", self.last()
+        self.w.event_occurred(CLOCK_EVENT, 105)
+        self.assertEqual(self.change(path, change="edited", text="tea at 5"), [{"kind": "changed", "object": path, "change": "edited"}])
+        own = self.content(path)
+        self.assertEqual((own["content"], own["edited"], own["time"], own["state"]), ({"text": "tea at 5"}, 105, 100, "received"))
+        self.assertEqual([(one.path, one.program) for one in self.w.executions(before) if one.changed], [(path, "settle")])
+        self.assertEqual(self.change(path, change="edited", text="tea at 5"), [None])
+        for reaction, removed, there in (("👍", False, ["👍"]), ("🍵", False, ["👍", "🍵"]), ("👍", True, ["🍵"])):
+            for again in (False, True):
+                told = self.change(path, change="reaction", reaction=reaction, **({"removed": True} if removed else {}))
+                self.assertEqual(told[0] is None, again)
+            self.assertEqual(self.content(path)["reactions"], [{"participant": ADA, "reaction": one} for one in there])
+        self.assertEqual(self.change(path, change="withdrawn"), [{"kind": "changed", "object": path, "change": "withdrawn"}])
+        self.assertEqual(self.change(path, change="withdrawn"), [None])
+        read = self.ask("read", participant=ADA)["messages"][0]
+        self.assertEqual((read["withdrawn"], read["edited"], len(read["reactions"]), read["content"]["text"]), (105, 105, 1, "tea at 5"))
+        mine = self.say(ADA, "fine")
+        self.external("chat", SENT, object=mine, content={"message": {"id": "m9"}})
+        self.assertEqual(self.content(mine)["content"], {"text": "fine", "id": "m9"})
+        self.change(mine, change="reaction", reaction="👍")
+        self.assertEqual(self.content(mine)["reactions"], [{"participant": ADA, "reaction": "👍"}])
+
+    def test_only_who_sent_it_edits_it_and_only_where_they_are(self):
+        self.begin()
+        self.comes(ADA, "hi")
+        mine, path = self.say(ADA, "yes"), "/App/chat/mail:ada/1"
+        for participant, object, content in (
+                (BOB, path, {"change": "edited", "text": "no"}), (ADA, mine, {"change": "edited", "text": "no"}), (ADA, mine, {"change": "withdrawn"}),
+                (BOB, path, {"change": "reaction", "reaction": "x"}), (None, path, {"change": "withdrawn"}), (ADA, path, {"change": "gone"}),
+                (ADA, path, {"change": "edited"}), (ADA, path, {"change": "reaction", "reaction": ""}), (ADA, None, {"change": "withdrawn"}),
+                (ADA, "/App/chat/mail:ada", {"change": "withdrawn"}), (ADA, "/caller", {"change": "withdrawn"})):
+            with self.subTest(content, participant=participant, object=object):
+                self.refused(exchanged("chat", CHANGED, participant=participant, object=object, content=content))
+
+
+class TakenForAGroupTests(ChatCase):
+    """A private conversation that an earlier App had in the group chat, as a group with one other in it."""
+
+    ADA = {"platform": "slack", "account": "U2"}
+    GROUP, OLD, NEW = {"platform": "slack", "group": "dm:U2"}, "/App/group_chat/slack:dm%3AU2", "/App/chat/slack:U2"
+
+    def handed(self, number, chat="dm:U2"):
+        return {"text": f"n{number}", "entry": {"type": "slack.message", "data": {"chat": chat, "message": f"m{number}"}}}
+
+    def old(self, *numbers):
+        for number in numbers:
+            self.w.event_occurred(CLOCK_EVENT, self.w.time() + 1)
+            self.external("group_chat", MESSAGE, participant=self.ADA, content={"group": self.GROUP, "message": self.handed(number)}, id=f"m{number}")
+
+    def new(self, number):
+        self.w.event_occurred(CLOCK_EVENT, self.w.time() + 1)
+        self.external("chat", MESSAGE, participant=self.ADA, content=self.handed(number), id=f"m{number}")
+
+    def there(self):
+        return [message["content"]["text"] for message in self.ask("read", participant=self.ADA, limit=READ_AT_MOST)["messages"]]
+
+    def test_the_next_message_brings_what_was_said_before(self):
+        self.begin()
+        self.old(1, 2)
+        answer = self.ask("send", "/App/group_chat", group=self.GROUP, content={"text": "yes", "about": 7})
+        self.old(3)
+        self.new(4)
+        self.assertEqual(self.there(), ["n4"])  # one of them is being sent, and what becomes of it is told to the group
+        self.external("group_chat", SENT, object=answer)
+        before, still = self.last(), self.content(self.OLD)
+        self.new(5)
+        self.assertEqual(self.there(), ["n1", "n2", "yes", "n3", "n4", "n5"])
+        self.assertEqual({one.path for one in self.w.executions(before, program="read")} & {self.OLD}, {self.OLD})
+        self.assertEqual({change.path.rpartition("/")[0] for one in self.w.executions(before) for change in one.changed if change.how == "created"}, {self.NEW})
+        read = self.ask("read", participant=self.ADA)["messages"]
+        self.assertEqual([message["sender"] for message in read], [self.ADA, self.ADA, {"object": "/caller"}, *[self.ADA] * 3])
+        self.assertEqual([message["state"] for message in read], ["received", "received", "sent", *["received"] * 3])
+        self.assertEqual(self.content(self.OLD), still)
+        self.open()  # the world is opened again
+        for number in (6, 6, 2, 5):  # and the platform repeats what it had handed over
+            self.new(number)
+        self.assertEqual(self.there(), ["n1", "n2", "yes", "n3", "n4", "n5", "n6"])
+
+    def test_more_than_are_read_at_once(self):
+        self.begin()
+        self.old(*range(READ_AT_MOST + 5))
+        self.new(500)
+        self.assertEqual((len(self.names(self.NEW)), self.there()[-2:]), (READ_AT_MOST + 6, [f"n{READ_AT_MOST + 4}", "n500"]))
+        self.assertEqual(self.content(f"{self.NEW}/1")["content"]["text"], "n0")
+
+    def test_another_group_is_not_touched(self):
+        self.begin()
+        self.old(1)
+        self.external("chat", MESSAGE, participant={"platform": "mail", "account": "U2"}, content=self.handed(4))
+        self.external("chat", MESSAGE, participant=self.ADA, content=self.handed(5, "dm:other"))
+        self.assertEqual((self.names("/App/chat/mail:U2"), self.there()), (["1"], ["n5"]))
 
 
 class ReceivingTests(ChatCase):
