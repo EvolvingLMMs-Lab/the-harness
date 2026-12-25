@@ -3,7 +3,10 @@
 A program is what the content of an object holds that can be executed. An execution changes only the
 content of the object the program belongs to; to change another object it calls a program of that object.
 
-What a program does before it returns takes effect as one change, together with all it calls. An execution can take longer
+What a program does before it returns takes effect together with all it calls, or nothing of that does. A call that is refused or fails is
+to the program that calls as an error of the system is to a process: it is raised in the program as an exception with the reason. The program
+can catch it and go on, and what it did itself before and does after holds; if it does not, it fails too, with the same reason. All that
+one startup or event causes is one change of the world. An execution can take longer
 than that, with other programs executed meanwhile: a native program declares that its execution goes on
 (`NativeOwn.go_on`), and what it does from then on it does through an `UnfinishedExecution`, each step a change of its
 own. It is the same execution, with one record, until it is ended.
@@ -19,7 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.world.backends import NOT_GIVEN, Failed, NoSuchObject, Refused, WorldError, takes
+from harness_agent.world.backends import ANY, NOT_GIVEN, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
 from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
@@ -34,30 +37,13 @@ RECORDS = 256  # of executions, given to a program at once
 SIGNALS = 256  # given to a program at once
 RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution
 RECORDED_SIZE = 20_000  # characters, bytes and values of the arguments, and as many of the result, in the record
-ANYONE = "*"
 
 
-def allowed_when_unwritten(caller: WorldObject, called: WorldObject, program: str) -> bool:
-    """Whether a call is allowed when the called object says nothing about it.
-
-    PROVISIONAL: which default holds is not decided. This function is the only place that knows it.
-    """
-    return True
-
-
-def allows(written: Any, caller: WorldObject, called: WorldObject, program: str) -> bool:
-    """Whether an object lets another call one of its programs.
-
-    `written` is what its content says: `{program: {object id: true or false}}`, with `"*"` for every
-    object not named. What cannot be read that way allows nothing.
-    """
-    rules = {} if written is None else written.get(program, {}) if isinstance(written, dict) else None
-    if not isinstance(rules, dict):
-        return False
-    for who in (caller.id, ANYONE):
-        if who in rules:
-            return rules[who] is True
-    return allowed_when_unwritten(caller, called, program)
+def allows(written: Any, caller: WorldObject, program: str) -> bool:
+    """Whether an object lets another call one of its programs. `written` are its permissions (`backends.Backend.permissions`): what they do not
+    say is allowed is not, and neither is anything if they cannot be read."""
+    who = written.get(program, written.get(ANY)) if isinstance(written, dict) else None
+    return isinstance(who, dict) and who.get(caller.id, who.get(ANY)) is True
 
 
 def copied(value: Any) -> Any:
@@ -188,8 +174,15 @@ class Changed:
 
 @dataclass
 class Execution:
-    """One execution of a program. Paths are those of the time. One that was read from its record has the arguments and
-    the result as `shortened` kept them."""
+    """One execution of a program. Paths are those of the time. One that was read from its record has the arguments,
+    the result, the failure and the failed calls as `shortened` kept them.
+
+    With a `failure` nothing of it took effect, and `changed` is empty. That is so for one that failed, for one that was undone since the one that
+    called it failed, and for a call that the object did not allow or that asked for no program: the object has the record of that, too. Such
+    records are there only if the caller, or what called that, went on; else the whole change of the world was undone, with its records.
+
+    `failed_calls` are the calls the program made that were refused or failed, `{"path", "program", "reason", "number"}`, the number of the
+    record or None if there was no object to have one. If the execution has no failure, it went on after each of them."""
 
     number: int
     cause: Cause
@@ -201,6 +194,8 @@ class Execution:
     changed: list[Changed] = field(default_factory=list)
     time: float = 0  # the clock of the world showed when it began
     ended: float | None = None  # and when it ended; None while it goes on
+    failure: str | None = None  # why nothing of it took effect; None if it did
+    failed_calls: list[Any] = field(default_factory=list)
 
     @property
     def caller(self) -> WorldObject | None:
@@ -210,7 +205,8 @@ class Execution:
     def recorded(self) -> str:
         """The record of an execution that just took place."""
         try:
-            return replace(self, arguments=shortened(self.arguments), result=shortened(self.result)).text()
+            return replace(self, arguments=shortened(self.arguments), result=shortened(self.result), failure=shortened(self.failure),
+                           failed_calls=shortened(self.failed_calls)).text()
         except RecursionError as err:
             raise Refused(f"the execution cannot be recorded: {err}") from None
 
@@ -227,7 +223,8 @@ class Execution:
                 "changed": [[change.how, change.object.id, change.path] for change in self.changed],
                 "time": self.time,
                 "ended": self.ended,
-            }, allow_nan=False)
+            } | ({} if self.failure is None else {"failure": self.failure})
+              | ({"failed_calls": _written(self.failed_calls)} if self.failed_calls else {}), allow_nan=False)
         except (ValueError, RecursionError) as err:
             raise Refused(f"the execution cannot be recorded: {err}") from None
 
@@ -239,6 +236,7 @@ class Execution:
             number, _cause_read(row["cause"], named),
             named(row["object"]), row["path"], row["program"], _read(row["arguments"]), _read(row["result"]),
             [Changed(how, named(obj), path) for how, obj, path in row["changed"]], row["time"], row["ended"],
+            row.get("failure"), _read(row.get("failed_calls", [])),
         )
 
     def told(self) -> dict[str, Any]:
@@ -251,17 +249,33 @@ class Execution:
             why = {"kind": cause.kind if isinstance(cause, Event) else "startup"}
         return {"number": self.number, "cause": why, "object": self.object.id, "path": self.path,
                 "program": self.program, "arguments": self.arguments, "result": self.result, "time": self.time,
-                "ended": self.ended}
+                "ended": self.ended, "failure": self.failure, "failed_calls": self.failed_calls}
 
 
 class Stopped(BaseException):
-    """Ends every execution up to the first. Not an `Exception`: all of it takes effect or none of it, so
-    no program on the way can go on without what failed."""
+    """Ends one execution, or with `ExecutionTree.failure` every one up to the first. Not an `Exception`: a program that goes on
+    after something in it has failed for good would do so with half of what it meant to do."""
+
+
+def _said(err: BaseException) -> str:
+    try:
+        text = str(err)
+    except Exception:
+        text = ""
+    return text if isinstance(err, (WorldError, SandboxAbort)) else f"{type(err).__name__}: {text}"
+
+
+def _as_error(err: Exception) -> WorldError:
+    return err if isinstance(err, WorldError) else Failed(_said(err))
 
 
 class ExecutionTree:
     """The executions of one change: for a startup, an event or a step of one that goes on, with every execution it causes
-    by calls. `inside` is how many executions the first is called by."""
+    by calls. `inside` is how many executions the first is called by.
+
+    An execution takes effect with all that it causes, or nothing of it does. If one fails that was called, what it changed itself, what was
+    changed by all it called, whether or not that had come to its end, what these registered to be sent, and that any of them goes on is taken
+    back, and its caller has the reason."""
 
     def __init__(self, world: World, first: int, inside: int = 0, *, reading: bool = False) -> None:
         self._world = world
@@ -277,75 +291,132 @@ class ExecutionTree:
     def stop(self, error: BaseException) -> Stopped:
         """Nothing of this tree takes effect any more, whatever a program does with the exception."""
         if self.failure is None:
-            self.failure = error if isinstance(error, WorldError) else Failed(f"{type(error).__name__}: {error}")
+            self.failure = error if isinstance(error, WorldError) else Failed(_said(error))
         return Stopped()
 
-    def _tick(self) -> None:
+    def _tick(self, me: Own) -> None:
         self._steps += 1
         if self._steps > STEPS:
-            raise self.stop(Failed(f"more than {STEPS} steps"))
+            raise me._fail(Failed(f"more than {STEPS} steps"))
 
-    def call(self, caller: Execution, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
-        """Execute a program because another one calls it, if the called object allows that."""
-        if not allows(self._world._permissions(obj), caller.object, obj, name):
-            raise Refused(f"{self._world.path(obj)!r} does not let {caller.path!r} call {name!r}")
-        return self.execute(Call(caller.number, caller.object, caller.path, caller.program), obj, name, arguments)
+    def call(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any]) -> Any:
+        """Execute a program because another one calls it, if the called object allows that. Raises a `WorldError` that says why if that
+        is refused or fails, and then nothing is left of it but the record; the caller can go on."""
+        before, outgoing = len(self.executions), len(self.outgoing)
+        try:
+            savepoint = None if self._reading else self._world._savepoint()
+        except Exception as err:
+            raise self.stop(err) from err
+        try:
+            result = self.execute(Call(caller.number, caller.object, caller.path, caller.program), called(), name, arguments)
+        except Exception as err:
+            error = _as_error(err)
+            try:
+                if savepoint is not None:
+                    self._world._rollback_to(savepoint)
+                del self.outgoing[outgoing:]
+                self._undone(before, error)
+            except Exception as worse:  # half of it can be there
+                raise self.stop(worse) from worse
+            failed = self.executions[before] if len(self.executions) > before else None
+            path, name = (one if isinstance(one, str) else f"<{type(one).__name__}>" for one in (path, name))
+            caller.failed_calls.append({"path": path if failed is None else failed.path, "program": name, "reason": str(error),
+                                        "number": None if failed is None else failed.number})
+            raise error
+        except BaseException as err:  # what is there of it is not taken back here, so nothing may go on
+            self.stop(err)
+            raise
+        try:
+            if savepoint is not None:
+                self._world._release(savepoint)
+        except Exception as err:
+            raise self.stop(err) from err
+        return result
 
-    def read(self, caller: Execution, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any]) -> Any:
+    def _undone(self, before: int, error: WorldError) -> None:
+        """The executions after the first so many did not take effect: the first of them failed, and caused the others."""
+        for execution in self.executions[before:]:
+            execution.changed.clear()
+            self.unfinished.pop(execution.number, None)
+            if execution.ended is None:
+                execution.ended = self._world.time()
+            if execution.failure is None:
+                execution.failure = f"undone, as what called it failed: {error}"
+
+    def read(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any]) -> Any:
         """The same for a program that may not change anything. None if it does not come to an end; it is not recorded then."""
-        executed, reading = len(self.executions), self._reading
+        executed, failed, reading = len(self.executions), len(caller.failed_calls), self._reading
         self._reading = True
         try:
-            return self.call(caller, called(), name, arguments)
-        except (Stopped, WorldError):
+            return self.call(caller, path, called, name, arguments)
+        except WorldError:
             del self.executions[executed:]
-            self.failure = None
+            del caller.failed_calls[failed:]
             return None
         finally:
             self._reading = reading
 
     def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
+        """Execute a program and give its result. Raises a `WorldError` that says why if that is refused or fails; what was changed until then
+        is still to be taken back."""
         world = self._world
         path = world.path(obj)
-        if self._depth >= CALL_DEPTH:
-            raise Refused(f"more than {CALL_DEPTH} executions inside one another")
-        program = world._program(obj, name)
+        if not isinstance(name, str):
+            raise NoSuchProgram(f"{path!r} has no program {name!r}")
         execution = Execution(
             self._first + len(self.executions), cause, obj, path, name, copied(dict(arguments)),
             time=world.time(),
         )
-        given = Own
         self.executions.append(execution)
+        try:
+            return self._executed(execution)
+        except WorldError as err:
+            execution.failure, execution.result = str(err), None
+            raise
+
+    def _executed(self, execution: Execution) -> Any:
+        world, cause, obj, name = self._world, execution.cause, execution.object, execution.program
+        program = world._program(obj, name)  # one that is not there is refused as such, whoever asks for it
+        if isinstance(cause, Call) and not allows(world._permissions(obj), cause.object, name):
+            raise Refused(f"{execution.path!r} does not let {cause.path!r} call {name!r}")
+        if self._depth >= CALL_DEPTH:
+            raise Refused(f"more than {CALL_DEPTH} executions inside one another")
+        given = ReadingOwn if self._reading else Own if isinstance(program, str) else native_own(world, obj)
+        me = given(self, execution)
         self._depth += 1
         try:
             if isinstance(program, str):
-                program = load_source(program, PARAMETERS, self._tick)
-            else:
-                given = native_own(world, obj)
-            if self._reading:
-                given = ReadingOwn
-            execution.result = copied(program(given(self, execution), copied(execution.arguments)))
+                program = load_source(program, PARAMETERS, functools.partial(self._tick, me))
+            execution.result = copied(program(me, copied(execution.arguments)))
+            me._go()
             if execution.number not in self.unfinished:
                 execution.ended = world.time()
+            return copied(execution.result)
+        except Stopped as stopped:
+            if self.failure is not None:
+                raise
+            raise me._failure from stopped.__cause__
         except (Exception, SandboxAbort) as err:
-            reason = str(err) if isinstance(err, (WorldError, SandboxAbort)) else f"{type(err).__name__}: {err}"
-            raise self.stop(Failed(f"{name!r} of {path!r}: {reason}")) from err
+            if self.failure is not None:
+                raise Stopped from err
+            if me._failure is not None:
+                raise me._failure from err
+            if err is me._failed_call:  # it did nothing about it: the reason is the same for its own caller
+                raise
+            raise Failed(f"{name!r} of {execution.path!r}: {_said(err)}") from err
         finally:
             self._depth -= 1
-        if self.failure is not None:
-            raise Stopped
-        return copied(execution.result)
+            me._fail(Refused("the execution is over"))
 
 
 def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(what)
     def asked(self: Own, *values: Any, **named: Any) -> Any:
-        if self._tree.failure is not None:
-            raise Stopped
+        self._go()
         try:
             return what(self, *values, **named)
         except Exception as err:
-            raise self._tree.stop(err) from err
+            raise self._fail(err) from err
 
     return asked
 
@@ -353,14 +424,27 @@ def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
 class Own:
     """What a program is given as `me`: the object it belongs to, and calls to other objects.
 
-    A path is relative to this object. Whatever fails here ends the whole tree of executions.
+    A path is relative to this object. A `call` that is refused or fails raises an exception with the reason, which the program can catch.
+    Whatever else fails here ends this execution, whatever the program does about it.
     """
 
-    __slots__ = ("_tree", "_execution")
+    __slots__ = ("_tree", "_execution", "_failure", "_failed_call")
 
     def __init__(self, tree: ExecutionTree, execution: Execution) -> None:
         self._tree = tree
         self._execution = execution
+        self._failure: WorldError | None = None  # why this execution does nothing more
+        self._failed_call: WorldError | None = None  # what the last call that failed has raised
+
+    def _go(self) -> None:
+        if self._failure is not None or self._tree.failure is not None:
+            raise Stopped
+
+    def _fail(self, error: Exception) -> Stopped:
+        """The execution fails, unless it is over."""
+        if self._failure is None:
+            self._failure = _as_error(error)
+        return Stopped()
 
     @property
     def _world(self) -> World:
@@ -395,7 +479,9 @@ class Own:
 
     @_operation
     def create(self, name: str, content: dict[str, Any] | None = None) -> str:
-        """Create an object in this one and return its id."""
+        """Create an object in this one and return its id. Without `permissions` in the content it is given those by which every object may call
+        every program of it, `{"*": {"*": true}}`: by the name of a program, and of a program that is not named, whether each object may call it, by
+        its id, and one that is not named. What they do not allow is refused, and only programs of the new object change them."""
         return self._create(self._execution.object, name, content)
 
     @_operation
@@ -415,16 +501,21 @@ class Own:
         self._world._remove(obj)
         self._did("removed", obj, path)
 
-    @_operation
     def call(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
-        """Execute a program of the object at a path and return its result."""
-        return self._tree.call(self._execution, self._at(path), program, {} if arguments is None else arguments)
+        """Execute a program of the object at a path and return its result. If that is refused or fails, nothing it did is left, and an exception
+        with the reason is raised here. A program that catches it goes on, and one that does not fails for the same reason."""
+        self._go()
+        try:
+            return self._tree.call(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments)
+        except WorldError as err:
+            self._failed_call = err
+            raise
 
     @_operation
     def reads(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
         """Like `call`, for a program that only reads: one that would change anything is refused. So if it fails, or is not allowed, or is not there,
         nothing was changed, and this execution goes on: then this gives None."""
-        return self._tree.read(self._execution, lambda: self._at(path), program, {} if arguments is None else arguments)
+        return self._tree.read(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments)
 
     @_operation
     @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
@@ -539,13 +630,15 @@ class Own:
     @_operation
     def executions(self, path: str | None = None, program: str | None = None, since: float | None = None,
                    caller: str | None = NOT_GIVEN, after: int = 0, before: int | None = None, limit: int = RECORDS,
-                   latest_first: bool = False) -> list[dict[str, Any]]:
+                   latest_first: bool = False, failed: bool | None = None) -> list[dict[str, Any]]:
         """The records of executions in the order they began, or the latest first: those of the object at a
         path, of programs with a name, at a time or later, called by the object at the path `caller` or, with
-        None, by no object. What is left out leaves nothing out. There are at most `limit` and never more than 256;
+        None, by no object, and with `failed` true only those that failed, with false only the others.
+        What is left out leaves nothing out. There are at most `limit` and never more than 256;
         for those that follow, ask again with `after`, or with `before` if the latest are first, the number of the last.
         Each has the fields `number`, `cause`, `object`, `path`, `program`, `arguments`, `result`, `time` and `ended`, the
-        time it ended, None while it goes on; of a long argument or result only the beginning is recorded. What is
+        time it ended, None while it goes on; of a long argument or result only the beginning is recorded. `failure` says why nothing of it took
+        effect, None if it did, and `failed_calls` which calls it made that failed: `{"path", "program", "reason", "number"}`. What is
         part of the present change has no record yet."""
         asked: dict[str, Any] = {}
         if path is not None:
@@ -554,7 +647,7 @@ class Own:
             asked["caller"] = None if caller is None else self._at(caller)
         if limit is None:
             raise Refused("a limit is a number of records")
-        found = self._world._records(after, before=before, program=program, since=since, latest_first=latest_first,
+        found = self._world._records(after, before=before, program=program, since=since, latest_first=latest_first, failed=failed,
                                      limit=min(limit, RECORDS), **({"object": None, "caller": NOT_GIVEN} | asked))
         return [execution.told() for execution in found]
 

@@ -106,7 +106,7 @@ class PublishingTests(ShowcaseCase):
         path = self.ask("publish", title="Site", kind="text/html", object="/site/../site/index.html")
         self.assertEqual(self.names(path), ["link"])
         file = self.w.resolve("/site/index.html")
-        self.assertEqual(self.content(f"{path}/link"), {"link": file.id})
+        self.assertEqual(self.content(f"{path}/link"), {"link": file.id, "permissions": {"*": {"*": True}}})
         self.assertEqual(self.sent[0]["content"], {"title": "Site", "kind": "text/html", "object": "/site/index.html"})
         self.assertEqual(self.w.distance(self.w.resolve(path), file), 1)
         for step in ("App", "showcase", "1"):

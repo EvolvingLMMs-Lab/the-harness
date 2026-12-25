@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from copy import copy
 from itertools import count, takewhile
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -68,6 +69,14 @@ class Changes:
         self.linked: dict[WorldObject, tuple[int, Any]] = {}  # what points elsewhere now, with the id it pointed to before
         self.links_differ = False  # a link that was there points elsewhere, or what one leads to can be gone
         self.began: dict[tuple[WorldObject, str], tuple[int, Location]] = {}  # waits, with where the object was
+
+    def copy(self) -> Changes:
+        """The same as it is now. What is noted from now on in the one is not in the other."""
+        other = copy(self)
+        for name, noted in vars(self).items():
+            if isinstance(noted, (dict, list)):
+                setattr(other, name, noted.copy())
+        return other
 
     def create(self, obj: WorldObject, link: Any = None) -> None:
         self.created[obj] = next(self._number)

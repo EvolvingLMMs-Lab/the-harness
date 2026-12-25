@@ -23,6 +23,7 @@ for _sub in ("src", "packages/agent"):
 from harness_agent.memory.state import Identity
 from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Event, NoSuchObject, Refused, WorkDirectory, World, WorldError, WorldObject, WorldStore,
                                  open_world)
+from harness_agent.world.backends import default_permissions
 
 MESSAGES = 5000
 
@@ -124,9 +125,12 @@ class Records:
         return {}
 
     def permissions(self, key):
+        return default_permissions()
+
+    def location(self, key):
         return None
 
-    location = link = permissions
+    link = location
 
     def links(self):
         return iter(())
@@ -143,10 +147,11 @@ class Records:
     def begin(self, folder, number):
         pass
 
-    waits = permissions
+    waits = location
     waiting = startups = links
 
-    prepare = commit = rollback = lambda self: None
+    prepare = commit = rollback = savepoint = lambda self: None
+    rollback_to = release = lambda self, savepoint: None
     reading = contextlib.nullcontext
 
 
@@ -298,7 +303,7 @@ class ContainmentTests(WorldCase):
             kept = state.create(bob, "0")
         self.assertEqual([name for name, _ in world.components(chats)], ["ada", "bob"])
         self.assertEqual([obj for _, obj in world.components(ada)], messages)
-        self.assertEqual(world.content(world.resolve("/chats/ada/7")), {"text": "message 7"})
+        self.assertEqual(world.content(world.resolve("/chats/ada/7"))["text"], "message 7")
         self.assertEqual(world.path(messages[3]), "/chats/ada/3")
         execute(world, chats, "remove", {"name": "ada"})
         self.assertEqual(self.check_tree(world), {"/chats": chats, "/chats/bob": bob, "/chats/bob/0": kept})
@@ -338,7 +343,7 @@ class SeparateWorldsTests(WorldCase):
             with self.assertRaises(Refused):
                 use(hidden)
         self.assertEqual(set(everything(one)), {"/mine", "/mine/inner"})
-        self.assertEqual(two.content(hidden), {"text": "two"} | KIT)
+        self.assertEqual(two.content(hidden), {"text": "two", "permissions": default_permissions()} | KIT)
 
     def test_a_world_reads_back_the_same_after_it_is_opened_again(self):
         work = self.work()

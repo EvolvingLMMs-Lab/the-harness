@@ -45,8 +45,9 @@ one contained there, send something out: it is handed to the code outside after 
 effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
-takes effect together with everything it causes by calls, or not at all, whatever becomes of the others. An execution
-can also go on after that, in further changes that each take effect by themselves, until it is ended (`programs`).
+takes effect together with what it causes by calls, or not at all, whatever becomes of the others. Of a call that fails nothing takes effect,
+and the program that made it can go on; on the disk there is all of such a change or nothing. An execution can also go on after that, in
+further changes that each take effect by themselves, until it is ended (`programs`).
 
 In every signature below, `None` in place of an object means the top level.
 """
@@ -96,6 +97,16 @@ class _Held:
 
     awaited: set[tuple[str, str]]  # the ids of these objects, each with the program
     arrived: list[tuple[int, str, dict[str, Any], list[Any]]] = field(default_factory=list)  # as they are kept
+
+
+@dataclass(frozen=True)
+class _Savepoint:
+    """How the world was in the middle of a change: what was noted of the change, the strengths that were not kept yet, and the savepoint of
+    each storage."""
+
+    changes: Changes
+    computed: dict[str, tuple[float, float | None]]
+    storages: list[tuple[Backend, Any]]
 
 
 # A program to execute for a startup or an event: its object, its name, and what is called first as part of the same
@@ -405,7 +416,7 @@ class World:
         `begin`, `event_occurred` and the arrival of a signal lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
-        Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
+        Raises `WorldError` when one of the programs fails, as it does if it calls one that fails or is refused and does not go on. Whatever is raised, the
         world is as it was and nothing is recorded.
         """
         with self._executing(held=held) as tree:
@@ -433,7 +444,8 @@ class World:
                 for execution in tree.executions:
                     caller = execution.caller
                     self._own.record(execution.number, execution.object.id, execution.program,
-                                     None if caller is None else caller.id, execution.time, execution.recorded())
+                                     None if caller is None else caller.id, execution.time, execution.recorded(),
+                                     execution.failure is not None)
                 for number, value in tree.unfinished.items():
                     self._own.keep_unfinished(number, value)
                 self._own.keep_outgoing(tree.outgoing)
@@ -479,10 +491,11 @@ class World:
         execution = self._going_on(number)
         self._entry(execution.object)  # it exists
         before = len(execution.changed)
+        me = native_own(self, execution.object)(tree, execution)
         try:
-            result = do(native_own(self, execution.object)(tree, execution))
+            result = do(me)
         except Stopped as stopped:
-            raise tree.failure from stopped.__cause__
+            raise (tree.failure or me._failure) from stopped.__cause__
         for changed in execution.changed[before:]:
             self._own.record_changed(number, changed.how, changed.object.id, changed.path)
         return result
@@ -552,6 +565,21 @@ class World:
                 yield state
             finally:
                 state._over = True
+
+    def _savepoint(self) -> _Savepoint:
+        """What the change under way does from now on may be taken back by itself (`ExecutionTree.call`)."""
+        return _Savepoint(self._changes.copy(), dict(self._computed),
+                          [(storage, storage.savepoint()) for storage in (self._own, *self._outside.values())])
+
+    def _rollback_to(self, savepoint: _Savepoint) -> None:
+        for storage, at in savepoint.storages:
+            storage.rollback_to(at)
+        self._changes, self._computed, self._ways = savepoint.changes, savepoint.computed, None
+
+    @staticmethod
+    def _release(savepoint: _Savepoint) -> None:
+        for storage, at in savepoint.storages:
+            storage.release(at)
 
     @contextmanager
     def _changing(self, held: _Held | None = None) -> Iterator[None]:
@@ -857,8 +885,8 @@ class World:
         return tuple(found)
 
     def _determine_earlier(self) -> None:
-        """Determine the strengths of what was created in this world before it knew signals, or was in a storage before that was
-        given to the world. All of it is done or, if it cannot be, the files stay as they are."""
+        """Bring the world to the present format, and determine the strengths of what was created in it before it knew signals, or was in a storage
+        before that was given to the world. All of it is done or, if it cannot be, the files stay as they are."""
         kept = [name for name, storage in self._backends() if not storage.shared]
         if self._own.format() == self._own.FORMAT and not set(kept) - self._own.storages():
             return
@@ -872,6 +900,8 @@ class World:
                     if found == 8:
                         self._own.add_times()
                     self._adopt([name for name in kept if name not in self._own.storages()])
+                if found != self._own.FORMAT:
+                    self._own.add_permissions()
                 self._own.commit_only()
         except Exception as err:
             if isinstance(err, sqlite3.DatabaseError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
@@ -1127,15 +1157,15 @@ class World:
 
     def executions(self, after: int = 0, *, before: int | None = None, object: WorldObject | None = None,
                    program: str | None = None, since: float | None = None, caller: WorldObject | None = NOT_GIVEN,
-                   limit: int | None = None, latest_first: bool = False) -> Iterator[Execution]:
+                   limit: int | None = None, latest_first: bool = False, failed: bool | None = None) -> Iterator[Execution]:
         """The record of every execution with a higher number than `after`, and a lower one than `before`, in the order
         they began or, with `latest_first`, the other way round; at most `limit`. What else is given leaves out the
         others: `object` whose program it was, `program` the name of it, `since` the time of the world then or an
-        earlier one, `caller` the object that called it, None for those that none called. An object can be asked
+        earlier one, `caller` the object that called it, None for those that none called, `failed` whether it has a `failure`. An object can be asked
         about after it is gone. Records are read as they are asked for, and of an object, a program or a
         caller without reading those of others."""
         found = self._records(after, before=before, object=object, program=program, since=since, caller=caller, limit=limit,
-                              latest_first=latest_first)
+                              latest_first=latest_first, failed=failed)
 
         def whole(record: Execution) -> Execution:
             later = [Changed(how, self._named(id), path) for how, id, path in self._own.changed_later(record.number)]
@@ -1146,7 +1176,7 @@ class World:
         return map(whole, found)
 
     def _records(self, after: int, *, before: int | None, object: WorldObject | None, program: str | None, since: float | None,
-                 caller: WorldObject | None, limit: int | None, latest_first: bool) -> Iterator[Execution]:
+                 caller: WorldObject | None, limit: int | None, latest_first: bool, failed: bool | None) -> Iterator[Execution]:
         """The same without what an execution changed after its program returned."""
         if limit is not None and (type(limit) is not int or limit < 0):
             raise Refused(f"a limit is a number of records, not {limit!r}")
@@ -1160,6 +1190,9 @@ class World:
             asked["since"] = since
         if caller is not NOT_GIVEN:
             asked["caller"] = None if caller is None else self._of_this_world(caller).id
+
+        if failed is not None:
+            asked["failed"] = bool(failed)
 
         def listing(after: int, before: int | None, left: float) -> Iterator[Execution]:
             while left and (page := self._own.executions(after, before, min(left, WorldStore.PAGE), latest_first, **asked)):

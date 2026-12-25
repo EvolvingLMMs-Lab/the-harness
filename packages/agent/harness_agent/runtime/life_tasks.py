@@ -63,8 +63,9 @@ class _Reader:
     def components(self) -> list[str]:
         return [name for name, _ in self._world.components(self._tasks)]
 
-    def executions(self, *, path: str, program: str, since: float | None, caller: str, after: int) -> list[dict[str, Any]]:
-        found = self._world.executions(after, object=self._at(path), program=program, since=since, caller=self._at(caller), limit=RECORDS)
+    def executions(self, *, path: str, program: str, since: float | None, caller: str, after: int, failed: bool) -> list[dict[str, Any]]:
+        found = self._world.executions(after, object=self._at(path), program=program, since=since, caller=self._at(caller), limit=RECORDS,
+                                       failed=failed)
         return [one.told() for one in found]
 
 

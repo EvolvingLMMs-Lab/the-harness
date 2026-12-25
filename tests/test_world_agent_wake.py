@@ -172,7 +172,7 @@ class CallTests(WakeCase):
 
     def test_bytes_go_in_as_base64_and_come_back_as_text(self):
         with self.w._changing():  # an object that gives back what it is given
-            self.w._change(self.w.resolve("/a"), {"programs": {"same": "def run(me, a):\n    return [a['data'], b'\\xff']"}})
+            self.w._change(self.w.resolve("/a"), {"permissions": {"*": {"*": True}}, "programs": {"same": "def run(me, a):\n    return [a['data'], b'\\xff']"}})
         wake = self.woken(call("/a", "same", data={"$bytes": "aGk="}), call("/a", "same", data={"$bytes": "?"}))
         self.assertEqual((wake.calls[0]["result"], "base64" in wake.calls[1]["failed"]), (["hi", "[1 bytes]"], True))
 
@@ -427,7 +427,7 @@ class MeanwhileTests(WakeCase):
 
     def test_what_is_too_long_is_cut_before_it_is_written(self):
         with self.w._changing():
-            self.w._change(self.w.resolve("/a"), {"programs": {"same": "def run(me, a):\n    return a['value']"}})
+            self.w._change(self.w.resolve("/a"), {"permissions": {"*": {"*": True}}, "programs": {"same": "def run(me, a):\n    return a['value']"}})
         given = []
         entries = self.answers(lambda make: given.extend(
             make(call("/a", "same", value=value)) for value in ("x" * 119_000, 'a"\n' * 60_000, ["long " * 5] * 9_000)))

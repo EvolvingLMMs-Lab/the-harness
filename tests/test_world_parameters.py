@@ -86,7 +86,7 @@ class AppTests(AppCase):
     def for_others(self, obj):
         """What the programs of an object take that the Agent may call."""
         agent, permissions = self.w.resolve(f"/{AGENT}"), self.w._permissions(obj)
-        return {name: said for name, said in self.w.programs(obj, parameters=True).items() if allows(permissions, agent, obj, name)}
+        return {name: said for name, said in self.w.programs(obj, parameters=True).items() if allows(permissions, agent, name)}
 
     def test_every_program_for_others_says_what_it_takes(self):
         self.assertEqual(len(COMPONENTS), 8)

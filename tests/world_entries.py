@@ -49,7 +49,7 @@ def as_agent(life, path, program, **arguments):
     with life._world_lock:
         world = life.world
         agent, obj = world.resolve("/Agent"), world.resolve(path)
-        if not allows(world._permissions(obj), agent, obj, program):
+        if not allows(world._permissions(obj), agent, program):
             raise Refused(f"{path!r} does not let '/Agent' call {program!r}")
         with world._executing() as tree:
             result = tree.execute(Call(0, agent, "/Agent", WAKE), obj, program, arguments)
