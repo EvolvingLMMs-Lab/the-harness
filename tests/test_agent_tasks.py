@@ -289,12 +289,14 @@ class AgentTaskTests(unittest.TestCase):
                 app._place_agent(server, adapter, "run", {"kind": kind, **place})
                 return made["approve"]({"kind": "execute", "title": command, "input": {"command": command}})[0]
 
-            # A project it was given to work in: pushing and deleting are part of the work.
-            self.assertTrue(judged("git push origin x") and judged("rm -rf build") and judged("make"))
+            # Work that stays in the project it was given is done; what goes out of it or cannot be undone waits for the user.
+            self.assertTrue(judged("make"))
             self.assertEqual(asked, [])
-            self.assertFalse(judged("npm publish"))
+            waits = ["git push origin x", "rm -rf build", "npm publish"]
+            for command in waits:
+                self.assertFalse(judged(command), command)
             self.assertFalse(judged("make", asks=True))
-            self.assertEqual(asked, ["npm publish", "make"])
+            self.assertEqual(asked, [*waits, "make"])
             # The real mouse and keyboard stay the user's to give.
             app._place_agent(server, adapter, "run", {"kind": "desktop"})
             made["approve"]({"id": "r", "title": "click", "kind": "other", "actions": ["pointer"], "app": "mail"})
