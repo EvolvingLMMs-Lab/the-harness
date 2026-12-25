@@ -231,7 +231,7 @@ class NobodyChangesItTests(SignalCase):
         said = {name: {given: one["required"] for given, one in getattr(Own, name).parameters.items()} for name in ("strength", "received", "signals")}
         self.assertEqual(said, {"strength": {"path": False}, "received": {"path": True, "location": False},
                                 "signals": {"location": False, "limit": False, "offset": False}})
-        self.assertEqual(set(Own.wait.parameters), {"event", "program", "time", "object", "strength"})
+        self.assertEqual(set(Own.wait.parameters), {"event", "program", "time", "object", "strength", "without"})
 
 
 class OnlyInOneFileTests(unittest.TestCase):
@@ -756,6 +756,8 @@ STAND_IN = '''
 import sys, types, unittest
 stand_in = types.ModuleType("harness_agent.world.signals")
 exec("""
+MOST = 30.0
+
 def strengths(creations, seed, noted):
     return [30.0 for _ in creations], None
 
