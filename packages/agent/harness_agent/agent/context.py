@@ -37,6 +37,7 @@ Text that is no call reaches no object. The wake ends with a reply that has no c
 CALLED = "Participants call {name} by the name {called}."
 RECORDED = "The record {path} says:\n{text}"
 CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
+OWN_INSTRUCTIONS = "The instructions of {path} itself:\n{text}"
 INSTRUCTED = "The instructions of {path}, to which {object} contains a link:\n{text}"
 
 
@@ -146,14 +147,15 @@ def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
 
 
 def _instructions(me: Any, object: str | None) -> list[str]:
-    """What the objects say to which an object contains links: of each the field `instructions` that its program `read` gives, if it gives one.
+    """What an object and those say to which it contains links: of each, once, the field `instructions` that its program `read` gives, if it gives
+    one.
 
-    CHOICE, REPLACEABLE: that this is written with the cause, and only for what a link of that object leads to. It is the same for every
+    CHOICE, REPLACEABLE: that this is written with the cause, and only for that object and what a link of it leads to. It is the same for every
     object, and nothing else relies on it. An object that is gone, does not let the Agent read it, or has no such field adds nothing."""
-    if object is None or me.path(object) is None:
+    if object is None or (own := me.path(object)) is None:
         return []
-    read = {path: me.reads(path, "read") for path in dict.fromkeys(me.links(object).values())}
-    return [INSTRUCTED.format(path=path, object=object, text=found["instructions"]) for path, found in read.items()
+    read = {path: me.reads(path, "read") for path in dict.fromkeys([own, *me.links(object).values()])}
+    return [(OWN_INSTRUCTIONS if path == own else INSTRUCTED).format(path=path, object=object, text=found["instructions"]) for path, found in read.items()
             if isinstance(found, dict) and isinstance(found.get("instructions"), str) and found["instructions"]]
 
 

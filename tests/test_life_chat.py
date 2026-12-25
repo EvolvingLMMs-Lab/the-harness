@@ -254,7 +254,7 @@ class AnyParticipantTests(TalkCase):
             self.assertTrue(until(lambda: name in self.names(self.ada, "/App/chat")))
             self.settled(self.ada)
             return [(one.path.replace(name, "WHO"), one.program, [(change.how, change.path.replace(name, "WHO")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App/chat") and one.program != "accounts"]
+                    for one in self.records(self.ada, after=last) if one.path.startswith("/App/chat") and one.caller != self.ada.world.resolve("/Agent")]  # which reads it for the wake
 
         person = programs(f"harness:{USER}", lambda: self.say("hi"))
         agent = programs("harness:bo", lambda: self.send(self.bo, "ada", "hi"))

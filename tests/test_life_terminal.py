@@ -23,7 +23,7 @@ from earlier_agent import earlier_world
 from harness.core import ssh
 from harness.sdk import Problem
 from harness_agent import host
-from harness_agent.agent import Reply
+from harness_agent.agent import Reply, context as context_module
 from harness_agent.memory.state import Identity
 from harness_agent.places import places
 from harness_agent.runtime import world_outside
@@ -229,6 +229,18 @@ class CommandsCase:
         self.assertEqual(nothing, without.replace(f"{PERSON}/3", f"{PERSON}/4"))
 
 
+    def test_a_wake_by_a_command_that_is_over_has_the_instructions(self):
+        path = self.connect(self.folder("repo", AGENTS="Use tabs."), self.far)["workspace"]
+        self.settled(self.ada)
+        self.ada.given_ask.asked.clear()
+        self.executed(path, "echo hi")
+        self.settled(self.ada)
+        [context] = [text for text in self.ada.given_ask.texts() if "external event terminal/ended" in text]
+        self.assertIn(f"about {path}, with the value", context)
+        self.assertIn(f"The instructions of {path} itself:\n{self.call(self.ada, path, 'read')['instructions']}", context)
+        self.assertEqual(context.count("Use tabs."), 1)
+
+
 class FolderTests(CommandsCase, WorkspaceCase):
     def test_a_folder_that_has_the_records_in_it(self):
         high = self.folder("high")
@@ -390,6 +402,16 @@ class MessageTests(WorkspaceCase):
             with self.subTest(about):
                 [context] = self.contexts(lambda: self.say("hello", about=about))
                 self.assertNotIn("instructions of", context)
+
+
+    def test_the_instructions_of_an_object_that_contains_a_link_to_itself_are_there_once(self):
+        class Me:
+            path = staticmethod(lambda path: path)
+            links = staticmethod(lambda _path: {"self": "/a", "other": "/b", "again": "/b"})
+            reads = staticmethod(lambda path, _program: {"instructions": f"Of {path}."})
+
+        self.assertEqual(context_module._instructions(Me, "/a"), ["The instructions of /a itself:\nOf /a.",
+                                                                  "The instructions of /b, to which /a contains a link:\nOf /b."])
 
 
 class BroughtTests(WorkspaceCase):
