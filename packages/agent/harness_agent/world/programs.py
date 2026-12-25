@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.world.backends import NOT_GIVEN, Failed, NoSuchObject, Refused, WorldError
+from harness_agent.world.backends import NOT_GIVEN, Failed, NoSuchObject, Refused, WorldError, takes
 from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
@@ -31,6 +31,7 @@ CALL_DEPTH = 32  # executions inside one another, the first included
 STEPS = 200_000  # of source, in one change of the world
 VALUE_SIZE = 200_000  # in one value handed from one program to another
 RECORDS = 256  # of executions, given to a program at once
+SIGNALS = 256  # given to a program at once
 RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution
 RECORDED_SIZE = 20_000  # characters, bytes and values of the arguments, and as many of the result, in the record
 ANYONE = "*"
@@ -396,20 +397,63 @@ class Own:
         return self._tree.call(self._execution, self._at(path), program, {} if arguments is None else arguments)
 
     @_operation
-    def wait(self, event: str, program: str, time: float | None = None) -> None:
+    @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
+           {"time": "of a clock event, and required for it: seconds since the epoch",
+            "object": "of a signal: the path of the only object whose signal is waited for; without it, any",
+            "strength": "of a signal: the least that it has to be received with"})
+    def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None) -> None:
         """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
         when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
         event is waited for with a time and occurs once; the others are waited for until `cancel_wait`. A signal
-        occurs for this object when it arrives at its current location. The field `waits` of the content shows
+        occurs for this object when it arrives at its current location (`arrivals`), and the value is
+        `{"object": {"id": id, "path": path}, "strength": what it is received with}`. What is received when the object begins to wait
+        has not arrived. `object` can also be given as it is in such a value. The field `waits` of the content shows
         what the object waits for. Waiting twice for the same is waiting once."""
-        if self._world._wait(self._execution.object, waiting_for(event, program, time)):
+        if self._world._wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength)):
             self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
-    def cancel_wait(self, event: str, program: str, time: float | None = None) -> None:
+    @takes({"event": "as for `wait`", "program": "as for `wait`"},
+           {name: "as for `wait`" for name in ("time", "object", "strength")})
+    def cancel_wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None) -> None:
         """This object no longer waits for what it asked for with the same words."""
-        self._world._cancel_wait(self._execution.object, waiting_for(event, program, time))
+        self._world._cancel_wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength))
         self._did("changed", self._execution.object, self._execution.path)
+
+    def _meant(self, object: Any) -> str | None:
+        """The id of an object that is given by its path, or by its id as an object that can be gone."""
+        if isinstance(object, dict):
+            if not isinstance(object.get("id"), str):
+                raise Refused('an object is given by its path, or as {"id": id}')
+            return object["id"]
+        return None if object is None else self._at(object).id
+
+    @_operation
+    @takes(optional={"path": "of the object; without it, this one"})
+    def strength(self, path: str = ".") -> float:
+        """The strength of the signal of the object at a path. The world determined it when the object was created."""
+        return self._world.strength(self._at(path))
+
+    @_operation
+    @takes({"path": "of the object"}, {"location": "the path of where; without it, the current location of this object"})
+    def received(self, path: str, location: str | None = None) -> float:
+        """The strength that the signal of the object at a path is received with at a location; 0 if it is not received."""
+        return self._world.received(self._at(path), self._location(location))
+
+    @_operation
+    @takes(optional={"location": "the path of where; without it, the current location of this object",
+                     "limit": "how many at most; never more than 256", "offset": "how many of the strongest are left out"})
+    def signals(self, location: str | None = None, limit: int = SIGNALS, offset: int = 0) -> list[dict[str, Any]]:
+        """The signals that are received at a location, the strongest first, each as `{"object": {"id": id, "path": path},
+        "strength": what it is received with}`. For those that follow, ask again with an offset."""
+        if type(limit) is not int:
+            raise Refused("a limit is a number of signals")
+        found = self._world.signals(self._location(location), limit=min(limit, SIGNALS), offset=offset)
+        return [{"object": {"id": obj.id, "path": self._world.path(obj)}, "strength": strength} for obj, strength in found]
+
+    def _location(self, path: str | None) -> WorldObject | None:
+        me = self._execution.object
+        return self._world.location(me) if path is None else self._world.resolve(path, me)
 
     @_operation
     def caller(self) -> dict[str, str] | None:
@@ -578,6 +622,6 @@ class UnfinishedExecution:
 
     change, create, create_at_top_level, remove = map(_step, ("change", "create", "create_at_top_level", "remove"))
     move, wait, cancel_wait, call, send = map(_step, ("move", "wait", "cancel_wait", "call", "send"))
-    content, time, executions, caller, path, id, components, location, adjacent_objects, programs = (
+    content, time, executions, caller, path, id, components, location, adjacent_objects, programs, strength, received, signals = (
         _step(name, changes=False) for name in ("content", "time", "executions", "caller", "path", "id", "components",
-                                                "location", "adjacent_objects", "programs"))
+                                                "location", "adjacent_objects", "programs", "strength", "received", "signals"))
