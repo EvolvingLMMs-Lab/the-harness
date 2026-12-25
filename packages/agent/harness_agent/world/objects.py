@@ -53,6 +53,8 @@ In every signature below, `None` in place of an object means the top level.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import math
 import os
@@ -950,6 +952,12 @@ class World:
         with self._own.reading():
             return Distances(self).distance(start, goal)
 
+    def drawn(self, name: str) -> float:
+        """The number that the seed of this world gives for a name, at least 0 and below 1. The same name has the same number again, and
+        another one in a world with another seed. Reading it changes nothing."""
+        digest = hmac.new(self._own.seed(), f"drawn {name}".encode("utf-8", "surrogatepass"), hashlib.sha256).digest()
+        return int.from_bytes(digest[:6], "big") / 2 ** 48
+
     def strength(self, obj: WorldObject) -> float:
         """The strength of the signal of an object, a number that was determined when the object was created. Reading it, or one of the
         following, executes nothing and changes nothing. What is computed with these numbers may only rely on what `signals` promises."""
@@ -1314,6 +1322,14 @@ class InitialState:
         if stored_in is not None and (container is not None or stored_in not in world._top_level):
             raise Refused(f"no storage of the top level is named {stored_in!r}")
         return world._create(container, name, {} if content is None else content, stored_in)
+
+    def time(self) -> float:
+        """The time the clock of the world shows now."""
+        return self._changing().time()
+
+    def drawn(self, name: str) -> float:
+        """As `World.drawn`."""
+        return self._changing().drawn(name)
 
     def attach(self, obj: WorldObject, backend: str) -> None:
         """From now on the components of an object are those that a backend gives, one of `attached` by its name:
