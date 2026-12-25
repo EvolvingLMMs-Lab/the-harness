@@ -50,7 +50,8 @@ class RepeatLocalTimeTests(TestCase):
     def test_week_and_day_snapshot_place_repeats_at_their_local_time(self):
         now = datetime(2026, 3, 9, 8, 30)
         first = datetime(2026, 3, 5, 9)
-        calendar = LifeCalendar(SimpleNamespace(clock=now.timestamp, paused_own=False, activity=SimpleNamespace(shown=lambda *a: [])))
+        calendar = LifeCalendar(SimpleNamespace(clock=now.timestamp, paused_own=False, _world_onward=None,
+                                                activity=SimpleNamespace(shown=lambda *a: [])))
         calendar._rows = [{"id": "1", "title": "stand-up", "at": first.timestamp(), "until": first.timestamp() + 900, "kind": "task",
                            "repeat": "daily", "by": "owner", "chat": "main", "note": "", "done": None}]
         week = calendar.week(start=datetime(2026, 3, 5).timestamp(), end=datetime(2026, 3, 12).timestamp())
