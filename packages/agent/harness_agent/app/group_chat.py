@@ -29,7 +29,7 @@ from __future__ import annotations
 from typing import Any
 
 # A group is read, and a message in it kept, as in a conversation of the chat.
-from harness_agent.app.chat import (CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _keep_messages, _read_conversation, _read_message,
+from harness_agent.app.chat import (KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _keep_messages, _read_conversation, _read_message,
                                     _settle)
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
@@ -47,6 +47,7 @@ JOINING = "joining"
 LEAVING = "leaving"
 _IN = (JOINED, LEAVING)
 
+CONTENT = {"content": '{"text": text}, and other named fields'}
 GROUP = {"group": '{"platform": text, "group": text}'}  # what the programs take that is a group
 
 

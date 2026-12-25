@@ -2,7 +2,8 @@
 
 A conversation is `/App/chat/<participant>` (`exchange.participant_name`), a message in it `/App/chat/<participant>/<number>`,
 numbered from 1 in the order they were created. The program `send` of the chat sends a message and `read` reads
-messages; both are for every object. The other programs are steps of these and of what the App hands in, and only
+messages; both are for every object. A message whose content names an object in the field `ABOUT`, by its path, contains a link to that
+object, `about`, which the message itself creates. The path is one of this world, so it is not sent out with the message. The other programs are steps of these and of what the App hands in, and only
 the object that needs a step may call it.
 
 External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
@@ -25,6 +26,7 @@ NAME = "chat"
 MESSAGE = "message"
 KEPT = "kept"
 NAMED = "named"
+ABOUT = "about"  # the field of a content with the path of an object, and the name of the link to it
 
 # The states of a message, besides `SENT` and `NOT_SENT`.
 RECEIVED = "received"
@@ -35,7 +37,8 @@ READ_AT_MOST = 100
 
 # What the programs take that several have.
 PARTICIPANT = {"participant": '{"platform": text, "account": text}'}
-CONTENT = {"content": '{"text": text}, and other named fields'}
+CONTENT = {"content": '{"text": text}, with "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
+                      'a link to that object. The path is not sent. Other named fields are'}
 MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
             "before": "only messages with a lower number than this",
             "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
@@ -52,8 +55,9 @@ def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
         receive=(native("chat.conversation.receive"), only(chat)), keep=(native("chat.conversation.keep"), only(chat)))
 
 
-def _message(fields: dict[str, Any], chat: str) -> dict[str, Any]:
-    return fields | having(read=(native("chat.message.read"), ANYONE), settle=(native("chat.message.settle"), only(chat)))
+def _message(fields: dict[str, Any], chat: str, conversation: str) -> dict[str, Any]:
+    links = {"point": (native("chat.message.point"), only(conversation))} if ABOUT in fields["content"] else {}
+    return fields | having(read=(native("chat.message.read"), ANYONE), settle=(native("chat.message.settle"), only(chat)), **links)
 
 
 # Programs of the chat.
@@ -131,12 +135,16 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     path = _create_message(me, arguments["content"], arguments["sender"], SENDING)
-    me.send(exchanged(NAME, MESSAGE, participant=me.content()["participant"], content=arguments["content"], object=path))
+    content = {name: value for name, value in arguments["content"].items() if name != ABOUT}
+    me.send(exchanged(NAME, MESSAGE, participant=me.content()["participant"], content=content, object=path))
     return path
 
 
 def _keep(me: Any, arguments: dict[str, Any]) -> None:
-    _keep_messages(me, arguments["messages"], _message)
+    first = me.content()["messages"] + 1
+    _keep_messages(me, arguments["messages"], lambda message, chat: _message(message, chat, me.id()))
+    for number, message in enumerate(arguments["messages"], first):
+        _point(me, number, message["content"])
 
 
 def _keep_messages(me: Any, messages: list[dict[str, Any]], made: Callable[[dict[str, Any], str], dict[str, Any]]) -> None:
@@ -152,11 +160,27 @@ def _keep_messages(me: Any, messages: list[dict[str, Any]], made: Callable[[dict
 def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, event: str | None = None) -> str:
     if not isinstance(content, dict) or not isinstance(content.get("text"), str):
         raise ValueError("the content of a message is named fields, one of them its text")
+    if ABOUT in content:
+        content = content | {ABOUT: _whole_path(me, content[ABOUT])}
     own = me.content()
     number = own["messages"] + 1
     me.change(remembering(own | {"messages": number}, event, str(number)))
-    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id("..")))
+    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id(".."), me.id()))
+    _point(me, number, content)
     return me.path(str(number))
+
+
+def _whole_path(me: Any, about: Any) -> str:
+    """The path of the object a message is about, which is there."""
+    if not isinstance(about, str) or not about.startswith("/") or (path := me.path(about)) in (None, "/"):
+        raise ValueError(f"a message is about an object that is there, given by its path from the top level, not {about!r}")
+    return path
+
+
+def _point(me: Any, number: int, content: dict[str, Any]) -> None:
+    """Have a message create the link to what it is about. One to what is gone since an earlier world holds the path and leads nowhere."""
+    if (about := content.get(ABOUT)) is not None:
+        me.call(str(number), "point", {"id": me.id(about) or about})
 
 
 @takes(optional=MESSAGES)
@@ -194,6 +218,11 @@ def _read_message(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in me.content().items() if name in ("sender", "content", "time", "state", "reason")}
 
 
+def _contain_link(me: Any, arguments: dict[str, Any]) -> None:
+    """Contain a link to what the message is about."""
+    me.create(ABOUT, {"link": arguments["id"]})
+
+
 def _settle(me: Any, arguments: dict[str, Any]) -> None:
     """What became of a message that was sent out. It stays, and is not sent again."""
     own = me.content()
@@ -213,5 +242,6 @@ CHAT = Component(NAME, _chat, "receive", {
     "chat.conversation.receive": _receive_message,
     "chat.conversation.keep": _keep,
     "chat.message.read": _read_message,
+    "chat.message.point": _contain_link,
     "chat.message.settle": _settle,
 })
