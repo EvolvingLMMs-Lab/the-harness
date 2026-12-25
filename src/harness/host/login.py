@@ -452,7 +452,7 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
             while True:
                 if asked and not stopping:
                     stopping = True
-                    if os.name == "nt" and tree is not None:
+                    if os.name == "nt":
                         tree.terminate(force=True)
                     else:
                         child.terminate()
@@ -461,10 +461,7 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
                     break
                 except subprocess.TimeoutExpired:
                     if stopping:
-                        if tree is not None:
-                            tree.terminate(force=True)
-                        else:
-                            child.kill()
+                        tree.terminate(force=True)
                         code = child.wait(timeout=5.0)
                         break
                     # Whether it ever answered tells a failed start from a host that stopped later.
@@ -475,11 +472,10 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
         finally:
             if hasattr(signal, "SIGTERM") and previous_sigterm is not None:
                 signal.signal(signal.SIGTERM, previous_sigterm)
-            if tree is not None:
-                try:
-                    tree.terminate(force=False)
-                finally:
-                    tree.close()
+            try:
+                tree.terminate(force=False)
+            finally:
+                tree.close()
     if code and not asked:
         ended = _ended(code, began, file, written, answered)
         if ended is not None:
