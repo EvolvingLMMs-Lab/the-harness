@@ -306,6 +306,9 @@ class BroughtOverTests(FeedsCase):
         text = (directory / "feeds.json").read_text(encoding="utf-8")
         life = self.life()
         self.check(life)
+        with life._world_lock:
+            events = [one.arguments["kind"] for one in life.world.executions(object=life.world.resolve(BROWSER), program="receive")]
+        self.assertEqual(events, ["kept", "source", "subscribe", "source"])
         self.assertEqual(life.feeds.read_items(PATH)[0]["seen_at"], START - 5000)
         self.assertFalse((directory / "feeds.json").exists())
         self.assertEqual((directory / "feeds.json.moved").read_text(encoding="utf-8"), text)

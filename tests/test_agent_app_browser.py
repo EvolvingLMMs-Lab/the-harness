@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import SENT, exchanged
 from harness_agent.app import browser as module
-from harness_agent.app.browser import (BROWSER, KEPT, NEW_ITEM, NOT_OPENED, OPEN, OPENED, READ_AT_MOST, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, _page,
+from harness_agent.app.browser import (BROWSER, ITEMS, KEPT, NEW_ITEM, NOT_OPENED, OPEN, OPENED, READ_AT_MOST, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, _page,
                                        subscription_name)
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError
 from test_agent_app import AppCase
@@ -266,10 +266,10 @@ class SubscriptionTests(BrowserCase):
             self.external("browser", NEW_ITEM, object=path, content=item(id, summary="s"))
             self.assertEqual((self.result(before) or {}).get("item"), number)
         self.assertEqual([self.ask("read", path)[name] for name in ("title", "type")], ["Site", "html"])
-        many = [item(str(number)) for number in range(KEPT)]
+        many = [item(str(number)) for number in range(ITEMS)]
         self.external("browser", SOURCE, object=path, content={"title": "Other", "type": "rss", "items": many})
         own = self.content(path)
-        self.assertEqual((len(own["items"]), own["gone"], len(own["seen"]), own["title"], own["type"]), (KEPT, 3, KEPT, "Site", "rss"))
+        self.assertEqual((len(own["items"]), own["gone"], len(own["seen"]), own["title"], own["type"]), (ITEMS, 3, ITEMS, "Site", "rss"))
         self.assertEqual([(one["number"], one["id"]) for one in self.ask("read", path, limit=2)["items"]], [(302, "298"), (303, "299")])
         last = self.ask("read", path, before=5)
         self.assertEqual(([one["number"] for one in last["items"]], last["before"]), ([4], None))

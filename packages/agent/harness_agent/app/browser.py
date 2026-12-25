@@ -49,7 +49,7 @@ READ = 10_000  # characters at once, if the reader does not say
 READ_AT_MOST = 50_000
 LISTED = 20  # pages or items at once, if the reader does not say
 LISTED_AT_MOST = 100
-KEPT = 300  # items of a subscription, and what those that came are known by
+ITEMS = 300  # that a subscription keeps, and as many that came are known
 
 # What the programs take that several have.
 URL = {"url": "text"}
@@ -299,7 +299,7 @@ def _receive_from_source(me: Any, arguments: dict[str, Any]) -> int | None:
         before = [known for known in content.get("seen", ()) if known not in _seen(own)]
         if not all(isinstance(known, str) for known in before):
             raise ValueError("what is seen are ids")
-        own |= {"seen": [*before, *_seen(own)][-KEPT:]}
+        own |= {"seen": [*before, *_seen(own)][-ITEMS:]}
     me.change(own)
     return number
 
@@ -325,8 +325,8 @@ def _noted(own: dict[str, Any], item: dict[str, str], time: float) -> tuple[dict
     if _known_by(item) in seen:
         return own, None
     items = [*own["items"], item | {"time": time}]
-    left_out = max(0, len(items) - KEPT)
-    return own | {"items": items[left_out:], "gone": gone + left_out, "seen": [*seen, _known_by(item)][-KEPT:]}, gone + len(items)
+    left_out = max(0, len(items) - ITEMS)
+    return own | {"items": items[left_out:], "gone": gone + left_out, "seen": [*seen, _known_by(item)][-ITEMS:]}, gone + len(items)
 
 
 # What was asked.
