@@ -78,7 +78,7 @@ A background browser needs Google Chrome. Install it, or point
 
 ### `browser workspaces (...) are not available on this machine` and the like
 
-The app hides the workspaces this computer cannot run, and **Settings → Computer** says
+The app hides the workspaces this computer cannot run, and **Settings › Safety & Defaults** says
 what each one needs: Chrome for a background browser, an X11 session for apps in the
 background on Linux, a display server or a virtual machine image for a display of its
 own.
@@ -96,7 +96,7 @@ Allow **Screen Recording** and **Accessibility** for the terminal or the app tha
 ### `waiting for a workspace: 4 of 4 in use`
 
 Every workspace is busy. End a conversation, or raise `workspaces` under `[computer]`
-(**Settings → Computer → Conversations working at once** in the app).
+(**Settings › Safety & Defaults** in the app).
 
 ### `missing or wrong session key`
 

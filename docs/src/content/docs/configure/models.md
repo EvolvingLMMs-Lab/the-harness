@@ -11,7 +11,7 @@ Three things are kept apart everywhere: the **source** (whose account it runs un
 **model** (one of those the source offers) and the **reasoning effort** (one of the levels
 that model has). Choosing a source keeps one of its models, by the model's own name: an
 agent's is the one the agent itself is set to. Every other model of the source is one
-choice away (**More models of …** in the app's model picker and in Settings › Model,
+choice away (**More models of …** in the app's model picker and in Settings › Models & Agents,
 `/model` in the terminal chat), and an agent's models are the ones it declares through ACP.
 The effort's choices are those of the model in use, so they change with the model; a model
 that has none shows none. An agent declares its models' levels; a gateway's catalog
@@ -60,7 +60,7 @@ reasoning_effort = "low"           # optional: low, medium, high
 OPENROUTER_API_KEY = "sk-or-..."
 ```
 
-Use **Settings → Model** in the app to select a default and check its key. If you edit `[model]` directly, its provider, model and endpoint must match an enabled entry in `models.json`. A mismatch reports both file paths instead of silently choosing another model; update the entry too, or use `--model` to select an enabled route explicitly. An absent `[model]` uses the first enabled entry. An explicitly empty list disables all models; add an entry with `/models` to enable one. A key in your environment
+Use **Settings › Models & Agents** in the app to select a default and check its key. If you edit `[model]` directly, its provider, model and endpoint must match an enabled entry in `models.json`. A mismatch reports both file paths instead of silently choosing another model; update the entry too, or use `--model` to select an enabled route explicitly. An absent `[model]` uses the first enabled entry. An explicitly empty list disables all models; add an entry with `/models` to enable one. A key in your environment
 wins over `[keys]`. `[model]` also takes `max_output_tokens` and `checker` (another model of
 the same provider that checks the result)
 ([settings reference](/docs/reference/settings/)).
@@ -175,7 +175,7 @@ what it does; it never reads or keeps the agent's sign-in, and never calls it as
 
 What the agent lacks is the environment a conversation works in, so it gets that as tools: a
 background browser, this computer's desktop, a project on another machine over SSH, or a space.
-Their steps pass the same [safety layer](/docs/concepts/resident-agent/#who-can-direct-it-the-safety-layer)
+Their steps pass the same [permissions](/docs/configure/permissions/)
 as everyone's. In a project folder it uses its own tools.
 
 Programs that keep running while the model thinks, reactive rules, learning libraries and budgets
@@ -183,7 +183,7 @@ belong to The Harness's own agent. A task that asks for them (`--library`, `--le
 needs a model with an API key or a local one.
 
 Claude Code, Codex, Gemini CLI and Grok are always listed by the first run, `the-harness model`
-and **Settings → Model**, each with its state, and **More agents…** in the same list offers
+and **Settings › Models & Agents**, each with its state, and **More agents…** in the same list offers
 every other agent of the ACP Registry. Choosing an agent installs what connects it (the
 `external-agents` package, which the desktop app brings with it, and the agent's adapter
 from the ACP Registry). Gemini CLI, Grok and the agents of the registry need no command
@@ -191,7 +191,7 @@ line of theirs on this computer: the adapter is the agent, and when it is not si
 sign in to it through the ways it offers (`the-harness agents login NAME` lists them; the app
 and the terminal offer them where the agent said it is not signed in). Claude Code and
 Codex go through their own command line and its sign-in (`claude`, `codex`). Its calls count against the
-identity's daily calls, not its dollars.
+identity's 24-hour limit at list prices.
 
 An agent of the registry can also be added from the command line:
 

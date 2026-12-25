@@ -1,5 +1,5 @@
 # One line for each command this package adds to the-harness (the-harness --help shows it).
-ghost = "Ghost Bots (identities): new | use | list | rename | delete; say, stop, tree, memory; share, backup"
+ghost = "Ghost Bots (identities): new | use | list | rename | delete; say, stop, workspaces, tree, memory; share, backup"
 agent = "equivalent alias for ghost (Ghost Bots / identities)"
 usage = "what a Ghost Bot spent: today, --range week | month"
 calendar = "a Ghost Bot's calendar: list | add | update | move | remove | restore"

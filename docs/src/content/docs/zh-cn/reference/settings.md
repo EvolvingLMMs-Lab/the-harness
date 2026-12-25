@@ -134,10 +134,9 @@ app = "code"
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
-| `learning.mode` | `on`、`review_first`、`frozen`、`off`、`replay_always`（默认 `on`） | agent 身份怎么学（每个身份可以自己设）：学到的立刻生效、可以撤销（`on`），先等你看过（`review_first`），只用不学（`frozen`），不学也不加载（`off`）；`replay_always` 还会在普通对话开始时重查符合条件的条目 |
+| `learning.mode` | `on`、`review_first`、`frozen`、`off`、`replay_always`（默认 `on`） | 任务怎么学：学到的立刻生效、可以撤销（`on`），先等你看过（`review_first`），只用不学（`frozen`），不学也不加载（`off`）；`replay_always` 还会在普通对话开始时重查符合条件的条目 |
 | `learning.active_minutes` | 1 到 240（默认 30） | "学习这个环境"的对话占用的实机分钟数 |
 | `learning.admission` | `off`、`fixture`、`own_test`（默认 `fixture`） | agent 自己写的 skill 或反应规则如何被接纳：只靠这台电脑提供的 fixture（`fixture`），在环境不是物理环境时也可由宿主运行条目自带的测试（`own_test`），或一律不接纳（`off`）。`HARNESS_LEARNING_ADMISSION` 优先于它。见[代码如何被接纳](/docs/zh-cn/learn/while-working/#代码如何被接纳) |
-| `learning.review_model` | 模型列表里的一项（默认：空） | 身份的后台回看和 dreaming 用的模型；空：用身份自己的模型 |
 
 ## computer
 
@@ -198,16 +197,16 @@ agent 何时可以使用你真实的鼠标和键盘。发送给后台窗口的�
 
 ## agent
 
-`agent` 包的设置。它们按 agent 身份生效：`config.toml` 里的值是所有身份的，身份自己的值保存在身份文件夹里，优先于它：`the-harness config set agent.stale_hours 6 --identity work` 设置一个，`the-harness config unset ... --identity work` 回到全局的值，`the-harness config show --identity work` 列出对它生效的值。`learning.mode`、`learning.admission` 和 `learning.review_model` 也可以同样由身份自己设。
+`agent` 包的设置，每个身份各有自己的值，保存在身份文件夹里：`the-harness config set agent.reasoning_effort high --identity work` 设置一个，`the-harness config unset ... --identity work` 去掉它，`the-harness config show --identity work` 列出对它生效的值。
 
 | 键 | 取值（默认值） | 作用 |
 |---|---|---|
-| `agent.proactive` | `on`、`learn_only`、`off`（默认 `on`） | 环境变化、意图或日历到期、或需要练习时是否自主行动：自主行动（`on`）、只为学习行动（`learn_only`）、仅在被调用时响应（`off`） |
-| `agent.stale_hours` | 0 到 720（默认 `0`：保留原始时间戳） | 醒来时，比这更早的事件合成一份摘要交给模型（`0`：全部保留原始时间戳） |
-| `agent.keep_days` | 0 到 3650（默认 `0`：一直保留） | 对话原始记录保留的天数（0：一直保留）；它学到的东西和摘要不受影响，来源记录没了的条目显示为已过期 |
-| `agent.model` | 模型列表里的一项（默认：空） | 这个身份的模型；空：用默认模型。单个对话可以自己另用一个 |
-| `agent.autostart` | `true`、`false`（默认 `true`） | 登录时启动会话宿主；它的值就是登录项是否存在，改它就是装上或移除登录项 |
-| `agent.auto_resume` | `true`、`false`（默认 `true`） | 应用重启或开机启动后，自动从断点续跑上次被中断的工作 |
+| `agent.model` | 模型列表里的一项（默认：空） | 这个身份的模型；空：用默认模型 |
+| `agent.reasoning_effort` | 一个档位（默认：空） | 它的模型的思考强度；空：和默认模型一样；`default`：模型自己的默认 |
+| `agent.model_options` | 模型的选项（默认：无） | 比如上下文窗口；模型没有的选项会被忽略 |
+| `agent.workspace_path` | 一个文件夹（默认：空） | 它的工作目录；空：身份文件夹里的 `workspace`。两个身份不能用同一个，也不能一个在另一个里面 |
+| `access.capabilities` | `web_search`、`browser`（默认都打开） | 它能不能搜索和打开网页 |
+| `agent.autostart` | `true`、`false`（默认 `true`） | 对所有身份：登录时启动会话宿主；它的值就是登录项是否存在，改它就是装上或移除登录项 |
 
 在命令行里用设置的名字 `section.key` 读取和修改任何一项：
 

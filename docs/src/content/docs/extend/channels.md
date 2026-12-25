@@ -3,8 +3,8 @@ title: "Write a chat channel"
 description: "Declare a chat service as a channel: its fields, its login, its groups, its owner and the verbs the agent uses."
 ---
 
-A **channel** is a chat service an agent identity is reachable in: your private chat with it
-there joins the main conversation, a group it was let into is a chat of its own. The Harness
+A **channel** is a chat service an agent identity is reachable in: each person who writes to it
+there has a conversation with it, and a group it was let into is a group chat of its world. The Harness
 knows no chat service by name. A channel comes from a package, and everything the app, the
 terminal chat and the command line ask and show when an account is connected comes from what
 that package declares.
@@ -116,9 +116,8 @@ bound = "chat.owner_bound"    # the event once the code arrived (data.user)
 text = { en = "From your own account, send this code to it.", zh = "用你自己的账号把这个码发给它。" }
 ```
 
-The one-time code is shown with `text`, here and in the main conversation. Once the `bound`
-event comes, that account is the owner: its private chat is the main conversation, and
-approval requests reach it there.
+The one-time code is shown with `text`, when the account is connected. Once the `bound`
+event comes, that account is the owner.
 
 ## Messages and pairing
 
@@ -136,8 +135,8 @@ revoke = "chat.unpair"                 # args {user}
 
 In a message event, `chat` is `private:<user>` for a private chat and anything else for a
 group; `owner` says the sender is the bound owner; `addressed` that it names the account or
-is meant for it; `message` is what `reply` takes as its object. A pairing request appears in
-the main conversation.
+is meant for it; `message` is what `reply` takes as its object. A pairing request is
+listed with the account.
 
 The space keeps what it learns in the account's file under these names, which is where the
 list of accounts reads them: `owner`, `paired` (a list), `pending` (`{code: {user, name,

@@ -7,7 +7,9 @@ description: "The terminal chat: typing and sending, what it shows while it work
 the-harness
 ```
 
-`the-harness` opens a chat in your terminal, including over SSH. If you have used Claude Code, you already know how to use it: the keys, the commands and their names are the same wherever The Harness has the same thing. The first run asks which model to use ([Install](/docs/getting-started/install/#connect-a-model)); after that the chat opens with the version, the model and the directory above the input box, and nothing starts until you send a message.
+`the-harness` opens the conversation with your agent in your terminal, including over SSH. It is the same conversation as in the app. If you have used Claude Code, you already know how to use it: the keys, the commands and their names are the same wherever The Harness has the same thing. The first run asks which model to use ([Install](/docs/getting-started/install/#connect-a-model)); after that the chat opens with the version, the model and the directory above the input box.
+
+With `--folder`, `--workspace` or `--agent` it opens a **session** instead: a task of its own that ends ([Sessions](/docs/use/sessions/)). What is only for a session is marked below.
 
 ## Type and send
 
@@ -17,7 +19,7 @@ the-harness
 | start a new line | Shift+Enter, Ctrl+J, Alt+Enter, or `\` then Enter |
 | paste several lines | paste: a paste never sends. More than three lines or 800 characters show as `[Pasted text #1 +120 lines]` and are sent whole |
 | attach an image from the clipboard | Alt+V on Windows, Ctrl+V elsewhere: it shows as `[Image #1]` |
-| mention a file, skill, rule, memory, chat, or artifact | `@` (or `@file:`, `@skill:`, `@rule:`, `@memory:`, `@chat:`, `@artifact:`; Tab completes it) |
+| name a file under this directory | `@`; Tab completes it |
 | run a command here and give its output to the agent | `!command` (`!!command` only runs it) |
 | run a command of the chat | `/` and its name: the list filters as you type, Tab or Enter takes one |
 | see the keys | `?` on an empty input |
@@ -32,21 +34,34 @@ Up and Down move between the rows of a draft first. From its first or last row t
 
 A line over the input box says that it works, for how long, and how to stop it. Its reply appears as it is written.
 
-- **Esc** stops the turn. What it did so far is kept.
-- **A message you send meanwhile is queued.** Queued messages are listed over the input box and sent in order when the turn ends, also after Esc. **Up** on the first row of the input takes them back into the input box to change them. **Ctrl+Enter** stops the turn and sends what is queued now.
+- **Esc** stops what it does for you. What it did so far is kept.
+- **A message you send meanwhile** reaches it at once. While the agent is paused or has no model, your messages are listed over the input box, and it receives them when it goes on.
 - **Ctrl+C** stops the turn; when nothing runs it clears the input, and a second press leaves. **Ctrl+D** deletes the character after the cursor when there is text; on an empty input a second press leaves.
-- **Ctrl+O** opens the transcript: every step in full, with its time, the model of each call and its tokens, a program's code and whole output. It opens on the last turns; Ctrl+E shows them all. `q`, Esc, Ctrl+C or Ctrl+O closes it.
-- **Ctrl+T** opens the timeline: a row for each part that works on its own under an axis of the time. `+` and `-` zoom, `0` shows the whole run.
-- **Shift+Tab** cycles the 4-level execution mode for this chat (`plan`, `ask`, `auto`, `full`) in Agent mode, or `approvals.programs` in non-agent sessions. The active mode is shown under the input box.
+- **Ctrl+O** opens the transcript: every message with its time, and in the window of a workspace every command with its whole output; in a session every step in full, with the model of each call and its tokens. Ctrl+E shows all of it. `q`, Esc, Ctrl+C or Ctrl+O closes it.
+- **Ctrl+T**, in a session, opens the timeline: a row for each part that works on its own under an axis of the time. `+` and `-` zoom, `0` shows the whole run.
+- **Shift+Tab**, in a session, cycles its execution mode (`plan`, `ask`, `auto`, `full`), which is shown under the input box.
 - **Alt+P** switches the model without clearing what you typed.
 
 Leaving the chat does not stop the agent. It says so when you leave, with how to come back (`the-harness`) and how to stop it (`the-harness host stop`).
 
-Under the input box: a hint at the left, and at the right the identity with what it spent today, the model (plus active effort and external-agent model options), and the chat title. The line below has the active mode and how much of the model's context the conversation uses. Live progress updates on the status line and completed steps stay concise (`▸ Program 3 · ok · 2.1 s`); the transcript has the rest.
+Under the input box: a hint at the left, and at the right the identity with what it spent today, why it does not go on if it does not, the model with its reasoning effort, and the workspace whose window is open.
+
+## Workspaces
+
+`/workspaces` lists the main conversation and the [workspaces](/docs/concepts/resident-agent/#workspaces) of the agent, with their state and where they are. Enter opens one.
+
+| To | Type |
+|---|---|
+| open the window of one | `/workspaces papers` |
+| connect a folder, or a folder on a machine | `/workspaces connect ~/papers`, `/workspaces connect ada@build:~/repo` |
+| disconnect one | `/workspaces disconnect papers` |
+| go back to the main conversation | `/workspaces main` |
+
+In the window of a workspace you see the messages about it and the commands that were executed there, each with what became of it and the first lines of its output. What you say there is about the workspace. In the main conversation such a message has the name of the workspace after it.
 
 ## Approvals
 
-When a step waits for you, the chat asks above the input box: what it is about to do, why that waits for you, and the answers.
+In a session, when a step waits for you, the chat asks above the input box: what it is about to do, why that waits for you, and the answers.
 
 ```text
 ● Approval needed
@@ -68,18 +83,17 @@ Move with Up and Down and press Enter, or press the number. Esc declines. Tab op
 |---|---|
 | Enter | send |
 | Shift+Enter, Ctrl+J, Alt+Enter, `\` Enter | a new line |
-| Up, Down (Ctrl+P, Ctrl+N) | move in the draft; then the history; Up takes queued messages back |
+| Up, Down (Ctrl+P, Ctrl+N) | move in the draft; then the history |
 | Ctrl+R | search the history |
 | Tab | take a suggestion; on an approval, a note |
 | Esc | stop the turn; close a list or the keys; on an approval, decline |
 | Esc Esc | clear the input (Up brings it back) |
 | Ctrl+C | stop the turn; clear the input; twice: leave |
 | Ctrl+D | delete forward; on an empty input, twice: leave |
-| Ctrl+Enter, Ctrl+X Ctrl+S | stop the turn and send what is queued now |
 | Ctrl+L | draw the terminal again |
 | Ctrl+O | the transcript |
-| Ctrl+T | the timeline |
-| Shift+Tab | cycle execution mode (`plan`, `ask`, `auto`, `full`) |
+| Ctrl+T | the timeline (in a session) |
+| Shift+Tab | the execution mode (in a session) |
 | Alt+P | switch the model |
 | Ctrl+S | put the input aside; on an empty input, bring it back (it also comes back after you send) |
 | Ctrl+G, Ctrl+X Ctrl+E | edit the input in your editor (`VISUAL`, `EDITOR`) |
@@ -90,59 +104,59 @@ Move with Up and Down and press Enter, or press the number. Esc declines. Tab op
 
 On macOS the Alt shortcuts need "Use Option as Meta Key" (Terminal) or Option set to "Esc+" (iTerm2).
 
-The lists that open over the whole terminal (`/model`, `/resume`, `/config`, `/sessions`, `/library` and the others) all move with the same keys: Up and Down (Ctrl+P, Ctrl+N), PageUp and PageDown, Home and End, Enter to take a row, Esc to close; typing filters a picker, and `?` shows the keys of that view.
+The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`, `/sessions`, `/memory` and the others) all move with the same keys: Up and Down (Ctrl+P, Ctrl+N), PageUp and PageDown, Home and End, Enter to take a row, Esc to close; typing filters a picker, and `?` shows the keys of that view.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `/help` | what it is, the shortcuts, the commands and the skills |
-| `/clear [name]` (`/reset`, `/new`) | a new conversation with nothing of this one; this one goes on, called `name` if you give one |
-| `/resume [conversation]` (`/continue`) | go on with an earlier conversation: the one named, or pick one |
-| `/sessions` | the sessions that run, or an identity's chats: switch to one |
-| `/rename [name]` | rename this conversation; without a name, by what it began with |
-| `/project [folder]` (`/where`) | where this chat works: a local folder (`.` is this terminal's), a git worktree (new branch or existing worktree), a Remote-SSH host, or wherever it decides; from the main conversation, a new chat is opened on the project |
-| `/model [model]` (`/models`) | set this chat's model (by name or id), configure external-agent `model_options`, or pick from enabled models, extra models per source, add a source, or edit the model list |
-| `/effort [level]` | set this chat's reasoning effort from the levels the active model offers |
+| `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]` (`/workspace`) | the workspaces of the agent ([above](#workspaces)) |
+| `/sessions` | the main conversation and those on connected platforms, which are read here; in a session, the sessions that run |
+| `/resume [conversation]` (`/continue`) | the conversation that is named, or pick one |
+| `/tree` | the agent's behavior tree |
+| `/memory` | the records of the agent's memory; in a session, the instruction files (`N`: open that one) |
+| `/calendar` | the agent's calendar |
+| `/channels` (`/platforms`) | the agent's accounts on chat platforms |
+| `/tasks [create TEXT \| claim ID]`, `/showcase`, `/feeds`, `/commons` | tasks, the Showcase, subscriptions, the groups on this computer |
+| `/agent` (`/ghost`, `/profile`) | the identities: use, new, rename, delete |
+| `/usage [week \| month \| limit DOLLARS \| fill]` (`/cost`, `/stats`) | what the identity spent; its 24-hour limit |
+| `/model [model]` (`/models`) | the model the agent uses: the one named, or pick one; the picker also edits the list |
+| `/effort [level]` | the reasoning effort, from the levels the model has |
 | `/login`, `/logout` | add or remove a source of models: an agent signed in on this computer, a provider's key, a local model |
 | `/status [stop]` (`/host`) | version, model, identity, whether the provider and the session host answer; `stop` ends the session host |
-| `/usage [week \| month \| raise DOLLARS]` (`/cost`, `/stats`) | what the identity spent: today, 7 days, 30 days; `raise` lifts today's limit |
-| `/context` | how much of the model's context the conversation uses |
-| `/compact [instructions]` | free context: the earlier part of the conversation becomes a summary; the instructions say what it must keep |
 | `/config [key=value ...]` (`/settings`) | the settings, or set one directly: `/config terminal.editor_mode=vim` |
-| `/mode [plan \| ask \| auto \| full]` | show or switch this chat's execution mode (`plan`, `ask`, `auto`, `full`); `/plan`, `/ask`, `/auto`, and `/full` switch directly |
-| `/permissions` (`/allowed-tools`) | the approval rules |
-| `/keybindings` | open your keyboard shortcuts file |
-| `/terminal-setup` | make Shift+Enter a new line in VS Code, Cursor, Windsurf, Alacritty or Zed |
-| `/memory [N]` (`/instructions`) | the instruction files (`AGENTS.md`) and what it remembers; `N` opens that file |
-| `/rules [name]` | view global, project, and persona rules |
-| `/customizations` | open library, skills, memory, rules, and MCP in one view |
-| `/artifacts [name]` (`/artifact`) | browse and read this chat's Markdown artifacts (plans, specs) and **Approve & Proceed** on plans awaiting approval |
-| `/rewind [N]` (`/undo`) | rewind this chat to an earlier message (optionally restoring project files) |
-| `/skills [sources]` | the skills it has; each skill is also a command, `/name`; `sources`: where skills come from |
-| `/mcp`, `/acp` (`/external-agents`) | the MCP servers (each with its state; added from the directory or by hand; signed in to in the browser; their tools switched on and off) and the external agents: list, add, test, remove |
-| `/agent` (`/profile`) | the identities: use, new, rename, delete |
-| `/library` | what it learned: skills, its Growing Behavior Tree, memory |
-| `/agents [on]` | the sub-agents of this conversation: open one, stop one; `on` lets it start them |
-| `/init [guidance]` | scan the project and create or refine `AGENTS.md` |
-| `/diff` | inspect uncommitted changes in this chat's project or coding session |
-| `/merge [status \| merge \| discard]` | inspect, merge, or discard this chat's git worktree (or merge a coding session) |
+| `/permissions` (`/allowed-tools`) | the approval rules of tasks |
+| `/mcp`, `/acp` (`/external-agents`) | the MCP servers and the external agents of tasks: list, add, test, remove |
+| `/skills` | the skills on this computer; in a session each is a command, `/name` |
+| `/packages` (`/plugin`) | the installed packages and the registry's |
+| `/library` | the libraries, and in a session what it remembers |
+| `/transcript` | every step in detail |
 | `/copy [N]` | copy the last response (the Nth latest); with code blocks, pick one |
 | `/export [file]` | the conversation as plain text: to the file, or copy or save from a choice |
-| `/doctor` | check this installation |
-| `/update`, `/version` | whether a newer version is out; the version in use |
-| `/stop` (`/pause`, `/cancel`) | stop the turn, as Esc does |
-| `/queue [text \| list \| edit N text \| rm N \| clear]` (`/q`) | queue a message; list, change or drop what is queued |
-| `/bg <prompt>` (`/background`) | have it do something in a chat of its own while this one stays free |
-| `/approve [app \| session \| always]`, `/deny [why]` (`/reject`) | answer what waits for you |
-| `/calendar`, `/channels` (`/platforms`), `/timeline`, `/transcript` | the identity's calendar, its channels, the timeline, the transcript |
-| `/learn [minutes \| topic]` | persist lessons or skills from this chat, or with a minute budget start an environment-learning run |
-| `/environment`, `/packages` (`/plugin`), `/import`, `/end` | where a conversation works, the packages, another agent's transcript, ending a conversation of the app's agent |
-| `/steer`, `/terminal`, `/answer`, `/handoff` | in a session with another agent only |
-| `/experiment` | with the eval package only |
+| `/keybindings`, `/terminal-setup` | your keyboard shortcuts file; Shift+Enter in VS Code, Cursor, Windsurf, Alacritty or Zed |
+| `/doctor`, `/update`, `/version` | check this installation; whether a newer version is out; the version in use |
+| `/import` | open a transcript of another agent, to be read |
+| `/stop` (`/pause`, `/cancel`) | stop what runs, as Esc does |
 | `/exit` (`/quit`, `/detach`) | leave; what runs goes on |
 
-A name that is no command is answered `Unknown command: /name`, with the nearest command when there is one. `/learn` persists lessons/skills in an identity chat (or with a minute budget starts an environment-learning run), and `/handoff` starts another agent with the context you give.
+In a session there are also:
+
+| Command | What it does |
+|---|---|
+| `/clear` (`/reset`, `/new`) | a new conversation; this one goes on |
+| `/mode [plan \| ask \| auto \| full]` | the execution mode; `/plan`, `/ask`, `/auto` and `/full` set it directly |
+| `/approve [app \| session \| always]`, `/deny [why]` (`/reject`) | answer what waits for you |
+| `/agents [on]` | its sub-agents: open one, stop one; `on` lets it start them |
+| `/init [guidance]` | scan the project and create or refine `AGENTS.md` |
+| `/diff`, `/merge` | the uncommitted changes of a coding session; merge the work of a closed one |
+| `/timeline` | who did what when |
+| `/learn [minutes] [topic]` | a conversation that learns its environment |
+| `/environment`, `/end` | where it works; end it |
+| `/steer`, `/terminal`, `/answer`, `/handoff` | with another agent |
+| `/experiment` | with the eval package |
+
+A name that is no command is answered `Unknown command: /name`, with the nearest command when there is one.
 
 ## The views
 
@@ -150,14 +164,14 @@ Each of these opens over the whole terminal, shows the same data as the app's pa
 
 | View | What it does |
 |---|---|
-| `/calendar` | The identity's calendar: who did each thing (you, it on its own, its Growing Behavior Tree), how it ended, what the safety layer refused, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it; `z` undoes; `/` searches titles and notes; `o` pauses and resumes what it does on its own. An entry put at a time already past is marked `◌ missed`: it was never due, so it is not run. |
-| `/usage` | What the identity spent: `t` today, `w` the last 7 days, `m` the last 30, by day, chat, task and model. A call under your own plan is counted as a call, not as dollars. `r` raises today's limit. |
-| `/channels`, `/mcp`, `/acp`, `/skills sources` | One list of what it is connected to, in four groups: channels (per identity), MCP servers, external agents, and global skill sources (`$HARNESS_DATA/skills`). `a` adds to the group the cursor is in, `t` tests, `x` removes, Enter opens a row. A channel comes from a channel package: the kinds offered, each question and every word are what the package declares. With none installed, the list says where channels come from. |
-| `/access` | Per-identity access controls for MCP servers, global skills, and system capabilities (`web_search`, `browser`, `desktop`, `subagents`), backed by the identity's `[access]` policy. |
-| `/library`, `/skills`, `/memory` | What it learned: skills with their evidence, uses and origin (Enter: diff, undo, approve, restore, delete), the Growing Behavior Tree browsed like folders (Enter into a branch, ← up, `m` move, `x` disable, `u` remove), memory (Enter reads, `x` forgets), and the shared libraries, read only. |
-| `/config`, `/permissions` | Every setting by its name, under the page the app has it on, its value in words; typing searches; Enter changes one. The settings few people need come last on their page, under "Advanced". A setting of an identity (its limits, its learning) is changed for the identity the chat runs as. |
+| `/calendar` | The agent's calendar: what is planned and by whom, what was done and how it ended, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it; `z` undoes; `/` searches titles and notes. An entry put at a time already past is marked `◌ missed`: it was never due. |
+| `/tree` | The nodes of the behavior tree, each with its condition and what it does; Enter shows one in full. Read only. |
+| `/memory` | The records of the memory, the latest first; Enter shows one. Read only. |
+| `/usage` | What the identity spent: `t` today, `w` the last 7 days, `m` the last 30; `c` by conversation, `o` by model, `k` by task, `a` all. A call under your own plan is counted as a call, not as dollars. `l` changes the 24-hour limit, `f` fills it up. |
+| `/channels`, `/mcp`, `/acp` | One list in three groups: channels (of the identity), MCP servers and external agents. `a` adds to the group the cursor is in, `t` tests, `x` removes, Enter opens a row. A channel comes from a channel package: the kinds offered, each question and every word are what the package declares. With none installed, the list says where channels come from. |
+| `/config`, `/permissions` | Every setting by its name, under the page the app has it on, its value in words; typing searches; Enter changes one. The settings few people need come last on their page, under "Advanced". A setting of an identity is changed for the identity that is open. |
 | `/model` | The enabled models, each with the source it comes from and its effort levels; **More models of …** asks a source for every model it offers and keeps the one you pick; **Add a source** takes one from what is on this computer (an agent signed in, a key, a local model): it is tried with one call that keeps nothing, kept only when you say so, and an agent then asks which of its models. |
-| `/agent` | The identities: Enter makes one current and opens it here, `n` makes a new one, `r` renames, `x` deletes after listing its conversations, channels and spending. |
+| `/agent` | The identities: Enter makes one current and opens it here, `n` makes a new one, `r` renames, `x` deletes after saying what goes. |
 
 ## Customize the keys
 
@@ -181,7 +195,7 @@ Each of these opens over the whole terminal, shows the same data as the app's pa
 | Context | Actions |
 |---|---|
 | `Global` | `app:interrupt` (Ctrl+C), `app:exit` (Ctrl+D), `app:toggleTranscript`, `app:toggleTimeline`, `app:redraw` |
-| `Chat` | `chat:submit`, `chat:newline`, `chat:cancel`, `chat:sendNow`, `chat:clearInput`, `chat:cycleMode`, `chat:modelPicker`, `chat:undo`, `chat:externalEditor`, `chat:stash`, `chat:imagePaste`, `history:search`, `history:previous`, `history:next`, and `command:<name>` for any command |
+| `Chat` | `chat:submit`, `chat:newline`, `chat:cancel`, `chat:clearInput`, `chat:cycleMode`, `chat:modelPicker`, `chat:undo`, `chat:externalEditor`, `chat:stash`, `chat:imagePaste`, `history:search`, `history:previous`, `history:next`, and `command:<name>` for any command |
 | `Autocomplete` | `autocomplete:accept`, `autocomplete:dismiss`, `autocomplete:previous`, `autocomplete:next` |
 | `Confirmation` | `confirm:yes`, `confirm:no`, `confirm:previous`, `confirm:next`, `confirm:addNote` |
 | `HistorySearch` | `historySearch:next`, `historySearch:accept`, `historySearch:cancel`, `historySearch:execute` |
@@ -207,8 +221,8 @@ Whether Shift+Enter reaches the chat depends on the terminal. Ctrl+J and `\` the
 
 ## Leave it running
 
-The **session host** keeps conversations running after `/exit`, terminal closure or SSH disconnection. Reopen `the-harness` and select `/resume` or `/sessions`. `/status` shows the background process; `/status stop` ends it and its conversations.
+The **session host** keeps conversations running after `/exit`, terminal closure or SSH disconnection. Reopen `the-harness` and go on. `/status` shows the background process; `/status stop` ends it and its conversations.
 
-`the-harness --continue` opens the conversation you last messaged or resumed; `the-harness --resume ID` selects one explicitly. Ended sessions restore their messages and facts with a new kernel ([Sessions](/docs/use/sessions/)). For one scripted task, use `the-harness run "task"` ([CLI](/docs/use/cli/)).
+`the-harness --continue` opens the main conversation, and `the-harness --resume ID` another one, or a session. Ended sessions restore their messages and facts with a new kernel ([Sessions](/docs/use/sessions/)). For one scripted task, use `the-harness run "task"` ([CLI](/docs/use/cli/)).
 
-A conversation of the app's agent asks where to work when it opens: no environment, a project folder, background browser or applications, desktop, or a separate display. Enter confirms the highlighted choice; `/environment` chooses for the next conversation, `session.environment` in `/config` stops the question, and `--workspace KIND` answers it for one conversation ([CLI workspaces](/docs/use/cli/)).
+A session asks where to work when it opens: no environment, a project folder, background browser or applications, desktop, or a separate display. Enter confirms the highlighted choice; `/environment` chooses for the next conversation, `session.environment` in `/config` stops the question, and `--workspace KIND` answers it for one conversation ([CLI workspaces](/docs/use/cli/)).

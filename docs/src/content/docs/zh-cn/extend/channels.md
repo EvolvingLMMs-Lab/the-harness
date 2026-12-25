@@ -3,7 +3,7 @@ title: "写一个聊天渠道"
 description: "把一个聊天服务声明成渠道：它的字段、登录方式、群、主人，以及 agent 使用的动词。"
 ---
 
-**渠道**是一个 agent 身份能被找到的聊天服务：你在那里和它的私聊并进主对话，它被放进的每个群各自成为一个对话。The Harness 不认识任何一种具体的聊天服务。渠道来自扩展包；接入一个账号时，app、终端聊天和命令行要问什么、显示什么，全部来自这个包的声明。
+**渠道**是一个 agent 身份能被找到的聊天服务：在那里给它写消息的每个人和它各有一个对话，它被放进的每个群是它的世界里的一个群聊。The Harness 不认识任何一种具体的聊天服务。渠道来自扩展包；接入一个账号时，app、终端聊天和命令行要问什么、显示什么，全部来自这个包的声明。
 
 一个渠道包都没有安装时，渠道类型的列表是空的，每个前端都会说明渠道从哪里来：`the-harness list --available` 列出 registry 里的包，`the-harness install NAME` 安装一个。如需从最小可运行模板起步，可直接复制仓库中的 [`examples/minimal-channel`](https://github.com/EvolvingLMMs-Lab/the-harness/tree/main/examples/minimal-channel)。
 
@@ -94,7 +94,7 @@ bound = "chat.owner_bound"    # the event once the code arrived (data.user)
 text = { en = "From your own account, send this code to it.", zh = "用你自己的账号把这个码发给它。" }
 ```
 
-一次性码和 `text` 一起显示，这里和主对话里都有。收到 `bound` 事件后，那个账号就是主人：它的私聊并进主对话，批准请求也会发到那里。
+一次性码和 `text` 一起，在接入账号时显示。收到 `bound` 事件后，那个账号就是主人。
 
 ## 消息和配对
 
@@ -110,7 +110,7 @@ approve = "chat.pair"                  # args {code} -> {user}
 revoke = "chat.unpair"                 # args {user}
 ```
 
-消息事件里，`chat` 是 `private:<user>` 时表示私聊，其余的都是群；`owner` 表示发送者是已绑定的主人；`addressed` 表示这条消息点名了这个账号，或者是发给它的；`message` 是 `reply` 的对象。配对请求会出现在主对话里。
+消息事件里，`chat` 是 `private:<user>` 时表示私聊，其余的都是群；`owner` 表示发送者是已绑定的主人；`addressed` 表示这条消息点名了这个账号，或者是发给它的；`message` 是 `reply` 的对象。配对请求和账号列在一起。
 
 空间把它了解到的东西用下面这些名字写进账号的文件，账号列表就是从这里读的：`owner`、`paired`（列表）、`pending`（`{code: {user, name, expires}}`）、`groups`（`{group: mode}`）。
 

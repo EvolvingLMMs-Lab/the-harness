@@ -86,7 +86,7 @@ content 中的图像自动附加到下一次模型观察。检查原生错误和
 - **目录**：一键添加的服务器，比如 Linear、Notion、Atlassian、Figma、GitHub、Sentry、Playwright 和 Context7，按类别排列。点 **+** 添加：不需要登录的当场连上；需要登录的打开你的浏览器到它的授权页，你同意后就连上；需要密钥的（GitHub 的 token、Brave Search 的 API key）只问这一项，并附上获取的链接。在本机运行的服务器缺少它依赖的程序（Node.js、[uv](https://docs.astral.sh/uv/)）时会标出来。搜索时还会列出官方 [MCP Registry](https://registry.modelcontextprotocol.io) 里匹配的服务器，它们由其他人发布；要在这台电脑上运行的，你确认它运行的命令后才会添加。
 - **已安装**：每个服务器显示它的状态（工具数、需要登录、连接失败、已关闭）、一个开关，以及测试、编辑、登录或退出登录、移除的菜单。它的每个工具都有开关：关掉的工具，agent 既看不到也调不了。
 
-**添加** 也能手动添加：在这台电脑上启动它的命令（stdio）、它的 URL（HTTP），或别的工具保存的 JSON（Claude Desktop、Cursor 和 Claude Code 的 `mcpServers`，VS Code 的 `servers`）。**设置 → 连接与扩展** 里是同一份列表和目录，在设置里直接浏览。
+**添加** 也能手动添加：在这台电脑上启动它的命令（stdio）、它的 URL（HTTP），或别的工具保存的 JSON（Claude Desktop、Cursor 和 Claude Code 的 `mcpServers`，VS Code 的 `servers`）。**设置 › MCP 服务** 里是同一份列表和目录，在设置里直接浏览。
 
 密钥和 token 保存在 `~/.harness/config.toml` 的 `[keys]` 下。agent 的程序通过 The Harness 访问服务器，由 The Harness 附上密钥，程序本身永远看不到密钥。
 
@@ -164,18 +164,3 @@ the-harness install ./expense-report
 ```
 
 包在它的 `agent-skills/<name>/SKILL.md` 文件夹中附带 Agent Skills（[编写包](/docs/zh-cn/extend/packages/)）。
-
-### 全局技能来源
-
-每个 agent 身份保留自己习得的技能，并共享安装在全局目录（`$HARNESS_DATA/skills` 与 `$HARNESS_DATA/skill-sources.json`）中的外部**技能来源**：这台电脑上的一个文件夹或一个 `SKILL.md`、一个仓库（`github:OWNER/REPO[#FOLDER]`、`git:URL`），或者一个压缩包、一个 `SKILL.md` 的地址。一个来源可以带一个技能，也可以带多个（里面每个带 `SKILL.md` 的文件夹）。
-
-```bash
-the-harness skills test github:anthropics/skills      # what it holds, without taking anything
-the-harness skills add github:anthropics/skills#skills/pdf
-the-harness skills sources                            # the global sources and the skills each brought
-the-harness skills update                             # read them again; new skills are taken in
-the-harness skills remove pdf                         # the source, and the skills it brought (--keep keeps them)
-the-harness skills                                    # the identity's skills, with their evidence
-```
-
-从来源拿进来的东西是别人写的：每个技能以**提议**（proposed）的证据等级进入，作为已授权身份可以读的说明；它带的可执行程序会保留为 `program.proposed.py`，只有某个身份在这里自测通过（`the-harness agent adopt --test`）后，才会在该身份的 `<identity>/global-skill-approvals.json` 中记录对应 SHA-256 批准，不会为其他身份放行代码。每个身份能访问哪些全局技能由其独立的 `[access]` 策略控制（**设置 → 工具与权限** 或 `/access`）。旧版按身份存放的 `skill-sources.json` 与 `installed` 技能会在启动时自动迁移并保留 `.migrated.bak` 备份、同名冲突原地保留，且自动为原本未持有该技能的身份添加拒绝项，不扩大既有权限。共享库（`$HARNESS_HOME/libraries`，`the-harness install` 作为 library 装来的）和来源列在一起，只读。在 Python 里：`Agent.skill_sources()`、`skill_source_add(source)`、`skill_source_test(source)`、`skill_source_remove(id)`。

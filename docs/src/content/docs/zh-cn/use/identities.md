@@ -1,9 +1,9 @@
 ---
 title: "保留 agent 身份"
-description: "给 agent 一个长久的名字和人设，让多个身份互不相干，并选择某条命令或终端对话以哪个身份运行。"
+description: "给 agent 一个长久的名字，说明它是谁，让多个身份互不相干，并选择某条命令或终端对话以哪个身份运行。"
 ---
 
-**身份**是一个长久存在的 agent：它的名字、人设、关于你的记忆、对话和学到的东西。每个身份是一个你可以打开、编辑的文件夹。身份由可选的 `agent` 包提供，第一次使用 `the-harness agent` 时会自动安装。
+**身份**是一个长久存在的 agent：它的名字、它是谁、它记得的事、它的对话和行为树（[Ghost Bot](/docs/zh-cn/concepts/resident-agent/)）。身份由可选的 `agent` 包提供，第一次使用 `the-harness agent` 时会自动安装。
 
 ## 第一个身份
 
@@ -14,7 +14,7 @@ the-harness agent say "Remember that pull requests are written in English"
 the-harness agent
 ```
 
-`the-harness agent say` 是一轮对话；只输入 `the-harness agent` 会在终端里打开对话。旧写法 `the-harness agent "一句话"` 在一个版本内仍然可用，并提示改用 `say`。
+`the-harness agent say` 发一条消息并打印回来的内容；只输入 `the-harness agent` 会从终端逐行读取消息。旧写法 `the-harness agent "一句话"` 在一个版本内仍然可用，并提示改用 `say`。
 
 ## id 和名字
 
@@ -26,7 +26,7 @@ the-harness agent rename "小林" --identity work
 the-harness agent list
 ```
 
-`the-harness agent new ID --from OTHER` 复制另一个身份的人设、技能和生长行为树自定义分支，不复制记忆和对话。`--card FILE` 读取角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）：名字写进 `IDENTITY.md`，描述、性格和 system prompt 写进 `SOUL.md`，PNG 角色卡本身作为头像。角色卡的其他字段忽略。
+新身份可以带一段说明它是谁的文字：`--text "..."`。它是记忆里的第一条记录，模型每次被唤醒都会看到。`--style` 按一种基本风格写出这段文字；`--card FILE` 从角色卡（Character Card V3、V2 或 V1，`.png` 或 `.json`）里取：名字，描述、性格和 system prompt，PNG 角色卡还提供头像。角色卡的其他字段忽略。
 
 ## 命令作用于哪个身份
 
@@ -38,7 +38,7 @@ the-harness agent about
 the-harness --identity work
 ```
 
-装了 `agent` 包以后，`harness`（终端对话）也以某个身份运行：状态行显示身份的名字，它开始的每个对话都记为这个身份的对话。
+装了 `agent` 包以后，`the-harness`（终端聊天）打开的也是某个身份的对话：状态行显示身份的名字。
 
 ## 身份文件夹
 
@@ -46,16 +46,15 @@ the-harness --identity work
 
 | 文件 | 内容 |
 |---|---|
-| `IDENTITY.md` | 显示名和头像 |
-| `SOUL.md` | 性格、语气和界限，每轮开始时读取 |
-| `USER.md` | 它对你的了解，每轮开始时读取 |
-| `MEMORY.md`、`memory/`、`memory/.index.json` | 无总容量上限的可寻址记忆库（`memory/*.md` 与 `memory/archive/*.md`）及自动自愈的 `O(1)` 索引 |
-| `tree/`、`tree-stats.json` | Git 版本化的生长行为树（`manifest.json` + `nodes/<name>.json`，Format 8）及存放在 Git 之外的运行期计数 |
-| `skills/`、`library/` | `SKILL.md` 行为/技能与学习库 |
-| `sessions/` | 它的对话 |
-| `identity.json` | 机器数据：公钥、模型选择和格式版本 |
+| `world/` | 它的世界：对话、日历、工作区、记忆、行为树 |
+| `workspace/` | 它的工作目录，除非在概览页指定了别的文件夹 |
+| `sessions/` | 消息的附件 |
+| `identity.json`、`IDENTITY.md` | 公钥和格式版本；名字 |
+| `settings.toml` | 它自己的设置 |
+| `places.json`、`channels/` | 它在聊天平台上的账号 |
+| `usage/` | 它的花费 |
 
-`SOUL.md`、`USER.md` 和 `memory/` 里的文件可以用任何编辑器修改，下一轮就会读到（外部修改后 `memory/.index.json` 会自动自愈）。每条记忆最多 2,000 个字符，整个记忆库无总容量上限：`global` 与 `chat` 共享 4,000 字符的常驻热寄存器（绑定 `project` 空间时合并上限为 8,000 字符），`scoped` 条目在被生长行为树的 `inject` 分支按需挂载前占用零提示词 token。身份之间默认什么都不共享：一个身份看不到另一个的记忆、对话和学习库。
+世界不是拿来编辑的文件：告诉 agent，或者用应用、终端聊天、命令行。工作目录你可以随意打开。两个身份不会有同一个工作目录，也不会一个在另一个里面；一个身份看不到另一个的记忆和对话。
 
 每个身份还有一对密钥，环境用它来认出这个身份。私钥放在身份文件夹旁边，只有你能读，永远不会进入分享包。你不需要管理它；`the-harness agent about -v` 显示它的指纹。
 
@@ -65,7 +64,9 @@ the-harness --identity work
 
 ## 旧版本的身份
 
-新版本第一次打开旧版本的身份时，会把 instructions 移进 `SOUL.md`，把 `memory.json` 的每一条移进 `memory/`，标为私人。默认身份还没导入的设置（`personal.about` 和 `personal.instructions`）写进 `USER.md` 和 `SOUL.md`。不删除任何东西：`identity.json` 保留旧版本读取的内容（原文件另存为 `identity.v1.json`），`memory.json` 和对话保持原样，旧版本仍然能打开它们。退回旧版本后，它记得的是升级前记得的内容。
+旧版本的身份第一次在这个版本里继续时，它原有的东西会进入它的世界：你们在主对话里说过的话和附件、它在已连接平台的私聊里收到和说过的话、它的记忆、`SOUL.md` 和 `USER.md` 的文字、日历、订阅，以及连接过的文件夹和机器（成为[工作区](/docs/zh-cn/concepts/resident-agent/#工作区)）。
+
+和它的其他对话、群、工具调用、以前的行为树和技能不会带进来。文件保持原样。
 
 ## 删除身份
 
@@ -73,24 +74,33 @@ the-harness --identity work
 the-harness agent delete work
 ```
 
-它会列出将被删除的对话和记忆，并要求你输入 id 确认；脚本里用 `--yes`。删除会移除文件夹和密钥，无法撤销。
+它会说明将删除什么，并要求你输入 id 确认；脚本里用 `--yes`。删除会移除文件夹和密钥，无法撤销。
 
-## 从命令行使用它的对话
+## 从命令行和它说话
 
-终端对话和 app 在一个身份的对话里能做的事，命令行也能做，面对的是会话宿主里的同一段生活：
+和应用、终端聊天里的是同一个对话：
 
 ```bash
-the-harness agent say "Tidy the notes folder"       # into the main conversation; prints the answer
-the-harness agent say "and then the photos" --no-wait   # only queue it
-the-harness agent queue                              # what runs, and what waits behind it
-the-harness agent queue edit 1 "and then the videos" # a message that waits, by its number or id
-the-harness agent queue remove 1                     # also: clear, send-now ID, resume
-the-harness agent stop                               # the turn in progress, as Esc does (--hold keeps the queue waiting)
-the-harness agent compact "keep the decisions"       # compact the chat's context into a summary
-the-harness sessions                                 # the chats; rename, pin, archive, delete
+the-harness agent say "Tidy the notes folder"            # 打印它的回答
+the-harness agent say "and then the photos" --no-wait    # 发出就返回
+the-harness agent say "What changed?" --workspace papers # 关于某个工作区
+the-harness agent stop                                   # 停下它正在为这个对话做的事，和 Esc 一样
+the-harness agent chats                                  # 主对话，以及已连接平台上的对话
+the-harness agent tree                                   # 它的行为树
+the-harness agent memory -q ferry                        # 记忆里含有某个词的记录
 ```
 
-停下会取消正在进行的模型调用和正在运行的任务；已经做完的保留，对话的记录里留一条 `interrupted`。身份自己的设置用 `the-harness config ... --identity ID` 读写（[设置](/docs/zh-cn/reference/settings/#agent)）。
+它的工作区：
+
+```bash
+the-harness agent workspaces                             # 有哪些，状态怎样
+the-harness agent workspaces connect ~/papers
+the-harness agent workspaces connect ada@build:~/repo    # 在一台通过 SSH 连接的机器上
+the-harness agent workspaces show papers                 # 关于它的消息和它的命令
+the-harness agent workspaces disconnect papers
+```
+
+停下会中断正在进行的模型调用；已经做完的保留。身份自己的设置用 `the-harness config ... --identity ID` 读写（[设置](/docs/zh-cn/reference/settings/#agent)）。
 
 ## 在 Python 里
 
@@ -111,17 +121,13 @@ print(Agent().name, Agent.list())
 
 ```python
 work = Agent("work")
-work.say("and then the photos", wait=False)       # {"queued": id, "chat": "main"}
-work.chat()["live"]                               # the reply while it is written: {text, reasoning, ...} or None
-work.queue()                                      # {held, running, queued: [{id, text, ...}]}
-work.queue_edit(id, "and then the videos"); work.send_now(id); work.queue_remove(id)
-work.stop(hold=True); work.queue_resume()         # stop the turn; the queue waits until it is resumed
-work.compact(instructions="keep the decisions"); work.context()
-work.chats(q="ferry"); work.rename_chat(chat, "Trip"); work.pin_chat(chat); work.archive_chat(chat)
-work.chat_model(chat, "openrouter/some-model", effort="high")
+work.say("and then the photos", wait=False)       # {"chat": "main", "message_id": 路径}
+work.chat()["records"], work.chat()["live"]       # 消息，以及它现在在做什么
+work.stop()
+work.chats(q="ferry"); work.choose_model("openrouter/some-model", effort="high")
+work.behavior_tree(); work.blackboard(); work.memory("ferry")
 work.usage("week"); work.settings(); work.quota(limit=3)
 work.calendar_add("Call Lin", "2026-12-01T15:00"); work.calendar_update(entry, until="2026-12-01T16:00")
 work.calendar_remove(entry); work.calendar_restore()
 Agent.channel_kinds(); work.channel_add("chat", dm="pairing"); work.channels()
-work.skill_sources(); work.skill_source_add("github:OWNER/REPO")
 ```

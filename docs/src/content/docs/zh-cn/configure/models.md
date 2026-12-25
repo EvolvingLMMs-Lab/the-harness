@@ -39,7 +39,7 @@ reasoning_effort = "low"           # optional: low, medium, high
 OPENROUTER_API_KEY = "sk-or-..."
 ```
 
-可以在 app 的 **Settings → Model** 里选择默认模型并检查密钥。如果直接编辑 `[model]`，其 provider、model 和 endpoint 必须与 `models.json` 中已启用的条目一致；不一致时会显示两个文件路径，不再静默改用另一个模型。请同时更新条目，或用 `--model` 明确选择已启用的模型。没有 `[model]` 时使用第一个已启用条目；明确保存空清单表示禁用全部模型，可以用 `/models` 添加条目。环境变量中的密钥优先于
+可以在 app 的 **设置 › 模型与代理** 里选择默认模型并检查密钥。如果直接编辑 `[model]`，其 provider、model 和 endpoint 必须与 `models.json` 中已启用的条目一致；不一致时会显示两个文件路径，不再静默改用另一个模型。请同时更新条目，或用 `--model` 明确选择已启用的模型。没有 `[model]` 时使用第一个已启用条目；明确保存空清单表示禁用全部模型，可以用 `/models` 添加条目。环境变量中的密钥优先于
 `[keys]`。`[model]` 还接受 `max_output_tokens` 和 `checker`（同一 provider 的另一个模型，用来检查结果）
 （[设置参考](/docs/zh-cn/reference/settings/)）。
 
@@ -143,11 +143,11 @@ max_output_tokens = 2048
 
 Claude Code、Codex 和其他支持 Agent Client Protocol（ACP）的 agent，可以在选模型的地方选。选了以后由它自己干活，提示词、工具、登录和模型调用都是它自己的。The Harness 启动你已登录的那个 agent，把你的消息发给它，并显示它做了什么；从不读取或保存它的登录信息，也从不把它当模型调用。
 
-agent 缺的是对话所在的环境，所以环境会作为工具交给它：后台浏览器、这台电脑的桌面、另一台机器上的项目（SSH），或一个空间。这些工具的每一步都经过和其他 agent 相同的[安全层](/docs/zh-cn/concepts/resident-agent/#谁能指挥它安全层)。在项目文件夹里，它用自己的工具。
+agent 缺的是对话所在的环境，所以环境会作为工具交给它：后台浏览器、这台电脑的桌面、另一台机器上的项目（SSH），或一个空间。这些工具的每一步都经过和其他 agent 相同的[权限检查](/docs/zh-cn/configure/permissions/)。在项目文件夹里，它用自己的工具。
 
 边想边执行的程序、反应规则、学习库和预算属于 The Harness 自己的 agent。要用到它们的任务（`--library`、`--learn`、预算）需要带 API key 的模型或本机模型。
 
-首次引导、`the-harness model` 和 **Settings → Model** 固定列出 Claude Code、Codex、Gemini CLI 和 Grok，各带一个状态；同一个列表里的 **More agents…** 列出 ACP Registry 里其余所有 agent。选中一个 agent 后会自动装好连接它所需的东西（`external-agents` 扩展包，桌面 app 自带；以及 ACP Registry 里这个 agent 的适配器）。Gemini CLI、Grok 和 Registry 里的 agent 不需要先在这台电脑上装它们的命令行：适配器就是 agent 本身，没登录时用它自己提供的方式登录（`the-harness agents login 名字` 列出这些方式；app 和终端会在它说“没登录”的地方直接给出）。Claude Code 和 Codex 走它们自己的命令行和登录（`claude`、`codex`）。它的调用计入身份的每日调用次数，不计入美元额度。
+首次引导、`the-harness model` 和 **设置 › 模型与代理** 固定列出 Claude Code、Codex、Gemini CLI 和 Grok，各带一个状态；同一个列表里的 **More agents…** 列出 ACP Registry 里其余所有 agent。选中一个 agent 后会自动装好连接它所需的东西（`external-agents` 扩展包，桌面 app 自带；以及 ACP Registry 里这个 agent 的适配器）。Gemini CLI、Grok 和 Registry 里的 agent 不需要先在这台电脑上装它们的命令行：适配器就是 agent 本身，没登录时用它自己提供的方式登录（`the-harness agents login 名字` 列出这些方式；app 和终端会在它说“没登录”的地方直接给出）。Claude Code 和 Codex 走它们自己的命令行和登录（`claude`、`codex`）。它的调用计入身份的每日调用次数，不计入美元额度。
 
 Registry 里的 agent 也可以在命令行里添加：
 

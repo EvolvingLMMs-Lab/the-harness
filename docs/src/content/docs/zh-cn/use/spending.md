@@ -31,7 +31,7 @@ the-harness usage --limit none
 the-harness usage --fill
 ```
 
-`--fill` 让额度马上回到满。在 app 里是**额度与自主**，在终端对话里是 `/usage limit 10`、`/usage limit none` 和 `/usage fill`。上限可以是 1 到 1000 美元，修改立刻生效。
+`--fill` 让额度马上回到满。在应用里是 **自定义 › 额度**，在终端聊天里是 `/usage limit 10`、`/usage limit none` 和 `/usage fill`。上限可以是 1 到 1000 美元，修改立刻生效。
 
 早先版本里设的每日额度，会在这个身份第一次启动时变成 24 小时上限。没有价格的调用的每日次数、给你预留的那一份、只提高今天的额度，都没有了。
 

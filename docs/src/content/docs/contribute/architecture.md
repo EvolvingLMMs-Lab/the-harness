@@ -11,10 +11,10 @@ Every task and resident agent runs across four cooperating layers, coordinated b
 
 | Layer | Responsibility |
 | --- | --- |
-| **Language model** | On-demand reasoning, planning, open-ended work, authoring skills, and evolving the Growing Behavior Tree. |
+| **Language model** | Reasoning, planning and open-ended work, only when it is asked for. |
 | **Programs and learned policies** | Self-tested local skills and bounded programs that execute recurring work without calling the model. |
-| **Reactive layer** | Always-on, Git-backed Growing Behavior Tree routing incoming events, context assembly, and reflexes at zero token cost. |
-| **Safety layer** | Hard boundary enforcement for place capabilities, explicit owner approvals, daily budget caps, desktop yield, and secret/input isolation. |
+| **Reactive layer** | What acts without the model: the reflexes of a task, and the behavior tree of a resident agent, which decides when its model is woken. |
+| **Safety layer** | What holds whatever the model says: which steps of a task wait for approval, who may call which program, the 24-hour limit, giving way to your mouse and keyboard, and keeping keys out of what is executed. |
 
 ## Core and package boundary
 
