@@ -2,7 +2,7 @@
 its nodes. A node is named by a number that says nothing about the order.
 
 The tree has programs to `add` a node and to `read` the nodes; by `grow` a node is added at the end of a wake (`growth`). None removes a node. A
-node has programs that change its own thresholds, all steps of the Agent. How the tree is walked is in `tick`."""
+node has programs that change its own thresholds and one by which it splits, all steps of the Agent. How the tree is walked is in `tick`."""
 
 from __future__ import annotations
 
@@ -185,6 +185,19 @@ def _pass_time(me: Any, arguments: dict[str, Any]) -> None:
         _change_thresholds(me, lambda threshold, what, direction: thresholds.passed(threshold, what, direction, seconds), computed_until=arguments["time"])
 
 
+def _split(me: Any, arguments: dict[str, Any]) -> None:
+    """This leaf becomes a Selector that contains the given leaves, two of them, in its place and with its path."""
+    only_in(me, _agent(me), nodes.SPLIT)
+    own = me.content()
+    if own["kind"] != nodes.LEAF:
+        return  # another record of it led to the same meanwhile
+    kept = {name: own[name] for name in ("programs", "permissions", "computed_until")}
+    children = {str(number): child for number, child in enumerate(arguments["children"], 1)}
+    me.change({name: value for name, value in own.items() if name != "action"} | {"kind": nodes.SELECTOR, "condition": [], "children": list(children)})
+    for name, child in children.items():
+        me.create(name, child | kept)
+
+
 NATIVES = {
     "Agent.behavior_tree.add": _add,
     "Agent.behavior_tree.read": _read,
@@ -194,4 +207,5 @@ NATIVES = {
     "Agent.behavior_tree.node.trigger": _trigger,
     "Agent.behavior_tree.node.settle": _settle,
     "Agent.behavior_tree.node.pass_time": _pass_time,
+    "Agent.behavior_tree.node.split": _split,
 }

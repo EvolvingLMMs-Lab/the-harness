@@ -8,7 +8,7 @@ of its own, and nothing waits for it but until it is known whether the model beg
 A node that is triggered is recorded, and its thresholds change, before anything is done for it, in one step (`trigger`). When that is over,
 one more step puts the result into the record (`conclude`); for a wake that is at its end, and there a node grows and it is judged whether
 the model was due to be woken. That is done only after a wake that ended with `DONE`: of any other it is not known what the model
-would have done."""
+would have done. After every record it is looked whether the node is to be split (`growth`)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from typing import Any
 
 from harness_agent.agent import behavior_tree, context, growth, nodes
 from harness_agent.agent.context import CONTEXTS, TICK
-from harness_agent.agent.nodes import CONCLUDE, MEASURE, TRIGGER, WAKE
+from harness_agent.agent.nodes import CONCLUDE, MEASURE, SPLIT, TRIGGER, WAKE
 from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, read_tree, signals_asked_for, walk
 from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given, shown
 from harness_agent.world import Call, ModelExecution, Refused, UnfinishedExecution, World, WorldError
@@ -159,6 +159,7 @@ class AgentExecutions:
             tick.execution.revise(lambda content: context.drop(content, tick.number))
         if trigger is not None and "wake" not in told:  # a wake goes on, and has the rest done at its end
             tick.execution.call(".", CONCLUDE, {"record": trigger["record"], "result": result | {"returned": told["result"]}})
+            self._split(tick.execution, node.path)
         return told["result"]
 
     def _act(self, tick: Tick, node: Node, trigger: dict[str, Any], told: dict[str, Any], result: dict[str, Any]) -> str:
@@ -197,6 +198,12 @@ class AgentExecutions:
             raise Refused(f"{call['program']!r} of the Agent is no action")
         tick.execution.call(path, call["program"], call["arguments"])
 
+    @staticmethod
+    def _split(execution: UnfinishedExecution, path: str) -> None:
+        """Split a node of which there is one more record, if its records say so."""
+        if (children := growth.parts(execution.world, path)) is not None:
+            execution.call(".", SPLIT, {"node": path, "children": children})
+
     def _wake(self, tick: Tick, node: Node, trigger: dict[str, Any], result: dict[str, Any]) -> int:
         """Begin a wake for a node. Gives its number once the model has begun."""
         for call in node.action["before"]:
@@ -232,6 +239,7 @@ class AgentExecutions:
                 wake.tick.over.wait()  # then it is known which nodes were triggered
                 wake.changed = self._changed_by(wake) if wake.calls else []
                 self._conclude(wake)
+                self._split(wake.execution, wake.node)
             else:
                 wake.execution.revise(lambda content: context.drop(content, wake.execution.number))
             try:

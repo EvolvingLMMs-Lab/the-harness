@@ -14,7 +14,7 @@ from typing import Any
 from harness_agent.agent import behavior_tree, blackboard, context, memory, nodes, situation
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import CONTEXTS, TICK
-from harness_agent.agent.nodes import CONCLUDE, MEASURE, TRIGGER, WAKE
+from harness_agent.agent.nodes import CONCLUDE, MEASURE, SPLIT, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, takes
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL
 from harness_agent.world.objects import InitialState, WorldObject
@@ -105,6 +105,12 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     return {"grown": grown, "due": result.get("due")}
 
 
+def _split(me: Any, arguments: dict[str, Any]) -> None:
+    """A `node` is split into the given `children`."""
+    only_in(me, me.id(), TICK, WAKE)
+    me.call(arguments["node"], "split", {"children": arguments["children"]})
+
+
 def _wake(me: Any, arguments: dict[str, Any]) -> None:
     """Begin a wake, with the context that the node has written."""
     tick = only_in(me, me.id(), TICK)
@@ -153,7 +159,7 @@ def _adjacent_objects(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"location": location, "path": listed, "objects": objects, "next": offset + limit if offset + limit < len(names) else None}
 
 
-_PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude,
+_PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, SPLIT: _split,
              "move": _move, "adjacent_objects": _adjacent_objects} | context.PROGRAMS
 
 
