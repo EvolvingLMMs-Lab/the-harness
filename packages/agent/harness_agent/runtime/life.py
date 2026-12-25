@@ -480,6 +480,7 @@ class Life(
         self.hooks["action:feeds"] = self.feeds_action
         self.hooks["action:showcase"] = self.showcase_action
         self._init_world()
+        self.hooks["action:world"] = self.world_action
         if self.commons_space is not None:
             self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
 
@@ -4268,6 +4269,8 @@ class Life(
             return op in ("read", "list", "read_article")
         if verb == "showcase":
             return op in ("list", "read")
+        if verb == "world":
+            return op in ("", "list", "wait")
         if verb == "app_update":
             return op in ("", "status")
         if verb == "contribute":

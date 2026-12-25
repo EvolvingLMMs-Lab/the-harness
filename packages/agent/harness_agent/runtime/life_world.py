@@ -300,3 +300,152 @@ class _LifeWorldMixin:
     def _approve_command(self, request: Request, asked: dict[str, Any]) -> tuple[bool, str]:
         """What a command of a conversation has to pass before it is executed in the work directory."""
         return self._mediate_approval(request.chat or MAIN, self._home_place_row(), asked, level=request.level)
+
+    # The tool of the model. Everything is done by the one execution of the Agent that goes on.
+
+    def world_action(self, chat: str, request: Any) -> dict[str, Any]:
+        """What the model does in the world: op="list" | "move" | "call" | "wait"."""
+        asked = dict(request) if isinstance(request, dict) else {}
+        op = str(asked.pop("op", None) or "list").strip().lower()
+        denied = self._deny_if_worker(chat, "world") or self._deny_if_maintenance(chat, "world", op=op)
+        if denied is not None:
+            return denied
+        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
+            return {"error": "other participants do nothing in your world"}
+        does = {"list": self._world_list, "move": self._world_move, "call": self._world_call, "wait": self._world_wait}
+        if op not in does:
+            return {"error": f"unknown world op {op!r} (expected {', '.join(does)})"}
+        try:
+            return does[op](chat, **{name: value for name, value in asked.items() if value is not None})
+        except (WorldError, sqlite3.Error) as error:
+            return {"error": str(error)}
+        except TypeError as error:
+            if "argument" not in str(error):
+                raise
+            return {"error": f"world(op={op!r}): {str(error).partition('() ')[2] or error}"}
+
+    def _agent_in_world(self) -> UnfinishedExecution:
+        if self._world_agent is None:
+            raise WorldError("this agent has no open world")
+        return self._world_agent
+
+    def _world_path(self, me: UnfinishedExecution, path: Any) -> str:
+        """The path from the top level. One that does not begin with `/` goes from the current location of the Agent."""
+        if not isinstance(path, str) or not path:
+            raise WorldError("a path is text and is not empty")
+        whole = path if path.startswith("/") else f"{me.location().rstrip('/')}/{path}"
+        if (found := me.path(whole)) is None:
+            raise NoSuchObject(f"there is no object {path!r}")
+        return found
+
+    def _world_list(self, chat: str, *, path: str | None = None, offset: int = 0, limit: int = LISTED) -> dict[str, Any]:
+        with self._world_lock:
+            me = self._agent_in_world()
+            location = me.location()
+            listed = location if path is None else self._world_path(me, path)
+            names, after = _part(me.components(listed), offset, limit)
+            objects = []
+            for name in names:
+                try:
+                    objects.append({"name": name, "programs": me.programs(f"{listed.rstrip('/')}/{name}")})
+                except NoSuchObject:
+                    pass  # a file that another program removed just now
+            return {"location": location, "path": listed, "objects": objects, "next": after}
+
+    def _world_move(self, chat: str, *, step: str) -> dict[str, Any]:
+        with self._world_lock:
+            return {"location": self._agent_in_world().move(step)}
+
+    def _world_call(self, chat: str, *, path: str, program: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        arguments = _given({} if arguments is None else arguments)
+        if not isinstance(arguments, dict):
+            raise WorldError("the arguments are named values")
+        with self._world_lock:
+            whole = self._world_path(self._agent_in_world(), path)
+            file = self.world.resolve(whole)
+        if file is not None and file.backend == "workspace" and program != "read":
+            self._approve_file_change(chat, file, program, arguments)
+        with self._world_lock:
+            me = self._agent_in_world()
+            before = self._last_execution()
+            self._world_asker.turn = chat, self.levels.get(chat, "own")
+            try:
+                result = me.call(whole, program, arguments)
+            finally:
+                del self._world_asker.turn
+                self._world_changed()
+            for execution in self.world.executions(before):
+                for change in execution.changed:
+                    self._world_knows(chat, change.path, execution.number)
+            return {"result": _shown(result)}
+
+    def _approve_file_change(self, chat: str, file: WorldObject, program: str, arguments: dict[str, Any]) -> None:
+        """A file of the work directory is an object, and what a conversation has to pass before it changes one holds here too."""
+        place = self.identity.workspace_dir() / file.key
+        if isinstance(name := arguments.get("name"), str):
+            place = place / name
+        removes = program == "remove"
+        asked = {"kind": "delete" if removes else "edit", "title": f"{'Delete' if removes else 'Write'} {place.name}",
+                 "input": {"path": str(place), **({"content": arguments["data"]} if "data" in arguments else {})}}
+        accepted, reason = self._mediate_approval(chat, self._home_place_row(), asked)
+        if not accepted:
+            raise WorldError(reason or "the change was refused")
+
+    def _world_wait(self, chat: str, *, path: str, seconds: float = WAIT) -> dict[str, Any]:
+        """Until the Agent has taken an external event about the object at a path, or about one inside it: one that came after
+        this chat last changed something there, or was last given one here. If this chat did neither, after the Agent last
+        changed something there, and else from now on."""
+        if type(seconds) not in (int, float) or not 0 <= seconds <= WAIT_AT_MOST:
+            raise WorldError(f"the seconds are a number up to {WAIT_AT_MOST:g}")
+        until = time.monotonic() + seconds
+        with self._world_lock:
+            whole = self._world_path(self._agent_in_world(), path)
+            known = [number for there, number in self._world_known.get(chat, {}).items() if _inside(there, whole)]
+            since = max(known) if known else self._last_change_by_agent(whole)
+        while True:
+            with self._world_received:
+                receipts = self._world_receipts
+            with self._world_lock:
+                me = self._agent_in_world()
+                for execution in self.world.executions(since, object=me.object, program=RECEIVE):
+                    since, happened = execution.number, execution.arguments["value"]
+                    if happened["object"] is not None and _inside(happened["object"], whole):
+                        self._world_knows(chat, whole, since)
+                        return happened
+            if stopped := self.stopping(chat) or (self.closing.is_set() and "the host quit"):
+                raise WorldError(stopped)
+            left = until - time.monotonic()
+            if left <= 0:
+                return {"object": whole, "kind": None, "reason": f"no external event about it in {seconds:g} seconds"}
+            with self._world_received:
+                self._world_received.wait_for(lambda: self._world_receipts != receipts, min(left, 1.0))
+
+    def _world_knows(self, chat: str, path: str, number: int) -> None:
+        known = self._world_known.setdefault(chat, {})
+        known.pop(path, None)  # the one known of last is the last
+        known[path] = number
+        while len(known) > REMEMBERED:
+            del known[next(iter(known))]
+
+    def _last_execution(self) -> int:
+        return next((last.number for last in self.world.executions(limit=1, latest_first=True)), 0)
+
+    def _last_change_by_agent(self, path: str) -> int:
+        """The last execution that changed something at a path or inside it because the Agent called; else the last of all."""
+        def by_agent(cause: Any) -> bool:
+            while isinstance(cause, Call) and cause.number != self._world_agent.number:
+                cause = next(self.world.executions(cause.number - 1, before=cause.number + 1)).cause
+            return isinstance(cause, Call)
+
+        for execution in self.world.executions(limit=LOOKED_BACK, latest_first=True):
+            if any(_inside(change.path, path) for change in execution.changed) and by_agent(execution.cause):
+                return execution.number
+        return self._last_execution()
+
+
+def _part(names: list[str], offset: Any, limit: Any) -> tuple[list[str], int | None]:
+    """So many names from the one with this number on, and the number of what follows, None if nothing does."""
+    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= LISTED_AT_MOST:
+        raise WorldError(f"the offset is 0 or more, and the limit a number from 1 to {LISTED_AT_MOST}")
+    end = offset + limit
+    return names[offset:end], end if end < len(names) else None
