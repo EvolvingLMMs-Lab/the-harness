@@ -35,6 +35,9 @@ class Reply:
 # "arguments"})` makes one call and gives the entry that is now in the context, with the `result` or why it `failed`. Any thread can use
 # it, and there is one call at a time. Once the wake is to stop or is over it calls nothing, and says so in `failed`. Such an `ask` gives a
 # `Reply` without calls in the end.
+#
+# The model has executed in a wake once something it put out was received: when `ask` returned, or used `call`. An `ask` that raises after it
+# received something in another way says so by setting the attribute `model_answered` of the exception to True.
 Ask = Callable[..., Reply]
 
 # How a wake ended.
@@ -47,10 +50,11 @@ INTERRUPTED = "interrupted"  # the world was closed before the end
 
 @dataclass(eq=False)
 class Wake:
-    """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `changed` the paths of the
-    objects whose content changed by them, or that were created or removed. `tick` has the situation and the nodes that were triggered. `made` has the same calls with their
-    paths from the top level, for the record. When it has ended with `DONE`, `grown` is the path of the node that grew from it, None if
-    another node handles the situation, and `due` whether the model was due to be woken."""
+    """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `made` are
+    the same with their paths from the top level, for the record; `changed` the paths of the objects whose content changed by them, or that
+    were created or removed. `tick` has the situation and the nodes that were triggered. `answered` is whether anything the model put out was
+    received. If it was, then when the wake has ended `grown` is the path of the node that grew from it, None if another node handles the
+    situation, and `due` whether the model was due to be woken."""
 
     tick: Tick
     node: str  # the path of the node that began it
@@ -58,7 +62,8 @@ class Wake:
     condition: list[dict[str, Any]]  # of that node, as it was when it was triggered
     execution: UnfinishedExecution | None = None
     model_execution: ModelExecution | None = None  # the present or the last one
-    begun: bool = False
+    begun: bool = False  # the world let the model execute
+    answered: bool = False
     stopping: str = ""  # why it is to stop (`AgentExecutions.stop`)
     over: bool = False  # nothing is called any more
     calling: threading.Lock = field(default_factory=threading.Lock, repr=False)  # held for one call

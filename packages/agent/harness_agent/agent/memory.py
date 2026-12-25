@@ -2,9 +2,10 @@
 time it was created.
 
 There is one kind of record. What the model records has a `text`. What is recorded of a trigger has the `node` that was triggered, the
-`situation` then, all of it, and the `result`: `{"calls": [{"path", "program", "arguments", "result" or "failed"}, ...]}`, for a leaf or another
-node also what it `returned`; for a wake also how it `ended`, the `reason`, and whether the model was `due` to be woken. The record is
-created with the trigger, and has None as the result until that is over.
+`situation` then, all of it, the number of the `tick`, and the `result`. That is, of a leaf, `{"calls": [{"path", "program", "arguments",
+"result" or "failed"}, ...]}` and what it `returned`; if it woke the model, in place of that how the wake `ended`, the `reason`, whether the model
+`executed` at all, and if it did whether it was `due` to be woken. Of another node it is only what it `returned`. The record is created with
+the trigger, and has None as the result until that is over.
 
 CHOICE, REPLACEABLE: a record is never removed and never joined with another. The records of one node are found by the executions of its
 program `trigger`, which the world gives without looking at others."""
@@ -43,7 +44,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
 def _record(me: Any, arguments: dict[str, Any]) -> str:
     """Record that a `node` is triggered in a `situation`. Gives the path of the record."""
     only_in(me, me.id(".."), TRIGGER)
-    return _new(me, {"node": arguments["node"], "situation": arguments["situation"], "result": None})
+    return _new(me, {"node": arguments["node"], "tick": arguments["tick"], "situation": arguments["situation"], "result": None})
 
 
 def _new(me: Any, fields: dict[str, Any]) -> str:
@@ -115,7 +116,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 @takes(optional={"brief": "true for only what caused the tick, as `cause`, in place of the situation"})
 def _read_record(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    own = {name: value for name, value in me.content().items() if name in ("text", "node", "situation", "result", "time")}
+    own = {name: value for name, value in me.content().items() if name in ("text", "node", "tick", "situation", "result", "time")}
     if arguments.get("brief") and "situation" in own:
         own["cause"] = cause(own.pop("situation"))
     return own

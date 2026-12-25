@@ -5,6 +5,8 @@ execution. It is a list of entries from two sources. A node writes, before it wa
 each call the model asks for is written there with what came of it, `{"from": "call", "path", "program", "arguments", "result"}`, or in
 place of the result `"failed"`, the reason why there is none.
 
+Of a wake in which something the model put out was received the number is also in the field `answered`, until the context is dropped.
+
 What a node writes is kept by the number of the tick until the wake takes it over (`take`). `drop` ends a context.
 
 All that is always written, whatever happened, is text in this file, and is only what is so."""
@@ -19,6 +21,7 @@ from harness_agent.agent.callers import only_in
 from harness_agent.app.component import takes
 
 CONTEXTS = "contexts"
+ANSWERED = "answered"
 TICK = "tick"  # the program of the Agent that is executed for a tick
 
 FACTS = """\
@@ -81,7 +84,12 @@ def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
 
 
 def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
-    return content | {CONTEXTS: {name: entries for name, entries in content[CONTEXTS].items() if name != str(number)}}
+    return content | {CONTEXTS: {name: entries for name, entries in content[CONTEXTS].items() if name != str(number)},
+                      ANSWERED: [one for one in content[ANSWERED] if one != number]}
+
+
+def answered(content: dict[str, Any], number: int) -> dict[str, Any]:
+    return content | {ANSWERED: [*content[ANSWERED], number]}
 
 
 # Programs of the Agent. A node calls them, and nobody else can. Each gives the text it wrote.

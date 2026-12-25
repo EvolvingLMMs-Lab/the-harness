@@ -5,7 +5,7 @@ Its programs are for itself, whether a node calls them or the model does, and no
 events the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
 Agent itself and of what it contains. What comes by one change of the world has it executed once
 (`situation`). It only says that it goes on; the walk is done by whoever is handed the execution
-(`executions`). `measure`, `trigger`, `wake`, `conclude` and `split` are steps of that."""
+(`executions`). `measure`, `trigger`, `wake`, `conclude`, `determine` and `split` are steps of that."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from typing import Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, memory, nodes, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.context import CONTEXTS, TICK
-from harness_agent.agent.nodes import CONCLUDE, MEASURE, SPLIT, TRIGGER, WAKE
+from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK
+from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, takes
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL
 from harness_agent.world.objects import InitialState, WorldObject
@@ -45,14 +45,11 @@ def _tick(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Compute the thresholds of the `nodes`, given by their paths, up to now. Then measure, and write all of it to the blackboard: all that
+    """Measure, and write all of it to the blackboard: all that
     `came` and led to the tick, the clock, the remaining quota, the strongest signal at the current location, and the `signals` that are asked
     for by the paths of their objects, those of them that are received there. Gives what is on the blackboard."""
     only_in(me, me.id(), TICK)
-    now = me.time()
-    for path in arguments["nodes"]:
-        me.call(path, "pass_time", {"time": now})
-    items = [*arguments["came"], situation.item(situation.CLOCK, now)]
+    items = [*arguments["came"], situation.item(situation.CLOCK, me.time())]
     if (left := me.remaining()) is not None:
         items.append(situation.item(situation.QUOTA, left))
     here = me.location()
@@ -79,8 +76,8 @@ def _strongest(me: Any) -> dict[str, Any] | None:
 
 def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """A `node` is triggered: it is recorded, and its thresholds change. Gives the path of the `record`, and the `condition` as it was."""
-    only_in(me, me.id(), TICK)
-    record = me.call(memory.NAME, "record", {"node": arguments["node"], "situation": me.call(blackboard.NAME, "read")})
+    tick = only_in(me, me.id(), TICK)
+    record = me.call(memory.NAME, "record", {"node": arguments["node"], "tick": tick, "situation": me.call(blackboard.NAME, "read")})
     return {"record": record, "condition": me.call(arguments["node"], "trigger", {"record": record})}
 
 
@@ -105,6 +102,12 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     return {"grown": grown, "due": result.get("due")}
 
 
+def _determine(me: Any, arguments: dict[str, Any]) -> None:
+    """The `condition` of a `node` is determined anew."""
+    only_in(me, me.id(), TICK, WAKE)
+    me.call(arguments["node"], "determine", {"condition": arguments["condition"]})
+
+
 def _split(me: Any, arguments: dict[str, Any]) -> None:
     """A `node` is split into the given `children`."""
     only_in(me, me.id(), TICK, WAKE)
@@ -115,7 +118,7 @@ def _wake(me: Any, arguments: dict[str, Any]) -> None:
     """Begin a wake, with the context that the node has written."""
     tick = only_in(me, me.id(), TICK)
     me.change(context.take(me.content(), tick, me.execution()["number"]))
-    me.go_on({"tick": tick, "node": arguments["node"], "record": arguments["record"]})
+    me.go_on({"tick": tick, "node": arguments["node"], "record": arguments["record"], "condition": arguments["condition"]})
 
 
 @takes({"step": "the name of an object at the current location, or `..` for what contains the current location"})
@@ -159,13 +162,13 @@ def _adjacent_objects(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"location": location, "path": listed, "objects": objects, "next": offset + limit if offset + limit < len(names) else None}
 
 
-_PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, SPLIT: _split,
+_PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, DETERMINE: _determine, SPLIT: _split,
              "move": _move, "adjacent_objects": _adjacent_objects} | context.PROGRAMS
 
 
 def _content(_app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
-    return {"startup": START, CONTEXTS: {}} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
+    return {"startup": START, CONTEXTS: {}, ANSWERED: []} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
 
 
 def _contain(state: InitialState, agent: WorldObject) -> None:
