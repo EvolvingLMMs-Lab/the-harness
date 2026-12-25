@@ -1,10 +1,11 @@
-"""How a component of the App is written: a file with one `Component`, listed in `initial_state.COMPONENTS`."""
+"""How the objects a world begins with are written: a component of the App is a file with one `Component`, listed in
+`initial_state.COMPONENTS`; the Agent is one `InitialAgent`."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from harness_agent.world.backends import Native
 
@@ -36,7 +37,12 @@ class Component:
     `content` gives the initial content of the object, from the id of the App. An initial content can name a
     `startup`, which creates what the object contains from the beginning. `receive` is the program of the object that
     the App calls with the value of an external event for this component (`exchange`); only the App should be
-    allowed to call it. `natives` are the functions behind the native programs of the object and of all that is ever
+    allowed to call it. It returns what happened, `{"kind": what happened, "object": the path of the object it happened to}`
+    with further fields where the kind has them, or None if nothing did that concerns another object. `object` is None if
+    there is none; that is still something that happened. The App adds the name of the component as `component`, and
+    the programs of other objects that wait for an external event are executed with this as the value. What came from
+    outside reaches the component alone; who wants more calls a program of the object.
+    `natives` are the functions behind the native programs of the object and of all that is ever
     created in it, by names that begin with the name of the component.
     """
 
@@ -44,3 +50,16 @@ class Component:
     content: Callable[[str], dict[str, Any]]
     receive: str
     natives: Mapping[str, Native] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class InitialAgent:
+    """The Agent when a world begins.
+
+    `content` and `natives` are as for a `Component`, the names of the natives beginning with `Agent.`. A startup can
+    have the object wait for external events, which it is told of as `Component.receive` says, and for the clock.
+    """
+
+    content: Callable[[str], dict[str, Any]]
+    natives: Mapping[str, Native] = field(default_factory=dict)
+    name: ClassVar[str] = "Agent"

@@ -17,7 +17,8 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.memory.state import Identity
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Failed, NoSuchObject, Refused, World, WorldError, open_world)
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, Failed, NoSuchObject, Occurred, Refused, Startup, World,
+                                 WorldError, WorldObject, open_world, programs)
 from test_world_events import NOTE, WAITING, EventCase, noting, starting
 from test_world_objects import MESSAGES, Records, everything, execute
 from test_world_programs import CALL, having, source
@@ -99,7 +100,7 @@ class FilesAtTheTopLevelTests(EventCase):
         super().setUp()
         self.identity = Identity("ada", root=self.base / "agents")
         self.files = self.identity.workspace_dir()
-        self.w = open_world(self.identity)
+        self.w = open_world(self.identity, clock=self.world_clock)
         self.addCleanup(self.w.close)
 
     def names(self):
@@ -292,20 +293,21 @@ class CallerTests(EventCase):
 
 
 class TimeTests(EventCase):
-    def test_the_time_is_that_of_the_last_clock_event_and_is_in_every_record(self):
-        [a] = self.begun(a=having(time=source("return me.time()"), call=CALL))
-        self.assertIsNone(self.w.time())
-        self.assertIsNone(execute(self.w, a, "time"))
-        for time in (5, 7.25, 2 ** 60 + 1, 3):
-            self.w.event_occurred(CLOCK_EVENT, time)
+    def test_the_clock_is_read_at_every_moment_and_its_time_is_in_every_record(self):
+        self.world_clock.now = 4
+        [a] = self.begun(a=starting("me.change(me.content() | {'at': me.time()})", time=source("return me.time()"), call=CALL))
+        self.assertEqual((self.w.time(), self.w.content(a)["at"], self.records()[0].time), (4, 4, 4))
+        for time in (5, 7.25, 2 ** 60 + 1):  # and no clock event occurs
+            self.world_clock.now = time
             self.assertEqual((self.w.time(), execute(self.w, a, "call", {"path": ".", "program": "time"})), (time, time))
             self.assertEqual([record.time for record in self.records()[-2:]], [time, time])
             self.reopen()
             self.assertEqual((self.w.time(), self.records()[-1].time), (time, time))
-        self.w.event_occurred(SIGNAL, location=None)
-        with self.assertRaises(Refused):
-            self.w.event_occurred(CLOCK_EVENT, 10 ** 400)
-        self.assertEqual(self.w.time(), 3)
+        for wrong in (10 ** 400, float("nan"), None, "5"):
+            self.world_clock.now = wrong
+            with self.subTest(wrong), self.assertRaisesRegex(Refused, "finite number"):
+                self.w.time()
+            self.refused(Refused, a, "time", None, "finite number")
 
     def test_what_waits_for_a_time_finds_it_shown(self):
         [a] = self.begun(a=starting("me.wait('clock event', 'note', 10)",
@@ -356,7 +358,7 @@ class RecordTests(EventCase):
         found = execute(self.w, self.log, "ask", {"path": "/b"})
         self.assertEqual(found[2], {
             "number": 5, "cause": {"kind": "call", "number": 4, "object": self.b.id, "path": "/b", "program": "call"},
-            "object": self.b.id, "path": "/b", "program": "note", "arguments": {"n": b"\0"}, "result": {"n": b"\0"}, "time": 10})
+            "object": self.b.id, "path": "/b", "program": "note", "arguments": {"n": b"\0"}, "result": {"n": b"\0"}, "time": 10, "ended": 10})
         found = execute(self.w, self.log, "ask", {})
         self.assertEqual(found[0]["cause"], {"kind": EXTERNAL_EVENT})
         self.assertNotIn("s3cret", str(found))
@@ -372,6 +374,77 @@ class RecordTests(EventCase):
                                        "ORDER BY number LIMIT 1").fetchall()
         self.assertIn("executions_of", str(plan))
 
+    def test_the_latest_are_read_first_and_no_more_than_the_limit(self):
+        numbers = lambda *given, **asked: [record.number for record in self.w.executions(*given, **asked)]
+        self.assertEqual(numbers(latest_first=True), [7, 6, 5, 4, 3, 2, 1])
+        self.assertEqual((numbers(limit=2), numbers(3, limit=2), numbers(limit=0)), ([1, 2], [4, 5], []))
+        self.assertEqual(numbers(2, before=6, latest_first=True), [5, 4, 3])
+        self.assertEqual(numbers(object=self.b, latest_first=True, limit=3), [7, 5, 4])
+        for wrong in (-1, 1.0, True, "2"):
+            with self.assertRaises(Refused):
+                self.w.executions(limit=wrong)
+        asking = starting("", ask=source("return [one['number'] for one in me.executions(a.get('path'), before=a.get('before'), "
+                                         "limit=a['limit'], latest_first=True)]"))
+        w = self.world("asking")
+        with w.initial_state() as state:
+            a = state.create(None, "a", asking | {"programs": asking["programs"] | {"go": source("return 1")}})
+        for _ in range(300):
+            execute(w, a, "go")
+        self.assertEqual(execute(w, a, "ask", {"limit": 3}), [301, 300, 299])
+        self.assertEqual(execute(w, a, "ask", {"limit": 2, "before": 4, "path": "."}), [3, 2])
+        self.assertEqual(len(execute(w, a, "ask", {"limit": 1000})), 256)
+        for wrong in (None, -1, "3"):
+            with self.assertRaises(WorldError):
+                execute(w, a, "ask", {"limit": wrong})
+
+    def test_a_few_of_thousands_of_records_are_read_without_the_others(self):
+        store, many = self.w._own, 5000
+        with store.transaction():
+            for number in range(8, 8 + many):  # those of `rare` are far back
+                rare = number < 20
+                store.record(number, "rare" if rare else "often", "seldom" if rare else "note", "rare" if rare else None, 30,
+                             programs.Execution(number, Startup(), self.a, "/a", "note", {}, time=30).text())
+            store.commit()
+        rare = WorldObject(self.a.world, "", "rare")
+        steps = [0]
+
+        def count():
+            steps[0] += 1
+
+        for asked, latest in (({}, 5007), ({"object": rare}, 19), ({"program": "seldom"}, 19), ({"caller": rare}, 19),
+                              ({"object": rare, "program": "seldom"}, 19), ({"object": WorldObject(self.a.world, "", "often"),
+                                                                            "program": "seldom"}, None)):
+            with self.subTest(asked), mock.patch.object(store, "executions", side_effect=store.executions) as read:
+                steps[0] = 0
+                store._db.set_progress_handler(count, 1)  # each instruction of SQLite, of which reading a row takes several
+                found = [record.number for record in self.w.executions(limit=5, latest_first=True, **asked)]
+                store._db.set_progress_handler(None, 1)
+                self.assertEqual(found, [] if latest is None else list(range(latest, latest - 5, -1)))
+                self.assertLessEqual(read.call_args.args[2], 5)
+                self.assertLess(steps[0], 200)
+
+    def test_the_record_of_an_execution_has_a_greatest_size(self):
+        long, limit = "x" * 30_000, programs.RECORDED_TEXT
+        [a] = self.world_with(a=having(keep=source("me.change(me.content() | {'got': [len(a['text']), len(a['in'][0]['data'])]})\nreturn a")))
+        given = {"text": long, "in": [{"data": long.encode(), "short": "é"}]}
+        self.assertEqual(execute(self.w, a, "keep", given), given)  # what a program is given and returns is whole
+        self.assertEqual(self.w.content(a)["got"], [30_000, 30_000])
+        [record] = self.w.executions(object=a)
+        kept = {"text": "x" * limit + "... [30000 characters]", "in": [{"data": b"x" * limit + b"... [30000 bytes]", "short": "é"}]}
+        self.assertEqual((record.arguments, record.result), (kept, kept))
+        execute(self.w, a, "keep", {"text": "", "in": [{"data": ""}], "many": [long] * 1000, "small": [1] * 100_000})
+        *_, record = self.w.executions(object=a)
+        self.assertRegex(record.arguments["many"][-1], r"^\.\.\. \[\d+ more\]$")
+        for _ in range(200):
+            execute(self.w, a, "keep", {"text": long, "in": [{"data": long}]} | {f"n{n}": "\U0001f600" * 9000 for n in range(20)})
+        sizes = [size for size, in self.w._own._db.execute("SELECT length(record) FROM executions")]
+        self.assertGreater(len(sizes), 200)
+        self.assertLess(max(sizes), 2 * 12 * programs.RECORDED_SIZE + 5000)  # JSON writes such a character with twelve
+
+    def world_with(self, **objects):
+        self.w = self.world("size")
+        return self.begin(**objects)
+
 
 class EntranceTests(EventCase):
     LATER = source("me.change(me.content() | {'found': me.path('/app/message')})")
@@ -380,7 +453,7 @@ class EntranceTests(EventCase):
         with self.w.initial_state() as state:
             early = state.create(None, "early", starting("me.wait('external event', 'later')", later=self.LATER))
             app = state.create(None, "app", starting("me.wait('external event', 'take')", take=source(
-                "me.call('.', 'put', a)"), put=source("me.create('message', {'text': a['value']})")))
+                "me.call('.', 'put', a)\nreturn {'object': me.path('message')}"), put=source("me.create('message', {'text': a['value']})")))
             state.external_events_enter_at(app)
             with self.assertRaises(Refused):
                 state.external_events_enter_at(early)
@@ -389,14 +462,60 @@ class EntranceTests(EventCase):
         self.w.event_occurred(EXTERNAL_EVENT, "hi")
         self.assertEqual(self.w.content(early)["found"], "/app/message")
         self.assertEqual([path for path, *_ in self.causes(after=2)], ["/app", "/app", "/early"])
+        self.assertEqual(self.records()[-1].arguments, {"event": EXTERNAL_EVENT, "value": {"object": "/app/message"}})
+
+    def test_others_are_given_what_the_programs_of_that_object_return_and_nothing_from_outside(self):
+        take = source("return {'happened': len(a['value'])}")
+        app, one, two = self.begun(app=starting("me.wait('external event', 'take')", take=take),
+                                   one=noting((EXTERNAL_EVENT, "note")), two=noting((EXTERNAL_EVENT, "note")))
+        after = len(self.records())
+        occurred = self.w.event_occurred(EXTERNAL_EVENT, "secret")
+        self.assertEqual(occurred, Occurred(True, None, (after + 1, after + 2, after + 3)))
+        self.assertEqual([(record.path, record.cause, record.arguments["value"]) for record in self.w.executions(after)],
+                         [("/app", Event(EXTERNAL_EVENT), "secret"), ("/one", Event(EXTERNAL_EVENT), {"happened": 6}),
+                          ("/two", Event(EXTERNAL_EVENT), {"happened": 6})])
+        self.assertEqual((self.seen(one), self.seen(two)), ([{"happened": 6}], [{"happened": 6}]))
+
+    def test_one_waiting_object_that_fails_keeps_no_other_from_being_executed(self):
+        app, bad, two = self.begun(app=noting((EXTERNAL_EVENT, "note")), bad=starting("me.wait('external event', 'bad')", bad=source("1 / 0")),
+                                   two=noting((EXTERNAL_EVENT, "note")))
+        after = len(self.records())
+        with self.assertLogs("harness_agent.world", "WARNING"):
+            occurred = self.w.event_occurred(EXTERNAL_EVENT, "e")
+        self.assertEqual((occurred, self.seen(two)), (Occurred(True, None, (after + 1, after + 2)), ["e"]))
+
+    def test_nothing_that_concerns_others_reaches_no_other_object(self):
+        app, other = self.begun(app=starting("me.wait('external event', 'take')", take=source("me.create('n')")),
+                                other=noting((EXTERNAL_EVENT, "note")))
+        after = len(self.records())
+        self.assertEqual(self.w.event_occurred(EXTERNAL_EVENT, "hi"), Occurred(True, None, (after + 1,)))
+        self.assertEqual(([name for name, _ in self.w.components(app)], self.seen(other)), (["n"], []))
+
+    def test_what_waits_at_the_entrance_takes_an_event_together(self):
+        app, other = self.begun(
+            app=starting("me.wait('external event', 'one')\nme.wait('external event', 'two')", one=source("me.create(a['value'])\nreturn 1"),
+                         two=source("if a['value'] == 'bad':\n    1 / 0\nreturn 2")), other=noting((EXTERNAL_EVENT, "note")))
+        still = self.disk()
+        with self.assertLogs("harness_agent.world", "WARNING"):
+            self.assertFalse(self.w.event_occurred(EXTERNAL_EVENT, "bad").entered)
+        self.assertEqual(self.disk(), still)
+        self.assertEqual(len(self.w.event_occurred(EXTERNAL_EVENT, "good").executions), 4)
+        self.assertEqual(self.seen(other), [1, 2])
 
     def test_an_event_that_did_not_enter_reaches_no_other_object(self):
         app, other = self.begun(app=starting("me.wait('external event', 'take')", take=source("1 / 0")),
                                 other=noting((EXTERNAL_EVENT, "note")))
         still = self.disk()
         with self.assertLogs("harness_agent.world", "WARNING"):
-            self.w.event_occurred(EXTERNAL_EVENT, "hi")
+            occurred = self.w.event_occurred(EXTERNAL_EVENT, "hi")
+        self.assertEqual((occurred.entered, occurred.executions), (False, ()))
+        self.assertRegex(occurred.reason, "'take' of '/app': ZeroDivisionError")
         self.assertEqual((self.seen(other), self.disk()), ([], still))
+        app, other = self.world("none"), None
+        with app.initial_state() as state:
+            state.external_events_enter_at(state.create(None, "app"))
+        app.begin()
+        self.assertEqual(app.event_occurred(EXTERNAL_EVENT, "hi"), Occurred(False, "no program waits for it"))
 
     def test_without_such_an_object_an_external_event_is_refused(self):
         app, other = self.begin(app=having(leave=source("me.remove()")), other=noting((EXTERNAL_EVENT, "note")))
@@ -460,7 +579,7 @@ class SendingTests(EventCase):
 
     def test_it_is_sent_after_the_change_is_on_the_disk_and_without_holding_the_world(self):
         def send(number, value):
-            with World(self.base / "sending", top_level={"top": self.top}, attached={"inner": self.inner}) as again:
+            with World(self.base / "sending", clock=self.world_clock, top_level={"top": self.top}, attached={"inner": self.inner}) as again:
                 state = again.content(self.chat)["state"], len(list(again.executions()))
             self.take(number, value)
             other = threading.Thread(target=self.w.event_occurred, args=(CLOCK_EVENT, number))

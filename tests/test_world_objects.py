@@ -20,7 +20,7 @@ for _sub in ("src", "packages/agent"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.memory.state import Identity
-from harness_agent.world import (EXTERNAL_EVENT, Event, NoSuchObject, Refused, WorkDirectory, World, WorldError, WorldObject, WorldStore,
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Event, NoSuchObject, Refused, WorkDirectory, World, WorldError, WorldObject, WorldStore,
                                  open_world)
 
 MESSAGES = 5000
@@ -37,7 +37,27 @@ def execute(world, obj, program, arguments=None):
     """The step inside the rules of the world that executes a program, as for an external event. It gives the
     result and raises what went wrong; `World.event_occurred` does neither."""
     world.begin()
-    return world._execute_program(Event(EXTERNAL_EVENT), obj, program, {} if arguments is None else arguments)
+    awaited = [(obj, program, lambda: None)]
+    return world._execute_programs(Event(EXTERNAL_EVENT), awaited, {} if arguments is None else arguments)[0].result
+
+
+class Clock:
+    """The clock of a test's worlds. It shows what the test sets."""
+
+    now = 0
+
+    def __call__(self):
+        return self.now
+
+
+class SetWorld(World):
+    """A world whose clock a test sets with the clock event itself: `event_occurred(CLOCK_EVENT, 10)` sets it to 10 and
+    has the world look at it."""
+
+    def event_occurred(self, event, value=None, **where):
+        if event == CLOCK_EVENT and value is not None:
+            self._clock.now, value = value, None
+        return super().event_occurred(event, value, **where)
 
 
 def everything(world, container=None):
@@ -124,9 +144,10 @@ class WorldCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name).resolve()
+        self.world_clock = Clock()
 
     def world(self, name="world", **options):
-        world = World(self.base / name, **options)
+        world = SetWorld(self.base / name, clock=self.world_clock, **options)
         self.addCleanup(world.close)
         return world
 
@@ -310,7 +331,7 @@ class SeparateWorldsTests(WorldCase):
 
     def test_a_world_reads_back_the_same_after_it_is_opened_again(self):
         work = self.work()
-        with World(self.base / "w", top_level={"work": WorkDirectory(work)}) as world:
+        with World(self.base / "w", clock=self.world_clock, top_level={"work": WorkDirectory(work)}) as world:
             with world.initial_state() as state:
                 a = state.create(None, "a", {"text": "line\n\ud800", "later": {"program": ["x", 1, None, True]}})
                 state.create(state.create(a, "b"), "c")
@@ -458,7 +479,7 @@ class OutsideThingsTests(WorldCase):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
         self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions",
-                                      "initial_state", "location", "path", "programs", "resolve", "time"})
+                                      "initial_state", "location", "path", "programs", "resolve", "time", "unfinished"})
         outside = self.work()
         world = self.world()
         with world.initial_state() as state:
@@ -480,7 +501,7 @@ class OutsideThingsTests(WorldCase):
     def test_the_world_of_an_identity_holds_its_own_work_directory(self):
         ada, bob = (Identity(name, root=self.base / "agents") for name in ("ada", "bob"))
         (ada.workspace_dir() / "plan.md").write_bytes(b"# plan")
-        with open_world(ada) as one, open_world(bob) as two:
+        with open_world(ada, clock=self.world_clock) as one, open_world(bob, clock=self.world_clock) as two:
             self.assertEqual(one.content(one.resolve("/plan.md")), {"data": b"# plan"})
             self.assertEqual(list(everything(two)), [])
             with one.initial_state() as state:

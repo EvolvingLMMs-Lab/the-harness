@@ -17,10 +17,10 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.app import (AGENT, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, ObjectStore,
+from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, InitialAgent, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
 from harness_agent.memory.state import Identity
-from harness_agent.world import EXTERNAL_EVENT, Refused, WorldError, open_world
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, Refused, WorldError, open_world
 from test_world_objects import WorldCase, everything, execute
 from test_world_programs import CALL, source
 
@@ -28,6 +28,8 @@ from test_world_programs import CALL, source
 def note(me, value):
     me.create(value["content"]["name"], {"text": value["content"]["text"]})
     me.change(me.content() | {"last": value})
+    told = {"note": {"object": me.path(value["content"]["name"])}, "lost": {"object": None, "more": [1]}}.get(value["kind"])
+    return None if told is None else {"kind": value["kind"]} | told
 
 
 def tell(me, arguments):
@@ -71,7 +73,8 @@ class AppCase(WorldCase):
         """An external event with this value changes nothing."""
         still = self.disk()
         with self.assertLogs("harness_agent.world", "WARNING"):
-            self.w.event_occurred(EXTERNAL_EVENT, value)
+            occurred = self.w.event_occurred(EXTERNAL_EVENT, value)
+        self.assertEqual((occurred.entered, occurred.executions, bool(occurred.reason)), (False, (), True))
         self.assertEqual(self.disk(), still)
 
     def disk(self):
@@ -111,7 +114,7 @@ class InitialStateTests(AppCase):
         (identity.workspace_dir() / "App").write_bytes(b"a file")
         store = ObjectStore(identity.directory / "world" / "app.db", natives())
         self.addCleanup(store.close)
-        with open_world(identity, attached={STORAGE: store}) as world:
+        with open_world(identity, clock=self.world_clock, attached={STORAGE: store}) as world:
             with self.assertRaisesRegex(Refused, "taken"):
                 create_initial_objects(world)
             (identity.workspace_dir() / "App").unlink()
@@ -165,9 +168,80 @@ class OneMoreComponentTests(AppCase):
             execute(self.w, agent, "call", {"path": "/App/board", "program": "receive", "with": {}})
         self.refused(exchanged("board", "note", content={"name": "n", "text": "taken"}))
 
+    def test_what_happened_in_a_component_reaches_the_programs_that_wait(self):
+        waits = {"startup": "start", "programs": {"start": source("me.wait('external event', 'note')"),
+                                                  "note": source("me.change(me.content() | {'told': a['value']})")}}
+        agent = self.add("waiter", waits)
+        self.w.begin()
+        before = self.last()
+        self.assertEqual(self.w.event_occurred(EXTERNAL_EVENT, exchanged("board", "note", content={"name": "n", "text": "hi"})),
+                         Occurred(True, None, (before + 1, before + 2, before + 3)))
+        self.assertEqual(self.w.content(agent)["told"], {"component": "board", "kind": "note", "object": "/App/board/n"})
+        self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/board", "receive"), ("/waiter", "note")])
+        self.external("board", "lost", content={"name": "l", "text": "hi"})
+        self.assertEqual(self.w.content(agent)["told"], {"component": "board", "kind": "lost", "object": None, "more": [1]})
+        self.external("board", "quiet", content={"name": "m", "text": "hi"})  # the component has nothing to tell of it
+        self.assertEqual((self.names("/App/board")[-1], self.last()), ("m", before + 8))
+
     def test_a_native_program_has_the_name_of_its_component(self):
         with self.assertRaisesRegex(ValueError, "board"):
             natives([Component("chat", BOARD.content, "receive", BOARD.natives)])
+
+
+def agent_start(me, arguments):
+    me.wait(EXTERNAL_EVENT, "take")
+    me.wait(CLOCK_EVENT, "take", 50)
+    me.go_on("begun")
+
+
+def agent_take(me, arguments):
+    me.change(me.content() | {"seen": me.content()["seen"] + [arguments["value"]]})
+
+
+class AgentTests(AppCase):
+    COMPONENTS = (BOARD,)
+    AGENT = InitialAgent(lambda app: {"seen": [], "startup": "start"} | having(
+        start=(native("Agent.start"), NOBODY), take=(native("Agent.take"), only(app))), {"Agent.start": agent_start, "Agent.take": agent_take})
+
+    def setUp(self):
+        super().setUp()
+        self.w.close()
+        self.taken = []
+        self.w = self.opened()
+        create_initial_objects(self.w, self.COMPONENTS, self.AGENT)
+
+    def opened(self):
+        stores = [ObjectStore(self.base / "with" / f"{name}.db", natives(given)) for name, given in (("app", self.COMPONENTS), ("agent", [self.AGENT]))]
+        for store in stores:
+            self.addCleanup(store.close)
+        return self.world("with", attached={STORAGE: stores[0]}, top_level={AGENT_STORAGE: stores[1]}, go_on=self.taken.append)
+
+    def test_the_agent_begins_with_programs_of_its_own(self):
+        self.assertEqual(self.names(), [APP, AGENT])
+        self.w.begin()
+        self.assertEqual(self.steps()[:3], [("/App", "start"), ("/Agent", "start"), ("/App/board", "start")])
+        self.external("board", "note", content={"name": "n", "text": "hi"})
+        self.w.event_occurred(CLOCK_EVENT, 60)
+        seen = [{"component": "board", "kind": "note", "object": "/App/board/n"}, 60]
+        self.assertEqual(self.content("/Agent")["seen"], seen)
+        [execution] = self.taken
+        self.assertEqual((execution.path(), execution.value), ("/Agent", "begun"))
+        execution.create("in")
+        self.w.close()
+        self.w = self.opened()
+        create_initial_objects(self.w, self.COMPONENTS, self.AGENT)
+        self.w.begin()
+        self.assertEqual((self.names(), self.names("/Agent"), self.content("/Agent")["seen"]), ([APP, AGENT], ["in"], seen))
+        [left] = self.w.unfinished()
+        left.create("later")
+        self.assertEqual((self.names("/Agent"), left.number), (["in", "later"], execution.number))
+
+    def test_without_the_storage_there_is_no_such_agent(self):
+        w = self.world("without", attached={STORAGE: ObjectStore(self.base / "without.db", natives(self.COMPONENTS))})
+        self.addCleanup(w._outside[STORAGE].close)
+        with self.assertRaisesRegex(Refused, "'agent'"):
+            create_initial_objects(w, self.COMPONENTS, self.AGENT)
+        self.assertEqual(everything(w), {})
 
 
 # Ends the process at one point of a change, in a world that has begun: `sys.argv` is this directory, the folder, the point.
@@ -180,7 +254,7 @@ from harness_agent.world import EXTERNAL_EVENT, World
 from test_agent_app import BOARD
 folder, point = Path(sys.argv[2]), sys.argv[3]
 store = ObjectStore(folder / "app.db", natives([BOARD]))
-world = World(folder, attached={STORAGE: store})
+world = World(folder, clock=lambda: 0, attached={STORAGE: store})
 if point == "before":
     world._own.commit = lambda: os._exit(7)
 else:

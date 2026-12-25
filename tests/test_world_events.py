@@ -22,7 +22,7 @@ from test_world_objects import everything, execute
 from test_world_programs import CALL, PUT, ProgramCase, having, source
 
 WORLD = REPO / "packages" / "agent" / "harness_agent" / "world"
-NOTE = source("me.change(me.content() | {'seen': me.content().get('seen', []) + [a]})")
+NOTE = source("me.change(me.content() | {'seen': me.content().get('seen', []) + [a]})\nreturn a.get('value')")
 WAIT = source("me.wait(a['event'], a.get('program', 'note'), a.get('time'))")
 CANCEL = source("me.cancel_wait(a['event'], a.get('program', 'note'), a.get('time'))")
 WAITING = having(note=NOTE, wait=WAIT, cancel=CANCEL, call=CALL, put=PUT, move=source("return me.move(a['step'])"))
@@ -97,14 +97,14 @@ class StartupTests(EventCase):
 
     def test_startups_cut_short_are_executed_when_the_world_is_opened_again(self):
         self.begin(**{name: starting("me.change(me.content() | {'x': 1})") for name in "abc"})
-        whole, done = World._execute_program, []
+        whole, done = World._execute_programs, []
 
         def dying(*given):
             if done:
                 raise KeyboardInterrupt
             done.append(whole(*given))
 
-        with mock.patch.object(World, "_execute_program", dying), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(World, "_execute_programs", dying), self.assertRaises(KeyboardInterrupt):
             self.w.begin()
         self.assertEqual([path for path, *_ in self.causes()], ["/a"])
         self.reopen()
@@ -132,7 +132,7 @@ class StartupTests(EventCase):
         with self.assertRaisesRegex(Refused, "not begun"):
             self.w.event_occurred(EXTERNAL_EVENT)
         with self.assertRaisesRegex(Refused, "not begun"):
-            self.w._execute_program(Startup(), a, "go", {})
+            self.w._execute_programs(Startup(), [(a, "go", lambda: None)], {})
         self.assertEqual((self.disk(), self.records()), (still, []))
 
     def test_what_an_initial_object_can_say(self):
@@ -182,12 +182,13 @@ class WaitTests(EventCase):
             self.refused(NoSuchProgram, a, "call", {"path": ".", "program": program})
             self.refused(WorldError, a, "wait", {"event": SIGNAL, "program": program}, "no program")
         self.refused(WorldError, a, "cancel", {"event": SIGNAL}, "does not wait")
-        for wrong in (lambda: self.w.event_occurred(CLOCK_EVENT), lambda: self.w.event_occurred(CLOCK_EVENT, float("nan")),
+        for wrong in (lambda: World.event_occurred(self.w, CLOCK_EVENT, 1), lambda: self.w.event_occurred(CLOCK_EVENT, float("nan")),
                       lambda: self.w.event_occurred(SIGNAL), lambda: self.w.event_occurred(EXTERNAL_EVENT, location=a),
                       lambda: self.w.event_occurred(CLOCK_EVENT, 1, location=None),
                       lambda: self.w.event_occurred(EXTERNAL_EVENT, object())):
             with self.assertRaises(Refused):
                 wrong()
+            self.world_clock.now = 0
         self.assertEqual(self.records(), [])
 
     def test_waiting_twice_for_the_same_is_waiting_once(self):
@@ -275,6 +276,16 @@ class ClockTests(EventCase):
             self.w.event_occurred(CLOCK_EVENT, now)
             self.assertEqual((self.w.content(a)["n"], self.w.earliest_awaited_time()), (now, now))
 
+    def test_the_world_looks_at_its_clock_when_it_is_told_to(self):
+        a, b = self.begun(a=noting((CLOCK_EVENT, "note", 5), (CLOCK_EVENT, "note", 10)), b=noting((CLOCK_EVENT, "note", 10.5)))
+        self.world_clock.now, still = 10, self.disk()
+        self.assertEqual((self.w.time(), self.seen(a), self.disk()), (10, [], still))  # nothing is executed by itself
+        self.w.event_occurred(CLOCK_EVENT)
+        self.assertEqual((self.seen(a), self.seen(b), self.w.earliest_awaited_time()), ([10, 10], [], 10.5))
+        still = self.disk()
+        self.w.event_occurred(CLOCK_EVENT)
+        self.assertEqual(self.disk(), still)
+
     def test_a_time_is_past_even_if_the_program_fails(self):
         [a] = self.begun(a=starting("me.wait('clock event', 'bad', 1)", bad=source("me.change(me.content() | {'x': 1})\n1 / 0")))
         with self.assertLogs("harness_agent.world", "WARNING"):
@@ -345,14 +356,15 @@ class SeveralExecutionsTests(EventCase):
 
     def test_a_program_executed_for_an_event_can_do_what_others_can(self):
         attempts = {"other": "me.call('/closed', 'note')", "entry": "me.event_occurred('signal')", "out": "me.create('../n')"}
-        self.begun(closed=having({"note": {"*": False}}, note=NOTE),
+        self.begun(app=noting((EXTERNAL_EVENT, "note")), closed=having({"note": {"*": False}}, note=NOTE),
                    **{name: starting("me.wait('external event', 'try_it')", try_it=source(text))
                       for name, text in attempts.items()})
-        still = {path: self.w.content(obj) for path, obj in everything(self.w).items()}
+        contents = lambda: {path: self.w.content(obj) for path, obj in everything(self.w).items() if path != "/app"}
+        still = contents()
         with self.assertLogs("harness_agent.world", "WARNING") as logs:
-            self.w.event_occurred(EXTERNAL_EVENT)
+            self.w.event_occurred(EXTERNAL_EVENT, "e")
         self.assertEqual(len(logs.output), len(attempts))
-        self.assertEqual({path: self.w.content(obj) for path, obj in everything(self.w).items()}, still)
+        self.assertEqual(contents(), still)
 
 
 class NothingElseTests(EventCase):
@@ -361,9 +373,10 @@ class NothingElseTests(EventCase):
             me.call('/log', 'note', a)
             me.wait('clock event', 'relay', me.content().get('next', 0) + 10)
             me.change(me.content() | {'next': me.content().get('next', 0) + 10})
+            return a.get('value')
         """)
-        self.begun(log=having(note=NOTE), quiet=having(note=NOTE),
-                   a=starting("me.wait('external event', 'relay')\nme.call('.', 'relay', {})", relay=relay),
+        self.begun(a=starting("me.wait('external event', 'relay')\nme.call('.', 'relay', {})", relay=relay),
+                   log=having(note=NOTE), quiet=having(note=NOTE),
                    b=noting((SIGNAL, "note"), (CLOCK_EVENT, "note", 15)),
                    walker=starting("me.wait('signal', 'walk')", walk=source("me.move('log')\nme.call('/src', 'create', {'name': 'f'})")))
         log = self.w.resolve("/log")
@@ -421,7 +434,7 @@ class NothingElseTests(EventCase):
                                 capture_output=True, check=True).stdout.decode().split("\0")
         outside = [name for name in listed if name and not name.startswith(inside) and (REPO / name).is_file()]
         self.assertGreater(len(outside), 100)
-        inner = re.compile(r"\b(_execute_program|_awaken|ExecutionTree)\b")
+        inner = re.compile(r"\b(_execute_programs|_awaken|ExecutionTree)\b")
         self.assertEqual([name for name in outside if inner.search((REPO / name).read_text(encoding="utf-8", errors="replace"))], [])
         self.assertFalse(hasattr(World, "execute"))
 

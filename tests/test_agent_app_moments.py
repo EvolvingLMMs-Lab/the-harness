@@ -18,6 +18,7 @@ from harness_agent.app import NOT_SENT, SENT, exchanged
 from harness_agent.app.moments import COMMENT, LIKE, POST, _comment_or_like, _post, post_name
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import AppCase
+from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -113,6 +114,29 @@ class ReceivingTests(MomentsCase):
         self.comments(ADA, "yours?", own)
         self.likes(ADA, own)
         self.assertEqual(self.names(own), ["1", "app:ada"])
+
+    def test_what_comes_in_twice_is_created_once(self):
+        self.begin()
+        post = {"participant": ADA, "content": {"id": "p1", "post": {"text": "hi"}}}
+        self.assertEqual(comes_twice(self, "moments", POST, id=None, **post), P)  # it has the name its platform gave it
+        self.assertEqual((self.names(M), self.texts()), (["app:p1"], (["hi"], None)))
+        comment = {"participant": BOB, "content": {"text": "nice"}, "object": P}
+        self.assertEqual(comes_twice(self, "moments", COMMENT, **comment), P + "/1")
+        self.assertEqual(comes_twice(self, "moments", LIKE, participant=BOB, object=P), P + "/app:bob")
+        self.comments(BOB, "nice")
+        self.comments(BOB, "nice")
+        self.assertEqual((self.names(P), self.named()), (["1", "app:bob", "2", "3"], (["1", "2", "3"], ["app:bob"], None)))
+        self.refused(exchanged("moments", LIKE, participant=BOB, object=P, id="e2"))  # another like, of one who likes it already
+
+    def test_moments_says_what_happened(self):
+        self.begin()
+        for happen, kind, path in ((lambda: self.posts(ADA, "p1"), "post", P), (lambda: self.comments(BOB, "nice"), "comment", P + "/1"),
+                                   (lambda: self.likes(BOB), "like", P + "/app:bob"),
+                                   (lambda: self.became(SENT, self.ask("send", content={"text": "x"})), "sent", M + "/2"),
+                                   (lambda: self.became(NOT_SENT, self.ask("like", post=P)), "not sent", P + "/like")):
+            with self.subTest(kind):
+                self.assertEqual(gave(self, "moments", happen), [{"kind": kind, "object": path}])
+                self.content(path)
 
     def test_every_participant_is_handled_alike(self):
         self.begin()

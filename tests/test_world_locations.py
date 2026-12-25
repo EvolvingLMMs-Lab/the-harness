@@ -133,7 +133,7 @@ class LocationTests(LocationCase):
         before = {path: self.at(path) for path in everything(self.w)}
         self.assertEqual([before[path] for path in ("/a", "/b", "/c", "/a/n")], ["/src/deep", "/d", "/", "/"])
         self.w.close()
-        with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as again:
+        with World(self.base / "world", clock=self.world_clock, top_level={"work": WorkDirectory(self.dir)}) as again:
             self.assertEqual({path: self.at(path, again) for path in everything(again)}, before)
 
     def test_reading_writes_nothing(self):
@@ -239,7 +239,7 @@ class OneStepTests(LocationCase):
                 self.assertEqual(self.at("/a"), "/")
                 self.assertIsNone(self.far("/", "/two"))
                 self.assertEqual(self.far("/", "/b"), 1)
-        with World(self.base / "circle") as world:
+        with World(self.base / "circle", clock=self.world_clock) as world:
             with world.initial_state() as state:
                 c = state.create(None, "c", MOVING)
                 state.create(None, "x", {"link": "3"}), state.create(None, "y", {"link": "2"})
@@ -266,7 +266,7 @@ class WalkTests(LocationCase):
     def setUp(self):
         super().setUp()
         self.components = ["chats", "notes", "tasks", "calendar", "photos", "music", "mail", "map"]
-        with World(self.base / "walk") as world, world.initial_state() as state:
+        with World(self.base / "walk", clock=self.world_clock) as world, world.initial_state() as state:
             a, b = state.create(None, "a"), state.create(None, "b", MOVING)
             inside = {name: state.create(a, name, MOVING) for name in self.components}
             for chat in ("one", "two"):
@@ -343,7 +343,7 @@ class DistanceTests(LocationCase):
     def test_it_is_what_trying_every_step_gives(self):
         for seed in range(6):
             dice = random.Random(seed)
-            with self.subTest(seed), World(self.base / f"random{seed}") as world:
+            with self.subTest(seed), World(self.base / f"random{seed}", clock=self.world_clock) as world:
                 with world.initial_state() as state:
                     made = [None]
                     for number in range(20):

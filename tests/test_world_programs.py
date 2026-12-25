@@ -96,7 +96,7 @@ class ExecutionTests(ProgramCase):
         for path, obj in everything(self.w).items():
             self.w.content(obj), self.w.programs(obj), self.w.container(obj), self.w.resolve(path)
         self.assertEqual(self.disk(), still)
-        with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as again:
+        with World(self.base / "world", clock=self.world_clock, top_level={"work": WorkDirectory(self.dir)}) as again:
             self.assertEqual(set(everything(again)), set(everything(self.w)))
         self.assertEqual(self.disk(), still)  # nor does opening and closing it
 
@@ -119,7 +119,7 @@ class ExecutionTests(ProgramCase):
             self.assertEqual([(change.how, change.path) for change in inner.changed], [(how, path)])
             self.assertEqual(inner.changed[0].object, (after if path in after else before)[path][0])
         self.assertEqual([record.number for record in seen], list(range(1, 11)))
-        with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as again:
+        with World(self.base / "world", clock=self.world_clock, top_level={"work": WorkDirectory(self.dir)}) as again:
             self.assertEqual(list(again.executions()), seen)
             self.assertEqual(list(again.executions(after=8)), seen[8:])
 
@@ -320,7 +320,7 @@ class PermissionTests(ProgramCase):
 
     def test_permissions_that_cannot_be_read_allows_nothing(self):
         for number, permissions in enumerate(("junk", ["get"], {"get": "all"}, {"get": True}, {"get": {"*": 1}})):
-            with self.subTest(permissions), World(self.base / f"w{number}") as world:
+            with self.subTest(permissions), World(self.base / f"w{number}", clock=self.world_clock) as world:
                 with world.initial_state() as state:
                     a = state.create(None, "a", having(call=CALL))
                     state.create(None, "b", having(permissions, {"x": 1}, get=GET))
@@ -428,8 +428,8 @@ class FileTests(ProgramCase):
                 FILE_PROGRAMS = WorkDirectory.FILE_PROGRAMS | {"die": lambda me, a: sys.argv[3] == "inside" and os._exit(9)}
                 def commit(self):
                     os._exit(9)
-            world = World(sys.argv[1], top_level={"work": Dying(sys.argv[2])})
-            world._execute_program(Event(EXTERNAL_EVENT), world.resolve("/a"), "all", {})
+            world = World(sys.argv[1], clock=lambda: 0, top_level={"work": Dying(sys.argv[2])})
+            world._execute_programs(Event(EXTERNAL_EVENT), [(world.resolve("/a"), "all", lambda: None)], {})
         """)
         for moment in ("inside", "committed"):
             with self.subTest(moment):
@@ -438,7 +438,7 @@ class FileTests(ProgramCase):
                                       capture_output=True, text=True, timeout=60)
                 self.assertEqual(died.returncode, 9, died.stderr)
                 self.assertEqual((self.dir / "notes.txt").read_bytes(), b"changed")
-                with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as world:
+                with World(self.base / "world", clock=self.world_clock, top_level={"work": WorkDirectory(self.dir)}) as world:
                     if moment == "inside":
                         # SQLite leaves its unused journal of the dead process until the next change.
                         now = {file: found for file, found in self.disk().items() if not file.endswith("-journal")}

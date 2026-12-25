@@ -127,9 +127,9 @@ class Backend(Protocol):
 
 
 class WorldStore:
-    """The world's own storage: one SQLite file with the objects, the record of executions, the time of the
-    world, where external events enter it, which backend gives the components of which object, and the values
-    still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
+    """The world's own storage: one SQLite file with the objects, the record of executions, which of
+    them have not ended, where external events enter the world, which backend gives the components of which object, and
+    the values still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
     the field `permissions` says who may call them. The field `location` holds the object's current location, only
@@ -145,7 +145,7 @@ class WorldStore:
     """
 
     top = "0"
-    FORMAT = 6
+    FORMAT = 7
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -177,11 +177,10 @@ class WorldStore:
                         """CREATE TABLE world (
                             changes  INTEGER NOT NULL,
                             begun    INTEGER NOT NULL,
-                            time     TEXT, -- JSON; NULL until a clock event has occurred
                             entrance TEXT  -- the object external events enter at
                         )"""
                     )
-                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL, NULL)")
+                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL)")
                     self._db.execute("CREATE TABLE attached (object TEXT PRIMARY KEY, backend TEXT NOT NULL UNIQUE)")
                     # The startups still to be executed: the id of the object and, as JSON, the program.
                     self._db.execute("CREATE TABLE startups (object TEXT PRIMARY KEY, program TEXT NOT NULL)")
@@ -191,12 +190,20 @@ class WorldStore:
                             object  TEXT NOT NULL,
                             program TEXT NOT NULL,
                             caller  TEXT, -- NULL when no object called
-                            time    REAL,
+                            time    REAL NOT NULL,
                             record  TEXT NOT NULL
                         )"""
                     )
                     self._db.execute("CREATE INDEX executions_of ON executions (object, number)")
                     self._db.execute("CREATE INDEX executions_for ON executions (caller, number)")
+                    self._db.execute("CREATE INDEX executions_named ON executions (program, number)")
+                    self._db.execute("CREATE INDEX executions_of_named ON executions (object, program, number)")
+                    # The executions that have not ended: the value handed over with each, and whether it was taken.
+                    self._db.execute("CREATE TABLE unfinished (number INTEGER PRIMARY KEY REFERENCES executions (number), "
+                                     "value TEXT NOT NULL, handed_over INTEGER NOT NULL DEFAULT 0)")
+                    # What they changed after their program returned: each object once for each way.
+                    self._db.execute("CREATE TABLE changed_later (execution INTEGER NOT NULL, how TEXT NOT NULL, "
+                                     "object TEXT NOT NULL, path TEXT NOT NULL, UNIQUE (execution, object, how))")
                     # A number is never given twice, so it tells one value from every other.
                     self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -268,13 +275,6 @@ class WorldStore:
         """Whether this startup was still left; it no longer is."""
         return self._db.execute("DELETE FROM startups WHERE object = ?", (id,)).rowcount == 1
 
-    def time(self) -> float | None:
-        found = self._row("SELECT time FROM world")[0]
-        return None if found is None else json.loads(found)
-
-    def set_time(self, time: float) -> None:
-        self._db.execute("UPDATE world SET time = ?", (json.dumps(time),))
-
     def entrance(self) -> str | None:
         found = self._row("SELECT entrance FROM world")[0]
         return None if found is None else json.loads(found)
@@ -291,11 +291,14 @@ class WorldStore:
     def attach(self, id: str, backend: str) -> None:
         self._db.execute("INSERT INTO attached VALUES (?, ?)", (json.dumps(id), json.dumps(backend)))
 
-    def executions(self, after: int, limit: int, *, object: str = NOT_GIVEN, program: str = NOT_GIVEN,
-                   caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN) -> list[tuple[int, str]]:
-        """The number and record of the executions after a number, in order: those of an object, of a program
-        with a name, called by an object or, with None, by none, and at a time or later."""
+    def executions(self, after: int, before: int | None, limit: int, latest_first: bool, *, object: str = NOT_GIVEN,
+                   program: str = NOT_GIVEN, caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN) -> list[tuple[int, str]]:
+        """The number and record of the first `limit` executions between two numbers, in order or the latest first:
+        those of an object, of a program with a name, called by an object or, with None, by none, and at a time or later."""
         query, values = "SELECT number, record FROM executions WHERE number > ?", [after]
+        if before is not None:
+            query += " AND number < ?"
+            values.append(before)
         for column, asked in (("object", object), ("program", program), ("caller", caller)):
             if asked is not NOT_GIVEN:
                 query += f" AND {column} IS ?"
@@ -304,15 +307,51 @@ class WorldStore:
             query += " AND time >= ?"
             values.append(float(since))
         with self._lock:
-            return self._db.execute(query + " ORDER BY number LIMIT ?", (*values, limit)).fetchall()
+            return self._db.execute(f"{query} ORDER BY number {'DESC' if latest_first else 'ASC'} LIMIT ?", (*values, limit)).fetchall()
 
     def last_execution(self) -> int:
         return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
 
-    def record(self, number: int, object: str, program: str, caller: str | None, time: float | None, text: str) -> None:
+    def record(self, number: int, object: str, program: str, caller: str | None, time: float, text: str) -> None:
         self._db.execute("INSERT INTO executions VALUES (?, ?, ?, ?, ?, ?)", (
             number, json.dumps(object), json.dumps(program), None if caller is None else json.dumps(caller),
-            None if time is None else float(time), text))
+            float(time), text))
+
+    def record_again(self, number: int, text: str) -> None:
+        self._db.execute("UPDATE executions SET record = ? WHERE number = ?", (text, number))
+
+    def record_changed(self, number: int, how: str, object: str, path: str) -> None:
+        self._db.execute("INSERT OR IGNORE INTO changed_later VALUES (?, ?, ?, ?)",
+                         (number, how, json.dumps(object), json.dumps(path)))
+
+    def changed_later(self, number: int) -> list[tuple[str, str, str]]:
+        """What an execution changed after its program returned: how, the id of the object and its path."""
+        with self._lock:
+            rows = self._db.execute("SELECT how, object, path FROM changed_later WHERE execution = ? ORDER BY rowid",
+                                    (number,)).fetchall()
+        return [(how, json.loads(id), json.loads(path)) for how, id, path in rows]
+
+    def keep_unfinished(self, number: int, value: str) -> None:
+        """This execution goes on."""
+        self._db.execute("INSERT INTO unfinished (number, value) VALUES (?, ?)", (number, value))
+
+    def forget_unfinished(self, number: int) -> None:
+        """This execution has ended."""
+        self._db.execute("DELETE FROM unfinished WHERE number = ?", (number,))
+
+    def unfinished(self, number: int | None = None) -> list[tuple[int, str, bool, str]]:
+        """The number of each execution that has not ended, or of this one, what is handed over with it, whether it was,
+        and its record."""
+        with self._lock:
+            rows = self._db.execute("SELECT number, value, handed_over, record FROM unfinished JOIN executions USING (number) "
+                                    "WHERE ?1 IS NULL OR number = ?1 ORDER BY number", (number,)).fetchall()
+        return [(number, value, bool(handed_over), record) for number, value, handed_over, record in rows]
+
+    def note_handed_over(self, number: int) -> None:
+        """An execution that goes on was taken. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            self._db.execute("UPDATE unfinished SET handed_over = 1 WHERE number = ?", (number,))
+            self._db.execute("COMMIT")
 
     def keep_outgoing(self, values: list[str]) -> None:
         self._db.executemany("INSERT INTO outgoing (value) VALUES (?)", [(value,) for value in values])

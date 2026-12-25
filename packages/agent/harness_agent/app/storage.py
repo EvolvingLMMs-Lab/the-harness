@@ -1,4 +1,4 @@
-"""Where the components of the App are stored: objects in a file of their own, with programs written in Python."""
+"""Where the components of the App, and the Agent, are stored: objects in a file of their own, with programs written in Python."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ class ObjectStore(WorldStore):
     def __init__(self, file: Path | str, natives: Mapping[str, Native] | None = None) -> None:
         Path(file).parent.mkdir(parents=True, exist_ok=True)
         super().__init__(file)
+        self._file = str(file)
         self._natives = dict(natives or {})
         self._number: int | None = None  # of the change under way
         self._notes: Path | None = None  # what it did so far, a line for each step
@@ -61,7 +62,7 @@ class ObjectStore(WorldStore):
         except BaseException as err:
             self._over()
             if isinstance(err, (sqlite3.OperationalError, OSError)):
-                raise WorldError(f"the components of the App cannot be changed now: {err}") from None
+                raise WorldError(f"{os.path.basename(self._file)} cannot be changed now: {err}") from None
             raise
 
     def commit(self) -> None:

@@ -22,15 +22,21 @@ backend gives. The rules are the same for all of them.
 A world is given its initial objects, `World.initial_state`, and then begins, `World.begin`: each of them
 whose content names a program under `startup` has it executed. From then on a program is executed for two
 reasons only. A program that is being executed calls it, or an event its object waits for occurs. Every event
-comes in through `World.event_occurred`; the world looks for none by itself. The time its clock shows is the one
-that came with the last clock event.
+comes in through `World.event_occurred`; the world looks for none by itself.
 
-What is outside the world has to do with one object of it, which the initial state names. An external event is
-first an event for that object. And only programs that come with the storage of that object, or of one contained
-there, send something out: it is handed to the code outside after what the execution changed has taken effect.
+The world has a clock, which is no object of it. It shows a time at every moment, whether or not an event occurs:
+the code that opens the world gives the function that reads it. That an object waited for a time and it is reached is
+found when that code has a clock event occur, which is to have the world look at its clock.
+
+What is outside the world has to do with one object of it, which the initial state names. An external event enters
+there: only the programs of that object are given what came from outside, and what they return is what the other
+objects that wait for an external event are given. And only programs that come with the storage of that object, or of
+one contained there, send something out: it is handed to the code outside after what the execution changed has taken
+effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
-takes effect together with everything it causes by calls, or not at all, whatever becomes of the others.
+takes effect together with everything it causes by calls, or not at all, whatever becomes of the others. An execution
+can also go on after that, in further changes that each take effect by themselves, until it is ended (`programs`).
 
 In every signature below, `None` in place of an object means the top level.
 """
@@ -38,20 +44,23 @@ In every signature below, `None` in place of an object means the top level.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text)
-from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Cause, Event, Startup, check_event, check_time
-from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped, copied, outgoing_value
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
+from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
+                                          native_own, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
@@ -59,6 +68,11 @@ _LOG = logging.getLogger(__name__)
 
 class _NotAwaited(Exception):
     """What a program was to be executed for is no longer waited for."""
+
+
+# A program to execute for a startup or an event: its object, its name, and what is called first as part of the same
+# change: it raises `_NotAwaited`, changing nothing, when there is nothing to execute any more.
+_Awaited = tuple["WorldObject", str, Callable[[], None]]
 
 
 @dataclass(frozen=True)
@@ -86,6 +100,8 @@ class World:
     not in the world as long as that lasts. What a backend of `attached` contains outermost are the components of
     one object, which the initial state names (`InitialState.attach`), and which is remembered.
 
+    `clock()` reads the clock of the world: the seconds since the epoch, as `time.time()` gives them.
+
     `send(number, value)` is given what programs send out of the world, one value after another in the order they
     were registered. Its return says that the value was taken. One it raises for is kept and handed over
     again, before any later one, with the next execution or `begin`; so is one that a crash kept from being
@@ -93,13 +109,23 @@ class World:
     the world is not held: it can have an event occur. Without `send` the values are kept until a world opened
     with it begins. Only one opening of a world at a time may have it.
 
+    `go_on(execution)` is given each `UnfinishedExecution` whose program declared that it goes on, once all that the same
+    event, `begin` or step causes has been executed. Its return says that it was taken; what goes on for long does
+    so in a thread of the code outside. While it is called the world is not held. One it raises for is logged and
+    stays unfinished. That one, and one that a crash kept from being noted as taken, is handed over again when a
+    world opened with `go_on` begins, so an execution can be handed over twice: its number tells that it is
+    the same. One that was taken and has not ended when the world is closed is not handed over again: `unfinished`
+    gives it, the same as before, and the code outside goes on with it or ends it. Only one opening of a world at a
+    time may have `go_on`.
+
     What begins with an underscore changes the world or serves an execution. It is for this package alone.
     """
 
     TOP_LEVEL = "/"  # the top level as a current location written in a content; an object is written as its id
 
-    def __init__(self, root: Path | str, *, top_level: Mapping[str, Backend] | None = None,
-                 attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None) -> None:
+    def __init__(self, root: Path | str, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
+                 attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None,
+                 go_on: Callable[[UnfinishedExecution], Any] | None = None) -> None:
         folder = Path(os.path.realpath(root))
         self._id = os.path.normcase(folder)
         self._top_level, inside = dict(top_level or {}), dict(attached or {})
@@ -109,7 +135,9 @@ class World:
         if len({id(backend) for backend in self._outside.values()}) != len(self._top_level) + len(inside):
             raise Refused("one backend, and one name of a backend, stands for one place")
         self._places: dict[WorldObject, str] | None = None  # which backend gives the components, once that is settled
+        self._clock = clock
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
+        self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
         self._own = WorldStore(folder / "world.db")
@@ -139,7 +167,7 @@ class World:
         """The world begins: the program that an initial object names under `startup` is executed, one object after
         another. A world begins once, so in one that has begun this does nothing, except for the startups that a
         crash kept from being executed. A startup that fails is logged and changes nothing. What was still to be
-        sent out of the world is sent first."""
+        sent out of the world is sent first, and the executions that go on and were not taken are handed over last."""
         self._send_out()
         if not self._own.begun():
             with self._changing():
@@ -151,27 +179,33 @@ class World:
                 if not self._own.take_startup(id):
                     raise _NotAwaited
 
-            self._awaken(Startup(), self._named(id), program, {}, take, once=True)
+            self._awaken(Startup(), [(self._named(id), program, take)], {}, once=True)
+        self._hand_over([number for number, _, handed_over, _ in self._own.unfinished() if not handed_over])
 
     def begun(self) -> bool:
         """Whether the world has begun."""
         return self._own.begun()
 
-    def time(self) -> float | None:
-        """The time the clock of the world shows: the one the last clock event came with, None before the first."""
-        return self._own.time()
+    def time(self) -> float:
+        """The time the clock of the world shows now, in seconds since the epoch."""
+        time = self._clock()
+        check_time(time)
+        return time
 
-    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> None:
+    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> Occurred:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
-        This is the only way from outside to have a program executed.
+        This is the only way from outside to have a program executed. Returns what became of the event; raises
+        `WorldError` for one that cannot occur in this world at all.
 
-        `event` is one of `EVENTS`, `value` what comes with it. The value of a clock event is the time the clock
-        shows from now on, and it reaches every wait for that time or an earlier one. A signal, and nothing else,
-        has the `location` it arrived at, and reaches the objects whose current location that is.
+        `event` is one of `EVENTS`, `value` what comes with it. A clock event is given none: the world looks at its
+        clock, the time it shows is the value, and every wait for that time or an earlier one is reached. A signal,
+        and nothing else, has the `location` it arrived at, and reaches the objects whose current location that is.
 
         An external event enters the world at one object, and without one it is refused. The programs of that object
-        are executed before those of others, which so find what it did. If one of them fails, the event has not
-        entered, and no other object is reached.
+        that wait for it are executed first, together as one change. Only they are given `value`. If one of them
+        fails, or none waits, the event has not entered, nothing is changed and no other object is reached. Else what
+        such a program returned is the value that the programs of the other objects are executed with; they
+        are not if it returned None, which says that nothing happened that concerns others.
 
         Which programs those are is settled at once, for all of them. They are then executed one after another, in
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
@@ -180,12 +214,14 @@ class World:
         the next event. A wait for a clock event is over with the execution, whether or not that failed.
         """
         check_event(event)
-        if event == CLOCK_EVENT:
-            check_time(value)
+        if event == CLOCK_EVENT and value is not None:
+            raise Refused("the time of a clock event is what the clock of the world shows; none is given")
         if (location is NOT_GIVEN) == (event == SIGNAL):
             raise Refused("a signal, and no other event, has a location it arrived at")
         if not self._own.begun():
             raise Refused("this world has not begun")
+        if event == CLOCK_EVENT:
+            value = self.time()
         arguments = {"event": event, "value": copied(value)}
         entrance = None
         if event == EXTERNAL_EVENT:
@@ -193,74 +229,95 @@ class World:
             if entrance is None:
                 raise Refused(f"no object of this world is the one that an {EXTERNAL_EVENT} enters at")
             self._entry(entrance)  # it exists
-        if event == CLOCK_EVENT and value != self.time():
-            with self._changing():
-                self._own.set_time(value)
         with self._own.reading():
             if event == SIGNAL and location is not None:
                 self._entry(location)  # it exists
-            awaited = [(obj, wait) for obj, wait in self._waiting() if wait["event"] == event
-                       and (event != CLOCK_EVENT or wait["time"] <= value)
+            awaited = [(obj, wait["program"], partial(self._take, obj, wait)) for obj, wait in self._waiting()
+                       if wait["event"] == event and (event != CLOCK_EVENT or wait["time"] <= value)
                        and (event != SIGNAL or self.location(obj) == location)]
-        entered = True
-        for obj, wait in sorted(awaited, key=lambda found: found[0] != entrance):
-            if not entered and obj != entrance:
-                break
+        executed: list[Execution] = []
+        given = [arguments]
+        if entrance is not None:
+            entering = [one for one in awaited if one[0] == entrance]
+            awaited = [one for one in awaited if one[0] != entrance]
+            executed, reason = self._awaken(Event(event), entering, arguments) if entering else ([], "no program waits for it")
+            if reason is not None:
+                return Occurred(False, reason)
+            given = [arguments | {"value": first.result} for first in executed
+                     if not isinstance(first.cause, Call) and first.result is not None]
+        for arguments in given:
+            for one in awaited:
+                executed += self._awaken(Event(event), [one], arguments, once=event == CLOCK_EVENT)[0]
+        self._hand_over([execution.number for execution in executed if execution.ended is None])
+        return Occurred(True, None, tuple(execution.number for execution in executed))
 
-            def take(obj: WorldObject = obj, wait: dict[str, Any] = wait) -> None:
-                try:
-                    waits = self._waits(obj)
-                except NoSuchObject:
-                    raise _NotAwaited from None
-                if wait not in waits:
-                    raise _NotAwaited
-                if event == CLOCK_EVENT:
-                    self._set_waits(obj, [other for other in waits if other != wait])
-
-            done = self._awaken(Event(event), obj, wait["program"], arguments, take, once=event == CLOCK_EVENT)
-            entered = entered and (done or obj != entrance)
-
-    def _awaken(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
-                take: Callable[[], None], *, once: bool) -> bool:
-        """Execute a program for a startup or an event. `take` is called as part of the same change: it raises
-        `_NotAwaited` when there is nothing to execute any more, and if this happens only `once`, notes that it did.
-        False if the program failed."""
+    def _take(self, obj: WorldObject, wait: dict[str, Any]) -> None:
+        """What an object waited for occurred."""
         try:
-            self._execute_program(cause, obj, program, arguments, take)
+            waits = self._waits(obj)
+        except NoSuchObject:
+            raise _NotAwaited from None
+        if wait not in waits:
+            raise _NotAwaited
+        if wait["event"] == CLOCK_EVENT:
+            self._set_waits(obj, [other for other in waits if other != wait])
+
+    def _awaken(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any], *,
+                once: bool = False) -> tuple[list[Execution], str | None]:
+        """Execute programs for a startup or an event, as one change. If what they are executed for happens only
+        `once`, it has also happened when they fail. Returns the executions, or why there are none."""
+        try:
+            return self._execute_programs(cause, programs, arguments), None
         except _NotAwaited:
-            pass
+            return [], "no program waits for it"
         except WorldError as err:
-            _LOG.warning("%s: %r was not executed: %s", cause, program, err)
+            reason = " ".join(str(err).split())
+            _LOG.warning("%s: %s was not executed: %s", cause, ", ".join(repr(program) for _, program, _ in programs), reason)
             if once:
                 try:
                     with self._changing():
-                        take()
+                        for _, _, take in programs:
+                            take()
                 except _NotAwaited:
                     pass
-            return False
-        return True
+            return [], reason
 
-    def _execute_program(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
-                         first: Callable[[], None] = lambda: None) -> Any:
-        """Execute a program of an object as one change, which begins with `first`, and return its result. Only
-        `begin` and `event_occurred` lead here.
+    def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any]) -> list[Execution]:
+        """Execute programs of objects one after another as one change, and return every execution of it. Only
+        `begin` and `event_occurred` lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
         world is as it was and nothing is recorded.
         """
+        with self._executing() as tree:
+            for obj, program, take in programs:
+                try:
+                    take()
+                except _NotAwaited:
+                    continue
+                tree.execute(cause, obj, program, arguments)
+            if not tree.executions:
+                raise _NotAwaited
+        self._send_out()
+        return tree.executions
+
+    @contextmanager
+    def _executing(self, inside: int = 0) -> Iterator[ExecutionTree]:
+        """One change of the world by executions, which are recorded with it."""
         tree = ExecutionTree(self, 0)
         try:
             with self._changing():
                 if not self._own.begun():
                     raise Refused("this world has not begun")
-                first()
-                tree = ExecutionTree(self, self._own.last_execution() + 1)
-                result = tree.execute(cause, obj, program, arguments)
+                tree = ExecutionTree(self, self._own.last_execution() + 1, inside)
+                yield tree
                 for execution in tree.executions:
                     caller = execution.caller
                     self._own.record(execution.number, execution.object.id, execution.program,
-                                     None if caller is None else caller.id, execution.time, execution.text())
+                                     None if caller is None else caller.id, execution.time, execution.recorded())
+                for number, value in tree.unfinished.items():
+                    self._own.keep_unfinished(number, value)
                 self._own.keep_outgoing(tree.outgoing)
         except Stopped as stopped:
             _LOG.info("no effect: %s", tree.failure)
@@ -270,8 +327,72 @@ class World:
             raise
         finally:
             tree.stop(Refused("the execution is over"))
+
+    # Executions that go on.
+
+    def unfinished(self) -> list[UnfinishedExecution]:
+        """The executions that go on and have not ended, in the order they began. An execution is not bound to an opening of
+        the world: each of these can do all that the one handed over at first could. Asked before `begin`, those with
+        `handed_over` are the ones that were taken in an earlier opening of the world: nobody is given them again."""
+        return [self._unfinished(*row) for row in self._own.unfinished()]
+
+    def _unfinished(self, number: int, value: str, handed_over: bool, record: str) -> UnfinishedExecution:
+        return UnfinishedExecution(self, Execution.from_text(number, record, self._named), outgoing_value(value), handed_over)
+
+    def _going_on(self, number: int) -> Execution:
+        for *_, record in self._own.unfinished(number):
+            return Execution.from_text(number, record, self._named)
+        raise Refused("the execution has ended")
+
+    def _step(self, number: int, do: Callable[[Own], Any], *, changes: bool) -> Any:
+        """One step of an execution that goes on: a change of its own if it `changes` something, and else a reading."""
+        if not changes:
+            with self._own.reading():
+                return self._stepped(ExecutionTree(self, 0), number, do)
+        with self._executing(inside=1) as tree:
+            result = self._stepped(tree, number, do)
         self._send_out()
+        self._hand_over(list(tree.unfinished))
         return result
+
+    def _stepped(self, tree: ExecutionTree, number: int, do: Callable[[Own], Any]) -> Any:
+        execution = self._going_on(number)
+        self._entry(execution.object)  # it exists
+        before = len(execution.changed)
+        try:
+            result = do(native_own(self, execution.object)(tree, execution))
+        except Stopped as stopped:
+            raise tree.failure from stopped.__cause__
+        for changed in execution.changed[before:]:
+            self._own.record_changed(number, changed.how, changed.object.id, changed.path)
+        return result
+
+    def _end(self, number: int, result: Any) -> None:
+        with self._executing():
+            execution = self._going_on(number)
+            if result is not NOT_GIVEN:
+                execution.result = shortened(copied(result))
+            execution.ended = self.time()
+            self._own.record_again(number, execution.text())
+            self._own.forget_unfinished(number)
+
+    def _hand_over(self, numbers: list[int]) -> None:
+        """Give the code outside executions that go on, each once unless it is not taken."""
+        if self._go_on is None:
+            return
+        for number in numbers:
+            with self._handing_over_lock:
+                found = [row for row in self._own.unfinished(number) if not row[2]]
+                if not found or number in self._handing_over:
+                    continue
+                self._handing_over.add(number)
+            try:
+                self._go_on(self._unfinished(*found[0]))
+                self._own.note_handed_over(number)
+            except Exception:
+                _LOG.exception("execution %d is unfinished, and nobody took it", number)
+            finally:
+                self._handing_over.discard(number)
 
     def _send_out(self) -> None:
         """Hand over what is to be sent out of the world. Whoever does it already, a thread or a call further
@@ -338,7 +459,8 @@ class World:
             except Exception:  # the next change begins with undoing it
                 _LOG.exception("%r is not yet as it was", name)
 
-    def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any]) -> WorldObject:
+    def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any],
+                stored_in: str | None = None) -> WorldObject:
         _check_name(name)
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
@@ -357,6 +479,8 @@ class World:
             raise Refused(f"the name {name!r} is not valid text")
         reasons = []
         for backend, storage in self._top_level_storages():  # it is stored by the first that can hold it
+            if stored_in not in (None, backend):
+                continue
             try:
                 return WorldObject(self._id, backend, storage.create(storage.top, name, content))
             except Refused as err:
@@ -533,12 +657,31 @@ class World:
         """The names of the programs of an object, and nothing else of its content."""
         return [name for name, found in self._stretches(obj).items() if not _why_not_a_program(found)]
 
-    def executions(self, after: int = 0, *, object: WorldObject | None = None, program: str | None = None,
-                   since: float | None = None, caller: WorldObject | None = NOT_GIVEN) -> Iterator[Execution]:
-        """The record of every execution with a higher number than `after`, in the order they began. What else is
-        given leaves out the others: `object` whose program it was, `program` the name of it, `since` the
-        time of the world then or an earlier one, `caller` the object that called it, None for those that none
-        called. An object can be asked about after it is gone."""
+    def executions(self, after: int = 0, *, before: int | None = None, object: WorldObject | None = None,
+                   program: str | None = None, since: float | None = None, caller: WorldObject | None = NOT_GIVEN,
+                   limit: int | None = None, latest_first: bool = False) -> Iterator[Execution]:
+        """The record of every execution with a higher number than `after`, and a lower one than `before`, in the order
+        they began or, with `latest_first`, the other way round; at most `limit`. What else is given leaves out the
+        others: `object` whose program it was, `program` the name of it, `since` the time of the world then or an
+        earlier one, `caller` the object that called it, None for those that none called. An object can be asked
+        about after it is gone. Records are read as they are asked for, and of an object, a program or a
+        caller without reading those of others."""
+        found = self._records(after, before=before, object=object, program=program, since=since, caller=caller, limit=limit,
+                              latest_first=latest_first)
+
+        def whole(record: Execution) -> Execution:
+            later = [Changed(how, self._named(id), path) for how, id, path in self._own.changed_later(record.number)]
+            if later:
+                record.changed = list(dict.fromkeys(record.changed + later))
+            return record
+
+        return map(whole, found)
+
+    def _records(self, after: int, *, before: int | None, object: WorldObject | None, program: str | None, since: float | None,
+                 caller: WorldObject | None, limit: int | None, latest_first: bool) -> Iterator[Execution]:
+        """The same without what an execution changed after its program returned."""
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise Refused(f"a limit is a number of records, not {limit!r}")
         asked: dict[str, Any] = {}
         if object is not None:
             asked["object"] = self._of_this_world(object).id
@@ -550,12 +693,14 @@ class World:
         if caller is not NOT_GIVEN:
             asked["caller"] = None if caller is None else self._of_this_world(caller).id
 
-        def listing(after: int) -> Iterator[Execution]:
-            while page := self._own.executions(after, 256, **asked):
-                for after, text in page:
-                    yield Execution.from_text(after, text, self._named)
+        def listing(after: int, before: int | None, left: float) -> Iterator[Execution]:
+            while left and (page := self._own.executions(after, before, min(left, WorldStore.PAGE), latest_first, **asked)):
+                left -= len(page)
+                for number, text in page:
+                    yield Execution.from_text(number, text, self._named)
+                after, before = (after, number) if latest_first else (number, before)
 
-        return listing(after)
+        return listing(after, before, math.inf if limit is None else limit)
 
     def resolve(self, path: str, start: WorldObject | None = None) -> WorldObject | None:
         """The object a path names. A path that begins with `/` goes from the top level, any other from
@@ -757,9 +902,14 @@ class InitialState:
             raise Refused("the initial state is complete")
         return self._world
 
-    def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None) -> WorldObject:
-        """Create an object."""
-        return self._changing()._create(container, name, {} if content is None else content)
+    def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None, *,
+               stored_in: str | None = None) -> WorldObject:
+        """Create an object. One of the top level can be `stored_in` a backend of `top_level`, by its name, and with
+        it all that is ever created in the object."""
+        world = self._changing()
+        if stored_in is not None and (container is not None or stored_in not in world._top_level):
+            raise Refused(f"no storage of the top level is named {stored_in!r}")
+        return world._create(container, name, {} if content is None else content, stored_in)
 
     def attach(self, obj: WorldObject, backend: str) -> None:
         """From now on the components of an object are those that a backend gives, one of `attached` by its name:
@@ -784,9 +934,11 @@ class InitialState:
         world._own.set_entrance(obj.id)
 
 
-def open_world(identity, *, top_level: Mapping[str, Backend] | None = None,
-               attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None) -> World:
+def open_world(identity, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
+               attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None,
+               go_on: Callable[[UnfinishedExecution], Any] | None = None) -> World:
     """The world of one agent, kept in its identity's folder. What is in the agent's own work directory are objects
     of its top level, after those of `top_level`; the rest is as for `World`."""
     files = {"workspace": WorkDirectory(identity.workspace_dir())}
-    return World(identity.directory / "world", top_level=dict(top_level or {}) | files, attached=attached, send=send)
+    return World(identity.directory / "world", clock=clock, top_level=dict(top_level or {}) | files, attached=attached,
+                 send=send, go_on=go_on)

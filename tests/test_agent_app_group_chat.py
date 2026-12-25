@@ -1,5 +1,5 @@
-"""The group chat of the App (harness_agent.app.group_chat): groups that are joined and left, messages in them that come
-in and go out, what may be called by whom, and reading a few of many messages."""
+"""The group chat of the App (harness_agent.app.group_chat): groups that are joined and left, by
+the agent or by others, messages in them that come in and go out, what may be called by whom, and reading a few of many messages."""
 
 from __future__ import annotations
 
@@ -15,9 +15,10 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, exchanged
-from harness_agent.app.group_chat import JOIN, LEAVE, MESSAGE, _message, group_name
+from harness_agent.app.group_chat import JOIN, JOINED, LEAVE, MESSAGE, NOT_JOINED, _message, group_name
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import AppCase
+from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -43,6 +44,10 @@ class GroupCase(AppCase):
 
     def became(self, kind, path, reason=None):
         self.external("group_chat", kind, object=path, content=None if reason is None else {"reason": reason})
+
+    def is_in(self, group=HERE, kind=JOINED, participant=None, **content):
+        """The platform says that the agent is in a group now, or with `NOT_JOINED` no longer."""
+        self.external("group_chat", kind, participant=participant, content={"group": group} | content)
 
     def ask(self, program, path=GROUPS, **given):
         return execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
@@ -112,6 +117,54 @@ class GroupTests(GroupCase):
         self.say("still here")
         self.assertEqual([value["kind"] for value in self.sent], [JOIN, JOIN, LEAVE, MESSAGE])
 
+    def test_the_agent_is_brought_into_a_group_and_removed(self):
+        self.begin()
+        before = self.last()
+        self.is_in(participant=BOB)
+        brought = list(self.w.executions(before))
+        self.assertEqual(self.steps(before), [("/App", "receive"), (GROUPS, "receive"), (G, "settle")])
+        self.assertEqual((self.names(GROUPS), self.content(G)["group"], self.state(), self.sent), (["app:g1"], HERE, "joined", []))
+        self.is_in()  # said again
+        self.assertEqual((self.names(GROUPS), self.state()), (["app:g1"], "joined"))
+        self.comes(ADA, "welcome")
+        self.say("hello")
+
+        before = self.last()
+        self.is_in(kind=NOT_JOINED, reason="removed by bob")
+        self.assertEqual(self.steps(before), [("/App", "receive"), (GROUPS, "receive"), (G, "settle")])
+        self.assertEqual((self.state(), self.content(G)["reason"]), ("not joined", "removed by bob"))
+        self.assertIn("not joined", self.not_done("send", group=HERE, content={"text": "why"}))
+        self.assertEqual(self.texts(), (["welcome", "hello"], None))
+        self.is_in()
+        self.assertEqual((self.state(), "reason" in self.content(G)), ("joined", False))
+        self.say("back")
+
+        # What the agent asked for itself is written down by the same program of a group.
+        before = self.last()
+        self.became(SENT, self.ask("join", group=THERE))
+        answered = list(self.w.executions(before))[-1]
+        self.assertEqual((answered.path, answered.program, answered.caller), (GROUPS + "/discord:g%2F1", brought[-1].program, brought[-1].caller))
+        self.assertEqual([(change.how, change.path) for change in answered.changed], [("changed", answered.path)])
+        fields = [{name: value for name, value in self.content(path).items() if name not in ("group", "messages")} for path in (G, answered.path)]
+        self.assertEqual(*fields)
+
+    def test_the_platform_says_it_before_it_answers(self):
+        self.begin()
+        for program, kind, state in (("join", JOINED, "joined"), ("leave", NOT_JOINED, "not joined")) * 2:
+            for answer in (SENT, NOT_SENT):
+                with self.subTest(program, answer=answer):
+                    self.is_in(kind=NOT_JOINED if program == "join" else JOINED) if self.names(GROUPS) else None
+                    self.ask(program, group=HERE)
+                    self.is_in(kind=kind)
+                    self.assertEqual(self.state(), state)
+                    self.became(answer, G)
+                    self.assertEqual(self.state(), state)
+                    self.refused(exchanged("group_chat", answer, object=G))  # nothing is asked any more
+        self.is_in()
+        self.ask("leave", group=HERE)
+        self.is_in()  # as is known: it is in the group until it has left
+        self.assertEqual(self.state(), "leaving")
+
     def test_the_name_of_a_group(self):
         self.assertEqual((group_name(HERE), group_name(THERE)), ("app:g1", "discord:g%2F1"))
         self.begin()
@@ -136,21 +189,26 @@ class MessageTests(GroupCase):
         self.assertEqual([[self.content(f"{G}/{number}")[name] for name in ("sender", "content", "time", "state")] for number in (1, 2)],
                          [[ADA, {"text": "hi"}, 100, "received"], [BOB, {"text": "hello"}, 101, "received"]])
 
-    def test_a_message_in_a_group_the_agent_is_not_in_is_refused(self):
-        message = exchanged("group_chat", MESSAGE, participant=ADA, content={"group": HERE, "message": {"text": "hi"}})
+    def test_a_message_in_a_group_that_is_not_known_or_not_joined(self):
         self.begin()
-        self.refused(message)  # there is no such group
-        self.ask("join", group=HERE)
-        self.refused(message)  # not yet
-        self.not_done("send", group=HERE, content={"text": "hi"})
-        self.became(SENT, G)
-        self.comes(ADA, "one")
+        before = self.last()
+        self.comes(ADA, "one")  # before the platform says that the agent is in the group
+        self.assertEqual([(record.path, record.program, [(change.how, change.path) for change in record.changed])
+                          for record in self.w.executions(before)],
+                         [("/App", "receive", []), (GROUPS, "receive", [("created", G)]), (G, "receive", [("changed", G), ("created", G + "/1")])])
+        self.assertEqual(self.state(), "joined")
+        self.is_in()
+        self.assertEqual((self.state(), self.names(G)), ("joined", ["1"]))
         self.ask("leave", group=HERE)
         self.comes(ADA, "two")  # it is in the group until it has left
+        self.assertEqual(self.state(), "leaving")
         self.not_done("send", group=HERE, content={"text": "hi"})
         self.became(SENT, G)
-        self.refused(message)
-        self.assertEqual(self.texts(), (["one", "two"], None))
+        self.assertEqual(self.state(), "not joined")
+        self.comes(ADA, "three")
+        self.assertEqual((self.state(), self.texts()), ("joined", (["one", "two", "three"], None)))
+        self.ask("join", group=THERE)
+        self.not_done("send", group=THERE, content={"text": "hi"})  # not yet
 
     def test_two_messages_are_sent_and_one_is_not_accepted(self):
         self.begin(HERE)
@@ -167,6 +225,29 @@ class MessageTests(GroupCase):
         self.assertEqual([self.state(path) for path in paths], ["sent", "not sent"])
         self.assertEqual(self.content(paths[1])["reason"], "too long")
         self.assertEqual((self.texts(), len(self.sent)), ((["one", "two"], None), 2))
+
+    def test_the_group_chat_says_what_happened(self):
+        self.begin()
+        for happen, kind, path in ((self.is_in, "joined", G), (lambda: self.comes(ADA, "hi"), "message", G + "/1"),
+                                   (lambda: self.became(SENT, self.say("one")), "sent", G + "/2"),
+                                   (lambda: self.became(NOT_SENT, self.say("two"), "no"), "not sent", G + "/3"),
+                                   (lambda: self.became(SENT, self.ask("leave", group=HERE)), "sent", G),
+                                   (lambda: self.is_in(kind=NOT_JOINED), "not joined", G)):
+            with self.subTest(kind, path=path):
+                self.assertEqual(gave(self, "group_chat", happen), [{"kind": kind, "object": path}])
+                self.content(path)
+
+    def test_a_message_that_comes_in_twice_is_created_once(self):
+        self.begin()
+        hi = {"participant": ADA, "content": {"group": HERE, "message": {"text": "hi"}}}
+        self.assertEqual(comes_twice(self, "group_chat", MESSAGE, **hi), G + "/1")
+        self.assertEqual(comes_twice(self, "group_chat", MESSAGE, **hi | {"participant": BOB}), G + "/2")
+        self.comes(ADA, "hi")
+        self.comes(ADA, "hi")
+        self.assertEqual(self.names(G), ["1", "2", "3", "4"])
+        self.is_in(kind=NOT_JOINED)
+        self.external("group_chat", MESSAGE, id="e1", **hi)  # it tells nothing of now
+        self.assertEqual((self.state(), self.names(G)), ("not joined", ["1", "2", "3", "4"]))
 
     def alike(self, *runs):
         """What each run executed, but for the words that are its own, is the same."""
@@ -220,7 +301,10 @@ class MessageTests(GroupCase):
                       exchanged("group_chat", MESSAGE, participant=ADA, content={"text": "hi"}),
                       exchanged("group_chat", MESSAGE, participant=ADA, content={"group": HERE}),
                       exchanged("group_chat", MESSAGE, participant=ADA, content=good | {"message": {"text": 1}}),
-                      exchanged("group_chat", MESSAGE, participant=ADA, content=good | {"group": THERE}),
+                      exchanged("group_chat", MESSAGE, participant=ADA, content=good | {"group": ADA}),
+                      exchanged("group_chat", MESSAGE, participant=ADA, content={"group": THERE, "message": {}}),
+                      exchanged("group_chat", JOINED), exchanged("group_chat", JOINED, content={"group": "g1"}), exchanged("group_chat", NOT_JOINED),
+                      exchanged("group_chat", NOT_JOINED, content={"group": THERE}),  # which was never known
                       exchanged("group_chat", JOIN, content={"group": THERE}), exchanged("group_chat", SENT),
                       exchanged("group_chat", SENT, object=G), exchanged("group_chat", SENT, object=G + "/1"),
                       exchanged("group_chat", SENT, object=G + "/2"), exchanged("group_chat", SENT, object=GROUPS),

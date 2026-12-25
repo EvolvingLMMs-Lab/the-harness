@@ -1,51 +1,42 @@
 """The browser: the pages it opened and its subscriptions, both contained in it.
 
 A page is `/App/browser/<number>`, numbered from 1 in the order they were opened. What is on the web is outside the world and no
-object; a page is what was fetched of it at one time, and is kept. A subscription is `/App/browser/<url>` (`subscription_name`), which is
+object; a page is what was got of it at one time, and is kept. A subscription is `/App/browser/<url>` (`subscription_name`), which is
 never a number, and holds the items its source has had so far.
 
-The programs `open`, `search`, `read`, `subscribe` and `unsubscribe` of the browser are for every object. The functions
-that fetch and search are given by the code that opens the world (`natives_with`); this file has none.
+The programs `open`, `search`, `read`, `subscribe` and `unsubscribe` of the browser are for every object. To open or to
+search creates a page and sends out what is asked for; what was got comes in later, and the page itself writes it down.
 
-External event for the browser: `NEW_ITEM`, the source of the subscription at the path `object` has an item, whose
-`title` and `url` are the content. The browser sends out nothing.
+The browser sends out `OPEN`, with the content `{"url": text}`, and `SEARCH`, with `{"query": text}`; `object` is the page.
+External events for it: `OPENED`, the page that `object` names was got, with the content `{"title": text or None, "text": text}`,
+or for a search `{"results": [{"title": text, "url": text, "text": text}, ...]}`; `NOT_OPENED`, it was not, with
+`{"reason": text}`; and `NEW_ITEM`, the source of the subscription that `object` names has an item, whose `title` and `url`
+are the content.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from functools import partial
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only
-from harness_agent.world.backends import Native
+from harness_agent.app.exchange import exchanged
 
 NAME = "browser"
+OPEN = "open"
+SEARCH = "search"
+OPENED = "opened"
+NOT_OPENED = "not opened"
 NEW_ITEM = "new item"
 
-# The states of a page.
-FETCHED = "fetched"
-FAILED = "failed"  # nothing was got; the page has the reason
+# The states of a page, besides `OPENED` and `NOT_OPENED`.
+OPENING = "opening"
+SEARCHING = "searching"  # and then, as a page that is opened, `OPENED` or `NOT_OPENED`, which has the reason
 
-BEGINNING = 2_000  # characters of a page that opening it gives
 READ = 10_000  # characters at once, if the reader does not say
 READ_AT_MOST = 50_000
 LISTED = 20  # pages or items at once, if the reader does not say
 LISTED_AT_MOST = 100
-
-Fetch = Callable[[str], tuple[str, str]]
-Search = Callable[[str], list[dict[str, Any]]]
-
-
-def natives_with(fetch: Fetch | None = None, search: Search | None = None) -> dict[str, Native]:
-    """The native programs that reach outside the world, for `ObjectStore(file, natives() | natives_with(...))`.
-
-    `fetch(url)` gives the title and the text of what is there. `search(query)` gives the results, each named fields
-    with `title`, `url` and `text`. Either raises what went wrong. Without one, the program that needs it fails. The
-    world is held while they are at work, so they should take a limited time.
-    """
-    return {"browser.open": partial(_open, fetch), "browser.search": partial(_search, search)}
 
 
 def subscription_name(url: Any) -> str:
@@ -63,8 +54,10 @@ def _browser(app: str) -> dict[str, Any]:
         receive=(native("browser.receive"), only(app)))
 
 
-def _page(fields: dict[str, Any]) -> dict[str, Any]:
-    return fields | having(read=(native("browser.page.read"), ANYONE), describe=(native("browser.page.describe"), ANYONE))
+def _page(fields: dict[str, Any], browser: str) -> dict[str, Any]:
+    return fields | having(
+        read=(native("browser.page.read"), ANYONE), describe=(native("browser.page.describe"), ANYONE),
+        settle=(native("browser.page.settle"), only(browser)))
 
 
 def _subscription(url: str, browser: str) -> dict[str, Any]:
@@ -75,37 +68,24 @@ def _subscription(url: str, browser: str) -> dict[str, Any]:
 # Programs of the browser.
 
 
-def _open(fetch: Fetch | None, me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Open a `url`. Gives the path of the page and its beginning, as `_read_page` does."""
-    url = _text(arguments, "url")
-    if fetch is None:
-        raise ValueError("this browser was given nothing to fetch pages with")
-
-    def got() -> dict[str, Any]:
-        title, text = fetch(url)
-        return {"title": title, "text": text}
-
-    return _open_page(me, {"url": url}, {"title": None, "text": ""}, got)
+def _open(me: Any, arguments: dict[str, Any]) -> str:
+    """Open a `url`. Gives the path of the page, which has nothing on it yet."""
+    return _open_page(me, OPEN, {"url": _text(arguments, "url")}, {"title": None, "text": "", "state": OPENING})
 
 
-def _search(search: Search | None, me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Search for a `query`. Gives the path of a page with the `results` and its beginning."""
-    query = _text(arguments, "query")
-    if search is None:
-        raise ValueError("this browser was given nothing to search with")
-    return _open_page(me, {"query": query}, {"results": []}, lambda: {"results": search(query)})
+def _search(me: Any, arguments: dict[str, Any]) -> str:
+    """Search for a `query`. Gives the path of the page the results will be on."""
+    return _open_page(me, SEARCH, {"query": _text(arguments, "query")}, {"results": [], "state": SEARCHING})
 
 
-def _open_page(me: Any, asked: dict[str, str], nothing: dict[str, Any], get: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    try:
-        got = get() | {"state": FETCHED}
-    except Exception as err:
-        got = nothing | {"state": FAILED, "reason": str(err) or type(err).__name__}
+def _open_page(me: Any, kind: str, asked: dict[str, str], nothing: dict[str, Any]) -> str:
     own = me.content()
     number = own["pages"] + 1
     me.change(own | {"pages": number})
-    me.create(str(number), _page(asked | got | {"time": me.time()}))
-    return {"page": me.path(str(number))} | me.call(str(number), "read", {"limit": BEGINNING})
+    me.create(str(number), _page(asked | nothing | {"time": me.time()}, me.id()))
+    path = me.path(str(number))
+    me.send(exchanged(NAME, kind, content=asked, object=path))
+    return path
 
 
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -142,11 +122,17 @@ def _unsubscribe(me: Any, arguments: dict[str, Any]) -> None:
     me.change(own | {"subscriptions": [other for other in own["subscriptions"] if other != url]})
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
-    if value["kind"] != NEW_ITEM:
-        raise ValueError(f"nothing of the kind {value['kind']!r} happens to the browser")
-    me.call(_contained(me, value["object"]), "receive", value["content"])
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the page or the subscription."""
+    kind = value["kind"]
+    if kind not in (OPENED, NOT_OPENED, NEW_ITEM):
+        raise ValueError(f"nothing of the kind {kind!r} happens to the browser")
+    path = _contained(me, value["object"])
+    if kind == NEW_ITEM:
+        me.call(path, "receive", value["content"])
+    else:
+        me.call(path, "settle", {"state": kind, "content": value["content"]})
+    return {"kind": kind, "object": path}
 
 
 def _contained(me: Any, given: Any) -> str:
@@ -160,8 +146,8 @@ def _contained(me: Any, given: Any) -> str:
 
 
 def _describe_page(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    """What page it is, without what is on it: `url` and `title`, or the `query` that was searched for; the `time` it was
-    fetched, the `state`, and for one that failed the `reason`."""
+    """What page it is, without what is on it: `url` and `title`, or the `query` that was searched for; the `state` and the `time`
+    since when it is so, and for one that was not opened the `reason`."""
     return {name: value for name, value in me.content().items()
             if name in ("url", "title", "query", "time", "state", "reason")}
 
@@ -178,6 +164,29 @@ def _read_page(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     end = start + limit
     return _describe_page(me, {}) | {what: own[what][start:end], "length": len(own[what]),
                                      "next": end if end < len(own[what]) else None}
+
+
+def _settle(me: Any, arguments: dict[str, Any]) -> None:
+    """Write down what was got, or why nothing was."""
+    own, content = me.content(), arguments["content"]
+    if own["state"] not in (OPENING, SEARCHING):
+        raise ValueError(f"the page is not being opened: it is {own['state']}")
+    if arguments["state"] == NOT_OPENED:
+        got = {"reason": _text(content, "reason")}
+    elif own["state"] == SEARCHING:
+        got = {"results": [_result(one) for one in content["results"]]}
+    else:
+        got = {"title": content["title"], "text": content["text"]}
+        if not isinstance(got["title"], (str, type(None))) or not isinstance(got["text"], str):
+            raise ValueError("a page has a text, and a title or None")
+    me.change(own | got | {"state": arguments["state"], "time": me.time()})
+
+
+def _result(given: Any) -> dict[str, str]:
+    found = {name: given[name] for name in ("title", "url", "text")}
+    if not all(isinstance(value, str) for value in found.values()):
+        raise ValueError("the title, the url and the text of a result are text")
+    return found
 
 
 # Programs of a subscription.
@@ -229,13 +238,16 @@ def _last(count: int, arguments: dict[str, Any]) -> tuple[range, int | None]:
     return range(first, end), first if first > 1 else None
 
 
-BROWSER = Component(NAME, _browser, "receive", natives_with() | {
+BROWSER = Component(NAME, _browser, "receive", {
+    "browser.open": _open,
+    "browser.search": _search,
     "browser.read": _read,
     "browser.subscribe": _subscribe,
     "browser.unsubscribe": _unsubscribe,
     "browser.receive": _receive,
     "browser.page.describe": _describe_page,
     "browser.page.read": _read_page,
+    "browser.page.settle": _settle,
     "browser.subscription.read": _read_subscription,
     "browser.subscription.receive": _receive_item,
 })
