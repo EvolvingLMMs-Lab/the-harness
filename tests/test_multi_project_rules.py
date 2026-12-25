@@ -75,20 +75,14 @@ class WorkspaceRulesTests(unittest.TestCase):
         self.assertEqual((proj_b / "AGENTS.md").read_text(encoding="utf-8"), "# Updated Beta\n")
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha rules\n")
 
-    def test_rejects_what_is_not_connected_and_symlink_escape_on_write(self):
+    def test_rejects_what_is_not_connected(self):
         from harness_app import host as app_host
 
-        proj_a = self.root / "alpha"
-        proj_b = self.root / "beta"
-        outside = self.root / "outside.md"
+        proj_a, proj_b = self.root / "alpha", self.root / "beta"
         proj_a.mkdir()
         proj_b.mkdir()
-        outside.write_text("original\n", encoding="utf-8")
         (proj_a / "AGENTS.md").write_text("# Alpha\n", encoding="utf-8")
-        (proj_b / "AGENTS.md").symlink_to(outside)
-
         srv = self._make_server(proj_a=proj_a, proj_b=proj_b)
-
         with self.assertRaisesRegex(ValueError, "no connected folder"):
             app_host.rules(srv, {
                 "identity": "default",
@@ -99,6 +93,17 @@ class WorkspaceRulesTests(unittest.TestCase):
             })
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha\n")
 
+    def test_rejects_a_symlink_out_of_the_folder(self):
+        from harness_app import host as app_host
+
+        folder, outside = self.root / "beta", self.root / "outside.md"
+        folder.mkdir()
+        outside.write_text("original\n", encoding="utf-8")
+        try:
+            (folder / "AGENTS.md").symlink_to(outside)
+        except OSError:
+            self.skipTest("this user may not create symlinks")
+        srv = self._make_server(proj_a=self.root, proj_b=folder)
         with self.assertRaisesRegex(ValueError, "outside the folder"):
             app_host.rules(srv, {
                 "identity": "default",

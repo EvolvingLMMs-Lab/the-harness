@@ -273,8 +273,11 @@ export function draw(app, { anchorPrepend = false } = {}) {
     if (!first && !anchorPrepend && feed.scrollHeight > feed.clientHeight && distance(feed) >= NEAR) {
         follow = false
     }
+    const command = document.activeElement?.closest?.('.pg-feed [data-command]')?.dataset.command
     const { changed, grew } = reconcileFeed(feed, html, { prepend: anchorPrepend && !first })
     if (changed) {
+        // the row of a command is drawn anew when something becomes of it, and the keyboard stays on it
+        if (command && !feed.contains(document.activeElement)) feed.querySelector(`[data-command="${command}"] button`)?.focus({ preventScroll: true })
         if (!first && !anchorPrepend && !follow && (hasNewMessage || (grew && pending.length > 0))) unseen = true
         if (findOpen()) refind()
     }

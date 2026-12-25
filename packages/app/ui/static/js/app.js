@@ -427,19 +427,13 @@ async function readOutput(path, number) {
     const got = await agent.workspace(app.identity.id, path, { number }, { signal: identitySignal() })
     if (epoch !== identityEpoch || !known()) return
     app.opened[path][number] = got ? got.command : { problem: (failed.get('/api/agent/workspaces') || {}).error || tt('无法加载输出', 'Could not load output') }
-    drawKeeping(number)
+    if (app.view === 'chat' && app.chat === path) drawChat()
 }
 function toggleCommand(number) {
     const path = app.chat, opened = app.opened[path] = app.opened[path] || {}
     if (opened[number]) delete opened[number]
     else { opened[number] = {}; readOutput(path, number) }
-    drawKeeping(number)
-}
-// Its row is drawn anew, and the keyboard stays on it.
-function drawKeeping(number) {
-    const row = `[data-command="${number}"]`, focused = document.activeElement?.closest?.(row)
     drawChat()
-    if (focused) $(`${row} button`)?.focus({ preventScroll: true })
 }
 
 const STREAM_DRAW_MIN_MS = 40

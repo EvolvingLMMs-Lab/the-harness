@@ -58,7 +58,7 @@ try {
         identity: { id: 'deepseek', name: 'DeepSeek' },
         chat: 'main',
         chats: [{ chat: 'main', kind: 'main', title: 'Main conversation' }],
-        life: { places: [], busy: [], stopping: [] },
+        life: { busy: [], stopping: [] },
         records: { main: allRecords.slice(80) }, // initial latest 40 records (seq 81..120)
         pending: {},
         handoff: {},

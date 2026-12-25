@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, str(helpers.ROOT / "packages" / "app"))
 
+from harness.sdk import Problem  # noqa: E402
 from harness_app import cli, host  # noqa: E402
 
 
@@ -95,6 +96,8 @@ class AppHostTests(TestCase):
         self.assertIn("+    return []", changed["files"][0]["diff"])
         self.assertEqual([f["name"] for f in host.place_tree(server, {"identity": "default", "workspace": "/App/terminal/connected"})["entries"]], ["parser.py"])
         self.assertIsNone(host.place_tree(server, {"identity": "default", "workspace": "/App/terminal/disconnected"})["folder"])
+        with self.assertRaisesRegex(Problem, "disconnected"):  # a terminal there does not open somewhere else instead
+            host.terminal(server, {"action": "open", "identity": "default", "workspace": "/App/terminal/disconnected"})
 
     def test_harness_app_prints_the_address_and_opens_no_browser(self):
         fake = SimpleNamespace(page=lambda: "http://127.0.0.1:8780/?token=key")
