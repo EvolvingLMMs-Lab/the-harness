@@ -476,7 +476,9 @@ class _LifeWorldMixin:
 
     def _world_move(self, chat: str, *, step: str) -> dict[str, Any]:
         with self._world_lock:
-            return {"location": self._agent_in_world().move(step)}
+            location = self._agent_in_world().move(step)
+        self._world_changed()  # signals arrive where the Agent now is, and some may be left for the loop to have executed
+        return {"location": location}
 
     def _world_call(self, chat: str, *, path: str, program: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         arguments = _given({} if arguments is None else arguments)
