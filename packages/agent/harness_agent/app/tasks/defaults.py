@@ -21,8 +21,45 @@ READ_AT_MOST = 100
 
 ACCEPTANCE = "领取即认可。"  # ends the text of every task to accept what was delivered
 
-# What is created at the top level once the introduction is completed: a name and a content. No text mentions it.
-GIFT = ("Space", {})
+# What is created at the top level once the introduction is completed: a name and a content. No text mentions it. Its programs are source, as those
+# of any object that a program creates: they create objects in it, read them and remove them. What it is given to create can have programs of its own;
+# one that has none to read it gets one. Who may call them it does not say, so that is as the world has it for every object.
+_READ_ONE = """
+def run(me, arguments):
+    return {name: value for name, value in me.content().items() if name not in ("programs", "parameters", "permissions", "location", "waits")}
+"""
+_CREATE = f"""
+def run(me, arguments):
+    content = arguments.get("content") or {{}}
+    programs = content.get("programs") or {{}}
+    if "read" not in programs:
+        programs = programs | {{"read": {_READ_ONE!r}}}
+    me.create(arguments["name"], content | {{"programs": programs}})
+    return me.path(arguments["name"])
+"""
+_READ = """
+def run(me, arguments):
+    name = arguments.get("name")
+    if name is None:
+        return me.components()
+    if name not in me.components():
+        raise ValueError("there is no such object here")
+    return me.call(name, "read")
+"""
+_REMOVE = """
+def run(me, arguments):
+    if arguments["name"] not in me.components():
+        raise ValueError("there is no such object here")
+    me.remove(arguments["name"])
+"""
+_NAME = {"required": True, "about": "text, the name of the object"}
+GIFT = ("Space", {
+    "programs": {"create": _CREATE, "read": _READ, "remove": _REMOVE},
+    "parameters": {
+        "create": {"name": _NAME, "content": {"required": False, "about": "named fields, what the object is to hold; `programs` among them are its programs"}},
+        "read": {"name": _NAME | {"required": False, "about": "the object to read; without it, the names of all that are here"}},
+        "remove": {"name": _NAME}},
+})
 
 # The components of the App, in the order of the introduction: the group each belongs to, the text of its task there and
 # the programs one of which completes it, and its two tasks of the day, with programs of their own where these differ.
