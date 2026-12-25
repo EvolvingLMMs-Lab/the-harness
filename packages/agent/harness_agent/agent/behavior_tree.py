@@ -1,14 +1,18 @@
 """The behavior tree: an object that the Agent contains. It contains one node, the root, and each Selector, Sequence and Parallel contains
 its nodes. A node is named by a number that says nothing about the order.
 
-The tree has programs to `add` a node and to `read` the nodes. None removes a node or changes one. How the tree is walked is in `tick`."""
+The tree has programs to `add` a node and to `read` the nodes; by `grow` a node is added at the end of a wake (`growth`). None removes a node. A
+node has programs that change its own thresholds, all steps of the Agent. How the tree is walked is in `tick`."""
 
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
+from itertools import count
 from typing import Any
 
 from harness_agent.agent import nodes, thresholds
+from harness_agent.agent.callers import only_in
 from harness_agent.app.component import having, native, only, takes
 
 NAME = "behavior_tree"
@@ -16,25 +20,28 @@ NAME = "behavior_tree"
 _NODE = {
     "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", what caused the '
                  'tick, or {"what", "object"} with what "signal received", "signal that arrived", "external event <component>/<kind>", '
-                 '"clock event", "clock" or "remaining quota" and the path of the object it is about; the direction is "not below" or "not '
+                 '"strongest signal received", "clock event", "clock" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
+                 'the path of the object that contains it, and "cause": true if it has to be what caused the tick; the direction is "not below" or "not '
                  'above"; the threshold is a number, from 0 to 100 but for the clock',
     "action": 'of a leaf: {"kind": "call", "path", "program", "arguments"}, {"kind": "wake", "before": [{"path", "program", "arguments"}, '
               '...]} or {"kind": "nothing"}',
     "children": "of the others: the nodes it contains, each with its kind, condition, and action or children",
     "under": "the path of the Selector, Sequence or Parallel to add it to; the root if not given",
-    "position": "how many nodes there are to come before it; if not given it is the last, in a Selector before those that wake the model",
+    "position": "how many nodes there are to come before it; if not given it is the last, but in a Selector whose last node wakes the model it is "
+                "before that one, and before all that do so if it does not",
 }
 
 
 def content(agent: str) -> dict[str, Any]:
     """The content of the tree, from the id of the Agent."""
-    return having(add=(native("Agent.behavior_tree.add"), only(agent)), read=(native("Agent.behavior_tree.read"), only(agent)))
+    return having(add=(native("Agent.behavior_tree.add"), only(agent)), read=(native("Agent.behavior_tree.read"), only(agent)),
+                  grow=(native("Agent.behavior_tree.grow"), only(agent)))
 
 
-def initial() -> dict[str, Any]:
-    """The root at the beginning, with whole nodes as its children: a Selector with one node, which wakes the model for whatever caused
-    the tick."""
-    threshold = thresholds.initial(None, thresholds.NOT_BELOW)
+def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
+    """The root at the beginning, with whole nodes as its children: a Selector with one node, which wakes the model for whatever caused the
+    tick. `drawn` gives the number of the world for a name."""
+    threshold = thresholds.initial(None, thresholds.NOT_BELOW, drawn(f"{NAME}/1/1"))
     writes = [{"path": "/Agent", "program": program, "arguments": {}} for program in ("write_facts", "write_cause")]
     return {"kind": nodes.SELECTOR, "condition": [], "children": [
         {"kind": nodes.LEAF, "condition": [{"item": nodes.CAUSE, "direction": thresholds.NOT_BELOW, "threshold": threshold}],
@@ -54,17 +61,18 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
     if under is None or not under.startswith(here + "/"):
         raise ValueError("the behavior tree contains no such node")
     depth = under.count("/") - here.count("/")
-    node = nodes.checked(given, me.path, me.path(".."), depth + 1)
+    number, numbers = me.execution()["number"], count()
+    node = nodes.checked(given, me.path, me.path(".."), lambda: me.drawn(f"{number} {next(numbers)}"), depth + 1)
     place = me.call(under, "read")
     if place["kind"] == nodes.LEAF:
         raise ValueError("a leaf contains no nodes")
-    waking = [nodes.wakes(me.call(f"{under}/{name}", "read")) for name in place["children"]]
-    selects, wakes = place["kind"] == nodes.SELECTOR, nodes.wakes(node)
+    children = [me.call(f"{under}/{name}", "read") for name in place["children"]]
+    selects = place["kind"] == nodes.SELECTOR
     if position is None:
-        position = waking.index(True) if selects and not wakes and True in waking else len(waking)
-    if type(position) is not int or not 0 <= position <= len(waking):
-        raise ValueError(f"the position is a number from 0 to {len(waking)}")
-    if selects and not nodes.in_order([*waking[:position], wakes, *waking[position:]]):
+        position = before_the_last(children, node) if selects else len(children)
+    if type(position) is not int or not 0 <= position <= len(children):
+        raise ValueError(f"the position is a number from 0 to {len(children)}")
+    if selects and not (nodes.in_order([*children[:position], node, *children[position:]]) and (position < len(children) or not nodes.wakes(children[-1]))):
         raise ValueError(nodes.LAST)
     added = None
     ahead = deque([(under, node, position)])
@@ -72,15 +80,42 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
         under, node, position = ahead.popleft()
         children = node.get("children", [])
         kept = node | {"children": []} if "children" in node else node
-        path = f"{under}/{me.call(under, 'insert', {'content': nodes.content(kept, me.id()), 'position': position})}"
+        path = _insert_in(me, under, kept, position)
         added = added or path
         ahead += [(path, child, number) for number, child in enumerate(children)]
     return added
 
 
+def before_the_last(children: list[dict[str, Any]], node: dict[str, Any]) -> int:
+    """Where in a Selector a node comes, if nothing else is said: the last node that wakes the model stays the last, and a node that does not
+    wake it comes before all that do."""
+    waking = [nodes.wakes(child) for child in children]
+    if not waking or not waking[-1]:
+        return len(waking)
+    return len(waking) - 1 if nodes.wakes(node) else waking.index(True)
+
+
+def _insert_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
+    content = nodes.content(node, me.id(), me.id(".."), me.time())
+    return f"{under}/{me.call(under, 'insert', {'content': content, 'position': position})}"
+
+
+def _grow(me: Any, arguments: dict[str, Any]) -> str | None:
+    """Add a leaf to the root before the last node, and give its path. `beside` has the names of the nodes there were when it was found that
+    none handles the situation. If there are others now, this adds nothing and gives None."""
+    only_in(me, me.id(".."), nodes.CONCLUDE)
+    root = me.components()[0]
+    names = me.call(root, "read")["children"]
+    if names != arguments["beside"]:
+        return None
+    children = [me.call(f"{root}/{name}", "read") for name in names]
+    return _insert_in(me, me.path(root), arguments["node"], before_the_last(children, arguments["node"]))
+
+
 @takes(optional={"node": "the path of a node, for only this one and those it contains"})
 def _read(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
-    """The nodes in the order they are walked, each with its path as `node` and its fields; `children` are names."""
+    """The nodes in the order they are walked, each with its path as `node` and its fields; `children` are names. The thresholds are as they are
+    now: they change by themselves."""
     here = me.path()
     start = me.path(arguments["node"]) if "node" in arguments else f"{here}/{me.components()[0]}"
     if start is None or not start.startswith(here + "/"):
@@ -100,6 +135,8 @@ def _read(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
 def _insert(me: Any, arguments: dict[str, Any]) -> str:
     """Create a node in this one. Gives its name."""
     own = me.content()
+    if own["kind"] == nodes.LEAF:
+        raise ValueError("a leaf contains no nodes")
     name = str(max(map(int, own["children"]), default=0) + 1)
     children = list(own["children"])
     children.insert(arguments["position"], name)
@@ -113,9 +150,48 @@ def _read_node(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     return nodes.fields(me.content())
 
 
+def _agent(me: Any) -> str:
+    """The id of the Agent that contains this node. It is an object of the top level."""
+    return me.id("/" + me.path().split("/")[1])
+
+
+def _change_thresholds(me: Any, change: Callable[..., Any], **more: Any) -> list[dict[str, Any]]:
+    """Have an operation of `thresholds` applied to each threshold of this node. Reading, computing and writing are one step. Gives the
+    condition as it was."""
+    own = me.content()
+    condition = [judgment | {"threshold": change(judgment["threshold"], *nodes.kind_of(judgment))} for judgment in own["condition"]]
+    me.change(own | {"condition": condition} | more)
+    return own["condition"]
+
+
+def _trigger(me: Any, _arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    """This node is triggered. Gives its condition as it was then. By the argument, the path of the `record`, the records of this node are
+    found (`memory`)."""
+    only_in(me, _agent(me), nodes.TRIGGER)
+    return _change_thresholds(me, thresholds.triggered)
+
+
+def _settle(me: Any, arguments: dict[str, Any]) -> None:
+    """A wake that this node began has ended, and the model was `due` to be woken or was not."""
+    only_in(me, _agent(me), nodes.CONCLUDE)
+    _change_thresholds(me, lambda threshold, what, direction: thresholds.after_wake(threshold, what, direction, arguments["due"]))
+
+
+def _pass_time(me: Any, arguments: dict[str, Any]) -> None:
+    """Compute the thresholds up to a `time`, in one go from when that was done last."""
+    only_in(me, _agent(me), nodes.MEASURE)
+    seconds = arguments["time"] - me.content()["computed_until"]
+    if seconds > 0:
+        _change_thresholds(me, lambda threshold, what, direction: thresholds.passed(threshold, what, direction, seconds), computed_until=arguments["time"])
+
+
 NATIVES = {
     "Agent.behavior_tree.add": _add,
     "Agent.behavior_tree.read": _read,
+    "Agent.behavior_tree.grow": _grow,
     "Agent.behavior_tree.node.insert": _insert,
     "Agent.behavior_tree.node.read": _read_node,
+    "Agent.behavior_tree.node.trigger": _trigger,
+    "Agent.behavior_tree.node.settle": _settle,
+    "Agent.behavior_tree.node.pass_time": _pass_time,
 }

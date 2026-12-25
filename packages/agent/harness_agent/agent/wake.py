@@ -40,22 +40,29 @@ INTERRUPTED = "interrupted"  # the world was closed before the end
 @dataclass(eq=False)
 class Wake:
     """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `changed` the paths of the
-    objects whose content changed by them, or that were created or removed. `tick` has the situation and the nodes that were triggered."""
+    objects whose content changed by them, or that were created or removed. `tick` has the situation and the nodes that were triggered. `made` has the same calls with their
+    paths from the top level, for the record. When it has ended with `DONE`, `grown` is the path of the node that grew from it, None if
+    another node handles the situation, and `due` whether the model was due to be woken."""
 
     tick: Tick
     node: str  # the path of the node that began it
+    record: str  # the path of the record of the trigger
+    condition: list[dict[str, Any]]  # of that node, as it was when it was triggered
     execution: UnfinishedExecution | None = None
     model_execution: ModelExecution | None = None  # the present or the last one, for `Model.stop`
     begun: bool = False
     calls: list[dict[str, Any]] = field(default_factory=list)
+    made: list[dict[str, Any]] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
+    grown: str | None = None
+    due: bool | None = None
     ended: str | None = None
     reason: str | None = None
 
     def told(self) -> dict[str, Any]:
         """The result of the execution, which stays in its record."""
         return {"tick": self.tick.number, "node": self.node, "ended": self.ended, "reason": self.reason, "calls": self.calls,
-                "changed": self.changed}
+                "changed": self.changed, "grown": self.grown, "due": self.due}
 
 
 def given(value: Any) -> Any:

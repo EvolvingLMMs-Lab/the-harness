@@ -5,8 +5,8 @@ leaf returns. A Selector goes through its nodes in their order and returns what 
 it. A Sequence returns what the first returns that does not succeed; if all succeed, so does it. A Parallel walks all of its nodes: it fails
 if one of them does, else it is running if one of them is, and else it succeeds.
 
-All conditions of a tick are judged by one situation, which is measured when it begins. A node that is added meanwhile is there for the
-next one."""
+All conditions of a tick are judged by one situation, which is measured when it begins, and with the thresholds as they are then. What
+the tick does to the thresholds, and a node that is added meanwhile, is there for the next one."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ class Node:
     condition: list[dict[str, Any]]
     action: dict[str, Any] | None
     children: tuple[Node, ...]
+    computed_until: float = 0.0
 
     def each(self) -> Iterator[Node]:
         yield self
@@ -62,13 +63,13 @@ class Tick:
 
 def read_tree(world: World, tree: WorldObject) -> Node:
     """The nodes as they are now. Reading executes nothing."""
-    def read(obj: WorldObject) -> Node:
-        node = nodes.fields(world.content(obj))
-        return Node(world.path(obj), node["kind"], node["condition"], node.get("action"),
-                    tuple(read(world.resolve(name, obj)) for name in node.get("children", ())))
+    def read(obj: WorldObject, path: str) -> Node:
+        node = world.content(obj)
+        return Node(path, node["kind"], node["condition"], node.get("action"),
+                    tuple(read(world.resolve(name, obj), f"{path}/{name}") for name in node.get("children", ())), node["computed_until"])
 
     [(_, root)] = world.components(tree)
-    return read(root)
+    return read(root, world.path(root))
 
 
 def signals_asked_for(root: Node) -> list[str]:
@@ -77,17 +78,22 @@ def signals_asked_for(root: Node) -> list[str]:
     return list(dict.fromkeys(item["object"] for item in asked if item != nodes.CAUSE and item["what"] == RECEIVED))
 
 
-def walk(node: Node, situation: dict[str, Any], act: Callable[[Node], str]) -> str:
-    """What a node returns. `act` does the action of a leaf and gives what came of it."""
+def walk(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callable[[], str] | None], str]) -> str:
+    """What a node returns. `trigger` is given each node whose condition holds, and gives what comes of it: of a leaf it does the action; for
+    another it is also given what walks the nodes in it. One of these without a condition is not triggered, it is only gone through."""
     if not nodes.holds(node.condition, situation):
         return FAILURE
     if node.kind == nodes.LEAF:
-        return act(node)
+        return trigger(node, None)
+    return trigger(node, lambda: _walk_inside(node, situation, trigger)) if node.condition else _walk_inside(node, situation, trigger)
+
+
+def _walk_inside(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callable[[], str] | None], str]) -> str:
     if node.kind == nodes.PARALLEL:
-        results = [walk(child, situation, act) for child in node.children]
+        results = [walk(child, situation, trigger) for child in node.children]
         return next((result for result in (FAILURE, RUNNING) if result in results), SUCCESS)
     goes_on = FAILURE if node.kind == nodes.SELECTOR else SUCCESS
     for child in node.children:
-        if (result := walk(child, situation, act)) != goes_on:
+        if (result := walk(child, situation, trigger)) != goes_on:
             return result
     return goes_on
