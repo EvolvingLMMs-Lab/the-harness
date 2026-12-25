@@ -81,13 +81,12 @@ class FeedsCase(LifeWorldCase):
         self.quiet(life)
 
     def quiet(self, life):
-        calm = 0
-        for _ in range(400):
-            calm = calm + 1 if life.inbox.empty() and not life.executing() and not life.feeds._looking else 0
-            if calm == 6:
-                return
-            time.sleep(0.05)
-        self.fail("it does not settle")
+        """It is settled, and nobody looks at a source."""
+        def still():
+            self.settled(life)
+            return not life.feeds._looking
+
+        self.assertTrue(until(still, 60))
 
 
 class SubscribingTests(FeedsCase):

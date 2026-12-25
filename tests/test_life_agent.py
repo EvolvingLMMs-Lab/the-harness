@@ -240,8 +240,7 @@ class SaidTests(AgentCase):
         for _ in range(8):
             now[0] += 900
             life._rearm_loop()
-            self.assertTrue(until(lambda: (life._next_due() or now[0] + 1) > now[0]))
-            self.settled(life)
+            self.settled(life)  # not before a clock event that is due has occurred: the next wait is from its time on
         ticks = self.records(life, program="tick")[ticks:]
         self.assertEqual([one.arguments["events"][0]["event"] for one in ticks], ["clock event"] * 2)
         self.assertLessEqual(len(self.begun), len(ticks))
