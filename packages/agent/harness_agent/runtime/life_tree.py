@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from datetime import date as Date, datetime, timezone
 import fnmatch
 import json
@@ -63,12 +62,12 @@ class _LifeTreeMixin:
             self._boot_upgrade_report = None
 
     def _record_precursor(self, node_name: str, event_kind: str, chat: str, now: float) -> None:
-        """Record a recent non-wake precursor node firing for causal credit propagation."""
+        """Record a recent non-wake precursor node firing: what may have led to a later wake."""
         clean_node = str(node_name or "").strip()
         if not clean_node:
             return
         # Posture/silence leaves (`body` / `nothing`) change nothing outside: they cannot cause a
-        # later wake, so they never enter the causal chain (no credit, no blame by association).
+        # later wake, so they are never recorded.
         dyn = getattr(getattr(self, "tree", None), "dynamics", None)
         if clean_node in (getattr(dyn, "passive_nodes", None) or ()):
             return
@@ -228,10 +227,8 @@ class _LifeTreeMixin:
     _SITUATION_CLOCK_RESOLUTION = 0.05
 
     def _loop_look(self) -> None:
-        """One look at time: settle wakes already answered or past deadline, then `_tick`."""
+        """One look at time."""
         self._loop_external_pending.clear()
-        if self._has_due_settlement(self.clock()):
-            self._settle_due_now()
         self._tick()
 
     def _watch_external_writes(self) -> None:
@@ -288,8 +285,7 @@ class _LifeTreeMixin:
 
     def _rearm_loop(self) -> None:
         """Re-plan the sleeping loop after state changed off the loop thread (a tool call that
-        added an intention or a calendar block, edited the tree, a wake queued for settlement, a
-        world event from another actor). One pending signal covers a burst."""
+        added an intention or a calendar block, edited the tree). One pending signal covers a burst."""
         if self.closing.is_set() or threading.get_ident() == self._loop_thread_ident:
             return
         if self._loop_rearm_pending.is_set():
@@ -304,15 +300,6 @@ class _LifeTreeMixin:
             finally:
                 self._rearm_loop()
         return call
-
-    def _settle_due_now(self) -> None:
-        """Settle queued wakes whose consequence already arrived instead of waiting for their deadline.
-        Paused or asleep on budget, nothing runs on its own (settling may ask the model)."""
-        if getattr(self, "paused", False) or getattr(self, "asleep_since", None):
-            return
-        settle = getattr(getattr(self, "maintenance", None), "settle_due_wakes", None)
-        if callable(settle):
-            settle(now=self.clock())
 
     def _next_loop_wake_time(self, now: float) -> float | None:
         """Earliest strictly-future instant any time-driven clock comes due, or `None`."""
@@ -514,7 +501,6 @@ class _LifeTreeMixin:
             view = None
         sources = (
             ("flip", lambda: self._next_flip_due(now, view)),
-            ("settlement", lambda: self._next_settlement_due(now)),
             ("intention", lambda: self._next_intention_due(now)),
             ("calendar", lambda: self._next_calendar_due(now)),
             ("cooldown", lambda: self._next_cooldown_due(now)),
@@ -552,19 +538,6 @@ class _LifeTreeMixin:
                     found.append(float(t))
         future = [t for t in found if t > now]
         return min(future) if future else None
-
-    def _next_settlement_due(self, now: float) -> float | None:
-        """Earliest settlement deadline (`maintenance.next_settlement_deadline`, when present)."""
-        fn = getattr(getattr(self, "maintenance", None), "next_settlement_deadline", None)
-        if not callable(fn):
-            return None
-        t = fn()
-        return float(t) if t is not None else None
-
-    def _has_due_settlement(self, now: float) -> bool:
-        """Read-only: a queued wake already has its consequence or passed its deadline."""
-        fn = getattr(getattr(self, "maintenance", None), "has_due_settlement", None)
-        return bool(fn(float(now))) if callable(fn) else False
 
     def _next_intention_due(self, now: float) -> float | None:
         ats = []
@@ -775,17 +748,14 @@ class _LifeTreeMixin:
         *,
         has_substantive_work: bool,
         ended_silently: bool,
-        status: str = "completed",
     ) -> None:
-        """Record an objective settled non-maintenance episode for zero-context blank evaluation.
-        `status="failed"` registers a wake whose turn raised; a job is registered at most once."""
+        """Record an objective settled non-maintenance episode for zero-context blank evaluation."""
         if chat == MAINTENANCE or not hasattr(self, "maintenance"):
             return
         if isinstance(getattr(job, "data", None), dict) and (
             job.data.get("review_only") or job.data.get("dream_only")
         ):
             return
-        is_wake = getattr(job, "kind", "wake") == "wake"
         try:
             primary_ev = next(
                 (e for e in reversed(events or ()) if isinstance(e, dict) and e.get("kind")),
@@ -810,15 +780,6 @@ class _LifeTreeMixin:
                         verbs.append(ev_k)
             ctx_nodes = list((getattr(self, "_last_assembled_context_nodes", None) or {}).get(chat) or ())
             now_ts = float(self.clock())
-            started = getattr(job, "started", None)
-            wake_ts = float(started) if isinstance(started, (int, float)) and started <= now_ts else now_ts
-            jdata = job.data if isinstance(getattr(job, "data", None), dict) else {}
-            wake_version = jdata.get("world_version") if is_wake else None
-            if is_wake and not isinstance(wake_version, int):
-                # Stamp lost (turn resumed after a restart): the version committed at the start
-                # time. A tie on a frozen clock can only make this later, never earlier.
-                wake_version = self._world_version_at(wake_ts)
-            wake_tree = getattr(job, "wake_tree_snapshot", None)
             precursors = [p for p in self._recent_precursors_for(chat, now_ts) if p != branch]
             competing_waiting = sum(
                 len(evs or ())
@@ -837,52 +798,10 @@ class _LifeTreeMixin:
                 context_nodes=ctx_nodes,
                 precursor_nodes=precursors,
                 crowding_cost=crowding_cost,
-                status=status,
                 now=now_ts,
-                world_version=wake_version,
-                wake_ts=wake_ts,
-                wake_tree=wake_tree,
             )
-            job._settlement_registered = True
         except Exception:
             pass
-        if is_wake:
-            # A settlement deadline may now exist (from any chat, not only MAIN): re-plan the loop.
-            rearm = getattr(self, "_rearm_loop", None)
-            if callable(rearm):
-                rearm()
-
-    def _stamp_wake_dispatch(self, job) -> None:
-        """Called the instant a job is taken to run: record the world version and the tree as
-        they are now. Settlement reads this wake's consequences with
-        `trajectory_since(world_version)` (each wake from its own version, never a shared cursor
-        that one settlement could advance past events another has not read) and judges
-        coverability against the tree the wake actually faced, not one grown or pruned later."""
-        data = getattr(job, "data", None)
-        if getattr(job, "kind", None) != "wake" or not isinstance(data, dict) or "world_version" in data:
-            return
-        world = getattr(self, "world", None)
-        try:
-            data["world_version"] = int(world.version) if world is not None else None
-        except Exception:
-            data["world_version"] = None
-        try:
-            # Kept off `job.data` so persisted queues stay small; the settled episode keeps it.
-            job.wake_tree_snapshot = copy.deepcopy(list(self.tree.data.get("nodes") or ()))
-        except Exception:
-            job.wake_tree_snapshot = None
-
-    def _world_version_at(self, ts: float) -> int | None:
-        """Fallback for a wake whose dispatch stamp was lost: the world version committed at
-        `ts`. The place filter matches no event, so the scan copies nothing."""
-        world = getattr(self, "world", None)
-        reader = getattr(world, "trajectory_since", None)
-        if not callable(reader):
-            return None
-        try:
-            return int(reader(0, place=chr(0), until_ts=float(ts))["to_version"])
-        except Exception:
-            return None
 
     def _handle_soft_leaf_execution(
         self,

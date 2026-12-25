@@ -1577,8 +1577,6 @@ class Life(
         try:
             if item[0] == "rearm":
                 self._loop_rearm_pending.clear()
-                if self._has_due_settlement(self.clock()):
-                    self._settle_due_now()
                 return
             if item[0] == "event":
                 self._event(item[1], item[2])
@@ -3779,7 +3777,6 @@ class Life(
                     # Taken and running are one step: a job is never in neither list while it lives.
                     waiting.remove(job)
                     job.started = self.clock()
-                    self._stamp_wake_dispatch(job)
                     self.current[chat] = job
                     self.chats.notify(None if chat == MAINTENANCE else chat)
                     return job
@@ -5162,16 +5159,6 @@ class Life(
                     self._record_owner_trace(chat, job, None, start_seq, error=exc, facts=turn_facts)
                 elif job.kind == "wake" and not is_review_only:
                     self._record_wake_trace(chat, job, events, None, start_seq, error=exc, facts=turn_facts)
-                    if not getattr(job, "_settlement_registered", False):
-                        # A real failure still settles (budget sleep / interruption exit above).
-                        try:
-                            failed_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
-                        except Exception:
-                            failed_rows = []
-                        self._record_settled_turn_episode(
-                            chat, job, events, failed_rows,
-                            has_substantive_work=False, ended_silently=False, status="failed",
-                        )
             raise
         finally:
             if hasattr(session, "_pending_handoff_action_ids"):

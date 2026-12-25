@@ -4,8 +4,7 @@ Every Behavior Tree node `u` carries continuous state evaluated analytically at 
 timestamp `t` with zero polling timers:
 
   1. Slow weight `w(u) in [0.1, 2.0]` (long-term habit reliability):
-     Updated gently from real outcomes (`reinforce`). Momentary fast fatigue never
-     erases a strong slow weight.
+     Set when a branch is solidified. Momentary fast fatigue never erases a strong slow weight.
   2. Fast activation `a(u, t) in [-1.0, 1.0]` and fatigue `f(u, t) in [0.0, 1.5]`:
      Analytically decayed between ticks:
          a(u, t) = a(u, t0) * exp(-(t - t0) / tau_a)
@@ -19,10 +18,9 @@ timestamp `t` with zero polling timers:
   4. Exact O(1) flip clock (`next_threshold_crossing`, `next_selector_crossover`):
      Recursive Rolle bracketing + bisection over finite real exponential polynomials,
      catching arbitrarily narrow rebound windows with zero polling.
-  5. Spontaneous recovery: a slow weight pushed below the neutral baseline by negative
-     outcomes relaxes back analytically, `w(t) = 1 - (1 - w0) * exp(-dt / tau_w)`, so one noisy
-     verdict cannot starve a generic branch forever while repeated evidence still holds it down.
-     Weights above baseline (earned habits) do not decay.
+  5. Spontaneous recovery: a slow weight stored below the neutral baseline relaxes back
+     analytically, `w(t) = 1 - (1 - w0) * exp(-dt / tau_w)`, so it cannot starve a generic branch
+     forever. Weights above baseline do not decay.
   6. Soft refractory period: a node declaring `decorator.refractory = R` gets a fatigue time
      constant chosen so that, from rest, its recovery `1 + tension - gamma*f` climbs back to
      `REFRACTORY_THRESHOLD` after `R` seconds (`tau_for_refractory`). Recovery is measured
@@ -33,8 +31,8 @@ timestamp `t` with zero polling timers:
      deliberately excluded from this gate: it ranks siblings, but a node's own afterglow or a
      partner's lateral excitation must not cut its recovery short (that loop runs away). Open-loop
      tension and the slow weight shift the real re-entry time; the flip clock solves it exactly.
-  7. Causal credit only flows through nodes that act: zero-cost posture/silence nodes
-     (`passive_nodes`) are excluded from precursor credit in `reinforce_chain`.
+  7. Only nodes that act can cause a later wake: zero-cost posture/silence nodes
+     (`passive_nodes`) are never recorded as its precursors.
   8. KKT primal-dual wake-rate homeostasis (one global pair, evaluated in closed form between events):
      the wake rate `lambda(t)` is an exponentially weighted count of wakes (each wake adds
      `1/tau_lambda`, then it decays), and the resource shadow price `mu(t) = gamma(t) - gamma_0 >= 0`
@@ -54,8 +52,7 @@ timestamp `t` with zero polling timers:
      reaches `gamma(t)`; `next_threshold_crossing(node, now=..., threshold=None)` solves `D_b(t) = gamma(t)`
      exactly (exponential polynomial plus a linear term, per `gamma` segment). The marginal cost of
      one more wake rises with both shadow price `mu` and load `lambda / lambda_cap`:
-         u = mu / mu_0 + lambda / lambda_cap,   c(lambda, mu) = c_min + (c_max - c_min) * u / (1 + u)
-     and the single reward of a settled wake is `r = y - c(lambda, mu)`.
+         u = mu / mu_0 + lambda / lambda_cap,   c(lambda, mu) = c_min + (c_max - c_min) * u / (1 + u).
 
 Runtime state persists strictly OUTSIDE `<identity>/tree/.git/` in
 `<identity>/tree-dynamics.json`, keeping the native Git working tree 100% clean.
@@ -1332,15 +1329,6 @@ class CognitiveDynamics:
         with self._lock:
             return max(0.0, self._eq_values_unlocked(now)[1] - self.threshold_min)
 
-    def marginal_cost(self, now: float) -> float:
-        """`c(lambda(now), mu(now))`, strictly increasing in load and shadow price, inside `(0, 1)`."""
-        return float(self.equilibrium_state(now)["cost"])
-
-    def net_reward(self, y_k: int, *, now: float) -> float:
-        """The single reward of a settled wake: `r_k = y_k - c(lambda(now), mu(now))`.
-        `y_k = 0` is always negative and `y_k = 1` always positive because `c` lies in `(0, 1)`."""
-        return float(bool(y_k)) - self.marginal_cost(now)
-
     def equilibrium_state(self, now: float) -> dict[str, Any]:
         """Read-only closed-form KKT state at `now`."""
         with self._lock:
@@ -1483,128 +1471,6 @@ class CognitiveDynamics:
             if persist:
                 self.persist(now=now)
             return spread_effects
-
-    def reinforce(
-        self,
-        node_name: str,
-        *,
-        reward: float,
-        now: float,
-        learning_rate: float = 0.08,
-        fatigue_delta: float = 0.0,
-        persist: bool = True,
-    ) -> float:
-        """Slow-timescale weight update from real outcome (+1 good, -1 bad/wasted)."""
-        with self._lock:
-            st = self._materialize_unlocked(node_name, now)
-            r = _clamp(reward, -1.0, 1.0)
-            st.slow_weight = _clamp(st.slow_weight + learning_rate * r, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
-            if r > 0.0:
-                st.fatigue = _clamp(st.fatigue - 0.10 * r, 0.0, 1.5)
-            elif r < 0.0:
-                st.fast_activation = _clamp(st.fast_activation + 0.25 * r, -1.0, 1.0)
-                if fatigue_delta > 0.0:
-                    st.fatigue = _clamp(st.fatigue + float(fatigue_delta), 0.0, 1.5)
-            if persist:
-                self.persist(now=now)
-            return round(st.slow_weight, 5)
-
-    def reinforce_chain(
-        self,
-        chain: Sequence[str] | str,
-        precursor_nodes: Sequence[str] = (),
-        *,
-        reward: float | None = None,
-        net_value: float | None = None,
-        now: float,
-        learning_rate: float = 0.08,
-        precursor_decay: float = 0.6,
-        fatigue_delta: float = 0.0,
-        persist: bool = True,
-    ) -> dict[str, Any]:
-        """Propagate one settled reward along a causal chain.
-
-        `reinforce_chain(chain, reward=r, now=t)`: `chain[0]` is the branch that woke and
-        `chain[1:]` its precursors, nearest first. Returns `{node_name: new_slow_weight}`.
-
-        Legacy form `reinforce_chain(target, precursors, net_value=r, now=t)` is the same update
-        and returns `{'target_weight', 'net_value', 'precursors', 'edges_updated'}`.
-
-        A positive reward strengthens the target and (with exponential hop decay) the acting
-        precursors, relieves their fatigue and reinforces the directed edges `precursor -> target`;
-        a negative reward weakens them. Posture/silence nodes take no credit and no blame.
-        """
-        chain_form = not isinstance(chain, str)
-        if chain_form:
-            seq = [str(x or "").strip() for x in (chain or ())]
-            seq = [x for x in seq if x]
-            if not seq:
-                return {}
-            target_node = seq[0]
-            precursor_nodes = tuple(seq[1:]) + tuple(precursor_nodes or ())
-        else:
-            target_node = chain
-        value = reward if reward is not None else net_value
-        if value is None:
-            raise TypeError("reinforce_chain needs reward= (or the legacy net_value=)")
-        r = _clamp(value, -1.5, 1.5)
-        decay = _clamp(precursor_decay, 0.1, 0.95)
-        seen: set[str] = {str(target_node or "").strip()}
-        chain: list[str] = []
-        passive = self.passive_nodes
-        skipped_passive: list[str] = []
-        for raw in precursor_nodes or ():
-            cname = str(raw or "").strip()
-            if cname and cname in passive:
-                # A posture/silence node cannot have caused the wake: no credit, no blame.
-                if cname not in skipped_passive:
-                    skipped_passive.append(cname)
-                continue
-            if cname and cname not in seen:
-                seen.add(cname)
-                chain.append(cname)
-                if len(chain) >= 6:
-                    break
-        precursor_weights: dict[str, float] = {}
-        edges_updated: list[str] = []
-        with self._lock:
-            t_st = self._materialize_unlocked(target_node, now)
-            t_st.slow_weight = _clamp(t_st.slow_weight + learning_rate * r, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
-            if r > 0.0:
-                t_st.fatigue = _clamp(t_st.fatigue - 0.10 * r, 0.0, 1.5)
-            elif r < 0.0:
-                t_st.fast_activation = _clamp(t_st.fast_activation + 0.25 * r, -1.0, 1.0)
-                if fatigue_delta > 0.0:
-                    t_st.fatigue = _clamp(t_st.fatigue + float(fatigue_delta), 0.0, 1.5)
-            target_weight = round(t_st.slow_weight, 5)
-
-            for hop, pname in enumerate(chain):
-                hop_r = r * (decay ** (hop + 1))
-                p_st = self._materialize_unlocked(pname, now)
-                p_st.slow_weight = _clamp(p_st.slow_weight + learning_rate * hop_r, SLOW_WEIGHT_MIN, SLOW_WEIGHT_MAX)
-                if hop_r > 0.0:
-                    p_st.fatigue = _clamp(p_st.fatigue - 0.08 * hop_r, 0.0, 1.5)
-                elif hop_r < 0.0:
-                    p_st.fast_activation = _clamp(p_st.fast_activation + 0.15 * hop_r, -1.0, 1.0)
-                    p_st.fatigue = _clamp(p_st.fatigue + 0.12 * abs(hop_r), 0.0, 1.5)
-                precursor_weights[pname] = round(p_st.slow_weight, 5)
-
-                old_edge = self._edges.get(pname, {}).get(target_node, 0.0)
-                edge_delta = 0.12 * hop_r if hop_r >= 0.0 else 0.10 * hop_r
-                self._set_edge_unlocked(pname, target_node, old_edge + edge_delta)
-                edges_updated.append(f"{pname}->{target_node}")
-
-            if persist:
-                self.persist(now=now)
-        if chain_form:
-            return {target_node: target_weight, **precursor_weights}
-        return {
-            "target_weight": target_weight,
-            "net_value": round(r, 5),
-            "precursors": precursor_weights,
-            "edges_updated": edges_updated,
-            **({"skipped_passive": skipped_passive} if skipped_passive else {}),
-        }
 
     def inject_impulse(
         self,

@@ -1,7 +1,7 @@
 """Pure Behavior Tree evolution helpers: Gate 0 irreversible prohibition, generalizable
 predicate filtering, counterexample discriminating-predicate inference, replay gates,
-negative safety sentinels, persona-free blank-model prompt construction, the settlement
-prompt over `(x_k, a_k, tau_k)`, verified counterexample split plans, and dead-leaf selection.
+negative safety sentinels, persona-free blank-model prompt construction,
+verified counterexample split plans, and dead-leaf selection.
 
 All helpers in this module are pure stdlib + `harness_agent.tree.reactions` (no disk I/O
 and no cognitive/persona state), consumed by `MaintenanceEngine` and `_LifeContextMixin`.
@@ -27,7 +27,7 @@ from harness_agent.tree.reactions import (
     holds,
 )
 
-# Shared minimal system prompt for all stateless blank-model maintenance/settlement/split calls.
+# Shared minimal system prompt for all stateless blank-model maintenance/split calls.
 # Keeping it purely an output-format directive avoids competing with coding-agent ACP backends'
 # own system prompts (which can misclassify roleplay "engine" prompts as prompt injection).
 BLANK_MODEL_SYSTEM_PROMPT: str = "Return ONLY one compact JSON object."
@@ -1359,7 +1359,7 @@ def build_blank_maintenance_prompt(
     for node in existing_soft_nodes or ():
         if not isinstance(node, dict) or not node.get("name"):
             continue
-        if len(compact_soft) >= _SETTLEMENT_MAX_LEAVES:
+        if len(compact_soft) >= _PROMPT_MAX_LEAVES:
             omitted_soft += 1
             continue
         compact_soft.append({
@@ -1449,33 +1449,25 @@ def build_split_counterexample_prompt(
     )
 
 
-# ── Settlement prompt, absorb-plan gate, counterexample split plan, dead-leaf selection ──
+# ── Prompt clipping, counterexample split plan, dead-leaf selection ──
 
-ABSORB_DO_KINDS: tuple[str, ...] = ("skill", "nothing", "inject")
-_SETTLEMENT_MAX_STR = 400
-_SETTLEMENT_MAX_ITEMS = 40
-_SETTLEMENT_MAX_LEAVES = 80
+_PROMPT_MAX_STR = 400
+_PROMPT_MAX_ITEMS = 40
+_PROMPT_MAX_LEAVES = 80
 
 
 def _clip_for_prompt(obj: Any, depth: int = 0) -> Any:
     if isinstance(obj, str):
-        return obj if len(obj) <= _SETTLEMENT_MAX_STR else obj[:_SETTLEMENT_MAX_STR] + "..."
+        return obj if len(obj) <= _PROMPT_MAX_STR else obj[:_PROMPT_MAX_STR] + "..."
     if depth >= 6:
         return None if isinstance(obj, (dict, list, tuple, set)) else obj
     if isinstance(obj, dict):
-        return {str(k): _clip_for_prompt(v, depth + 1) for k, v in list(obj.items())[:_SETTLEMENT_MAX_ITEMS]}
+        return {str(k): _clip_for_prompt(v, depth + 1) for k, v in list(obj.items())[:_PROMPT_MAX_ITEMS]}
     if isinstance(obj, (list, tuple, set)):
-        return [_clip_for_prompt(v, depth + 1) for v in list(obj)[:_SETTLEMENT_MAX_ITEMS]]
+        return [_clip_for_prompt(v, depth + 1) for v in list(obj)[:_PROMPT_MAX_ITEMS]]
     if obj is None or isinstance(obj, (bool, int, float)):
         return obj
-    return str(obj)[:_SETTLEMENT_MAX_STR]
-
-
-def _first_present(item: dict[str, Any], keys: tuple[str, ...]) -> Any:
-    for key in keys:
-        if key in item and item[key] is not None:
-            return item[key]
-    return None
+    return str(obj)[:_PROMPT_MAX_STR]
 
 
 def _do_kind(do: Any) -> str:
@@ -1487,134 +1479,6 @@ def _do_kind(do: Any) -> str:
                 return f"skill:{do['skill']}"
             return kind
     return next(iter(do), "")
-
-
-def build_blank_settlement_prompt(
-    settled_items: list[dict[str, Any]],
-    existing_soft: list[dict[str, Any]],
-) -> str:
-    """Build the settlement prompt for settled wakes. Each item is projected onto three fields
-    and nothing else: `x` (the trigger event; key `trigger_event` or `x`), `a` (the action verbs;
-    `verbs`, `actions` or `a`) and `tau` (the world consequences; `consequences` or `tau`), plus
-    `episode_id` and `branch` as labels. Any other key a caller leaves on an item (persona, soul,
-    messages, history, memory) is dropped here, so the prompt cannot carry cognitive context.
-    Soft leaves enter as a name/parent/when/action-kind summary only.
-
-    The reply asked for is a binary objective `gain` per wake and an optional reversible absorb
-    plan (`skill` / `nothing` / `inject`). The Gate 0 sentence in the prompt is an instruction to
-    the model, not an enforcement: run every returned plan through `check_absorb_plan`."""
-    items: list[dict[str, Any]] = []
-    for raw in settled_items or ():
-        if not isinstance(raw, dict):
-            continue
-        items.append({
-            "episode_id": raw.get("episode_id"),
-            "branch": str(raw.get("branch") or ""),
-            "x": _clip_for_prompt(_first_present(raw, ("trigger_event", "x")) or {}),
-            "a": _clip_for_prompt(_first_present(raw, ("verbs", "actions", "a")) or []),
-            "tau": _clip_for_prompt(_first_present(raw, ("consequences", "tau")) or {}),
-        })
-    leaves: list[dict[str, Any]] = []
-    omitted = 0
-    for node in existing_soft or ():
-        if not isinstance(node, dict) or not node.get("name"):
-            continue
-        if node.get("kind") not in (None, "leaf") or not bool(node.get("enabled", True)):
-            continue
-        if node.get("invariant") not in (None, "soft"):
-            continue
-        if len(leaves) >= _SETTLEMENT_MAX_LEAVES:
-            omitted += 1
-            continue
-        leaves.append({
-            "name": str(node["name"]),
-            "parent": node.get("parent"),
-            "when": _clip_for_prompt(node.get("when")),
-            "do": _do_kind(node.get("do")),
-        })
-    omitted_line = f" (+{omitted} more not shown)" if omitted else ""
-    return (
-        "Stateless JSON settlement task. Use ONLY the JSON records embedded in this message\n"
-        "(do not inspect local files or run tools) and return ONLY one compact JSON object.\n"
-        "For each settled wake below you are given exactly three things:\n"
-        "x = the event that triggered the wake, a = the action verbs the wake performed,\n"
-        "tau = the world consequences recorded after it. Judge from these alone.\n"
-        "1. gain (0 or 1). Output 1 only when tau shows an objective consequence of the actions in a:\n"
-        "   another party responded to them, a tracked state advanced, or something they produced was\n"
-        "   used. Output 0 when tau is empty, when it shows nothing caused by a, or when a did nothing.\n"
-        "   Do not infer intent and do not reward effort.\n"
-        "2. absorb (optional). If this class of x will recur and can be handled without a model, give\n"
-        "   ONE reversible zero-model leaf for it, otherwise null:\n"
-        "   - gain 1: do = {\"skill\": \"<registered skill>\", \"args\": {...}} (parent=\"awake_own\") that\n"
-        "     repeats the useful handling, or {\"inject\": {\"text\": \"<one operational rule>\"}} (parent=\"context_assembly\");\n"
-        "   - gain 0 on unaddressed routine x (`addressed=False` or ambient world events): do = {\"nothing\": true}\n"
-        "     (parent=\"awake_own\"; never silence `addressed=True` peer mentions, multi-mention room dispatches, or `room.handoff` workspace deliveries).\n"
-        "   Gate 0: never propose a leaf whose action deletes, sends, publishes, pays or is otherwise\n"
-        "   irreversible. Such x stays on wake: absorb = null.\n"
-        "   `when` is a valid Format-8 condition with a specific constraint (never always, empty or\n"
-        "   place-only), built from generalizable fields: no IDs, timestamps, UUIDs, hashes or\n"
-        "   absolute paths. It never matches evolution.* events (and for `skill`/`nothing` dispatch leaves,\n"
-        "   never matches owner messages, owner calendar reminders, `room.handoff`, or `addressed=True` peer dispatches), includes a readable `about`\n"
-        "   summary, and does not duplicate an existing soft leaf.\n"
-        f"Existing soft leaves{omitted_line}: {json.dumps(leaves, ensure_ascii=False)}\n"
-        f"Settled wakes: {json.dumps(items, ensure_ascii=False)}\n"
-        "Return ONLY one compact JSON object, one entry per wake, e.g.:\n"
-        '{"settlements":[{"episode_id":1,"gain":0,"absorb":null},'
-        '{"episode_id":2,"gain":1,"absorb":{"node_name":"...",'
-        '"when":{"event":"...","match":{}},"do":{"skill":"...","args":{}},"about":"..."}}]}'
-    )
-
-
-def check_absorb_plan(
-    plan: Any,
-    *,
-    effects: Iterable[str] | str | None = None,
-    skill_row: dict[str, Any] | None = None,
-    places: Iterable[str] = (),
-    observed_peer_contexts: Iterable[dict[str, Any]] = (),
-) -> tuple[bool, str]:
-    """Deterministic gate for an absorb plan returned by the settlement pass. Accepts only a
-    `skill` / `nothing` / `inject` action whose declared effects pass Gate 0 and whose `when` is
-    a valid, specific, generalizable condition that matches none of the safety sentinels (owner
-    messages, owner room speech, directly-addressed peer dispatches, `evolution.*`, protected events).
-
-    Gate 0 here reads declared effect tokens (`effects`, `skill_row`, `do`) by literal name. It
-    does not inspect what a skill program does; that is the execution-time gate's job."""
-    if not isinstance(plan, dict):
-        return False, "absorb plan is not an object"
-    do = plan.get("do")
-    if not isinstance(do, dict) or not do:
-        return False, "absorb plan has no action"
-    kinds = [k for k in ABSORB_DO_KINDS if k in do]
-    if len(kinds) != 1 or "wake" in do:
-        return False, "absorb action must be exactly one of skill, nothing, inject"
-    blocked_flag, blocked = check_irreversible_effects(do, effects=effects, skill_row=skill_row)
-    if blocked_flag:
-        return False, f"gate0: irreversible effect {', '.join(blocked)}"
-    when = plan.get("when")
-    try:
-        checked = check_condition(when)
-    except ValueError as exc:
-        return False, f"invalid_condition: {exc}"
-    if not has_specific_constraint(checked):
-        return False, "when has no specific constraint"
-    if not validate_generalizable_predicate(checked):
-        return False, "when uses a non-generalizable literal"
-    include_preemption = "inject" not in do
-    effective_places = list(places or ()) + extract_places_from_condition(checked)
-    ok, why = replay_predicate_check(
-        checked,
-        negative_examples=build_negative_sentinel_views(
-            effective_places,
-            observed_peer_contexts=observed_peer_contexts,
-            include_message_preemption=include_preemption,
-        ),
-    )
-    if not ok:
-        return False, why
-    if include_preemption and predicate_targets_room_handoff(checked):
-        return False, "sentinel-room-handoff-ast: room.handoff preemption disallowed"
-    return True, "ok"
 
 
 def plan_counterexample_split(
@@ -1693,7 +1557,7 @@ def origin_born_at(origin: Any) -> float | None:
 def _evidence_weight(dynamics_state: dict[str, Any] | None, name: str) -> tuple[float | None, float | None]:
     """`(weight, at)` as last written by a real outcome. This is the stored anchor, not the
     weight after spontaneous recovery: a silent leaf's recovered weight climbs back to baseline
-    on its own, the stored one moves only when the leaf fires or is reinforced again."""
+    on its own, the stored one moves only when the leaf fires again."""
     if not isinstance(dynamics_state, dict):
         return None, None
     states = dynamics_state.get("states") if isinstance(dynamics_state.get("states"), dict) else dynamics_state
