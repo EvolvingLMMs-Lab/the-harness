@@ -22,9 +22,6 @@ by name and imports no package itself. A host module may define:
     session_adapter(name, directory, *, cwd, isolation, model, effort)
                                       a host-managed external conversation, or None for a name
                                       this package does not provide. Its trace lives in directory.
-    blank_complete(config, *, system_prompt, prompt, timeout) -> str
-                                      zero-context, zero-tool single-turn completion on an ACP
-                                      agent for isolated blank-model maintenance (backend parity)
     complete_with_tool(chat, tools, *, prompt, world_model, on_begin, charge) -> str
                                       one prompt to the ACP agent that `chat` (an AgentChoice) names, in a session of
                                       its own whose only tools are `tools` ({name: function}), as one execution of the
