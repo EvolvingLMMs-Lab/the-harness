@@ -146,12 +146,13 @@ class SendingTests(ChatCase):
 
         self.open(send)
         self.begin()
+        before = self.last()
         paths = [self.say(ADA, text) for text in ("one", "two", "three")]
         self.assertEqual(paths, [f"/App/chat/mail:ada/{number}" for number in (1, 2, 3)])
         self.assertEqual(self.sent, [{"component": "chat", "kind": "message", "participant": ADA, "content": {"text": text}, "object": path}
                                      for text, path in zip(("one", "two", "three"), paths)])
         self.assertEqual([states for states, _ in seen], [["sending"] * count for count in (1, 2, 3)])
-        self.assertEqual([number for _, number in seen], [4, 7, 10])  # each after its own execution, recorded
+        self.assertEqual([number - before for _, number in seen], [3, 6, 9])  # each after its own execution, recorded
         self.assertEqual(self.content(paths[0])["sender"], {"object": "/caller"})
 
         before = self.last()
