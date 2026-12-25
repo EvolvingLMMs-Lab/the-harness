@@ -47,6 +47,11 @@ class Failed(WorldError):
     """A program was executed and did not finish."""
 
 
+class OtherFormat(WorldError):
+    """The files of a world are in another format than this version reads, and are as they were. Nothing says that they are
+    damaged: what is in them is there for a version that can read them."""
+
+
 # A program that comes with the storage of an object: called with what a program can do (`programs.Own`)
 # and the arguments. The other form is text: Python source that defines `run(me, arguments)`.
 Native = Callable[[Any, dict[str, Any]], Any]
@@ -89,9 +94,15 @@ class Backend(Protocol):
 
     `create`, `change` and `remove` are called only between `begin` and `commit` or `rollback`. What they
     do is seen by every later call at once, and `rollback` takes all of it back.
+
+    `shared` says whether others than the world create and remove objects in this storage too. Then the world looks at what is
+    there whenever it has to know, and an object there has no current location but its container and is no link.
+
+    The strength of a signal is no part of a content, and no storage is given one: the world keeps them itself.
     """
 
     top: str
+    shared: bool
 
     def entry(self, key: str) -> tuple[str, str] | None:
         """The key of the container of an object and the object's name in it; None if the object is gone.
@@ -102,6 +113,9 @@ class Backend(Protocol):
 
     def components(self, key: str) -> Iterator[tuple[str, str]]:
         """The name and key of each object a container contains, in an order that stays the same."""
+
+    def containers(self, key: str) -> Iterator[str]:
+        """The key of each object in a container that can contain objects. Only asked of a storage that is `shared`."""
 
     def content(self, key: str) -> dict[str, Any]:
         """The content of an object: named fields. A reader ignores the fields it does not know."""
@@ -158,8 +172,9 @@ class Backend(Protocol):
 
 class WorldStore:
     """The world's own storage: one SQLite file with the objects, the record of executions, which of
-    them have not ended, where external events enter the world, which backend gives the components of which object, and
-    the values still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
+    them have not ended, where external events enter the world, which backend gives the components of which object,
+    the values still to be sent out of the world, and the signals of the objects of all storages. Ids and names in columns of
+    their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source; the field
     `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them. The field `location` holds the object's current location, only
@@ -172,11 +187,18 @@ class WorldStore:
 
     A container is a foreign key given at creation to an object that already exists and never changed
     after, so an object cannot contain itself through others or lack its container.
+
+    The strength of every signal is here, whichever storage the object is in: a change of the world determines it or
+    does not in one place, and so does the upgrade of a world from before there were signals. It is inserted once, and nothing
+    here changes it.
     """
 
     top = "0"
-    FORMAT = 7
+    shared = False
+    FORMAT = 8
+    UPGRADED = (7,)  # the formats that `add_signals` makes the present one of
     PAGE = 256
+    FEW = 32  # the signals that are read at once
 
     def __init__(self, file: Path | str) -> None:
         self._lock = threading.RLock()
@@ -236,13 +258,173 @@ class WorldStore:
                                      "object TEXT NOT NULL, path TEXT NOT NULL, UNIQUE (execution, object, how))")
                     # A number is never given twice, so it tells one value from every other.
                     self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
-                    self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+                    self._begin_format()
                     self._db.execute("COMMIT")
-                elif found != self.FORMAT:
-                    raise WorldError(f"{file} has format {found}; this version reads format {self.FORMAT}")
+                elif found != self.FORMAT and found not in self.UPGRADED:
+                    raise OtherFormat(f"{file} has format {found}; this version reads format {self.FORMAT}")
         except BaseException:
             self._db.close()
             raise
+
+    def _begin_format(self) -> None:
+        """What a new file has besides the objects and what is executed."""
+        self.add_signals()
+        self.note_storage("")
+
+    # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
+    # are the objects of shared storages that the world knows: those it created, and all of them while something waits for signals.
+
+    def lacks_signals(self) -> bool:
+        """Whether the file is still as an earlier version wrote it."""
+        return self._row("PRAGMA user_version")[0] != self.FORMAT
+
+    def add_signals(self) -> None:
+        self._db.execute("CREATE TABLE creations (seed TEXT NOT NULL, number INTEGER NOT NULL)")  # how many there were
+        self._db.execute("INSERT INTO creations VALUES (?, 0)", (os.urandom(32).hex(),))
+        self._db.execute(
+            """CREATE TABLE signals (
+                number    INTEGER PRIMARY KEY, -- which creation it was
+                object    TEXT NOT NULL UNIQUE,
+                container TEXT NOT NULL,
+                moved     INTEGER NOT NULL, -- whether the content has the field `location`
+                strength  REAL NOT NULL,
+                within    REAL  -- no signal of what was ever contained in the object is stronger; NULL if nothing was
+            )"""
+        )
+        self._db.execute("CREATE INDEX strongest_in ON signals (container, strength DESC, number DESC) WHERE moved = 0")
+        self._db.execute("CREATE INDEX strongest_within ON signals (container, within DESC, number DESC) WHERE within IS NOT NULL")
+        self._db.execute("CREATE INDEX moved ON signals (number) WHERE moved = 1")
+        self._db.execute("CREATE TABLE seen (object TEXT PRIMARY KEY, strength REAL NOT NULL)")
+        self._db.execute("CREATE TABLE noted (container TEXT PRIMARY KEY, value TEXT NOT NULL)")  # by `signals.strengths`
+        self._db.execute("CREATE TABLE storages (name TEXT PRIMARY KEY)")  # those whose objects all were given a strength, or seen
+        # What arrived and has no program executed yet: the id of the object, what it waits for, and the value of the event.
+        self._db.execute("CREATE TABLE arrivals (number INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL, wait TEXT NOT NULL, "
+                         "value TEXT NOT NULL)")
+        self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+
+    def commit_only(self) -> None:
+        """End a transaction that is no change of the world."""
+        self._db.execute("COMMIT")
+
+    def storages(self) -> set[str]:
+        with self._lock:
+            return {json.loads(name) for name, in self._db.execute("SELECT name FROM storages")}
+
+    def note_storage(self, name: str) -> None:
+        self._db.execute("INSERT INTO storages VALUES (?)", (json.dumps(name),))
+
+    def seed(self) -> bytes:
+        return bytes.fromhex(self._row("SELECT seed FROM creations")[0])
+
+    def number_creations(self, count: int) -> range:
+        self._db.execute("UPDATE creations SET number = number + ?", (count,))
+        last = self._row("SELECT number FROM creations")[0]
+        return range(last - count + 1, last + 1)
+
+    def noted(self, container: str) -> Any:
+        row = self._row("SELECT value FROM noted WHERE container = ?", json.dumps(container))
+        return None if row is None else json.loads(row[0])
+
+    def note(self, container: str, value: Any) -> None:
+        self._db.execute("INSERT OR REPLACE INTO noted VALUES (?, ?)", (json.dumps(container), json.dumps(value)))
+
+    def add_signal(self, number: int, object: str, container: str, moved: bool, strength: float) -> None:
+        self._db.execute("INSERT INTO signals (number, object, container, moved, strength) VALUES (?, ?, ?, ?, ?)",
+                         (number, json.dumps(object), json.dumps(container), moved, strength))
+
+    def note_within(self, object: str, strength: float) -> bool:
+        """A signal of this strength is in an object. False if one as strong was already."""
+        return self._db.execute("UPDATE signals SET within = ?2 WHERE object = ?1 AND (within IS NULL OR within < ?2)",
+                                (json.dumps(object), strength)).rowcount == 1
+
+    def note_moved(self, object: str, moved: bool) -> None:
+        self._db.execute("UPDATE signals SET moved = ? WHERE object = ?", (moved, json.dumps(object)))
+
+    def see(self, object: str, strength: float) -> None:
+        self._db.execute("INSERT OR REPLACE INTO seen VALUES (?, ?)", (json.dumps(object), strength))
+
+    def seen(self) -> set[str]:
+        with self._lock:
+            return {json.loads(id) for id, in self._db.execute("SELECT object FROM seen")}
+
+    def strength(self, object: str) -> float | None:
+        row = self._row("SELECT strength FROM signals WHERE object = ?1 UNION ALL SELECT strength FROM seen WHERE object = ?1",
+                        json.dumps(object))
+        return None if row is None else row[0]
+
+    def seen_strengths(self, objects: list[str]) -> dict[str, float]:
+        found = {}
+        for start in range(0, len(objects), self.PAGE):
+            asked = [json.dumps(id) for id in objects[start:start + self.PAGE]]
+            with self._lock:
+                rows = self._db.execute(f"SELECT object, strength FROM seen WHERE object IN ({', '.join('?' * len(asked))})", asked)
+                found |= {json.loads(id): strength for id, strength in rows}
+        return found
+
+    def strongest_within(self, object: str) -> float | None:
+        row = self._row("SELECT within FROM signals WHERE object = ?", json.dumps(object))
+        return None if row is None else row[0]
+
+    def moved(self) -> list[tuple[str, float]]:
+        """The id and the strength of each object with a current location other than its container."""
+        with self._lock:
+            rows = self._db.execute("SELECT object, strength FROM signals WHERE moved = 1 ORDER BY number").fetchall()
+        return [(json.loads(id), strength) for id, strength in rows]
+
+    def strongest_in(self, container: str) -> Iterator[tuple[str, float]]:
+        """The same of what a container contains and that is there, the strongest first, read as it is asked for."""
+        return self._strongest("strength", "moved = 0", container)
+
+    def places_in(self, container: str) -> Iterator[tuple[str, float]]:
+        """The id of each object in a container that has contained one, with what no signal in it is stronger than, the
+        strongest first."""
+        return self._strongest("within", "within IS NOT NULL", container)
+
+    def _strongest(self, column: str, which: str, container: str) -> Iterator[tuple[str, float]]:
+        after = (float("inf"), 2 ** 63 - 1)
+        while True:
+            with self._lock:
+                page = self._db.execute(f"SELECT object, {column}, number FROM signals WHERE container = ? AND {which} "
+                                        f"AND ({column}, number) < (?, ?) ORDER BY {column} DESC, number DESC LIMIT ?",
+                                        (json.dumps(container), *after, self.FEW)).fetchall()
+            for id, strength, number in page:
+                yield json.loads(id), strength
+            if len(page) < self.FEW:
+                return
+            after = strength, number
+
+    def forget_signals(self, objects: list[str]) -> None:
+        """These objects are gone."""
+        for table, column in (("signals", "object"), ("seen", "object"), ("noted", "container")):
+            self._db.executemany(f"DELETE FROM {table} WHERE {column} = ?", [(json.dumps(id),) for id in objects])
+
+    def keep_arrivals(self, arrived: list[tuple[str, dict[str, Any], dict[str, Any]]]) -> None:
+        self._db.executemany("INSERT INTO arrivals (object, wait, value) VALUES (?, ?, ?)",
+                             [(json.dumps(id), json.dumps(wait), json.dumps(value)) for id, wait, value in arrived])
+
+    def next_arrival(self) -> tuple[int, str, dict[str, Any], dict[str, Any]] | None:
+        row = self._row("SELECT number, object, wait, value FROM arrivals ORDER BY number LIMIT 1")
+        return None if row is None else (row[0], *map(json.loads, row[1:]))
+
+    def take_arrival(self, number: int) -> bool:
+        """Whether this arrival was still left; it no longer is."""
+        return self._db.execute("DELETE FROM arrivals WHERE number = ?", (number,)).rowcount == 1
+
+    def forget_arrival(self, number: int) -> None:
+        """Nothing is executed for it. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            if self.take_arrival(number):
+                self._db.execute("COMMIT")
+
+    def recorded_creations(self) -> dict[str, tuple[float, int]]:
+        """For each object that an execution created before its program returned the time of the execution, and its number."""
+        found = {}
+        with self._lock:
+            rows = self._db.execute("SELECT number, record FROM executions WHERE record LIKE '%[\"created\", %' ORDER BY number")
+            for number, record in rows:
+                record = json.loads(record)
+                found |= {id: (record["time"], number) for how, id, _ in record["changed"] if how == "created"}
+        return found
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -562,6 +744,8 @@ def _write_file(me: Any, arguments: dict[str, Any]) -> None:
        {"text": "what the new file is to hold, as text, which is written in UTF-8",
         "data": "the same as bytes; without either it is a directory"})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
+    if unknown := arguments.keys() - _create_in_directory.parameters.keys():
+        raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
     me.create(arguments["name"], _file_content(arguments))
 
 
@@ -650,10 +834,14 @@ class WorkDirectory:
     call them, for a current location other than their container, for what a link of the world points to, for a startup, or
     for events to wait for.
 
+    An object here is its place: a file that takes the place of another between two looks of the world is the same object with another
+    content, as when an editor saves by putting a new file there. One that is moved to another place is another object there.
+
     What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
     """
 
     top = ""
+    shared = True
     HELD = ".harness-removed"
     FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file}
     DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_directory}
@@ -718,8 +906,11 @@ class WorkDirectory:
         return found if self._found(found) is not None else None
 
     def components(self, key: str) -> Iterator[tuple[str, str]]:
-        if not self._is_directory(key):
-            return
+        if self._is_directory(key):
+            yield from ((entry.name, self._join(key, entry.name)) for entry, _ in self._entries(key))
+
+    def _entries(self, key: str) -> Iterator[tuple[os.DirEntry, os.stat_result]]:
+        """Each file and directory in a directory, in the order of their names, with its state."""
         with os.scandir(self._file(key)) as listing:
             entries = sorted(listing, key=lambda entry: entry.name)
         for entry in entries:
@@ -730,7 +921,11 @@ class WorkDirectory:
             except FileNotFoundError:
                 continue
             if not _is_link(found) and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode)):
-                yield entry.name, self._join(key, entry.name)
+                yield entry, found
+
+    def containers(self, key: str) -> Iterator[str]:
+        if self._is_directory(key):
+            yield from (self._join(key, entry.name) for entry, found in self._entries(key) if stat.S_ISDIR(found.st_mode))
 
     def content(self, key: str) -> dict[str, Any]:
         found = self._found(key)
