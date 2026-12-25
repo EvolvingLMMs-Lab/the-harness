@@ -44,12 +44,12 @@ class ProgramCase(WorldCase):
     def setUp(self):
         super().setUp()
         self.dir = self.work()
-        self.w = self.world(attached={"work": WorkDirectory(self.dir)})
+        self.w = self.world(top_level={"work": WorkDirectory(self.dir)})
 
     def begin(self, **objects):
         """The world begins with these objects at the top level."""
-        with self.w.initial_state() as create:
-            return [create(None, name, content) for name, content in objects.items()]
+        with self.w.initial_state() as state:
+            return [state.create(None, name, content) for name, content in objects.items()]
 
     def disk(self):
         """Every byte of the world: its own folder and the directory attached to it."""
@@ -96,7 +96,7 @@ class ExecutionTests(ProgramCase):
         for path, obj in everything(self.w).items():
             self.w.content(obj), self.w.programs(obj), self.w.container(obj), self.w.resolve(path)
         self.assertEqual(self.disk(), still)
-        with World(self.base / "world", attached={"work": WorkDirectory(self.dir)}) as again:
+        with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as again:
             self.assertEqual(set(everything(again)), set(everything(self.w)))
         self.assertEqual(self.disk(), still)  # nor does opening and closing it
 
@@ -119,22 +119,22 @@ class ExecutionTests(ProgramCase):
             self.assertEqual([(change.how, change.path) for change in inner.changed], [(how, path)])
             self.assertEqual(inner.changed[0].object, (after if path in after else before)[path][0])
         self.assertEqual([record.number for record in seen], list(range(1, 11)))
-        with World(self.base / "world", attached={"work": WorkDirectory(self.dir)}) as again:
+        with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as again:
             self.assertEqual(list(again.executions()), seen)
             self.assertEqual(list(again.executions(after=8)), seen[8:])
 
     def test_the_initial_state_ends_when_the_world_begins(self):
-        with self.assertRaises(ZeroDivisionError), self.w.initial_state() as create:
-            create(None, "a"), create(self.w.resolve("/work"), "f", {"data": b"x"})
+        with self.assertRaises(ZeroDivisionError), self.w.initial_state() as state:
+            state.create(None, "a"), state.create(None, "f", {"data": b"x"}), state.create(self.w.resolve("/src"), "g", {})
             1 / 0
-        self.assertEqual(self.w.programs(self.w.resolve("/work")), ["create", "remove"])
-        self.assertFalse((self.dir / "f").exists())
+        self.assertEqual(self.w.programs(self.w.resolve("/src")), ["create", "remove"])
+        self.assertFalse((self.dir / "f").exists() or (self.dir / "src" / "g").exists())
         with self.assertRaises(NoSuchObject):
             self.w.resolve("/a")
         [a] = self.begin(a=having(go=source("return 1")))
         self.begin(b=None)
         with self.assertRaises(Refused):
-            create(None, "late")
+            state.create(None, "late")
         self.w.begin()
         still = self.disk()
         with self.assertRaises(Refused), self.w.initial_state():
@@ -176,7 +176,6 @@ class OwnContentOnlyTests(ProgramCase):
             "me._world._change(1, {})",
             "me._tree._world._own.change('2', {})",
             "me._execution.changed.append(1)",
-            "me.executions()",
             "me.change.__self__._world",
             "me.change.__globals__",
             "me.__class__",
@@ -235,10 +234,10 @@ class OwnContentOnlyTests(ProgramCase):
     def test_what_a_program_can_read_of_others(self):
         a, b = self.begin(a=having(look=source("""
             return [me.path(), me.path('../b'), me.path('/none'), me.path('/'), me.id('/b'), me.id('/none'),
-                    me.components('/'), me.components('/work'), me.components(), me.programs('/b'), me.programs('/work/notes.txt')]
+                    me.components('/'), me.components('/src'), me.components(), me.programs('/b'), me.programs('/notes.txt')]
         """)), b=having(fields={"x": 1}, put=PUT, bad="x"))
         self.assertEqual(execute(self.w, a, "look"), [
-            "/a", "/b", None, "/", b.id, None, ["a", "b", "work"], ["notes.txt", "src"], [], ["put"], ["read", "write"]])
+            "/a", "/b", None, "/", b.id, None, ["a", "b", "notes.txt", "src"], ["deep", "main.py"], [], ["put"], ["read", "write", "remove"]])
 
     def test_a_program_that_never_ends_is_stopped(self):
         [a] = self.begin(a=having(
@@ -288,9 +287,9 @@ class PermissionTests(ProgramCase):
         self.assertEqual(execute(self.w, a, "call", {"path": "/c", "program": "call", "with": asked}), 1)
 
     def test_an_object_can_let_only_one_other_call(self):
-        with self.w.initial_state() as create:
-            a, c = create(None, "a", having(call=CALL)), create(None, "c", having(call=CALL))
-            create(None, "b", having({"get": {"*": False, a.id: True}}, {"x": 1}, get=GET))
+        with self.w.initial_state() as state:
+            a, c = state.create(None, "a", having(call=CALL)), state.create(None, "c", having(call=CALL))
+            state.create(None, "b", having({"get": {"*": False, a.id: True}}, {"x": 1}, get=GET))
         self.assertEqual(execute(self.w, a, "call", {"path": "/b"} | self.GET_X), 1)
         self.refused(Refused, c, "call", {"path": "/b"} | self.GET_X)
 
@@ -310,10 +309,10 @@ class PermissionTests(ProgramCase):
         self.refused(Refused, a, "call", {"path": "n"} | self.GET_X)
 
     def test_an_object_that_takes_the_place_of_another_is_another_object(self):
-        with self.w.initial_state() as create:
-            old = create(None, "old", having(call=CALL, leave=source("me.remove()")))
-            create(None, "b", having({"get": {"*": False, old.id: True}}, {"x": 1}, get=GET))
-            maker = create(None, "maker", having(make=source("me.create_at_top_level('old', a)")))
+        with self.w.initial_state() as state:
+            old = state.create(None, "old", having(call=CALL, leave=source("me.remove()")))
+            state.create(None, "b", having({"get": {"*": False, old.id: True}}, {"x": 1}, get=GET))
+            maker = state.create(None, "maker", having(make=source("me.create_at_top_level('old', a)")))
         self.assertEqual(execute(self.w, old, "call", {"path": "/b"} | self.GET_X), 1)
         execute(self.w, old, "leave")
         execute(self.w, maker, "make", having(call=CALL))
@@ -322,17 +321,17 @@ class PermissionTests(ProgramCase):
     def test_permissions_that_cannot_be_read_allows_nothing(self):
         for number, permissions in enumerate(("junk", ["get"], {"get": "all"}, {"get": True}, {"get": {"*": 1}})):
             with self.subTest(permissions), World(self.base / f"w{number}") as world:
-                with world.initial_state() as create:
-                    a = create(None, "a", having(call=CALL))
-                    create(None, "b", having(permissions, {"x": 1}, get=GET))
+                with world.initial_state() as state:
+                    a = state.create(None, "a", having(call=CALL))
+                    state.create(None, "b", having(permissions, {"x": 1}, get=GET))
                 with self.assertRaises(Refused):
                     execute(world, a, "call", {"path": "/b"} | self.GET_X)
 
     def test_the_default_is_kept_in_one_place(self):
         a, _, _ = self.three()
-        note = self.w.resolve("/work/notes.txt")
-        calls = [{"path": "/b"} | self.GET_X, {"path": "/work/notes.txt", "program": "read"},
-                 {"path": "/work", "program": "create", "with": {"name": "n"}}, {"path": ".", "program": "call", "with": {
+        note = self.w.resolve("/notes.txt")
+        calls = [{"path": "/b"} | self.GET_X, {"path": "/notes.txt", "program": "read"},
+                 {"path": "/src", "program": "create", "with": {"name": "n"}}, {"path": ".", "program": "call", "with": {
                      "path": "/b"} | self.GET_X}]
         with mock.patch.object(programs, "allowed_when_unwritten", lambda caller, called, program: False):
             for asked in calls:
@@ -347,12 +346,12 @@ class AllOrNothingTests(ProgramCase):
             me.change(me.content() | {'x': 2})
             me.create('n')
             me.create_at_top_level('from ' + a['to'][0].replace('/', ''))
-            me.call('/work/notes.txt', 'write', {'data': 'changed'.encode()})
-            me.call('/work', 'remove', {'name': 'src'})
-            me.call('/work', 'create', {'name': 'src', 'data': 'a file now'.encode()})
-            me.call('/work', 'create', {'name': 'dir'})
-            me.call('/work/dir', 'create', {'name': 'f', 'data': 'x'.encode()})
-            me.call('/work', 'remove', {'name': 'dir'})
+            me.call('/notes.txt', 'write', {'data': 'changed'.encode()})
+            me.call('/src', 'create', {'name': 'dir'})
+            me.call('/src/dir', 'create', {'name': 'f', 'data': 'x'.encode()})
+            me.call('/src', 'remove', {'name': 'dir'})
+            me.call('/src', 'remove')
+            me.create_at_top_level('src', {'data': 'a file now'.encode()})
             me.call(a['to'][0], 'next', {'to': a['to'][1:]})
         """)
         caught = source("""
@@ -398,9 +397,9 @@ class AllOrNothingTests(ProgramCase):
 class FileTests(ProgramCase):
     def test_a_file_changes_through_its_own_program(self):
         [a] = self.begin(a=having(call=CALL, force=source("me.change({'data': 'x'.encode()})")))
-        note = self.w.resolve("/work/notes.txt")
-        self.assertEqual(self.w.programs(note), ["read", "write"])
-        execute(self.w, a, "call", {"path": "/work/notes.txt", "program": "write", "with": {"data": b"new\r\n"}})
+        note = self.w.resolve("/notes.txt")
+        self.assertEqual(self.w.programs(note), ["read", "write", "remove"])
+        execute(self.w, a, "call", {"path": "/notes.txt", "program": "write", "with": {"data": b"new\r\n"}})
         self.assertEqual((self.dir / "notes.txt").read_bytes(), b"new\r\n")
         outer, inner = self.records()
         self.assertEqual((inner.cause.object, inner.object, inner.arguments), (a, note, {"data": b"new\r\n"}))
@@ -414,10 +413,10 @@ class FileTests(ProgramCase):
     def test_what_a_crash_cuts_short_is_undone_or_done_when_the_world_is_opened(self):
         self.begin(a=having(call=CALL, all=source("""
             me.change(me.content() | {'x': 1})
-            me.call('/work/notes.txt', 'write', {'data': 'changed'.encode()})
-            me.call('/work', 'remove', {'name': 'src'})
-            me.call('/work', 'create', {'name': 'src', 'data': 'a file now'.encode()})
-            me.call('/work/src', 'die')
+            me.call('/notes.txt', 'write', {'data': 'changed'.encode()})
+            me.call('/src', 'remove')
+            me.create_at_top_level('src', {'data': 'a file now'.encode()})
+            me.call('/src', 'die')
         """)))
         self.w.begin()
         self.w.close()
@@ -429,7 +428,7 @@ class FileTests(ProgramCase):
                 FILE_PROGRAMS = WorkDirectory.FILE_PROGRAMS | {"die": lambda me, a: sys.argv[3] == "inside" and os._exit(9)}
                 def commit(self):
                     os._exit(9)
-            world = World(sys.argv[1], attached={"work": Dying(sys.argv[2])})
+            world = World(sys.argv[1], top_level={"work": Dying(sys.argv[2])})
             world._execute_program(Event(EXTERNAL_EVENT), world.resolve("/a"), "all", {})
         """)
         for moment in ("inside", "committed"):
@@ -439,14 +438,14 @@ class FileTests(ProgramCase):
                                       capture_output=True, text=True, timeout=60)
                 self.assertEqual(died.returncode, 9, died.stderr)
                 self.assertEqual((self.dir / "notes.txt").read_bytes(), b"changed")
-                with World(self.base / "world", attached={"work": WorkDirectory(self.dir)}) as world:
+                with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as world:
                     if moment == "inside":
                         # SQLite leaves its unused journal of the dead process until the next change.
                         now = {file: found for file, found in self.disk().items() if not file.endswith("-journal")}
                         self.assertEqual(now, before)
                         self.assertEqual(list(world.executions()), [])
                     else:
-                        self.assertEqual(len(list(world.executions())), 5)
+                        self.assertEqual(len(list(world.executions())), 4)
                         self.assertEqual((self.dir / "src").read_bytes(), b"a file now")
                         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["notes.txt", "src"])
                         self.assertEqual([p.name for p in (self.base / "world").iterdir()], ["world.db"])

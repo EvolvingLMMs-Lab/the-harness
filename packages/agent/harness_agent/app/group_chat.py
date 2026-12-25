@@ -1,0 +1,189 @@
+"""The group chat: the groups the agent joined or asked to join, and a group contains its messages.
+
+A group is known by its platform and what the platform calls it, `{"platform": text, "group": text}`. It is
+`/App/group_chat/<group>` (`group_name`), a message in it `/App/group_chat/<group>/<number>`, numbered from 1 in the
+order they were created. Whether the agent joined a group is a part of the content of the group, its `state`. The
+programs `send`, `read`, `join` and `leave` of the group chat are for every object. The other programs are steps of
+these and of what the App hands in, and only the object that needs a step may call it.
+
+The group chat sends out `MESSAGE`, with the content `{"group": group, "message": fields}`, and `JOIN` and `LEAVE`, with
+`{"group": group}`; `object` is the message or the group. External events for it: `MESSAGE` with the same content, which
+a participant sent in a group the agent is in; and `SENT` or `NOT_SENT` for what was sent out. A group that was to be
+joined is so with `SENT`, and one that was to be left is left with it; with `NOT_SENT` it is as it was before.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+# A group is read, and a message in it kept, as in a conversation of the chat.
+from harness_agent.app.chat import MESSAGE, RECEIVED, SENDING, _read_conversation, _read_message, _settle
+from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+
+NAME = "group_chat"
+JOIN = "join"
+LEAVE = "leave"
+
+# The states of a group.
+JOINING = "joining"
+JOINED = "joined"
+LEAVING = "leaving"
+NOT_JOINED = "not joined"
+
+# What a state becomes with `SENT` and with `NOT_SENT`.
+_BECOMES = {JOINING: {SENT: JOINED, NOT_SENT: NOT_JOINED}, LEAVING: {SENT: NOT_JOINED, NOT_SENT: JOINED}}
+
+
+def group_name(group: Any) -> str:
+    """The name the object of a group has: `platform:group`, written as the name of a participant is."""
+    if not isinstance(group, dict) or set(group) != {"platform", "group"}:
+        raise ValueError(f"a group is a platform and what it calls the group, not {group!r}")
+    return participant_name({"platform": group["platform"], "account": group["group"]})
+
+
+def _group_chat(app: str) -> dict[str, Any]:
+    return having(send=(native("group_chat.send"), ANYONE), read=(native("group_chat.read"), ANYONE),
+                  join=(native("group_chat.join"), ANYONE), leave=(native("group_chat.leave"), ANYONE),
+                  receive=(native("group_chat.receive"), only(app)))
+
+
+def _group(group: dict[str, str], group_chat: str) -> dict[str, Any]:
+    return {"group": group, "state": NOT_JOINED, "messages": 0} | having(
+        send=(native("group_chat.group.send"), only(group_chat)), read=(native("group_chat.group.read"), ANYONE),
+        join=(native("group_chat.group.join"), only(group_chat)), leave=(native("group_chat.group.leave"), only(group_chat)),
+        receive=(native("group_chat.group.receive"), only(group_chat)), settle=(native("group_chat.group.settle"), only(group_chat)))
+
+
+def _message(fields: dict[str, Any], group_chat: str) -> dict[str, Any]:
+    return fields | having(read=(native("group_chat.message.read"), ANYONE),
+                           settle=(native("group_chat.message.settle"), only(group_chat)))
+
+
+# Programs of the group chat.
+
+
+def _send(me: Any, arguments: dict[str, Any]) -> str:
+    """Send one message in a `group`: `content`, which is named fields with the `text`. Gives the path of the message."""
+    return me.call(_known(me, arguments["group"]), "send",
+                   {"content": arguments["content"], "sender": {"object": me.caller()["path"]}})
+
+
+def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Read messages of a `group`, and the `state` of the group; the rest is as for `_read_conversation`."""
+    asked = dict(arguments)
+    name = group_name(asked.pop("group"))
+    return {"state": NOT_JOINED, "messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
+
+
+def _join(me: Any, arguments: dict[str, Any]) -> str:
+    """Join a `group`. Gives the path of the group."""
+    name = group_name(arguments["group"])
+    if me.path(name) is None:
+        me.create(name, _group(arguments["group"], me.id()))
+    me.call(name, "join")
+    return me.path(name)
+
+
+def _leave(me: Any, arguments: dict[str, Any]) -> str:
+    """Leave a `group`. Gives the path of the group."""
+    name = _known(me, arguments["group"])
+    me.call(name, "leave")
+    return me.path(name)
+
+
+def _receive(me: Any, value: dict[str, Any]) -> None:
+    """Take what an external event brought."""
+    if value["kind"] == MESSAGE:
+        me.call(_known(me, value["content"]["group"]), "receive",
+                {"content": value["content"]["message"], "sender": value["participant"]})
+    elif value["kind"] in (SENT, NOT_SENT):
+        path = me.path(value["object"])
+        if path is None or not path.startswith(me.path() + "/"):
+            raise ValueError(f"the group chat contains no {value['object']!r}")
+        me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
+    else:
+        raise ValueError(f"nothing of the kind {value['kind']!r} happens to the group chat")
+
+
+def _known(me: Any, group: Any) -> str:
+    """The name of a group that there is an object for."""
+    name = group_name(group)
+    if me.path(name) is None:
+        raise ValueError(f"the group {name!r} is not joined")
+    return name
+
+
+# Programs of a group.
+
+
+def _join_group(me: Any, _arguments: dict[str, Any]) -> None:
+    _ask(me, NOT_JOINED, JOINING, JOIN)
+
+
+def _leave_group(me: Any, _arguments: dict[str, Any]) -> None:
+    _ask(me, JOINED, LEAVING, LEAVE)
+
+
+def _ask(me: Any, before: str, state: str, kind: str) -> None:
+    own = me.content()
+    if own["state"] != before:
+        raise ValueError(f"the group is {own['state']}")
+    own.pop("reason", None)
+    me.change(own | {"state": state})
+    me.send(exchanged(NAME, kind, content={"group": own["group"]}, object=me.path()))
+
+
+def _settle_group(me: Any, arguments: dict[str, Any]) -> None:
+    """What became of joining or leaving."""
+    own = me.content()
+    if own["state"] not in _BECOMES:
+        raise ValueError(f"the group is neither being joined nor left: it is {own['state']}")
+    reason = arguments["reason"]
+    me.change(own | {"state": _BECOMES[own["state"]][arguments["state"]]} | ({} if reason is None else {"reason": reason}))
+
+
+def _receive_message(me: Any, arguments: dict[str, Any]) -> None:
+    """A message that a participant sent. The agent is in a group until it has left it."""
+    participant_name(arguments["sender"])  # it is one
+    _create_message(me, arguments["content"], arguments["sender"], RECEIVED, (JOINED, LEAVING))
+
+
+def _send_message(me: Any, arguments: dict[str, Any]) -> str:
+    path = _create_message(me, arguments["content"], arguments["sender"], SENDING, (JOINED,))
+    me.send(exchanged(NAME, MESSAGE, content={"group": me.content()["group"], "message": arguments["content"]}, object=path))
+    return path
+
+
+def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, only_when: tuple[str, ...]) -> str:
+    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+        raise ValueError("the content of a message is named fields, one of them its text")
+    own = me.content()
+    if own["state"] not in only_when:
+        raise ValueError(f"the group is {own['state']}")
+    number = own["messages"] + 1
+    me.change(own | {"messages": number})
+    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id("..")))
+    return me.path(str(number))
+
+
+def _read_group(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    own = me.content()
+    return {name: own[name] for name in ("state", "reason") if name in own} | _read_conversation(me, arguments)
+
+
+GROUP_CHAT = Component(NAME, _group_chat, "receive", {
+    "group_chat.send": _send,
+    "group_chat.read": _read,
+    "group_chat.join": _join,
+    "group_chat.leave": _leave,
+    "group_chat.receive": _receive,
+    "group_chat.group.send": _send_message,
+    "group_chat.group.read": _read_group,
+    "group_chat.group.join": _join_group,
+    "group_chat.group.leave": _leave_group,
+    "group_chat.group.receive": _receive_message,
+    "group_chat.group.settle": _settle_group,
+    "group_chat.message.read": _read_message,
+    "group_chat.message.settle": _settle,
+})

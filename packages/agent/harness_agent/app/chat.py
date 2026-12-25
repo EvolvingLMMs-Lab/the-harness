@@ -1,0 +1,155 @@
+"""The chat: one conversation with each participant, and a conversation contains its messages.
+
+A conversation is `/App/chat/<participant>` (`exchange.participant_name`), a message in it `/App/chat/<participant>/<number>`,
+numbered from 1 in the order they were created. The program `send` of the chat sends a message and `read` reads
+messages; both are for every object. The other programs are steps of these and of what the App hands in, and only
+the object that needs a step may call it.
+
+External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
+`NOT_SENT` for a message that was sent out. The chat sends out `MESSAGE`.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+
+NAME = "chat"
+MESSAGE = "message"
+
+# The states of a message, besides `SENT` and `NOT_SENT`.
+RECEIVED = "received"
+SENDING = "sending"
+
+READ = 50  # messages at once, if the reader does not say
+READ_AT_MOST = 100
+
+
+def _chat(app: str) -> dict[str, Any]:
+    return having(send=(native("chat.send"), ANYONE), read=(native("chat.read"), ANYONE), receive=(native("chat.receive"), only(app)))
+
+
+def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
+    return {"participant": participant, "messages": 0} | having(
+        send=(native("chat.conversation.send"), only(chat)), read=(native("chat.conversation.read"), ANYONE),
+        receive=(native("chat.conversation.receive"), only(chat)))
+
+
+def _message(fields: dict[str, Any], chat: str) -> dict[str, Any]:
+    return fields | having(read=(native("chat.message.read"), ANYONE), settle=(native("chat.message.settle"), only(chat)))
+
+
+# Programs of the chat.
+
+
+def _send(me: Any, arguments: dict[str, Any]) -> str:
+    """Send one message: `participant`, `content`, which is named fields with the `text`. Gives the path of the message."""
+    name = _conversation_with(me, arguments["participant"])
+    return me.call(name, "send", {"content": arguments["content"], "sender": {"object": me.caller()["path"]}})
+
+
+def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Read messages of the conversation with a `participant`; the rest is as for `_read_conversation`."""
+    asked = dict(arguments)
+    name = participant_name(asked.pop("participant"))
+    return {"messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
+
+
+def _receive(me: Any, value: dict[str, Any]) -> None:
+    """Take what an external event brought."""
+    if value["kind"] == MESSAGE:
+        me.call(_conversation_with(me, value["participant"]), "receive", {"content": value["content"]})
+    elif value["kind"] in (SENT, NOT_SENT):
+        path = me.path(value["object"])
+        if path is None or not path.startswith(me.path() + "/"):
+            raise ValueError(f"the chat contains no {value['object']!r}")
+        me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
+    else:
+        raise ValueError(f"nothing of the kind {value['kind']!r} happens to the chat")
+
+
+def _conversation_with(me: Any, participant: Any) -> str:
+    """The name of the conversation with a participant, which is created if there is none."""
+    name = participant_name(participant)
+    if me.path(name) is None:
+        me.create(name, _conversation(participant, me.id()))
+    return name
+
+
+# Programs of a conversation.
+
+
+def _receive_message(me: Any, arguments: dict[str, Any]) -> None:
+    _create_message(me, arguments["content"], me.content()["participant"], RECEIVED)
+
+
+def _send_message(me: Any, arguments: dict[str, Any]) -> str:
+    path = _create_message(me, arguments["content"], arguments["sender"], SENDING)
+    me.send(exchanged(NAME, MESSAGE, participant=me.content()["participant"], content=arguments["content"], object=path))
+    return path
+
+
+def _create_message(me: Any, content: Any, sender: dict[str, str], state: str) -> str:
+    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+        raise ValueError("the content of a message is named fields, one of them its text")
+    own = me.content()
+    number = own["messages"] + 1
+    me.change(own | {"messages": number})
+    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id("..")))
+    return me.path(str(number))
+
+
+def _read_conversation(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The last messages, the earliest of them first: at most `limit`, only those after the time `since`, and only
+    those with a lower number than `before`. `before` in the result is what to give for those that precede, None if
+    there are no more."""
+    if unknown := set(arguments) - {"since", "before", "limit"}:
+        raise ValueError(f"messages are not read by {', '.join(sorted(unknown))}")
+    since, before, limit = arguments.get("since"), arguments.get("before"), arguments.get("limit", READ)
+    if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
+        raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
+    if since is not None and type(since) not in (int, float):
+        raise ValueError("since is a time")
+    if before is not None and type(before) is not int:
+        raise ValueError("before is the number of a message")
+    last = me.content()["messages"]
+    found: list[dict[str, Any]] = []
+    # From the last one back. The time of the world goes on, so what precedes a message is not later.
+    for number in range(last if before is None else min(before - 1, last), 0, -1):
+        message = me.call(str(number), "read")
+        if since is not None and (message["time"] is None or message["time"] <= since):
+            break
+        if len(found) == limit:
+            return {"messages": found[::-1], "before": number + 1}
+        found.append({"number": number} | message)
+    return {"messages": found[::-1], "before": None}
+
+
+# Programs of a message.
+
+
+def _read_message(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in me.content().items() if name in ("sender", "content", "time", "state", "reason")}
+
+
+def _settle(me: Any, arguments: dict[str, Any]) -> None:
+    """What became of a message that was sent out. It stays, and is not sent again."""
+    own = me.content()
+    if own["state"] != SENDING:
+        raise ValueError(f"the message is not being sent: it is {own['state']}")
+    reason = arguments["reason"]
+    me.change(own | {"state": arguments["state"]} | ({} if reason is None else {"reason": reason}))
+
+
+CHAT = Component(NAME, _chat, "receive", {
+    "chat.send": _send,
+    "chat.read": _read,
+    "chat.receive": _receive,
+    "chat.conversation.send": _send_message,
+    "chat.conversation.read": _read_conversation,
+    "chat.conversation.receive": _receive_message,
+    "chat.message.read": _read_message,
+    "chat.message.settle": _settle,
+})

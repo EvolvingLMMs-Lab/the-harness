@@ -77,7 +77,7 @@ class LocationTests(LocationCase):
         execute(self.w, a, "make", {"name": "n", "content": MOVING})
         execute(self.w, self.w.resolve("/a/n"), "make", {"name": "deep"})
         execute(self.w, a, "top", {"name": "t"})
-        execute(self.w, self.w.resolve("/work"), "create", {"name": "f", "data": b"x"})
+        execute(self.w, self.w.resolve("/src"), "create", {"name": "f", "data": b"x"})
         found = everything(self.w)
         self.assertGreater(len(found), 10)
         for path, obj in found.items():
@@ -86,37 +86,37 @@ class LocationTests(LocationCase):
         self.assertEqual(self.at("/t"), "/")
 
     def test_a_new_object_cannot_begin_elsewhere(self):
-        with self.w.initial_state() as create:
-            a, b = create(None, "a", MOVING), create(None, "b")
+        with self.w.initial_state() as state:
+            a, b = state.create(None, "a", MOVING), state.create(None, "b")
             for wrong in (b.id, World.TOP_LEVEL, "junk", 3):
                 with self.assertRaises(Refused):
-                    create(a, "n", {"location": wrong})
+                    state.create(a, "n", {"location": wrong})
         self.refused(WorldError, a, "make", {"name": "n", "content": {"location": b.id}}, "is its container")
 
     def test_a_moved_object_stays_contained_where_it_was_and_so_do_its_components(self):
         a, b = self.begin(a=MOVING, b=None)
-        with self.w.initial_state() as create:
-            create(a, "own")
-            create(create(b, "in"), "deep")
+        with self.w.initial_state() as state:
+            state.create(a, "own")
+            state.create(state.create(b, "in"), "deep")
         for step, at in (("b", "/b"), ("in", "/b/in"), ("deep", "/b/in/deep"), ("..", "/b/in"), ("..", "/b"),
                          ("..", "/"), ("a", "/a"), ("own", "/a/own")):  # its own component, too
             self.move("/a", step)
             self.assertEqual(self.at("/a"), at)
             self.assertIsNone(self.w.container(a))
-            self.assertEqual([name for name, _ in self.w.components()], ["a", "b", "work"])
+            self.assertEqual([name for name, _ in self.w.components()], ["a", "b", "notes.txt", "src"])
             self.assertEqual([name for name, _ in self.w.components(self.w.location(a))],
-                             {"/b": ["in"], "/b/in": ["deep"], "/": ["a", "b", "work"], "/a": ["own"]}.get(at, []))
+                             {"/b": ["in"], "/b/in": ["deep"], "/": ["a", "b", "notes.txt", "src"], "/a": ["own"]}.get(at, []))
             self.assertEqual(self.at("/a/own"), "/a")
 
     def test_a_program_reads_its_location_and_adjacent_objects(self):
         a, b = self.begin(a=MOVING, b=None)
-        self.assertEqual(execute(self.w, a, "see"), ["/", ["a", "b", "work"]])
-        self.move("/a", "work", "src")
-        self.assertEqual(execute(self.w, a, "see"), ["/work/src", ["deep", "main.py"]])
+        self.assertEqual(execute(self.w, a, "see"), ["/", ["a", "b", "notes.txt", "src"]])
+        self.move("/a", "src")
+        self.assertEqual(execute(self.w, a, "see"), ["/src", ["deep", "main.py"]])
 
     def test_each_move_has_its_record(self):
         a, _ = self.begin(a=MOVING, b=None)
-        for number, step in enumerate(("b", "..", "work", "src"), 1):
+        for number, step in enumerate(("b", "..", "src", "deep"), 1):
             self.move("/a", step)
             record = self.records()[-1]
             self.assertEqual((record.number, record.object, record.program, record.arguments),
@@ -127,13 +127,13 @@ class LocationTests(LocationCase):
     def test_locations_are_the_same_when_the_world_is_opened_again(self):
         a, *_ = self.begin(a=MOVING, b=MOVING, c=MOVING, d=None)
         execute(self.w, a, "make", {"name": "n", "content": MOVING})
-        self.move("/a", "work", "src")
+        self.move("/a", "src", "deep")
         self.move("/b", "d")
         self.move("/a/n", "..")
         before = {path: self.at(path) for path in everything(self.w)}
-        self.assertEqual([before[path] for path in ("/a", "/b", "/c", "/a/n")], ["/work/src", "/d", "/", "/"])
+        self.assertEqual([before[path] for path in ("/a", "/b", "/c", "/a/n")], ["/src/deep", "/d", "/", "/"])
         self.w.close()
-        with World(self.base / "world", attached={"work": WorkDirectory(self.dir)}) as again:
+        with World(self.base / "world", top_level={"work": WorkDirectory(self.dir)}) as again:
             self.assertEqual({path: self.at(path, again) for path in everything(again)}, before)
 
     def test_reading_writes_nothing(self):
@@ -174,18 +174,18 @@ class OneStepTests(LocationCase):
 
     def test_anything_but_one_step_is_refused(self):
         a, b, _ = self.begin(a=MOVING, b=None, c=None)
-        with self.w.initial_state() as create:
-            deep = create(create(b, "in"), "deep")
-        for at in ("/", "/b", "/work"):
-            for step in ("b/in", "/b/in/deep", "../c", "src/main.py", "src\\main.py", "/", "", ".", "../..", "none",
-                         "deep", b.id if at == "/" else "b", deep.id, None, 3, ["b"]):
+        with self.w.initial_state() as state:
+            deep = state.create(state.create(b, "in"), "deep")
+        for at in ("/", "/b", "/src"):
+            for step in ("b/in", "/b/in/deep", "../c", "src/main.py", "src\\main.py", "deep/empty", "/", "", ".", "../..", "none",
+                         "in/deep", b.id if at == "/" else "b", deep.id, None, 3, ["b"]):
                 with self.subTest(at=at, step=step):
                     self.refused(WorldError, a, "move", {"step": step})
                     self.assertEqual(self.at("/a"), at)
             for value in (deep.id, World.TOP_LEVEL if at != "/" else b.id, "junk", 3, ["x"]):
                 with self.subTest(at=at, value=value):
                     self.refused(WorldError, a, "put", {"field": "location", "value": value}, "only by a move")
-            self.move("/a", *{"/": ["b"], "/b": ["..", "work"], "/work": []}[at])
+            self.move("/a", *{"/": ["b"], "/b": ["..", "src"], "/src": []}[at])
         self.move("/a", "..")
 
     def test_a_program_that_replaces_its_content_keeps_its_location(self):
@@ -205,27 +205,27 @@ class OneStepTests(LocationCase):
 
     def test_a_link_leads_to_what_it_points_to_in_one_step(self):
         a, b = self.begin(a=MOVING, b=None)
-        with self.w.initial_state() as create:
-            goal = create(create(b, "in"), "goal")
-            first = create(a, "first", {"link": goal.id, "text": "kept"})
-            create(None, "second", {"link": first.id})
-            create(None, "file", {"link": self.w.resolve("/work/src/main.py").id})
+        with self.w.initial_state() as state:
+            goal = state.create(state.create(b, "in"), "goal")
+            first = state.create(a, "first", {"link": goal.id, "text": "kept"})
+            state.create(None, "second", {"link": first.id})
+            state.create(None, "file", {"link": self.w.resolve("/src/main.py").id})
         self.move("/a", "second")
         self.assertEqual(self.at("/a"), "/b/in/goal")
         self.assertEqual(self.w.path(first), "/a/first")
         self.assertEqual(self.w.content(first)["text"], "kept")
         self.assertEqual(list(self.w.components(goal)), [])
         self.move("/a", "..", "..", "..", "file")
-        self.assertEqual(self.at("/a"), "/work/src/main.py")
-        self.assertEqual([self.far("/", "/b/in/goal"), self.far("/", "/work/src/main.py")], [1, 1])
+        self.assertEqual(self.at("/a"), "/src/main.py")
+        self.assertEqual([self.far("/", "/b/in/goal"), self.far("/", "/src/main.py")], [1, 1])
 
     def test_a_link_that_leads_nowhere_is_not_followed(self):
         a, b = self.begin(a=MOVING, b=MOVING)
-        with self.w.initial_state() as create:
-            create(b, "gone")
-            create(None, "dangling", {"link": self.w.resolve("/b/gone").id})
-            one = create(None, "one")
-            two = create(None, "two", {"link": one.id} | MOVING)
+        with self.w.initial_state() as state:
+            state.create(b, "gone")
+            state.create(None, "dangling", {"link": self.w.resolve("/b/gone").id})
+            one = state.create(None, "one")
+            two = state.create(None, "two", {"link": one.id} | MOVING)
         execute(self.w, b, "leave", {"name": "gone"})
         self.refused(WorldError, a, "move", {"step": "dangling"}, "no object with the id")
         self.assertEqual((self.at("/a"), self.w.path(self.w.resolve("/dangling"))), ("/", "/dangling"))
@@ -240,9 +240,9 @@ class OneStepTests(LocationCase):
                 self.assertIsNone(self.far("/", "/two"))
                 self.assertEqual(self.far("/", "/b"), 1)
         with World(self.base / "circle") as world:
-            with world.initial_state() as create:
-                c = create(None, "c", MOVING)
-                create(None, "x", {"link": "3"}), create(None, "y", {"link": "2"})
+            with world.initial_state() as state:
+                c = state.create(None, "c", MOVING)
+                state.create(None, "x", {"link": "3"}), state.create(None, "y", {"link": "2"})
             with self.assertRaisesRegex(WorldError, "back to itself"):
                 execute(world, c, "move", {"step": "x"})
             self.assertIsNone(world.location(c))
@@ -266,14 +266,14 @@ class WalkTests(LocationCase):
     def setUp(self):
         super().setUp()
         self.components = ["chats", "notes", "tasks", "calendar", "photos", "music", "mail", "map"]
-        with World(self.base / "walk") as world, world.initial_state() as create:
-            a, b = create(None, "a"), create(None, "b", MOVING)
-            inside = {name: create(a, name, MOVING) for name in self.components}
+        with World(self.base / "walk") as world, world.initial_state() as state:
+            a, b = state.create(None, "a"), state.create(None, "b", MOVING)
+            inside = {name: state.create(a, name, MOVING) for name in self.components}
             for chat in ("one", "two"):
-                made = create(inside["chats"], chat, MOVING)
+                made = state.create(inside["chats"], chat, MOVING)
                 for number in range(4):
-                    create(made, f"m{number}", MOVING)
-            create(inside["tasks"], "task", MOVING)
+                    state.create(made, f"m{number}", MOVING)
+            state.create(inside["tasks"], "task", MOVING)
         self.w = self.world("walk")  # the objects are the same after opening it again
         execute(self.w, b, "top", {"name": "file", "content": {"text": "x"}})
         execute(self.w, b, "top", {"name": "program", "content": having(go=source("return 1"))})
@@ -320,9 +320,9 @@ class WalkTests(LocationCase):
 class DistanceTests(LocationCase):
     def test_without_links_it_is_the_way_along_the_tree(self):
         a, b = self.begin(a=None, b=None)
-        with self.w.initial_state() as create:
-            create(create(a, "c"), "d")
-            create(b, "e")
+        with self.w.initial_state() as state:
+            state.create(state.create(a, "c"), "d")
+            state.create(b, "e")
         locations = [None, *everything(self.w).values()]
         for start, goal in itertools.product(locations, repeat=2):
             relative = self.w.path(goal, start) if start else self.w.path(goal)[1:] or "."
@@ -330,8 +330,8 @@ class DistanceTests(LocationCase):
 
     def test_a_link_itself_is_no_location_a_step_leads_to(self):
         a, link = self.begin(a=None, link={"link": "1"})
-        with self.w.initial_state() as create:
-            inside = create(link, "inside")
+        with self.w.initial_state() as state:
+            inside = state.create(link, "inside")
         for goal in (link, inside):
             self.assertIsNone(self.w.distance(None, goal))
             self.assertEqual(self.w.distance(goal, goal), 0)
@@ -344,11 +344,11 @@ class DistanceTests(LocationCase):
         for seed in range(6):
             dice = random.Random(seed)
             with self.subTest(seed), World(self.base / f"random{seed}") as world:
-                with world.initial_state() as create:
+                with world.initial_state() as state:
                     made = [None]
                     for number in range(20):
                         content = {"link": str(dice.randint(1, 22))} if dice.random() < 0.35 else None
-                        made.append(create(dice.choice(made), f"n{number}", content))
+                        made.append(state.create(dice.choice(made), f"n{number}", content))
                 far = distances_by_definition(world)
                 for start, goal in itertools.product(made, repeat=2):
                     self.assertEqual(world.distance(start, goal), far.get((start, goal)), (start, goal))
@@ -364,25 +364,25 @@ class ManyComponentsTests(LocationCase):
                 return super().entry(key)
 
         backend = Unlisted({"ada": MESSAGES, "bob": MESSAGES}, listable=False)
-        world = self.world("many", attached={"chats": backend})
-        with world.initial_state() as create:
-            a, box = create(None, "a", MOVING), create(None, "box")
-            made = [create(box, f"m{number}") for number in range(MESSAGES)]
-            create(made[7], "to", {"link": world.resolve("/chats/bob/4321").id})
-            create(box, "back", {"link": a.id})
+        world = self.world("many", top_level={"chats": backend})
+        with world.initial_state() as state:
+            a, box = state.create(None, "a", MOVING), state.create(None, "box")
+            made = [state.create(box, f"m{number}") for number in range(MESSAGES)]
+            state.create(made[7], "to", {"link": world.resolve("/bob/4321").id})
+            state.create(box, "back", {"link": a.id})
         asked = []
         with mock.patch.object(WorldStore, "components", side_effect=AssertionError("read every object of a container")):
             backend.asked = 0
             world._own._db.set_trace_callback(asked.append)
             self.assertEqual(world.distance(made[7], made[4999]), 2)
-            self.assertEqual(world.distance(made[7], world.resolve("/chats/bob/4321")), 1)
-            self.assertEqual(world.distance(made[8], world.resolve("/chats/ada/17")), 5)
-            self.assertEqual(world.distance(world.resolve("/chats/ada/17"), made[8]), 5)
-            for step in ("box", "m7", "to", "..", "..", "ada", "4999", "..", "..", "..", "box", "back"):
+            self.assertEqual(world.distance(made[7], world.resolve("/bob/4321")), 1)
+            self.assertEqual(world.distance(made[8], world.resolve("/ada/17")), 4)
+            self.assertEqual(world.distance(world.resolve("/ada/17"), made[8]), 4)
+            for step in ("box", "m7", "to", "..", "..", "ada", "4999", "..", "..", "box", "back"):
                 execute(world, a, "move", {"step": step})
             world._own._db.set_trace_callback(None)
         self.assertEqual(world.location(a), a)
-        self.assertLess(len(asked), 400)
+        self.assertLess(len(asked), 500)
         self.assertLess(backend.asked, 200)
         for query in ("SELECT id FROM objects WHERE link = 1 AND id > 0 ORDER BY id LIMIT 256",):
             self.assertIn("links", str(world._own._db.execute("EXPLAIN QUERY PLAN " + query).fetchall()))

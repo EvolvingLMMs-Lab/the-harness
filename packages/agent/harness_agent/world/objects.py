@@ -15,10 +15,19 @@ least number of steps from the one to the other.
 A world belongs to one agent and one folder on disk. Two worlds share nothing: there is no list of
 worlds, and an object of one is refused by the other.
 
+Objects can be stored elsewhere than in the world's own storage, by a backend. It gives objects of the top level,
+next to those of the world's own storage, or all components of one object, which may itself be one that a
+backend gives. The rules are the same for all of them.
+
 A world is given its initial objects, `World.initial_state`, and then begins, `World.begin`: each of them
 whose content names a program under `startup` has it executed. From then on a program is executed for two
 reasons only. A program that is being executed calls it, or an event its object waits for occurs. Every event
-comes in through `World.event_occurred`; the world looks for none by itself and has no clock of its own.
+comes in through `World.event_occurred`; the world looks for none by itself. The time its clock shows is the one
+that came with the last clock event.
+
+What is outside the world has to do with one object of it, which the initial state names. An external event is
+first an event for that object. And only programs that come with the storage of that object, or of one contained
+there, send something out: it is handed to the code outside after what the execution changed has taken effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
 takes effect together with everything it causes by calls, or not at all, whatever becomes of the others.
@@ -30,21 +39,22 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from harness_agent.world.backends import (Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory, WorldError,
-                                          WorldStore)
-from harness_agent.world.events import CLOCK_EVENT, SIGNAL, Cause, Event, Startup, check_event, check_time
-from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped, copied
+from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
+                                          WorldError, WorldStore, is_text)
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Cause, Event, Startup, check_event, check_time
+from harness_agent.world.programs import PARAMETERS, Execution, ExecutionTree, Stopped, copied, outgoing_value
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
-_NOT_GIVEN: Any = object()  # `None` is the top level
 
 
 class _NotAwaited(Exception):
@@ -56,7 +66,7 @@ class WorldObject:
     """Names one object of one world. Holds no content; ask the world."""
 
     world: str
-    backend: str  # the name of the object an attached backend stands behind; "" for the world's own storage
+    backend: str  # the name of the backend that stores it; "" for the world's own storage
     key: str
 
     @property
@@ -69,30 +79,44 @@ class WorldObject:
 class World:
     """The world stored in the folder `root`, created there on first opening.
 
-    `attached` gives objects of the top level that are stored elsewhere, by name. It belongs to the code
-    that opens the world, and only for storage that nothing but this world changes; an open world
-    has no operation that attaches more.
+    `top_level` and `attached` are backends by name, given by the code that opens the world; an open world has
+    no operation that brings in more. A name is a part of the ids of the objects, so it stays the same. What a
+    backend of `top_level` contains outermost are objects of the top level. When two storages have an object of
+    the same name there, it is the world's own that counts, then that of the backend given first; the other is
+    not in the world as long as that lasts. What a backend of `attached` contains outermost are the components of
+    one object, which the initial state names (`InitialState.attach`), and which is remembered.
+
+    `send(number, value)` is given what programs send out of the world, one value after another in the order they
+    were registered. Its return says that the value was taken. One it raises for is kept and handed over
+    again, before any later one, with the next execution or `begin`; so is one that a crash kept from being
+    noted as taken, and the number, given to no other value, tells that it is the same. While it is called
+    the world is not held: it can have an event occur. Without `send` the values are kept until a world opened
+    with it begins. Only one opening of a world at a time may have it.
 
     What begins with an underscore changes the world or serves an execution. It is for this package alone.
     """
 
     TOP_LEVEL = "/"  # the top level as a current location written in a content; an object is written as its id
 
-    def __init__(self, root: Path | str, *, attached: Mapping[str, Backend] | None = None) -> None:
+    def __init__(self, root: Path | str, *, top_level: Mapping[str, Backend] | None = None,
+                 attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None) -> None:
         folder = Path(os.path.realpath(root))
         self._id = os.path.normcase(folder)
-        self._attached = dict(attached or {})
-        for name in self._attached:
+        self._top_level, inside = dict(top_level or {}), dict(attached or {})
+        self._outside = self._top_level | inside
+        for name in self._outside:
             _check_name(name)
-        if len({id(backend) for backend in self._attached.values()}) != len(self._attached):
-            raise Refused("one backend cannot stand behind two objects")
+        if len({id(backend) for backend in self._outside.values()}) != len(self._top_level) + len(inside):
+            raise Refused("one backend, and one name of a backend, stands for one place")
+        self._places: dict[WorldObject, str] | None = None  # which backend gives the components, once that is settled
+        self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
         self._own = WorldStore(folder / "world.db")
         try:
-            for name in self._attached:
-                if self._own.component(self._own.top, name) is not None:
-                    raise Refused(f"the world already has an object named {name!r} at the top level")
+            for obj, name in self._given().items():
+                if name not in inside:
+                    raise Refused(f"the components of an object are stored in {name!r}, which is not attached")
             with self._own.transaction():  # undoes what a crash cut short
                 self._begin_change()
                 self._rollback()
@@ -114,7 +138,9 @@ class World:
     def begin(self) -> None:
         """The world begins: the program that an initial object names under `startup` is executed, one object after
         another. A world begins once, so in one that has begun this does nothing, except for the startups that a
-        crash kept from being executed. A startup that fails is logged and changes nothing."""
+        crash kept from being executed. A startup that fails is logged and changes nothing. What was still to be
+        sent out of the world is sent first."""
+        self._send_out()
         if not self._own.begun():
             with self._changing():
                 if not self._own.begun():  # nor has another opening of it begun it meanwhile
@@ -127,13 +153,25 @@ class World:
 
             self._awaken(Startup(), self._named(id), program, {}, take, once=True)
 
-    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = _NOT_GIVEN) -> None:
+    def begun(self) -> bool:
+        """Whether the world has begun."""
+        return self._own.begun()
+
+    def time(self) -> float | None:
+        """The time the clock of the world shows: the one the last clock event came with, None before the first."""
+        return self._own.time()
+
+    def event_occurred(self, event: str, value: Any = None, *, location: WorldObject | None = NOT_GIVEN) -> None:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
         This is the only way from outside to have a program executed.
 
         `event` is one of `EVENTS`, `value` what comes with it. The value of a clock event is the time the clock
-        shows, and it reaches every wait for that time or an earlier one. A signal, and nothing else, has the
-        `location` it arrived at, and reaches the objects whose current location that is.
+        shows from now on, and it reaches every wait for that time or an earlier one. A signal, and nothing else,
+        has the `location` it arrived at, and reaches the objects whose current location that is.
+
+        An external event enters the world at one object, and without one it is refused. The programs of that object
+        are executed before those of others, which so find what it did. If one of them fails, the event has not
+        entered, and no other object is reached.
 
         Which programs those are is settled at once, for all of them. They are then executed one after another, in
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
@@ -144,18 +182,31 @@ class World:
         check_event(event)
         if event == CLOCK_EVENT:
             check_time(value)
-        if (location is _NOT_GIVEN) == (event == SIGNAL):
+        if (location is NOT_GIVEN) == (event == SIGNAL):
             raise Refused("a signal, and no other event, has a location it arrived at")
         if not self._own.begun():
             raise Refused("this world has not begun")
         arguments = {"event": event, "value": copied(value)}
+        entrance = None
+        if event == EXTERNAL_EVENT:
+            entrance = self._entrance()
+            if entrance is None:
+                raise Refused(f"no object of this world is the one that an {EXTERNAL_EVENT} enters at")
+            self._entry(entrance)  # it exists
+        if event == CLOCK_EVENT and value != self.time():
+            with self._changing():
+                self._own.set_time(value)
         with self._own.reading():
-            if event == SIGNAL:
-                self._container_key(location)  # it exists
+            if event == SIGNAL and location is not None:
+                self._entry(location)  # it exists
             awaited = [(obj, wait) for obj, wait in self._waiting() if wait["event"] == event
                        and (event != CLOCK_EVENT or wait["time"] <= value)
                        and (event != SIGNAL or self.location(obj) == location)]
-        for obj, wait in awaited:
+        entered = True
+        for obj, wait in sorted(awaited, key=lambda found: found[0] != entrance):
+            if not entered and obj != entrance:
+                break
+
             def take(obj: WorldObject = obj, wait: dict[str, Any] = wait) -> None:
                 try:
                     waits = self._waits(obj)
@@ -166,12 +217,14 @@ class World:
                 if event == CLOCK_EVENT:
                     self._set_waits(obj, [other for other in waits if other != wait])
 
-            self._awaken(Event(event), obj, wait["program"], arguments, take, once=event == CLOCK_EVENT)
+            done = self._awaken(Event(event), obj, wait["program"], arguments, take, once=event == CLOCK_EVENT)
+            entered = entered and (done or obj != entrance)
 
     def _awaken(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
-                take: Callable[[], None], *, once: bool) -> None:
+                take: Callable[[], None], *, once: bool) -> bool:
         """Execute a program for a startup or an event. `take` is called as part of the same change: it raises
-        `_NotAwaited` when there is nothing to execute any more, and if this happens only `once`, notes that it did."""
+        `_NotAwaited` when there is nothing to execute any more, and if this happens only `once`, notes that it did.
+        False if the program failed."""
         try:
             self._execute_program(cause, obj, program, arguments, take)
         except _NotAwaited:
@@ -184,6 +237,8 @@ class World:
                         take()
                 except _NotAwaited:
                     pass
+            return False
+        return True
 
     def _execute_program(self, cause: Cause, obj: WorldObject, program: str, arguments: Mapping[str, Any],
                          first: Callable[[], None] = lambda: None) -> Any:
@@ -202,7 +257,11 @@ class World:
                 first()
                 tree = ExecutionTree(self, self._own.last_execution() + 1)
                 result = tree.execute(cause, obj, program, arguments)
-                self._own.record([(execution.number, execution.text()) for execution in tree.executions])
+                for execution in tree.executions:
+                    caller = execution.caller
+                    self._own.record(execution.number, execution.object.id, execution.program,
+                                     None if caller is None else caller.id, execution.time, execution.text())
+                self._own.keep_outgoing(tree.outgoing)
         except Stopped as stopped:
             _LOG.info("no effect: %s", tree.failure)
             raise tree.failure from stopped.__cause__
@@ -211,27 +270,47 @@ class World:
             raise
         finally:
             tree.stop(Refused("the execution is over"))
+        self._send_out()
         return result
 
+    def _send_out(self) -> None:
+        """Hand over what is to be sent out of the world. Whoever does it already, a thread or a call further
+        out, also hands over what is registered meanwhile."""
+        if self._send is None:
+            return
+        with self._sending_lock:
+            if self._sending:
+                return
+            self._sending = True
+        try:
+            while True:
+                with self._sending_lock:  # or a value registered now would be left by both
+                    following = self._own.next_outgoing()
+                    if following is None:
+                        self._sending = False
+                        return
+                number, text = following
+                self._send(number, outgoing_value(text))
+                self._own.forget_outgoing(number)
+        except BaseException as err:
+            self._sending = False
+            if not isinstance(err, Exception):
+                raise
+            _LOG.exception("what is to be sent out of the world waits for the next time")
+
     @contextmanager
-    def initial_state(self) -> Iterator[Callable[..., WorldObject]]:
-        """Only for the state a world begins with: gives `create(container, name, content)`, which creates an
-        object without an execution. Refused once this world has begun. The state is there when the block ends,
-        or none of it if the block raises."""
+    def initial_state(self) -> Iterator[InitialState]:
+        """Only for the state a world begins with: what is done with the `InitialState` is done without an
+        execution. Refused once this world has begun. The state is there when the block ends, or none of it if
+        the block raises."""
         with self._changing():
             if self._own.begun():
                 raise Refused("this world has begun: it changes only by the execution of programs")
-            over = False
-
-            def create(container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None) -> WorldObject:
-                if over:
-                    raise Refused("the initial state is complete")
-                return self._create(container, name, {} if content is None else content)
-
+            state = InitialState(self)
             try:
-                yield create
+                yield state
             finally:
-                over = True
+                state._over = True
 
     @contextmanager
     def _changing(self) -> Iterator[None]:
@@ -244,16 +323,16 @@ class World:
             except BaseException:
                 self._rollback()
                 raise
-            for backend in self._attached.values():
+            for backend in self._outside.values():
                 backend.commit()
 
     def _begin_change(self) -> None:
         number = self._own.changes() + 1
-        for name, backend in self._attached.items():
+        for name, backend in self._outside.items():
             backend.begin(self._undo / name.encode("utf-8", "surrogatepass").hex(), number)
 
     def _rollback(self) -> None:
-        for name, backend in self._attached.items():
+        for name, backend in self._outside.items():
             try:
                 backend.rollback()
             except Exception:  # the next change begins with undoing it
@@ -269,10 +348,20 @@ class World:
             raise Refused("a new object waits for nothing: only its own programs make it wait for an event")
         if not isinstance(content.get("startup"), (str, type(None))):
             raise Refused("the field 'startup' is the name of a program")
-        backend, key = self._container_key(container)
-        if container is None and name in self._attached:
+        if container is not None:
+            backend, key = self._container_key(container)
+            return WorldObject(self._id, backend, self._backend(backend).create(key, name, content))
+        if self._at_top_level(name) is not None:
             raise Refused(f"the name {name!r} is taken")
-        return WorldObject(self._id, backend, self._backend(backend).create(key, name, content))
+        if not is_text(name):
+            raise Refused(f"the name {name!r} is not valid text")
+        reasons = []
+        for backend, storage in self._top_level_storages():  # it is stored by the first that can hold it
+            try:
+                return WorldObject(self._id, backend, storage.create(storage.top, name, content))
+            except Refused as err:
+                reasons.append(str(err))
+        raise Refused("; ".join(reasons))
 
     def _change(self, obj: WorldObject, content: Mapping[str, Any]) -> None:
         if not isinstance(content, Mapping):
@@ -329,10 +418,13 @@ class World:
 
     def _remove(self, obj: WorldObject) -> None:
         self._entry(obj)
-        backend = self._backend(obj.backend)
-        if obj.key == backend.top:
-            raise Refused(f"{obj.backend!r} is stored outside this world's folder and stays as long as it is attached")
-        backend.remove(obj.key)
+        for place, name in self._given().items():
+            here: WorldObject | None = place
+            while here is not None:
+                if here == obj:
+                    raise Refused(f"{self.path(obj)!r} stays: the components of {self.path(place)!r} are stored in {name!r}")
+                here = self.container(here)
+        self._backend(obj.backend).remove(obj.key)
 
     # Reading.
 
@@ -342,16 +434,11 @@ class World:
 
     def components(self, container: WorldObject | None = None) -> Iterator[tuple[str, WorldObject]]:
         """The name of each object a container contains, and the object, read as they are asked for."""
-        backend, key = self._container_key(container)
-
-        def listing() -> Iterator[tuple[str, WorldObject]]:
-            for name, found in self._backend(backend).components(key):
-                yield name, WorldObject(self._id, backend, found)
-            if container is None:
-                for name, attached in self._attached.items():
-                    yield name, WorldObject(self._id, name, attached.top)
-
-        return listing()
+        if container is not None:
+            backend, key = self._container_key(container)
+            return ((name, WorldObject(self._id, backend, found)) for name, found in self._backend(backend).components(key))
+        return ((name, WorldObject(self._id, backend, found)) for backend, storage in self._top_level_storages()
+                for name, found in storage.components(storage.top) if self._at_top_level(name, before=backend) is None)
 
     def location(self, obj: WorldObject) -> WorldObject | None:
         """The current location of an object. One that is gone counts as not written: it is the container."""
@@ -426,7 +513,11 @@ class World:
         for name, backend in self._backends():
             for key in backend.waiting():
                 obj = WorldObject(self._id, name, key)
-                for wait in self._waits(obj):
+                try:
+                    waits = self._waits(obj)
+                except NoSuchObject:  # another object of the top level has its name
+                    continue
+                for wait in waits:
                     yield obj, wait
 
     def _waits(self, obj: WorldObject) -> list[dict[str, Any]]:
@@ -442,11 +533,29 @@ class World:
         """The names of the programs of an object, and nothing else of its content."""
         return [name for name, found in self._stretches(obj).items() if not _why_not_a_program(found)]
 
-    def executions(self, after: int = 0) -> Iterator[Execution]:
-        """The record of every execution with a higher number than `after`, in the order they began."""
-        while page := self._own.executions(after, 256):
-            for after, text in page:
-                yield Execution.from_text(after, text, self._named)
+    def executions(self, after: int = 0, *, object: WorldObject | None = None, program: str | None = None,
+                   since: float | None = None, caller: WorldObject | None = NOT_GIVEN) -> Iterator[Execution]:
+        """The record of every execution with a higher number than `after`, in the order they began. What else is
+        given leaves out the others: `object` whose program it was, `program` the name of it, `since` the
+        time of the world then or an earlier one, `caller` the object that called it, None for those that none
+        called. An object can be asked about after it is gone."""
+        asked: dict[str, Any] = {}
+        if object is not None:
+            asked["object"] = self._of_this_world(object).id
+        if program is not None:
+            asked["program"] = program
+        if since is not None:
+            check_time(since)
+            asked["since"] = since
+        if caller is not NOT_GIVEN:
+            asked["caller"] = None if caller is None else self._of_this_world(caller).id
+
+        def listing(after: int) -> Iterator[Execution]:
+            while page := self._own.executions(after, 256, **asked):
+                for after, text in page:
+                    yield Execution.from_text(after, text, self._named)
+
+        return listing(after)
 
     def resolve(self, path: str, start: WorldObject | None = None) -> WorldObject | None:
         """The object a path names. A path that begins with `/` goes from the top level, any other from
@@ -522,50 +631,101 @@ class World:
             obj = self._pointed(pointed)
         return obj
 
-    # One tree over the world's own storage and the attached backends.
+    # One tree over the world's own storage and the backends.
+
+    def _given(self) -> dict[WorldObject, str]:
+        """The objects whose components a backend gives, and the name of the backend."""
+        if self._places is not None:
+            return self._places
+        settled = self._own.begun()  # asked first: another opening of the world may begin it now
+        found = {self._named(id): name for id, name in self._own.attached()}
+        if settled:
+            self._places = found
+        return found
+
+    def _place(self, name: str) -> WorldObject | None:
+        """What contains the outermost objects of a storage of this world."""
+        if name == "" or name in self._top_level:
+            return None
+        for obj, backend in self._given().items():
+            if backend == name:
+                return obj
+        raise NoSuchObject(f"no object has its components in {name!r}")
 
     def _backend(self, name: str) -> Backend:
-        if name == "":
-            return self._own
-        if name not in self._attached:
-            raise NoSuchObject(f"nothing is attached as {name!r}")
-        return self._attached[name]
+        self._place(name)  # it has one
+        return self._outside[name] if name else self._own
+
+    def _top_level_storages(self) -> Iterator[tuple[str, Backend]]:
+        return chain([("", self._own)], self._top_level.items())
 
     def _backends(self) -> Iterator[tuple[str, Backend]]:
-        yield "", self._own
-        yield from self._attached.items()
+        return chain(self._top_level_storages(), [(name, self._outside[name]) for name in self._given().values()])
 
-    def _container_key(self, container: WorldObject | None) -> tuple[str, str]:
-        """The backend and key of a container that exists."""
-        if container is None:
-            return "", self._own.top
+    def _container_key(self, container: WorldObject) -> tuple[str, str]:
+        """The name of the backend that stores the components of an object, and the key of their container there."""
         self._entry(container)
-        return container.backend, container.key
+        given = self._given().get(container)
+        return (container.backend, container.key) if given is None else (given, self._outside[given].top)
 
     def _component(self, container: WorldObject | None, name: str) -> WorldObject | None:
         _check_name(name)
-        if container is None and name in self._attached:
-            return WorldObject(self._id, name, self._attached[name].top)
+        if container is None:
+            return self._at_top_level(name)
         backend, key = self._container_key(container)
         found = self._backend(backend).component(key, name)
         return None if found is None else WorldObject(self._id, backend, found)
 
-    def _entry(self, obj: WorldObject) -> tuple[WorldObject | None, str]:
-        """The container and the name of an object that exists in this world."""
+    def _at_top_level(self, name: str, before: str | None = None) -> WorldObject | None:
+        """The object of the top level with a name, from the first storage that has one; with `before`, only
+        from the storages that come before that one."""
+        refused = None
+        for backend, storage in self._top_level_storages():
+            if backend == before:
+                return None
+            try:
+                found = storage.component(storage.top, name)
+            except Refused as err:  # there is something, but it is no object, and hides none
+                refused = err
+                continue
+            if found is not None:
+                return WorldObject(self._id, backend, found)
+        if refused is not None:
+            raise refused
+        return None
+
+    def _entrance(self) -> WorldObject | None:
+        found = self._own.entrance()
+        return None if found is None else self._named(found)
+
+    def _sends(self, obj: WorldObject) -> bool:
+        """Whether the programs that come with the storage of an object can send out of the world."""
+        entrance, here = self._entrance(), obj
+        while here is not None and here != entrance:
+            here = self.container(here)
+        return here is not None
+
+    def _of_this_world(self, obj: WorldObject) -> WorldObject:
         if not isinstance(obj, WorldObject):
             raise TypeError(f"not an object of a world: {obj!r}")
         if obj.world != self._id:
             raise Refused("the object belongs to another world")
-        backend = self._backend(obj.backend)
-        if obj.backend and obj.key == backend.top:
-            return None, obj.backend
+        return obj
+
+    def _entry(self, obj: WorldObject) -> tuple[WorldObject | None, str]:
+        """The container and the name of an object that exists in this world."""
+        backend = self._backend(self._of_this_world(obj).backend)
         found = None if obj.key == backend.top else backend.entry(obj.key)
         if found is None:
             raise NoSuchObject("the object is gone")
         key, name = found
-        if not obj.backend and key == backend.top:
-            return None, name
-        return WorldObject(self._id, obj.backend, key), name
+        place = self._place(obj.backend)
+        if place is not None:
+            self._entry(place)
+        container = place if key == backend.top else WorldObject(self._id, obj.backend, key)
+        if container is None and self._at_top_level(name, before=obj.backend) is not None:
+            raise NoSuchObject(f"another object is named {name!r} at the top level")
+        return container, name
 
     def _steps(self, obj: WorldObject | None) -> list[str]:
         steps: list[str] = []
@@ -585,7 +745,48 @@ def _check_name(name: str) -> None:
         raise Refused(f"{name!r} cannot name an object: a name is text without '/', and not '.' or '..'")
 
 
-def open_world(identity) -> World:
-    """The world of one agent, kept in its identity's folder. The files of the agent's own work
-    directory are objects of it, below `/workspace`."""
-    return World(identity.directory / "world", attached={"workspace": WorkDirectory(identity.workspace_dir())})
+class InitialState:
+    """What a world is given before it begins (`World.initial_state`)."""
+
+    def __init__(self, world: World) -> None:
+        self._world = world
+        self._over = False
+
+    def _changing(self) -> World:
+        if self._over:
+            raise Refused("the initial state is complete")
+        return self._world
+
+    def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None) -> WorldObject:
+        """Create an object."""
+        return self._changing()._create(container, name, {} if content is None else content)
+
+    def attach(self, obj: WorldObject, backend: str) -> None:
+        """From now on the components of an object are those that a backend gives, one of `attached` by its name:
+        what the backend contains outermost. What is created in the object is stored there. The object itself stays
+        where it is stored, and stays in the world."""
+        world = self._changing()
+        given = world._given()
+        if backend not in world._outside or backend in world._top_level:
+            raise Refused(f"nothing is attached as {backend!r}")
+        if backend in given.values():
+            raise Refused(f"{backend!r} already gives the components of an object")
+        if obj in given or next(iter(world.components(world._of_this_world(obj))), None) is not None:
+            raise Refused(f"{world.path(obj)!r} already has components")
+        world._own.attach(obj.id, backend)
+
+    def external_events_enter_at(self, obj: WorldObject) -> None:
+        """Name the object at which external events enter the world, and from which something is sent out."""
+        world = self._changing()
+        world._entry(obj)
+        if world._entrance() not in (None, obj):
+            raise Refused("external events already enter at another object")
+        world._own.set_entrance(obj.id)
+
+
+def open_world(identity, *, top_level: Mapping[str, Backend] | None = None,
+               attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None) -> World:
+    """The world of one agent, kept in its identity's folder. What is in the agent's own work directory are objects
+    of its top level, after those of `top_level`; the rest is as for `World`."""
+    files = {"workspace": WorkDirectory(identity.workspace_dir())}
+    return World(identity.directory / "world", top_level=dict(top_level or {}) | files, attached=attached, send=send)

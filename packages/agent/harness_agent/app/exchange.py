@@ -1,0 +1,39 @@
+"""What passes between the App and the outside of the world, and how a participant is known.
+
+Every value has the same five fields, whichever component it is for or from:
+
+- `component`: the name of the component of the App.
+- `kind`: what happened, or what is to be done. Each component has its own kinds, except for the two below.
+- `participant`: who it is about, `{"platform": text, "account": text}`; None if nobody.
+- `content`: named fields that belong to the kind; None if there are none.
+- `object`: the path of the object it is about; None if there is none.
+
+A value that is sent out names in `object` what was created for it. What became of it comes back as an external event
+with the same `component` and `object` and the kind `SENT` or `NOT_SENT`, the latter with the content
+`{"reason": text}`.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+SENT = "sent"
+NOT_SENT = "not sent"
+
+
+def exchanged(component: str, kind: str, *, participant: dict[str, str] | None = None,
+              content: dict[str, Any] | None = None, object: str | None = None) -> dict[str, Any]:
+    """The value of an external event for a component, or one that a component sends."""
+    return {"component": component, "kind": kind, "participant": participant, "content": content, "object": object}
+
+
+def participant_name(participant: Any) -> str:
+    """The name an object about a participant has: `platform:account`, with `%`, `:` and `/` inside either
+    written as `%25`, `%3A` and `%2F`. Two participants never have the same one."""
+    if not isinstance(participant, dict) or set(participant) != {"platform", "account"}:
+        raise ValueError(f"a participant is a platform and an account, not {participant!r}")
+    parts = participant["platform"], participant["account"]
+    if not all(isinstance(part, str) and part for part in parts):
+        raise ValueError("the platform and the account of a participant are text and not empty")
+    return ":".join(re.sub("[%:/]", lambda found: f"%{ord(found[0]):02X}", part) for part in parts)

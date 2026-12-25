@@ -1,0 +1,242 @@
+"""Moments: the posts of the participants, and a post contains its comments and likes.
+
+A post that is sent out from here is `/App/moments/<number>`, one that came in `/App/moments/<platform>:<id>`
+(`post_name`), after what its platform calls it. In a post, a comment is `<number>`, the like of another participant has
+the name of the participant (`exchange.participant_name`), and the one that is sent out from here is `like`. Each of them
+holds the `participant` it is from; what is sent out from here is from the object that asked for it, `{"object": path}`.
+The programs `send`, `comment`, `like` and `read` of moments are for every object. The other programs are steps of
+these and of what the App hands in, and only the object that needs a step may call it.
+
+Moments sends out `POST`, `COMMENT` and `LIKE`: `object` is what was created, for the latter two in the post they
+belong to, whose participant is the `participant`, None if it was sent out from here. `content` is that of the post or
+the comment, None for a like. External events for moments: `POST`, with what the platform calls it and its content,
+`{"id": text, "post": fields}`; `COMMENT`, with its content, and `LIKE`, in which `object` is the post and
+`participant` the one who did it; and `SENT` or `NOT_SENT` for what was sent out.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from harness_agent.app.chat import READ, READ_AT_MOST, RECEIVED, SENDING, _settle
+from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.exchange import NOT_SENT, SENT, exchanged, participant_name
+
+NAME = "moments"
+POST = "post"
+COMMENT = "comment"
+LIKE = "like"  # also the name of the like that is sent out from here, which a post has once
+
+
+def post_name(platform: str, id: str) -> str:
+    """The name the object of a post that came in has, written as the name of a participant is."""
+    return participant_name({"platform": platform, "account": id})
+
+
+def _moments(app: str) -> dict[str, Any]:
+    return {"posts": 0, "last": None} | having(
+        send=(native("moments.send"), ANYONE), comment=(native("moments.comment"), ANYONE), like=(native("moments.like"), ANYONE),
+        read=(native("moments.read"), ANYONE), receive=(native("moments.receive"), only(app)))
+
+
+def _post(fields: dict[str, Any], moments: str) -> dict[str, Any]:
+    return fields | {"comments": 0, "last": None} | having(
+        read=(native("moments.read_one"), ANYONE), read_components=(native("moments.post.read_components"), ANYONE),
+        comment=(native("moments.post.comment"), only(moments)), like=(native("moments.post.like"), only(moments)),
+        receive=(native("moments.post.receive"), only(moments)), settle=(native("moments.settle"), only(moments)))
+
+
+def _comment_or_like(fields: dict[str, Any], moments: str, post: str) -> dict[str, Any]:
+    programs = {"read": (native("moments.read_one"), ANYONE), "settle": (native("moments.settle"), only(moments))}
+    if fields["kind"] == LIKE:
+        programs["send_again"] = (native("moments.like.send_again"), only(post))
+    return fields | having(**programs)
+
+
+# Programs of moments.
+
+
+def _send(me: Any, arguments: dict[str, Any]) -> str:
+    """Send one post: `content`, which is named fields with the `text`. Gives the path of the post."""
+    content = _with_text(arguments["content"])
+    name = str(me.content()["posts"] + 1)
+    _create_post(me, name, {"participant": {"object": me.caller()["path"]}, "content": content, "state": SENDING})
+    me.send(exchanged(NAME, POST, content=content, object=me.path(name)))
+    return me.path(name)
+
+
+def _comment(me: Any, arguments: dict[str, Any]) -> str:
+    """Send one comment on a `post`, given by its name or path: `content`, as of a post. Gives the path of the comment."""
+    return me.call(_post_at(me, arguments["post"]), "comment",
+                   {"content": arguments["content"], "participant": {"object": me.caller()["path"]}})
+
+
+def _like(me: Any, arguments: dict[str, Any]) -> str:
+    """Like a `post`, given by its name or path. Gives the path of the like."""
+    return me.call(_post_at(me, arguments["post"]), "like", {"participant": {"object": me.caller()["path"]}})
+
+
+def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Read posts, or with a `post`, given by its name or path, that post and its `comments` and `likes`. Which of them,
+    and `before` in the result, is as for `_read_back`; comments and likes are counted together."""
+    asked = dict(arguments)
+    if "post" not in asked:
+        posts, before = _read_back(me, asked)
+        return {"posts": posts, "before": before}
+    path = _post_at(me, asked.pop("post"))
+    post = me.call(path, "read")
+    del post["previous"]
+    return {"post": {"name": path.rpartition("/")[2]} | post} | me.call(path, "read_components", asked)
+
+
+def _receive(me: Any, value: dict[str, Any]) -> None:
+    """Take what an external event brought."""
+    kind, participant, content = value["kind"], value["participant"], value["content"]
+    if kind == POST:
+        participant_name(participant)  # it is one
+        _create_post(me, post_name(participant["platform"], content["id"]),
+                     {"participant": participant, "content": _with_text(content["post"]), "state": RECEIVED})
+    elif kind in (COMMENT, LIKE):
+        me.call(_post_at(me, value["object"]), "receive", {"kind": kind, "participant": participant, "content": content})
+    elif kind in (SENT, NOT_SENT):
+        path = me.path(value["object"])
+        if path is None or not path.startswith(me.path() + "/"):
+            raise ValueError(f"moments contains no {value['object']!r}")
+        me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason")})
+    else:
+        raise ValueError(f"nothing of the kind {kind!r} happens to moments")
+
+
+def _create_post(me: Any, name: str, fields: dict[str, Any]) -> None:
+    own = me.content()
+    me.change(own | {"posts": own["posts"] + 1, "last": name})
+    me.create(name, _post(fields | {"time": me.time(), "previous": own["last"]}, me.id()))
+
+
+def _post_at(me: Any, post: Any) -> str:
+    """The path of a post, from its name or path."""
+    path = me.path(post)
+    if path is None or path.rpartition("/")[0] != me.path():
+        raise ValueError(f"there is no post {post!r}")
+    return path
+
+
+def _with_text(content: Any) -> dict[str, Any]:
+    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
+        raise ValueError("the content of a post or a comment is named fields, one of them its text")
+    return content
+
+
+# Programs of a post.
+
+
+def _receive_in_post(me: Any, arguments: dict[str, Any]) -> None:
+    """A comment or a like of a participant, who likes a post once."""
+    name = participant_name(arguments["participant"])
+    if arguments["kind"] == COMMENT:
+        _create_comment(me, arguments, RECEIVED)
+    else:
+        _create_in_post(me, name, {"kind": LIKE, "participant": arguments["participant"], "state": RECEIVED})
+
+
+def _comment_on_post(me: Any, arguments: dict[str, Any]) -> str:
+    return _send_from_post(me, COMMENT, _create_comment(me, arguments, SENDING), arguments["content"])
+
+
+def _like_post(me: Any, arguments: dict[str, Any]) -> str:
+    """The one like that is sent out from here. If it was not sent, it can be asked for again."""
+    if me.path(LIKE) is None:
+        _create_in_post(me, LIKE, {"kind": LIKE, "participant": arguments["participant"], "state": SENDING})
+    else:
+        me.call(LIKE, "send_again", arguments)
+    return _send_from_post(me, LIKE, LIKE, None)
+
+
+def _send_from_post(me: Any, kind: str, name: str, content: dict[str, Any] | None) -> str:
+    participant, path = me.content()["participant"], me.path(name)
+    me.send(exchanged(NAME, kind, participant=None if "object" in participant else participant, content=content, object=path))
+    return path
+
+
+def _create_comment(me: Any, given: dict[str, Any], state: str) -> str:
+    content = _with_text(given["content"])
+    number = me.content()["comments"] + 1
+    me.change(me.content() | {"comments": number})
+    _create_in_post(me, str(number), {"kind": COMMENT, "participant": given["participant"], "content": content, "state": state})
+    return str(number)
+
+
+def _create_in_post(me: Any, name: str, fields: dict[str, Any]) -> None:
+    own = me.content()
+    me.change(own | {"last": name})
+    me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(".."), me.id()))
+
+
+def _read_components(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    found, before = _read_back(me, arguments)
+    kinds = [(one.pop("kind"), one) for one in found]
+    return {"comments": [one for kind, one in kinds if kind == COMMENT], "likes": [one for kind, one in kinds if kind == LIKE],
+            "before": before}
+
+
+# Programs of a post, a comment or a like, and what moments and a post have in common.
+
+
+def _read_back(me: Any, arguments: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+    """The last objects created in this one, the earliest of them first: at most `limit`, only those after the time
+    `since`, and only those created before the one with the name `before`. The second value is what to give as `before`
+    for those that precede, None if there are no more.
+
+    This object holds the name of the last, and each the name of the previous one, so no other is read."""
+    if unknown := set(arguments) - {"since", "before", "limit"}:
+        raise ValueError(f"nothing is read by {', '.join(sorted(unknown))}")
+    since, before, limit = arguments.get("since"), arguments.get("before"), arguments.get("limit", READ)
+    if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
+        raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
+    if since is not None and type(since) not in (int, float):
+        raise ValueError("since is a time")
+    if before is None:
+        name = me.content()["last"]
+    elif me.path(before) == f"{me.path()}/{before}":
+        name = me.call(before, "read")["previous"]
+    else:
+        raise ValueError(f"before is the name of something in {me.path()!r}, not {before!r}")
+    found: list[dict[str, Any]] = []
+    while name is not None:  # the time of the world goes on, so what precedes is not later
+        one = me.call(name, "read")
+        if since is not None and (one["time"] is None or one["time"] <= since):
+            break
+        if len(found) == limit:
+            return found[::-1], found[-1]["name"]
+        found.append({"name": name} | one)
+        name = found[-1].pop("previous")
+    return found[::-1], None
+
+
+def _read_one(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in me.content().items()
+            if name in ("kind", "participant", "content", "time", "state", "reason", "previous")}
+
+
+def _send_again(me: Any, arguments: dict[str, Any]) -> None:
+    own = me.content()
+    if own["state"] != NOT_SENT:
+        raise ValueError(f"the post is liked already: the like is {own['state']}")
+    own.pop("reason", None)
+    me.change(own | {"state": SENDING, "participant": arguments["participant"]})
+
+
+MOMENTS = Component(NAME, _moments, "receive", {
+    "moments.send": _send,
+    "moments.comment": _comment,
+    "moments.like": _like,
+    "moments.read": _read,
+    "moments.receive": _receive,
+    "moments.post.comment": _comment_on_post,
+    "moments.post.like": _like_post,
+    "moments.post.receive": _receive_in_post,
+    "moments.post.read_components": _read_components,
+    "moments.like.send_again": _send_again,
+    "moments.read_one": _read_one,
+    "moments.settle": _settle,
+})

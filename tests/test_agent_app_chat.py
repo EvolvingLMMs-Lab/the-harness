@@ -1,0 +1,284 @@
+"""The chat of the App (harness_agent.app.chat): one conversation with each participant, messages that come in and go out
+as objects of the world, what may be called by whom, and reading a few of many messages."""
+
+from __future__ import annotations
+
+import ast
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+for _sub in ("src", "packages/agent", "tests"):
+    if str(REPO / _sub) not in sys.path:
+        sys.path.insert(0, str(REPO / _sub))
+
+from harness_agent.app import NOT_SENT, SENT, exchanged
+from harness_agent.app.chat import MESSAGE, _message
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
+from test_agent_app import AppCase
+from test_world_objects import execute
+from test_world_programs import CALL, source
+
+ADA, BOB = {"platform": "mail", "account": "ada"}, {"platform": "mail", "account": "bob"}
+APP = REPO / "packages" / "agent" / "harness_agent" / "app"
+
+
+class ChatCase(AppCase):
+    def setUp(self):
+        super().setUp()
+        self.agent = self.add("caller", {"programs": {"call": CALL}})  # what the Agent will be able to do, by an object of the test
+
+    def begin(self, time=100):
+        self.w.begin()
+        self.w.event_occurred(CLOCK_EVENT, time)
+
+    def comes(self, participant, text):
+        self.external("chat", MESSAGE, participant=participant, content={"text": text})
+
+    def ask(self, program, path="/App/chat", **given):
+        return execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
+
+    def say(self, participant, text):
+        return self.ask("send", participant=participant, content={"text": text})
+
+    def states(self, path="/App/chat/mail:ada"):
+        return [self.content(f"{path}/{name}")["state"] for name in self.names(path)]
+
+    def texts(self, **asked):
+        found = self.ask("read", **{"participant": ADA} | asked)
+        return [message["content"]["text"] for message in found["messages"]], found["before"]
+
+
+class ReceivingTests(ChatCase):
+    def test_a_message_that_comes_in_is_an_object_of_the_conversation(self):
+        self.begin()
+        before = self.last()
+        self.comes(ADA, "hi")
+        self.assertEqual((self.names("/App/chat"), self.names("/App/chat/mail:ada")), (["mail:ada"], ["1"]))
+        found = self.content("/App/chat/mail:ada/1")
+        self.assertEqual([found[name] for name in ("content", "sender", "time", "state")], [{"text": "hi"}, ADA, 100, "received"])
+        app, chat, conversation = self.w.executions(before)
+        self.assertEqual([(record.path, record.program) for record in (app, chat, conversation)],
+                         [("/App", "receive"), ("/App/chat", "receive"), ("/App/chat/mail:ada", "receive")])
+        self.assertEqual((app.cause, app.caller), (Event(EXTERNAL_EVENT), None))
+        self.assertEqual(chat.cause, Call(app.number, app.object, "/App", "receive"))
+        self.assertEqual(conversation.cause, Call(chat.number, chat.object, "/App/chat", "receive"))
+        self.assertEqual([[(change.how, change.path) for change in record.changed] for record in (app, chat, conversation)],
+                         [[], [("created", "/App/chat/mail:ada")],
+                          [("changed", "/App/chat/mail:ada"), ("created", "/App/chat/mail:ada/1")]])
+
+        self.w.event_occurred(CLOCK_EVENT, 101)
+        self.comes(ADA, "again")
+        self.comes(BOB, "hello")
+        self.assertEqual(self.names("/App/chat"), ["mail:ada", "mail:bob"])
+        self.assertEqual((self.names("/App/chat/mail:ada"), self.names("/App/chat/mail:bob")), (["1", "2"], ["1"]))
+        self.assertEqual(self.content("/App/chat/mail:ada/2")["time"], 101)
+        self.assertEqual(self.sent, [])
+
+    def test_every_participant_is_handled_alike(self):
+        self.begin()
+        runs = []
+        for participant in ({"platform": "app", "account": "owner"}, {"platform": "app", "account": "agent"}):
+            before = self.last()
+            self.comes(participant, "hi")
+            told = str([(record.number - before, record.path, record.program, record.arguments, record.result, record.changed)
+                        for record in self.w.executions(before)])
+            runs.append(re.sub(r"key='\d+'", "key", told.replace(participant["account"], "WHO")))
+        self.assertEqual(*runs)
+        self.assertIn("WHO", runs[0])
+
+    def test_the_source_knows_no_special_participant(self):
+        for file in sorted(APP.glob("*.py")):
+            text = file.read_text(encoding="utf-8")
+            self.assertIsNone(re.search(r"owner|master|principal|human|\bmain\b|\buser\b|主人", text, re.IGNORECASE), file.name)
+            ast.parse(text)
+
+    def test_another_object_that_waits_finds_the_message_there(self):
+        other = self.add("other", {"startup": "go", "programs": {
+            "go": source("me.wait('external event', 'look')"),
+            "look": source("me.change(me.content() | {'found': me.call('/App/chat/mail:ada/1', 'read')['content']})")}})
+        self.begin()
+        before = self.last()
+        self.comes(ADA, "hi")
+        self.assertEqual(self.w.content(other)["found"], {"text": "hi"})
+        self.assertEqual([path for path, _ in self.steps(before)],
+                         ["/App", "/App/chat", "/App/chat/mail:ada", "/other", "/App/chat/mail:ada/1"])
+
+    def test_what_the_chat_does_not_know_is_refused(self):
+        self.begin()
+        self.comes(ADA, "hi")
+        text = {"text": "hi"}
+        for value in (exchanged("chat", "poke", participant=ADA), exchanged("chat", MESSAGE, content=text), {"component": "chat"},
+                      exchanged("chat", MESSAGE, participant=BOB), exchanged("chat", MESSAGE, participant=BOB, content={"text": 1}),
+                      exchanged("chat", MESSAGE, participant={"platform": "mail", "account": ""}, content=text),
+                      exchanged("chat", SENT, object="/App/chat/mail:ada/2"), exchanged("chat", SENT, object="/caller"),
+                      exchanged("chat", SENT, object="/App/chat/mail:ada"), exchanged("chat", SENT),
+                      exchanged("chat", SENT, object="/App/chat/mail:ada/1")):  # which came in
+            with self.subTest(value):
+                self.refused(value)
+
+    def test_the_world_is_opened_again(self):
+        self.begin()
+        self.comes(ADA, "hi")
+        self.say(ADA, "hello")
+        self.say(ADA, "lost")
+        self.external("chat", SENT, object="/App/chat/mail:ada/2")
+        self.open()
+        self.w.begin()
+        self.assertEqual(self.states(), ["received", "sent", "sending"])
+        self.w.event_occurred(CLOCK_EVENT, 10 ** 6)
+        self.comes(ADA, "back")
+        self.assertEqual(self.names("/App/chat"), ["mail:ada"])
+        self.assertEqual(self.texts(), (["hi", "hello", "lost", "back"], None))
+        self.assertEqual(len(self.sent), 2)  # none is sent again
+
+
+class SendingTests(ChatCase):
+    def test_three_messages_are_sent_and_one_is_not_accepted(self):
+        seen = []
+
+        def send(number, value):
+            self.sent.append(value)
+            seen.append((self.states(), self.last()))
+
+        self.open(send)
+        self.begin()
+        before = self.last()
+        paths = [self.say(ADA, text) for text in ("one", "two", "three")]
+        self.assertEqual(paths, [f"/App/chat/mail:ada/{number}" for number in (1, 2, 3)])
+        self.assertEqual(self.sent, [{"component": "chat", "kind": "message", "participant": ADA, "content": {"text": text}, "object": path}
+                                     for text, path in zip(("one", "two", "three"), paths)])
+        self.assertEqual([states for states, _ in seen], [["sending"] * count for count in (1, 2, 3)])
+        self.assertEqual([number - before for _, number in seen], [3, 6, 9])  # each after its own execution, recorded
+        self.assertEqual(self.content(paths[0])["sender"], {"object": "/caller"})
+
+        before = self.last()
+        self.external("chat", SENT, object=paths[0])
+        self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/chat", "receive"), (paths[0], "settle")])
+        self.external("chat", NOT_SENT, object=paths[1], content={"reason": "no such account"})
+        self.assertEqual(self.states(), ["sent", "not sent", "sending"])
+        self.external("chat", SENT, object=paths[2])
+        self.assertEqual(self.states(), ["sent", "not sent", "sent"])
+        self.assertEqual(self.content(paths[1])["reason"], "no such account")
+        self.assertEqual(self.texts(), (["one", "two", "three"], None))
+        self.assertEqual(len(self.sent), 3)
+
+    def test_what_became_of_a_message_can_come_while_it_is_handed_over(self):
+        self.open(lambda number, value: self.external("chat", SENT, object=value["object"]))
+        self.begin()
+        self.say(BOB, "hi")
+        self.assertEqual(self.states("/App/chat/mail:bob"), ["sent"])
+
+    def test_a_message_that_is_not_right_is_not_sent(self):
+        self.begin()
+        for given in ({"participant": ADA}, {"participant": ADA, "content": "hi"}, {"participant": ADA, "content": {}},
+                      {"participant": "ada", "content": {"text": "hi"}}, {"content": {"text": "hi"}}):
+            still = self.disk()
+            with self.subTest(given), self.assertRaises(WorldError):
+                self.ask("send", **given)
+            self.assertEqual((self.disk(), self.sent), (still, []))
+
+
+class PermissionTests(ChatCase):
+    def test_only_the_programs_of_the_chat_change_it(self):
+        self.begin()
+        self.comes(ADA, "hi")
+        self.say(ADA, "hello")
+        chat, conversation, message = "/App/chat", "/App/chat/mail:ada", "/App/chat/mail:ada/2"
+        value = exchanged("chat", MESSAGE, participant=ADA, content={"text": "forged"})
+        for path, program, given in (
+                ("/App", "receive", {"event": EXTERNAL_EVENT, "value": value}), ("/App", "start", {}), (chat, "receive", value),
+                (conversation, "receive", {"content": {"text": "forged"}}),
+                (conversation, "send", {"content": {"text": "forged"}, "sender": ADA}),
+                (message, "settle", {"state": "sent", "reason": None})):
+            still = self.disk()
+            with self.subTest(f"{path} {program}"), self.assertRaisesRegex(WorldError, "does not let"):
+                execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
+            self.assertEqual(self.disk(), still)
+
+    def test_source_of_another_object_cannot_change_it(self):
+        paths = ("/App/chat", "/App/chat/mail:ada", "/App/chat/mail:ada/1")
+        attempts = [text.replace("PATH", repr(path)) for path in paths for text in (
+            "me.call(PATH, 'change', {'content': {}})", "me.call(PATH, 'create', {'name': 'x'})", "me.call(PATH, 'remove')",
+            "me.change(PATH, {})", "me.content(PATH)['state'] = 'sent'", "me.remove(PATH)", "me.create(PATH + '/9', {})",
+            "me.create_at_top_level(PATH[1:] + '/9', {})", "me.wait('external event', PATH)", "me.send({'component': 'chat'})",
+            "me._world._change(PATH, {})", "me.id(PATH).change({})", "me.programs(PATH)[0](me, {})",
+            "for step in PATH.split('/')[1:]:\n    me.move(step)\nme.remove('1')")]
+        attempts += ["me.remove('App')", "me.create_at_top_level('App', {})", "me.remove('../App')"]
+        silent = ["me.call('/App/chat/mail:ada/1', 'read')['state'] = 'sent'",
+                  "me.call('/App/chat', 'read', {'participant': {'platform': 'mail', 'account': 'ada'}})['messages'].clear()"]
+        other = self.add("other", {"programs": {f"p{n}": source(text) for n, text in enumerate(attempts + silent)}})
+        self.begin()
+        self.comes(ADA, "hi")
+        contents = [self.content(path) for path in paths]
+        for number, text in enumerate(attempts):
+            still = self.disk()
+            with self.subTest(text), self.assertRaises(WorldError):
+                execute(self.w, other, f"p{number}")
+            self.assertEqual(self.disk(), still)
+        for number in range(len(attempts), len(attempts + silent)):
+            execute(self.w, other, f"p{number}")
+        self.assertEqual([self.content(path) for path in paths], contents)
+        self.assertEqual((self.names("/App/chat"), self.names("/App/chat/mail:ada"), self.sent), (["mail:ada"], ["1"], []))
+
+
+class ReadingTests(ChatCase):
+    def test_messages_are_read_by_participant_time_and_part(self):
+        self.begin()
+        for time, text in enumerate("abcdefg", 1):
+            self.w.event_occurred(CLOCK_EVENT, time)
+            self.comes(ADA, text) if time % 2 else self.say(ADA, text)
+        self.comes(BOB, "x")
+        self.assertEqual(self.texts(), (list("abcdefg"), None))
+        self.assertEqual(self.texts(participant=BOB), (["x"], None))
+        self.assertEqual(self.texts(participant=ADA | {"account": "eve"}), ([], None))
+        self.assertEqual(self.names("/App/chat"), ["mail:ada", "mail:bob"])  # reading created nothing
+        self.assertEqual(self.texts(since=4), (list("efg"), None))
+        self.assertEqual(self.texts(since=7), ([], None))
+        self.assertEqual(self.texts(limit=3), (list("efg"), 5))
+        self.assertEqual(self.texts(limit=3, before=5), (list("bcd"), 2))
+        self.assertEqual(self.texts(limit=3, before=2), (["a"], None))
+        self.assertEqual(self.texts(limit=2, since=4), (list("fg"), 6))
+        self.assertEqual(self.texts(limit=2, since=4, before=6), (["e"], None))
+        self.assertEqual(self.texts(limit=3, since=4), (list("efg"), None))
+        message = self.ask("read", participant=ADA, limit=1)["messages"][0]
+        self.assertEqual(message, {"number": 7, "sender": ADA, "content": {"text": "g"}, "time": 7, "state": "received"})
+        self.assertEqual(self.ask("read", "/App/chat/mail:ada", limit=1)["messages"], [message])
+        for wrong in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"since": "4"}, {"before": 1.5}, {"after": 3}):
+            with self.subTest(wrong), self.assertRaises(WorldError):
+                self.texts(**wrong)
+
+    def test_a_few_of_thousands_of_messages_are_read_without_the_others(self):
+        self.begin()
+        self.comes(ADA, "1")
+        conversation, chat = self.w.resolve("/App/chat/mail:ada"), self.w.resolve("/App/chat").id
+        with mock.patch("os.fsync"), self.w._changing():
+            self.store.change(conversation.key, self.w.content(conversation) | {"messages": 5000})
+            for number in range(2, 5001):
+                self.store.create(conversation.key, str(number), _message(
+                    {"sender": ADA, "content": {"text": str(number)}, "time": 100 + number, "state": "received"}, chat))
+        read, content, before = [], self.store.content, self.last()
+        with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
+                mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):
+            self.assertEqual(self.texts(limit=5), (["4996", "4997", "4998", "4999", "5000"], 4996))
+            self.assertEqual(self.texts(limit=2, before=3), (["1", "2"], None))
+            self.assertEqual(self.texts(since=5097), (["4998", "4999", "5000"], None))
+            self.comes(ADA, "new")
+        self.assertLess(len(set(read)), 20)
+        self.assertLess(self.last() - before, 40)
+        self.assertEqual(self.texts(limit=1), (["new"], 5001))
+
+    def test_messages_before_the_first_clock_event_have_no_time(self):
+        self.w.begin()
+        self.comes(ADA, "early")
+        self.w.event_occurred(CLOCK_EVENT, 5)
+        self.comes(ADA, "late")
+        self.assertEqual((self.texts(), self.texts(since=0)), ((["early", "late"], None), (["late"], None)))
+        self.assertIsNone(self.content("/App/chat/mail:ada/1")["time"])
+
+
+if __name__ == "__main__":
+    unittest.main()

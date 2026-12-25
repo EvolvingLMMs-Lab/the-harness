@@ -195,6 +195,16 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_programs",
     "test_world_locations",
     "test_world_events",
+    "test_world_app",
+    "test_agent_app",
+    "test_agent_app_chat",
+    "test_agent_app_browser",
+    "test_agent_app_terminal",
+    "test_agent_app_group_chat",
+    "test_agent_app_moments",
+    "test_agent_app_calendar",
+    "test_agent_app_showcase",
+    "test_agent_app_tasks",
     "test_world_sandbox",
 )
 

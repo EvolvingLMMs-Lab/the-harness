@@ -1,0 +1,252 @@
+"""The calendar: entries, each a text with a time, which can repeat.
+
+An entry is `/App/calendar/<number>`, numbered from 1 in the order they were created; the number of one that was removed
+is not given again. The programs `create`, `change`, `remove` and `read` of the calendar are for every object. The others
+are steps of these and of what the App hands in, and only the object that needs a step may call it.
+
+An entry itself waits for the clock to reach its time. The program executed then, `come_due`, writes down that the entry
+came due and, if it repeats, waits for the next time.
+
+External events for the calendar: `CREATE`, `CHANGE` and `REMOVE`, a participant did that with an entry. The content is
+what the program of that name is given, except for the entry, which `object` names. The calendar sends nothing out.
+"""
+
+from __future__ import annotations
+
+import heapq
+from datetime import datetime, timedelta
+from typing import Any
+
+from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only
+from harness_agent.app.exchange import participant_name
+from harness_agent.world.events import CLOCK_EVENT, check_time
+
+NAME = "calendar"
+CREATE = "create"
+CHANGE = "change"
+REMOVE = "remove"
+
+# The states of an entry. One that repeats stays `DUE` from its first time on.
+PLANNED = "planned"
+DUE = "due"
+
+REPEATS = {"daily": 1, "weekly": 7}  # the days from one time to the next
+
+READ = 50  # entries at once, if the reader does not say
+READ_AT_MOST = 100
+
+
+def _calendar(app: str) -> dict[str, Any]:
+    # `last` is the number given last; `entries` holds the time and the repeat of each entry by its number, so that
+    # those of a range are found without reading every entry.
+    return {"last": 0, "entries": {}} | having(
+        create=(native("calendar.create"), ANYONE), change=(native("calendar.change"), ANYONE),
+        remove=(native("calendar.remove"), ANYONE), read=(native("calendar.read"), ANYONE),
+        receive=(native("calendar.receive"), only(app)))
+
+
+def _entry(fields: dict[str, Any], calendar: str) -> dict[str, Any]:
+    return fields | {"state": PLANNED, "due": None} | having(
+        read=(native("calendar.entry.read"), ANYONE), plan=(native("calendar.entry.plan"), only(calendar)),
+        come_due=(native("calendar.entry.come_due"), NOBODY))
+
+
+# The times of an entry. A time that repeats keeps its local time of day: it goes on in days of the calendar, not in
+# elapsed seconds, so 09:00 stays 09:00 when daylight saving begins or ends.
+
+
+def _nth(first: float, repeat: str, n: int) -> float:
+    """The time `n` repeats after the first. A local time that is skipped on that day is just after the gap; of one that
+    is there twice it is the earlier."""
+    if n == 0:
+        return first  # as given: which of two equal local times it was would be lost
+    return (datetime.fromtimestamp(first) + timedelta(days=REPEATS[repeat] * n)).timestamp()
+
+
+def _around(first: float, repeat: str | None, now: float) -> tuple[float | None, float | None]:
+    """The last time up to `now` and the next one after it; None where there is none."""
+    if now < first:
+        return None, first
+    if repeat is None:
+        return first, None
+    n = int((now - first) // (REPEATS[repeat] * 86400))  # a day can have an hour more or less
+    while n > 0 and _nth(first, repeat, n) > now:
+        n -= 1
+    while (following := _nth(first, repeat, n + 1)) <= now:
+        n += 1
+    return _nth(first, repeat, n), following
+
+
+# Programs of the calendar.
+
+
+def _create(me: Any, arguments: dict[str, Any]) -> str:
+    """Create an entry: `text`, `time`, and `repeat`, which is "daily", "weekly" or None. Gives the path of the entry."""
+    given, creator = _asked(me, arguments)
+    _check(given)
+    if not {"text", "time"} <= set(given):
+        raise ValueError("an entry has a text and a time")
+    own, repeat = me.content(), given.get("repeat")
+    number = own["last"] + 1
+    name = str(number)
+    me.change(own | {"last": number, "entries": own["entries"] | {name: _times(given["time"], repeat)}})
+    me.create(name, _entry({"text": given["text"], "time": given["time"], "repeat": repeat, "creator": creator,
+                            "created": me.time()}, me.id()))
+    me.call(name, "plan")
+    return me.path(name)
+
+
+def _change(me: Any, arguments: dict[str, Any]) -> None:
+    """Change an `entry`, given by its path: `text`, `time`, `repeat`; what is left out stays. With another time the
+    entry is planned again."""
+    given, _ = _asked(me, arguments)
+    name = _name(me, given.pop("entry"))
+    _check(given)
+    if not given:
+        raise ValueError("nothing is given that the entry is to have")
+    own = me.content()
+    time, repeat = own["entries"][name]
+    times = _times(given.get("time", time), given.get("repeat", repeat))
+    me.change(own | {"entries": own["entries"] | {name: times}})
+    me.call(name, "plan", given)
+
+
+def _remove(me: Any, arguments: dict[str, Any]) -> None:
+    """Remove an `entry`, given by its path. What it waited for is gone with it."""
+    given, _ = _asked(me, arguments)
+    name = _name(me, given.pop("entry"))
+    _check(given, ())
+    own = me.content()
+    me.change(own | {"entries": {other: times for other, times in own["entries"].items() if other != name}})
+    me.remove(name)
+
+
+def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The entries with a time in a range, the earliest first: not before `from`, and before `until`; at most `limit`,
+    and only those that follow `after`. Each is there once, with its path as `entry` and its first time in the range as
+    `at`. `after` in the result is what to give, with the same range, for those that follow, None if there are no more."""
+    _check(arguments, ("from", "until", "after", "limit"), "entries are not read by")
+    start, until, after = (arguments.get(name) for name in ("from", "until", "after"))
+    limit = arguments.get("limit", READ)
+    if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
+        raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
+    for time in (start, until):
+        if time is not None:
+            check_time(time)
+    if after is not None:
+        if not isinstance(after, list) or len(after) != 2 or type(after[1]) is not int:
+            raise ValueError("after is what the result before this one gave")
+        check_time(after[0])
+
+    found = []
+    for name, (time, repeat) in me.content()["entries"].items():
+        if start is None:
+            at = time
+        else:
+            last, following = _around(time, repeat, start)
+            at = last if last == start else following
+        if at is not None and (until is None or at < until) and (after is None or [at, int(name)] > after):
+            found.append([at, int(name)])
+    found = heapq.nsmallest(limit + 1, found)
+    entries = [{"entry": me.path(str(number)), "at": at} | me.call(str(number), "read") for at, number in found[:limit]]
+    return {"entries": entries, "after": found[limit - 1] if len(found) > limit else None}
+
+
+def _receive(me: Any, value: dict[str, Any]) -> None:
+    """Take what an external event brought: it is done by the program that every object calls."""
+    kind, participant = value["kind"], value["participant"]
+    if kind not in (CREATE, CHANGE, REMOVE):
+        raise ValueError(f"nothing of the kind {kind!r} happens to the calendar")
+    participant_name(participant)  # it is one
+    given = {} if value["content"] is None else value["content"]
+    me.call(".", kind, given | {"participant": participant} | ({} if kind == CREATE else {"entry": value["object"]}))
+
+
+def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """What a program of the calendar is given, and who asked for it: the object that calls, or the participant when
+    it is the calendar that calls, with an external event. From no other caller a participant is taken."""
+    given, caller = dict(arguments), me.caller()
+    if caller["id"] == me.id():
+        return given, given.pop("participant")
+    return given, {"object": caller["path"]}
+
+
+def _name(me: Any, entry: Any) -> str:
+    """The name of the entry at a path."""
+    path = me.path(entry)
+    if path is None or not path.startswith(me.path() + "/"):
+        raise ValueError(f"the calendar contains no {entry!r}")
+    return path.rpartition("/")[2]
+
+
+def _check(given: dict[str, Any], known: tuple[str, ...] = ("text", "time", "repeat"), saying: str = "not a part of it:") -> None:
+    if unknown := set(given) - set(known):
+        raise ValueError(f"{saying} {', '.join(sorted(unknown))}")
+    if "text" in given and (not isinstance(given["text"], str) or not given["text"].strip()):
+        raise ValueError("the text of an entry is text and not empty")
+    if "time" in given:
+        check_time(given["time"])
+    if (repeat := given.get("repeat")) is not None and (not isinstance(repeat, str) or repeat not in REPEATS):
+        raise ValueError(f"an entry repeats {' or '.join(REPEATS)} or not at all, not {repeat!r}")
+
+
+def _times(time: float, repeat: str | None) -> list[Any]:
+    try:
+        _around(time, repeat, time)
+    except (ValueError, OverflowError, OSError) as err:
+        raise ValueError(f"no date can be given to a time that repeats from {time!r}: {err}") from None
+    return [time, repeat]
+
+
+# Programs of an entry.
+
+
+def _read_entry(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
+    """The fields of the entry. `due` is the last time it came due at, `next` the one it waits for; None if there is none."""
+    own = me.content()
+    return {name: own[name] for name in ("text", "time", "repeat", "creator", "created", "state", "due")} | {"next": _awaited(own)}
+
+
+def _plan(me: Any, given: dict[str, Any]) -> None:
+    """Have the entry be what is given, and wait for its next time."""
+    before = me.content()
+    own = before | given
+    if own["time"] != before["time"]:
+        own |= {"state": PLANNED, "due": None}
+    me.change(own)
+    awaited = following = _awaited(before)
+    if own["due"] is None:
+        following = own["time"]
+    elif own["repeat"] != before["repeat"]:
+        following = _around(own["time"], own["repeat"], me.time())[1]
+    if following != awaited:
+        if awaited is not None:
+            me.cancel_wait(CLOCK_EVENT, "come_due", awaited)
+        if following is not None:
+            me.wait(CLOCK_EVENT, "come_due", following)
+
+
+def _come_due(me: Any, arguments: dict[str, Any]) -> None:
+    """The clock reached the time of the entry. If it passed several, the entry came due once, at the last of them."""
+    own = me.content()
+    last, following = _around(own["time"], own["repeat"], arguments["value"])
+    me.change(own | {"state": DUE, "due": last})
+    if following is not None:
+        me.wait(CLOCK_EVENT, "come_due", following)
+
+
+def _awaited(own: dict[str, Any]) -> float | None:
+    """The time an entry waits for, as its content shows."""
+    return next((wait["time"] for wait in own.get("waits", ())), None)
+
+
+CALENDAR = Component(NAME, _calendar, "receive", {
+    "calendar.create": _create,
+    "calendar.change": _change,
+    "calendar.remove": _remove,
+    "calendar.read": _read,
+    "calendar.receive": _receive,
+    "calendar.entry.read": _read_entry,
+    "calendar.entry.plan": _plan,
+    "calendar.entry.come_due": _come_due,
+})
