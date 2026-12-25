@@ -180,6 +180,29 @@ class ChangingTests(CalendarCase):
         self.ask("change", entry=path, repeat="daily")
         self.assertEqual((self.entry()["state"], self.entry()["next"]), ("due", day(4)))
 
+    def test_what_an_entry_can_have_besides(self):
+        self.begin()
+        path = self.create(lasts=1800, kind="reminder")
+        self.assertEqual((self.entry()["lasts"], self.entry()["kind"]), (1800, "reminder"))
+        self.ask("change", entry=path, time=day(1), text="coffee")
+        self.assertEqual((self.entry()["lasts"], self.entry()["next"]), (1800, day(1)))
+        self.ask("change", entry=path, lasts=None, kind=None)
+        self.assertEqual({"lasts", "kind"} & set(self.entry()), set())
+        was = self.entry()
+        self.assertEqual(self.ask("remove", entry=path), was)
+        for wrong in ({"lasts": 0}, {"lasts": -1}, {"lasts": "1"}, {"kind": ""}, {"kind": 3}, {"kind": "x" * 41}):
+            with self.subTest(wrong), self.assertRaises(WorldError):
+                self.create(**wrong)
+
+    def test_a_time_can_be_given_as_local_time(self):
+        self.begin()
+        path = self.create(time="2026-06-02T09:00")
+        self.assertEqual(self.entry()["time"], day(1))
+        self.ask("change", entry=path, time="2026-06-03T09:00")
+        self.assertEqual((self.entry()["time"], self.w.earliest_awaited_time()), (day(2), day(2)))
+        self.assertEqual(self.times(**{"from": "2026-06-03T09:00", "until": "2026-06-04"}), ([("tea", day(2))], None))
+        self.assertEqual(self.times(until="2026-06-03T09:00"), ([], None))
+
     def test_a_removed_entry_is_not_waited_for(self):
         self.begin()
         first, second = self.create(repeat="daily"), self.create("call", day(1))
