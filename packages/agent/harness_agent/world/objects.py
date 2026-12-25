@@ -43,6 +43,7 @@ In every signature below, `None` in place of an object means the top level.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 from collections import defaultdict, deque
@@ -291,7 +292,7 @@ class World:
                 for execution in tree.executions:
                     caller = execution.caller
                     self._own.record(execution.number, execution.object.id, execution.program,
-                                     None if caller is None else caller.id, execution.time, execution.text())
+                                     None if caller is None else caller.id, execution.time, execution.recorded())
                 self._own.keep_outgoing(tree.outgoing)
         except Stopped as stopped:
             _LOG.info("no effect: %s", tree.failure)
@@ -564,12 +565,17 @@ class World:
         """The names of the programs of an object, and nothing else of its content."""
         return [name for name, found in self._stretches(obj).items() if not _why_not_a_program(found)]
 
-    def executions(self, after: int = 0, *, object: WorldObject | None = None, program: str | None = None,
-                   since: float | None = None, caller: WorldObject | None = NOT_GIVEN) -> Iterator[Execution]:
-        """The record of every execution with a higher number than `after`, in the order they began. What else is
-        given leaves out the others: `object` whose program it was, `program` the name of it, `since` the
-        time of the world then or an earlier one, `caller` the object that called it, None for those that none
-        called. An object can be asked about after it is gone."""
+    def executions(self, after: int = 0, *, before: int | None = None, object: WorldObject | None = None,
+                   program: str | None = None, since: float | None = None, caller: WorldObject | None = NOT_GIVEN,
+                   limit: int | None = None, latest_first: bool = False) -> Iterator[Execution]:
+        """The record of every execution with a higher number than `after`, and a lower one than `before`, in the order
+        they began or, with `latest_first`, the other way round; at most `limit`. What else is given leaves out the
+        others: `object` whose program it was, `program` the name of it, `since` the time of the world then or an
+        earlier one, `caller` the object that called it, None for those that none called. An object can be asked
+        about after it is gone. Records are read as they are asked for, and of an object, a program or a
+        caller without reading those of others."""
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise Refused(f"a limit is a number of records, not {limit!r}")
         asked: dict[str, Any] = {}
         if object is not None:
             asked["object"] = self._of_this_world(object).id
@@ -581,12 +587,14 @@ class World:
         if caller is not NOT_GIVEN:
             asked["caller"] = None if caller is None else self._of_this_world(caller).id
 
-        def listing(after: int) -> Iterator[Execution]:
-            while page := self._own.executions(after, 256, **asked):
-                for after, text in page:
-                    yield Execution.from_text(after, text, self._named)
+        def listing(after: int, before: int | None, left: float) -> Iterator[Execution]:
+            while left and (page := self._own.executions(after, before, min(left, WorldStore.PAGE), latest_first, **asked)):
+                left -= len(page)
+                for number, text in page:
+                    yield Execution.from_text(number, text, self._named)
+                after, before = (after, number) if latest_first else (number, before)
 
-        return listing(after)
+        return listing(after, before, math.inf if limit is None else limit)
 
     def resolve(self, path: str, start: WorldObject | None = None) -> WorldObject | None:
         """The object a path names. A path that begins with `/` goes from the top level, any other from

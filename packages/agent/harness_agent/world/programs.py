@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import base64
 import functools
-import itertools
 import json
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.world.backends import NOT_GIVEN, Failed, NoSuchObject, Refused, WorldError
@@ -27,6 +26,8 @@ CALL_DEPTH = 32  # executions inside one another, the first included
 STEPS = 200_000  # of source, in one execution for an event or a startup and all it calls
 VALUE_SIZE = 200_000  # in one value handed from one program to another
 RECORDS = 256  # of executions, given to a program at once
+RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution
+RECORDED_SIZE = 20_000  # characters, bytes and values of the arguments, and as many of the result, in the record
 ANYONE = "*"
 
 
@@ -75,6 +76,43 @@ def copied(value: Any) -> Any:
         return copy(value)
     except RecursionError:
         raise Refused("a value is nested too deeply") from None
+
+
+def shortened(value: Any) -> Any:
+    """What the record of an execution keeps of its arguments or its result. Of a text or of bytes that are too long it is the
+    beginning and how long the whole is; a list or named fields that hold too much end with how many more there were."""
+    left = RECORDED_SIZE
+
+    def short(item: Any) -> Any:
+        nonlocal left
+        left -= 1
+        if isinstance(item, (str, bytes)):
+            most = min(RECORDED_TEXT, max(left, 0))
+            left -= min(len(item), most)
+            if len(item) <= most:
+                return item
+            rest = f"... [{len(item)} {'bytes' if isinstance(item, bytes) else 'characters'}]"
+            return item[:most] + (rest.encode() if isinstance(item, bytes) else rest)
+        if isinstance(item, list):
+            kept: Any = []
+            for number, inner in enumerate(item):
+                if left <= 0:
+                    return [*kept, f"... [{len(item) - number} more]"]
+                kept.append(short(inner))
+            return kept
+        if isinstance(item, dict):
+            kept = {}
+            for number, (name, inner) in enumerate(item.items()):
+                if left <= 0:
+                    return kept | {"...": f"[{len(item) - number} more]"}
+                name = short(name)  # before what it names
+                kept[name] = short(inner)
+            return kept
+        if isinstance(item, int):
+            left -= item.bit_length() // 4
+        return item
+
+    return short(value)
 
 
 # Records are JSON, which has no bytes: they are written as {"$bytes": base64}, and a name of a field that
@@ -138,7 +176,8 @@ class Changed:
 
 @dataclass
 class Execution:
-    """One finished execution of a program. Paths are those of the time."""
+    """One execution of a program. Paths are those of the time. One that was read from its record has the arguments and
+    the result as `shortened` kept them."""
 
     number: int
     cause: Cause
@@ -155,7 +194,15 @@ class Execution:
         """The object whose program called this one; None for a startup or an event."""
         return self.cause.object if isinstance(self.cause, Call) else None
 
+    def recorded(self) -> str:
+        """The record of an execution that just took place."""
+        try:
+            return replace(self, arguments=shortened(self.arguments), result=shortened(self.result)).text()
+        except RecursionError as err:
+            raise Refused(f"the execution cannot be recorded: {err}") from None
+
     def text(self) -> str:
+        """What is written of it on the disk."""
         try:
             return json.dumps({
                 "cause": _cause_written(self.cause),
@@ -366,19 +413,24 @@ class Own:
 
     @_operation
     def executions(self, path: str | None = None, program: str | None = None, since: float | None = None,
-                   caller: str | None = NOT_GIVEN, after: int = 0) -> list[dict[str, Any]]:
-        """The records of finished executions in the order they began: those of the object at a path, of programs
-        with a name, at a time or later, called by the object at the path `caller` or, with None, by no object.
-        What is left out leaves nothing out. There are at most 256; for those that follow, ask again with
-        `after`, the number of the last. Each has the fields `number`, `cause`, `object`, `path`, `program`,
-        `arguments`, `result` and `time`. What this execution belongs to is not finished."""
+                   caller: str | None = NOT_GIVEN, after: int = 0, before: int | None = None, limit: int = RECORDS,
+                   latest_first: bool = False) -> list[dict[str, Any]]:
+        """The records of finished executions in the order they began, or the latest first: those of the object at a
+        path, of programs with a name, at a time or later, called by the object at the path `caller` or, with
+        None, by no object. What is left out leaves nothing out. There are at most `limit` and never more than 256;
+        for those that follow, ask again with `after`, or with `before` if the latest are first, the number of the last.
+        Each has the fields `number`, `cause`, `object`, `path`, `program`, `arguments`, `result` and `time`; of a long
+        argument or result only the beginning is recorded. What this execution belongs to is not finished."""
         asked: dict[str, Any] = {}
         if path is not None:
             asked["object"] = self._at(path)
         if caller is not NOT_GIVEN:
             asked["caller"] = None if caller is None else self._at(caller)
-        found = self._world.executions(after, program=program, since=since, **asked)
-        return [execution.told() for execution in itertools.islice(found, RECORDS)]
+        if limit is None:
+            raise Refused("a limit is a number of records")
+        found = self._world.executions(after, before=before, program=program, since=since, latest_first=latest_first,
+                                       limit=min(limit, RECORDS), **asked)
+        return [execution.told() for execution in found]
 
     @_operation
     def path(self, path: str = ".") -> str | None:

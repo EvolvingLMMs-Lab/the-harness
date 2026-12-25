@@ -17,8 +17,8 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.memory.state import Identity
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, Failed, NoSuchObject, Occurred, Refused, World,
-                                 WorldError, open_world)
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, Failed, NoSuchObject, Occurred, Refused, Startup, World,
+                                 WorldError, WorldObject, open_world, programs)
 from test_world_events import NOTE, WAITING, EventCase, noting, starting
 from test_world_objects import MESSAGES, Records, everything, execute
 from test_world_programs import CALL, having, source
@@ -373,6 +373,77 @@ class RecordTests(EventCase):
         plan = self.w._own._db.execute("EXPLAIN QUERY PLAN SELECT number FROM executions WHERE number > 0 AND object IS 'x' "
                                        "ORDER BY number LIMIT 1").fetchall()
         self.assertIn("executions_of", str(plan))
+
+    def test_the_latest_are_read_first_and_no_more_than_the_limit(self):
+        numbers = lambda *given, **asked: [record.number for record in self.w.executions(*given, **asked)]
+        self.assertEqual(numbers(latest_first=True), [7, 6, 5, 4, 3, 2, 1])
+        self.assertEqual((numbers(limit=2), numbers(3, limit=2), numbers(limit=0)), ([1, 2], [4, 5], []))
+        self.assertEqual(numbers(2, before=6, latest_first=True), [5, 4, 3])
+        self.assertEqual(numbers(object=self.b, latest_first=True, limit=3), [7, 5, 4])
+        for wrong in (-1, 1.0, True, "2"):
+            with self.assertRaises(Refused):
+                self.w.executions(limit=wrong)
+        asking = starting("", ask=source("return [one['number'] for one in me.executions(a.get('path'), before=a.get('before'), "
+                                         "limit=a['limit'], latest_first=True)]"))
+        w = self.world("asking")
+        with w.initial_state() as state:
+            a = state.create(None, "a", asking | {"programs": asking["programs"] | {"go": source("return 1")}})
+        for _ in range(300):
+            execute(w, a, "go")
+        self.assertEqual(execute(w, a, "ask", {"limit": 3}), [301, 300, 299])
+        self.assertEqual(execute(w, a, "ask", {"limit": 2, "before": 4, "path": "."}), [3, 2])
+        self.assertEqual(len(execute(w, a, "ask", {"limit": 1000})), 256)
+        for wrong in (None, -1, "3"):
+            with self.assertRaises(WorldError):
+                execute(w, a, "ask", {"limit": wrong})
+
+    def test_a_few_of_thousands_of_records_are_read_without_the_others(self):
+        store, many = self.w._own, 5000
+        with store.transaction():
+            for number in range(8, 8 + many):  # those of `rare` are far back
+                rare = number < 20
+                store.record(number, "rare" if rare else "often", "seldom" if rare else "note", "rare" if rare else None, 30,
+                             programs.Execution(number, Startup(), self.a, "/a", "note", {}, time=30).text())
+            store.commit()
+        rare = WorldObject(self.a.world, "", "rare")
+        steps = [0]
+
+        def count():
+            steps[0] += 1
+
+        for asked, latest in (({}, 5007), ({"object": rare}, 19), ({"program": "seldom"}, 19), ({"caller": rare}, 19),
+                              ({"object": rare, "program": "seldom"}, 19), ({"object": WorldObject(self.a.world, "", "often"),
+                                                                            "program": "seldom"}, None)):
+            with self.subTest(asked), mock.patch.object(store, "executions", side_effect=store.executions) as read:
+                steps[0] = 0
+                store._db.set_progress_handler(count, 1)  # each instruction of SQLite, of which reading a row takes several
+                found = [record.number for record in self.w.executions(limit=5, latest_first=True, **asked)]
+                store._db.set_progress_handler(None, 1)
+                self.assertEqual(found, [] if latest is None else list(range(latest, latest - 5, -1)))
+                self.assertLessEqual(read.call_args.args[2], 5)
+                self.assertLess(steps[0], 200)
+
+    def test_the_record_of_an_execution_has_a_greatest_size(self):
+        long, limit = "x" * 30_000, programs.RECORDED_TEXT
+        [a] = self.world_with(a=having(keep=source("me.change(me.content() | {'got': [len(a['text']), len(a['in'][0]['data'])]})\nreturn a")))
+        given = {"text": long, "in": [{"data": long.encode(), "short": "é"}]}
+        self.assertEqual(execute(self.w, a, "keep", given), given)  # what a program is given and returns is whole
+        self.assertEqual(self.w.content(a)["got"], [30_000, 30_000])
+        [record] = self.w.executions(object=a)
+        kept = {"text": "x" * limit + "... [30000 characters]", "in": [{"data": b"x" * limit + b"... [30000 bytes]", "short": "é"}]}
+        self.assertEqual((record.arguments, record.result), (kept, kept))
+        execute(self.w, a, "keep", {"text": "", "in": [{"data": ""}], "many": [long] * 1000, "small": [1] * 100_000})
+        *_, record = self.w.executions(object=a)
+        self.assertRegex(record.arguments["many"][-1], r"^\.\.\. \[\d+ more\]$")
+        for _ in range(200):
+            execute(self.w, a, "keep", {"text": long, "in": [{"data": long}]} | {f"n{n}": "\U0001f600" * 9000 for n in range(20)})
+        sizes = [size for size, in self.w._own._db.execute("SELECT length(record) FROM executions")]
+        self.assertGreater(len(sizes), 200)
+        self.assertLess(max(sizes), 2 * 12 * programs.RECORDED_SIZE + 5000)  # JSON writes such a character with twelve
+
+    def world_with(self, **objects):
+        self.w = self.world("size")
+        return self.begin(**objects)
 
 
 class EntranceTests(EventCase):

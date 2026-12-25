@@ -196,6 +196,8 @@ class WorldStore:
                     )
                     self._db.execute("CREATE INDEX executions_of ON executions (object, number)")
                     self._db.execute("CREATE INDEX executions_for ON executions (caller, number)")
+                    self._db.execute("CREATE INDEX executions_named ON executions (program, number)")
+                    self._db.execute("CREATE INDEX executions_of_named ON executions (object, program, number)")
                     # A number is never given twice, so it tells one value from every other.
                     self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -283,11 +285,14 @@ class WorldStore:
     def attach(self, id: str, backend: str) -> None:
         self._db.execute("INSERT INTO attached VALUES (?, ?)", (json.dumps(id), json.dumps(backend)))
 
-    def executions(self, after: int, limit: int, *, object: str = NOT_GIVEN, program: str = NOT_GIVEN,
-                   caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN) -> list[tuple[int, str]]:
-        """The number and record of the executions after a number, in order: those of an object, of a program
-        with a name, called by an object or, with None, by none, and at a time or later."""
+    def executions(self, after: int, before: int | None, limit: int, latest_first: bool, *, object: str = NOT_GIVEN,
+                   program: str = NOT_GIVEN, caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN) -> list[tuple[int, str]]:
+        """The number and record of the first `limit` executions between two numbers, in order or the latest first:
+        those of an object, of a program with a name, called by an object or, with None, by none, and at a time or later."""
         query, values = "SELECT number, record FROM executions WHERE number > ?", [after]
+        if before is not None:
+            query += " AND number < ?"
+            values.append(before)
         for column, asked in (("object", object), ("program", program), ("caller", caller)):
             if asked is not NOT_GIVEN:
                 query += f" AND {column} IS ?"
@@ -296,7 +301,7 @@ class WorldStore:
             query += " AND time >= ?"
             values.append(float(since))
         with self._lock:
-            return self._db.execute(query + " ORDER BY number LIMIT ?", (*values, limit)).fetchall()
+            return self._db.execute(f"{query} ORDER BY number {'DESC' if latest_first else 'ASC'} LIMIT ?", (*values, limit)).fetchall()
 
     def last_execution(self) -> int:
         return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
