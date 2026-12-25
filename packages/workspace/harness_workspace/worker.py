@@ -374,11 +374,8 @@ class Process:
             # Python asks the system for the encoding of a pipe, not the console.
             environment = {"PYTHONIOENCODING": "utf-8", **environment}
         self._text = Utf8Output(other_encoding(environment))
-        options = (hidden_window_kwargs(new_process_group=True)
-                   if os.name == "nt" else {"start_new_session": True})
-        self.process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
-        self._process_tree = ProcessTree(self.process)
+        self.process, self._process_tree = ProcessTree.start(
+            argv, new_process_group=True, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read, name="target-output", daemon=True)
         self.reader.start()
         threading.Thread(target=self._watch, name="target-lifetime", daemon=True).start()

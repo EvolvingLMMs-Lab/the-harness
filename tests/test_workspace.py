@@ -300,6 +300,10 @@ class WorkspaceTests(unittest.TestCase):
                 for conversation in server.conversations.values():
                     conversation.close()
                 app.close()
+                # All of it is over then, not only told to end.
+                self.assertEqual((conversation.status, app.workspaces.of(run)), ("FINISHED", None))
+                self.assertIsNotNone(conversation.kernel.process.poll())
+                (Path(conversation.directory) / "kernel.log").unlink()
                 server.server_close()
 
     def test_workspace_read_operations_bypass_act_gate_under_strict_mode(self):

@@ -1,5 +1,6 @@
 """What a command writes is kept as the text it is, whatever encoding its programs write, here and on another machine; and which variables a
 command does not get."""
+import ctypes
 import os
 from pathlib import Path
 import random
@@ -9,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from harness.core import ssh
+from harness.core import procs, ssh
 from harness.core.output_text import Utf8Output, other_encoding
 from harness_workspace.worker import WorkspaceEnvironment, names_a_secret, target_environment
 from test_ssh_transport_and_workspace import _local_bridge_spawn
@@ -56,6 +57,33 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.executed(["cmd", "/c", f"echo {SAID}& exit 3"]), (3, SAID + "\n"))
         failed = self.here._call_tick(self.episode, self.here._cursor.step, {"type": "run", "command": ["there-is-no-such-program"]})["result"]
         self.assertEqual(failed["error"], "FileNotFoundError")
+
+    @unittest.skipUnless(os.name == "nt", "the job of Windows")
+    def test_what_a_command_started_is_over_with_it(self):
+        """A command starts processes at once, with an output of their own, and ends by itself, is stopped, or takes too long: when it is
+        over, all of them are, not only told to end; also when the system takes its time to put it into its job."""
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        child = "import time; memory = bytearray(50_000_000); time.sleep(60)"
+        code = ("import subprocess, sys, time; none = subprocess.DEVNULL\n"
+                f"all = [subprocess.Popen([sys.executable, '-S', '-c', {child!r}], stdin=none, stdout=none, stderr=none) for _ in range(6)]\n"
+                "print(*[one.pid for one in all], flush=True); time.sleep(float(sys.argv[1]))")
+        attach = procs._attach_windows_job
+        for how, seconds, timeout, late in (("exited", 1, 60, 0), ("cancelled", 60, 60, 0), ("timeout", 60, 3, 0), ("cancelled", 60, 60, 1)):
+            with mock.patch.object(procs, "_attach_windows_job", lambda process, late=late: (time.sleep(late), attach(process))[1]):
+                started = self.here._call_tick(self.episode, self.here._cursor.step, {
+                    "type": "run", "command": [sys.executable, "-c", code, str(seconds)], "timeout": timeout})["result"]
+            process, end = self.here.processes[started["process_id"]], time.monotonic() + 30
+            while not (told := process.output.read_text().split()) and time.monotonic() < end:
+                time.sleep(0.01)
+            handles = [ctypes.c_void_p(kernel32.OpenProcess(0x00100000, False, int(pid))) for pid in told]
+            if how == "cancelled":
+                process.stop()
+            self.assertTrue(process.done.wait(30))
+            over = [kernel32.WaitForSingleObject(handle, 0) == 0 for handle in handles]
+            for handle in handles:
+                kernel32.CloseHandle(handle)
+            self.assertEqual((process.result()["status"], over), (how, [True] * 6))
 
     @unittest.skipIf(os.name == "nt", "a POSIX shell")
     def test_sh(self):
