@@ -221,6 +221,10 @@ class QuotaTests(Clocked):
         self.assertIsNone(self.model.begin(CHAT))
         self.assertIsNone(self.open().begin(CHAT))
         self.model.resume()
+        three = self.model.begin(CHAT, on_stop=lambda: stopped.append("three"))
+        self.model.report(three, {}, finished=True)
+        self.model.stop(three)      # also what would follow it is not to begin
+        self.assertEqual((stopped[-1], three.stopped), ("three", "stopped"))
         self.assertIsNotNone(self.model.begin(CHAT))
 
 
@@ -414,7 +418,7 @@ class SourceTests(unittest.TestCase):
         "packages/local-models/harness_local_models/serve_vlm.py": 1,  # the server of a model, at the other end
         "src/harness/onboarding.py": 1,                            # a model being set up is tried before anybody has it
     }
-    PROMPT = {"packages/external-agents/harness_external_agents/conversation.py": 3,
+    PROMPT = {"packages/external-agents/harness_external_agents/conversation.py": 4,
               "packages/external-agents/harness_external_agents/acp.py": 1}
     DELEGATE = {"src/harness/runtime/task/delegation.py": 1}
 

@@ -349,6 +349,7 @@ class AgentChoice:
         self.model = config["model"]
         self.agent = config.get("agent")
         self.reasoning_effort = config.get("reasoning_effort")
+        self.model_options = config.get("model_options")
         self.context_window = config.get("context_window")
         self.prices: dict = {}
 

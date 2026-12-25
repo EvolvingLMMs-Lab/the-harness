@@ -360,6 +360,22 @@ def blank_complete(
     )
 
 
+def complete_with_tool(chat, tools, **given) -> str:
+    """One prompt to the ACP agent that `chat` names (an AgentChoice), in a session of its own whose only tools are `tools`
+    ({name: function}). See conversation.complete_acp_with_tool, which takes the rest."""
+    from .conversation import complete_acp_with_tool
+
+    def launch():
+        settings = _acp_settings(chat.agent)
+        if not isinstance(settings, dict):
+            raise ValueError(f"connect {chat.agent!r} first (the-harness agents add {str(chat.agent).removeprefix('acp:')}) "
+                             f"or configure it in {config_path()}")
+        argv = command(settings)
+        return argv, apply_codex_binary_path(chat.agent, argv, environment(settings)), settings.get("auth_method")
+
+    return complete_acp_with_tool(chat, tools, launch, **given)
+
+
 def agent_ready(name, log=None):
     """Have the ACP agent `name` ("acp:<id>") ready to be started: one the user configured is
     taken as it is; one of the ACP Registry gets its pinned adapter installed when it is not
