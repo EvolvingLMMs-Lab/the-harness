@@ -18,5 +18,5 @@ Receives `(event, waiting, now, chat_busy, **args)`:
 
 When this skill wakes you with a booking or deadline brief:
 1. Show every candidate interview slot in **both** the lab's timezone and the applicant's local timezone, clearly flagging any conflicts against already-booked events.
-2. Add confirmed deadlines and prep blocks (e.g., T-48h slide freeze, T-24h mock interview) to Ghost Bot's Calendar (`life.calendar`).
+2. Add confirmed deadlines and prep blocks (e.g., T-48h slide freeze, T-24h mock interview) to Ghost Bot's calendar (`/App/calendar`, by `life.world`).
 3. Draft the interview slot reply email if appropriate, and **always wait for explicit owner approval** before sending any confirmation.

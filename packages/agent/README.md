@@ -139,10 +139,12 @@ reached, actions that failed or ended unknown, and an expired channel login
 
 ## The calendar and the morning summary
 
-An ordinary calendar per identity (`calendar.py`): the owner and it both put things on it
-(goals, tasks, reminders, what it arranged for itself; once, daily or weekly), and it shows
-when it did what: every turn (begun by the owner, or by it on its own), each reaction of the
-tree, how they ended, what the safety layer refused, and when it was paused. A planned entry
+An ordinary calendar per identity. Its entries are objects of the agent's world, `/App/calendar/<number>`
+(`app/calendar.py`): the owner, it and other agents put things on it (goals, tasks, reminders, what it
+arranged for itself; once, daily or weekly) with the same programs, the agent by `life.world`. What the
+frontends show of them, and the `calendar.due` event that wakes it, are in `runtime/life_calendar.py`. The
+calendar also shows when it did what (`memory/activity.py`): every turn (begun by the owner, or by it on
+its own), how they ended, what the safety layer refused, and when it was paused. A planned entry
 coming due wakes it; one missed while the computer was off is
 taken up once after startup, for its latest time only. When the owner moves or removes
 something it planned, or says "don't do this kind of thing", it becomes a private memory that
@@ -210,7 +212,7 @@ layer). There is no outer JSON dispatcher spawning amnesiac nested `/api/tasks` 
 - Plain text from the model streams directly to the user and ends the turn.
 - `<python>` blocks execute directly in the chat's own `Kernel` (started lazily on first program),
   with access to the bound workspace/environment, attached environments, sub-agents (`delegate`),
-  and host-owned `life.*` tools (`remember`, `forget`, `history`, `intend`, `calendar`, `persona`,
+  and host-owned `life.*` tools (`remember`, `forget`, `history`, `intend`, `world`, `persona`,
   `tree_evolve`, `write_artifact`, `read_skill`, `act`) guarded at the host safety boundary.
 - `<done>note</done>` silently ends a proactive wake turn when nothing needs to be said.
 - Between turns, an idle chat persists `run/conversation.json` and hibernates to zero processes,

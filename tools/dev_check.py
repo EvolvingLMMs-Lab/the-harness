@@ -207,6 +207,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_model",
     "test_quota_entries",
     "test_life_exchange",
+    "test_life_calendar",
     "test_world_parameters",
     "test_world_file_text",
     "test_world_sandbox",
