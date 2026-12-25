@@ -515,7 +515,7 @@ class WorkingTests(Driven):
                          "default · $0.12 today · provider/some-model-name-v4")   # in 80 columns
         self.assertEqual(chat._context_part(), "10% context")
         self.assertIn("mode: auto (shift+tab to cycle)", self.text(chat._mode()))
-        chat.app.output.get_size = lambda: SimpleNamespace(rows=40, columns=72)   # narrower: the model by its short name
+        chat.app.output.get_size = lambda: SimpleNamespace(rows=40, columns=64)   # narrower: the model by its short name
         self.assertEqual(self.text(chat._status()).strip(), "default · $0.12 today · some-model-name-v4")
 
     async def test_leaving_says_that_it_goes_on_and_how_to_come_back_and_stop_it(self):
