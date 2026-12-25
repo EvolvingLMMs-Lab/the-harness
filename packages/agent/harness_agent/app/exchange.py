@@ -11,6 +11,10 @@ Every value has the same five fields, whichever component it is for or from:
 A value that is sent out names in `object` the object that waits to know what became of it. That comes back as an external
 event with the same `component` and `object`. Its kind is `SENT` or `NOT_SENT`, the latter with the content
 `{"reason": text}`. The browser and the Terminal ask for something that has a result, and have kinds of their own for it.
+
+The program of a component that takes external events gives what happened, `{"kind": kind, "object": path}`: the kind is that
+of the event, and the object is what it created or what it is about, None if that is gone. What is in the object is read
+there. A program that knows nothing of such an event fails, and the event does not enter.
 """
 
 from __future__ import annotations

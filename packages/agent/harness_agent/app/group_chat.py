@@ -15,6 +15,8 @@ The group chat sends out `MESSAGE`, with the content `{"group": group, "message"
   left with it; with `NOT_SENT` it is as it was before.
 - `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
   longer, whoever brought that about.
+
+The object of `MESSAGE` is the message, and of the others the message or the group.
 """
 
 from __future__ import annotations
@@ -94,21 +96,22 @@ def _leave(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the message or the group."""
     kind, content = value["kind"], value["content"]
     if kind == MESSAGE:
-        me.call(_group_of(me, content["group"]), "receive", {"content": content["message"], "sender": value["participant"]})
+        path = me.call(_group_of(me, content["group"]), "receive", {"content": content["message"], "sender": value["participant"]})
     elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"the group chat contains no {value['object']!r}")
         me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason")})
     elif kind in (JOINED, NOT_JOINED):
-        name = _group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"])
-        me.call(name, "settle", {"state": kind, "reason": content.get("reason")})
+        path = me.path(_group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"]))
+        me.call(path, "settle", {"state": kind, "reason": content.get("reason")})
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the group chat")
+    return {"kind": kind, "object": path}
 
 
 def _group_of(me: Any, group: Any) -> str:
@@ -173,10 +176,10 @@ def _settled(own: dict[str, Any], kind: str) -> dict[str, Any]:
     return own | {"state": {JOINING: NOT_JOINED, LEAVING: JOINED}.get(state, state)}
 
 
-def _receive_message(me: Any, arguments: dict[str, Any]) -> None:
+def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
     """A message that a participant sent, which came in because the agent is in the group."""
     participant_name(arguments["sender"])  # it is one
-    _create_message(me, _settled(me.content(), JOINED), arguments["content"], arguments["sender"], RECEIVED)
+    return _create_message(me, _settled(me.content(), JOINED), arguments["content"], arguments["sender"], RECEIVED)
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:

@@ -26,6 +26,14 @@ ADA, BOB = {"platform": "mail", "account": "ada"}, {"platform": "mail", "account
 APP = REPO / "packages" / "agent" / "harness_agent" / "app"
 
 
+def gave(case, component, happen):
+    """What the program of a component that takes external events gave when this happened."""
+    before = case.last()
+    happen()
+    return [record.result for record in case.w.executions(before)
+            if record.path == f"/App/{component}" and record.program == "receive"]
+
+
 class ChatCase(AppCase):
     def setUp(self):
         super().setUp()
@@ -77,6 +85,14 @@ class ReceivingTests(ChatCase):
         self.assertEqual((self.names("/App/chat/mail:ada"), self.names("/App/chat/mail:bob")), (["1", "2"], ["1"]))
         self.assertEqual(self.content("/App/chat/mail:ada/2")["time"], 101)
         self.assertEqual(self.sent, [])
+
+    def test_the_chat_says_what_happened(self):
+        self.begin()
+        self.assertEqual(gave(self, "chat", lambda: self.comes(ADA, "hi")), [{"kind": "message", "object": "/App/chat/mail:ada/1"}])
+        one, two = self.say(ADA, "one"), self.say(ADA, "two")
+        self.assertEqual(gave(self, "chat", lambda: self.external("chat", SENT, object=one)), [{"kind": "sent", "object": one}])
+        self.assertEqual(gave(self, "chat", lambda: self.external("chat", NOT_SENT, object=two)), [{"kind": "not sent", "object": two}])
+        self.assertEqual(self.ask("read", two)["state"], "not sent")
 
     def test_every_participant_is_handled_alike(self):
         self.begin()

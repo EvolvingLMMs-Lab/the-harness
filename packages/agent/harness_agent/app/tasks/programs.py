@@ -15,7 +15,7 @@ A participant is `{"object": path}` in this world and `{"platform": text, "accou
 claims is the object that calls, or for an external event the participant it is from, in no case what an argument says.
 
 External events for the tasks: `CREATE`, whose content is what `create` is given, and `CLAIM` with the task as the
-`object`. The tasks send nothing out.
+`object`. The object of each is the task. The tasks send nothing out.
 """
 
 from __future__ import annotations
@@ -125,8 +125,9 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return _listed(me, own, who, asked, groups)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought: the same as a call, for the participant it is from."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought: the same as a call, for the participant it is from. Gives its kind and the
+    task."""
     participant_name(value["participant"])
     if value["kind"] == CREATE:
         given = value["content"]
@@ -135,7 +136,8 @@ def _receive(me: Any, value: dict[str, Any]) -> None:
         given = {"task": value["object"]}
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the tasks")
-    me.call(".", value["kind"], given | {"participant": value["participant"]})
+    made = me.call(".", value["kind"], given | {"participant": value["participant"]})
+    return {"kind": value["kind"], "object": me.path(value["object"]) if made is None else made}
 
 
 def _start(me: Any, _arguments: dict[str, Any]) -> None:

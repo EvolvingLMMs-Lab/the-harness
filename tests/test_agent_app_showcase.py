@@ -17,6 +17,7 @@ from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, n
 from harness_agent.app.showcase import COMMENT, WORK, _comment, _work
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
 from test_agent_app import AppCase
+from test_agent_app_chat import gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -144,6 +145,16 @@ class ReceivingTests(ShowcaseCase):
         created = [(record.path, change.path) for record in records for change in record.changed if change.how == "created"]
         self.assertEqual(created, [(SHOWCASE, path), (path, f"{path}/1")])
         self.assertEqual(self.sent, [])
+
+    def test_the_showcase_says_what_happened(self):
+        self.begin()
+        path = f"{SHOWCASE}/1"
+        for happen, kind, found in ((self.comes, WORK, path), (lambda: self.comment_comes("lovely"), COMMENT, f"{path}/1"),
+                                    (lambda: self.external("showcase", SENT, object=self.ask("publish", **POEM)), SENT, f"{SHOWCASE}/2"),
+                                    (lambda: self.external("showcase", NOT_SENT, object=self.ask("comment", work=path, text="x")), NOT_SENT, f"{path}/2")):
+            with self.subTest(kind):
+                self.assertEqual(gave(self, "showcase", happen), [{"kind": kind, "object": found}])
+                self.content(found)
 
     def test_every_participant_is_handled_alike(self):
         self.begin()

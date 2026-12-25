@@ -10,6 +10,7 @@ External events for the showcase: `WORK`, a participant published a work, whose 
 `COMMENT`, a participant commented on the work that `object` names, with the text as the content; and `SENT` or
 `NOT_SENT` for a work or a comment that was sent out. The showcase sends out both kinds, a work with the path of the
 object in place of the body if it is one, and a comment with the path of its own, which begins with that of the work.
+The object of each event is the work or the comment.
 """
 
 from __future__ import annotations
@@ -98,20 +99,22 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"works": works, "before": before}
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the work or the comment."""
     kind, participant, content = value["kind"], value["participant"], value["content"]
     if kind in (WORK, COMMENT):
         participant_name(participant)  # it is one
         _check(content, ("title", "kind", "body") if kind == WORK else ("text",))
         if kind == WORK:
-            _create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED)
+            path = me.path(_create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED))
         else:
-            me.call(_name(me, value["object"]), "receive", {"text": _text(content, "text"), "commenter": participant})
+            path = me.call(_name(me, value["object"]), "receive", {"text": _text(content, "text"), "commenter": participant})
     elif kind in (SENT, NOT_SENT):
-        me.call(_inside(me, value["object"]), "settle", {"kind": kind, "reason": (content or {}).get("reason")})
+        path = _inside(me, value["object"])
+        me.call(path, "settle", {"kind": kind, "reason": (content or {}).get("reason")})
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the showcase")
+    return {"kind": kind, "object": path}
 
 
 def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str) -> str:
@@ -155,8 +158,8 @@ def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
     return path
 
 
-def _receive_comment(me: Any, arguments: dict[str, Any]) -> None:
-    _create_comment(me, arguments, RECEIVED)
+def _receive_comment(me: Any, arguments: dict[str, Any]) -> str:
+    return _create_comment(me, arguments, RECEIVED)
 
 
 def _create_comment(me: Any, fields: dict[str, Any], state: str) -> str:

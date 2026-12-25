@@ -11,7 +11,8 @@ Moments sends out `POST`, `COMMENT` and `LIKE`: `object` is what was created, fo
 belong to, whose participant is the `participant`, None if it was sent out from here. `content` is that of the post or
 the comment, None for a like. External events for moments: `POST`, with what the platform calls it and its content,
 `{"id": text, "post": fields}`; `COMMENT`, with its content, and `LIKE`, in which `object` is the post and
-`participant` the one who did it; and `SENT` or `NOT_SENT` for what was sent out.
+`participant` the one who did it; and `SENT` or `NOT_SENT` for what was sent out. The object of each is the post, the comment or
+the like.
 """
 
 from __future__ import annotations
@@ -89,15 +90,16 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"post": {"name": path.rpartition("/")[2]} | post} | me.call(path, "read_components", asked)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the post, the comment or the like."""
     kind, participant, content = value["kind"], value["participant"], value["content"]
     if kind == POST:
         participant_name(participant)  # it is one
-        _create_post(me, post_name(participant["platform"], content["id"]),
-                     {"participant": participant, "content": _with_text(content["post"]), "state": RECEIVED})
+        name = post_name(participant["platform"], content["id"])
+        _create_post(me, name, {"participant": participant, "content": _with_text(content["post"]), "state": RECEIVED})
+        path = me.path(name)
     elif kind in (COMMENT, LIKE):
-        me.call(_post_at(me, value["object"]), "receive", {"kind": kind, "participant": participant, "content": content})
+        path = me.call(_post_at(me, value["object"]), "receive", {"kind": kind, "participant": participant, "content": content})
     elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
@@ -105,6 +107,7 @@ def _receive(me: Any, value: dict[str, Any]) -> None:
         me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason")})
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to moments")
+    return {"kind": kind, "object": path}
 
 
 def _create_post(me: Any, name: str, fields: dict[str, Any]) -> None:
@@ -130,13 +133,14 @@ def _with_text(content: Any) -> dict[str, Any]:
 # Programs of a post.
 
 
-def _receive_in_post(me: Any, arguments: dict[str, Any]) -> None:
+def _receive_in_post(me: Any, arguments: dict[str, Any]) -> str:
     """A comment or a like of a participant, who likes a post once."""
     name = participant_name(arguments["participant"])
     if arguments["kind"] == COMMENT:
-        _create_comment(me, arguments, RECEIVED)
+        name = _create_comment(me, arguments, RECEIVED)
     else:
         _create_in_post(me, name, {"kind": LIKE, "participant": arguments["participant"], "state": RECEIVED})
+    return me.path(name)
 
 
 def _comment_on_post(me: Any, arguments: dict[str, Any]) -> str:

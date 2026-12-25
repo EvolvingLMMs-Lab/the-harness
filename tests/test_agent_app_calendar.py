@@ -20,6 +20,7 @@ from harness_agent.app import calendar, exchanged
 from harness_agent.app.calendar import CHANGE, CREATE, REMOVE
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Event, WorldError
 from test_agent_app import AppCase
+from test_agent_app_chat import gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -239,6 +240,14 @@ class ParticipantTests(CalendarCase):
             runs.append(told.replace(participant["account"], "WHO").replace(path, "ENTRY"))
         self.assertEqual(*runs)
         self.assertIn("WHO", runs[0])
+
+    def test_the_calendar_says_what_happened(self):
+        self.begin()
+        path = f"{CALENDAR}/1"
+        for kind, content in ((CREATE, {"text": "tea", "time": NINE}), (CHANGE, {"text": "coffee"}), (REMOVE, None)):
+            entry = None if kind == CREATE else path
+            self.assertEqual(gave(self, "calendar", lambda: self.comes(kind, content, entry)), [{"kind": kind, "object": path}])
+            self.assertEqual(self.names(CALENDAR), [] if kind == REMOVE else ["1"])
 
     def test_a_creator_cannot_be_forged(self):
         self.begin()

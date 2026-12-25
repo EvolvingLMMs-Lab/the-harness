@@ -18,6 +18,7 @@ from harness_agent.app import NOT_SENT, SENT, exchanged
 from harness_agent.app.group_chat import JOIN, JOINED, LEAVE, MESSAGE, NOT_JOINED, _message, group_name
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import AppCase
+from test_agent_app_chat import gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -224,6 +225,17 @@ class MessageTests(GroupCase):
         self.assertEqual([self.state(path) for path in paths], ["sent", "not sent"])
         self.assertEqual(self.content(paths[1])["reason"], "too long")
         self.assertEqual((self.texts(), len(self.sent)), ((["one", "two"], None), 2))
+
+    def test_the_group_chat_says_what_happened(self):
+        self.begin()
+        for happen, kind, path in ((self.is_in, "joined", G), (lambda: self.comes(ADA, "hi"), "message", G + "/1"),
+                                   (lambda: self.became(SENT, self.say("one")), "sent", G + "/2"),
+                                   (lambda: self.became(NOT_SENT, self.say("two"), "no"), "not sent", G + "/3"),
+                                   (lambda: self.became(SENT, self.ask("leave", group=HERE)), "sent", G),
+                                   (lambda: self.is_in(kind=NOT_JOINED), "not joined", G)):
+            with self.subTest(kind, path=path):
+                self.assertEqual(gave(self, "group_chat", happen), [{"kind": kind, "object": path}])
+                self.content(path)
 
     def alike(self, *runs):
         """What each run executed, but for the words that are its own, is the same."""

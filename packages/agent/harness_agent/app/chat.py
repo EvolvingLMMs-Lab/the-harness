@@ -6,7 +6,7 @@ messages; both are for every object. The other programs are steps of these and o
 the object that needs a step may call it.
 
 External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
-`NOT_SENT` for a message that was sent out. The chat sends out `MESSAGE`.
+`NOT_SENT` for a message that was sent out. The object of each is the message. The chat sends out `MESSAGE`.
 """
 
 from __future__ import annotations
@@ -57,10 +57,10 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> None:
-    """Take what an external event brought."""
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    """Take what an external event brought. Gives its kind and the message."""
     if value["kind"] == MESSAGE:
-        me.call(_conversation_with(me, value["participant"]), "receive", {"content": value["content"]})
+        path = me.call(_conversation_with(me, value["participant"]), "receive", {"content": value["content"]})
     elif value["kind"] in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
@@ -68,6 +68,7 @@ def _receive(me: Any, value: dict[str, Any]) -> None:
         me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the chat")
+    return {"kind": value["kind"], "object": path}
 
 
 def _conversation_with(me: Any, participant: Any) -> str:
@@ -81,8 +82,8 @@ def _conversation_with(me: Any, participant: Any) -> str:
 # Programs of a conversation.
 
 
-def _receive_message(me: Any, arguments: dict[str, Any]) -> None:
-    _create_message(me, arguments["content"], me.content()["participant"], RECEIVED)
+def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
+    return _create_message(me, arguments["content"], me.content()["participant"], RECEIVED)
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
