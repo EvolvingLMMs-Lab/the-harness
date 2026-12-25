@@ -34,6 +34,7 @@ from harness_agent import host as agent_host  # noqa: E402
 from harness_agent.identity import titles  # noqa: E402
 from harness_agent.places.chats import Chats  # noqa: E402
 from harness_agent.runtime.life import Life  # noqa: E402
+from harness_agent.world import open_model  # noqa: E402
 from harness_agent.runtime.session import Session  # noqa: E402
 from harness_agent.memory.state import Identity  # noqa: E402
 from harness_app import host as app_host, overview as overview_mod  # noqa: E402
@@ -383,6 +384,7 @@ class AppUiPolishTests(TestCase):
             account=account,
             chat="chat-billing",
             transport=stub_transport,
+            world_model=open_model(self.identity, clock=time.time),
         )
         self.assertEqual(titles.clean_title(raw or ""), "Optimize SQL Index")
         self.assertEqual(captured["payload"]["max_tokens"], titles.TITLE_MAX_OUTPUT_TOKENS)
