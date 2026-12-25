@@ -34,6 +34,8 @@ def day(n, hour=9):
 
 
 class CalendarCase(AppCase):
+    COMPONENTS = (calendar.CALENDAR,)  # alone, so that the only waits for the clock are those of its entries
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {"call": CALL}})
