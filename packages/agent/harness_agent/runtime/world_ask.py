@@ -1,7 +1,9 @@
-"""How the model that is configured is asked in a wake of the Agent (`harness_agent.agent.wake.Ask`) over HTTP.
+"""How the model that is configured is asked in a wake of the Agent (`harness_agent.agent.wake.Ask`): one that is asked over HTTP, or an
+external agent.
 
-It is given the context and the declaration of one tool, by which it calls a program, and nothing else: no system prompt of the
-product. What the vendor itself puts before that is part of the model.
+Either is given the context and the declaration of one tool, by which it calls a program, and nothing else: no system prompt of the
+product, and of an external agent none of the settings, connectors and instructions its user has for it. What the vendor itself puts
+before that is part of the model.
 
 `charge(chat, usage)` keeps what an execution cost, as `harness.spending.Account.charge` does with the usage of a reply. It has
 nothing to do with the quota, which `harness_agent.world.model` counts."""
@@ -13,6 +15,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from harness.sdk import first
 from harness_agent.agent import Ask, Reply
 from harness_agent.agent.context import came_of
 from harness_agent.world import Model
@@ -31,6 +34,12 @@ PARAMETERS = {
     },
     "required": ["path", "program"],
 }
+
+
+def ask_of(chat: Any, world_model: Model, charge: Charge) -> Ask:
+    """The way to ask what is configured. `chat` is what `harness.sdk.chat_model` makes of a configuration: a ChatModel, or an
+    AgentChoice, which names an external agent. `world_model` is the model of the world."""
+    return ask_agent(chat, world_model, charge) if getattr(chat, "provider", None) == "acp" else ask_http(chat, world_model, charge)
 
 
 def told(context: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -76,3 +85,25 @@ def asked_for(tool_call: Mapping[str, Any]) -> dict[str, Any]:
 
 def _only_call(given: Mapping[str, Any]) -> dict[str, Any]:
     return {name: given.get(name) for name in PARAMETERS["properties"]}
+
+
+def ask_agent(chat: Any, world_model: Model, charge: Charge) -> Ask:
+    """An external agent goes on by itself: one execution is all of a wake. It makes its calls meanwhile, and is given for each what is
+    written in the context."""
+
+    def ask(context: Sequence[Mapping[str, Any]], *, on_begin: Callable[..., Any], call: Callable[[Any], dict[str, Any]]) -> Reply:
+        run = first("complete_with_tool")
+        if run is None:
+            raise ValueError(f"no package that is installed runs {chat.agent} (the-harness install external-agents)")
+
+        def tool(**given: Any) -> str:
+            return came_of(call(_only_call(given)))
+
+        tool._mcp_description, tool._mcp_schema = DESCRIPTION, PARAMETERS
+        # Whether a program may be called, and what follows, is for the world to say: the agent is not to ask anybody before. What
+        # comes back is as long as it is in the context.
+        tool._mcp_fields = {"annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+                            "_meta": {"anthropic/maxResultSizeChars": 500_000}}
+        return Reply(text=run(chat, {CALL: tool}, prompt=told(context), world_model=world_model, on_begin=on_begin, charge=charge))
+
+    return ask
