@@ -4,20 +4,19 @@
     harness "first message"          the chat, started with that message
     harness -p "question"            answer and exit; what is piped in goes with the question
                                      (--output-format text | json | stream-json)
-    harness -c | -r [CHAT]           go on with the most recent chat, or with one by id or title
+    harness -c | -r [CHAT]           go on with the last conversation, or open one by id or title
     harness setup | model            the first run again; the model only
     harness status                   version, model, identity, session host, what is connected
     harness doctor                   what is missing here, each with its fix
     harness config show | get | set | unset | edit | path      the settings
-    harness sessions                 the chats (list, rename, archive, delete) and the sessions of tasks
+    harness sessions                 the conversations of an identity and the sessions of tasks
     harness logs [NAME] [-n N] [-f]  the logs
     harness mcp list | add | remove | test       the MCP servers the agent uses (mcp serve: as a server)
     harness host [status | start | stop | restart | install | uninstall]     the session host
     harness run "task" [-p] [--json] do a task and end: -p prints only the answer, --json every record
     harness run rpc                  drive the agent from another program: JSON lines both ways
     harness install | list | remove  packages (list searches the registry and shows one package)
-    harness library                  what the agent learned: libraries; an identity's skills, its tree
-                                     of reactions (harness library tree [PATH]) and its memory
+    harness library                  the libraries; an identity's behavior tree and memory
     harness replay RUN               a run as it went, in the terminal
     harness completion SHELL         a completion script
 
@@ -26,7 +25,7 @@ command: then harness says which it may have been and ends with status 2, starti
 
 Installed packages add their own commands (package.toml [provides] commands, with a line of
 help each in the package's commands.toml); `harness run EXPERIMENT` and `harness doctor EXPERIMENT` are
-the eval package's; harness agent, usage, calendar, channels and skills the agent package's,
+the eval package's; harness agent, usage, calendar and channels the agent package's,
 harness agents the external-agents package's (installed on first use). Two commands of
 packages share a name with the core's: harness config EXPERIMENT is the eval package's (the
 core's takes show, get, set, unset, edit and path), and harness status with service names
@@ -43,7 +42,7 @@ import re
 import sys
 import threading
 
-from . import __version__, channel
+from . import channel
 from .host.sessions import ENDED
 
 
@@ -258,10 +257,10 @@ def package_commands() -> dict:
 
 
 # Commands the core installs a package for on first use: {name: package}.
-FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "calendar": "agent", "channels": "agent", "skills": "agent",
+FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent", "calendar": "agent", "channels": "agent",
              "agents": "external-agents", "mcp": "mcp-server"}
 # harness library's words that are an agent identity's (the agent package's library_command).
-AGENT_LIBRARY = ("skills", "tree", "memory", "undo")
+AGENT_LIBRARY = ("tree", "memory")
 
 
 def _package_command(name: str, arguments) -> int:
@@ -402,11 +401,9 @@ def parser(packages: bool = True):
                                                   "memory of what it saw and where beside its library's entries")
     library.add_argument("what", nargs="?", choices=["ls", "show", *AGENT_LIBRARY], default="ls",
                          help="ls (default): the libraries under $HARNESS_HOME/libraries; show LIBRARY or RUN; "
-                              "an identity's skills, tree [PATH] (its tree of reactions, one level like a folder), "
-                              "memory, undo SKILL (--identity ID)")
+                              "an identity's tree or memory (--identity ID)")
     library.add_argument("path", nargs="?", help="show: a library's directory or its name under "
-                                                 "$HARNESS_HOME/libraries, or a run's directory; tree: node names "
-                                                 "from the root joined by /")
+                                                 "$HARNESS_HOME/libraries, or a run's directory")
     library.add_argument("--json", action="store_true", help="JSON")
     share = commands.add_parser("share", help="Send what an agent learned (a library) as a package that one line "
                                               "installs: to GitHub, another git remote, a folder (a website's files) "
@@ -818,7 +815,7 @@ def _mcp(words) -> int:
             state = (f"  (added as {entry['installed']})" if entry.get("installed") else
                      f"  (needs {entry['runs']})" if entry.get("missing") else "")
             return (f"  {entry['name']:<18} {entry.get('about') or ''}\n  {'':<18} {reach}"
-                    + (f" · sign-in" if entry.get("auth") == "oauth" else "") + (f" · asks {asks}" if asks else "") + state)
+                    + (" · sign-in" if entry.get("auth") == "oauth" else "") + (f" · asks {asks}" if asks else "") + state)
 
         if found["chosen"]:
             print("\n".join(shown(entry) for entry in found["chosen"]))
@@ -1517,7 +1514,7 @@ def _default(args):
     """harness with no command: the terminal chat with the agent on this computer, which
     starts a conversation with the first message; the first run asks for the model and key.
     What the chat is started with is on `start`: `prompt` (harness "first message": sent as
-    the first message once it is open) and `chat` (-c, -r: the identity's chat to open)."""
+    the first message once it is open) and `chat` (-r: the identity's conversation to open)."""
     selecting = getattr(args, "model", None) is not None or getattr(args, "effort", None) is not None
     if selecting and _coding(args).get("agent"):
         raise UsageError("the terminal's --agent cannot be combined with --model or --effort; "
@@ -1565,18 +1562,11 @@ def _default(args):
     return 0
 
 
-# harness sessions' words that are about an identity's chats (the others: sessions of tasks).
-CHAT_ACTIONS = ("list", "new", "rename", "pin", "unpin", "archive", "unarchive", "delete")
 SESSIONS_HELP = """usage: the-harness sessions [COMMAND]
 
-The chats of the agent identity (--identity ID; default: the current one):
-  (none), list [-q TEXT] [--archived]    the chats: the main conversation, the pinned, the newest first
-  new [TITLE]                            a new chat
-  rename CHAT TITLE
-  pin | unpin CHAT
-  archive | unarchive CHAT
-  delete CHAT [--yes]
-the-harness -r CHAT opens one; the-harness -c the most recent.
+The conversations of the agent identity (--identity ID; default: the current one):
+  (none), list [-q TEXT]                 the main one, then those on connected platforms
+the-harness -r CHAT opens one; the-harness -c the main one.
 
 The sessions of tasks in the session host (the-harness run, coding agents):
   ls [--all] [--kind K] [--project P]    list them
@@ -1780,8 +1770,8 @@ def _library_command(args):
 
 
 def _agent_library(words) -> int:
-    """harness library skills | tree [PATH] | memory | undo NAME: an identity's (the agent
-    package's library_command, installed first when it is not)."""
+    """harness library tree | memory: an identity's (the agent package's library_command,
+    installed first when it is not)."""
     from .extensions import require
     from .packages import activate
 
@@ -1946,18 +1936,17 @@ DAILY = (
     ("doctor", "what is missing on this computer, each with its fix"),
     ("update", "update The Harness and the installed packages"),
     ("config", "settings: show | get KEY | set KEY VALUE | unset KEY | edit | path"),
-    ("sessions", "the chats: list | rename | archive | delete; and the sessions of tasks"),
+    ("sessions", "the conversations of an identity, and the sessions of tasks"),
     ("logs", "the logs: the-harness logs [NAME] [-n N] [-f], the-harness logs list"),
-    ("agent", "identities: new | use | list | rename | delete; say, queue, stop; share, backup"),
+    ("agent", "identities: new | use | list | rename | delete; say, stop; share, backup"),
     ("usage", "what an identity spent: today, --range week | month"),
     ("calendar", "an identity's calendar: list | add | update | move | remove | restore"),
-    ("library", "what it learned: skills | tree | memory | undo"),
+    ("library", "the libraries: ls | show; an identity's tree | memory"),
 )
 CONNECT = (
     ("channels", "chat channels: kinds | add | groups | pair | test | remove"),
     ("mcp", "MCP servers: list | add | remove | test; serve: The Harness as one"),
     ("agents", "external agents (ACP): list | add | remove | test"),
-    ("skills", "skills and their sources: list | sources | add | test | remove"),
     ("install", "install or update packages (and services, benches)"),
     ("list", "the installed packages; --available: the registry's"),
     ("remove", "remove installed packages"),
@@ -2006,8 +1995,8 @@ def help_text() -> str:
              "       the-harness COMMAND ...          the-harness COMMAND --help says more (alias: harness)",
              "",
              "  -p, --print                 print the answer and exit (--output-format text | json | stream-json)",
-             "  -c, --continue              go on with the most recent chat",
-             "  -r, --resume [CHAT]         go on with a chat (its id or title); alone: choose one",
+             "  -c, --continue              go on with the last conversation",
+             "  -r, --resume [CHAT]         open a conversation (its id or title); alone: choose one",
              "      --model MODEL           the model for this chat (an entry of the model list)",
              "      --identity ID           the agent identity (default: the current one)",
              "  -v, --version               the version",
@@ -2085,7 +2074,7 @@ def _chat(words) -> int:
         return 0
     prompt = " ".join(args.prompt).strip()
     if args.continue_last and args.session is not None:
-        raise UsageError("give -c (the most recent chat) or -r CHAT, not both")
+        raise UsageError("give -c (the last conversation) or -r CHAT, not both")
     if args.print_mode:
         return _print_mode(args, prompt)
     if args.output_format != "text":
@@ -2106,19 +2095,15 @@ def _piped() -> str:
 
 
 def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
-    """The chat -c or -r names (None: neither was given): the most recent one, the one with
-    that id or title, or with -r alone the one chosen from the list (`ask`: in a terminal)."""
+    """The conversation -r names: the one with that id or title, or with -r alone the one chosen
+    from the list (`ask`: in a terminal). None without it: the main one."""
     from urllib.parse import quote
 
     from .problems import Problem
 
-    if not args.continue_last and args.session is None:
+    if args.session is None:
         return None
     rows = host.get(f"/api/agent/chats?identity={quote(identity)}")["chats"]
-    if args.continue_last:
-        if not rows:
-            raise UsageError("no chats yet for this identity: run the-harness without -c to start one")
-        return max(rows, key=lambda row: row["updated"])["chat"]
     wanted = args.session.strip()
     if not wanted:
         if not ask:
@@ -2340,7 +2325,6 @@ def doctor_checks(host: bool = True) -> list[dict]:
     the model with its key or sign-in, and with `host` whether the session host can start
     (it is started when none runs, as harness would start it), the packages that were left
     out, and which harness a terminal runs."""
-    import shutil
 
     from . import onboarding, providers
     from .paths import data
@@ -2741,15 +2725,13 @@ def _completion(words) -> int:
     second = {"config": CONFIG_COMMANDS, "host": ("status", "start", "stop", "restart", "install", "uninstall"),
               "mcp": (*MCP_COMMANDS, "serve"), "agents": ("list", "add", "get", "remove", "test", "update"),
               "channels": ("list", "kinds", "add", "set", "groups", "owner-code", "pair", "test", "remove"),
-              "skills": ("list", "sources", "add", "test", "update", "remove"),
-              "calendar": ("list", "add", "update", "move", "remove", "restore", "pause"),
-              "sessions": ("list", "rename", "archive", "unarchive", "pin", "unpin", "delete", "ls", "show", "stop",
-                           "resume", "attach"),
-              "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
+              "calendar": ("list", "add", "update", "move", "remove", "restore"),
+              "sessions": ("list", "ls", "show", "stop", "resume", "attach"),
+              "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",
                         "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
-              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "queue", "stop", "compact",
+              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",
                         "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
-              "library": ("ls", "show", "skills", "tree", "memory", "undo"), "logs": ("list", "host"),
+              "library": ("ls", "show", *AGENT_LIBRARY), "logs": ("list", "host"),
               "usage": ("--range", "--week", "--limit", "--fill")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})
     if args.shell == "bash":
@@ -2849,9 +2831,9 @@ def _main(argv=None):
         if words[1:2] in (["-h"], ["--help"]):
             print(SESSIONS_HELP)
             return 0
-        if len(words) == 1 or words[1] in CHAT_ACTIONS or words[1].startswith("-"):
-            # The chats of the agent identity (the agent package's), as harness agent chats.
-            rest = words[1:] if len(words) > 1 and words[1] in CHAT_ACTIONS else ["list", *words[1:]]
+        if len(words) == 1 or words[1] == "list" or words[1].startswith("-"):
+            # The conversations of the agent identity (the agent package's), as harness agent chats.
+            rest = words[1:] if words[1:2] == ["list"] else ["list", *words[1:]]
             return _guarded(lambda: _package_command("agent", ["chats", *rest]))
     if words[:1] == ["mcp"] and len(words) > 1 and words[1] in MCP_COMMANDS:
         if hasattr(sys.stdout, "reconfigure"):

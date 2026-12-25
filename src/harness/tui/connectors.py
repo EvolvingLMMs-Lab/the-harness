@@ -1,5 +1,5 @@
-"""The connectors in the terminal: one list of what the agent is connected to, in the four
-classes the app's Connectors page has, each listed, added, removed and tested the same way:
+"""The connectors in the terminal: one list in three classes, each listed, added, removed and
+tested the same way:
 
     channels          the accounts of this identity in the kinds of channel the installed
                       channel packages declare (/channels). Every question of adding one, and
@@ -11,13 +11,11 @@ classes the app's Connectors page has, each listed, added, removed and tested th
                       command, or the JSON other tools keep them in)
     external agents   /acp: agents that speak ACP, found here, from the public registry, or a
                       command of your own
-    skill sources     where this identity's skills come from besides what it learned, and
-                      the shared libraries, read only
 
 a adds to the group the cursor is in, t tests, x removes (asked first), Enter opens a row
-with what can be done to it. The host's routes do the work (channels, skill_sources of the
-identity; /api/app/mcp and /api/app/acp of the computer), as `the-harness channels`,
-`the-harness mcp`, `the-harness agents` and `the-harness skills` do."""
+with what can be done to it. The host's routes do the work (channels of the identity;
+/api/app/mcp and /api/app/acp of the computer), as `the-harness channels`, `the-harness mcp`
+and `the-harness agents` do."""
 
 import asyncio
 from pathlib import Path
@@ -27,8 +25,7 @@ from urllib.parse import urlencode
 
 from . import views
 
-GROUPS = ("channels", "mcp", "acp", "skills")
-TITLES = {"channels": "Channels", "mcp": "MCP servers", "acp": "External agents", "skills": "Skill sources"}
+TITLES = {"channels": "Channels", "mcp": "MCP servers", "acp": "External agents"}
 STATES = {"starting": "starting", "waiting_login": "waits for its login", "logged_in": "online",
           "unavailable": "its package is gone"}
 HINT = "↑ ↓ move · Enter open · a add · t test · x remove · esc back"
@@ -130,30 +127,16 @@ def listing(found: dict) -> tuple[list, list, list]:
             items.append(("agent", row))
         rows.append("＋ Add an external agent")
         items.append(("add", "acp"))
-    sources = found.get("skills")
-    group("skills", "" if sources is not None else "of an agent identity: the-harness --identity ID")
-    if sources is not None and not problem("skills"):
-        for row in sources.get("sources") or ():
-            names = ", ".join(skill["name"] for skill in row.get("skills") or ())
-            rows.append(f"{str(row.get('from'))[:44]:<44} {row.get('kind', ''):<5} {len(row.get('skills') or ())} skills"
-                        + (f": {names[:40]}" if names else ""))
-            items.append(("source", row))
-        for row in sources.get("shared") or ():
-            rows.append(f"{str(row.get('name'))[:44]:<44} shared library · {row.get('entries', 0)} entries · read only")
-            items.append(("shared", row))
-        rows.append("＋ Add a skill source")
-        items.append(("add", "skills"))
     return rows, headers, items
 
 
 async def connectors_view(host, client, note, group=None) -> None:
-    """The four classes in one list; `group`: the one the cursor starts in."""
+    """The three classes in one list; `group`: the one the cursor starts in."""
     at = None
     while True:
         found = {}
         for name, read in (("channels", (lambda: client.get("channels")) if client else None),
-                           ("mcp", lambda: host.get("/api/app/mcp")), ("acp", lambda: host.get("/api/app/acp")),
-                           ("skills", (lambda: client.get("skill_sources")) if client else None)):
+                           ("mcp", lambda: host.get("/api/app/mcp")), ("acp", lambda: host.get("/api/app/acp"))):
             if read is None:
                 found[name] = None
                 continue
@@ -173,11 +156,11 @@ async def connectors_view(host, client, note, group=None) -> None:
         item = items[index] if index is not None else ("group", "mcp")
         try:
             where = item[1] if item[0] in ("add", "group", "directory") else {
-                "account": "channels", "request": "channels", "server": "mcp", "agent": "acp"}.get(item[0], "skills")
+                "account": "channels", "request": "channels", "server": "mcp", "agent": "acp"}[item[0]]
             if (item[0] == "directory" and key == "enter") or (key == "a" and where == "mcp" and item[0] != "add"):
                 await _add_from_directory(host, note)
             elif key == "a" or item[0] == "add" and key == "enter":
-                await {"channels": _add_channel, "mcp": _add_server, "acp": _add_agent, "skills": _add_source}[where](
+                await {"channels": _add_channel, "mcp": _add_server, "acp": _add_agent}[where](
                     host, client, found.get(where) or {}, note)
             elif item[0] == "account":
                 await _account(client, found["channels"], item[1], key, note)
@@ -190,11 +173,6 @@ async def connectors_view(host, client, note, group=None) -> None:
                 await _server(host, item[1], key, note)
             elif item[0] == "agent":
                 await _agent(host, item[1], key, note)
-            elif item[0] == "source":
-                await _source(client, item[1], key, note)
-            elif item[0] == "shared" and key == "enter":
-                await views.read(str(item[1].get("name")), f"A shared library, read only.\n{item[1].get('entries', 0)} entries\n"
-                                 f"{item[1].get('folder') or ''}\n\n/library reads its entries.")
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - said; the list opens again
@@ -680,51 +658,3 @@ async def _agent(host, row, key, note):
     elif action == "remove" and await views.confirm(f"Remove the external agent {name}?", yes="Yes, remove it"):
         await _wait("Removing", lambda: host.post("/api/app/acp", {"action": "remove", "id": identifier}))
         note(f"removed the external agent {name}")
-
-
-# -- skill sources ---------------------------------------------------------------------------
-
-async def _add_source(host, client, sources, note):
-    origin = await views.ask("Where the skills come from: a folder or SKILL.md here, github:OWNER/REPO[#FOLDER], "
-                             "git:URL, or an address", hint="Enter next · Esc cancel")
-    if not origin or not origin.strip():
-        return
-    found = (await views._load("Reading it", lambda: client.post("skill_sources", {"action": "test", "from": origin.strip()},
-                                                                 )))["result"]
-    names = "\n".join(f"{skill['name']:<28} {skill.get('description') or ''}" + ("  (has a program: set aside until tested here)"
-                                                                               if skill.get("program") else "")
-                      for skill in found.get("skills") or ())
-    if not await views.confirm(f"Take these {len(found.get('skills') or ())} skills as proposals?", names, yes="Yes, add the source"):
-        return
-    result = (await views._load("Adding", lambda: client.post("skill_sources", {"action": "add", "from": origin.strip()})))["result"]
-    note(f"added the skill source {result.get('from')}: {', '.join(result.get('added') or ()) or 'no new skill'}"
-         + (f" (already here: {', '.join(result['skipped'])})" if result.get("skipped") else ""))
-
-
-async def _source(client, row, key, note):
-    identifier = row["id"]
-    if key == "t":
-        action = "test"
-    elif key == "x":
-        action = "remove"
-    else:
-        about = "\n".join([f"from     {row.get('from')}", f"kind     {row.get('kind')}",
-                           *[f"skill    {skill['name']} · {skill.get('evidence')}" + ("" if skill.get("there", True) else " (removed)")
-                             for skill in row.get("skills") or ()]])
-        action = await _menu(str(row.get("from")), about, [("test", "Test it: read what it holds now"),
-                                                            ("update", "Update: take in skills that are new there"),
-                                                            ("remove", "Remove it")])
-    if action == "test":
-        result = (await views._load("Reading it", lambda: client.post("skill_sources", {"action": "test", "id": identifier})))["result"]
-        await views.read(f"{result.get('from')} · {len(result.get('skills') or ())} skills · {result.get('seconds')} s",
-                         "\n".join(f"{skill['name']:<28} {skill.get('description') or ''}" for skill in result.get("skills") or ()))
-    elif action == "update":
-        result = (await views._load("Reading it", lambda: client.post("skill_sources", {"action": "update", "id": identifier})))["result"]
-        new = (result.get("updated") or {}).get(identifier) or []
-        note(f"skill source updated: {', '.join(new) if new else 'nothing new'}")
-    elif action == "remove":
-        picked = await views.choose(f"Remove the source {row.get('from')}?", ["No", "Yes, with the skills it brought",
-                                                                              "Yes, but keep its skills"])
-        if picked in (1, 2):
-            await _wait("Removing", lambda: client.post("skill_sources", {"action": "remove", "id": identifier, "keep": picked == 2}))
-            note(f"removed the skill source {row.get('from')}")
