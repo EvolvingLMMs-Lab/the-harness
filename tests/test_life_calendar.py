@@ -136,7 +136,7 @@ class RouteTests(ExchangeCase):
                     self.assertEqual(self.content(self.ada, path)["creator"], on_host(account))
                     name = path
             return [(one.path.replace(name, "ENTRY"), one.program, [(change.how, change.path.replace(name, "ENTRY")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App") and one.program != "accounts"]
+                    for one in self.records(self.ada, after=last) if one.path.startswith("/App") and one.caller != self.ada.world.resolve("/Agent")]  # which reads it for the wake
 
         by_person = programs(USER)
         self.assertGreater(len(by_person), 9)
