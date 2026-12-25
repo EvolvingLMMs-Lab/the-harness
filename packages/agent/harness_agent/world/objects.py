@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory,
-                                          WorldError, WorldStore, is_text)
+                                          WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
 from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_value, shortened)
@@ -653,9 +653,15 @@ class World:
         self._entry(obj)
         return self._backend(obj.backend).content(obj.key)
 
-    def programs(self, obj: WorldObject) -> list[str]:
-        """The names of the programs of an object, and nothing else of its content."""
-        return [name for name, found in self._stretches(obj).items() if not _why_not_a_program(found)]
+    def programs(self, obj: WorldObject, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
+        """The names of the programs of an object, and nothing else of its content. With `parameters`, for each name what
+        the program takes: `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
+        found = {name: program for name, program in self._stretches(obj).items() if not _why_not_a_program(program)}
+        if not parameters:
+            return list(found)
+        said = self._backend(obj.backend).parameters(obj.key)
+        return {name: said_to_take(getattr(program, "parameters", None) if callable(program) else said.get(name))
+                for name, program in found.items()}
 
     def executions(self, after: int = 0, *, before: int | None = None, object: WorldObject | None = None,
                    program: str | None = None, since: float | None = None, caller: WorldObject | None = NOT_GIVEN,

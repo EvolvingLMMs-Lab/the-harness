@@ -8,7 +8,9 @@ these by name, harness/extensions.py, and imports nothing of this package):
                written), /api/agent/say (into the one queue), /api/agent/queue (what waits
                in a chat: edit, remove, clear, send_now, resume), /api/agent/stop (the turn
                in progress), /api/agent/opened, /api/agent/new_chat, /api/agent/pause,
-               /api/agent/resume, /api/agent/places (connect, disconnect)
+               /api/agent/resume, /api/agent/places (connect, disconnect),
+               /api/agent/world (an object of its world), /api/agent/exchange (do something
+               in its App)
     background the resident life of every identity (life.Service): keeps the host up
     identity   the identity a terminal chat runs as (harness --identity)
     Ghost / Agent  harness.sdk.Ghost (alias harness.sdk.Agent)"""
@@ -57,7 +59,7 @@ def background(server):
     return Service(server)
 
 
-def _life(server, body):
+def _service(server):
     service = (getattr(server, "background", None) or {}).get("agent")
     if service is None:
         problems = server.problems() if hasattr(server, "problems") else {}
@@ -66,7 +68,11 @@ def _life(server, body):
                 if reason else "the agent's life does not run in this session host")
         raise Problem(what, "the-harness host restart starts it; "
                       "the-harness doctor says what is missing", code="no_life")
-    return service.life(_identity(body).id)
+    return service
+
+
+def _life(server, body):
+    return _service(server).life(_identity(body).id)
 
 
 def recover(server, body):
@@ -2497,8 +2503,8 @@ def showcase(server, body):
 
 def world(server, body):
     """GET {identity, path?, offset?, limit?}: an object of the agent's world (default: the top level) as it is: its path, the names
-    of the objects in it from the `offset`th on (`next`: the offset of what follows), its programs and its content, long
-    values cut short. Executes nothing."""
+    of the objects in it from the `offset`th on (`next`: the offset of what follows), its programs, what they take
+    (`parameters`) and its content, long values cut short. Executes nothing."""
     from harness_agent.world import WorldError
 
     found = _life(server, body)
@@ -2510,6 +2516,18 @@ def world(server, body):
     if view is None:
         raise Problem("the world of this agent is not open", "the-harness host restart opens it", code="no_world")
     return {"identity": found.identity.id, **view}
+
+
+def exchange(server, body):
+    """POST {identity, component, kind, content?, object?, id?}: the person at the frontend does something in the App of the
+    agent, such as component "chat", kind "message", content {"text"}. `object` is the path of the object it is about; what
+    has the same `id` as before is not done again. Gives whether it `entered` the world of the agent, and if not the `reason`."""
+    from harness_agent.runtime.world_exchange import USER
+
+    agent = _identity(body).id
+    occurred = _service(server).exchange.event(USER, agent, body.get("component"), body.get("kind"), content=body.get("content"),
+                                               object=body.get("object"), id=body.get("id"))
+    return {"identity": agent, "entered": occurred.entered, "reason": occurred.reason}
 
 
 def feeds(server, body):
@@ -3054,7 +3072,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "world": world, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "world": world, "exchange": exchange, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

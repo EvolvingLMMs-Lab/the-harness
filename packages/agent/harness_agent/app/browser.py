@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import exchanged
 
 NAME = "browser"
@@ -37,6 +37,13 @@ READ = 10_000  # characters at once, if the reader does not say
 READ_AT_MOST = 50_000
 LISTED = 20  # pages or items at once, if the reader does not say
 LISTED_AT_MOST = 100
+
+# What the programs take that several have.
+URL = {"url": "text"}
+PART = {"start": "the first character of the text, or the first result, counted from 0",
+        "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
+LAST = {"before": "only pages or items with a lower number than this",
+        "limit": f"how many at most, up to {LISTED_AT_MOST}; {LISTED} if not given"}
 
 
 def subscription_name(url: Any) -> str:
@@ -68,11 +75,13 @@ def _subscription(url: str, browser: str) -> dict[str, Any]:
 # Programs of the browser.
 
 
+@takes(URL)
 def _open(me: Any, arguments: dict[str, Any]) -> str:
     """Open a `url`. Gives the path of the page, which has nothing on it yet."""
     return _open_page(me, OPEN, {"url": _text(arguments, "url")}, {"title": None, "text": "", "state": OPENING})
 
 
+@takes({"query": "text"})
 def _search(me: Any, arguments: dict[str, Any]) -> str:
     """Search for a `query`. Gives the path of the page the results will be on."""
     return _open_page(me, SEARCH, {"query": _text(arguments, "query")}, {"results": [], "state": SEARCHING})
@@ -88,6 +97,11 @@ def _open_page(me: Any, kind: str, asked: dict[str, str], nothing: dict[str, Any
     return path
 
 
+@takes(optional={
+    "page": "the path of a page or a subscription, to read what is there; without it the last pages are listed",
+    "start": f"of a page: {PART['start']}",
+    "before": f"of a list: {LAST['before']}",
+    "limit": f"how many at most: {READ} characters or results of a page if not given, or {LISTED} of a list"})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read the `page` at a path; the rest is as for `_read_page`, or for `_read_subscription` if a subscription is
     there. Without a page this gives the pages opened last, the
@@ -103,6 +117,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
             "subscriptions": [{"subscription": me.path(subscription_name(url)), "url": url} for url in own["subscriptions"]]}
 
 
+@takes(URL)
 def _subscribe(me: Any, arguments: dict[str, Any]) -> str:
     """Subscribe to a `url`. Gives the path of the subscription, of the one there is if there is one."""
     url = arguments["url"]
@@ -114,6 +129,7 @@ def _subscribe(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
+@takes(URL)
 def _unsubscribe(me: Any, arguments: dict[str, Any]) -> None:
     """Remove the subscription to a `url`, with its items."""
     url = arguments["url"]
@@ -145,6 +161,7 @@ def _contained(me: Any, given: Any) -> str:
 # Programs of a page.
 
 
+@takes()
 def _describe_page(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """What page it is, without what is on it: `url` and `title`, or the `query` that was searched for; the `state` and the `time`
     since when it is so, and for one that was not opened the `reason`."""
@@ -152,6 +169,7 @@ def _describe_page(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
             if name in ("url", "title", "query", "time", "state", "reason")}
 
 
+@takes(optional=PART)
 def _read_page(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """What `_describe_page` gives and a part of the `text`, or of the `results` of a search: at most `limit` characters
     or results from the one with the number `start` on, the first being 0. `length` is how many there are, and `next`
@@ -192,6 +210,7 @@ def _result(given: Any) -> dict[str, str]:
 # Programs of a subscription.
 
 
+@takes(optional=LAST)
 def _read_subscription(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The last items, the earliest of them first, each with its `number`, `title`, `url` and the `time` it came;
     `limit` and `before` are as for the pages in `_read`."""

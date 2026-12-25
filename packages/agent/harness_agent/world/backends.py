@@ -52,6 +52,33 @@ class Failed(WorldError):
 Native = Callable[[Any, dict[str, Any]], Any]
 
 
+# What a program takes: for each of its arguments by name, `{"required": true or false, "about": text}`. A native program
+# has it in its attribute `parameters`, which `takes` sets; for one that is source it is in the content of the object, next to
+# the program. It is for whoever wants to call the program: nothing checks a call against it, and a program can be without.
+
+
+def takes(required: Mapping[str, str] | None = None, optional: Mapping[str, str] | None = None) -> Callable[[Native], Native]:
+    """Say of a native program which arguments it takes, each by its name with a word on what it is."""
+    def say(program: Native) -> Native:
+        program.parameters = {name: {"required": needed, "about": about}
+                              for given, needed in ((required, True), (optional, False)) for name, about in (given or {}).items()}
+        return program
+
+    return say
+
+
+def said_to_take(said: Any) -> dict[str, dict[str, Any]] | None:
+    """What is said that a program takes, as a copy; None if nothing is, or nothing that can be read."""
+    if not isinstance(said, dict):
+        return None
+    found = {}
+    for name, one in said.items():
+        if not isinstance(one, dict) or not isinstance(one.get("required"), bool) or not isinstance(one.get("about"), str):
+            return None
+        found[name] = {"required": one["required"], "about": one["about"]}
+    return found
+
+
 class Backend(Protocol):
     """Storage of a tree of objects.
 
@@ -93,6 +120,9 @@ class Backend(Protocol):
     def programs(self, key: str) -> Mapping[str, Any]:
         """What the content holds to be executed, by name: source or `Native`."""
 
+    def parameters(self, key: str) -> Mapping[str, Any]:
+        """What the content says that its programs take, by the name of the program (`said_to_take`). A `Native` says it itself."""
+
     def permissions(self, key: str) -> Any:
         """What the content says about who may call its programs (`programs.allows`); None if nothing."""
 
@@ -131,8 +161,8 @@ class WorldStore:
     them have not ended, where external events enter the world, which backend gives the components of which object, and
     the values still to be sent out of the world. Ids and names in columns of their own are JSON, which can hold any text.
 
-    Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
-    the field `permissions` says who may call them. The field `location` holds the object's current location, only
+    Content is JSON. The field `programs` holds the object's programs by name, each the text of its source; the field
+    `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them. The field `location` holds the object's current location, only
     while that is not its container; an object with a field `link` is a link to the object with that id. The
     field `startup` names the program to execute when the world begins with the object; `waits` holds the events
     the object waits for (`events`).
@@ -404,6 +434,10 @@ class WorldStore:
         found = self.content(key).get("programs")
         return found if isinstance(found, dict) else {}
 
+    def parameters(self, key: str) -> Mapping[str, Any]:
+        found = self.content(key).get("parameters")
+        return found if isinstance(found, dict) else {}
+
     def permissions(self, key: str) -> Any:
         return self.content(key).get("permissions")
 
@@ -501,22 +535,53 @@ def _is_link(found: os.stat_result) -> bool:
     return stat.S_ISLNK(found.st_mode) or bool(getattr(found, "st_reparse_tag", 0) & _LINK_TAG)
 
 
-def _read_file(me: Any, _arguments: dict[str, Any]) -> bytes:
-    return me.content()["data"]
+@takes(optional={"text": "true to get text, which fails if the file is not UTF-8; without it, bytes"})
+def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
+    as_text = arguments.get("text", False)
+    if not isinstance(as_text, bool):
+        raise ValueError("text is true or false")
+    data = me.content()["data"]
+    if not as_text:
+        return data
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise ValueError(f"the file is not text in UTF-8, from byte {err.start} on; it can be read as bytes, without `text`") from None
 
 
+@takes(optional={"text": "what the file is to hold, as text, which is written in UTF-8; this or `data`",
+                 "data": "what the file is to hold, as bytes; this or `text`"})
 def _write_file(me: Any, arguments: dict[str, Any]) -> None:
-    me.change({"data": arguments["data"]})
+    given = _file_content(arguments)
+    if not given:
+        raise ValueError("what the file is to hold is given as `text` or as `data`")
+    me.change(given)
 
 
+@takes({"name": "the name of the new file or directory"},
+       {"text": "what the new file is to hold, as text, which is written in UTF-8",
+        "data": "the same as bytes; without either it is a directory"})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
-    me.create(arguments["name"], {"data": arguments["data"]} if "data" in arguments else {})
+    me.create(arguments["name"], _file_content(arguments))
 
 
+def _file_content(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The content of a file from the bytes or the text that is given; no field if neither is."""
+    if "text" not in arguments:
+        return {"data": arguments["data"]} if "data" in arguments else {}
+    if "data" in arguments:
+        raise ValueError("what a file is to hold is given as `text` or as `data`, not as both")
+    if not isinstance(arguments["text"], str):
+        raise ValueError("the text is text; bytes are given as `data`")
+    return {"data": arguments["text"].encode("utf-8")}
+
+
+@takes()
 def _remove_file(me: Any, _arguments: dict[str, Any]) -> None:
     me.remove()
 
 
+@takes(optional={"name": "what to remove in the directory; without it, the directory itself"})
 def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
     if "name" in arguments:
         me.remove(arguments["name"])
@@ -580,8 +645,9 @@ class WorkDirectory:
     directory, or give one object two containers.
 
     A file has the programs `read()`, `write(data)` and `remove()`, a directory `create(name, data)`, which
-    makes a directory when there is no data, and `remove(name)`, without a name of the directory itself. Files have no place for a word on who may call them,
-    for a current location other than their container, for what a link of the world points to, for a startup, or
+    makes a directory when there is no data, and `remove(name)`, without a name of the directory itself. `read(text=True)`
+    gives text and not bytes, and `text` in place of `data` is written in UTF-8. Files have no place for a word on who may
+    call them, for a current location other than their container, for what a link of the world points to, for a startup, or
     for events to wait for.
 
     What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
@@ -674,6 +740,9 @@ class WorkDirectory:
 
     def programs(self, key: str) -> Mapping[str, Any]:
         return self.DIRECTORY_PROGRAMS if self._is_directory(key) else self.FILE_PROGRAMS
+
+    def parameters(self, key: str) -> Mapping[str, Any]:
+        return {}
 
     def permissions(self, key: str) -> Any:
         return None

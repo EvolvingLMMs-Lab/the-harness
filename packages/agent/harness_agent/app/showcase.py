@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native, only
+from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "showcase"
@@ -38,6 +38,11 @@ _SETTLED = {PUBLISHING: {SENT: PUBLISHED, NOT_SENT: NOT_PUBLISHED}, SENDING: {SE
 
 READ = 20  # works or comments at once, if the reader does not say
 READ_AT_MOST = 100
+
+# What the programs take that several have.
+ONE_WORK = {"work": "the path of a work"}
+LAST = {"before": "only those with a lower number than this",
+        "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
 
 
 def _showcase(app: str) -> dict[str, Any]:
@@ -60,6 +65,8 @@ def _comment(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
 # Programs of the showcase.
 
 
+@takes({"title": "text", "kind": "text"},
+       {"body": "text; this or `object`", "object": "the path of the object that is the work; this or `body`"})
 def _publish(me: Any, arguments: dict[str, Any]) -> str:
     """Publish a work: `title`, `kind`, and its `body` or an `object`, the path of it from the top level. Gives the path
     of the work."""
@@ -80,6 +87,7 @@ def _publish(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
+@takes(ONE_WORK | {"text": "text"})
 def _comment_on(me: Any, arguments: dict[str, Any]) -> str:
     """Comment on a `work`, given by its path: `text`. Gives the path of the comment."""
     _check(arguments, ("work", "text"))
@@ -87,6 +95,7 @@ def _comment_on(me: Any, arguments: dict[str, Any]) -> str:
                    {"text": _text(arguments, "text"), "commenter": {"object": me.caller()["path"]}})
 
 
+@takes(optional={"work": "the path of a work, to read all of it with its last comments; without it the last works"} | LAST)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The last works, the earliest of them first, as `works`: at most `limit`, and only those with a lower number than
     `before`. They are without what they consist of. With a `work`, given by its path, all of that work, and in the same
@@ -176,11 +185,13 @@ def _create_comment(me: Any, fields: dict[str, Any], state: str, event: str | No
     return me.path(str(number))
 
 
+@takes()
 def _summary(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The work without what it consists of. `comments` is how many there are."""
     return _fields(me, "title", "kind", "publisher", "time", "state", "reason", "comments")
 
 
+@takes(optional=LAST)
 def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     comments, before = _last(me, COMMENT, me.content()["comments"], arguments, "read")
     work = {WORK: me.path()} | _fields(me, "title", "kind", "body", "object", "publisher", "time", "state", "reason")
@@ -190,6 +201,7 @@ def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 # Programs of a comment, and of both.
 
 
+@takes()
 def _read_comment(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     return _fields(me, "text", "commenter", "time", "state", "reason")
 

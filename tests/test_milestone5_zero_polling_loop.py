@@ -290,11 +290,19 @@ class ZeroPollingLoopTests(unittest.TestCase):
     def test_a_wake_that_ended_in_another_chat_gets_one_look(self):
         life = self._life(name="room-wake-look")
         recorded = self._spy_episodes(life)
+        stamped: list[float] = []
+        spied = life.maintenance.record_settled_episode
+
+        def record(**kw):
+            stamped.append(life.clock())
+            return spied(**kw)
+
+        life.maintenance.record_settled_episode = record
         self._settle_asleep(life, beyond=6.0)
         chat = life.chats.new("Probe project")
         life.wake(chat, "probe room wake", paced=False)
         self.assertTrue(_wait(lambda: bool(recorded)), "setup: the wake was not recorded")
-        done_at = life.clock()
+        done_at = stamped[0]  # when it was recorded, not when this thread noticed: the look can come in between
         self.assertTrue(_wait(lambda: any(t >= done_at for t in life.looks), timeout=2), "the loop never looked again")
 
     # ── Writes made outside the loop ──

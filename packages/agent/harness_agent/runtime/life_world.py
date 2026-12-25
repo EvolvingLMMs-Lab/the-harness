@@ -38,6 +38,7 @@ FOLDER = "world"  # in the folder of the identity
 RETRY = 60.0  # seconds until the clock is looked at again after that failed
 LISTED = 50  # objects at once, if the asker does not say
 LISTED_AT_MOST = 200
+DESCRIBED = 20_000  # characters at most on what programs take, in one list
 WAIT = 30.0  # seconds, if the agent does not say
 WAIT_AT_MOST = 120.0
 LOOKED_BACK = 1000  # records of executions in which a change by the agent is looked for
@@ -72,6 +73,28 @@ def _given(value: Any) -> Any:
                 raise WorldError("the bytes are not base64") from None
         return {name: _given(item) for name, item in value.items()}
     return value
+
+
+class _Described:
+    """What the programs of the objects of one list take, in words for the model: `send(participant, content)` and a line on each
+    argument, `?` after one that can be left out. A text that was in the list before is there with its first line only, and what goes
+    beyond `DESCRIBED` is left out, first the lines on the arguments and then all but the name of the program."""
+
+    def __init__(self) -> None:
+        self._given: set[str] = set()
+        self._left = DESCRIBED
+
+    def __call__(self, program: str, parameters: dict[str, dict[str, Any]] | None) -> str | None:
+        if parameters is None:
+            return None
+        call = f"{program}({', '.join(name if one['required'] else f'{name}?' for name, one in parameters.items())})"
+        whole = "\n".join([call, *(f"{name}: {one['about']}" for name, one in parameters.items())])
+        for text in (call,) if whole in self._given else (whole, call):
+            if len(text) <= self._left:
+                self._left -= len(text)
+                self._given.add(text)
+                return text
+        return None
 
 
 def _inside(path: str, container: str) -> bool:
@@ -344,12 +367,13 @@ class _LifeWorldMixin:
             location = me.location()
             listed = location if path is None else self._world_path(me, path)
             names, after = _part(me.components(listed), offset, limit)
-            objects = []
+            objects, described = [], _Described()
             for name in names:
                 try:
-                    objects.append({"name": name, "programs": me.programs(f"{listed.rstrip('/')}/{name}")})
+                    programs = me.programs(f"{listed.rstrip('/')}/{name}", parameters=True)
                 except NoSuchObject:
-                    pass  # a file that another program removed just now
+                    continue  # a file that another program removed just now
+                objects.append({"name": name, "programs": {program: described(program, takes) for program, takes in programs.items()}})
             return {"location": location, "path": listed, "objects": objects, "next": after}
 
     def _world_move(self, chat: str, *, step: str) -> dict[str, Any]:
@@ -385,8 +409,9 @@ class _LifeWorldMixin:
         if isinstance(name := arguments.get("name"), str):
             place = place / name
         removes = program == "remove"
+        content = {"content": arguments[name] for name in ("data", "text") if name in arguments}
         asked = {"kind": "delete" if removes else "edit", "title": f"{'Delete' if removes else 'Write'} {place.name}",
-                 "input": {"path": str(place), **({"content": arguments["data"]} if "data" in arguments else {})}}
+                 "input": {"path": str(place)} | content}
         accepted, reason = self._mediate_approval(chat, self._home_place_row(), asked)
         if not accepted:
             raise WorldError(reason or "the change was refused")
@@ -445,18 +470,20 @@ class _LifeWorldMixin:
     # Showing it.
 
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
-        """An object as it is, for a frontend; the top level has neither programs nor content. None if no world is open. Executes
-        nothing."""
+        """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what
+        the programs take, by name, of those that say it. None if no world is open. Executes nothing."""
         with self._world_lock:
             world = self.world
             if world is None:
                 return None
             obj = world.resolve(path)
             names, after = _part([name for name, _ in world.components(obj)], offset, limit)
-            view = {"path": world.path(obj), "objects": names, "next": after, "programs": [], "content": {}}
+            view = {"path": world.path(obj), "objects": names, "next": after, "programs": [], "parameters": {}, "content": {}}
             if obj is None:
                 return view
-            view["programs"] = world.programs(obj)
+            programs = world.programs(obj, parameters=True)
+            view["programs"] = list(programs)
+            view["parameters"] = shortened({name: takes for name, takes in programs.items() if takes is not None})
             if obj.backend == "workspace":
                 size = os.path.getsize(self._world_workspace / obj.key)
                 if size > SHOWN_FILE:
