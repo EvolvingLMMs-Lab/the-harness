@@ -117,6 +117,20 @@ def identities(root=None) -> list:
                   if path.is_dir() and not path.name.startswith(".") and (path / "identity.json").is_file())
 
 
+def work_directory_over(folder: Path, root=None, *, besides: str | None = None) -> tuple[str, Path] | None:
+    """The id and the work directory of an identity, not of the one `besides`, that is this folder, is in it, or contains it."""
+    for id in identities(root):
+        if id == besides:
+            continue
+        try:
+            found = Identity(id, root=root, create=False).workspace_dir(create=False)
+        except (OSError, ValueError):
+            continue
+        if folder == found or folder in found.parents or found in folder.parents:
+            return id, found
+    return None
+
+
 def first(root=None) -> str | None:
     """Make the first identity, `default`, when there is none yet; its id then, else None.
     A new user has one identity from the first start on, in every frontend."""
@@ -755,17 +769,11 @@ class Identity:
     def _refuse_shared_workspace(self, workspace: Path) -> None:
         """No two identities have the same workspace, nor one inside that of the other: its files are objects of the
         identity's own world, and the worlds of two identities share nothing."""
-        for other_id in identities(self.root):
-            if other_id == self.id:
-                continue
-            try:
-                other = Identity(other_id, root=self.root, create=False).workspace_dir(create=False)
-            except (OSError, ValueError):
-                continue
+        if (found := work_directory_over(workspace, self.root, besides=self.id)) is not None:
+            other_id, other = found
             if workspace == other:
                 raise ValueError(f"workspace folder {workspace} is already used by Ghost Bot {other_id!r}")
-            if workspace in other.parents or other in workspace.parents:
-                raise ValueError(f"workspace folder {workspace} overlaps {other}, which Ghost Bot {other_id!r} uses")
+            raise ValueError(f"workspace folder {workspace} overlaps {other}, which Ghost Bot {other_id!r} uses")
 
     def move_workspace(self, target_path: str | None) -> dict:
         """Physically move this identity's personal space folder to `target_path`

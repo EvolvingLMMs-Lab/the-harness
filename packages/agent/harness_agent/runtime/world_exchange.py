@@ -23,6 +23,7 @@ from harness_agent.app import SENT, exchanged
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.moments import COMMENT, LIKE, NAME as MOMENTS, POST
 from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE, REMOVE, WORK
+from harness_agent.app.terminal import CONNECT, NAME as TERMINAL
 from harness_agent.memory.state import agents_root
 from harness_agent.places.showcase import SharedShowcase
 from harness_agent.runtime.world_moments import Moments
@@ -48,6 +49,10 @@ class Exchange:
         self._running = running
         self._ways: dict[str, Way] = {USER: _shown_at_the_frontends}  # of the participants that have no world
         self._performers = {(CHAT, MESSAGE): self._to_participant}
+        # What is looked at outside the world before it enters: each gives the content that enters, and raises a `Problem` if it is not to.
+        self._checks: dict[tuple[str, str], Callable[[Life, Any], Any]] = {
+            (TERMINAL, CONNECT): lambda life, content: life.world_terminal.checked(content),
+            (CHAT, MESSAGE): lambda life, content: life.world_chat.checked(content)}
         self.moments = Moments(PLATFORM, USER)
         self._performers |= {(MOMENTS, POST): self.moments.post, (MOMENTS, COMMENT): self.moments.comment, (MOMENTS, LIKE): self.moments.like}
         self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"), partial(self._occur, hold=False))
@@ -65,10 +70,14 @@ class Exchange:
     def event(self, account: str, agent: str, component: str, kind: str, *, content: dict[str, Any] | None = None,
               object: str | None = None, id: str | None = None) -> Occurred:
         """The participant with this account did something in the App of an agent. Returns whether it entered the world of the
-        agent, and if not the reason; it is `Held` if that world is stopped. `account` is given by the code that holds the connection the event came by."""
+        agent, and if not the reason; it is `Held` if that world is stopped. `account` is given by the code that holds the connection the event came by.
+        A `Problem` if it was found outside the world that it is not to enter."""
         life = self._running(agent)
         if life is None:
             return Occurred(False, f"no agent {agent!r} is running here")
+        for what, check in self._checks.items():
+            if what == (component, kind):
+                content = check(life, content)
         return self._occur(life, account, component, kind, content=content, object=object, id=id) or Occurred(
             False, f"{agent!r} did not answer in {ANSWER:g} seconds; it can still arrive")
 
