@@ -1520,6 +1520,8 @@ class OpenObjectsProtocolTests(unittest.TestCase):
                 elif mod == "harness_agent.places.world_kernel":
                     imported = {a.name for a in node.names}
                     self.assertEqual(imported, {"Entity"})
+                elif mod == "harness_agent.world.sandbox":
+                    pass  # the checked-source runner, itself standard library only
                 else:
                     self.assertIn(top, allowed_stdlib, f"disallowed from-import {mod!r}")
             elif isinstance(node, ast.Compare):

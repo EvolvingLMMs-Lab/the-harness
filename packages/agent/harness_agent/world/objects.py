@@ -1,4 +1,4 @@
-"""Objects, containment and paths.
+"""Objects, containment, paths, and the execution of programs.
 
 An object is a stretch of storage. An object can contain objects; each object is contained in exactly
 one object or stands at the top level, so a world is a tree. A path names an object by going from the
@@ -6,21 +6,31 @@ top level (`/chats/ada`) or from a given object (`../notes`) through one contain
 spelled as in a file system.
 
 A world belongs to one agent and one folder on disk. Two worlds share nothing: there is no list of
-worlds, and an object of one is refused by the other. What an open world contains changes only
-through `World.apply`.
+worlds, and an object of one is refused by the other.
+
+A world changes only while a program of one of its objects is executed. An execution begun from outside
+takes effect together with everything it causes, or not at all. The one exception is the state a world
+begins with, `World.initial_state`, which is over with the first execution.
 
 In every signature below, `None` in place of an object means the top level.
 """
 
 from __future__ import annotations
 
+import logging
 import os
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness_agent.world.backends import Backend, NoSuchObject, Refused, WorkDirectory, WorldStore
+from harness_agent.world.backends import (Backend, NoSuchObject, NoSuchProgram, Refused, WorkDirectory, WorldError,
+                                          WorldStore)
+from harness_agent.world.programs import PARAMETERS, Execution, Run, Stopped
+from harness_agent.world.sandbox import source_error
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -31,24 +41,11 @@ class WorldObject:
     backend: str  # the name of the object an attached backend stands behind; "" for the world's own storage
     key: str
 
-
-@dataclass(frozen=True)
-class Create:
-    """An object begins to exist in a container."""
-
-    container: WorldObject | None
-    name: str
-    content: Mapping[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class Remove:
-    """An object, and everything it contains, stops existing."""
-
-    object: WorldObject
-
-
-Change = Create | Remove
+    @property
+    def id(self) -> str:
+        """Names the object within its world, in contents and records. Never given to another object by the
+        world's own storage; a file has its place for an id."""
+        return f"{self.backend}/{self.key}" if self.backend else self.key
 
 
 class World:
@@ -57,6 +54,8 @@ class World:
     `attached` gives objects of the top level that are stored elsewhere, by name. It belongs to the code
     that opens the world, and only for storage that nothing but this world changes; an open world
     has no operation that attaches more.
+
+    What begins with an underscore changes the world or serves an execution. It is for `programs.Own`.
     """
 
     def __init__(self, root: Path | str, *, attached: Mapping[str, Backend] | None = None) -> None:
@@ -68,11 +67,18 @@ class World:
         if len({id(backend) for backend in self._attached.values()}) != len(self._attached):
             raise Refused("one backend cannot stand behind two objects")
         folder.mkdir(parents=True, exist_ok=True)
+        self._undo = folder / "undo"
         self._own = WorldStore(folder / "world.db")
-        for name in self._attached:
-            if self._own.part(self._own.top, name) is not None:
-                self.close()
-                raise Refused(f"the world already has an object named {name!r} at the top level")
+        try:
+            for name in self._attached:
+                if self._own.part(self._own.top, name) is not None:
+                    raise Refused(f"the world already has an object named {name!r} at the top level")
+            with self._own.transaction():  # undoes what a crash cut short
+                self._begin()
+                self._rollback()
+        except BaseException:
+            self.close()
+            raise
 
     def close(self) -> None:
         self._own.close()
@@ -85,31 +91,96 @@ class World:
 
     # Changes.
 
-    def apply(self, change: Change) -> WorldObject | None:
-        """Carry out one change. Every change of the world passes here, and nowhere else."""
-        if isinstance(change, Create):
-            _check_name(change.name)
-            backend, key = self._place(change.container)
-            if change.container is None and change.name in self._attached:
-                raise Refused(f"the name {change.name!r} is taken")
-            made = self._backend(backend).create(key, change.name, change.content)
-            return WorldObject(self._id, backend, made)
-        if isinstance(change, Remove):
-            self._entry(change.object)
-            backend, key = change.object.backend, change.object.key
-            if key == self._backend(backend).top:
-                raise Refused(f"{backend!r} is stored outside this world's folder and stays as long as it is attached")
-            self._backend(backend).remove(key)
-            return None
-        raise TypeError(f"not a change of the world: {change!r}")
+    def execute(self, obj: WorldObject, program: str, arguments: Mapping[str, Any] | None = None) -> Any:
+        """Execute a program of an object, from outside the world, and return its result.
 
-    def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None) -> WorldObject:
-        """Create an object in a container."""
-        return self.apply(Create(container, name, {} if content is None else content))
+        `access` is about objects that call, so it does not apply here; it does to every call this causes.
+        Raises `WorldError` when a program on the way fails or something is refused. Whatever is raised, the
+        world is as it was and nothing is recorded.
+        """
+        run = Run(self, 0)
+        try:
+            with self._changing():
+                run = Run(self, self._own.last_execution() + 1)
+                result = run.execute(None, obj, program, {} if arguments is None else arguments)
+                self._own.record([(execution.number, execution.text()) for execution in run.executions])
+        except Stopped as stopped:
+            _LOG.info("no effect: %s", run.failure)
+            raise run.failure from stopped.__cause__
+        except WorldError as err:
+            _LOG.info("no effect: %s", err)
+            raise
+        finally:
+            run.stop(Refused("the execution is over"))
+        return result
 
-    def remove(self, obj: WorldObject) -> None:
-        """Remove an object together with everything it contains."""
-        self.apply(Remove(obj))
+    @contextmanager
+    def initial_state(self) -> Iterator[Callable[..., WorldObject]]:
+        """Only for the state a world begins with: gives `create(container, name, content)`, which creates an
+        object without an execution. Refused once a program was executed in this world. The state is there when
+        the block ends, or none of it if the block raises."""
+        with self._changing():
+            if self._own.last_execution():
+                raise Refused("this world has begun: it changes only by the execution of programs")
+            over = False
+
+            def create(container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None) -> WorldObject:
+                if over:
+                    raise Refused("the initial state is complete")
+                return self._create(container, name, {} if content is None else content)
+
+            try:
+                yield create
+            finally:
+                over = True
+
+    @contextmanager
+    def _changing(self) -> Iterator[None]:
+        """One change of the world as a whole, over all its storage: committed at the end, or undone."""
+        with self._own.transaction():
+            try:
+                self._begin()
+                yield
+                self._own.commit()  # decides: before it everything is undone, after it nothing is
+            except BaseException:
+                self._rollback()
+                raise
+            for backend in self._attached.values():
+                backend.commit()
+
+    def _begin(self) -> None:
+        number = self._own.changes() + 1
+        for name, backend in self._attached.items():
+            backend.begin(self._undo / name.encode("utf-8", "surrogatepass").hex(), number)
+
+    def _rollback(self) -> None:
+        for name, backend in self._attached.items():
+            try:
+                backend.rollback()
+            except Exception:  # the next change begins with undoing it
+                _LOG.exception("%r is not yet as it was", name)
+
+    def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any]) -> WorldObject:
+        _check_name(name)
+        if not isinstance(content, Mapping):
+            raise Refused("the content of an object is named fields")
+        backend, key = self._place(container)
+        if container is None and name in self._attached:
+            raise Refused(f"the name {name!r} is taken")
+        return WorldObject(self._id, backend, self._backend(backend).create(key, name, content))
+
+    def _change(self, obj: WorldObject, content: Mapping[str, Any]) -> None:
+        if not isinstance(content, Mapping):
+            raise Refused("the content of an object is named fields")
+        self._entry(obj)
+        self._backend(obj.backend).change(obj.key, content)
+
+    def _remove(self, obj: WorldObject) -> None:
+        self._entry(obj)
+        backend = self._backend(obj.backend)
+        if obj.key == backend.top:
+            raise Refused(f"{obj.backend!r} is stored outside this world's folder and stays as long as it is attached")
+        backend.remove(obj.key)
 
     # Reading.
 
@@ -134,6 +205,16 @@ class World:
         """The content of an object: named fields, those that its storage keeps."""
         self._entry(obj)
         return self._backend(obj.backend).content(obj.key)
+
+    def programs(self, obj: WorldObject) -> list[str]:
+        """The names of the programs of an object, and nothing else of its content."""
+        return [name for name, found in self._stretches(obj).items() if not _why_not_a_program(found)]
+
+    def executions(self, after: int = 0) -> Iterator[Execution]:
+        """The record of every execution with a higher number than `after`, in the order they began."""
+        while page := self._own.executions(after, 256):
+            for after, text in page:
+                yield Execution.from_text(after, text, self._named)
 
     def resolve(self, path: str, start: WorldObject | None = None) -> WorldObject | None:
         """The object a path names. A path that begins with `/` goes from the top level, any other from
@@ -165,6 +246,27 @@ class World:
         while shared < min(len(steps), len(origin)) and steps[shared] == origin[shared]:
             shared += 1
         return "/".join([".."] * (len(origin) - shared) + steps[shared:]) or "."
+
+    def _stretches(self, obj: WorldObject) -> Mapping[str, Any]:
+        self._entry(obj)
+        return self._backend(obj.backend).programs(obj.key)
+
+    def _program(self, obj: WorldObject, name: str) -> Any:
+        """A program of an object: its source, or a function that comes with its storage."""
+        found = self._stretches(obj)
+        if not isinstance(name, str) or name not in found:
+            raise NoSuchProgram(f"{self.path(obj)!r} has no program {name!r}")
+        if reason := _why_not_a_program(found[name]):
+            raise NoSuchProgram(f"{name!r} of {self.path(obj)!r} is not a program: {reason}")
+        return found[name]
+
+    def _access(self, obj: WorldObject) -> Any:
+        self._entry(obj)
+        return self._backend(obj.backend).access(obj.key)
+
+    def _named(self, id: str) -> WorldObject:
+        backend, attached, key = id.partition("/")
+        return WorldObject(self._id, backend, key) if attached else WorldObject(self._id, "", id)
 
     # One tree over the world's own storage and the attached backends.
 
@@ -213,6 +315,10 @@ class World:
             steps.append(name)
         steps.reverse()
         return steps
+
+
+def _why_not_a_program(found: Any) -> str:
+    return "" if callable(found) else source_error(found, PARAMETERS)
 
 
 def _check_name(name: str) -> None:

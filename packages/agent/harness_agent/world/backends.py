@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import os
+import shutil
 import sqlite3
 import stat
 import sys
 import threading
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
+
+_LOG = logging.getLogger(__name__)
 
 
 class WorldError(ValueError):
@@ -33,12 +37,28 @@ class Refused(WorldError):
     """The request would break a rule of the world."""
 
 
+class NoSuchProgram(WorldError):
+    """The content of the object has no such program."""
+
+
+class Failed(WorldError):
+    """A program was executed and did not finish."""
+
+
+# A program that comes with the storage of an object: called with what a program can do (`programs.Own`)
+# and the arguments. The other form is text: Python source that defines `run(me, arguments)`.
+Native = Callable[[Any, dict[str, Any]], Any]
+
+
 class Backend(Protocol):
     """Storage of a tree of objects.
 
     `top` is the key of the outermost container. A container may contain very many objects, so
     `part` finds one by name without reading the others, and `parts` yields them as they are asked
-    for. No method reads the content of an object except `content`.
+    for.
+
+    `create`, `change` and `remove` are called only between `begin` and `commit` or `rollback`. What they
+    do is seen by every later call at once, and `rollback` takes all of it back.
     """
 
     top: str
@@ -60,19 +80,46 @@ class Backend(Protocol):
         """Create an object in a container and return its key. Raises `Refused`, changing nothing, when the
         name is taken, the container is gone, or this storage cannot hold the name or the content."""
 
+    def change(self, key: str, content: Mapping[str, Any]) -> None:
+        """Replace the content of an object. Raises `Refused`, changing nothing, when this storage cannot
+        hold the content."""
+
     def remove(self, key: str) -> None:
         """Remove an object together with everything it contains."""
 
+    def programs(self, key: str) -> Mapping[str, Any]:
+        """The parts of the object's content that are there to be executed, by name: source or `Native`."""
+
+    def access(self, key: str) -> Any:
+        """What the content says about who may call its programs (`programs.allows`); None if nothing."""
+
+    def begin(self, folder: Path, number: int) -> None:
+        """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
+        in `folder`. A number found there from before belongs to a change that was cut short: a lower one
+        was committed, any other was not and is undone now."""
+
+    def commit(self) -> None:
+        """The change is part of the world."""
+
+    def rollback(self) -> None:
+        """The change did not happen."""
+
 
 class WorldStore:
-    """The world's own storage: one SQLite file. Content is JSON.
+    """The world's own storage: one SQLite file with the objects and the record of executions.
+
+    Content is JSON. The field `programs` holds the object's programs by name, each the text of its source;
+    the field `access` says who may call them.
+
+    A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
+    that is rolled back: hence a rollback journal, not a write-ahead log.
 
     A container is a foreign key given at creation to an object that already exists and never changed
     after, so an object cannot contain itself through others or lack its container.
     """
 
     top = "0"
-    FORMAT = 1
+    FORMAT = 2
     PAGE = 256
 
     def __init__(self, file: Path | str) -> None:
@@ -80,9 +127,8 @@ class WorldStore:
         self._db = sqlite3.connect(str(file), timeout=10.0, check_same_thread=False, isolation_level=None)
         try:
             self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA synchronous=NORMAL")
-            with self._writing():
+            self._db.execute("PRAGMA journal_mode=DELETE")
+            with self.transaction():
                 found = self._db.execute("PRAGMA user_version").fetchone()[0]
                 if found == 0:
                     self._db.execute(
@@ -97,7 +143,11 @@ class WorldStore:
                     )
                     self._db.execute("CREATE INDEX objects_in_order ON objects (container, id)")
                     self._db.execute("INSERT INTO objects (id, container, name, content) VALUES (0, NULL, '', '{}')")
+                    self._db.execute("CREATE TABLE changes (count INTEGER NOT NULL)")
+                    self._db.execute("INSERT INTO changes VALUES (0)")
+                    self._db.execute("CREATE TABLE executions (number INTEGER PRIMARY KEY, record TEXT NOT NULL)")
                     self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+                    self._db.execute("COMMIT")
                 elif found != self.FORMAT:
                     raise WorldError(f"{file} has format {found}; this version reads format {self.FORMAT}")
         except BaseException:
@@ -105,15 +155,47 @@ class WorldStore:
             raise
 
     @contextmanager
-    def _writing(self) -> Iterator[None]:
+    def transaction(self) -> Iterator[None]:
+        """Holds the world, against every other thread and process that would change it. What is not
+        committed inside is rolled back."""
         with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+            if self._db.in_transaction:
+                raise Refused("a change of this world is already under way")
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as err:
+                raise WorldError(f"the world cannot be changed now: {err}") from None
             try:
                 yield
-                self._db.execute("COMMIT")
-            except BaseException:
-                self._db.execute("ROLLBACK")
-                raise
+            finally:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+
+    def changes(self) -> int:
+        """How many changes were committed."""
+        return self._row("SELECT count FROM changes")[0]
+
+    def begin(self, folder: Path, number: int) -> None:
+        pass  # `transaction` has begun it
+
+    def commit(self) -> None:
+        self._db.execute("UPDATE changes SET count = count + 1")
+        self._db.execute("COMMIT")
+
+    def rollback(self) -> None:
+        pass  # leaving `transaction` does it
+
+    def executions(self, after: int, limit: int) -> list[tuple[int, str]]:
+        """The number and record of the executions after a number, in order."""
+        with self._lock:
+            return self._db.execute("SELECT number, record FROM executions WHERE number > ? ORDER BY number LIMIT ?",
+                                    (after, limit)).fetchall()
+
+    def last_execution(self) -> int:
+        return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
+
+    def record(self, rows: list[tuple[int, str]]) -> None:
+        self._db.executemany("INSERT INTO executions (number, record) VALUES (?, ?)", rows)
 
     def _row(self, query: str, *values: Any) -> tuple | None:
         with self._lock:
@@ -149,33 +231,46 @@ class WorldStore:
             raise NoSuchObject("the object is gone")
         return json.loads(row[0])
 
-    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
-        if not _is_text(name):
-            raise Refused(f"the name {name!r} is not valid text")
+    def programs(self, key: str) -> Mapping[str, Any]:
+        found = self.content(key).get("programs")
+        return found if isinstance(found, dict) else {}
+
+    def access(self, key: str) -> Any:
+        return self.content(key).get("access")
+
+    @staticmethod
+    def _text(content: Mapping[str, Any]) -> str:
         try:
             text = json.dumps(dict(content), allow_nan=False)
         except (TypeError, ValueError, RecursionError) as err:
             raise Refused(f"the content is not JSON: {err}") from None
         if json.loads(text) != content:  # JSON would read back something else: a number as a key, a tuple
             raise Refused("the content is not JSON: it would not read back the same")
+        return text
+
+    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        if not _is_text(name):
+            raise Refused(f"the name {name!r} is not valid text")
+        text = self._text(content)
         try:
-            with self._writing():
-                made = self._db.execute("INSERT INTO objects (container, name, content) VALUES (?, ?, ?)",
-                                        (int(key), name, text)).lastrowid
+            made = self._db.execute("INSERT INTO objects (container, name, content) VALUES (?, ?, ?)",
+                                    (int(key), name, text)).lastrowid
         except sqlite3.IntegrityError as err:
             if err.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise Refused(f"the name {name!r} is taken") from None
             raise Refused("the container is gone") from None
         return str(made)
 
+    def change(self, key: str, content: Mapping[str, Any]) -> None:
+        self._db.execute("UPDATE objects SET content = ? WHERE id = ?", (self._text(content), int(key)))
+
     def remove(self, key: str) -> None:
-        with self._writing():
-            self._db.execute(
-                """WITH RECURSIVE inside(id) AS (
-                    VALUES (?) UNION ALL SELECT objects.id FROM objects JOIN inside ON objects.container = inside.id
-                ) DELETE FROM objects WHERE id IN inside""",
-                (int(key),),
-            )
+        self._db.execute(
+            """WITH RECURSIVE inside(id) AS (
+                VALUES (?) UNION ALL SELECT objects.id FROM objects JOIN inside ON objects.container = inside.id
+            ) DELETE FROM objects WHERE id IN inside""",
+            (int(key),),
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -198,15 +293,86 @@ def _is_link(found: os.stat_result) -> bool:
     return stat.S_ISLNK(found.st_mode) or bool(getattr(found, "st_reparse_tag", 0) & _LINK_TAG)
 
 
+def _read_file(me: Any, _arguments: dict[str, Any]) -> bytes:
+    return me.content()["data"]
+
+
+def _write_file(me: Any, arguments: dict[str, Any]) -> None:
+    me.change({"data": arguments["data"]})
+
+
+def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
+    me.create(arguments["name"], {"data": arguments["data"]} if "data" in arguments else {})
+
+
+def _remove_from_directory(me: Any, arguments: dict[str, Any]) -> None:
+    me.remove(arguments["name"])
+
+
+class _UndoLog:
+    """What one change did to files, noted on disk before each step, so that it can be undone after a crash.
+
+    It is kept with the world and not in the directory it is about: other programs write there, and a log
+    of theirs would be carried out here.
+    """
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self._log = folder / "log"
+
+    def keep(self, data: bytes) -> str:
+        """Put away the bytes a file had."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        name = uuid.uuid4().hex
+        with open(self.folder / name, "xb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        return name
+
+    def kept(self, name: str) -> bytes:
+        return (self.folder / name).read_bytes()
+
+    def note(self, did: str, key: str, held: str = "") -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with open(self._log, "ab") as out:
+            out.write(json.dumps([did, key, held]).encode() + b"\n")
+            out.flush()
+            os.fsync(out.fileno())
+
+    def _lines(self) -> list[bytes]:
+        try:
+            return self._log.read_bytes().split(b"\n")[:-1]  # a line cut short by a crash was not acted on
+        except FileNotFoundError:
+            return []
+
+    def notes(self) -> list[tuple[str, str, str]]:
+        return [tuple(json.loads(line)) for line in self._lines()]
+
+    def forget_last(self) -> None:
+        with open(self._log, "r+b") as out:
+            out.truncate(sum(len(line) + 1 for line in self._lines()[:-1]))
+            out.flush()
+            os.fsync(out.fileno())
+
+
 class WorkDirectory:
     """A directory on disk: each file and directory in it is an object, looked up when asked for.
 
     The content of a file is `{"data": bytes}`, that of a directory is `{}`. A key is the path below
     the directory. A link is not an object, wherever it points: followed, it would lead out of the
     directory, or give one object two containers.
+
+    A file has the programs `read()` and `write(data)`, a directory `create(name, data)`, which makes a
+    directory when there is no data, and `remove(name)`. Files have no place for a word on who may call them.
+
+    What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
     """
 
     top = ""
+    HELD = ".harness-removed"
+    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file}
+    DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_from_directory}
 
     def __init__(self, directory: Path | str) -> None:
         base = os.path.realpath(directory)
@@ -216,6 +382,7 @@ class WorkDirectory:
         if os.name == "nt" and not base.startswith("\\\\?\\"):  # literal names, and no limit on the length of a path
             base = "\\\\?\\UNC\\" + base[2:] if base.startswith("\\\\") else "\\\\?\\" + base
         self._base = base
+        self._undo: _UndoLog | None = None
 
     def _file(self, key: str) -> str:
         return os.path.join(self._base, *key.split("/")) if key else self._base
@@ -224,6 +391,8 @@ class WorkDirectory:
         """The state of the file or directory behind a key. The real path must be the one the key spells:
         a link on the way, or another spelling of a name (its case, a short name), makes them differ."""
         file = self._file(key)
+        if key.partition("/")[0] == self.HELD:
+            return None
         try:
             if os.path.realpath(file) != file:
                 steps = key.split("/")
@@ -270,6 +439,8 @@ class WorkDirectory:
         with os.scandir(self._file(key)) as listing:
             entries = sorted(listing, key=lambda entry: entry.name)
         for entry in entries:
+            if not key and entry.name == self.HELD:
+                continue
             try:
                 found = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
@@ -283,23 +454,47 @@ class WorkDirectory:
             raise NoSuchObject("the object is gone")
         return {} if stat.S_ISDIR(found.st_mode) else {"data": Path(self._file(key)).read_bytes()}
 
-    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+    def programs(self, key: str) -> Mapping[str, Any]:
+        return self.DIRECTORY_PROGRAMS if self._is_directory(key) else self.FILE_PROGRAMS
+
+    def access(self, key: str) -> Any:
+        return None
+
+    @staticmethod
+    def _data(content: Mapping[str, Any]) -> bytes | None:
         data = content.get("data")
         if content and (set(content) != {"data"} or not isinstance(data, bytes)):
             raise Refused("a file holds {'data': bytes}, a directory holds nothing")
+        return data
+
+    def _changing(self) -> _UndoLog:
+        if self._undo is None:
+            raise RuntimeError("files change only as part of a change of the world")
+        return self._undo
+
+    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        data = self._data(content)
         if not self._is_directory(key):
             raise Refused("only a directory contains objects here")
+        if not key and name.lower() == self.HELD:
+            raise Refused(f"the name {name!r} is kept for what a change removes")
         if not self._can_name(name) or os.name == "nt" and not self._opens_plainly(key, name):
             raise Refused(f"the name {name!r} cannot name a file here")
         made = self._join(key, name)
+        if os.path.lexists(self._file(made)):
+            raise Refused(f"the name {name!r} is taken")
+        undo = self._changing()
+        undo.note("created", made)
         try:
             if data is None:
                 os.mkdir(self._file(made))
             else:
                 self._write_new(self._file(made), data)
         except FileExistsError:
+            undo.forget_last()
             raise Refused(f"the name {name!r} is taken") from None
         except (OSError, UnicodeError) as err:
+            undo.forget_last()
             if isinstance(err, UnicodeError) or err.errno in _NOT_THERE:
                 raise Refused(f"the name {name!r} cannot name a file here") from None
             raise
@@ -321,22 +516,122 @@ class WorkDirectory:
                 os.unlink(file)
                 raise
 
-    def remove(self, key: str) -> None:
-        from harness_agent.memory.state import rmtree_force
+    def change(self, key: str, content: Mapping[str, Any]) -> None:
+        data = self._data(content)
+        found = self._found(key)
+        if found is None:
+            raise NoSuchObject("the object is gone")
+        if stat.S_ISDIR(found.st_mode) != (data is None):
+            raise Refused("a file holds {'data': bytes}, a directory holds nothing")
+        if data is None:
+            return
+        undo = self._changing()
+        try:
+            out = open(self._file(key), "r+b")
+        except PermissionError as err:
+            raise Refused(f"{key!r} may not be changed: {err.strerror}") from None
+        with out:  # the same file with other bytes: who may open it and what runs it stay as they are
+            undo.note("changed", key, undo.keep(out.read()))
+            self._overwrite(out, data)
 
+    @staticmethod
+    def _overwrite(out: Any, data: bytes) -> None:
+        out.seek(0)
+        out.write(data)
+        out.truncate()
+        out.flush()
+
+    def remove(self, key: str) -> None:
         if self._found(key) is None:
             raise NoSuchObject("the object is gone")
+        held = os.path.join(self._base, self.HELD)
+        os.makedirs(held, exist_ok=True)
+        if os.path.realpath(held) != held:
+            raise Refused(f"{self.HELD!r} is a link; a link is not followed")
+        undo, name = self._changing(), uuid.uuid4().hex
+        undo.note("removed", key, name)
         # Taken out of the tree in one step: a file still in use refuses the whole removal, not half of it.
-        going = os.path.join(self._base, f".removing-{uuid.uuid4().hex}")
         try:
-            os.rename(self._file(key), going)
-        except PermissionError as err:
-            raise Refused(f"{key!r} is in use or may not be removed: {err.strerror}") from None
-        if os.path.isdir(going):
-            rmtree_force(going)
+            os.rename(self._file(key), os.path.join(held, name))
+        except OSError as err:
+            undo.forget_last()
+            if isinstance(err, PermissionError):
+                raise Refused(f"{key!r} is in use or may not be removed: {err.strerror}") from None
+            raise
+
+    def begin(self, folder: Path, number: int) -> None:
+        for left in sorted(folder.iterdir()) if folder.is_dir() else ():
+            undo = _UndoLog(left)
+            if int(left.name) >= number:
+                self._take_back(undo)
+            self._discard(undo)
+        self._undo = _UndoLog(folder / str(number))
+
+    def commit(self) -> None:
+        undo, self._undo = self._changing(), None
+        self._discard(undo)
+
+    def rollback(self) -> None:
+        undo, self._undo = self._undo, None
+        if undo is not None:
+            self._take_back(undo)
+            self._discard(undo)
+
+    def _take_back(self, undo: _UndoLog) -> None:
+        """Undo the noted steps, the last one first. Each is forgotten once undone, so this can be cut short
+        and done again. What another program changed in the meantime is left as it is."""
+        for did, key, name in reversed(undo.notes()):
+            file, held = self._file(key), os.path.join(self._base, self.HELD, name)
+            try:
+                in_place = self._is_directory(key.rpartition("/")[0])
+                found = self._found(key) if in_place else None
+            except Refused:
+                in_place, found = False, None
+            if did == "created" and found is not None:
+                if not stat.S_ISDIR(found.st_mode):
+                    self._delete(file)
+                elif not os.listdir(file):
+                    os.rmdir(file)
+            elif did == "changed" and found is not None and stat.S_ISREG(found.st_mode):
+                with open(file, "r+b") as out:
+                    self._overwrite(out, undo.kept(name))
+            elif did == "removed" and os.path.lexists(held):
+                if in_place and not os.path.lexists(file):
+                    os.rename(held, file)
+                else:
+                    _LOG.warning("%r cannot be put back: its place was changed by another program", key)
+                    self._delete(held)
+            undo.forget_last()
+
+    def _discard(self, undo: _UndoLog) -> None:
+        """Clear away what is only needed to undo a change. What is still in use is left for the next time."""
+        if not undo.folder.is_dir():
+            return
+        held = os.path.join(self._base, self.HELD)
+        try:
+            for did, _, name in undo.notes():
+                if did == "removed":
+                    self._delete(os.path.join(held, name))
+            shutil.rmtree(undo.folder)
+        except OSError as err:
+            _LOG.warning("%s is cleared away later: %s", undo.folder, err)
+        for folder in (held, undo.folder.parent, undo.folder.parent.parent):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass  # not empty, or not there
+
+    @staticmethod
+    def _delete(file: str) -> None:
+        from harness_agent.memory.state import rmtree_force
+
+        if not os.path.lexists(file):
+            return
+        if os.path.isdir(file):
+            rmtree_force(file)
             return
         try:
-            os.unlink(going)
+            os.unlink(file)
         except PermissionError:  # Windows does not delete a read-only file
-            os.chmod(going, stat.S_IWRITE | stat.S_IREAD)
-            os.unlink(going)
+            os.chmod(file, stat.S_IWRITE | stat.S_IREAD)
+            os.unlink(file)
