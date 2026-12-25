@@ -3,7 +3,6 @@ due-before-idle tick priority, calendar block outcome writeback,
 and zero-guidance end_turn_silent semantics."""
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import sys
@@ -20,6 +19,7 @@ from harness import settings as harness_settings
 from harness.runtime.decision.model import USAGE, ChatReply
 from harness_agent.runtime.life import CALENDAR, CALENDAR_NATIVE, WAKE, WAKE_NATIVE, Life
 from harness_agent.memory.state import Identity
+from world_entries import add, change
 
 
 def _wait(cond, timeout: float = 10.0) -> None:
@@ -88,7 +88,7 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             self.assertTrue(f0["idle_settled"])
 
             # 2. Schedule an upcoming block 45 minutes from now -> free_slot_minutes == 45.
-            blk = lf.calendar.add("Block A", base + 45 * 60, until=base + 75 * 60, kind="plan", by="agent")
+            blk = add(lf, "Block A", base + 45 * 60, until=base + 75 * 60, kind="plan", by="agent")
             f1 = lf._view(now=now[0])["facts"]
             self.assertFalse(f1["calendar_active_block"])
             self.assertEqual(f1["upcoming_blocks_today"], 1)
@@ -104,8 +104,8 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             sits = lf.tree.judge_situations(lf._view(now=now[0]), set())
             self.assertNotIn("active_idle", [s["node"] for s in sits])
 
-            # 4. Agent completes Block A early via update(outcome=...) -> slot opens immediately!
-            lf.calendar.update(blk["id"], by="agent", outcome="finished early")
+            # 4. The turn that Block A woke is over early -> slot opens immediately!
+            lf.calendar.record_outcome(blk["id"], "finished early", due_at=base + 45 * 60)
             f3 = lf._view(now=now[0])["facts"]
             self.assertFalse(f3["calendar_active_block"])
             self.assertGreater(f3["free_slot_minutes"], 0)
@@ -282,14 +282,14 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         ])
         lf = self._make_life(chat, now_ref=now)
         try:
-            row = lf.calendar.add("Focus Block", base + 60, until=base + 1860, kind="plan", by="agent")
+            row = add(lf, "Focus Block", base + 60, until=base + 1860, kind="plan", by="agent")
             # Jump past block start (65s >= 10s so active_idle would also want to fire if tick order were wrong).
             now[0] = base + 65
             lf._tick()
             _wait(lambda: len(chat.calls) >= 1 and not lf.busy)
 
             # Verify calendar.due fired (not active_idle) and outcome was written back onto the block.
-            updated = next(r for r in lf.calendar.entries if r["id"] == row["id"])
+            updated = next(r for r in lf.calendar.week()["entries"] if r["id"] == row["id"])
             self.assertEqual(updated.get("outcome"), "completed scheduled work")
             self.assertIsNotNone(updated.get("completed_at"))
             woken_rows = [r for r in lf.chats.read("main") if r.get("event") == "woken"]
@@ -305,7 +305,7 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         chat = _ScriptedChat(["<done>first report</done>", "<done>fourth report</done>"])
         life = self._make_life(chat, now_ref=now)
         self.addCleanup(life.close)
-        entry = life.calendar.add("Daily report", start, repeat="daily", by="owner")
+        entry = add(life, "Daily report", start, repeat="daily", by="owner")
 
         def projected():
             rows = life.calendar.week(start, start + 5 * day)["entries"]
@@ -320,13 +320,11 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         now[0] = start + 3 * day + 5
         life._tick()
         _wait(lambda: len(chat.calls) >= 2 and not life.busy)
-        with self.subTest("latest stored result"):
-            self.assertEqual((entry["outcome"], entry["completed_at"]), ("fourth report", now[0]))
         with self.subTest("week after catch-up"):
             self.assertEqual(projected(), [("first report", start + 5), (None, None), (None, None),
                                            ("fourth report", now[0]), (None, None)])
 
-    def test_weekly_late_completion_preserves_the_explicit_result_on_its_due_date(self):
+    def test_weekly_late_completion_belongs_to_its_due_date(self):
         from unittest.mock import patch
 
         week = 7 * 86400
@@ -338,43 +336,29 @@ class TestContinuousCalendarAgency(unittest.TestCase):
                 now[0] = start + week + 5
                 return super().complete(system, messages, **options)
 
-        chat = LateReply([])
+        chat = LateReply(["<done>the report</done>"])
         # Only advance the calendar when this test explicitly ticks it.
         with patch("harness_agent.runtime.life.Life._loop_look", lambda self: None):
             life = self._make_life(chat, now_ref=now)
             try:
-                row = life.calendar.add("Weekly report", start, until=start + 1800, repeat="weekly", by="agent")
-                chat._replies.extend([
-                    f"<python>\nlife.calendar(op='update', id='{row['id']}', outcome='detailed report')\n</python>",
-                    "<done>generic summary</done>",
-                ])
+                row = add(life, "Weekly report", start, until=start + 1800, repeat="weekly", by="agent")
                 now[0] = start + 5
                 life._tick()
-                _wait(lambda: len(chat.calls) >= 2 and not life.busy)
+                _wait(lambda: len(chat.calls) >= 1 and not life.busy)
                 rows = [r for r in life.calendar.week(start, start + 2 * week)["entries"] if r["id"] == row["id"]]
-                self.assertEqual([(r.get("outcome"), r.get("completed_at")) for r in rows],
-                                 [("detailed report", now[0]), (None, None)])
+                self.assertEqual((rows[0]["outcome"], rows[0]["completed_at"]), ("the report", start + week + 5))
+                self.assertNotIn("completed_at", rows[1])
                 self.assertTrue(life.calendar.slot_snapshot(now[0])["calendar_active_block"])
+                # What came of a time is written once, and not for a time the entry no longer has.
+                life.calendar.record_outcome(row["id"], "again", due_at=start)
+                life.calendar.record_outcome(row["id"], "of no time of it", due_at=start + 60)
+                again = [r for r in life.calendar.week(start, start + 2 * week)["entries"] if r["id"] == row["id"]]
+                self.assertEqual((again[0]["outcome"], "completed_at" in again[1]), ("the report", False))
+                change(life, row["id"], by="agent", time=start + 9 * week)
+                life.calendar.record_outcome(row["id"], "late", due_at=start)
+                self.assertNotIn("completed_at", next(r for r in life.calendar.week(start + 9 * week)["entries"] if r["id"] == row["id"]))
             finally:
                 life.close()
-
-    def test_saved_legacy_result_survives_the_next_recurring_completion(self):
-        from harness_agent.places.calendar import Calendar
-
-        start = time.mktime((2026, 12, 1, 9, 0, 0, 0, 0, -1))
-        now = [start - 60]
-        life = Life(Identity("legacy"), clock=lambda: now[0], orient_on_start=False)
-        self.addCleanup(life.close)
-        row = life.calendar.add("Old report", start, repeat="daily")
-        # An older version dispatched day four but left day one's result on the series.
-        day_four = start + 3 * 86400
-        row.update(done=day_four + 5, completed_at=start + 5, outcome="old report")
-        life.calendar.path.write_text(json.dumps([row]), encoding="utf-8")
-        calendar = Calendar(life)
-        calendar.record_outcome(row["id"], "new report", completed_at=day_four + 5)
-        calendar = Calendar(life)
-        rows = [r for r in calendar.week(start, day_four + 1)["entries"] if r["id"] == row["id"]]
-        self.assertEqual([r["outcome"] for r in rows], ["old report", None, None, "new report"])
 
     def test_wake_prompts_decouple_silence_from_inaction_without_guidance(self):
         for blob, send in ((WAKE, "life.send("), (WAKE_NATIVE, "life__send(")):
@@ -383,8 +367,8 @@ class TestContinuousCalendarAgency(unittest.TestCase):
             self.assertIn("end_turn_silent", blob)
             self.assertIn(send, blob)
         for blob in (CALENDAR, CALENDAR_NATIVE):
-            self.assertIn('op="update"', blob)
-            self.assertIn("outcome", blob)
+            self.assertIn("/App/calendar", blob)
+            self.assertIn('program="create"', blob)
 
 
 if __name__ == "__main__":

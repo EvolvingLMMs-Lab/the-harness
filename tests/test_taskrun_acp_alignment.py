@@ -562,7 +562,7 @@ class Part2ModesPermissionsAndIsolationTests(unittest.TestCase):
             self.assertIn("intend", tools)
             self.assertEqual(tools["intend"]._mcp_schema["properties"]["op"]["enum"], ["add"])
             for privileged in ("state", "tree_evolve", "learn_skill", "run_skill", "place_policy",
-                               "norm", "persona", "calendar", "write_artifact",
+                               "norm", "persona", "world", "write_artifact",
                                "feeds", "showcase", "open_preview", "history"):
                 self.assertNotIn(privileged, tools)
 

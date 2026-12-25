@@ -56,6 +56,7 @@ import traceback
 import weakref
 
 from harness.sdk import Problem, SpendingLimit, authority as safety
+from harness_agent.memory.activity import Activity
 from harness_agent.memory.experience import ExperienceStream
 from harness_agent.memory.learning import (
     Learning,
@@ -68,11 +69,11 @@ from harness_agent.memory.state import Identity, IdentityError, agents_root, fir
 from harness_agent.memory.task_board import TaskBoard
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
-from harness_agent.places.calendar import Calendar
 from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields, compact_commons_reactions
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
 from harness_agent.places.feeds import FeedWatch
 from harness_agent.places.showcase import Showcase
+from harness_agent.runtime.life_calendar import LifeCalendar
 from harness_agent.runtime.life_chats import (
     CHAT_SPAWN_MAX_AGENT_ACTIVE,
     CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE,
@@ -157,7 +158,6 @@ class Job:
         self.id = data.pop("id", None) or f"{kind}-{time.time_ns()}"
         self.done = threading.Event()
         self.result = None
-        self.calendar_due = {}  # entry id -> occurrence being handled by this wake
         self.started = None   # when it was taken from the queue
         self.stopped = None   # why it was stopped, when it was
 
@@ -431,13 +431,12 @@ class Life(
         self._place_own_writes = {}            # place -> (wrote_mtimes, deleted_paths, mono_ts) for model-turn self-edits
         self._place_skill_writes = {}          # place -> (wrote_mtimes, deleted_paths, mono_ts) for BT-skill anti-loop guard
         self._turn_folder_snaps = {}           # chat -> (place_id, place_obj, last_snap) for realtime mid-turn echo sync
-        self.hooks = {}                        # what later parts add: skill, calendar...
+        self.hooks = {}                        # what later parts add: skill, world...
         self.levels = {}                       # chat -> the authority of the turn running there
         self.approvals = Approvals(self)
         self.hooks["notify"] = lambda kind, title, body, **k: self.approvals.notify(kind, title, body, **k)
-        self.calendar = Calendar(self)
-        self.hooks["tick:calendar"] = self._calendar_due
-        self.hooks["action:calendar"] = self._calendar_action
+        self.activity = Activity(self)
+        self.calendar = LifeCalendar(self)
         self.review_model = None               # a ChatModel factory for review and dreaming (tests)
         self.title_model_fn = None             # optional (seed_text) -> str override for auto-titling
         self._titling = set()                  # chats with an in-flight auto-title worker
@@ -481,6 +480,7 @@ class Life(
         self.hooks["action:feeds"] = self.feeds_action
         self.hooks["action:showcase"] = self.showcase_action
         self._init_world()
+        self.hooks["tick:world"] = lambda now: self._world_look()
         self.hooks["action:world"] = self.world_action
         if self.commons_space is not None:
             self.commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
@@ -495,6 +495,7 @@ class Life(
         self._open_world()
         for row in places_module.load(self.identity):
             self._open_place(row)
+        self.calendar.bring_over()
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
         resume_jobs = self._recover_interrupted()
@@ -1119,7 +1120,7 @@ class Life(
         if since is not None:
             now = self.clock()
             if now > since:
-                self.calendar.log(kind="paused", title="paused", start=since, end=now, who="owner")
+                self.activity.log(kind="paused", title="paused", start=since, end=now, who="owner")
         self._persist()
         self.chats.record(MAIN, "life", state="resumed")
         for chat in list(self.waiting):
@@ -3242,7 +3243,7 @@ class Life(
             self._reset(today)
         if self.paused or getattr(self, "_settling", None) or getattr(self, "_pending_turn_settled", None):
             return
-        # Scheduled calendar blocks, due intentions, and tick hooks (learning review / dreaming)
+        # What happened in the world, due intentions, and tick hooks (learning review / dreaming)
         # always take priority over open-slot (`active_idle`) wakes.
         for name, hook in list(self.hooks.items()):
             if name.startswith("tick:"):
@@ -3312,7 +3313,7 @@ class Life(
             if since is not None:
                 now = self.clock()
                 if now > since:
-                    self.calendar.log(kind="paused", title="autonomous paused", start=since, end=now, who="owner")
+                    self.activity.log(kind="paused", title="autonomous paused", start=since, end=now, who="owner")
         self.paused_own = on
         self._persist()
         self.chats.record(MAIN, "life", state="own paused" if on else "own resumed")
@@ -3567,7 +3568,7 @@ class Life(
             for name, hook in self.hooks.items():
                 if name.startswith("action:"):
                     session.extras[name[7:]] = (lambda request, chat=chat, hook=hook: hook(chat, request))
-            # A tool call (intention, calendar, tree edit) re-plans the sleeping loop.
+            # A tool call (intention, tree edit) re-plans the sleeping loop.
             session.extras = {
                 name: (self._rearming(fn) if callable(fn) else fn)
                 for name, fn in session.extras.items()
@@ -4093,7 +4094,7 @@ class Life(
         return self.bodies.get(place)
 
     def _logged(self, chat, job, started, result) -> None:
-        """One line on the calendar for a turn: who began it, what came of it, refusals."""
+        """One line of what it did for a turn: who began it, what came of it, refusals."""
         rows = [r for r in self.chats.read(chat) if r["time"] >= started]
         outcomes = [r for r in rows if r["event"] == "outcome"]
         learned = [r for r in rows if r["event"] == "learned"]
@@ -4107,7 +4108,7 @@ class Life(
             if not outcomes and not replied and not learned:
                 return
         is_learning = bool(learned or (job.data.get("review_only") and (outcomes or replied)))
-        self.calendar.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
+        self.activity.log(kind="turn", who=who, title=str(title)[:160], start=started, end=self.clock(), chat=chat,
                           place=self.chats.meta(chat).get("place"),
                           outcome=outcomes[-1].get("end") if outcomes else ("done" if (result or {}).get("answer")
                                                                            else None),
@@ -4141,8 +4142,6 @@ class Life(
             return True
         args = row.get("args") if isinstance(row.get("args"), dict) else {}
         op = str(args.get("op") or "").strip().lower()
-        if verb == "calendar":
-            return op == "list"
         if verb == "commons":
             return op in ("read", "rooms", "files", "read_file", "feeds", "feed_items", "feed_article")
         if verb == "feeds":
@@ -4150,7 +4149,7 @@ class Life(
         if verb == "showcase":
             return op in ("list", "read")
         if verb == "world":
-            return op in ("", "list", "wait")
+            return op in ("", "list", "wait") or (op == "call" and args.get("program") == "read")
         if verb == "app_update":
             return op in ("", "status")
         if verb == "contribute":
@@ -4888,7 +4887,6 @@ class Life(
             if not self._is_shared_chat(chat) and job.data.get("intention"):
                 self._mark_handoff_task_running(str(job.data["intention"]))
             due_entries = job.data.get("calendar_occurrences") or ()
-            job.calendar_due = {entry["id"]: entry.get("due_at") for entry in due_entries}
             wake_target = f"room:{commons_room}" if commons_room else chat
             self.contagion.record_llm_wake(
                 target=wake_target,
@@ -4925,8 +4923,7 @@ class Life(
                 workspace_mutated=bool(folder_mutated or workspace_mutated),
             )
             turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
-            # Auto-writeback outcome onto any due agent calendar blocks executed in this wake,
-            # preserving any richer outcome the agent already wrote via life.calendar(op="update").
+            # What came of the calendar entries that were due in this wake.
             if due_entries:
                 done_note = next((str(r.get("note") or "").strip() for r in reversed(turn_rows) if r.get("event") == "done" and r.get("note")), "")
                 fallback_outcome = (str(answer).strip()[:240] if answer else "") or done_note or "done"

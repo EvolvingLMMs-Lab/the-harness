@@ -1124,7 +1124,7 @@ class AcpConversationRunTests(unittest.TestCase):
                     self.assertEqual(wa["inputSchema"]["properties"]["request_approval"]["type"], "boolean")
 
                     for tool_name, expected_keys in (
-                        ("life__calendar", {"op", "title", "at", "until", "kind", "repeat", "mine", "note", "id"}),
+                        ("life__world", {"op", "path", "step", "program", "arguments", "seconds", "offset", "limit"}),
                         ("life__persona", {"name", "soul", "mode"}),
                         ("life__intend", {"op", "what", "at", "in_minutes", "after_event", "kind", "id"}),
                         ("life__place_policy", {"place", "proactive"}),

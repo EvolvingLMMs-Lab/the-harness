@@ -1,4 +1,4 @@
-"""Regression tests for Calendar.summary() pending approval formatting and multi-day spending."""
+"""Regression tests for Activity.summary() pending approval formatting and multi-day spending."""
 from __future__ import annotations
 
 import os
@@ -89,7 +89,7 @@ class TestCalendarSummaryPendingAndSpend(unittest.TestCase):
             self.assertNotIn("code", pending[0])
 
             # 1. Row with id only (no channel_code / legacy code)
-            digest = lf.calendar.summary(since=base - 3600)
+            digest = lf.activity.summary(since=base - 3600)
             self.assertIn(f"{req_id} push branch to origin", digest["text"])
             self.assertEqual(len(digest["waiting_approval"]), 1)
 
@@ -98,7 +98,7 @@ class TestCalendarSummaryPendingAndSpend(unittest.TestCase):
                 for row in lf.approvals.rows:
                     if row.get("id") == req_id:
                         row["channel_code"] = "A7"
-            digest_ch = lf.calendar.summary(since=base - 3600)
+            digest_ch = lf.activity.summary(since=base - 3600)
             self.assertIn("A7 push branch to origin", digest_ch["text"])
 
             # Release waiting thread cleanly
@@ -123,7 +123,7 @@ class TestCalendarSummaryPendingAndSpend(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-            digest = lf.calendar.summary(since=day1)
+            digest = lf.activity.summary(since=day1)
             self.assertAlmostEqual(digest["spent"], 15.0, places=4)
             self.assertIn("- Spent: $15.00", digest["text"])
         finally:

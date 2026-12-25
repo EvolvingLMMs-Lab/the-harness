@@ -36,6 +36,7 @@ from harness_agent.runtime.life import Life
 from harness_agent.tree.reactions import FAILURE, FORMAT, RUNNING, SUCCESS, Tree
 from harness_agent.memory.state import Identity
 from quota_helper import use
+from world_entries import add
 
 
 def _wait(pred, timeout: float = 10.0):
@@ -1007,7 +1008,7 @@ class AutonomousAgentContractTests(TestCase):
         now = [datetime(2026, 12, 1, 14, 0).timestamp()]
         lf = self._make_life(_StubChat("<done>ok</done>"), clock=lambda: now[0])
         lf.world_model.change(limit=3)
-        lf.calendar.add("Owner sync", "2026-12-01T15:00", until="2026-12-01T16:00", kind="task", by="owner")
+        add(lf, "Owner sync", datetime(2026, 12, 1, 15), until=datetime(2026, 12, 1, 16), kind="task", by="owner")
         lf.intend(MAIN, {"what": "inspect weekend feed", "kind": "idea", "status": "incubating"})
 
         # 1. Normal owner chat is lightweight: NO budget, NO calendar, NO clock, NO wake envelope!

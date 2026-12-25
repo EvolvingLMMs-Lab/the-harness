@@ -259,7 +259,7 @@ class _LifeTreeMixin:
 
     def _rearm_loop(self) -> None:
         """Re-plan the sleeping loop after state changed off the loop thread (a tool call that
-        added an intention or a calendar block, edited the tree). One pending signal covers a burst."""
+        added an intention, edited the tree). One pending signal covers a burst."""
         if self.closing.is_set() or threading.get_ident() == self._loop_thread_ident:
             return
         if self._loop_rearm_pending.is_set():
@@ -353,7 +353,6 @@ class _LifeTreeMixin:
         sources = (
             ("flip", lambda: self._next_flip_due(now, view)),
             ("intention", lambda: self._next_intention_due(now)),
-            ("calendar", lambda: self._next_calendar_due(now)),
             ("cooldown", lambda: self._next_cooldown_due(now)),
             ("day_rollover", lambda: self._next_day_rollover(now)),
             ("feeds", lambda: self._next_feed_due(now)),
@@ -397,36 +396,6 @@ class _LifeTreeMixin:
             if at > now:
                 ats.append(at)
         return min(ats) if ats else None
-
-    def _next_calendar_due(self, now: float) -> float | None:
-        """Next planned-entry start (repeats included) after `now`."""
-        from harness_agent.places import calendar as calendar_module
-
-        cal = getattr(self, "calendar", None)
-        if cal is None:
-            return None
-        lock = getattr(cal, "_lock", None)
-        if lock is not None:
-            with lock:
-                entries = [dict(r) for r in getattr(cal, "entries", ()) or ()]
-        else:
-            entries = [dict(r) for r in getattr(cal, "entries", ()) or ()]
-        found: list[float] = []
-        for row in entries:
-            try:
-                at = float(row["at"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            step = calendar_module._REPEAT_SECONDS.get(row.get("repeat"))
-            if not step:
-                if at > now and not row.get("done"):
-                    found.append(at)
-                continue
-            for _k, occ in calendar_module._occurrences(row, now, now + 2 * step + 86400.0):
-                if occ > now:
-                    found.append(float(occ))
-                    break
-        return min(found) if found else None
 
     def _next_cooldown_due(self, now: float) -> float | None:
         """BT-cooldown releases of suppressed waiting events and tree decorator cooldown expiries."""
@@ -1898,7 +1867,7 @@ class _LifeTreeMixin:
             }
 
     def _record_turn_followup_scheduled(self, chat: str) -> None:
-        """Mark that the current turn in `chat` scheduled an async follow-up (intention or calendar)."""
+        """Mark that the current turn in `chat` scheduled an async follow-up (an intention or a calendar entry)."""
         with self._lock:
             store = getattr(self, "_turn_contract_state", None)
             if isinstance(store, dict) and chat in store:

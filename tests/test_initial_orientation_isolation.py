@@ -42,6 +42,7 @@ from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Life
 from harness_agent.tree.tree_git import BUILTIN_NODE_LABELS, SEED_NODE_NAMES
+from world_entries import add
 
 
 class _ScriptedChat:
@@ -144,7 +145,7 @@ class TestInitialOrientationIsolation(unittest.TestCase):
             )
         )
         life.world_model.change(limit=3)
-        life.calendar.add("Kickoff", "2026-12-07T11:00", until="2026-12-07T12:00", kind="task", by="owner")
+        add(life, "Kickoff", datetime(2026, 12, 7, 11), until=datetime(2026, 12, 7, 12), kind="task", by="owner")
         life.intend(MAIN, {"what": "check project notes", "kind": "idea", "status": "incubating"})
 
         # Seed node & bilingual label SSOT check

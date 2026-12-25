@@ -190,8 +190,8 @@ class TestMemoryFullConsolidationDeadlock(unittest.TestCase):
         used = _store_json_size(ident)
 
         # Record 2 turns so Phase 1 daily REVIEW executes.
-        life.calendar.log(kind="turn", who="owner", title="turn 1", start=now - 600, end=now - 540, chat=MAIN)
-        life.calendar.log(kind="turn", who="owner", title="turn 2", start=now - 300, end=now - 240, chat=MAIN)
+        life.activity.log(kind="turn", who="owner", title="turn 1", start=now - 600, end=now - 540, chat=MAIN)
+        life.activity.log(kind="turn", who="owner", title="turn 2", start=now - 300, end=now - 240, chat=MAIN)
 
         call_order: list[str] = []
 

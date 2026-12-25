@@ -1,6 +1,5 @@
-"""The calendar: entries the owner and it put there wake it when due (a missed one once, for its
-latest time), what happened is on it (who began each turn, the outcome, refusals, asleep), the
-owner removing its plan becomes a private memory, and the morning summary."""
+"""The calendar as it is shown and used: an entry that was asked for in a chat wakes the agent when due (a missed one once, for its
+latest time), what happened is shown with the entries (who began each turn, the outcome, refusals, asleep), and the summary."""
 import os
 import tempfile
 import time
@@ -34,7 +33,8 @@ class CalendarTests(TestCase):
         now = [datetime(2026, 12, 5, 8, 0).timestamp()]
         reminder = "Time for the stand-up notes."
         owner_chat = Recorder([
-            "<python>\nlife.calendar(title='stand-up notes', at='09:00', repeat='daily', kind='reminder')\n</python>",
+            "<python>\nlife.world(op='call', path='/App/calendar', program='create', "
+            "arguments={'text': 'stand-up notes', 'time': '2026-12-05T09:00', 'repeat': 'daily', 'kind': 'reminder'})\n</python>",
             "I'll remind you every day at 9.",
         ])
         life = self.life(owner_chat, lambda: now[0])
@@ -50,20 +50,23 @@ class CalendarTests(TestCase):
         life.model_factory = model_for_turn
         try:
             life.say("main", "remind me every day at 9 am to write the stand-up notes", wait=True)
-            entry, = life.calendar.entries
-            self.assertEqual((entry["by"], entry["repeat"]), ("owner", "daily"))
+            entry, = life.calendar.rows()
+            self.assertEqual((entry["by"], entry["repeat"]), ("agent", "daily"))
             latest = datetime(2026, 12, 8, 9, 0).timestamp()
             resume = latest + 60
-            self.assertEqual([(r["id"], r["due_at"]) for r in life.calendar.peek_due(resume)],
-                             [(entry["id"], latest)])
+
+            def came_of():
+                return next(row.get("completed_at") for row in life.calendar.week()["entries"] if row["id"] == entry["id"] and row["start"] == latest)
 
             with mock.patch.object(life, "wake", wraps=life.wake) as wake:
                 now[0] = resume
                 # The loop sleeps until its next due instant; a jumped test clock has to say so.
                 life.inbox.put(("tick",))
-                wait_for(lambda: entry.get("completed_at"))
-                # Poll again for the same occurrence, including dispatches coalesced in the queue.
-                life._calendar_due(resume)
+                wait_for(came_of)
+                self.assertEqual(life.calendar.find(entry["id"])["done"], latest)
+                # Look again for the same time, including dispatches coalesced in the queue.
+                life.inbox.put(("tick",))
+                wait_for(life.inbox.empty)
                 self.assertEqual(sum(c.kwargs.get("entry") == entry["id"] for c in wake.call_args_list), 1)
             rows = life.chats.read("main")
             self.assertEqual(sum(r["why"].count("on the calendar: stand-up notes")
@@ -73,10 +76,9 @@ class CalendarTests(TestCase):
             life.close()
 
     def test_default_week_ends_at_local_midnight_across_clock_changes(self):
-        from pathlib import Path
         from types import SimpleNamespace
 
-        from harness_agent.places.calendar import Calendar
+        from harness_agent.runtime.life_calendar import LifeCalendar
 
         if not hasattr(time, "tzset"):
             self.skipTest("requires time.tzset")
@@ -84,13 +86,15 @@ class CalendarTests(TestCase):
         with mock.patch.dict(os.environ, {"TZ": "EST5EDT,M3.2.0,M11.1.0"}):
             time.tzset()
             for monday in (datetime(2026, 3, 2), datetime(2026, 10, 26)):
-                with self.subTest(monday=monday), tempfile.TemporaryDirectory() as folder:
-                    life = SimpleNamespace(identity=SimpleNamespace(directory=Path(folder)), chats=mock.Mock(),
-                                           clock=monday.timestamp, paused_own=False)
-                    calendar = Calendar(life)
+                with self.subTest(monday=monday):
                     following = monday + timedelta(days=7)
-                    calendar.add("Sunday", following - timedelta(minutes=30))
-                    calendar.add("Monday", following)
+                    rows = [{"id": title, "title": title, "at": at.timestamp(), "until": None, "kind": "task", "repeat": None, "by": "owner",
+                             "chat": "main", "note": "", "done": None}
+                            for title, at in (("Sunday", following - timedelta(minutes=30)), ("Monday", following))]
+                    life = SimpleNamespace(activity=SimpleNamespace(shown=lambda *a: []), clock=monday.timestamp, paused_own=False,
+                                           _world_onward=None)
+                    calendar = LifeCalendar(life)
+                    calendar._rows = rows
                     week = calendar.week()
                     self.assertEqual(week["start"], monday.timestamp())
                     self.assertEqual(week["end"], following.timestamp())
@@ -106,7 +110,7 @@ class CalendarTests(TestCase):
         chat = Recorder(["hello"])
         life = self.life(chat)
         life.say("main", "hi", wait=True)
-        life.calendar.log(kind="asleep", title="asleep", start=time.time() - 7200, end=time.time() - 3600, who="tree")
+        life.activity.log(kind="asleep", title="asleep", start=time.time() - 7200, end=time.time() - 3600, who="tree")
         week = life.calendar.week()
         kinds = {(e["kind"], e["who"]) for e in week["entries"]}
         self.assertIn(("turn", "owner"), kinds)
@@ -115,22 +119,14 @@ class CalendarTests(TestCase):
         self.assertEqual(turn["outcome"], "done")
         life.close()
 
-    def test_the_owner_removing_its_plan_is_remembered(self):
-        life = self.life(Recorder([]))
-        row = life.calendar.add("tidy the group's links", datetime.now() + timedelta(hours=2), kind="plan", by="agent")
-        life.calendar.remove(row["id"], by="owner")
-        memory = life.identity.memory()["entries"]
-        self.assertTrue(any("tidy the group's links" in e["text"] and e["scope"] == "private" for e in memory.values()))
-        life.close()
-
     def test_on_demand_summary_writes_main_and_dreams(self):
         now = [datetime.now().replace(hour=14, minute=30).timestamp()]
         life = self.life(Recorder([]), lambda: now[0])
-        life.calendar.state.update(summarized=now[0] - 86400)
-        life.calendar.log(kind="turn", who="own", title="fixed the failing test", start=now[0] - 3600,
+        life.activity.state.update(summarized=now[0] - 86400)
+        life.activity.log(kind="turn", who="own", title="fixed the failing test", start=now[0] - 3600,
                           end=now[0] - 3000, outcome="done")
-        # No hardcoded wall-clock cron fires automatically; summary is generated on demand (or via calendar)
-        res = life.calendar.record_summary(now[0])
+        # No hardcoded wall-clock cron fires automatically; summary is generated on demand (or by a skill of the tree)
+        res = life.activity.record_summary(now[0])
         self.assertIn("fixed the failing test (done)", res["text"])
         self.assertIn("Waiting for your approval: nothing", res["text"])
         summaries = [r for r in life.chats.read("main") if r["event"] == "summary"]
@@ -139,40 +135,12 @@ class CalendarTests(TestCase):
         self.assertTrue((life.identity.directory / "DREAMS.md").exists())
         life.close()
 
-    def test_calendar_action_list_returns_upcoming_blocks_with_until(self):
-        now = [datetime(2026, 12, 1, 10, 0).timestamp()]
-        life = self.life(Recorder([]), lambda: now[0])
-        added = life.calendar.add(
-            "Team design review",
-            "2026-12-01T14:00",
-            until="2026-12-01T16:00",
-            kind="task",
-            by="owner",
-        )
-        life.calendar.add(
-            "Explore anime trailer",
-            "2026-12-02T11:00",
-            until="2026-12-02T12:00",
-            kind="plan",
-            by="agent",
-        )
-        listed = life._calendar_action("main", {"op": "list", "days": 7})
-        self.assertIn("now", listed)
-        titles = [e["title"] for e in listed["entries"]]
-        self.assertEqual(titles, ["Team design review", "Explore anime trailer"])
-        first = listed["entries"][0]
-        self.assertEqual(first["id"], added["id"])
-        self.assertEqual(first["start"], "2026-12-01T14:00")
-        self.assertEqual(first["until"], "2026-12-01T16:00")
-        self.assertEqual(first["by"], "owner")
-        life.close()
-
     def test_behavior_tree_reactions_are_excluded_from_calendar_week(self):
         now = [datetime(2026, 12, 1, 10, 0).timestamp()]
         life = self.life(Recorder([]), lambda: now[0])
         # Historical reaction entries in calendar-log.jsonl are filtered out, while asleep remains.
-        life.calendar.log(kind="reaction", title="periodic check", who="tree", start=now[0] - 600, end=now[0] - 590)
-        life.calendar.log(kind="asleep", title="asleep", who="tree", start=now[0] - 3600, end=now[0] - 1800)
+        life.activity.log(kind="reaction", title="periodic check", who="tree", start=now[0] - 600, end=now[0] - 590)
+        life.activity.log(kind="asleep", title="asleep", who="tree", start=now[0] - 3600, end=now[0] - 1800)
         # New BT _answer firings no longer write reaction entries into calendar-log.jsonl.
         life._answer("main", {"node": "demo", "about": "silent trigger", "path": ["root", "demo"], "answer": {}})
         week = life.calendar.week(now[0] - 7200, now[0] + 3600)

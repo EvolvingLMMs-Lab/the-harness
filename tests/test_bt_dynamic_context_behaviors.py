@@ -680,8 +680,8 @@ class BehaviorTreeDynamicContextTests(unittest.TestCase):
             # 2. `dream()` passes `memory`, `scoped_memories`, and `custom_tree` to daily REVIEW,
             #    and runs daily REVIEW strictly BEFORE `consolidate_topology()`.
             now = life.clock()
-            life.calendar.log(kind="turn", who="owner", title="Draft alpha blog", start=now - 120, end=now - 60, chat="priv-chat")
-            life.calendar.log(kind="turn", who="owner", title="Draft beta blog", start=now - 50, end=now - 10, chat="priv-chat")
+            life.activity.log(kind="turn", who="owner", title="Draft alpha blog", start=now - 120, end=now - 60, chat="priv-chat")
+            life.activity.log(kind="turn", who="owner", title="Draft beta blog", start=now - 50, end=now - 10, chat="priv-chat")
 
             dream_calls: list[tuple[str, dict]] = []
 

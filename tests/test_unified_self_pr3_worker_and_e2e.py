@@ -217,7 +217,7 @@ class TestUnifiedSelfPR3WorkerAndE2E(unittest.TestCase):
             ("place_policy", life.place_policy(wchat, {"place": "commons", "proactive": "off"})),
             ("reaction", life.owner_reaction(wchat, {"name": "r1", "when": {"always": True}, "do": {"nothing": True}})),
             ("intend", life.intend(wchat, {"op": "add", "what": "stealth loop"})),
-            ("calendar", life._calendar_action(wchat, {"op": "add", "title": "stealth cal", "at": "12:00"})),
+            ("world", life.world_action(wchat, {"op": "call", "path": "/App/calendar", "program": "create", "arguments": {"text": "stealth", "time": "2030-01-01"}})),
             ("commons", life.commons_action(wchat, {"op": "send", "room": "lounge", "text": "spoofed room msg"})),
             ("app_update", life.app_update(wchat, {"op": "check"})),
             ("contribute", life.contribute(wchat, {"op": "status"})),

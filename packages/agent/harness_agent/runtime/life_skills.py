@@ -1910,7 +1910,7 @@ class _LifeSkillsMixin:
         `action == name` so multidimensional context branches (Action / Place / Time / Selector
         overrides) inject incrementally with per-turn deduplication."""
         if name in ("builtin.summary", "builtin.morning_brief"):
-            self.calendar.record_summary(self.clock())
+            self.activity.record_summary(self.clock())
             return {"end": "done"}
         if name == "builtin.review":
             explicit_chat = (event.get("data") or {}).get("chat") if isinstance(event, dict) else None

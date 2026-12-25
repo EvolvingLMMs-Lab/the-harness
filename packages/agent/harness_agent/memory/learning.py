@@ -3307,7 +3307,7 @@ class Learning:
         # Phase 1: Distill genuinely missing repeated manual work BEFORE memory & topology consolidation
         # so new items are seen by consolidation and daily REVIEW can never clobber consolidated topology.
         if self.mode() in ("on", "review_first", "replay_always") and self.life.proactive_allows("learn"):
-            turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
+            turns = [r for r in self.life.activity.happened(now - 86400, now) if r.get("kind") == "turn"]
             if not self._uses_acp_backend() and len(turns) >= 2:
                 vocab = self.life.compiler.live_vocabulary() if hasattr(self.life, "compiler") else {}
                 wake_summary = (
@@ -3372,7 +3372,7 @@ class Learning:
         ):
             from harness_agent.memory.state import ENTRY_CHARS, HOT_MEMORY_CHARS, compute_hot_view_pressure_detail
 
-            turns = [r for r in self.life.calendar.happened(now - 86400, now) if r.get("kind") == "turn"]
+            turns = [r for r in self.life.activity.happened(now - 86400, now) if r.get("kind") == "turn"]
             active = self.identity._all_entries(archived=False) if hasattr(self.identity, "_all_entries") else []
             hot_active = [r for r in active if r.get("scope", "private") in ("private", "project", "chat")]
             scoped_active = [r for r in active if r.get("scope") == "scoped"]
@@ -3493,7 +3493,7 @@ class Learning:
             result["proposal"] = proposal_result
         if acp_dream_scheduled:
             result["acp_dream_scheduled"] = True
-        summary = self.life.calendar.summary(now - 86400)
+        summary = self.life.activity.summary(now - 86400)
         dreams = self.identity.directory / "DREAMS.md"
         old = dreams.read_text(encoding="utf-8") if dreams.exists() else "# Dreams\n"
         lines = [f"\n## Dreaming {datetime.fromtimestamp(now).date().isoformat()}\n", summary["text"]]

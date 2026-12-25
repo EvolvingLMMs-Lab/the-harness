@@ -14,6 +14,8 @@ from harness.problems import Problem
 from harness.spending import Account
 
 from test_agent_frontends import Base, run
+from test_agent_life import wait_for
+from world_entries import add, change
 
 
 class UsageTests(Base):
@@ -89,12 +91,13 @@ class CalendarTests(Base):
         with self.assertRaises(Problem) as refused:
             agent.calendar_update(entry, title="Half applied", until="2030-03-05T09:00")
         self.assertEqual(refused.exception.code, "calendar_time")
-        self.assertEqual(life.calendar._find(entry)["title"], "Call Lin and Bo")
+        self.assertEqual(life.calendar.find(entry)["title"], "Call Lin and Bo")
         self.assertEqual(agent.calendar_update(entry, until=None)["result"]["until"], None)
         agent.calendar_remove(entry)
         self.assertEqual(agent.calendar("2030-03-05T00:00", "2030-03-06T00:00")["entries"], [])
         back = agent.calendar_restore()["result"]
-        self.assertEqual((back["id"], back["title"]), (entry, "Call Lin and Bo"))
+        self.assertEqual(back["title"], "Call Lin and Bo")
+        entry = back["id"]
         with self.assertRaises(Problem) as nothing:
             agent.calendar_restore()
         self.assertEqual(nothing.exception.code, "calendar_gone")
@@ -113,25 +116,25 @@ class CalendarTests(Base):
         woken = []
         life.wake = lambda chat, why, **more: woken.append(why)
         # Added in the past; moved into the past; and one that comes due as usual.
-        past = life.calendar.add("Yesterday's call", now - 86400)
-        moved = life.calendar.add("Was tomorrow", now + 86400)
-        life.calendar.update(moved["id"], at=now - 3600)
-        soon = life.calendar.add("In a moment", now + 0.2)
-        daily = life.calendar.add("Every morning", now - 3 * 86400 - 60, repeat="daily")
-        clock.sleep(0.3)
-        life._calendar_due(clock.time())
-        self.assertEqual(woken, ["on the calendar: In a moment"])
+        past = add(life, "Yesterday's call", now - 86400)
+        moved = add(life, "Was tomorrow", now + 86400)
+        change(life, moved["id"], time=now - 3600)
+        daily = add(life, "Every morning", now - 3 * 86400 - 60, repeat="daily")
+        soon = add(life, "In a moment", clock.time() + 0.5)
+        wait_for(lambda: "on the calendar: In a moment" in woken)
+        self.assertEqual([why for why in woken if "calendar" in why], ["on the calendar: In a moment"])
         listed = {row["id"]: row for row in life.calendar.week(now - 2 * 86400, now + 86400)["entries"] if row.get("planned")}
         self.assertEqual((listed[past["id"]]["outcome"], listed[moved["id"]]["missed"], listed[soon["id"]]["missed"]),
                          ("missed", True, False))
         # Of a repeating entry the times before it was put there are missed; the next one comes due.
         self.assertTrue(all(row["missed"] for row in life.calendar.week(now - 4 * 86400, now)["entries"]
                             if row["id"] == daily["id"]))
-        life._calendar_due(now + 86400)
-        self.assertEqual(woken[-1], "on the calendar: Every morning")
+        life.clock = life.world._clock = lambda: clock.time() + 86400
+        life._rearm_loop()
+        wait_for(lambda: "on the calendar: Every morning" in woken)
         # Moved back into the future, it is no longer missed.
-        life.calendar.update(past["id"], at=now + 7200)
-        self.assertNotIn("missed", life.calendar._find(past["id"]))
+        change(life, past["id"], time=now + 86400 + 7200)
+        self.assertNotIn("missed", life.calendar.find(past["id"]))
         # Searched by its words, without reading a year: a repeating entry is one row.
         found = self.host.get("/api/agent/calendar?identity=default&q=MORNING")["entries"]
         self.assertEqual([(row["id"], row["repeat"]) for row in found], [(daily["id"], "daily")])
@@ -139,10 +142,10 @@ class CalendarTests(Base):
 
     def test_what_it_planned_itself_and_the_owner_removed_is_remembered_until_it_is_put_back(self):
         life = self.life()
-        row = life.calendar.add("Practise the form", "2030-03-04T09:00", by="agent", kind="plan")
-        life.calendar.remove(row["id"])
+        row = add(life, "Practise the form", "2030-03-04T09:00", by="agent", kind="plan")
+        self.host.post("/api/agent/calendar", {"action": "remove", "id": row["id"]})
         self.assertIn("calendar: Practise the form", life.identity.memory()["entries"])
-        life.calendar.restore(row["id"])
+        self.host.post("/api/agent/calendar", {"action": "restore", "id": row["id"]})
         self.assertNotIn("calendar: Practise the form", life.identity.memory()["entries"])
 
 

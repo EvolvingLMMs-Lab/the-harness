@@ -100,7 +100,7 @@ class TestBtActionBeforeReply(unittest.TestCase):
                             f"expected single BT injection for {type(run_stub).__name__}/{act_name}",
                         )
                         self.assertIn("life__intend(in_minutes=0", dyn)
-                        self.assertIn("life__calendar", dyn)
+                        self.assertIn("/App/calendar", dyn)
                     finally:
                         sess._current_action = None
 

@@ -63,7 +63,6 @@ WORKER_IDENTITY_WRITE_TOOLS: frozenset[str] = frozenset({
     "place_policy",
     "reaction",
     "intend",
-    "calendar",
     "commons",
     "app_update",
     "contribute",
