@@ -65,7 +65,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     }),
     "safety": frozenset({"approvals", "keys", "contribute", "novelty"}),
     "world": frozenset({"objects", "backends", "programs", "events", "sandbox"}),
-    "app": frozenset({"storage", "component", "exchange", "initial_state", "chat", "calendar"}),
+    "app": frozenset({"storage", "component", "exchange", "initial_state", "chat", "calendar", "showcase"}),
     "identity": frozenset({"presets", "cards", "take", "commands", "titles", "optimize"}),
 }
 
