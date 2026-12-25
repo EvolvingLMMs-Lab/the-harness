@@ -28,6 +28,10 @@ by name and imports no package itself. A host module may define:
     blank_complete(config, *, system_prompt, prompt, timeout) -> str
                                       zero-context, zero-tool single-turn completion on an ACP
                                       agent for isolated blank-model maintenance (backend parity)
+    complete_with_tool(chat, tools, *, prompt, world_model, on_begin, charge) -> str
+                                      one prompt to the ACP agent that `chat` (an AgentChoice) names, in a session of
+                                      its own whose only tools are `tools` ({name: function}), as one execution of the
+                                      model of a world (the agent package's world.Model)
     agents() -> list                  the external agents it knows ({id, name, kind, installed, ...})
     agent_ready(name, log)            have the ACP agent "acp:<id>" installed (onboarding.py); a
                                       ValueError says what is missing

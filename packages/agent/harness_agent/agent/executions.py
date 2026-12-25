@@ -74,8 +74,14 @@ class AgentExecutions:
         """No step follows any more in this opening of the world. A model that is executing is stopped."""
         self._closed = True
         for wake in self.wakes:
-            if wake.model_execution is not None and wake.execution.world.model is not None:
-                wake.execution.world.model.stop(wake.model_execution)
+            self.stop(wake)
+
+    @staticmethod
+    def stop(wake: Wake) -> None:
+        """Stop a wake, whether the model is executing or a call is being made: that call is brought to its end, and nothing follows."""
+        wake.stopping = "stopped"  # before the execution is read: one that begins now sees it
+        if wake.model_execution is not None and wake.execution.world.model is not None:
+            wake.execution.world.model.stop(wake.model_execution)
 
     @property
     def wakes(self) -> list[Wake]:
@@ -273,44 +279,69 @@ class AgentExecutions:
 
     def _ask_and_call(self, wake: Wake, known: threading.Event) -> tuple[str, str | None]:
         """Give the model the context and make the calls it asks for, again and again. Gives how it ended, and why."""
+        begun: list[ModelExecution] = []
+
         def on_begin(execution: ModelExecution) -> None:
+            stop = wake.to_stop()
             wake.model_execution, wake.begun = execution, True
+            begun.append(execution)
             known.set()
+            if stop or wake.stopping:  # it was to stop just before this one began
+                wake.stopping = stop or wake.stopping
+                wake.execution.world.model.stop(execution)
 
-        number = wake.execution.number
-        while True:
-            wake.model_execution = None
-            try:
-                reply = self._ask(wake.execution.content()[CONTEXTS][str(number)], on_begin=on_begin)
-            except BaseException as err:  # an execution that is stopped raises what is no `Exception`
-                execution, reason = wake.model_execution, f"{type(err).__name__}: {err}"
-                if execution is not None and execution.stopped:
-                    return STOPPED, execution.stopped
-                return (FAILED if wake.begun else NOT_BEGUN), reason
-            if self._closed:
-                return INTERRUPTED, None
-            if wake.model_execution is None:
-                return (FAILED if wake.begun else NOT_BEGUN), "the execution of the model did not begin at the model of the world"
-            if wake.model_execution.stopped:
-                return STOPPED, wake.model_execution.stopped
-            if not reply.calls:
-                return DONE, None
-            for call in reply.calls:
-                path = _whole_path(wake.execution, call.get("path") if isinstance(call, Mapping) else None)  # the call can move the Agent
-                entry = self._call_for_model(wake, call)
+        def call(asked: Any) -> dict[str, Any]:
+            return self._make(wake, asked)
+
+        try:
+            while True:
+                begun.clear()
+                if why := wake.to_stop():
+                    return STOPPED, why
                 try:
-                    wake.execution.revise(lambda content, entry=entry: context.add(content, number, entry))
-                except WorldError as err:  # it is more than a content can hold
-                    entry = {name: entry[name] for name in ("from", "path", "program")} | {"arguments": {}, "failed": f"it was called, but: {err}"}
-                    wake.execution.revise(lambda content, entry=entry: context.add(content, number, entry))
-                wake.calls.append(entry)
-                wake.made.append({name: value for name, value in entry.items() if name != "from"} | {"path": path})
+                    reply = self._ask(wake.execution.content()[CONTEXTS][str(wake.execution.number)], on_begin=on_begin, call=call)
+                except BaseException as err:  # an execution that is stopped raises what is no `Exception`
+                    if why := wake.to_stop():
+                        return STOPPED, why
+                    return (FAILED if wake.begun else NOT_BEGUN), f"{type(err).__name__}: {err}"
+                if self._closed:
+                    return INTERRUPTED, None
+                if not begun:
+                    return (FAILED if wake.begun else NOT_BEGUN), "the execution of the model did not begin at the model of the world"
+                if not reply.calls and not wake.to_stop():
+                    return DONE, None
+                for asked in reply.calls:
+                    if wake.to_stop():
+                        break
+                    call(asked)
+        finally:
+            with wake.calling:  # one that is being made is brought to its end
+                wake.over = True
 
-    @staticmethod
-    def _call_for_model(wake: Wake, call: Any) -> dict[str, Any]:
-        """Make one call the model asks for. Gives the entry of the context."""
+    def _make(self, wake: Wake, call: Any) -> dict[str, Any]:
+        """Make one call the model asks for and write it, with what came of it, to the context. Gives what was written."""
         call = call if isinstance(call, Mapping) else {}
         asked = {name: call.get(name) for name in ("path", "program")} | {"arguments": call.get("arguments") or {}}
+        with wake.calling:
+            why = ("the model did not begin" if not wake.begun else "the wake is over" if wake.over or self._closed
+                   else f"the wake is to stop: {wake.to_stop()}" if wake.to_stop() else "")
+            if why:
+                return context.of_call(asked, failed=f"nothing was called, {why}")
+            path = _whole_path(wake.execution, asked["path"])  # before the call: it can move the Agent
+            entry = context.of_call(asked, failed=str(call["failed"])) if "failed" in call else self._call_for_model(wake, asked)
+            number = wake.execution.number
+            try:
+                wake.execution.revise(lambda content: context.add(content, number, entry))
+            except WorldError as err:  # it is more than a content can hold
+                entry = context.of_call({name: asked[name] for name in ("path", "program")} | {"arguments": {}}, failed=f"it was called, but: {err}")
+                wake.execution.revise(lambda content: context.add(content, number, entry))
+            wake.calls.append(entry)
+            wake.made.append({name: value for name, value in entry.items() if name != "from"} | {"path": path})
+            return entry
+
+    @staticmethod
+    def _call_for_model(wake: Wake, asked: dict[str, Any]) -> dict[str, Any]:
+        """Call what the model asks for. Gives the entry of the context."""
         try:
             path = _from_here(wake.execution, asked["path"])
             if asked["program"] in nodes.STEPS and wake.execution.id(path) == wake.execution.object.id:

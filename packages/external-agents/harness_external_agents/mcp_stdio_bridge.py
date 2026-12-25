@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+TIMEOUT = float(os.environ.get("HARNESS_BRIDGE_TIMEOUT", "").strip() or 300) or None  # seconds of one call; 0: none
 
 
 def _load_endpoint(bridge_file: str, fallback_url: str, fallback_token: str) -> tuple[str, str]:
@@ -47,7 +48,7 @@ def _rpc(url: str, token: str, payload: dict) -> dict:
     )
     # Bypass any system HTTP(S) proxy for local 127.0.0.1 loopback calls.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=300) as resp:
+    with opener.open(req, timeout=TIMEOUT) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

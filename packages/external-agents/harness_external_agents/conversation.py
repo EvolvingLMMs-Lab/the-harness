@@ -21,6 +21,8 @@ Standard library only.
 from __future__ import annotations
 
 from base64 import b64encode
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 import json
 import mimetypes
 import os
@@ -30,11 +32,10 @@ import re
 import tempfile
 import threading
 import time
-import tomllib
 from types import SimpleNamespace
 from typing import Any
 
-from harness.sdk import SpendingLimit, Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
+from harness.sdk import Preempted, SpendingLimit, Trace, approval, atomic_write, may_be_silent_done_prefix, parse_silent_done, strip_clock_header
 
 from .acp import AUTH_REQUIRED, AcpError, explicit_acp_mcp_server, format_acp_notice, is_acp_host_bridge_tool
 from .acp_runtime import (
@@ -46,6 +47,7 @@ from .acp_runtime import (
     configure_session,
     extract_context_window,
     extract_model_and_effort,
+    is_claude_agent,
     merge_session_meta,
     resume_method,
     system_prompt_channel,
@@ -58,9 +60,9 @@ from .codex_config import (
     effective_codex_project_doc_max_bytes,
     is_codex_agent,
     resolve_codex_binary_path,
-    resolve_codex_home,
     resolve_harness_instructions_max_bytes,
 )
+from .restricted import check_own_tools, one_tool_launch, restricted_launch
 from .tool_bridge import (
     ConnectorBridgeServer,
     HostToolServer,
@@ -146,30 +148,6 @@ MAX_INLINE_ATTACHMENT_BYTES = 4 * 1024 * 1024
 # Select the strictest non-plan asking/read-only mode advertised by the ACP adapter
 # (`read-only` on Codex ACP, `ask` where offered, `default` on AGY & Claude Code ACP).
 RESTRICTED_MODES = ("read-only", "readonly", "ask", "default")
-_DANGEROUS_SKIP_FLAGS = frozenset({
-    "--dangerously-skip-permissions",
-    "--dangerously-bypass-approvals-and-sandbox",
-    "--yolo",
-})
-_CODEX_RESTRICTED_STRIP_KEYS = (
-    "mcp_servers",
-    "apps",
-    "plugins",
-    "approval_policy",
-    "sandbox_mode",
-    "sandbox_workspace_write",
-    "web_search",
-    "projects",
-    "shell_environment_policy",
-    "default_permissions",
-    "permissions",
-)
-_CODEX_RESTRICTED_DISABLED_FEATURES = (
-    "apps",
-    "plugins",
-    "shell_tool",
-    "unified_exec",
-)
 # Host bridge tools allowed during non-owner (`authority == "other"`) shared-space turns.
 # Each enforces its own non-owner / chat-scoped boundaries inside the host (e.g. chat-only
 # memory, no room creation, in-chat verbs only). Privileged host tools (place_policy,
@@ -1555,195 +1533,14 @@ class AcpConversationRun:
             return f"{base}:{suffix}" if base else suffix
         return base
 
-    def _prepare_restricted_codex_launch(
-        self, argv: list[str], env: dict[str, str]
-    ) -> tuple[list[str], dict[str, str]]:
-        """Isolate Codex ACP from user-global `[mcp_servers.*]`, `[apps.*]`, and `[plugins.*]`
-        in shared/restricted sessions without breaking user authentication.
-
-        - When file-based `auth.json` or an API key env var is available (or no user `~/.codex`
-          exists yet), builds a private per-session `CODEX_HOME` under `self.directory` with a
-          sanitized `config.toml` (stripping external MCP/apps/plugins and preserving safe model
-          preferences) and an owner-only copy of `auth.json` removed on teardown.
-        - When only an OS-keyring login exists (which hashes canonical `CODEX_HOME`), keeps
-          `CODEX_HOME` intact and injects `CODEX_CONFIG` JSON (plus `-c` flags for native
-          `codex`/`codex-acp` executables) to disable external MCP servers, apps, and plugins.
-        """
-        from harness.sdk import toml_dumps as dump_toml
-
-        source_home = resolve_codex_home(env)
-        budget_target = resolve_harness_instructions_max_bytes(self.config)
-
-        src_auth = source_home / "auth.json"
-        has_file_auth = src_auth.is_file()
-        has_api_key = bool(env.get("OPENAI_API_KEY") or env.get("CODEX_API_KEY"))
-        can_isolate_home = has_file_auth or has_api_key or not source_home.exists()
-
-        if can_isolate_home:
-            isolated_home = self.directory / "restricted-codex-home"
-            isolated_home.mkdir(parents=True, exist_ok=True)
-            data: dict[str, Any] = {}
-            src_cfg = source_home / "config.toml"
-            if src_cfg.is_file():
-                try:
-                    parsed = tomllib.loads(src_cfg.read_text(encoding="utf-8"))
-                    if isinstance(parsed, dict):
-                        data = dict(parsed)
-                except (OSError, tomllib.TOMLDecodeError):
-                    data = {}
-            for key in _CODEX_RESTRICTED_STRIP_KEYS:
-                data.pop(key, None)
-            profiles = data.get("profiles")
-            if isinstance(profiles, dict):
-                clean_profiles: dict[str, Any] = {}
-                for pname, pval in profiles.items():
-                    if isinstance(pval, dict):
-                        clean_p = dict(pval)
-                        for key in _CODEX_RESTRICTED_STRIP_KEYS:
-                            clean_p.pop(key, None)
-                        p_features = clean_p.get("features")
-                        if isinstance(p_features, dict):
-                            clean_pf = dict(p_features)
-                            for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
-                                clean_pf[feat] = False
-                            clean_p["features"] = clean_pf
-                        clean_profiles[pname] = clean_p
-                    else:
-                        clean_profiles[pname] = pval
-                data["profiles"] = clean_profiles
-            data["mcp_servers"] = {}
-            data["sandbox_mode"] = "read-only"
-            data["approval_policy"] = "on-request"
-            data["web_search"] = "disabled"
-            features = dict(data.get("features") or {}) if isinstance(data.get("features"), dict) else {}
-            for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
-                features[feat] = False
-            data["features"] = features
-            if has_file_auth:
-                data["cli_auth_credentials_store"] = "file"
-            doc_override = effective_codex_project_doc_max_bytes(budget_target, env=env, toml_data=data)
-            if doc_override is not None:
-                data["project_doc_max_bytes"] = doc_override
-            atomic_write(
-                isolated_home / "config.toml",
-                dump_toml(data, comment="Harness restricted shared-room Codex config"),
-                private=True,
-            )
-            if has_file_auth:
-                auth_dst = isolated_home / "auth.json"
-                try:
-                    atomic_write(auth_dst, src_auth.read_text(encoding="utf-8"), private=True)
-                    self._restricted_codex_auth_path = auth_dst
-                except OSError:
-                    pass
-            env["CODEX_HOME"] = str(isolated_home)
-            return argv, env
-
-        # Keyring-only fallback: preserve CODEX_HOME so OS credential vault hash still matches.
-        merged_cfg: dict[str, Any] = {}
-        raw_existing = env.get("CODEX_CONFIG")
-        if isinstance(raw_existing, str) and raw_existing.strip():
-            try:
-                parsed_cfg = json.loads(raw_existing)
-                if isinstance(parsed_cfg, dict):
-                    merged_cfg = dict(parsed_cfg)
-            except ValueError:
-                pass
-        merged_cfg["mcp_servers"] = {}
-        merged_cfg["sandbox_mode"] = "read-only"
-        merged_cfg["approval_policy"] = "on-request"
-        merged_cfg["web_search"] = "disabled"
-        cfg_features = dict(merged_cfg.get("features") or {}) if isinstance(merged_cfg.get("features"), dict) else {}
-        for feat in _CODEX_RESTRICTED_DISABLED_FEATURES:
-            cfg_features[feat] = False
-        merged_cfg["features"] = cfg_features
-        doc_override = effective_codex_project_doc_max_bytes(budget_target, env=env)
-        if doc_override is not None:
-            merged_cfg["project_doc_max_bytes"] = doc_override
-        env["CODEX_CONFIG"] = json.dumps(merged_cfg, ensure_ascii=False)
-
-        exe_stem = Path(argv[0]).stem.lower() if argv else ""
-        if exe_stem.startswith("codex"):
-            argv = [
-                *argv,
-                "-c", "mcp_servers={}",
-                "-c", 'sandbox_mode="read-only"',
-                "-c", 'approval_policy="on-request"',
-                "-c", 'web_search="disabled"',
-                "-c", "features.apps=false",
-                "-c", "features.plugins=false",
-                "-c", "features.shell_tool=false",
-                "-c", "features.unified_exec=false",
-                *(["-c", f"project_doc_max_bytes={doc_override}"] if doc_override is not None else []),
-            ]
-        return argv, env
-
-    def _prepare_restricted_opencode_env(self, env: dict[str, str]) -> dict[str, str]:
-        """Disable user-configured OpenCode MCP servers via `OPENCODE_CONFIG_CONTENT`."""
-        xdg = env.get("XDG_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")
-        if xdg:
-            cfg_dir = Path(xdg).expanduser() / "opencode"
-        else:
-            home_dir = env.get("HOME") or env.get("USERPROFILE") or str(Path.home())
-            cfg_dir = Path(home_dir) / ".config" / "opencode"
-        disabled_mcp: dict[str, dict[str, bool]] = {}
-        for filename in ("opencode.json", "opencode.jsonc"):
-            cfg_path = cfg_dir / filename
-            if not cfg_path.is_file():
-                continue
-            try:
-                parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
-                mcp_block = parsed.get("mcp") if isinstance(parsed, dict) else None
-                if isinstance(mcp_block, dict):
-                    for server_name in mcp_block:
-                        if isinstance(server_name, str) and server_name:
-                            disabled_mcp[server_name] = {"enabled": False}
-            except (OSError, ValueError):
-                pass
-        merged: dict[str, Any] = {}
-        raw_existing = env.get("OPENCODE_CONFIG_CONTENT")
-        if isinstance(raw_existing, str) and raw_existing.strip():
-            try:
-                parsed_existing = json.loads(raw_existing)
-                if isinstance(parsed_existing, dict):
-                    merged = dict(parsed_existing)
-            except ValueError:
-                pass
-        existing_mcp = dict(merged.get("mcp") or {}) if isinstance(merged.get("mcp"), dict) else {}
-        existing_mcp.update(disabled_mcp)
-        merged["mcp"] = existing_mcp
-        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(merged, ensure_ascii=False)
-        return env
-
     def _prepare_restricted_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
-        """Return `(argv, environment)` for spawning the ACP peer, stripping user-global /
-        external-account MCP servers and locking down built-in execution/sandbox flags when
+        """Return `(argv, environment)` for spawning the ACP peer, locked down (`restricted.restricted_launch`) when
         running in a shared room or `authority == 'other'`."""
-        argv = list(self.argv)
         if not self._is_restricted_session():
-            return argv, (dict(self.environment) if self.environment is not None else None)
-        argv = [part for part in argv if str(part).strip().lower() not in _DANGEROUS_SKIP_FLAGS]
-        agent_low = str(self.agent or "").lower()
-        env = dict(self.environment) if self.environment is not None else dict(os.environ)
-        if "claude" in agent_low:
-            env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
-            return argv, env
-        if "codex" in agent_low:
-            return self._prepare_restricted_codex_launch(argv, env)
-        if "agy" in agent_low or "antigravity" in agent_low:
-            if any(Path(part).stem.lower() == "agy" for part in argv[:2]):
-                if "--sandbox" not in argv:
-                    argv = [*argv, "--sandbox"]
-                if not any(part.startswith("--include-default-customizations") for part in argv):
-                    argv = [*argv, "--include-default-customizations=false"]
-            return argv, env
-        if "gemini" in agent_low:
-            if any("gemini" in Path(part).name.lower() for part in argv[:2]) and "--allowed-mcp-server-names" not in argv:
-                argv = [*argv, "--allowed-mcp-server-names", "harness-host"]
-            return argv, env
-        if "opencode" in agent_low:
-            return argv, self._prepare_restricted_opencode_env(env)
-        return argv, (dict(self.environment) if self.environment is not None else None)
+            return list(self.argv), (dict(self.environment) if self.environment is not None else None)
+        argv, env, self._restricted_codex_auth_path = restricted_launch(
+            self.agent, self.argv, self.environment, self.directory / "restricted-codex-home", config=self.config)
+        return argv, env
 
     def _prepare_peer_launch(self) -> tuple[list[str], dict[str, str] | None]:
         """Return `(argv, environment)` for spawning the ACP peer, applying restricted-room
@@ -3521,3 +3318,133 @@ def blank_complete_acp(
                     shared.unregister(sid, close_remote=True)
                 except Exception:
                     pass
+
+
+# Seconds for an agent to say that a prompt it was told to cancel is over. Then its process is ended.
+CANCEL_SECONDS = 8.0
+
+
+class _OneToolCollector(_BlankAcpCollector):
+    """The handler of a session whose only tool needs no permission: whatever asks for one is told no, and the prompt goes on."""
+
+    def on_acp_permission(self, identifier, params: dict) -> None:
+        no = next((row.get("optionId") for row in params.get("options") or () if row.get("kind") == "reject_once"), None)
+        try:
+            self._shared.reply(identifier, result={"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}})
+        except Exception:
+            pass
+
+
+def complete_acp_with_tool(
+    chat: Any,
+    tools: dict[str, Callable[..., str]],
+    launch: Callable[[], tuple[list[str], dict[str, str] | None, str | None]],
+    *,
+    prompt: Sequence[str],
+    world_model: Any,
+    on_begin: Callable[[Any], Any],
+    charge: Callable[[Any, dict], Any] | None = None,
+    peer_pool: SharedPeerPool | None = None,
+) -> str:
+    """One prompt in a session of its own to an agent whose only `tools` are these, which it uses while it executes. Gives what
+    it says.
+
+    `chat` names it (`agent`, `model`, `reasoning_effort`; an AgentChoice). It is told `prompt`, a block of text each, and nothing
+    else of the product or its user. ValueError if its own tools cannot be turned off (`restricted.OWN_TOOLS`).
+
+    It is one execution of the model of a world: SpendingLimit when that may not begin, or the quota runs out meanwhile,
+    Preempted when it is stopped, each once the agent has said that it is over. `on_begin(execution)` is called before anything that
+    takes long: only then `launch()` gives the command, the environment and the way to sign in, and the process starts.
+    `charge(chat, usage)` is given what it used, once, if the agent was asked. There is no limit of time."""
+    agent, model = str(chat.agent), chat.model if chat.model and chat.model != "default" else None
+    check_own_tools(agent)
+    execution = _begin_execution(world_model, chat, agent, chat.model)
+    used: dict[str, Any] = {"cost_usd": 0.0}
+    asked = False
+    began = time.monotonic()
+
+    def go_on(report: bool = False) -> None:
+        """Raise if it is to stop."""
+        if report:
+            world_model.report(execution, {**used, "seconds": time.monotonic() - began})
+        if execution.stopped:
+            raise SpendingLimit() if execution.stopped in ("quota", "paused") else Preempted()
+
+    try:
+        on_begin(execution)
+        with ExitStack() as after:
+            folder = Path(after.enter_context(tempfile.TemporaryDirectory(prefix="harness-one-tool-", ignore_cleanup_errors=True)))
+            (folder / "cwd").mkdir()
+            go_on()
+            argv, environment, auth_method = launch()
+            argv, environment, credentials = one_tool_launch(agent, argv, environment, folder / "home")
+            if credentials is not None:
+                after.callback(credentials.unlink, missing_ok=True)
+            environment = apply_claude_model_env(agent, environment, model)
+            pool = peer_pool if peer_pool is not None else PEERS
+            shared = pool.borrow(agent, argv, environment, auth_method, scope_key="one_tool")
+            keep = False
+            after.callback(lambda: pool.give_back(shared, keep=keep))
+            peer = shared.ensure_peer()
+            go_on()
+            server = HostToolServer(tools)
+            after.callback(server.close)
+            meta = session_meta(agent, list(tools), restrict_builtin_tools=True)
+            if is_claude_agent(agent):
+                # The option of the Agent SDK for `--no-session-persistence`; its adapter hands it on.
+                meta = merge_session_meta(meta, {"claudeCode": {"options": {"persistSession": False}}})
+            opening = peer.request("session/new", {"cwd": str(folder / "cwd"), "mcpServers": [server.mcp_server_spec(timeout=0)], "_meta": meta})
+            while not opening.done():
+                go_on()
+                time.sleep(0.02)
+            session = opening.result()
+            sid = str(session["sessionId"])
+            collector = _OneToolCollector(shared)
+            shared.register(sid, collector)
+            after.callback(shared.unregister, sid, close_remote=True)
+            configure_session(peer, sid, session, agent=agent, model=model,
+                              effort=chat.reasoning_effort if chat.reasoning_effort != "default" else None,
+                              model_options=getattr(chat, "model_options", None), asking_modes=RESTRICTED_MODES)
+            go_on()
+            answering = peer.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text} for text in prompt]})
+            asked, used, reported, cancelled, chunks = True, {}, time.monotonic(), None, []
+            while not answering.done() or not collector._updates.empty():
+                now = time.monotonic()
+                if report := now - reported >= REPORT_SECONDS:
+                    reported = now
+                try:
+                    go_on(report)
+                except (SpendingLimit, Preempted):
+                    if cancelled is None:
+                        cancelled = now
+                        peer.notify("session/cancel", {"sessionId": sid})
+                    elif now - cancelled >= CANCEL_SECONDS:
+                        pool.release(shared, close=True)
+                        raise
+                try:
+                    update = collector._updates.get(timeout=0.05)
+                except Empty:
+                    continue
+                if update.get("sessionUpdate") == "agent_message_chunk":
+                    chunks.append(str((update.get("content") or {}).get("text") or ""))
+                amount = update.get("cost") or {}
+                if update.get("sessionUpdate") == "usage_update" and amount.get("currency") == "USD" and amount.get("amount"):
+                    used["cost_usd"], reported = float(amount["amount"]), 0.0
+            try:
+                answer = answering.result()
+            except AcpError:
+                if not used:  # a provider that refuses uses nothing
+                    asked, used = False, {"cost_usd": 0.0}
+                raise
+            used.update(_prompt_tokens(answer))
+            # A process keeps nothing of a session that was closed. Codex writes it to its home, which is only for this one.
+            keep = is_claude_agent(agent) and (shared.capabilities.get("sessionCapabilities") or {}).get("close") is not None
+            go_on()
+            if answer.get("stopReason") == "cancelled":
+                raise RuntimeError(f"{agent} cancelled the prompt itself")
+            return "".join(chunks).strip()
+    finally:
+        used["seconds"] = time.monotonic() - began
+        world_model.report(execution, used, finished=True)
+        if asked and charge is not None:
+            charge(chat, used)
