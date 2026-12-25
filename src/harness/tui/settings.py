@@ -115,16 +115,12 @@ def identity_model_label(row: dict, lang: str = "en") -> str:
 
 
 def identity_summary(row: dict, lang: str = "en") -> str:
-    """Unified identity summary matching the desktop switcher: places count · today's spend.
-    Omits today's spend when dollar cost/budget tracking is unavailable (e.g. ACP agents)."""
-    places = int(row.get("places_count") or 0)
-    places_text = f"{places} 个环境" if lang == "zh" else f"{places} place{'' if places == 1 else 's'}"
+    """What an identity spent today; "" when it is not paid for in dollars (e.g. ACP agents)."""
     if row.get("budget_available") is False or row.get("today_cost_usd") is None:
-        return places_text
+        return ""
     cost = float(row.get("today_cost_usd") or 0.0)
     cost_str = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
-    cost_text = f"{cost_str} 今天" if lang == "zh" else f"{cost_str} today"
-    return f"{places_text} · {cost_text}"
+    return f"{cost_str} 今天" if lang == "zh" else f"{cost_str} today"
 
 
 def described() -> dict:
@@ -605,7 +601,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
             continue
         if picked.get("_action") == "switch_identity":
             id_lines = [
-                f"{'●' if i.get('id') == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {identity_summary(i, lang)}"
+                f"{'●' if i.get('id') == active_identity else ' '} {i['id']:<18} {str(i.get('name') or i['id'])[:22]:<22} {identity_summary(i, lang)}".rstrip()
                 for i in identities
             ]
             idx = await views.choose(

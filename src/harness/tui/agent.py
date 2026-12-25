@@ -6,7 +6,9 @@ the session host), so the terminal shows the same ones as the app, the command l
                      on for it. What came in its other conversations is told in "notice" records.
                      What goes on is told in records of their own: "live_now" (what it does now),
                      "waiting_now" (the messages that wait until it goes on), "agent_state" and
-                     "meta_now" (the model).
+                     "meta_now" (the model). With `about`, the path of a workspace, it is the
+                     window of that one: the messages of the main conversation about it and, in
+                     "command" records, what was executed there; what is said is about it.
     lines(record)    a record as styled lines
     details(records) the records in full, for the transcript viewer
 
@@ -30,12 +32,16 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from ..core.http import Preempted, RequestCancellation, open_url, read_sse
+from .. import workspaces
 from ..problems import Problem
 
 MAIN = "main"
 NOT_SENT = "not sent"
 # How many records of its history a conversation shows when it is opened.
 HISTORY = 40
+# How many commands of a workspace, and how many lines of an output are shown among the messages.
+COMMANDS = 20
+OUTPUT_LINES = 6
 # Seconds between two reads of the conversation where its stream cannot be followed: POLL when
 # nothing happens, FAST while it works.
 POLL = 0.5
@@ -78,8 +84,10 @@ class AgentChat:
     directory = None
     session = None
 
-    def __init__(self, host, identity: dict, chat: str = MAIN, title: str | None = None):
-        self.host, self.identity, self.chat = host, identity, chat
+    def __init__(self, host, identity: dict, chat: str = MAIN, title: str | None = None, about: str | None = None):
+        self.host, self.identity, self.chat, self.about = host, identity, chat, about
+        self.at = {"chat": chat, **({"about": about} if about else {})}  # which messages, as the routes take it
+        self.commands = {}  # of the workspace: the state of each command that was shown, by its number
         self.client = Client(host, identity["id"])
         self.title = title or ("Main conversation" if chat == MAIN else chat)
         self.model = None
@@ -106,7 +114,7 @@ class AgentChat:
         if not isinstance(meta, dict):
             return False
         options = meta.get("model_options")
-        now = (str(meta.get("title") or self.title), meta.get("model"), meta.get("effort"),
+        now = (str(not self.about and meta.get("title") or self.title), meta.get("model"), meta.get("effort"),
                dict(options) if isinstance(options, dict) and options else None)
         changed = now != (self.title, self.model, self.effort, self.model_options)
         self.title, self.model, self.effort, self.model_options = now
@@ -119,13 +127,14 @@ class AgentChat:
         """Its last HISTORY records, then what comes, as the host streams it (read again and
         again where the host cannot be streamed from). What is new elsewhere is looked at
         every LOOK seconds."""
-        answer = self.client.get("chat", chat=self.chat, limit=HISTORY)
+        answer = self.client.get("chat", **self.at, limit=HISTORY)
         rows = answer["records"]
         cursor = [max(int(answer.get("newest_seq") or 0), max((int(row.get("seq") or 0) for row in rows), default=0))]
         if cursor[0]:
             self._opened(cursor[0])
-        for row in rows:
-            yield {**row, "agent_chat": self.chat, "history": True}
+        since = rows[0].get("time", 0) if rows and answer.get("has_more") else 0
+        for row in _by_time([self._row(row) for row in rows], [one for one in self._commands() if one["time"] >= since]):
+            yield {**row, "history": True}
         yield from self._goes_on(answer)
         others, looked = {}, 0.0
         events, gone = queue_mod.Queue(), threading.Event()
@@ -148,7 +157,7 @@ class AgentChat:
                     else:
                         yield from self._apply(payload, cursor)
                     continue
-                yield from self._apply(self.client.get("chat", chat=self.chat, after=cursor[0]), cursor)
+                yield from self._apply(self.client.get("chat", **self.at, after=cursor[0]), cursor)
                 self.wake.wait(FAST if self.status == "RUNNING" or self.live else POLL)
                 self.wake.clear()
         finally:
@@ -161,7 +170,7 @@ class AgentChat:
                                                                     getattr(self.host, "token", None))
 
     def _open_stream(self, after: int, cancellation):
-        path = "/api/agent/stream?" + urlencode({"identity": self.identity["id"], "chat": self.chat, "after": int(after)})
+        path = "/api/agent/stream?" + urlencode({"identity": self.identity["id"], **self.at, "after": int(after)})
         custom = getattr(self.host, "stream", None)
         if callable(custom):
             return custom(path)
@@ -201,11 +210,12 @@ class AgentChat:
             cursor[0] += int(meta.get("earlier") or 0) - int(self.meta.get("earlier") or 0)
             self.meta["earlier"] = meta.get("earlier")
         before = cursor[0]
+        yield from self._over()
         for row in payload.get("records") or ():
             seq = int(row.get("seq") or 0)
             if not seq or seq > cursor[0]:
                 cursor[0] = max(cursor[0], seq)
-                yield {**row, "agent_chat": self.chat}
+                yield self._row(row)
             elif row.get("state") == NOT_SENT:
                 yield {"event": "notice", "agent_chat": self.chat, "text": f"— {_not_sent(row)}: {_text(row.get('text'), 80)}",
                        "style": "red"}
@@ -229,8 +239,42 @@ class AgentChat:
             self.status, self.stopping = status, stopping
             yield {"event": "agent_state", "status": status, "stopping": stopping, "agent_chat": self.chat}
 
+    def _row(self, row: dict) -> dict:
+        """A message; in the window of a workspace nothing says that it is about that."""
+        return {**{name: value for name, value in row.items() if name != "about" or not self.about}, "agent_chat": self.chat}
+
+    # The commands of the workspace.
+
+    def _commands(self) -> list[dict]:
+        """The last commands as records, those that are over with their output."""
+        if not self.about:
+            return []
+        found = self.client.get("workspaces", workspace=self.about, limit=COMMANDS)["workspace"]["commands"]
+        self.commands = {one["number"]: one["state"] for one in found}
+        return [self._command(one) for one in found]
+
+    def _command(self, one: dict) -> dict:
+        if one["state"] != "started":
+            one = self.client.get("workspaces", workspace=self.about, number=one["number"])["command"]
+        return {**one, "event": "command", "agent_chat": self.chat}
+
+    def _over(self):
+        """The commands that are over since the last look."""
+        if not self.about:
+            return
+        try:
+            found = self.client.get("workspaces", workspace=self.about, limit=COMMANDS)["workspace"]["commands"]
+        except Problem:  # looked at again
+            return
+        for one in found:
+            if one["state"] != "started" and self.commands.get(one["number"], "started") == "started":
+                self.commands[one["number"]] = one["state"]
+                yield self._command(one)
+
     def _opened(self, through: int) -> None:
-        """What is on the screen is read, through message `through`."""
+        """What is on the screen is read, through message `through`. The window of a workspace leaves out those that are about something else."""
+        if self.about:
+            return
         try:
             self.client.post("opened", {"chat": self.chat, "through": through})
         except Exception:  # noqa: BLE001 - the count is a convenience; the chat goes on
@@ -244,6 +288,7 @@ class AgentChat:
             listed = [row for row in self.client.get("chats")["chats"] if row["chat"] != self.chat]
         except Exception:  # noqa: BLE001 - looked at again
             return
+        yield from self._over()
         first = not others
         if first:
             new = [f"{row['title']} {row['unread']} new" for row in listed if row.get("unread")]
@@ -262,7 +307,7 @@ class AgentChat:
 
     def transcript_records(self) -> list[dict]:
         """All its records, for the transcript."""
-        return [{**row, "agent_chat": self.chat} for row in self.client.get("chat", chat=self.chat, all=1)["records"]]
+        return _by_time([self._row(row) for row in self.client.get("chat", **self.at, all=1)["records"]], self._commands())
 
     # What the person does.
 
@@ -287,13 +332,13 @@ class AgentChat:
                 raise Problem(f"failed to upload attachment {path.name}: {error}",
                               "try sending again", code="attachment_upload") from None
             uploaded.append(kept["id"])
-        answer = self.client.post("say", {"chat": self.chat, "text": text, **({"files": uploaded} if uploaded else {})})
+        answer = self.client.post("say", {**self.at, "text": text, **({"files": uploaded} if uploaded else {})})
         self.nudge()
         return answer
 
     def stop(self) -> bool:
         """Stop what goes on for it; whether anything did."""
-        answer = self.client.post("stop", {"chat": self.chat})
+        answer = self.client.post("stop", self.at)
         self.nudge()
         return bool(answer.get("stopped"))
 
@@ -317,6 +362,33 @@ class AgentChat:
 
 def _text(value, limit=160) -> str:
     return " ".join(str(value or "").split())[:limit]
+
+
+def _by_time(messages: list, commands: list) -> list:
+    """The messages in the order they have, each command before the first that is later."""
+    out, left = [], list(commands)
+    for row in messages:
+        while left and left[0]["time"] < (row.get("time") or 0):
+            out.append(left.pop(0))
+        out.append(row)
+    return out + left
+
+
+def became(command: dict) -> str:
+    """What became of a command, in a word."""
+    state = command["state"]
+    return "running" if state == "started" else f"exit {command['exit_code']}" if state == "ended" else state
+
+
+def _command_lines(record, limit=OUTPUT_LINES) -> list:
+    """A command, what became of it, and its output: the first lines, or with `limit` None all."""
+    failed = record["state"] == "failed" or record.get("exit_code") not in (0, None)
+    out = [(f"$ {record['command']}  · {became(record)}", "red" if failed else "dim")]
+    if record.get("reason"):
+        out.append((f"  {record['reason']}", "red"))
+    output = str(record.get("output") or "").rstrip().splitlines()
+    shown = output if limit is None or len(output) <= limit + 1 else [*output[:limit], f"… {len(output) - limit} lines"]
+    return out + [(f"  {line}", "dim") for line in shown]
 
 
 def _not_sent(record) -> str:
@@ -360,9 +432,13 @@ def lines(record) -> list:
     if kind == "notice":
         text = record["text"]
         return [(text if text.startswith("—") else f"— {text}", record.get("style") or "dim")]
+    if kind == "command":
+        return _command_lines(record)
     if kind not in ("user", "reply"):
         return []
     text, badges = str(record.get("text") or ""), _file_badges(record.get("files"))
+    if str(record.get("about") or "").startswith("/App/terminal/"):
+        badges = " ".join(part for part in (f"[{workspaces.name_of(record['about'])}]", badges) if part)
     if kind == "reply":
         out = [("answer", text)] + ([(f"  {badges}", "dim")] if badges else [])
     else:
@@ -382,9 +458,13 @@ def details(records, *, live: dict | None = None) -> list:
         out.append((said, [f"{clock}  {head}", *[f"          {line}" for line in rest]]))
 
     for record in records:
-        if record.get("event") not in ("user", "reply"):
+        if record.get("event") not in ("user", "reply", "command"):
             continue
         shown = []
+        if record["event"] == "command":
+            rest = [line for line, _ in _command_lines(record, None)]
+            add(False, record.get("time"), rest[0], [line.removeprefix("  ") for line in rest[1:]])
+            continue
         for text, style in lines(record):
             shown += ["reply", *style.splitlines()] if text == "answer" else text.splitlines()
         add(record["event"] == "user", record.get("time"), shown[0], shown[1:])

@@ -24,7 +24,7 @@ from ..host.client import HostGone
 from ..host.sessions import ENDED, LIVE, table_rows, word
 from ..paths import data
 from ..problems import Problem
-from .. import extensions, spending
+from .. import extensions, spending, workspaces
 from harness.runtime.learning.active import progress_line
 from ..terminal import all_commands
 from . import agent as life
@@ -673,7 +673,7 @@ class Commands:
                 current = next((index for index, row in enumerate(listed) if row["chat"] == conversation.chat), 0)
                 picked = await self._view(views.choose(f"Conversations of {self.identity['name']}", rows, current=current,
                                                        hint="↑↓ move · Enter switch · type filter · Esc back"))
-                if picked is not None and listed[picked]["chat"] != conversation.chat:
+                if picked is not None and {"chat": listed[picked]["chat"]} != conversation.at:
                     self._switch(conversation.host, listed[picked]["chat"], listed[picked]["title"])
 
             self.app.create_background_task(self._guarded(chats))
@@ -1235,7 +1235,7 @@ class Commands:
         """The conversation as plain text (/export)."""
         conversation = self.conversation
         if isinstance(conversation, life.AgentChat):
-            ans = conversation.client.get("chat", chat=conversation.chat, after=0, all=1)
+            ans = conversation.client.get("chat", **conversation.at, after=0, all=1)
             if not isinstance(ans, dict) or not isinstance(ans.get("records"), list) or ans.get("complete") is not True:
                 raise Problem("Could not load complete conversation history",
                               "Update and restart the host, then try again.", code="incomplete_history")
@@ -1493,6 +1493,49 @@ class Commands:
             lines = [f"{str(one['id']).rpartition('/')[2]} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
                      + (f" → {one['claimed_by']}" if one.get("claimed_by") else "") for one in (res or {}).get("tasks") or []] or ["(empty)"]
             await self._view(views.tabs(f"Tasks · {ident}", [("tasks", lines)]))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_workspaces(self, words):
+        """/workspaces [open <name> | connect <folder | host:folder> | disconnect <name> | main]: the workspaces of the active identity; one that is
+        opened has the messages about it and its commands, and what is said there is about it. `main`: the main conversation again."""
+        what, _, rest = str(words or "").strip().partition(" ")
+        rest = rest.strip().strip('"')
+
+        async def run():
+            host = self._host()
+            client = life.Client(host, (self.identity or {}).get("id") or "default")
+            here = getattr(self.conversation, "about", None)
+
+            def opened(row):
+                if row["workspace"] != here:
+                    self._switch(host, life.MAIN, row["title"], row["workspace"])
+
+            def main():
+                if here or getattr(self.conversation, "read_only", True):
+                    self._switch(host, life.MAIN, "Main conversation")
+
+            if what == "main":
+                return main()
+            if what == "connect":
+                title = rest
+                answer = await self._request(client.post, "workspaces", {"action": "connect", "place": workspaces.place_of(rest)})
+                if answer["workspace"] is None:
+                    return self.note(f"{title} connects on resume")
+                return opened(answer["workspace"])
+            rows = (await self._request(client.get, "workspaces"))["workspaces"]
+            if what == "disconnect":
+                row = workspaces.find(rows, rest)
+                answer = await self._request(client.post, "workspaces", {"action": "disconnect", "workspace": row["workspace"]})
+                return self.note(f"{row['title']} disconnected" if answer["workspace"] else f"{row['title']} disconnects on resume")
+            if what in ("open", "") and rest or what not in ("open", "", "list"):
+                return opened(workspaces.find(rows, rest if what == "open" else str(words).strip()))
+            lines = ["Main conversation", *(f"{row['title'][:30]:<30} {workspaces.state_of(row):<12} {workspaces.where(row)}" for row in rows)]
+            current = next((index for index, row in enumerate(rows, 1) if row["workspace"] == here), 0)
+            picked = await self._view(views.choose(f"Workspaces of {self.identity['name']}", lines, current=current,
+                                                   hint="↑↓ move · Enter open · type filter · Esc back"))
+            if picked is not None:
+                main() if picked == 0 else opened(rows[picked - 1])
 
         self.app.create_background_task(self._guarded(run))
 

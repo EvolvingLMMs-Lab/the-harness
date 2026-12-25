@@ -313,7 +313,7 @@ class Chat(Commands):
         elif status not in (None, "IDLE", "RUNNING", "starting"):
             state = ("class:status.state", "● " + word(status))
         if isinstance(self.conversation, life.AgentChat):
-            title = f"{self.conversation.title} (read only)" if self.conversation.read_only else None
+            title = f"{self.conversation.title} (read only)" if self.conversation.read_only else self.conversation.title if self.conversation.about else None
             effort = getattr(self.conversation, "effort", None) or self.model_effort
             opts = getattr(self.conversation, "model_options", None) or self.model_options
             opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
@@ -2024,10 +2024,10 @@ class Chat(Commands):
             self.host = Host.connect(start=start)
         return self.host
 
-    def _switch(self, host, chat, title):
+    def _switch(self, host, chat, title, about=None):
         self.echoed = []
         self._print(Text(f"── {title} " + "─" * 40, style="dim"))
-        self._follow(life.AgentChat(host, self.identity, chat, title))
+        self._follow(life.AgentChat(host, self.identity, chat, title, about))
 
     async def _edit(self, path, say=True):
         """`path` in the user's editor ($VISUAL, $EDITOR; notepad on Windows, vi elsewhere), until it closes."""

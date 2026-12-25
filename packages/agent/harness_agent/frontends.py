@@ -71,8 +71,8 @@ class Client:
     def choose_model(self, model=None, effort=None, model_options=None) -> list:
         return self.post("chats", {"action": "model", "model": model, "effort": effort, "model_options": model_options})["chats"]
 
-    def chat(self, chat="main", after=0) -> dict:
-        return self.get("chat", chat=chat, after=after or None)
+    def chat(self, chat="main", after=0, about=None, limit=None) -> dict:
+        return self.get("chat", chat=chat, after=after or None, about=about, limit=limit)
 
     def attach(self, path, chat="main") -> dict:
         import base64
@@ -83,25 +83,37 @@ class Client:
                                     "type": mimetypes.guess_type(file.name)[0] or "application/octet-stream",
                                     "data": base64.b64encode(file.read_bytes()).decode("ascii")}, timeout=120)
 
-    def say(self, text, chat="main", wait=False, timeout=None, files=()) -> dict:
+    # `about`: the path of an object, such as a workspace, that the message is about, or that only the messages about are asked for.
+
+    def say(self, text, chat="main", wait=False, timeout=None, files=(), about=None) -> dict:
+        said = {"chat": chat, "text": text, **({"about": about} if about else {})}
         if files:
             # Files of this computer go with the message: attached first, then named by their ids.
             ids = [self.attach(path, chat)["id"] for path in files]
-            sent = self.post("say", {"chat": chat, "text": text, "files": ids})
+            sent = self.post("say", {**said, "files": ids})
             if not wait:
                 return sent
             raise ValueError("a message with files is sent without waiting (wait=False); its answer is in the chat")
         if not wait:
-            return self.post("say", {"chat": chat, "text": text})
+            return self.post("say", said)
         seconds = float(timeout or 900)
-        return self.post("dialogue", {"chat": chat, "text": text, "timeout": seconds}, timeout=seconds + 30)
+        return self.post("dialogue", {**said, "timeout": seconds}, timeout=seconds + 30)
 
-    def project(self, folder) -> str:
-        """The id of the place of the project `folder`, connected now when it was not."""
-        return self.post("places", {"action": "project", "folder": str(folder)})["place"]
+    def stop(self, chat="main", about=None) -> dict:
+        return self.post("stop", {"chat": chat, **({"about": about} if about else {})})
 
-    def stop(self, chat="main") -> dict:
-        return self.post("stop", {"chat": chat})
+    def workspaces(self) -> list:
+        return self.get("workspaces")["workspaces"]
+
+    def workspace(self, path, limit=None) -> dict:
+        return self.get("workspaces", workspace=path, limit=limit)["workspace"]
+
+    def connect_workspace(self, place, title=None) -> dict | None:
+        """Its row; None while the world is stopped: it is connected when that goes on."""
+        return self.post("workspaces", {"action": "connect", "place": place, "title": title}, timeout=90)["workspace"]
+
+    def disconnect_workspace(self, path) -> dict | None:
+        return self.post("workspaces", {"action": "disconnect", "workspace": path})["workspace"]
 
     def behavior_tree(self) -> list:
         return self.get("behavior_tree")["nodes"]
@@ -701,6 +713,21 @@ def memory_lines(records) -> list:
             said = f"{one['node']}  {_item(one['cause'])}  {result.get('ended') or result.get('returned') or 'running'}"
         lines.append(f"  {day_name(one['time'])} {clock(one['time'])}  {said}"[:160])
     return lines or ["  empty"]
+
+
+def workspace_lines(rows) -> list:
+    from harness.sdk import workspaces
+
+    return [f"  {row['title'][:28]:<28} {workspaces.state_of(row) or 'connected':<12} {workspaces.where(row)}" for row in rows]
+
+
+def window_lines(messages, commands) -> list:
+    """What was said about a workspace and what was executed there, by time."""
+    rows = [(row["time"], f"{'you' if row['event'] == 'user' and row.get('from_owner', True) else row.get('name') or 'it'}: {row['text']}") for row in messages]
+    for one in commands:
+        state = "running" if one["state"] == "started" else f"exit {one['exit_code']}" if one["state"] == "ended" else f"{one['state']}: {one['reason']}"
+        rows.append((one["time"], f"$ {one['command']}  · {state}"))
+    return [f"  {day_name(when)} {clock(when)}  {text}" for when, text in sorted(rows, key=lambda row: row[0])]
 
 
 def library_main(words) -> int:

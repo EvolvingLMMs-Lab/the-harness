@@ -1,7 +1,8 @@
 """harness agent: identities and persistent dialogue, independent of the core task CLI.
 
     harness agent                      chat with the identity in this terminal
-    harness agent say "TEXT"           send it a message and print the answer; --no-wait: only send it
+    harness agent say "TEXT"           send it a message and print the answer; --no-wait: only send it; --workspace NAME: about that one
+    harness agent workspaces           its workspaces; connect PLACE, disconnect NAME, show NAME
     harness agent chats [-q TEXT]      its conversations: the main one, and those on connected platforms
     harness agent stop [--chat CHAT]   stop what it is doing for the conversation (as Esc does)
     harness agent new ID [--name NAME] [--text TEXT | --card FILE]
@@ -38,7 +39,7 @@ from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
 from harness_agent.world.model import open_model
 
-COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "tree", "memory", "chats", "stop")
+COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "tree", "memory", "chats", "stop", "workspaces")
 # Taking it with you (take.py).
 TAKE = ("share", "adopt", "backup", "restore", "retire", "unretire", "import")
 COMMANDS += TAKE
@@ -134,11 +135,21 @@ def _parser(prog: str = "the-harness ghost"):
     say.add_argument("text")
     say.add_argument("--chat", default="main", help="the chat (default: the main conversation)")
     say.add_argument("--no-wait", action="store_true", help="send it and return at once")
+    say.add_argument("--workspace", help="the workspace it is about: its name, folder or path")
+    placed = commands.add_parser("workspaces", parents=[common], help="its workspaces: folders, and machines over SSH")
+    actions = placed.add_subparsers(dest="action")
+    actions.add_parser("list", parents=[common], help="those there are")
+    connect = actions.add_parser("connect", parents=[common], help="connect a folder or a machine")
+    connect.add_argument("place", help="a folder, HOST:FOLDER or ssh://USER@HOST:PORT/FOLDER")
+    connect.add_argument("--title", help="its name (default: the folder's)")
+    for action, about in (("disconnect", "disconnect one"), ("show", "the messages about one and its commands")):
+        actions.add_parser(action, parents=[common], help=about).add_argument("workspace", help="its name, folder or path")
     chats = commands.add_parser("chats", parents=[common], help="its conversations")
     chats.add_argument("action", nargs="?", default="list", choices=["list"])
     chats.add_argument("-q", "--query", help="those whose title or messages hold this text")
     stop = commands.add_parser("stop", parents=[common], help="stop what it is doing for a conversation")
     stop.add_argument("--chat", default="main", help="the conversation (default: the main one)")
+    stop.add_argument("--workspace", help="only what it is doing for that one")
     new = commands.add_parser("new", parents=[common], help="a new identity")
     new.add_argument("id", help="its id: letters, digits, _ and -; it never changes")
     new.add_argument("--name", help="its display name, in any language (default: the id)")
@@ -258,7 +269,7 @@ def _run(args):
         return _delete(args)
     if command in TAKE:
         return _take(args)
-    if command in ("say", "chats", "stop", "tree", "memory"):
+    if command in ("say", "chats", "stop", "tree", "memory", "workspaces"):
         return _over_the_host(args)
     identity = open_identity(args.identity)
     if command == "about":
@@ -274,11 +285,15 @@ def _run(args):
 
 def _over_the_host(args):
     """What the terminal chat and the app do too, over the session host."""
+    from harness.sdk import workspaces
     from harness_agent.frontends import Client, memory_lines, tree_lines
 
     client = Client(open_identity(args.identity).id)
-    if args.command == "say":
-        answer = client.say(args.text, args.chat, wait=not args.no_wait)
+    about = workspaces.find(client.workspaces(), args.workspace)["workspace"] if getattr(args, "workspace", None) else None
+    if args.command == "workspaces":
+        _workspaces(args, client, about)
+    elif args.command == "say":
+        answer = client.say(args.text, args.chat, wait=not args.no_wait, about=about)
         if args.json:
             print(json.dumps(answer, ensure_ascii=False))
         elif args.no_wait:
@@ -289,7 +304,7 @@ def _over_the_host(args):
                 print(f"(stopped: {answer['interrupted']})", file=sys.stderr)
             print(answer.get("answer") or "")
     elif args.command == "stop":
-        answer = client.stop(args.chat)
+        answer = client.stop(args.chat, about)
         _print(args, answer, "stopped" if answer["stopped"] else "nothing was running")
     elif args.command == "tree":
         nodes = client.behavior_tree()
@@ -306,6 +321,25 @@ def _over_the_host(args):
                 lines.append(f"  {'':<20} {row['match'][:100]}")
         _print(args, rows, "\n".join(lines) or "no chats match")
     return 0
+
+
+def _workspaces(args, client, path):
+    from harness.sdk import workspaces
+    from harness_agent.frontends import window_lines, workspace_lines
+
+    if args.action == "connect":
+        row = client.connect_workspace(workspaces.place_of(args.place), args.title)
+        _print(args, row, f"connected {row['title']}: {workspaces.where(row)}" if row else f"connects when {client.identity} goes on")
+    elif args.action == "disconnect":
+        row = client.disconnect_workspace(path)
+        _print(args, row, f"disconnected {row['title']}" if row else f"disconnects when {client.identity} goes on")
+    elif args.action == "show":
+        row, chat = client.workspace(path, limit=50), client.chat(about=path, limit=50)
+        _print(args, {"workspace": row, "messages": chat["records"]},
+               "\n".join([f"{row['title']} · {row['state']} · {workspaces.where(row)}", *(window_lines(chat["records"], row["commands"]) or ["  empty"])]))
+    else:
+        rows = client.workspaces()
+        _print(args, rows, "\n".join(workspace_lines(rows)) or "none")
 
 
 def _delete(args):

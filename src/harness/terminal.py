@@ -76,6 +76,8 @@ COMMANDS = {
                        note="Commons rooms: list, read, send, react, create"),
     "showcase": Command(words="[list | view <id> | comment <id> <text> | remove <id>]", note="Showcase works"),
     "tasks": Command(words="[list | create <text> | claim <id>]", note="Tasks of this identity"),
+    "workspaces": Command(words="[open <name> | connect <folder | host:folder> | disconnect <name> | main]", aliases=("workspace",),
+                          note="Workspaces of this identity"),
     "feeds": Command(words="[list | add <url> | poll | remove <id>]", note="Feed subscriptions"),
     "channels": Command(aliases=("platforms",), note="The identity's channel accounts"),
     "mcp": Command(note="The MCP servers: list, add, test, turn off, remove"),

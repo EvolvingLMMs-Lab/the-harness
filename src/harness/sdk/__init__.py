@@ -331,6 +331,7 @@ _NAMES = {
     "refresh_user_path": "harness.core.user_env:refresh_user_path",
     "ssh": "harness.core.ssh",
     "instructions": "harness.instructions",
+    "workspaces": "harness.workspaces",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
     "hosts": "harness.extensions:hosts",
