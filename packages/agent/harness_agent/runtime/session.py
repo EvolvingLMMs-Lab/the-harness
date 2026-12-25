@@ -38,6 +38,7 @@ from harness_agent.identity.titles import (
     is_title_refusal,
     strip_inline_title_stream,
 )
+from harness_agent.world.model import open_model
 
 # Unified inline attachment/image size cap (SSOT from chats.ATTACHMENT_BYTES).
 IMAGE_BYTES = ATTACHMENT_BYTES
@@ -1157,8 +1158,11 @@ class Session:
     def __init__(self, identity, chat, tasks=None, *, session=None, max_calls=20, context_chars=48000,
                  chats=None, place=None, bound_place=None, actor=None, runner_factory=None,
                  idle_hibernate_seconds=DEFAULT_HIBERNATE_SECONDS, mode: str = "auto",
-                 experience=None, task_board=None, self_live_status=None):
+                 experience=None, task_board=None, self_live_status=None, world_model=None):
         self.identity, self.chat = identity, chat
+        # What lets a model execute (harness_agent.world.Model): the life's, or for a session outside
+        # a life one of its own on the same quota.
+        self.world_model = world_model if world_model is not None else open_model(identity, clock=time.time)
         self.tasks = tasks  # retained only as an optional legacy parameter (unused in single-brain mode)
         self._owns_chats = chats is None
         self.chats = chats or Chats(identity)
@@ -3592,6 +3596,7 @@ class Session:
             else:
                 run, prepare_env, release_env = self._build_local_run(kept)
 
+            run.world_model = self.world_model
             run.turn_whose = self.whose
             run.authority = self.authority
             run.chat_mode = self.mode
@@ -4107,9 +4112,7 @@ class Session:
                     self._apply_inline_title(title)
             return
         if ev == "spending_limit":
-            self._last_spending = str(row.get("reason") or "spending limit reached")
-            self._event("spending_limit", role="dialogue", reason=self._last_spending,
-                        whose=row.get("whose") or self.whose)
+            self._last_spending = str(row.get("reason") or "")
             return
 
     def _commit_finish_row(
@@ -4321,16 +4324,6 @@ class Session:
         extra = ("\n\nFiles attached (accessible at these paths):\n" + "\n".join(notes)) if notes else ""
         return paths, extra
 
-    def _check_spending_before(self) -> None:
-        account = self.identity.account()
-        try:
-            refused = account.refusal(self.chat, whose=self.whose)
-        except TypeError:
-            refused = account.refusal(self.chat)
-        if refused is not None:
-            self._event("spending_limit", role="dialogue", reason=refused, whose=self.whose)
-            raise SpendingLimit(refused)
-
     def _execute_turn(
         self,
         prompt_text: str,
@@ -4339,7 +4332,6 @@ class Session:
         sender: str = "user",
         prefill: str | None = None,
     ) -> str | None:
-        self._check_spending_before()
         if self.stopping:
             raise Interrupted(self.stopping)
         run = self._ensure_run()
@@ -4512,7 +4504,7 @@ class Session:
             self._pending_experience_seq = None
             self._pending_experience_has_delta = False
             self._pending_handoff_status_seq = None
-            raise SpendingLimit(self._last_spending or "spending limit reached")
+            raise SpendingLimit(*([self._last_spending] if self._last_spending else []))
         if reason == "error":
             self._pending_experience_seq = None
             self._pending_experience_has_delta = False
@@ -5334,7 +5326,6 @@ class Session:
                 if isinstance(self.state.get("context"), dict)
                 else None
             ) or getattr(self.chat, "context_window", None)
-            self._check_spending_before()
             # For native ACP conversation runners, compact inside the live ACP session (preferring
             # the agent's advertised native `/compact` command).
             chat_transport = getattr(self.chat, "transport", None) or getattr(self.chat, "_transport", None)
@@ -5430,7 +5421,7 @@ class Session:
                 raise Interrupted(self.stopping)
             payload = [{"role": "user", "content": json.dumps(payload_obj, ensure_ascii=False)}]
             started = time.monotonic()
-            reply = self.chat.complete(asked, payload)
+            reply = self.world_model.complete(self.chat, asked, payload)
             elapsed = round(max(0.0, time.monotonic() - started), 2)
             raw_seconds = getattr(reply, "seconds", None)
             self.identity.account().charge(
@@ -5460,6 +5451,8 @@ class Session:
                         "segment": f"{idx}/{len(chunks)}",
                         "history": chunk,
                     }) or running
+                except SpendingLimit:
+                    raise
                 except Exception:
                     break
             return running or f"Compacted {len(prefix)} earlier messages."

@@ -215,17 +215,19 @@ def complete_title_from_config(
     config: dict | None,
     seed_text: str,
     *,
+    world_model,
     account=None,
     chat: str = "main",
     transport=None,
 ) -> str | None:
-    """Run a dedicated one-shot `ChatModel` call and charge token usage.
+    """Run a dedicated one-shot `ChatModel` call, let execute by `world_model` (harness_agent.world.Model),
+    and charge token usage.
 
     If a reasoning-mandatory model rejects disabling reasoning or spends the initial token
     budget solely on reasoning (yielding empty content), retries once with provider-default
     reasoning and a larger output budget.
     """
-    from harness.sdk import ChatModel
+    from harness.sdk import ChatModel, SpendingLimit
 
     title_cfg = build_title_model_config(config)
     if title_cfg is None:
@@ -240,7 +242,7 @@ def complete_title_from_config(
         except Exception:
             return None, False
         try:
-            reply = one_shot.complete(_TITLE_SYSTEM, [{"role": "user", "content": snippet}])
+            reply = world_model.complete(one_shot, _TITLE_SYSTEM, [{"role": "user", "content": snippet}])
             if account is not None and callable(getattr(account, "charge", None)):
                 account.charge(
                     one_shot,
@@ -251,6 +253,8 @@ def complete_title_from_config(
             if isinstance(text, str) and text.strip():
                 return text, False
             return None, True
+        except SpendingLimit:
+            return None, False
         except Exception:
             return None, True
         finally:

@@ -49,6 +49,7 @@ from harness.runtime.decision.notices import LATER, NEXT, NOW, PRIORITIES, Notic
 from harness.runtime.execution.results import _taken_over, _cell_usage, _wrap_up
 from harness.runtime.safety.approval import CONFIRMATION_POLICIES
 from harness.runtime.status import Closed, Interrupted
+from harness.spending import SpendingLimit
 
 from harness.bench import bench_names, bench_spec
 from harness.space import PROTOCOL_VERSION as SPACE_PROTOCOL
@@ -294,6 +295,7 @@ class TaskRun:
                 self.config.runtime = {k: v for k, v in self.config.runtime.items() if k != "mcp"}
         self.chat_mode = str(config.runtime.get("chat_mode") or "auto")
         self.spending_source = None
+        self.world_model = None  # what lets a model execute in an agent's world (the agent package's world.Model)
         self.approval_handler = None
         self.action_guard = None
         self._silent_done_note: str | None = None
@@ -2872,6 +2874,8 @@ class TaskRun:
             req = [{"role": "user", "content": [{"type": "input_text", "text": "\n".join(lines)}]}]
             try:
                 reply = self._ask_role("compaction", self.chat, self.config.system_prompt, req)
+            except SpendingLimit:
+                raise
             except Exception:
                 break
             text = self._summary_of(reply) or (str(getattr(reply, "text", "") or "").strip())
@@ -3511,7 +3515,7 @@ class TaskRun:
         whose status the summary takes). Its limits are its own: the model's calls and the
         wall time begin anew (without a user they are the run's, and go on from the turn
         before). An error ends the turn; so does cancel(). An answer leaves the model's units
-        running, and so does the end of the day's spending (the model is not called, what
+        running, and so does the end of the quota (the model does not execute, what
         runs goes on); after any other end they are cancelled, so that nothing starts a turn
         until the user says how to go on."""
         summary, trace = self.summary, self.trace
@@ -3548,6 +3552,9 @@ class TaskRun:
             reason = "interrupted"
         except Closed:
             raise
+        except SpendingLimit as error:
+            trace.emit("spending_limit", reason=str(error))
+            reason = "spending"
         except KernelDied as error:
             if self._interrupt:
                 self.kernel = None
@@ -3706,8 +3713,6 @@ class TaskRun:
                     return "wall_time"
                 if not self._within_budget():
                     return "cost"
-                if self._spending_refused():
-                    return "spending"
                 if not policy:
                     if self._notices.pending(self._upto):
                         continue        # (It came meanwhile: told first.)
@@ -3726,6 +3731,10 @@ class TaskRun:
                         continue
                     try:
                         reply = current.wait()
+                    except SpendingLimit:
+                        summary["model_calls"] -= 1  # (it did not execute)
+                        self._iterations -= 1
+                        raise
                     except Exception as error:
                         if is_context_overflow(error) and overflow_recoveries < 2:
                             overflow_error = error
@@ -5003,13 +5012,19 @@ class TaskRun:
     def _spending(self) -> dict:
         """The spending account this conversation's model calls are charged to (spending.py):
         its own (`account`, set by whoever started it) or, for a sub-agent, its parent's;
-        {account, source} for a Thought, {} without one."""
+        {account, source} for a Thought, {} without one. And what lets the model execute in the
+        agent's world, `world_model`, found the same way."""
+        root = self
+        while getattr(root, "world_model", None) is None and root.parent is not None:
+            root = root.parent
+        world_model = getattr(root, "world_model", None)
+        given = {} if world_model is None else {"world_model": world_model}
         root = self
         while getattr(root, "account", None) is None and root.parent is not None:
             root = root.parent
         account = getattr(root, "account", None)
         if account is None:
-            return {}
+            return given
         whose = getattr(root, "turn_whose", "owner") or "owner"
         custom = getattr(root, "spending_source", None)
         if isinstance(custom, dict):
@@ -5017,23 +5032,7 @@ class TaskRun:
         else:
             source = {"kind": "task", "id": Path(root.directory).name, "whose": whose,
                       **({"title": root.instruction[:60]} if getattr(root, "instruction", None) else {})}
-        return {"account": account, "source": source}
-
-    def _spending_refused(self) -> bool:
-        """Whether the account allows no model call now: said once in the trace, and the turn
-        ends; the units that run go on (the model is not called until the day turns, or the
-        budget is raised for today)."""
-        account = self._spending().get("account")
-        whose = getattr(self, "turn_whose", "owner") or "owner"
-        if account is None:
-            return False
-        try:
-            why = account.refusal(self.chat, whose=whose)
-        except TypeError:
-            why = account.refusal(self.chat)
-        if why is not None:
-            self.trace.emit("spending_limit", reason=why, whose=whose)
-        return why is not None
+        return {"account": account, "source": source, **given}
 
     def _within_budget(self):
         """Whether the model may be called again: calls and cost left (0 calls = unlimited)."""
@@ -5122,7 +5121,7 @@ class TaskRun:
                     if getattr(chat, "supports_prefill", False) or getattr(getattr(chat, "_inner", None), "supports_prefill", False):
                         active_prefill = pf
                         msgs_for_call = [*list(thought.messages), {"role": "assistant", "content": active_prefill}]
-            reply = chat.complete(thought.system, msgs_for_call, **options)
+            reply = thought.execute(chat, thought.system, msgs_for_call, **options)
             if active_prefill and getattr(reply, "text", None) and not str(reply.text).startswith(active_prefill):
                 reply.text = active_prefill + str(reply.text)
             end.update(output_tokens=reply.usage.get("output_tokens"))

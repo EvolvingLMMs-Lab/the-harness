@@ -38,7 +38,8 @@ CONVERSATION = ROOT / "configs" / "assistant.toml"
 # --window-details, --think; and `learn`, a conversation that learns its environment for live
 # minutes (true: learning.active_minutes) instead of doing a task (runtime/learning/active.py).
 # `agents`: sub-agents on in this conversation whatever session.agents says.
-# `identity`: the agent identity whose conversation it is (its id; the agent package's);
+# `identity`: the agent identity whose conversation it is (its id; the agent package's), whose
+# world has the quota its model calls are limited by;
 # `account`: the folder of the spending account its model calls are charged to (spending.py).
 RUN_KEYS = ("physical", "privacy", "granted", "think_while_acting", "think_interval", "learn", "managed_workspace", "agents",
             "instructions", "identity", "account", "lazy_kernel")
@@ -871,8 +872,8 @@ class TaskHost:
             raise ValueError("identity is an identity id")
         account = runtime.pop("account", None)
         if account is not None:
-            # Checked before each model call: at the limit its turn ends without one.
             account = self._account(account)
+        world_model = self._world_model(identity)
         managed = runtime.pop("managed_workspace", False)
         if type(managed) is not bool:
             raise ValueError("managed_workspace must be a boolean")
@@ -910,6 +911,7 @@ class TaskHost:
         from ..extensions import hosts
 
         conversation.account = account
+        conversation.world_model = world_model
         conversation.workspace_kind = kind
         conversation.workspace_options = options
         conversation.secret_lookup = self.credentials.secret
@@ -1056,6 +1058,19 @@ class TaskHost:
         if found is None or not found.is_relative_to(home()):
             raise ValueError("account is the folder of a spending account under HARNESS_HOME")
         return Account(found)
+
+    @staticmethod
+    def _world_model(identity):
+        """What lets a model execute in the world of an agent identity (its id; None: no agent's
+        conversation), from the package that keeps the identities."""
+        from ..extensions import first
+
+        if identity is None:
+            return None
+        world_model = first("world_model")
+        if world_model is None:
+            raise ValueError("no installed package keeps agent identities: the-harness install agent")
+        return world_model(identity)
 
     def build_conversation(self, server, directory: Path, *, workspace: str = "none", folder=None, ssh=None,
                            space=None, model_entry=None, reasoning_effort=None, model_options=None,
@@ -1346,6 +1361,7 @@ class TaskHost:
         adapter.session_metadata.update(place=place, **({"workspace": metadata} if metadata else {}))
         if runtime.get("account"):
             adapter.account = self._account(runtime["account"])
+        adapter.world_model = self._world_model(runtime.get("identity"))
 
     def resume(self, server, identifier=None) -> str:
         """Continue a session of the Harness agent, or of an agent that works on its own, in its own id: `identifier` (a session id,
