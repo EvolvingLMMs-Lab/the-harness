@@ -15,11 +15,13 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.agent import Reply, thresholds
+from harness_agent.agent.tick import read_tree
 from harness_agent.agent.thresholds import EASIEST, HARDEST, NOT_ABOVE, NOT_BELOW
 from harness_agent.app import exchanged
 from harness_agent.world import EXTERNAL_EVENT, Call, signals
 from test_world_agent_growth import LAST, GrowthCase
 from test_world_agent_tick import happens, judged, leaf
+from test_world_agent_wake import call, one_after_another
 
 DAY = 86400.0
 KINDS = [(what, direction, given) for direction in (NOT_BELOW, NOT_ABOVE) for what, given in ((None, 40), ("remaining quota", 99), ("clock", 5e6), (None, 0), (None, 100))]
@@ -40,14 +42,24 @@ class OperationTests(unittest.TestCase):
             with self.subTest(what=what, direction=direction, given=given):
                 begun = thresholds.initial(what, direction, 0.5, given)
                 once = thresholds.triggered(begun, what, direction)
-                self.assertGreaterEqual(self.easier(once, begun, direction), 0)
-                self.assertGreaterEqual(self.easier(thresholds.after_wake(once, what, direction, True), once, direction), 0)
-                self.assertLess(self.easier(thresholds.after_wake(once, what, direction, False), begun, direction), 1e-9)
+                due, not_due = (thresholds.after_wake(once, what, direction, one) for one in (True, False))
                 later = thresholds.passed(once, what, direction, 30 * DAY)
-                self.assertLess(self.easier(later, once, direction), 1e-9)
+                if thresholds._hardness(begun, what, direction) > 0:  # else every value holds already
+                    self.assertGreater(self.easier(once, begun, direction), 0)
+                    self.assertGreater(self.easier(due, once, direction), 0)
+                self.assertGreater(self.easier(begun, not_due, direction), 0)  # than before the trigger, whatever that did
+                self.assertGreater(self.easier(once, later, direction), 0)
                 halves = thresholds.passed(thresholds.passed(once, what, direction, 10 * DAY), what, direction, 20 * DAY)
                 self.assertAlmostEqual(self.easier(halves, later, direction), 0, places=3)
                 self.assertEqual(thresholds.passed(once, what, direction, -5), once)
+
+    def test_a_wake_for_nothing_leads_beyond_every_value_and_the_time_does_not_lead_back(self):
+        for direction, greatest in ((NOT_BELOW, 100), (NOT_ABOVE, 0)):
+            threshold = thresholds.initial(None, direction, 0.5)
+            for _ in range(200):
+                threshold = thresholds.after_wake(thresholds.triggered(threshold, None, direction), None, direction, False)
+            self.assertFalse(thresholds.holds(threshold, None, direction, greatest))
+            self.assertEqual(thresholds.passed(threshold, None, direction, 90 * DAY), threshold)
 
     def test_the_greatest_value_always_holds(self):
         for direction, value in ((NOT_BELOW, 100), (NOT_ABOVE, 0)):
@@ -106,8 +118,8 @@ class TriggerTests(ThresholdCase):
         arrives("a")
         self.assertTrue(arrives(".."))
         arrives("a")
-        self.pass_days(120)
         low = self.threshold(node)
+        self.pass_days(120)
         self.assertFalse(arrives(".."))
         self.assertGreater(self.threshold(node), low)
         self.pass_days(200)
@@ -134,18 +146,16 @@ class TriggerTests(ThresholdCase):
         left = []
         self.open(go_on=left.append)
         self.w.begin()
-        for _ in range(2):
-            self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
         every = [one["node"] for one in self.do("/Agent/behavior_tree", "read") if one["condition"]]
         self.assertGreater(len(every), 6)
-        conditions = lambda: {path: self.content(path)["condition"] for path in every}
+        conditions = lambda: {node.path: node.condition for node in read_tree(self.w, self.w.resolve("/Agent/behavior_tree")).each() if node.condition}
         hardness = lambda one: (thresholds._hardness(one["threshold"], one["item"]["what"] if one["item"] != "cause" else None, one["direction"]))
         begun = conditions()
         for path in every:
             self.assertEqual(left[0].call(".", "trigger", {"node": path})["condition"], begun[path])
         triggered = conditions()
         self.pass_days(3)
-        left[1].call(".", "measure", {"came": left[1].value, "signals": [], "nodes": every})
         later = conditions()
         for path in every:
             for one, two, three in zip(begun[path], triggered[path], later[path]):
@@ -161,16 +171,17 @@ class TriggerTests(ThresholdCase):
         self.w.begin()
         self.w.signals(None), self.w.earliest_awaited_time()
         self.assertEqual(self.disk(), still)
-        old = {path: self.threshold(path) for path in self.children()}
+        begun = {path: self.content(path) for path in self.children()}
+        read = {one["node"]: one["condition"] for one in self.do("/Agent/behavior_tree", "read")}
+        self.assertTrue(all(read[path][0]["threshold"] == self.threshold(path) > begun[path]["condition"][0]["threshold"] for path in begun))
+        self.assertEqual({path: self.content(path) for path in begun}, begun)  # what is read is computed, and not written
+        raised = self.threshold(self.children()[0])
         [node] = self.happened("a")
-        self.assertTrue(all(self.threshold(path) > old[path] for path in self.children()))
-        passed = [one for one in self.w.executions(before) if one.program == "pass_time"]
-        self.assertEqual(sorted(one.path for one in passed), sorted(self.children()))
-        [measure] = {one.cause.number for one in passed}
-        [measure] = self.w.executions(measure - 1, limit=1)
-        self.assertTrue(measure.program == "measure" and isinstance(measure.cause, Call) and measure.cause.program == "tick")
-        self.assertEqual({self.content(path)["computed_until"] for path in self.children()}, {self.world_clock.now})
-        self.assertNotIn(node, [LAST])
+        self.assertEqual(self.threshold(node), thresholds.triggered(raised, "external event probe/a", NOT_BELOW))
+        self.assertEqual(self.content(node)["computed_until"], self.world_clock.now)
+        self.assertEqual({path: self.content(path) for path in begun if path != node}, {path: one for path, one in begun.items() if path != node})
+        changes = [one for one in self.w.executions(before) if one.path in begun and one.changed]
+        self.assertTrue(all(isinstance(one.cause, Call) for one in changes))
 
     def test_what_a_wake_does_to_the_node_that_began_it(self):
         begun, kind = self.threshold(LAST), (None, NOT_BELOW)
@@ -186,6 +197,35 @@ class TriggerTests(ThresholdCase):
         self.happened("b")
         self.assertEqual((self.ended[-1].due, self.threshold(LAST)), (False, thresholds.after_wake(thresholds.triggered(begun, *kind), *kind, False)))
         self.assertGreater(self.threshold(LAST), begun)
+
+    def test_a_node_that_wakes_the_model_for_nothing_is_not_triggered_any_more(self):
+        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
+        self.happened("a")
+        node, counts = self.ended[-1].grown, []
+        for due_at in (None, 10):
+            count = 0
+            while count < 200:
+                self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1)) if count == due_at else lambda given, stopped: Reply()
+                before = self.threshold(node)
+                [triggered] = self.happened("a")
+                if triggered != node:
+                    break
+                self.assertEqual((self.ended[-1].node, self.ended[-1].due, self.threshold(node) < before), (node, count == due_at, count == due_at))
+                count += 1
+            counts.append(count)
+            if due_at is None:
+                self.assertEqual((triggered, self.ended[-1].node), (LAST, LAST))
+                rests = self.ended[-1].grown
+                self.assertEqual(self.content(rests)["action"], {"kind": "nothing"})
+                asked = len(self.stand_in.asked)
+                self.assertEqual([self.happened("a") for _ in range(3)], [[rests]] * 3)
+                self.assertEqual(len(self.stand_in.asked), asked)
+                self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
+                self.happened("b")  # the same once more, with one wake among them that is due
+                node = self.ended[-1].grown
+                self.happened = lambda _kind, happened=self.happened: happened("b")
+        self.assertGreater(counts[1], counts[0])
+        self.assertTrue(40 < counts[0] < 70, counts)
 
     def test_a_grown_node_inherits(self):
         begun = self.threshold(LAST)

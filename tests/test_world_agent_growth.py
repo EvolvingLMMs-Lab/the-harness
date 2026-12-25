@@ -4,6 +4,7 @@ is also done with another way to compute them."""
 
 from __future__ import annotations
 
+import random
 import sys
 import threading
 import unittest
@@ -15,10 +16,13 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import Reply, growth, initial, situation, thresholds
+from harness.sdk import Preempted
+from harness_agent.agent import Reply, growth, initial, nodes, situation, thresholds
+from harness_agent.agent.records import Records
+from harness_agent.agent.tick import read_tree
 from harness_agent.app import exchanged
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, World
-from test_world_agent_tick import ADA, FIRST, AgentCase, happens, leaf
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, signals
+from test_world_agent_tick import ADA, FIRST, AgentCase, happens, judged, leaf
 from test_world_agent_wake import BOB, call, calls_in, one_after_another
 from test_world_objects import execute
 
@@ -35,7 +39,10 @@ class GrowthCase(AgentCase):
         return [one["item"] for one in self.content(path)["condition"]]
 
     def threshold(self, path, number=0):
-        return self.content(path)["condition"][number]["threshold"]
+        """As it is now, computed up to now."""
+        root = read_tree(self.w, self.w.resolve("/Agent/behavior_tree"))
+        [node] = [one for one in root.each() if one.path == path]
+        return node.condition[number]["threshold"]
 
     def easier(self, path, before):
         """Whether the first judgment of a node, a value that is not below the threshold, is easier to hold than with a threshold before."""
@@ -159,7 +166,7 @@ class GrowthTests(GrowthCase):
         self.stand_in.answer = answer
         self.happened("a")
         self.assertEqual((self.children(), self.ended[-1].due, self.records()[-1]["result"]),
-                         (there, None, {"calls": [], "ended": "failed", "reason": "OSError: no network"}))
+                         (there, None, {"calls": [], "ended": "failed", "reason": "OSError: no network", "executed": False}))
         self.assertTrue(self.easier(LAST, before))  # it was triggered
 
     def test_the_quota_is_used_up(self):
@@ -187,7 +194,7 @@ class GrowthTests(GrowthCase):
     def test_the_model_calls_no_step_of_the_agent(self):
         steps = (("conclude", {"record": "/Agent/memory/1", "result": {"calls": []}}), ("split", {"node": LAST, "children": []}), ("trigger", {"node": LAST}))
         self.stand_in.answer = one_after_another(
-            *(call("/Agent", program, **given) for program, given in steps), call(LAST, "trigger"), call(LAST, "settle", due=True), call(LAST, "pass_time", time=0),
+            *(call("/Agent", program, **given) for program, given in steps), call(LAST, "trigger"), call(LAST, "settle", due=True), call(LAST, "determine", condition=[]),
             call(LAST, "split", children=[]), call("/Agent/behavior_tree", "grow", node={}, beside=[]), call("/Agent/memory", "record", node=LAST, situation={}),
             call("/Agent/memory/1", "complete", result=None))
         self.happened("a")
@@ -246,6 +253,7 @@ class ConversationTests(GrowthCase):
 
 class SplitTests(GrowthCase):
     AT = FAR = "/a"
+    ROUNDS = 40
 
     def setUp(self):
         super().setUp()
@@ -272,7 +280,7 @@ class SplitTests(GrowthCase):
         self.times(False, 1)
         self.assertEqual((self.content(grown)["kind"], self.names(grown), self.content(grown)["condition"], "action" in self.content(grown)),
                          ("Selector", ["1", "2"], [], False))
-        weak, strong = f"{grown}/1", f"{grown}/2"
+        strong, weak = f"{grown}/1", f"{grown}/2"  # that which wakes the model is walked first
         near = {"what": "strongest signal received", "object": "/App/probe"}  # both here and there
         self.assertEqual([(self.items(path), self.content(path)["condition"][-1]["direction"], self.content(path)["action"]) for path in (weak, strong)],
                          [([*self.items_of(whole), near], "not above", NOTHING), ([*self.items_of(whole), near], "not below", whole["action"])])
@@ -281,11 +289,26 @@ class SplitTests(GrowthCase):
             self.assertNotEqual(self.threshold(path), self.threshold(LAST))
             self.assertLess(abs(self.threshold(path) - before), 10)
         self.assertNotEqual(self.threshold(weak), self.threshold(strong))
-        asked = len(self.stand_in.asked)
-        self.assertEqual(self.times(False, 2), [[weak]] * 2)
-        self.assertEqual(len(self.stand_in.asked), asked)
-        log = len(self.log())
-        self.assertEqual((self.times(True, 1), len(self.log())), ([[strong]], log + 1))
+        # From now on each is handled as it was, however long it goes on, though every trigger moves a threshold.
+        there, seen = [path for path in self.children()], []
+        own = [one["situation"]["items"] for one in self.records() if one["node"] == grown]
+        strongest = {place: next(one["value"] for one in items if one["what"] == near["what"]) for place, items in (("weak", own[-1]), ("strong", own[0]))}
+        self.assertGreater(strongest["strong"], strongest["weak"])
+        for _ in range(self.ROUNDS):
+            asked = len(self.stand_in.asked)
+            self.assertEqual((self.times(False, 1), len(self.stand_in.asked)), ([[weak]], asked))
+            seen.append((self.threshold(weak, 1), self.threshold(strong, 1)))
+            log = len(self.log())
+            self.assertEqual((self.times(True, 1), len(self.log())), ([[strong]], log + 1))
+            seen.append((self.threshold(weak, 1), self.threshold(strong, 1)))
+        self.assertTrue(all(strongest["weak"] <= above < strongest["strong"] for above, _ in seen), seen)
+        self.assertTrue(all(strongest["weak"] < below <= strongest["strong"] for _, below in seen), seen)
+        # They do not rest there: each trigger takes them out of it, and they are put back.
+        for path in (weak, strong):
+            moved = [one for one in self.w.executions(object=self.w.resolve(path), program="determine") if one.changed]
+            self.assertGreaterEqual(len(moved), self.ROUNDS // 10)
+        self.assertGreater(len({above for above, _ in seen}), 3)
+        self.assertEqual((set(there) <= set(self.children()), self.names(grown)), (True, ["1", "2"]))
 
     @staticmethod
     def items_of(node):
@@ -303,18 +326,279 @@ class SplitTests(GrowthCase):
             self.happened("a")
         self.assertEqual(self.content(grown)["kind"], "leaf")
 
-    def test_which_judgment_is_found(self):
-        def now(strong, other, cause=50):
-            return {"items": [situation.item("signal that arrived", cause, "/x"), situation.item("signal received", strong, "/a"),
-                              situation.item("signal received", other, "/b")], "cause": 0}
 
-        acts, rests, more = frozenset({("/p", "ok")}), frozenset(), frozenset({("/p", "more")})
-        records = [(now(60 + n, 20 + n), acts) for n in range(4)] + [(now(20 + n, 10 + n), rests) for n in range(4)]
-        self.assertEqual(growth.apart(records), ({"what": "signal received", "object": "/a"}, 41.5, ([4, 5, 6, 7], [0, 1, 2, 3])))
-        self.assertIsNone(growth.apart(records[:7]))
-        self.assertIsNone(growth.apart([*records, (now(61, 21), rests)]))
-        self.assertIsNone(growth.apart([*records[:4], *((one, frozenset({n})) for n, (one, _) in enumerate(records[4:]))]))  # each only once
-        self.assertEqual(growth.apart([*records, (now(90, 5), more)])[2], ([4, 5, 6, 7], [0, 1, 2, 3, 8]))
+class DeterminationTests(GrowthCase):
+    """The signal of the Terminal arrives where the Agent is, each time as strong as the test says."""
+
+    AT = FAR = "/a"
+
+    def setUp(self):
+        super().setUp()
+        self.acts = {}  # what the model does, by how strong the signal is
+
+        def answer(given, _stopped):
+            asked = self.acts.get(self.strength) if "about /App/terminal" in given[1]["text"] and not calls_in(given) else None
+            return Reply([asked] if asked else [])
+
+        self.stand_in.answer = answer
+
+    def arrives(self, strength):
+        """Gives what is triggered, and whether the model was woken."""
+        self.strength, asked, before = strength, len(self.stand_in.asked), self.last()
+        terminal = self.w.resolve("/App/terminal")
+        for step, received in (("..", strength), ("App", 0)):
+            with mock.patch.object(signals, "received", lambda whole, distance: received if distance == 1 else 0.0 if distance else whole):
+                with self.w._changing():
+                    self.w._move(terminal, step)
+                self.w.begin()
+                self.settled()
+        [tick] = self.ticks(before)
+        [node] = self.triggered(tick)
+        return node, len(self.stand_in.asked) > asked
+
+    def of_terminal(self, threshold, action):
+        return self.add({"kind": "leaf", "condition": judged("signal that arrived", "/App/terminal", threshold), "action": action})
+
+    def until_moved(self, node, strength):
+        """The node is triggered until its threshold goes back. Gives the thresholds."""
+        seen = [self.threshold(node)]
+        while len(seen) < 60 and (len(seen) < 2 or self.easier(node, seen[-2]) or seen[-1] < seen[-2]):
+            self.assertEqual(self.arrives(strength)[0], node)
+            seen.append(self.threshold(node))
+            if seen[-1] > seen[-2]:
+                return seen
+        self.fail(f"it was not moved: {seen}")
+
+    def determined(self):
+        return [one.path for one in self.w.executions(program="determine") if one.path != "/Agent"]
+
+    def test_a_grown_node_that_does_nothing_does_not_come_to_cover_what_the_model_acts_on(self):
+        self.acts[40] = call("/App/chat", "read", participant=ADA)
+        node, woken = self.arrives(60)
+        self.assertEqual((node, woken), (LAST, True))
+        node = self.ended[-1].grown
+        self.world_clock.now += 28 * 86400  # after which it is harder to trigger, as the last node is until it is triggered again
+        number = 0
+        while self.threshold(LAST) > 38 and number < 60:
+            self.happened(f"new{number}")
+            number += 1
+        self.assertGreater(self.threshold(node), 40)
+        self.assertEqual(self.arrives(40), (LAST, True))
+        acting, count = self.ended[-1].grown, len(self.children())
+        seen = self.until_moved(node, 60)
+        self.assertEqual(seen[-1], 50)
+        self.assertTrue(all(40 < one <= 60 for one in seen), seen)
+        self.assertEqual((self.arrives(40), self.arrives(60)), ((acting, True), (node, False)))
+        self.assertEqual((len(self.children()), self.content(node)["kind"], self.items(node)[0]["object"]), (count, "leaf", "/App/terminal"))
+        self.assertNotIn(LAST, self.determined())
+
+    def test_it_is_done_for_a_node_that_calls_and_for_one_that_wakes_the_model(self):
+        chat = {"kind": "call", "path": "/App/chat", "program": "read", "arguments": {"participant": ADA}}
+        for action, acts in ((chat, {40: call("/App/probe", "ok", n=1)}), (self.content(LAST)["action"], {60: call("/App/probe", "ok", n=1)})):
+            with self.subTest(action["kind"]):
+                node, self.acts = self.of_terminal(50, action), acts
+                self.assertEqual((self.arrives(60)[0], self.arrives(40)), (node, (LAST, True)))
+                count, moved = len(self.children()), len(self.determined())
+                self.assertTrue(40 < self.until_moved(node, 60)[-1] <= 50)  # to 50, and that the model was due makes it easier again
+                self.assertIn(node, self.determined()[moved:])
+                self.assertEqual(len(self.children()), count)
+                self.assertNotEqual(self.arrives(40)[0], node)
+                self.assertNotIn(LAST, self.determined())
+                self.tearDownWorld()
+
+    def tearDownWorld(self):
+        """Another world, as at the beginning."""
+        self.doCleanups()
+        self.setUp()
+
+    def test_a_node_grown_from_a_weak_signal_does_not_take_the_strong_one(self):
+        """It is bounded from above at once, as nothing else would keep it from handling what the other does."""
+        self.acts[60] = call("/App/probe", "ok", n=1)
+        acting = self.of_terminal(50, self.content(LAST)["action"])
+        self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, True), (LAST, True)))
+        rests = self.ended[-1].grown
+        self.assertEqual([one["direction"] for one in self.content(rests)["condition"]], ["not below", "not above"])
+        self.assertEqual((self.threshold(rests, 1), self.arrives(60), self.arrives(40)), (50, (acting, True), (rests, False)))
+
+    def test_what_was_cut_short_is_not_taken_as_doing_nothing(self):
+        node = self.of_terminal(50, NOTHING)
+
+        def answer(_given, _stopped):
+            raise OSError("no network")
+
+        self.stand_in.answer = answer
+        self.assertEqual(self.arrives(40)[0], LAST)
+        while self.threshold(node) > 40:
+            before = self.threshold(node)
+            self.assertEqual(self.arrives(60)[0], node)
+            self.assertLess(self.threshold(node), before)
+        self.assertEqual(self.determined(), [])
+
+    def test_the_records_are_read_again_when_the_world_is_opened(self):
+        self.acts[40] = call("/App/chat", "read", participant=ADA)
+        node = self.of_terminal(50, NOTHING)
+        self.arrives(40)
+        self.arrives(60)
+        answer = self.stand_in.answer
+        self.open()
+        self.stand_in.answer = answer
+        self.assertEqual(self.until_moved(node, 60)[-1], 50)
+
+
+class RecordsTests(unittest.TestCase):
+    """What a condition covers is the same whether it is looked up or every situation is judged."""
+
+    def test_covered(self):
+        dice, contents = random.Random(1), {}
+        for number in range(1, 400):
+            items = [situation.item(dice.choice(("signal that arrived", "signal received")), dice.randrange(100), f"/{dice.choice('ab')}/{dice.choice('xyz')}")
+                     for _ in range(dice.randrange(1, 5))]
+            contents[str(number)] = {"node": f"/n{dice.randrange(3)}", "tick": dice.randrange(1, 300), "situation": {"items": items, "cause": dice.randrange(len(items))},
+                                     "result": dice.choice([None, {"calls": []}, {"calls": [{"path": "/p", "program": "ok"}]}, {"calls": [], "ended": "failed"}])}
+        for one in contents.values():  # those of one tick have one situation
+            one["situation"] = next(other["situation"] for other in contents.values() if other["tick"] == one["tick"])
+        world = mock.Mock(components=lambda _: [(name, name) for name in list(contents)[:200]], resolve=lambda name, _: name, content=contents.__getitem__)
+        records = Records(world, None)
+        for step in range(300):
+            if step >= 101:
+                records.add(str(step + 99)) if str(step + 99) in contents else None
+            item = dice.choice(["cause", {"what": "signal received", "object": "/a/x"}, {"what": "signal that arrived", "in": "/b", "cause": True},
+                                {"what": "signal that arrived", "object": None}])
+            condition = [{"item": one, "direction": dice.choice(("not below", "not above")), "threshold": dice.randrange(100)} for one in (item, "cause")][:dice.randrange(1, 3)]
+            known = [point for _, point in sorted(records._points.items()) if point.outcome is not None]
+            self.assertEqual(list(records.covered(condition)), [point for point in known if nodes.holds(condition, point.situation())])
+            self.assertEqual(list(records.covered(condition, but=frozenset())),
+                             [point for point in known if point.outcome and nodes.holds(condition, point.situation())])
+
+
+class EndTests(GrowthCase):
+    """How a wake ends, and what is done then."""
+
+    AT = FAR = "/a"
+
+    def setUp(self):
+        super().setUp()
+        self.there, self.before = self.children(), self.threshold(LAST)
+        self.ended.clear()
+
+    def nothing_but_the_trigger(self, ended, reason):
+        self.assertEqual((self.children(), [wake.due for wake in self.ended if wake.due is not None]), (self.there, []))
+        self.assertEqual(self.threshold(LAST), thresholds.triggered(self.before, None, "not below"))
+        result = self.records()[-1]["result"]
+        self.assertEqual((result["ended"], result["calls"], result["executed"], "due" in result), (ended, [], False, False))
+        self.assertIn(reason, result["reason"])
+        self.assertEqual((self.content("/Agent")["contexts"], self.content("/Agent")["answered"]), ({}, []))
+
+    def raising(self, error):
+        def answer(_given, _stopped):
+            raise error
+
+        self.stand_in.answer = answer
+
+    def test_nothing_was_received_and_the_connection_failed(self):
+        self.raising(ConnectionError("refused"))
+        self.happened("a")
+        self.nothing_but_the_trigger("failed", "refused")
+
+    def test_nothing_was_received_and_it_was_stopped(self):
+        asked = threading.Event()
+
+        def answer(_given, stopped):
+            asked.set()
+            stopped.wait(20)
+            raise Preempted("stopped")
+
+        self.stand_in.answer = answer
+        self.happen("a")
+        self.assertTrue(asked.wait(20))
+        self.go.stop(self.go.wakes[0])
+        self.settled()
+        self.nothing_but_the_trigger("stopped", "stopped")
+
+    def test_the_quota_was_used_up(self):
+        self.model.change(limit=6)
+        self.model.report(self.model.begin(None), {"cost_usd": 50.0}, finished=True)
+        self.happened("a")
+        self.nothing_but_the_trigger("not begun", "SpendingLimit")
+
+    def test_something_was_received_but_no_call(self):
+        error = ConnectionError("cut off")
+        error.model_answered = True
+        self.raising(error)
+        self.assertEqual(self.happened("a"), [LAST])
+        wake = self.ended[-1]
+        self.assertEqual((self.content(wake.grown)["action"], wake.due), (self.content(LAST)["action"], True))
+        self.assertEqual(self.records()[-1]["result"], {"calls": [], "ended": "failed", "reason": "ConnectionError: cut off", "executed": True, "due": True})
+        self.assertEqual(self.happened("a"), [wake.grown])
+        self.assertEqual((self.ended[-1].grown, self.ended[-1].due), (None, False))
+
+    def test_a_call_was_made(self):
+        def cut_off(given, _stopped):
+            if calls_in(given):
+                raise ConnectionError("cut off")
+            return Reply([call("/App/probe", "ok", n=1)])
+
+        def stop(given, _stopped):
+            self.stand_in.call(call("/App/probe", "ok", n=2))
+            self.go.stop(self.go.wakes[0])
+            return Reply()
+
+        for kind, answer, ended in (("a", cut_off, "failed"), ("b", stop, "stopped")):
+            self.stand_in.answer = answer
+            self.happened(kind)
+            wake = self.ended[-1]
+            self.assertEqual((wake.ended, self.content(wake.grown)["action"]["kind"], wake.changed, wake.due), (ended, "wake", ["/App/probe"], True))
+            self.assertEqual([one["program"] for one in self.records()[-1]["result"]["calls"]], ["ok"])
+        self.assertEqual(self.log(), [1, 2])
+
+        def in_vain(given, _stopped):
+            if calls_in(given):
+                raise ConnectionError("cut off")
+            return Reply([call("/App/chat", "read", participant=ADA)])
+
+        self.stand_in.answer = in_vain
+        [node] = self.happened("b")
+        wake = self.ended[-1]
+        self.assertEqual((wake.node, wake.grown, wake.due), (node, None, False))
+        self.assertGreater(self.threshold(node), wake.condition[0]["threshold"])
+
+    def left(self, answer):
+        """The world is closed while the model executes, and opened again. Gives the record."""
+        asked, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def answering(given, _stopped):
+            if (reply := answer(given)) is not None:
+                return reply
+            asked.set()
+            release.wait(20)
+            return Reply()
+
+        self.stand_in.answer = answering
+        self.happen("a", "/App/chat")
+        self.assertTrue(asked.wait(20))
+        [wake], before = self.go.wakes, self.go
+        self.open()
+        self.w.begin()
+        release.set()
+        self.assertTrue(before.wait(wake, 20))
+        self.assertEqual((self.content("/Agent")["contexts"], self.content("/Agent")["answered"], self.w.unfinished()), ({}, [], []))
+        return self.content(wake.record)["result"]
+
+    def test_the_world_was_closed_after_a_call(self):
+        result = self.left(lambda given: None if calls_in(given) else Reply([call("../App/none", "read"), call("../App/probe", "ok", n=1)]))
+        self.assertEqual((result["ended"], result["executed"], result["due"]), ("interrupted", True, True))
+        self.assertEqual([(one["path"], one["program"], "failed" in one) for one in result["calls"]], [("../App/none", "read", True), ("/App/probe", "ok", False)])
+        [grown] = set(self.children()) - set(self.there)
+        self.assertEqual((self.items(grown), self.content(grown)["action"]["kind"]),
+                         ([{"what": "external event probe/a", "object": "/App/chat", "cause": True}], "wake"))
+        kind = (None, "not below")
+        self.assertEqual(self.threshold(LAST), thresholds.after_wake(thresholds.triggered(self.before, *kind), *kind, True))
+
+    def test_the_world_was_closed_before_anything_was_received(self):
+        result = self.left(lambda given: None)
+        self.assertEqual(result, {"calls": [], "ended": "interrupted", "reason": None, "executed": False})
+        self.assertEqual((self.children(), self.threshold(LAST)), (self.there, thresholds.triggered(self.before, None, "not below")))
 
 
 class RecordTests(GrowthCase):
@@ -328,13 +612,13 @@ class RecordTests(GrowthCase):
         sequence, first, second, woke = self.records()[before:]
         self.assertEqual({str(one["situation"]) for one in (sequence, first, second, woke)}, {str(tick["situation"])})
         self.assertEqual([one["node"] for one in (first, second, woke)], [one["node"] for one in tick["triggered"]])
-        self.assertEqual(sequence["result"], {"calls": [], "returned": "failure"})
+        self.assertEqual(sequence["result"], {"returned": "failure"})
         made = {"path": "/App/probe", "program": "ok", "arguments": {"n": 1}}
         self.assertEqual(first["result"], {"calls": [made], "returned": "success"})
         [failed] = second["result"]["calls"]
         self.assertEqual((failed["program"], "it fails" in failed["failed"], second["result"]["returned"]), ("fail", True, "failure"))
-        self.assertEqual(woke["result"], {"calls": [], "ended": "done", "reason": None, "due": False})  # another node handles this, though it fails
-        self.assertEqual(set(self.content("/Agent/memory/1")), {"node", "situation", "result", "time", "programs", "permissions"})
+        self.assertEqual(woke["result"], {"calls": [], "ended": "done", "reason": None, "executed": True, "due": False})  # another node handles this, though it fails
+        self.assertEqual(set(self.content("/Agent/memory/1")), {"node", "tick", "situation", "result", "time", "programs", "permissions"})
 
     def test_the_records_are_found_and_are_of_one_kind_with_what_the_model_records(self):
         self.happened("a")
@@ -344,44 +628,19 @@ class RecordTests(GrowthCase):
         found = self.do("/Agent/memory", "find", node=node)["records"]
         self.assertEqual([(one["node"], one["cause"]["what"], one["result"]["returned"]) for one in found], [(node, "external event probe/a", "success")])
         whole = self.do("/Agent/memory", "read", record=found[0]["record"])
-        self.assertEqual(set(whole), {"node", "situation", "result", "time"})
+        self.assertEqual(set(whole), {"node", "tick", "situation", "result", "time"})
         self.assertGreater(len(whole["situation"]["items"]), 1)
         self.assertEqual([one["node"] for one in self.do("/Agent/memory", "find", text="PROBE/A")["records"]], [node, LAST])
         self.assertEqual([one["text"] for one in self.do("/Agent/memory", "find", text="tea")["records"]], ["Ada likes tea"])
         one, other = self.content(text), self.content(found[0]["record"])
         self.assertEqual((one["programs"], one["permissions"]), (other["programs"], other["permissions"]))
 
-    def test_a_wake_that_is_cut_short_is_in_the_record(self):
-        asked, release = threading.Event(), threading.Event()
-        self.addCleanup(release.set)
-
-        def answer(given, _stopped):
-            if not calls_in(given):
-                return Reply([call("/App/probe", "ok", n=1)])
-            asked.set()
-            release.wait(20)
-            return Reply()
-
-        self.stand_in.answer, there = answer, self.children()
-        self.happen("a")
-        self.assertTrue(asked.wait(20))
-        [wake], before = self.go.wakes, self.go
-        self.assertIsNone(self.content(wake.record)["result"])
-        after = self.threshold(LAST)
-        self.open()
-        self.w.begin()
-        release.set()
-        self.assertTrue(before.wait(wake, 20))
-        record = self.content(wake.record)
-        self.assertEqual((record["node"], record["result"]["ended"], [one["program"] for one in record["result"]["calls"]]), (LAST, "interrupted", ["ok"]))
-        self.assertEqual((self.children(), self.threshold(LAST)), (there, after))
-
     def test_a_tick_that_is_cut_short_leaves_no_record_without_a_result(self):
         left = []
         self.open(go_on=left.append)
         self.w.begin()
         self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
-        left[0].call(".", "measure", {"came": left[0].value, "signals": [], "nodes": []})
+        left[0].call(".", "measure", {"came": left[0].value, "signals": []})
         record = left[0].call(".", "trigger", {"node": LAST})["record"]
         self.open()
         self.w.begin()
@@ -409,9 +668,6 @@ class RecordTests(GrowthCase):
         before = self.last()
         found = execute(self.w, obj, "find", {"node": node, "limit": 4})
         self.assertEqual(([entry["node"] for entry in found["records"]], self.last() - before), ([node] * 4, 1 + 4))
-        with mock.patch.object(World, "content", autospec=True, side_effect=World.content) as read:
-            self.assertIsNone(growth.parts(self.w, node))
-        self.assertLessEqual(read.call_count, 6 + 1)
 
 
 # Another way to compute thresholds: fixed steps on the scale of the value. The clock is judged by no node here.
@@ -461,6 +717,14 @@ class ReplacedConversationTests(Replaced, ConversationTests):
 
 
 class ReplacedSplitTests(Replaced, SplitTests):
+    ROUNDS = 10
+
+
+class ReplacedDeterminationTests(Replaced, DeterminationTests):
+    pass
+
+
+class ReplacedEndTests(Replaced, EndTests):
     pass
 
 

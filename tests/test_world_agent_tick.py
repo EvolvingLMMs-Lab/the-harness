@@ -216,7 +216,7 @@ class CompositionTests(AgentCase):
         [judgment] = leaf["condition"]
         self.assertEqual((set(judgment), judgment["item"], judgment["direction"]), ({"item", "direction", "threshold"}, "cause", "not below"))
         self.assertEqual({name: sorted(self.content(path)["programs"]) for name, path in (("tree", "/Agent/behavior_tree"), ("node", FIRST), ("leaf", FIRST + "/1"))},
-                         {"tree": ["add", "grow", "read"]} | dict.fromkeys(("node", "leaf"), ["insert", "pass_time", "read", "settle", "split", "trigger"]))
+                         {"tree": ["add", "grow", "read"]} | dict.fromkeys(("node", "leaf"), ["determine", "insert", "read", "settle", "split", "trigger"]))
 
 
 class WalkTests(AgentCase):
@@ -301,7 +301,7 @@ class WalkTests(AgentCase):
         for _ in range(2):
             self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
         self.assertEqual((len(left), self.log()), (2, []))
-        left[0].call(".", "measure", {"came": left[0].value, "signals": [], "nodes": []})  # its walk begins, and is cut short
+        left[0].call(".", "measure", {"came": left[0].value, "signals": []})  # its walk begins, and is cut short
         self.open()
         self.w.begin()
         self.assertEqual((self.log(), self.w.unfinished()), ([1], []))
@@ -364,7 +364,7 @@ class ConditionTests(AgentCase):
 
     def test_only_a_tick_writes_the_blackboard(self):
         before = self.blackboard()
-        for path, program, arguments in (("/Agent/blackboard", "write", {"items": [], "cause": 0}), ("/Agent", "measure", {"came": [], "signals": [], "nodes": []})):
+        for path, program, arguments in (("/Agent/blackboard", "write", {"items": [], "cause": 0}), ("/Agent", "measure", {"came": [], "signals": []})):
             with self.assertRaisesRegex(Failed, "of the Agent calls this"):
                 self.do(path, program, **arguments)
         self.assertEqual(self.blackboard(), before)
