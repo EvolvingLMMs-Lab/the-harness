@@ -512,8 +512,18 @@ class Own:
     @_operation
     def remaining(self) -> int | None:
         """What is left of the quota by which the world lets its model execute, 0 to 100; None if the world has no model."""
+        return None if (quota := self._quota()) is None else quota["left"]
+
+    @_operation
+    def quota(self) -> dict[str, Any] | None:
+        """All that can be known of that quota, None if the world has no model: `left`, 0 to 100, how much of the most that is kept is there now, and
+        with 0 the model does not execute; `executions`, 0 to 999, about how many usual executions that is; and `per_hour`, 0 to 999, about how
+        many usual executions come back in an hour. Without a limit these are 100, 999 and 999."""
+        return self._quota()
+
+    def _quota(self) -> dict[str, Any] | None:
         model = self._world.model
-        return None if model is None else model.remaining().left
+        return None if model is None else model.remaining()._asdict()
 
     @_operation
     def time(self) -> float:
@@ -714,6 +724,6 @@ class UnfinishedExecution:
 
     change, create, create_at_top_level, remove = map(_step, ("change", "create", "create_at_top_level", "remove"))
     move, wait, cancel_wait, call, send = map(_step, ("move", "wait", "cancel_wait", "call", "send"))
-    content, time, executions, caller, path, id, components, location, adjacent_objects, programs, strength, received, signals = (
+    content, time, executions, caller, path, id, components, location, adjacent_objects, programs, strength, received, signals, quota = (
         _step(name, changes=False) for name in ("content", "time", "executions", "caller", "path", "id", "components",
-                                                "location", "adjacent_objects", "programs", "strength", "received", "signals"))
+                                                "location", "adjacent_objects", "programs", "strength", "received", "signals", "quota"))

@@ -286,6 +286,24 @@ class ExecutionTests(EventCase):
         self.w.model.report(self.w.model.begin(None), {"cost_usd": 1.0}, finished=True)
         self.assertEqual(execute(self.w, a, "ask"), 50)
 
+    def test_a_program_knows_the_three_numbers_of_the_quota(self):
+        [a] = self.begun(a=having(ask=source("return me.quota()")))
+        asked = lambda: execute(self.w, a, "ask")
+        self.assertIsNone(asked())
+        self.world_clock.now = 1_000_000.0
+        model = self.w.model = Model(self.base / "world", clock=self.world_clock)
+        self.assertEqual(asked(), {"left": 100, "executions": 999, "per_hour": 999.0})  # without a limit
+        model.change(limit=6)  # $2 are kept at most, and $4 come back in 24 hours; an execution is taken to use $0.10
+        self.assertEqual(asked(), {"left": 100, "executions": 20, "per_hour": 1.7})
+        model.report(model.begin(None), {"cost_usd": 1.95}, finished=True)
+        self.assertEqual(asked(), {"left": 0, "executions": 0, "per_hour": 1.7})
+        self.world_clock.now += 6 * 3600
+        self.assertEqual(asked(), {"left": 52, "executions": 10, "per_hour": 1.7})
+        for _ in range(4):  # with the fifth it is known what one uses
+            model.report(model.begin(None), {"cost_usd": 0.01}, finished=True)
+        model.change(fill=True)
+        self.assertEqual(asked(), {"left": 100, "executions": 200, "per_hour": 16.7})
+
 
 class CallerTests(EventCase):
     def test_each_program_knows_the_object_that_called_it(self):
