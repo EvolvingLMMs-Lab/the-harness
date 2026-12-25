@@ -218,7 +218,7 @@ class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
             life.chats.record(MAIN, "action", verb="state", args={})
             life.chats.record(MAIN, "action", verb="recall", args={"query": "notes"})
             life.chats.record(MAIN, "action", verb="history", args={"query": ""})
-            life.chats.record(MAIN, "action", verb="calendar", args={"op": "list", "days": 7})
+            life.chats.record(MAIN, "action", verb="world", args={"op": "call", "path": "/App/calendar", "program": "read"})
             life.chats.record(MAIN, "action", verb="commons", args={"op": "read", "room": "lounge"})
             life.chats.record(MAIN, "action", verb="commons", args={"op": "rooms"})
             life.chats.record(MAIN, "action", verb="commons", args={"op": "files"})
@@ -241,9 +241,9 @@ class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
         self.assertFalse(res.get("substantive"))
         self.assertTrue(life._idle_settled, "read-only checks + set_presence + silent done must latch _idle_settled")
 
-        # Contrast: a mutating tool (`calendar(op="add")`) IS substantive and keeps `_idle_settled = False`.
+        # Contrast: a mutating tool (a program of the calendar that creates an entry) IS substantive and keeps `_idle_settled = False`.
         def fake_mutating_wake(*_a, **_kw):
-            life.chats.record(MAIN, "action", verb="calendar", args={"op": "add", "title": "review"})
+            life.chats.record(MAIN, "action", verb="world", args={"op": "call", "path": "/App/calendar", "program": "create"})
             life.chats.record(MAIN, "done", note="scheduled")
             return None
 

@@ -29,6 +29,7 @@ from harness.sdk import SpendingLimit
 from harness_agent.runtime.life import LOOP_WAKE_SLACK, Job, Life
 from harness_agent.runtime.session import Interrupted
 from quota_helper import use_up
+from world_entries import add
 
 # A timed wake may land this much after its instant (thread scheduling on a loaded CI box).
 LATE = 0.35
@@ -192,10 +193,9 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self._settle_asleep(life, beyond=6.0)
         n = len(life.looks)
         at = life.clock() + 0.8
-        row = life.calendar.add("Probe block", at, by="agent")
-        life._rearm_loop()
+        row = add(life, "Probe block", at, by="agent")
         self._assert_looked_at(life, at, after=n)
-        self.assertTrue(_wait(lambda: any(r["id"] == row["id"] and r.get("done") for r in life.calendar.entries), timeout=3))
+        self.assertTrue(_wait(lambda: life.calendar.find(row["id"])["done"], timeout=3))
 
     def test_cooldown_release_wakes_at_its_instant(self):
         life = self._life()

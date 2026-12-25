@@ -158,7 +158,7 @@ BUILTIN_WORKFLOWS: tuple[dict[str, Any], ...] = (
             "Set up a scheduled execution on this identity's Calendar:\n"
             "1. Parse the desired trigger time/cadence (one-shot time, daily, or weekly) and exact task prompt from the request.\n"
             "2. If time or recurrence is ambiguous, ask one brief clarifying question before creating it.\n"
-            "3. Record the planned entry on the identity's calendar (kind='task' or 'reminder', with repeat='daily'/'weekly' when recurring) so The Harness wakes automatically when due.\n"
+            "3. Create the entry in /App/calendar (`create`, with repeat \"daily\" or \"weekly\" when recurring) so The Harness wakes automatically when due.\n"
             "4. Confirm the scheduled title, next run time, and recurrence briefly."
         ),
     },

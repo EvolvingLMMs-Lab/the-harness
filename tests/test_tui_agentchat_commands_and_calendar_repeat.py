@@ -16,7 +16,7 @@ for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "a
 from harness.tui import agent as tui_agent
 from harness.tui import calendar as tui_calendar
 from harness.tui.chat import SESSION, Chat
-from harness_agent.places.calendar import REPEATS as BACKEND_REPEATS
+from harness_agent.app.calendar import REPEATS
 
 
 class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
@@ -38,9 +38,9 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
         self.assertIsNotNone(chat.available("handoff"))
 
     def test_tui_calendar_repeats_match_backend_and_clear_sends_none(self):
-        # Every TUI repeat option coerced via (opt or None) must be accepted by backend Calendar.
+        # Every TUI repeat option coerced via (opt or None) must be accepted by the calendar.
         coerced = tuple((opt or None) for opt in tui_calendar.REPEATS)
-        self.assertEqual(coerced, BACKEND_REPEATS)
+        self.assertEqual(coerced, (None, *REPEATS))
 
         # Exercise edit flow selecting "does not repeat" ("") -> must POST {"repeat": None}, not "".
         import time as _time

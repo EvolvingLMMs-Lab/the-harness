@@ -17,6 +17,7 @@ these by name, harness/extensions.py, and imports nothing of this package):
 import hashlib
 import json
 import time
+from functools import partial
 
 from harness.sdk import Host, Problem
 from harness_agent.memory import state
@@ -1695,20 +1696,17 @@ def calendar(server, body):
                  changes (until: null takes the end away); dragging and resizing an entry
         move     {id, at, until}: update of its times
         remove   {id}
-        restore  {id}: put back an entry that was removed (no id: the last one removed)"""
+        restore  {id}: create an entry anew with what was in one that was removed (no id: the last one removed)
+
+    An entry is an object of the agent's world, and its `id` the path of it; the last step of the path will do. What is
+    asked for is done there as what the person at the frontend does (`exchange`)."""
     found = _life(server, body)
     action = _one(body.get("action"))
     result = None
-    if action == "add":
-        result = found.calendar.add(body["title"], body["at"], until=body.get("until"), kind=body.get("kind") or "task",
-                                    repeat=body.get("repeat"), by="owner", note=body.get("note") or "")
-    elif action in ("update", "move"):
-        result = found.calendar.update(body["id"], **{key: body[key] for key in ("title", "at", "until", "kind", "repeat",
-                                                                               "note") if key in body})
-    elif action == "remove":
-        result = found.calendar.remove(body["id"])
-    elif action == "restore":
-        result = found.calendar.restore(body.get("id"))
+    if action in ("add", "update", "move", "remove", "restore"):
+        from harness_agent.runtime.world_exchange import USER
+
+        result = found.calendar.do(action, body, partial(_service(server).exchange.event, USER, found.identity.id, "calendar"))
     elif action in ("pause_own", "resume_own"):
         found.pause_own(action == "pause_own")
     elif action:
@@ -1721,7 +1719,7 @@ def calendar(server, body):
 def summary(server, body):
     """The summary of the stretch since the last one: what it did, learned, spent, and what
     waits for approval."""
-    return _life(server, body).calendar.summary()
+    return _life(server, body).activity.summary()
 
 
 def setting_name(body) -> tuple:

@@ -277,7 +277,7 @@ def calendar_rows(week: dict) -> list:
             label, mark = ("paused", "⏸") if kind == "paused" else ("asleep", "☾")
             tail = "now" if entry.get("live") else f"until {clock(entry['end'])}"
         elif planned:
-            label = "yours" if entry.get("by") == "owner" else "planned"
+            label = {"owner": "yours", "agent": "planned"}.get(entry.get("by"), entry.get("by") or "")
             mark = MARKS["done"] if entry.get("outcome") == "done" else "·"
             tail = entry.get("kind") if entry.get("kind") not in ("task", None) else ""
             if entry.get("missed"):
@@ -324,10 +324,15 @@ def calendar_lines(week, usage=None, name="") -> list:
     return lines
 
 
+def _number(entry) -> str:
+    """The last step of the path of an entry, which is enough for `the-harness calendar`."""
+    return str(entry).rpartition("/")[2]
+
+
 def _calendar_line(row, with_day=False) -> str:
     when = f"{row['day'][:3]} {row['time']}" if with_day else row["time"]
     tail = f"  {row['tail']}" if row["tail"] else ""
-    ident = f"  [{row['id']}]" if row["planned"] and row.get("id") else ""
+    ident = f"  [{_number(row['id'])}]" if row["planned"] and row.get("id") else ""
     return f"  {when:<9} {row['mark']:<2} {row['kind']:<8} {row['title'][:48]:<48}{tail}{ident}"
 
 
@@ -406,7 +411,7 @@ def calendar_main(arguments=None):
         if args.command == "restore":
             week = client.calendar_change("restore", id=args.id)
             entry = week.get("result") or {}
-            _print(args, week, [f"✓ back on the calendar: {entry.get('title')} [{entry.get('id')}]"])
+            _print(args, week, [f"✓ back on the calendar: {entry.get('title')} [{_number(entry.get('id'))}]"])
             return 0
         if args.command == "pause":
             week = client.calendar_change("resume_own" if args.off else "pause_own")

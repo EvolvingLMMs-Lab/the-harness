@@ -21,7 +21,6 @@ from harness_agent.memory.task_board import (
     _clean_text as _clean_board_text,
 )
 from harness_agent.places import places as places_module
-from harness_agent.places.calendar import iso as calendar_iso
 from harness_agent.places.chats import MAIN, MAINTENANCE
 from harness_agent.places.commons import slugify_room
 from harness_agent.runtime.scope import can_read_scope, nesting_depth, parent_scope_chat
@@ -3391,94 +3390,6 @@ class _LifeChatsMixin:
             title = f"{host}{port}" or raw_url[:80]
         self.chats.record(chat, "preview", url=raw_url, title=title, new_tab=new_tab)
         return {"ok": True, "url": raw_url, "title": title, "new_tab": new_tab}
-
-    def _calendar_due(self, now) -> None:
-        for row in self.calendar.peek_due(now):
-            target_place = self._resolve_place_id(row.get("place")) if row.get("place") else None
-            ev = {"kind": "calendar.due", "scope": "internal", "by": row["by"], "time": now,
-                  **({"place": target_place} if target_place else {}),
-                  "data": {"id": row["id"], "due_at": row["due_at"], "by": row["by"],
-                           "kind": row["kind"], "title": row["title"]}}
-            taken = self.tree.judge(self._view(ev))
-            if taken is not None:
-                self._mark_active(now)
-                self.calendar.mark_due(row["id"], now)
-                target_chat = self._autonomous_target_chat(target_place, fallback_chat=row.get("chat"))
-                self.waiting.setdefault(target_chat, []).append(ev)
-                self._answer(target_chat, taken, ev)
-
-    def _calendar_action(self, chat, request) -> dict:
-        """Manage shared calendar entries: list (read-only), add (default), update, or remove.
-        Agent (`own`) authority may only update or remove entries it created (`by == 'agent'`)."""
-        denied = self._deny_if_worker(chat, "calendar")
-        if denied is not None:
-            return denied
-        op = str(request.get("op") or "add").lower()
-        denied_maint = self._deny_if_maintenance(chat, "calendar", op=op)
-        if denied_maint is not None:
-            return denied_maint
-        level = self.levels.get(chat, "own")
-        if op == "list":
-            now = self.clock()
-            try:
-                days = max(1, min(30, int(request.get("days") or 7)))
-            except (ValueError, TypeError):
-                days = 7
-            start = request.get("start") if request.get("start") not in (None, "") else (now - 3600)
-            end = request.get("end") if request.get("end") not in (None, "") else (now + days * 86400)
-            try:
-                span = self.calendar.week(start=start, end=end, q=request.get("q"))
-            except (ValueError, TypeError) as error:
-                return {"error": str(error)}
-            planned = [
-                {
-                    "id": r["id"],
-                    "title": r["title"],
-                    "start": calendar_iso(r["start"]),
-                    "until": calendar_iso(r["end"]) if r.get("has_end") else None,
-                    "kind": r["kind"],
-                    "by": r["by"],
-                    **({"place": r["place"]} if r.get("place") else {}),
-                    "repeat": r.get("repeat"),
-                    "note": r.get("note") or "",
-                    "outcome": r.get("outcome"),
-                }
-                for r in span["entries"]
-                if r.get("planned")
-            ]
-            return {"now": calendar_iso(now), "days": days, "entries": planned}
-        if op in ("update", "remove"):
-            entry_id = request.get("id")
-            if not entry_id:
-                return {"error": f"calendar {op} needs id"}
-            existing = next((r for r in self.calendar.entries if r["id"] == entry_id), None)
-            if existing is None:
-                return {"error": f"no calendar entry {entry_id!r}"}
-            if level != "owner" and existing.get("by") != "agent":
-                return {"error": "only your owner may change or remove an owner-created calendar entry"}
-            try:
-                if op == "remove":
-                    return {"removed": self.calendar.remove(entry_id, by="owner" if level == "owner" else "agent")}
-                changes = {k: request[k] for k in ("title", "at", "until", "kind", "repeat", "note", "outcome", "place") if k in request}
-                if "place" in changes and changes["place"]:
-                    changes["place"] = self._resolve_place_id(changes["place"])
-                job = self.current.get(chat)
-                due_at = job.calendar_due.get(entry_id) if job and job.kind == "wake" else None
-                return {"updated": self.calendar.update(entry_id, by="owner" if level == "owner" else "agent",
-                                                        due_at=due_at, **changes)}
-            except (ValueError, TypeError, Problem) as error:
-                return {"error": str(error)}
-        mine = bool(request.get("mine")) or level != "owner"
-        req_place = self._resolve_place_id(request.get("place")) if request.get("place") else self.chats.meta(chat).get("place")
-        try:
-            row = self.calendar.add(request.get("title"), request.get("at"), until=request.get("until"),
-                                    kind=request.get("kind") or ("plan" if mine else "reminder"),
-                                    repeat=request.get("repeat"), by="agent" if mine else "owner", chat=chat,
-                                    place=req_place, note=request.get("note") or "")
-        except (ValueError, TypeError) as error:
-            return {"error": str(error)}
-        self._record_turn_followup_scheduled(chat)
-        return {"added": row}
 
     def _chat_folder(self, chat) -> Path | None:
         meta = self.chats.meta(chat)

@@ -33,7 +33,6 @@ _LEGACY_MODULE_MAP: dict[str, str] = {
     "commons": "harness_agent.places.commons",
     "channels": "harness_agent.places.channels",
     "feeds": "harness_agent.places.feeds",
-    "calendar": "harness_agent.places.calendar",
     "showcase": "harness_agent.places.showcase",
     # safety
     "approvals": "harness_agent.safety.approvals",

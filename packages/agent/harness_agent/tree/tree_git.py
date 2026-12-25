@@ -899,7 +899,7 @@ ACTION_BEFORE_REPLY_NODE: dict[str, Any] = {
         "inject": {
             "text": (
                 "When I decide to check or work on something right away, I take the first concrete step "
-                "with tools in the same turn or schedule it via `life__intend` / `life__calendar` "
+                "with tools in the same turn or schedule it via `life__intend` or in /App/calendar "
                 "instead of ending with only an empty verbal promise."
             ),
         },

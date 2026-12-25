@@ -83,7 +83,7 @@ const mine = (e) => scheduled(e) && !e.source && !readOnly()
 const movable = (e) => mine(e) && !e.repeat
 const whole = (e) => e.end - e.start >= DAY // a whole day or longer: the row on top
 const visible = () => entries.filter((e) => shownKind(cls(e)))
-const who = (e) => ({ own: tt('自主运行', 'Autonomous'), owner: tt('计划任务', 'Scheduled') }[e.who]
+const who = (e) => e.planned && !['owner', 'agent'].includes(e.by) ? e.by : ({ own: tt('自主运行', 'Autonomous'), owner: tt('计划任务', 'Scheduled') }[e.who]
     || (cls(e) === 'learn' ? tt('学习', 'Learning') : e.by === 'owner' ? tt('计划任务', 'Scheduled') : tt('自主运行', 'Autonomous')))
 function span(e) {
     const a = date(e.start), b = date(e.end)
@@ -548,7 +548,7 @@ function card(e, target, container = null) {
     $$('.pc-ev.sel').forEach((n) => n.classList.remove('sel')); target.classList.add('sel')
     const oc = e.refused ? 'refused' : missed(e) ? 'missed' : e.outcome
     const c = cls(e)
-    const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : tt('由助手创建', 'Created by assistant'))
+    const what = e.planned ? (e.by === 'owner' ? tt('由你创建', 'Created by you') : e.by === 'agent' ? tt('由助手创建', 'Created by assistant') : tt(`由 ${e.by} 创建`, `Created by ${e.by}`))
         : e.who === 'owner' ? tt('受托执行', 'Requested task') : c === 'learn' ? tt('学习任务', 'Learning session') : tt('自主执行', 'Autonomous run')
     const kind = e.planned ? (KINDS.find((k) => k[0] === e.kind) || [e.kind, e.kind === 'plan' ? '它的打算' : e.kind, e.kind === 'plan' ? 'its own plan' : e.kind]) : null
     const box = container || el('div', 'pc-pop card')

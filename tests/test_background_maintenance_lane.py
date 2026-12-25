@@ -356,7 +356,7 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
 
     def test_l4_maintenance_tool_allowlist_across_session_tools_and_life_handlers(self):
         """Strict L4 allowlist: send, react, set_presence, chat, write_artifact, open_preview,
-        place_policy, norm, app_update, contribute, act, and mutating commons/calendar/feeds/
+        place_policy, norm, app_update, contribute, act, and mutating commons/feeds/
         showcase/task ops are refused; learning/tree/memory/read-only tools are permitted."""
         commons = self._track(CommonsSpace(self.root / "commons"))
         commons.start()
@@ -377,7 +377,7 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
         # Forbidden tools omitted from _life_tools() (and therefore omitted from ACP HostToolServer!).
         for forbidden in (
             "send", "react", "set_presence", "chat", "write_artifact", "open_preview",
-            "place_policy", "norm", "app_update", "contribute", "act", "persona", "note_parent",
+            "place_policy", "norm", "app_update", "contribute", "act", "persona", "note_parent", "world",
         ):
             self.assertNotIn(forbidden, tools, f"{forbidden!r} must NOT be exposed in MAINTENANCE")
 
@@ -387,7 +387,6 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
 
         # Read-only ops on gated tools succeed; mutating ops raise AuthorityRefusalError.
         self.assertIsInstance(tools["commons"](op="rooms"), dict)
-        self.assertIsInstance(tools["calendar"](op="list"), dict)
         self.assertIsInstance(tools["feeds"](op="list"), dict)
         self.assertIsInstance(tools["showcase"](op="list"), dict)
         self.assertIsInstance(tools["task"](op="list"), dict)
@@ -395,16 +394,12 @@ class BackgroundMaintenanceLaneTests(unittest.TestCase):
         for tname, bad_op in (
             ("commons", "send"),
             ("commons", "write_file"),
-            ("calendar", "add"),
             ("feeds", "subscribe"),
             ("showcase", "publish"),
             ("task", "upsert"),
         ):
             with self.assertRaises(AuthorityRefusalError, msg=f"{tname}(op={bad_op!r}) must raise AuthorityRefusalError"):
                 tools[tname](op=bad_op)
-        # Default omitted op on calendar is 'add' -> must also be refused!
-        with self.assertRaises(AuthorityRefusalError):
-            tools["calendar"]()
 
         # Permitted tool calls work normally.
         self.assertTrue(tools["end_turn_silent"](reason="done")["silent"])

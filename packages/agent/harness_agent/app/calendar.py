@@ -1,4 +1,5 @@
-"""The calendar: entries, each a text with a time, which can repeat.
+"""The calendar: entries, each a text with a time, which can repeat. How long an entry lasts, and a word for what kind of entry
+it is, are in it only if they were given.
 
 An entry is `/App/calendar/<number>`, numbered from 1 in the order they were created; the number of one that was removed
 is not given again. The programs `create`, `change`, `remove` and `read` of the calendar are for every object. The others
@@ -36,11 +37,15 @@ REPEATS = {"daily": 1, "weekly": 7}  # the days from one time to the next
 READ = 50  # entries at once, if the reader does not say
 READ_AT_MOST = 100
 
+KIND_AT_MOST = 40  # characters
+
 # What the programs take that several have.
 ENTRY = {"entry": "the path of an entry"}
 TEXT = {"text": "text"}
-TIME = {"time": "seconds since the epoch"}
-REPEAT = {"repeat": '"daily", "weekly" or null'}
+TIME = {"time": "seconds since the epoch, or a local time such as 2026-12-25T09:00"}
+MORE = {"repeat": '"daily", "weekly" or null', "lasts": "how many seconds, or null",
+        "kind": 'a word, such as "task" or "reminder", or null'}
+ALWAYS = ("text", "time", "repeat")  # the fields that an entry has whether or not they were given
 
 
 def _calendar(app: str) -> dict[str, Any]:
@@ -53,9 +58,14 @@ def _calendar(app: str) -> dict[str, Any]:
 
 
 def _entry(fields: dict[str, Any], calendar: str) -> dict[str, Any]:
-    return fields | {"state": PLANNED, "due": None} | having(
+    return _kept(fields) | {"state": PLANNED, "due": None} | having(
         read=(native("calendar.entry.read"), ANYONE), plan=(native("calendar.entry.plan"), only(calendar)),
         come_due=(native("calendar.entry.come_due"), NOBODY))
+
+
+def _kept(fields: dict[str, Any]) -> dict[str, Any]:
+    """The fields of an entry without those of `MORE` that it does not have."""
+    return {name: value for name, value in fields.items() if value is not None or name not in MORE or name in ALWAYS}
 
 
 # The times of an entry. A time that repeats keeps its local time of day: it goes on in days of the calendar, not in
@@ -87,9 +97,9 @@ def _around(first: float, repeat: str | None, now: float) -> tuple[float | None,
 # Programs of the calendar.
 
 
-@takes(TEXT | TIME, REPEAT)
+@takes(TEXT | TIME, MORE)
 def _create(me: Any, arguments: dict[str, Any]) -> str:
-    """Create an entry: `text`, `time`, and `repeat`, which is "daily", "weekly" or None. Gives the path of the entry."""
+    """Create an entry: `text`, `time`, and what of `MORE` it is to have. Gives the path of the entry."""
     given, creator = _asked(me, arguments)
     _check(given)
     if not {"text", "time"} <= set(given):
@@ -98,16 +108,14 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     number = own["last"] + 1
     name = str(number)
     me.change(own | {"last": number, "entries": own["entries"] | {name: _times(given["time"], repeat)}})
-    me.create(name, _entry({"text": given["text"], "time": given["time"], "repeat": repeat, "creator": creator,
-                            "created": me.time()}, me.id()))
+    me.create(name, _entry(given | {"repeat": repeat, "creator": creator, "created": me.time()}, me.id()))
     me.call(name, "plan")
     return me.path(name)
 
 
-@takes(ENTRY, TEXT | TIME | REPEAT)
+@takes(ENTRY, TEXT | TIME | MORE)
 def _change(me: Any, arguments: dict[str, Any]) -> None:
-    """Change an `entry`, given by its path: `text`, `time`, `repeat`; what is left out stays. With another time the
-    entry is planned again."""
+    """Change an `entry`, given by its path; what is left out stays. With another time the entry is planned again."""
     given, _ = _asked(me, arguments)
     name = _name(me, given.pop("entry"))
     _check(given)
@@ -121,18 +129,19 @@ def _change(me: Any, arguments: dict[str, Any]) -> None:
 
 
 @takes(ENTRY)
-def _remove(me: Any, arguments: dict[str, Any]) -> None:
-    """Remove an `entry`, given by its path. What it waited for is gone with it."""
+def _remove(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Remove an `entry`, given by its path. What it waited for is gone with it. Gives its fields as they were."""
     given, _ = _asked(me, arguments)
     name = _name(me, given.pop("entry"))
     _check(given, ())
-    own = me.content()
+    own, removed = me.content(), me.call(name, "read")
     me.change(own | {"entries": {other: times for other, times in own["entries"].items() if other != name}})
     me.remove(name)
+    return removed
 
 
 @takes(optional={
-    "from": "only at this time or later, in seconds since the epoch",
+    "from": "only at this time or later",
     "until": "only before this time",
     "after": "what the result before this one gave as `after`",
     "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"})
@@ -141,7 +150,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     and only those that follow `after`. Each is there once, with its path as `entry` and its first time in the range as
     `at`. `after` in the result is what to give, with the same range, for those that follow, None if there are no more."""
     _check(arguments, ("from", "until", "after", "limit"), "entries are not read by")
-    start, until, after = (arguments.get(name) for name in ("from", "until", "after"))
+    start, until, after = _seconds(arguments.get("from")), _seconds(arguments.get("until")), arguments.get("after")
     limit = arguments.get("limit", READ)
     if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
         raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
@@ -211,15 +220,27 @@ def _name(me: Any, entry: Any) -> str:
     return path.rpartition("/")[2]
 
 
-def _check(given: dict[str, Any], known: tuple[str, ...] = ("text", "time", "repeat"), saying: str = "not a part of it:") -> None:
+def _seconds(time: Any) -> Any:
+    """A time given as local time, in seconds since the epoch; anything else as it is."""
+    return datetime.fromisoformat(time).timestamp() if isinstance(time, str) else time
+
+
+def _check(given: dict[str, Any], known: tuple[str, ...] = tuple(TEXT | TIME | MORE), saying: str = "not a part of it:") -> None:
     if unknown := set(given) - set(known):
         raise ValueError(f"{saying} {', '.join(sorted(unknown))}")
     if "text" in given and (not isinstance(given["text"], str) or not given["text"].strip()):
         raise ValueError("the text of an entry is text and not empty")
     if "time" in given:
+        given["time"] = _seconds(given["time"])
         check_time(given["time"])
     if (repeat := given.get("repeat")) is not None and (not isinstance(repeat, str) or repeat not in REPEATS):
         raise ValueError(f"an entry repeats {' or '.join(REPEATS)} or not at all, not {repeat!r}")
+    if (lasts := given.get("lasts")) is not None:
+        check_time(lasts)
+        if lasts <= 0:
+            raise ValueError("an entry lasts more than 0 seconds")
+    if (kind := given.get("kind")) is not None and (not isinstance(kind, str) or not 0 < len(kind.strip()) <= KIND_AT_MOST):
+        raise ValueError(f"the kind of an entry is a word of at most {KIND_AT_MOST} characters")
 
 
 def _times(time: float, repeat: str | None) -> list[Any]:
@@ -235,15 +256,16 @@ def _times(time: float, repeat: str | None) -> list[Any]:
 
 @takes()
 def _read_entry(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    """The fields of the entry. `due` is the last time it came due at, `next` the one it waits for; None if there is none."""
+    """The fields of the entry, of `MORE` those that it has. `due` is the last time it came due at, `next` the one it waits for; None if there is none."""
     own = me.content()
-    return {name: own[name] for name in ("text", "time", "repeat", "creator", "created", "state", "due")} | {"next": _awaited(own)}
+    fields = (*ALWAYS, *MORE, "creator", "created", "state", "due")
+    return {name: own[name] for name in fields if name in own} | {"next": _awaited(own)}
 
 
 def _plan(me: Any, given: dict[str, Any]) -> None:
     """Have the entry be what is given, and wait for its next time."""
     before = me.content()
-    own = before | given
+    own = _kept(before | given)
     if own["time"] != before["time"]:
         own |= {"state": PLANNED, "due": None}
     me.change(own)

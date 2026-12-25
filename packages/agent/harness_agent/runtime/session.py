@@ -5,7 +5,7 @@ There is no outer JSON dispatcher delegating to an amnesiac inner task engine:
   - Plain text from the model streams straight to the user and ends the turn.
   - A <python> block runs in the chat's own Kernel (lazily spawned on first program), with
     direct access to the chat's bound workspace/environment, attached environments, sub-agents
-    (delegate), and host-owned `life.*` tools (memory, calendar, intentions, tree evolution,
+    (delegate), and host-owned `life.*` tools (memory, the world, intentions, tree evolution,
     artifacts, space verbs) guarded by the host safety layer.
   - A <done>note</done> block silently ends a proactive wake turn when nothing needs to be said.
   - Between turns, an idle TaskRun persists conversation.json and can hibernate to zero
@@ -243,7 +243,7 @@ Host-owned `life` tools available inside <python> blocks (enforced by the host s
   {"items": [...], "total": int, "next_cursor": int|None} for op="list" paginated enumeration
 - life.history(query) -> {"matches": [...]} (search earlier conversations)
 - life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", op="add", id=None)
-- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)
+- life.world(op="list|move|call|wait", path=None, step=None, program=None, arguments=None, seconds=30, offset=0, limit=50); the calendar is /App/calendar
 - life.persona(name=None, soul=None) -> update identity name / SOUL.md (owner in main chat only)
 - life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None, preview_op=None, window_hours=None)
 - life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)
@@ -618,30 +618,6 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
                 "id": {"type": "string"},
             },
             "required": ["op"],
-            "additionalProperties": False,
-        },
-    ),
-    "calendar": (
-        "List, add, update, or remove shared calendar entries.",
-        {
-            "type": "object",
-            "properties": {
-                "op": {"type": "string", "enum": ["list", "add", "update", "remove"]},
-                "days": {"type": "integer", "description": "Days ahead (list, max 30)."},
-                "start": {"type": "string", "description": "Start ISO time (list)."},
-                "end": {"type": "string", "description": "End ISO time (list)."},
-                "q": {"type": "string", "description": "Search filter (list)."},
-                "title": {"type": "string", "description": "Title."},
-                "at": {"type": "string", "description": "Start HH:MM or ISO."},
-                "until": {"type": "string", "description": "End HH:MM or ISO."},
-                "kind": {"type": "string", "enum": ["goal", "task", "reminder", "plan"]},
-                "place": {"type": "string", "description": "Target place ID."},
-                "repeat": {"type": "string", "description": "Repeat rule."},
-                "mine": {"type": "boolean", "description": "Agent-owned."},
-                "note": {"type": "string", "description": "Note."},
-                "outcome": {"type": "string", "description": "Outcome (update)."},
-                "id": {"type": "string", "description": "Entry ID."},
-            },
             "additionalProperties": False,
         },
     ),
@@ -1053,21 +1029,18 @@ MAINTENANCE_ALLOWED_LIFE_TOOLS = frozenset({
     "state",
     "inspect_evidence",
     "end_turn_silent",
-    "calendar",
     "commons",
     "feeds",
     "showcase",
     "task",
 })
 MAINTENANCE_READONLY_OPS: dict[str, frozenset[str]] = {
-    "calendar": frozenset({"list"}),
     "commons": frozenset({"rooms", "read", "files", "read_file", "feeds", "feed_items", "feed_article"}),
     "feeds": frozenset({"list", "read", "read_article"}),
     "showcase": frozenset({"list", "read"}),
     "task": frozenset({"list"}),
 }
 _MAINTENANCE_DEFAULT_OP: dict[str, str] = {
-    "calendar": "add",
     "commons": "rooms",
     "feeds": "list",
     "showcase": "list",
@@ -1102,7 +1075,6 @@ SHARED_ROOM_BLOCKED_LIFE_TOOLS = frozenset({
     "place_policy",
     "reaction",
     "norm",
-    "calendar",
     "feeds",
     "showcase",
     "world",
@@ -1769,8 +1741,6 @@ class Session:
                 items.append("open threads/ideas/intentions (`life__intend`)")
         if "chat" in registered:
             items.append("visible new/sub windows (`life__chat`)")
-        if "calendar" in registered:
-            items.append("calendar (`life__calendar`)")
         if "persona" in registered:
             items.append("persona (`life__persona`)")
         if "place_policy" in registered:
@@ -1792,7 +1762,7 @@ class Session:
         if "feeds" in registered:
             items.append("world subscriptions (`life__feeds`)")
         if "world" in registered:
-            items.append("objects of your world and their programs (`life__world`)")
+            items.append("objects of your world and their programs, such as your calendar /App/calendar (`life__world`)")
         if "commons" in registered:
             items.append("local multi-agent Commons (`life__commons`)")
         if "act" in registered and self.place is not None and bool(self.place.get("verbs")):
@@ -1986,7 +1956,6 @@ class Session:
                 else '- life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", status=None, place=None, op="add", id=None)',
             ),
             ("norm", '- life.norm(op="set|lift|list", place=None, rule="", mode="no_autonomous_write", action="deny", effects=None, id=None)'),
-            ("calendar", '- life.calendar(op="list|add|update|remove", title=None, at=None, until=None, kind=None, repeat=None, mine=False, note="", id=None, days=7)'),
             ("commons", '- life.commons(op="rooms|read|send|react|create_room|files|read_file|write_file|delete_file|feeds|feed_items|feed_article", room="lounge", text="", reply_to=None, handoff_id=None, path="", content="", append=False, expected_sha=None, message_id=None, reaction="", feed_id=None, item_id=None, max_chars=4000, offset=0, limit=20)  # from personal workspace, send routes to the room; overwrite needs expected_sha or append=True'),
             ("feeds", '- life.feeds(op="list|subscribe|unsubscribe|read|read_article|poll", scope="all|shared|personal", url=None, title="", id=None, item_id=None, max_chars=4000, offset=0, limit=20)'),
             ("showcase", '- life.showcase(op="list|publish|read|remove", title="", content=None, path=None, name=None, summary="", id=None)'),

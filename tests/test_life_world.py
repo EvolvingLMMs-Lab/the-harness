@@ -216,7 +216,8 @@ class OpeningTests(LifeWorldCase):
                 self.assertEqual(warning["agent"], "ada")
                 self.assertIn("cannot be read", warning["warn"])
                 self.assertEqual(self.names(life), [APP, AGENT])
-                self.assertEqual(self.names(life, "/App/calendar"), [])
+                # What can be read of the calendar put aside is in the new one (`test_life_calendar`).
+                self.assertEqual(self.names(life, "/App/calendar"), ["1"] if spoil is garbage else [])
                 self.call(life, "/App/calendar", "create", text="new", time=time.time() + 9000)
                 aside = set(life.identity.directory.glob("world-unreadable-*"))
                 self.assertEqual(len(aside), number + 1, sorted(path.name for path in aside))
@@ -286,7 +287,7 @@ class ToolTests(LifeWorldCase):
         with self.assertRaisesRegex(ValueError, "no program 'fly'"):
             tool(op="call", path="/App", program="fly")
         self.assertEqual(tool(op="move", step=APP), {"location": "/App"})
-        for name in ("calendar", "feeds", "showcase", "act", "send"):
+        for name in ("feeds", "showcase", "act", "send"):
             self.assertIn(name, session._life_tools())
 
     def test_listing_and_moving(self):
@@ -356,6 +357,7 @@ class ToolTests(LifeWorldCase):
 
 class EventTests(LifeWorldCase):
     def test_the_loop_sleeps_until_an_entry_comes_due(self):
+        Identity("ada").set_setting("proactive", "off")  # no turn is woken for the entry, which would do more in the world
         life = self.life()
         self.settled(life)
         occurred, woke = [], []

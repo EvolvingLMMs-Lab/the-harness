@@ -23,6 +23,7 @@ from harness_agent.memory import state as state_mod
 from harness_agent.runtime.life import MAIN, Life
 from harness_agent.memory.state import Identity
 from quota_helper import CHAT, use
+from world_entries import add
 
 
 class _Clock:
@@ -291,14 +292,15 @@ class FirstPrinciplesBTControlTests(unittest.TestCase):
 
     def test_calendar_point_reminder_without_until_does_not_block_free_slot(self):
         life, _ident, clk = self._make_life()
+        self.addCleanup(life._close_world)
         # Point reminder starting at t+10s with NO `until`: at t+60s it must NOT claim a fake 30m active block.
-        life.calendar.add(title="ping reminder", at=clk.now + 10.0, kind="reminder", by="agent")
+        add(life, "ping reminder", clk.now + 10.0, kind="reminder", by="agent")
         snap = life.calendar.slot_snapshot(clk.now + 60.0)
         self.assertFalse(snap["calendar_active_block"])
         self.assertGreater(snap["free_slot_minutes"], 0)
 
         # Explicit span with `until` DOES occupy the slot cleanly.
-        life.calendar.add(title="focus block", at=clk.now + 10.0, until=clk.now + 600.0, kind="plan", by="agent")
+        add(life, "focus block", clk.now + 10.0, until=clk.now + 600.0, kind="plan", by="agent")
         snap2 = life.calendar.slot_snapshot(clk.now + 60.0)
         self.assertTrue(snap2["calendar_active_block"])
         self.assertEqual(snap2["free_slot_minutes"], 0)

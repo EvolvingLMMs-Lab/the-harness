@@ -1,7 +1,8 @@
 """The world of the agent whose life this is (`harness_agent.world`, `harness_agent.app`).
 
 `Life` opens it and closes it, has every event occur in it from the thread of its loop, does what the agent wants to do in it,
-and shows it. An agent has one world, and no world has a way to another.
+and shows it. An agent has one world, and no world has a way to another. What happens in it is handed on to the behaviour tree by
+`world_onward`.
 
 `_world_lock` is held for each step in the world and each event. So a world is not closed or opened anew in the middle of one,
 and what a step sends out is sent in the thread of that step, which is how it is known which chat asked for it. What takes long is
@@ -29,6 +30,7 @@ from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import state
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.world_agent import INITIAL_AGENT, RECEIVE, START
+from harness_agent.runtime.world_onward import AFTER, BEFORE, Onward, component_of
 from harness_agent.runtime.world_outside import Outside, Performer, Request, execute_command, open_page, search_web
 from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Call, NoSuchObject, Occurred, UnfinishedExecution, World,
                                  WorldError, WorldObject, open_world)
@@ -133,6 +135,7 @@ class _LifeWorldMixin:
         self._world_known: dict[str, dict[str, int]] = {}  # chat -> path -> up to which execution the chat knows of it
         self._world_performers: dict[tuple[str, str], tuple[Performer, bool]] = {}
         self._world_outside: Outside | None = None
+        self._world_onward: Onward | None = None
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
         self.register_outside(BROWSER, SEARCH, search_web(self.identity))
         self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity, self._approve_command), repeatable=False)
@@ -152,8 +155,8 @@ class _LifeWorldMixin:
                 if not _unreadable(error):
                     self._world_warning(f"the world is not open: {type(error).__name__}: {error}")
                     return
-                # PROVISIONAL: nothing is in a world yet that is not elsewhere too, so one that cannot be read is put aside
-                # for a new one. From the step on in which a component keeps here what is nowhere else, this must be a migration.
+                # The new world gets of the one put aside what a component can still read there (`LifeCalendar.bring_from`). A
+                # component that keeps here what is nowhere else needs that too; of the others nothing is brought over yet.
                 folder = self.identity.directory / FOLDER
                 aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
                 self._world_warning(f"the world cannot be read and is now {aside.name}: {type(error).__name__}: {error}")
@@ -165,6 +168,10 @@ class _LifeWorldMixin:
                     self._drop_world()
                     self._world_warning(f"the world is not open: {type(again).__name__}: {again}")
                     return
+                try:
+                    self.calendar.bring_from(aside)
+                except Exception as unread:
+                    self._world_warning(f"entries of the calendar are only in {aside.name}: {type(unread).__name__}: {unread}")
             self._world_workspace = workspace
             self._world_changed()
         state.add_settings_listener(self._world_settings_changed)
@@ -190,6 +197,8 @@ class _LifeWorldMixin:
         # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
             create_initial_objects(world, agent=INITIAL_AGENT)
+        self.calendar.open(folder)
+        self._world_onward = Onward(self, folder / "onward.json")
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside, self._world_asked_by)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
@@ -209,6 +218,8 @@ class _LifeWorldMixin:
             self._world_outside.close()
         world, storages = self.world, self._world_storages
         self.world, self._world_agent, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
+        self._world_onward = None
+        self.calendar.world_changed()
         for storage in ([] if world is None else [world]) + storages:
             storage.close()
 
@@ -272,6 +283,7 @@ class _LifeWorldMixin:
 
     def _world_changed(self) -> None:
         """Something was done in the world. The loop sleeps until the earliest time an object waits for."""
+        self.calendar.world_changed()
         try:
             due = None if self.world is None else self.world.earliest_awaited_time()
         except (WorldError, sqlite3.Error):
@@ -286,8 +298,33 @@ class _LifeWorldMixin:
         due = self._world_due
         return due if due is None or due > now else math.nextafter(now, math.inf)
 
+    def world_happened(self, occurred: Occurred) -> dict[str, Any]:
+        """What the App made of an external event that entered: `{"component", "kind", "object", ...}`."""
+        with self._world_lock:
+            first = occurred.executions[0]
+            return next(self.world.executions(first - 1, before=first + 1)).result
+
     def _world_look(self) -> None:
-        """Have a clock event occur if an object waits for a time that is reached."""
+        """Have a clock event occur if an object waits for a time that is reached, and tell the tree what happened in the world."""
+        self._world_clock()
+        onward = self._world_onward
+        # While it is paused, and between a turn and what the tree makes of its end, the tree takes nothing (`_tick`).
+        if onward is not None and not (self.paused or self._settling or self._pending_turn_settled):
+            onward.tell()
+
+    def world_event_for_tree(self, event: dict[str, Any], chat: Callable[[], str]) -> bool:
+        """Give the behaviour tree an event of its own for something that happened in the world. Whether a node takes it; what
+        the node does is done in `chat()`."""
+        taken = self.tree.judge(self._view(event))
+        if taken is None:
+            return False
+        self._mark_active(event["time"])
+        target = chat()
+        self.waiting.setdefault(target, []).append(event)
+        self._answer(target, taken, event)
+        return True
+
+    def _world_clock(self) -> None:
         due = self._world_due
         if due is None or due > self.clock():
             return
@@ -295,7 +332,10 @@ class _LifeWorldMixin:
             if self.world is None:
                 return
             try:
-                self.world.event_occurred(CLOCK_EVENT)
+                occurred = self.world.event_occurred(CLOCK_EVENT)
+                if occurred.executions:
+                    first, last = occurred.executions[0], occurred.executions[-1]
+                    self._world_onward.clock_event(list(self.world.executions(first - 1, before=last + 1)))
             except Exception:
                 traceback.print_exc()
                 self._world_due = self.clock() + RETRY
@@ -307,6 +347,7 @@ class _LifeWorldMixin:
         here only to tell that the Agent has taken an external event, which is what `record.arguments` hold."""
         if execution.record.program != RECEIVE:
             return
+        self._world_onward.happened(execution.record.arguments["value"])
         execution.end()
         with self._world_received:
             self._world_receipts += 1
@@ -397,6 +438,8 @@ class _LifeWorldMixin:
         with self._world_lock:
             whole = self._world_path(self._agent_in_world(), path)
             file = self.world.resolve(whole)
+        if (check := BEFORE.get((component_of(whole), program))) is not None:
+            check(self, chat, whole, arguments)
         if file is not None and file.backend == "workspace" and program != "read":
             self._approve_file_change(chat, file, program, arguments)
         with self._world_lock:
@@ -408,10 +451,14 @@ class _LifeWorldMixin:
             finally:
                 del self._world_asker.turn
                 self._world_changed()
-            for execution in self.world.executions(before):
+            executions = list(self.world.executions(before))
+            for execution in executions:
                 for change in execution.changed:
                     self._world_knows(chat, change.path, execution.number)
-            return {"result": _shown(result)}
+        for execution in executions:
+            if execution.caller == me.object and (note := AFTER.get((component_of(execution.path), execution.program))) is not None:
+                note(self, chat, execution)
+        return {"result": _shown(result)}
 
     def _approve_file_change(self, chat: str, file: WorldObject, program: str, arguments: dict[str, Any]) -> None:
         """A file of the work directory is an object, and what a conversation has to pass before it changes one holds here too."""

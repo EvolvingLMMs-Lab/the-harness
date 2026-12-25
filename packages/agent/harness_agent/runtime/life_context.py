@@ -29,15 +29,12 @@ from harness_agent.world.model import MOST
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Job
 
-CALENDAR = """Your calendar is shared with your owner. Inspect upcoming days with life.calendar(op="list", days=7);
-schedule entries with life.calendar(op="add", title="...", at="ISO time or HH:MM", until=None,
-kind="goal|task|reminder|plan", place=None, repeat=None, mine=True); update an entry's time or outcome with
-life.calendar(op="update", id="...", until=None, outcome="..."); due entries wake their owning place chat (or main if no place is set)."""
+CALENDAR = """Your calendar is /App/calendar in your world; your owner uses it too. Schedule with life.world(op="call",
+path="/App/calendar", program="create", arguments={"text": "...", "time": "2026-12-25T09:00"}), and with "repeat" ("daily" or
+"weekly"), "lasts" (seconds) or "kind" if it needs them; its programs change, remove and read are called the same way. A due entry wakes
+the place chat it was scheduled from (or main)."""
 
-CALENDAR_NATIVE = """Your calendar is shared with your owner. Inspect upcoming days with life__calendar(op="list", days=7);
-schedule entries with life__calendar(op="add", title="...", at="ISO time or HH:MM", until=None,
-kind="goal|task|reminder|plan", place=None, repeat=None, mine=True); update an entry's time or outcome with
-life__calendar(op="update", id="...", until=None, outcome="..."); due entries wake their owning place chat (or main if no place is set)."""
+CALENDAR_NATIVE = CALENDAR.replace("life.world(", "life__world(")
 
 
 class _LifeContextMixin:
@@ -562,7 +559,7 @@ class _LifeContextMixin:
                 f"about {left.per_hour:g} come back an hour."
             )
         if provider == "calendar":
-            if "calendar" not in reg_tools:
+            if "world" not in reg_tools:
                 return ""
             slot = self.calendar.slot_snapshot(now)
             soon = [
@@ -574,7 +571,7 @@ class _LifeContextMixin:
             if active_blk is not None:
                 parts.append(
                     "Current calendar block: " + json.dumps({
-                        "id": active_blk["id"],
+                        "entry": active_blk["id"],
                         "title": active_blk["title"],
                         "start": datetime.fromtimestamp(active_blk["start"]).isoformat(timespec="minutes"),
                         "until": datetime.fromtimestamp(active_blk["end"]).isoformat(timespec="minutes"),
@@ -591,7 +588,7 @@ class _LifeContextMixin:
             if soon:
                 rows = [
                     {
-                        "id": r["id"],
+                        "entry": r["id"],
                         "title": r["title"],
                         "start": datetime.fromtimestamp(r["start"]).isoformat(timespec="minutes"),
                         **({"until": datetime.fromtimestamp(r["end"]).isoformat(timespec="minutes")} if r.get("has_end") else {}),
@@ -3157,13 +3154,3 @@ class _LifeContextMixin:
             )
         except Exception:
             pass
-
-    def _calendar_notes(self, chat, *, native_agent=False) -> str:
-        now = self.clock()
-        soon = [r for r in self.calendar.week(now - 3600, now + 86400)["entries"] if r.get("planned")]
-        lines = [CALENDAR_NATIVE if native_agent else CALENDAR]
-        if soon:
-            lines.append("On the calendar in the next day: " + json.dumps(
-                [{"title": r["title"], "at": datetime.fromtimestamp(r["start"]).isoformat(timespec="minutes"),
-                  "by": r["by"]} for r in soon[:20]], ensure_ascii=False))
-        return "\n".join(lines)

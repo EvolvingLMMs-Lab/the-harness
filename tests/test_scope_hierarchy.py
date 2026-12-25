@@ -18,6 +18,7 @@ from unittest import TestCase, mock
 
 import helpers  # noqa: F401
 from test_agent_life import NoTasks, Recorder
+from world_entries import add
 
 
 class ScopeLatticeUnitTests(TestCase):
@@ -197,13 +198,13 @@ class ScopeHierarchyLifeTests(TestCase):
         self.assertTrue(any(c == "place-proj_a" and k == "intention.due" for c, _, k in woken))
         self.assertFalse(any(c == "c-new-free" for c, _, _ in woken))
 
-        # Calendar entry with place="proj_a" routes strictly to place-proj_a when due.
+        # A calendar entry asked for in the chat of proj_a routes strictly to place-proj_a when due.
         woken.clear()
         life.levels["main"] = "owner"
-        added = life._calendar_action("main", {"op": "add", "title": "proj_a review", "at": now[0] + 60, "place": "proj_a"})
-        self.assertEqual(added["added"]["place"], "proj_a")
+        added = add(life, "proj_a review", now[0] + 60, by="owner", chat="place-proj_a")
+        self.assertEqual(added["place"], "proj_a")
         now[0] += 120
-        life._calendar_due(now[0])
+        life._world_look()
         self.assertTrue(any(c == "place-proj_a" and k == "calendar.due" for c, _, k in woken))
         self.assertFalse(any(c in ("main", "c-new-a") for c, _, _ in woken))
 

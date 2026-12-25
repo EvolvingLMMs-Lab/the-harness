@@ -288,7 +288,7 @@ class Ghost:
         return self._client().calendar_change("remove", id=entry)
 
     def calendar_restore(self, entry=None) -> dict:
-        """Put back an entry that was removed (None: the one removed last)."""
+        """Put back an entry that was removed (None: the one removed last). It has a new id."""
         return self._client().calendar_change("restore", id=entry)
 
     def pause_own(self, on=True) -> dict:

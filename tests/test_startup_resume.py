@@ -15,6 +15,7 @@ from harness.host import login
 from harness.runtime.decision.model import ChatReply
 from harness_agent.runtime.life import Life, MAX_AUTO_RESUME_ATTEMPTS
 from harness_agent.memory.state import Identity, save as state_save
+from world_entries import add
 
 
 def wait_for(predicate, timeout=10.0):
@@ -54,8 +55,8 @@ class StartupResumeTests(TestCase):
                 first = Life(identity, model=BlockingModel, clock=lambda: now[0])
                 first.start()
                 try:
-                    entry = first.calendar.add("Morning report", due, repeat="daily", by="agent")
-                    other = first.calendar.add("Other plan", due + 3600, by="agent")
+                    entry = add(first, "Morning report", due, repeat="daily", by="agent")
+                    other = add(first, "Other plan", due + 3600, by="agent")
                     now[0] = due + 5
                     first._tick()
                     self.assertTrue(entered.wait(10))
@@ -71,14 +72,14 @@ class StartupResumeTests(TestCase):
                     def complete(self, system, messages, **kwargs):
                         return ChatReply(text="<done>finished after restart</done>", usage={})
 
-                now[0] = due + 86400 + 5
+                now[0] = due + 600
                 restored = Life(identity, model=ResumingModel, clock=lambda: now[0])
                 restored.start()
                 try:
                     self.assertTrue(wait_for(lambda: any(
                         r["event"] == "done" and r.get("note") == "finished after restart"
                         for r in restored.chats.read("main")) and not restored.busy))
-                    rows = restored.calendar.week(due, now[0] + 60)["entries"]
+                    rows = restored.calendar.week(due, due + 86400 + 60)["entries"]
                     self.assertEqual([(r["outcome"], r.get("completed_at")) for r in rows
                                       if r["id"] == entry["id"]],
                                      [("finished after restart", now[0]), (None, None)])

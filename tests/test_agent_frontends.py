@@ -32,7 +32,9 @@ class FakeHost:
 
     def __init__(self, life):
         self.life = life
-        self.server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life,
+        from harness_agent.runtime.world_exchange import Exchange
+
+        self.server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life, exchange=Exchange(lambda name: life),
                                                                            lives={life.identity.id: life})})
         self.calls = []
 
@@ -96,30 +98,31 @@ class FrontendTests(Base):
         status, out, _ = run(calendar_main, "add", "weekly report", "--at", at, "--kind", "goal")
         self.assertEqual(status, 0)
         self.assertIn("weekly report", out)
-        entry = life.calendar.entries[0]
+        entry, = life.calendar.rows()
+        number = entry["id"].rpartition("/")[2]
         self.assertEqual((entry["by"], entry["kind"]), ("owner", "goal"))
         # What it did is on the same week: a turn of its own that the safety layer refused.
-        life.calendar.log(kind="turn", who="own", title="tidy the spreadsheet", outcome="refused", refused=True,
+        life.activity.log(kind="turn", who="own", title="tidy the spreadsheet", outcome="refused", refused=True,
                           start=time.time() - 600, end=time.time() - 300)
-        life.calendar.log(kind="asleep", title="asleep", who="tree", start=time.time() - 7200, end=time.time() - 3600)
+        life.activity.log(kind="asleep", title="asleep", who="tree", start=time.time() - 7200, end=time.time() - 3600)
         status, out, _ = run(calendar_main, "list")
         self.assertIn("weekly report", out)
-        self.assertIn(f"[{entry['id']}]", out)
+        self.assertIn(f"[{number}]", out)
         self.assertRegex(out, r"⊘ +own +tidy the spreadsheet")
         self.assertIn("asleep", out)
         week = Agent().calendar()
         self.assertEqual({e["title"] for e in week["entries"]}, {"weekly report", "tidy the spreadsheet", "asleep"})
         later = time.strftime("%Y-%m-%dT%H:%M", time.localtime(time.time() + 7200))
         Agent().calendar_move(entry["id"], later)
-        self.assertEqual(time.strftime("%Y-%m-%dT%H:%M", time.localtime(life.calendar.entries[0]["at"])), later)
+        self.assertEqual(time.strftime("%Y-%m-%dT%H:%M", time.localtime(life.calendar.rows()[0]["at"])), later)
         status, out, _ = run(calendar_main, "pause")
         self.assertEqual(status, 0)
         self.assertTrue(life.paused_own)
         self.assertTrue(Agent().calendar()["paused_own"])
         Agent().pause_own(False)
         self.assertFalse(life.paused_own)
-        status, out, _ = run(calendar_main, "remove", entry["id"])
-        self.assertEqual(life.calendar.entries, [])
+        status, out, _ = run(calendar_main, "remove", number)
+        self.assertEqual(life.calendar.rows(), [])
         status, _, err = run(calendar_main, "remove", "nothing")
         self.assertEqual(status, 2)
         self.assertIn("no calendar entry", err)

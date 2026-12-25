@@ -4,7 +4,6 @@ nodes under a situation, scoped desktop yield, anti-lobotomy & R11 evidence-gate
 evolution, intentions & calendar surviving sleep, frozen-library immutability, anti-livelock
 auto-demotion, accounting-layer budget replenishment (day rollover or mid-day raise), and
 pressure+idle consolidation."""
-from datetime import datetime
 import json
 import os
 import tempfile
@@ -15,6 +14,7 @@ import helpers  # noqa: F401  (source paths)
 
 from test_agent_life import NoTasks, Recorder, wait_for
 from quota_helper import use_up
+from world_entries import add
 
 
 class Clock:
@@ -513,7 +513,7 @@ class TreeTests(TestCase):
         clock = Clock(time.time())
         chat = Recorder(['<python>\nlife.send("owner reminder delivered")\n</python>', "<done>sent</done>"])
         life = self.life(chat, clock)
-        life.calendar.add("pay rent", datetime.fromtimestamp(clock.now + 60), kind="reminder", by="owner")
+        add(life, "pay rent", clock.now + 60, kind="reminder", by="owner")
         clock.now += 120
         life.inbox.put(("tick",))   # a jumped test clock tells the sleeping loop
         wait_for(lambda: [r for r in life.chats.read("main") if r["event"] == "reply"])

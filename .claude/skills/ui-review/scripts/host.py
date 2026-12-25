@@ -34,6 +34,9 @@ def fill(server):
         chats = lives.life(name).chats
         for n in range(count):
             chats.record("main", "user" if n % 2 else "reply", text=SAID[n % len(SAID)])
+    soon = (time.time() // 1800 + 1) * 1800
+    for account, text, after in (("@user", SAID[0], 0), ("j", SAID[1], 1), ("solid", LONG * 2, 2), ("@user", "J", 26)):
+        lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600})
     for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
         agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members, "actor_id": "owner"})
 
@@ -56,10 +59,15 @@ def main():
         from harness.settings import Settings, change
         from harness_agent.runtime.life import Life
 
-        # The partners stay still: a turn would ask a model, and their background loops would only
-        # slow the start. Nothing here has to survive a power cut either.
+        # The partners stay still: a turn would ask a model, and of what their background loops do only
+        # that is left which a page asks for in their worlds. Nothing here has to survive a power cut either.
+        def only_what_comes_in(self):
+            while (item := self.inbox.get()) is not None:
+                if item[0] == "world_event":
+                    self._loop_item(item)
+
         Life._run = lambda self, chat, job: {"chat": chat}
-        Life._loop = lambda self: None
+        Life._loop = only_what_comes_in
         os.fsync = lambda fd: None
         data().mkdir(parents=True)
         model = {"provider": "acp:claude-acp", "model": "default"}
