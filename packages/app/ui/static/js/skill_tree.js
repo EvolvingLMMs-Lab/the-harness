@@ -139,7 +139,6 @@ export function formatAgentStateChips(agentState) {
     const health = agentState.health && typeof agentState.health === 'object' ? agentState.health : null
     const maint = agentState.maintenance && typeof agentState.maintenance === 'object' ? agentState.maintenance : null
     const body = agentState.body && typeof agentState.body === 'object' ? agentState.body : null
-    const world = agentState.world && typeof agentState.world === 'object' ? agentState.world : null
 
     const valuable = Number(maint?.valuable_wakes ?? health?.valuable_wakes ?? 0)
     const wasted = Number(maint?.wasted_wakes ?? health?.wasted_wakes ?? 0)
@@ -176,39 +175,6 @@ export function formatAgentStateChips(agentState) {
         const bParts = [body.mood, body.activity, body.gesture].map((v) => String(v || '').trim()).filter(Boolean)
         if (bParts.length) {
             chips.push(tt(`身体 ${bParts.slice(0, 2).join(' · ')}`, `Body ${bParts.slice(0, 2).join(' · ')}`))
-        }
-    }
-
-    if (world) {
-        const ver = world.version ?? world.tick ?? world.seq
-        const entCount = typeof world.entity_count === 'number'
-            ? world.entity_count
-            : (typeof world.entities_count === 'number'
-                ? world.entities_count
-                : (Array.isArray(world.entities)
-                    ? world.entities.length
-                    : (world.entities && typeof world.entities === 'object' ? Object.keys(world.entities).length : null)))
-        const colCount = typeof world.collisions_count === 'number'
-            ? world.collisions_count
-            : (Array.isArray(world.recent_collisions)
-                ? world.recent_collisions.length
-                : (Array.isArray(world.collisions) ? world.collisions.length : null))
-        const wPartsZh = []
-        const wPartsEn = []
-        if (ver !== undefined && ver !== null) {
-            wPartsZh.push(`v${ver}`)
-            wPartsEn.push(`v${ver}`)
-        }
-        if (entCount !== null) {
-            wPartsZh.push(`${entCount} 实体`)
-            wPartsEn.push(`${entCount} entities`)
-        }
-        if (colCount !== null) {
-            wPartsZh.push(`${colCount} 碰撞`)
-            wPartsEn.push(`${colCount} collisions`)
-        }
-        if (wPartsZh.length) {
-            chips.push(tt(`世界 ${wPartsZh.join(' · ')}`, `World ${wPartsEn.join(' · ')}`))
         }
     }
 

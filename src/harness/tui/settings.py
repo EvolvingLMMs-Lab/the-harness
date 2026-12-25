@@ -1409,14 +1409,13 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
 
 
 def format_agent_state_summary(state_snap: dict | None, lang: str = "en") -> str:
-    """Format compact SSOT runtime status (wake value, 0-LLM ratio, blank maintenance, body,
-    optional world) identically across TUI `/agent`, desktop GUI, and CLI."""
+    """Format compact SSOT runtime status (wake value, 0-LLM ratio, blank maintenance, body)
+    identically across TUI `/agent`, desktop GUI, and CLI."""
     if not isinstance(state_snap, dict):
         return ""
     health = state_snap.get("health") if isinstance(state_snap.get("health"), dict) else {}
     maint = state_snap.get("maintenance") if isinstance(state_snap.get("maintenance"), dict) else {}
     body = state_snap.get("body") if isinstance(state_snap.get("body"), dict) else None
-    world = state_snap.get("world") if isinstance(state_snap.get("world"), dict) else None
     parts: list[str] = []
 
     valuable = int(maint.get("valuable_wakes", health.get("valuable_wakes", 0)) or 0)
@@ -1450,38 +1449,6 @@ def format_agent_state_summary(state_snap: dict | None, lang: str = "en") -> str
         if b_bits:
             joined = " · ".join(b_bits[:2])
             parts.append(t(f"身体 {joined}", f"Body {joined}", lang))
-
-    if world:
-        ver = world.get("version")
-        if ver is None:
-            ver = world.get("tick")
-        if ver is None:
-            ver = world.get("seq")
-        ent_count = world.get("entity_count")
-        if ent_count is None:
-            ent_count = world.get("entities_count")
-        if ent_count is None:
-            ents = world.get("entities")
-            if isinstance(ents, (list, dict)):
-                ent_count = len(ents)
-        col_count = world.get("collisions_count")
-        if col_count is None:
-            cols = world.get("recent_collisions") if isinstance(world.get("recent_collisions"), list) else world.get("collisions")
-            if isinstance(cols, list):
-                col_count = len(cols)
-        w_zh: list[str] = []
-        w_en: list[str] = []
-        if ver is not None:
-            w_zh.append(f"v{ver}")
-            w_en.append(f"v{ver}")
-        if isinstance(ent_count, int):
-            w_zh.append(f"{ent_count} 实体")
-            w_en.append(f"{ent_count} entities")
-        if isinstance(col_count, int):
-            w_zh.append(f"{col_count} 碰撞")
-            w_en.append(f"{col_count} collisions")
-        if w_zh:
-            parts.append(t(f"世界 {' · '.join(w_zh)}", f"World {' · '.join(w_en)}", lang))
 
     return " · ".join(parts)
 
