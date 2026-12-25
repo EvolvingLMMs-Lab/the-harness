@@ -33,7 +33,7 @@ class FakeGh:
         self.subjects: dict[str, dict] = {}
         self.comment_timestamp: str | None = None
         self.failing = None
-        self.poll = "60"
+        self.poll = "0"  # seconds; a poll can come before a test does anything, and the next is not to be a minute later
 
     def notify(self, number, *, reason="review_requested", kind="PullRequest", title="Fix the parser",
                updated="2026-12-01T10:00:00Z", repo="acme/app"):
@@ -235,7 +235,6 @@ class World:
         self.agent.on("event", self.events.append)
         await self.agent.subscribe()
         await self.until(lambda: self.space.online and self.space.settings.since)
-        self.gh.poll = "0"
         return self
 
     def _ready(self, address):
@@ -927,7 +926,6 @@ class RepliesAndContext(unittest.TestCase):
                 cfg = Path(folder) / "github.json"
                 cfg.write_text(json.dumps({"identity": "default"}), encoding="utf-8")
                 gh = FakeGh()
-                gh.poll = "0"
                 now_dt = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
                 async def run_session(expect_initial: int = 0):
