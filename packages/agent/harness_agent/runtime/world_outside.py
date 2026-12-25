@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 import logging
 import threading
+import uuid
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from typing import Any
 
 from harness_agent.app import NOT_SENT, exchanged
 from harness_agent.app.browser import NAME as BROWSER, NOT_OPENED, OPENED
+from harness_agent.app.chat import NAME as CHAT
+from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL
 from harness_agent.memory.state import read, save
 from harness_agent.world.programs import outgoing_text, outgoing_value
@@ -32,6 +35,7 @@ from harness_agent.world.programs import outgoing_text, outgoing_value
 _LOG = logging.getLogger(__name__)
 
 AT_ONCE = 8  # values of one component that are worked on at the same time; the others wait their turn
+IN_ORDER = (CHAT, GROUP_CHAT)  # of these it is one: messages arrive in the order they were sent
 CLOSING = 8.0  # seconds that closing waits for what was stopped to be over
 INTERRUPTED = "interrupted before it ended"
 
@@ -46,10 +50,12 @@ class NotDone(Exception):
 
 @dataclass
 class Request:
-    """One value to be sent out, as a performer is given it. `chat` is where the turn runs whose call caused it, None if none did,
-    and `level` the authority that turn had."""
+    """One value to be sent out, as a performer is given it. `id` is the same when it is given again, and no other value of any
+    world has it, also after a world was begun anew and counts from 1 again. `chat` is where the turn runs whose call caused
+    it, None if none did, and `level` the authority that turn had."""
 
     number: int
+    id: str
     value: dict[str, Any]
     chat: str | None
     level: str
@@ -105,7 +111,7 @@ class Outside:
             if number <= self._last:
                 return
             chat, level = self._asked_by()
-            row = {"value": outgoing_text(value), "chat": chat, "level": level, "begun": False}
+            row = {"id": uuid.uuid4().hex, "value": outgoing_text(value), "chat": chat, "level": level, "begun": False}
             self._last, self._unanswered[number] = number, row
             try:
                 self._save()
@@ -151,7 +157,8 @@ class Outside:
         with self._lock:
             waiting = self._waiting.setdefault(component, deque())
             waiting.append((number, row))
-            if self._closing.is_set() or sum(name == component for name in self._threads.values()) >= AT_ONCE:
+            at_once = 1 if component in IN_ORDER else AT_ONCE
+            if self._closing.is_set() or sum(name == component for name in self._threads.values()) >= at_once:
                 return
             thread = threading.Thread(target=self._work, args=(component,), name=f"world-{component}", daemon=True)
             self._threads[thread] = component
@@ -180,7 +187,7 @@ class Outside:
                     self._save()
 
         try:
-            kind, content = performer(Request(number, value, row["chat"], row["level"], self._closing, begin))
+            kind, content = performer(Request(number, row["id"], value, row["chat"], row["level"], self._closing, begin))
             return exchanged(value["component"], kind, object=value["object"], content=content)
         except NotDone as err:
             return not_done(value, str(err), **err.content)

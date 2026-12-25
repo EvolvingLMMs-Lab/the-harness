@@ -100,6 +100,7 @@ from harness_agent.runtime.life_skills import (
 )
 from harness_agent.runtime.life_tree import _LifeTreeMixin
 from harness_agent.runtime.life_world import _LifeWorldMixin
+from harness_agent.runtime.world_exchange import Exchange
 from harness_agent.runtime.maintenance import MaintenanceEngine, arbitrate_tick
 from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
 from harness_agent.runtime.session import Interrupted, Session
@@ -5713,6 +5714,7 @@ class Service:
         self._lock = threading.Lock()
         self._name_locks: dict[str, threading.RLock] = {}
         self._commons: CommonsSpace | None = None
+        self.exchange = Exchange(self.running)
 
     def get_commons(self) -> CommonsSpace:
         """Lazily start and return the host-wide zero-config local multi-agent Commons space."""
@@ -5739,6 +5741,12 @@ class Service:
         """Snapshot of currently registered Life instances (safe for concurrent iteration)."""
         with self._lock:
             return list(self.lives.values())
+
+    def running(self, name) -> Life | None:
+        """The life of an identity if it runs; unlike `life` this starts none."""
+        with self._lock:
+            life = self.lives.get(name)
+        return life if life is not None and life.alive else None
 
     def _connection(self):
         from harness.sdk import Host
@@ -5855,7 +5863,7 @@ class Service:
                 return {"error": "desktop app package is not installed in this host"}
             return agent_preview(self.server, op=op, identity=identity, chat=chat, **kwargs)
 
-        return Life(identity, connection=connection, model=chat_model,
+        life = Life(identity, connection=connection, model=chat_model,
                     model_config=lambda name=None: model_config(name or identity.model_entry()),
                     runner_factory=runner_factory,
                     is_run_alive=lambda run_id: self.server.conversations.resolve(run_id) is not None,
@@ -5865,6 +5873,8 @@ class Service:
                     commons_space=self.get_commons(),
                     app_update_handler=app_update_handler,
                     preview_handler=preview_handler)
+        self.exchange.connect(life)
+        return life
 
     def start(self) -> None:
         from harness_agent.memory import sources as sources_mod
