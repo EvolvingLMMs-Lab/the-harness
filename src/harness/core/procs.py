@@ -6,6 +6,7 @@ Standard library only.
 
 import contextlib
 import functools
+import inspect
 import os
 from pathlib import Path
 import signal
@@ -23,6 +24,8 @@ SHARED_LOCK_DIR = os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else temp
 # GetExitCodeProcess's code of a process that has not exited (Windows).
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
+_WIN32_DETACHED_PROCESS = 0x00000008
+_WIN32_CREATE_NEW_CONSOLE = 0x00000010
 _WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -303,6 +306,64 @@ def hidden_window_kwargs(*, new_process_group: bool = False) -> dict[str, int]:
     if new_process_group:
         flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", _WIN32_CREATE_NEW_PROCESS_GROUP)
     return {"creationflags": flags}
+
+
+def _apply_hidden_window_flag(flags):
+    """OR `CREATE_NO_WINDOW` into `flags` unless an explicit console mode was chosen."""
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", _WIN32_CREATE_NO_WINDOW)
+    explicit_console = (
+        create_no_window
+        | getattr(subprocess, "CREATE_NEW_CONSOLE", _WIN32_CREATE_NEW_CONSOLE)
+        | getattr(subprocess, "DETACHED_PROCESS", _WIN32_DETACHED_PROCESS)
+    )
+    if isinstance(flags, int) and not isinstance(flags, bool) and (flags & explicit_console) == 0:
+        return flags | create_no_window
+    return flags
+
+
+def install_hidden_window_popen() -> bool:
+    """Default `subprocess.Popen` to `CREATE_NO_WINDOW` inside console-less Windows workers.
+
+    A worker spawned with `CREATE_NO_WINDOW` (such as the Python kernel) has no attached
+    console, so any child console process started without `CREATE_NO_WINDOW`,
+    `CREATE_NEW_CONSOLE`, or `DETACHED_PROCESS` causes Windows to allocate a visible
+    `conhost.exe` window. Wrapping `subprocess.Popen.__init__` covers `subprocess.run`,
+    `Popen`, `call`, `check_output`, `os.popen`, and `asyncio` subprocesses while
+    preserving explicit console flags and `sys.audit("subprocess.Popen", ...)`.
+
+    Idempotent; returns True when active on Windows and False on POSIX.
+    """
+    if os.name != "nt":
+        return False
+    original = subprocess.Popen.__init__
+    if getattr(original, "_harness_hidden_window", False):
+        return True
+
+    params = list(inspect.signature(original).parameters.values())[1:]
+    creationflags_pos = next(
+        (
+            idx
+            for idx, param in enumerate(params)
+            if param.name == "creationflags"
+            and param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ),
+        None,
+    )
+
+    @functools.wraps(original)
+    def _hidden_init(self, *args, **kwargs):
+        if creationflags_pos is not None and len(args) > creationflags_pos:
+            updated = list(args)
+            updated[creationflags_pos] = _apply_hidden_window_flag(updated[creationflags_pos])
+            args = tuple(updated)
+        else:
+            kwargs["creationflags"] = _apply_hidden_window_flag(kwargs.get("creationflags", 0))
+        return original(self, *args, **kwargs)
+
+    _hidden_init._harness_hidden_window = True  # type: ignore[attr-defined]
+    _hidden_init._harness_original_init = original  # type: ignore[attr-defined]
+    subprocess.Popen.__init__ = _hidden_init  # type: ignore[method-assign]
+    return True
 
 
 def start_detached(command, *, log: Path | None = None, popen=None, **options) -> subprocess.Popen:

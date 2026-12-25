@@ -601,5 +601,114 @@ class StaticSubprocessContractTests(unittest.TestCase):
         )
 
 
+class InstallHiddenWindowPopenTests(unittest.TestCase):
+    """Tests for `install_hidden_window_popen` and Windows kernel child-window suppression."""
+
+    def test_posix_is_noop(self):
+        original = subprocess.Popen.__init__
+        with mock.patch.object(procs.os, "name", "posix"):
+            self.assertFalse(procs.install_hidden_window_popen())
+        self.assertIs(subprocess.Popen.__init__, original)
+
+    def test_windows_defaults_and_preserves_explicit_console_flags(self):
+        captured: list[int] = []
+
+        def fake_init(
+            self,
+            args,
+            bufsize=-1,
+            executable=None,
+            stdin=None,
+            stdout=None,
+            stderr=None,
+            preexec_fn=None,
+            close_fds=True,
+            shell=False,
+            cwd=None,
+            env=None,
+            universal_newlines=None,
+            startupinfo=None,
+            creationflags=0,
+        ):
+            captured.append(creationflags)
+
+        create_new_console = 0x00000010
+        detached_process = 0x00000008
+
+        with (
+            mock.patch.object(procs.os, "name", "nt"),
+            mock.patch.object(subprocess.Popen, "__init__", fake_init),
+        ):
+            self.assertTrue(procs.install_hidden_window_popen())
+            wrapped = subprocess.Popen.__init__
+            # Idempotent: calling twice does not double-wrap.
+            self.assertTrue(procs.install_hidden_window_popen())
+            self.assertIs(subprocess.Popen.__init__, wrapped)
+
+            # 1. Default omitted creationflags -> CREATE_NO_WINDOW
+            subprocess.Popen(["git", "status"])
+            # 2. Explicit 0 -> CREATE_NO_WINDOW
+            subprocess.Popen(["git", "status"], creationflags=0)
+            # 3. Non-console flag (CREATE_NEW_PROCESS_GROUP) -> OR'd with CREATE_NO_WINDOW
+            subprocess.Popen(["git", "status"], creationflags=WIN32_CREATE_NEW_PROCESS_GROUP)
+            # 4. Explicit CREATE_NEW_CONSOLE -> preserved untouched
+            subprocess.Popen(["cmd.exe"], creationflags=create_new_console)
+            # 5. Explicit DETACHED_PROCESS -> preserved untouched
+            subprocess.Popen(["cmd.exe"], creationflags=detached_process)
+            # 6. Positional creationflags (index 13 after self) -> updated without TypeError
+            subprocess.Popen(
+                ["git", "status"],
+                -1, None, None, None, None, None, True, False, None, None, None, None,
+                WIN32_CREATE_NEW_PROCESS_GROUP,
+            )
+
+        self.assertEqual(
+            captured,
+            [
+                WIN32_CREATE_NO_WINDOW,
+                WIN32_CREATE_NO_WINDOW,
+                WIN32_CREATE_NEW_PROCESS_GROUP | WIN32_CREATE_NO_WINDOW,
+                create_new_console,
+                detached_process,
+                WIN32_CREATE_NEW_PROCESS_GROUP | WIN32_CREATE_NO_WINDOW,
+            ],
+        )
+
+    def test_kernel_serve_installs_hidden_window_popen_on_windows(self):
+        import os
+        import sys
+        from harness.runtime.execution.kernel import Kernel
+
+        if os.name != "nt":
+            self.skipTest("live Windows kernel test")
+
+        bootstrap = "harness.runtime.execution.kernel:PlainSession"
+        holder: dict[str, Kernel] = {}
+
+        def on_span(message: dict) -> None:
+            if isinstance(message, dict) and message.get("op") == "note" and message.get("kind") == "program":
+                k = holder.get("kernel")
+                if k is not None and "id" in message:
+                    k.answer(message["id"], {"value": "session"})
+
+        kernel = Kernel(bootstrap, {}, python=sys.executable, start_timeout=30.0, on_span=on_span)
+        holder["kernel"] = kernel
+        try:
+            reply = kernel.run(
+                "import subprocess, sys\n"
+                "installed = bool(getattr(subprocess.Popen.__init__, '_harness_hidden_window', False))\n"
+                "done = subprocess.run(\n"
+                "    [sys.executable, '-c', 'import ctypes; print(ctypes.windll.kernel32.GetConsoleWindow())'],\n"
+                "    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,\n"
+                ")\n"
+                "print(f'installed={installed} rc={done.returncode} hwnd={done.stdout.strip()}')\n",
+                timeout=30,
+            )
+            self.assertEqual(reply.get("status"), "ok", f"kernel run failed: {reply}")
+            self.assertIn("installed=True rc=0 hwnd=0", reply.get("stdout", ""))
+        finally:
+            kernel.close()
+
+
 if __name__ == "__main__":
     unittest.main()
