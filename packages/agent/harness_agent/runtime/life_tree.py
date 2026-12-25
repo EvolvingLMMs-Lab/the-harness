@@ -53,6 +53,9 @@ def _node_source(node: dict) -> str:
 class _LifeTreeMixin:
     """Behavior Tree evolution, memory echo, consolidation rollback, state snapshot, and quiet review."""
 
+    # The hand-over to the new core, which only a life on it has (core_life.LifeOnCore, core_life.CoreLife).
+    core = None
+
     def _auto_upgrade_tree_on_boot(self) -> None:
         """Automatically apply lossless tree migration at startup when eligible (zero manual CLI chore)."""
         try:
@@ -436,6 +439,10 @@ class _LifeTreeMixin:
             "own_calls_1h": own_calls_1h,
             "own_hourly_calls_allowance": own_hourly_calls_allowance,
         }
+
+    def _spent_today(self) -> dict:
+        """Today's spending as the hard limits compare it."""
+        return self.identity.account().day()
 
     def _sync_dynamics_capacity(
         self,

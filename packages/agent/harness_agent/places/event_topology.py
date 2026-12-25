@@ -566,7 +566,9 @@ class EventTopologyGraph:
             }
             if ev.uris:
                 src_summary["uris"] = list(ev.uris)
-            self._ensure_node_locked(ev.source_id, vis=ev.vis, summary_update=src_summary)
+            # Whoever could already see the node still can: a record fewer can see does not hide it.
+            seen_by = dict.fromkeys((*self._node_vis.get(ev.source_id, ()), *ev.vis))
+            self._ensure_node_locked(ev.source_id, vis=tuple(seen_by), summary_update=src_summary)
 
             for target in ev.target_ids:
                 self._ensure_node_locked(
@@ -639,6 +641,12 @@ class EventTopologyGraph:
         chs = self.channel_weights(u, v, t=t)
         return float(chs["ref"] + chs["co"] + chs["struct"])
 
+    def vis_of(self, node_id: str) -> tuple[str, ...]:
+        """Who can see a node: for a registered object its own ``vis``, otherwise what was said of the node."""
+        obj = self._substrate.get_object(node_id) if self._substrate is not None else None
+        with self._lock:
+            return obj.spec().vis if obj is not None else self._node_vis.get(node_id, ("*",))
+
     def _node_visible_to(
         self,
         node_id: str,
@@ -664,7 +672,10 @@ class EventTopologyGraph:
             if obj is not None:
                 spec = obj.spec()
                 if "*" in spec.vis or (bool(actor_id) and actor_id in spec.vis):
-                    base["view"] = _clean_json_dict(obj.view(actor_id), f"{node_id}.view")
+                    try:
+                        base["view"] = _clean_json_dict(obj.view(actor_id), f"{node_id}.view")
+                    except Exception as exc:  # noqa: BLE001 - one that cannot show itself does not hide the others
+                        base["view"] = {"error": f"{type(exc).__name__}: {exc}"}
                     base["kind"] = spec.kind
         return base
 

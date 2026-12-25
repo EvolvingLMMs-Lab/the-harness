@@ -7,6 +7,14 @@ Composes ``WorldKernel`` (``world_kernel.py``) and ``OpenObjectRegistry``
    strictly confined to ``personal_root`` and explicitly authorized ``mounted_roots``.
 3. Append-only objective ``events.jsonl`` ledger with structured ``caused_by`` causal pointers
    and deterministic ancestor chain traversal.
+4. What an action left behind and what it used, as its object declares them (``data["wrote"]``,
+   ``data["wrote_in"]``, ``data["used"]``), and the judgement of which later records are follow-ups
+   of a write, from the records alone (``world_writes``, ``follow_ups``, ``write_follow_up_counts``).
+5. Who can see a record, as the object that made it says (``WorldReceipt.vis``), and what an object says
+   can be done with it (``DeclaresActions``).
+6. A look at an object as a record of its own (``SharedSubstrate.look``), and what any reader of the record
+   can tell of a record without knowing the object: who did it (``who_did``), whether something changed
+   (``is_change``), what was written (``written_texts``).
 """
 
 from __future__ import annotations
@@ -44,6 +52,17 @@ SCHEDULE_CREATORS: frozenset[str] = frozenset(
     {"owner", "agent", "host", "scenario", "none"}
 )
 _TIMER_CREATORS: frozenset[str] = frozenset({"owner", "agent", "host", "scenario"})
+
+# The three fields an object declares in a receipt's ``data`` (see ``WorldObject``): what the action
+# left, the place it left it in, and which existing things it used.
+WROTE = "wrote"
+WROTE_IN = "wrote_in"
+USED = "used"
+
+# A record of an actor looking at an object (``SharedSubstrate.look``).
+LOOKED = "object.looked"
+# What is in the record about an object without being something that happened at it: it was set up or taken down.
+BOOKKEEPING_KINDS: frozenset[str] = frozenset({"object.registered", "object.unregistered"})
 
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
 _WIN_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
@@ -149,6 +168,28 @@ def _normalize_json_dict(value: Any, name: str) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise TypeError(f"{name} must serialize to a JSON object")
     return loaded
+
+
+def _require_identifier(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip() or "\x00" in value:
+        raise ValueError(f"{name} must be a non-empty string without surrounding whitespace or NUL bytes")
+    return value
+
+
+def _validate_declarations(data: Mapping[str, Any], name: str) -> None:
+    """Reject a malformed ``wrote`` / ``wrote_in`` / ``used`` declaration; declaring none of them is valid."""
+    for key in (WROTE, USED):
+        if key not in data:
+            continue
+        listed = data[key]
+        if not isinstance(listed, list) or not listed:
+            raise ValueError(f"{name}[{key!r}] must be a non-empty list of identifiers")
+        for item in listed:
+            _require_identifier(item, f"{name}[{key!r}] entries")
+        if len(set(listed)) != len(listed):
+            raise ValueError(f"{name}[{key!r}] must not repeat an identifier")
+    if WROTE_IN in data:
+        _require_identifier(data[WROTE_IN], f"{name}[{WROTE_IN!r}]")
 
 
 def _validate_caused_by(raw: Any) -> dict[str, Any] | None:
@@ -260,8 +301,6 @@ class WorldObjectSpec:
     id: str
     kind: str
     declared_action_count: int
-    kappa_ext: int
-    kappa_write: int
     vis: tuple[str, ...] = ("*",)
     cap: frozenset[str] = frozenset({"read", "reversible"})
 
@@ -275,12 +314,6 @@ class WorldObjectSpec:
         )
         if act_count < 1:
             raise ValueError("WorldObjectSpec.declared_action_count must be >= 1")
-        k_ext = _require_strict_int(self.kappa_ext, "WorldObjectSpec.kappa_ext")
-        if k_ext not in (0, 1):
-            raise ValueError("WorldObjectSpec.kappa_ext must be 0 or 1")
-        k_write = _require_strict_int(self.kappa_write, "WorldObjectSpec.kappa_write")
-        if k_write not in (0, 1):
-            raise ValueError("WorldObjectSpec.kappa_write must be 0 or 1")
         norm_vis = _normalize_str_tuple(self.vis, "WorldObjectSpec.vis", allow_empty=False)
         if not isinstance(self.cap, Iterable) or isinstance(self.cap, (str, bytes)):
             raise TypeError("WorldObjectSpec.cap must be an iterable of capability tokens")
@@ -292,8 +325,6 @@ class WorldObjectSpec:
         object.__setattr__(self, "id", oid)
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "declared_action_count", act_count)
-        object.__setattr__(self, "kappa_ext", k_ext)
-        object.__setattr__(self, "kappa_write", k_write)
         object.__setattr__(self, "vis", norm_vis)
         object.__setattr__(self, "cap", norm_cap)
 
@@ -302,8 +333,6 @@ class WorldObjectSpec:
             "id": self.id,
             "kind": self.kind,
             "declared_action_count": self.declared_action_count,
-            "kappa_ext": self.kappa_ext,
-            "kappa_write": self.kappa_write,
             "vis": list(self.vis),
             "cap": sorted(self.cap),
         }
@@ -316,8 +345,6 @@ class WorldObjectSpec:
             id=raw["id"],
             kind=raw["kind"],
             declared_action_count=raw["declared_action_count"],
-            kappa_ext=raw["kappa_ext"],
-            kappa_write=raw["kappa_write"],
             vis=tuple(raw.get("vis", ("*",))),
             cap=frozenset(raw.get("cap", ("read", "reversible"))),
         )
@@ -325,7 +352,10 @@ class WorldObjectSpec:
 
 @dataclass(frozen=True)
 class WorldReceipt:
-    """Objective execution receipt returned by ``WorldObject.invoke``."""
+    """Objective execution receipt returned by ``WorldObject.invoke``.
+
+    ``vis`` is who can see the record of the action; ``None`` is everyone who can see the object.
+    """
 
     ok: bool
     object_id: str
@@ -336,6 +366,7 @@ class WorldReceipt:
     artifacts: tuple[str, ...] = ()
     error: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+    vis: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):
@@ -351,6 +382,11 @@ class WorldReceipt:
         if not isinstance(self.error, str):
             raise TypeError("WorldReceipt.error must be a string")
         norm_data = _normalize_json_dict(self.data, "WorldReceipt.data")
+        _validate_declarations(norm_data, "WorldReceipt.data")
+        if self.vis is not None:
+            object.__setattr__(
+                self, "vis", _normalize_str_tuple(self.vis, "WorldReceipt.vis", allow_empty=False)
+            )
         object.__setattr__(self, "object_id", oid)
         object.__setattr__(self, "action", act)
         object.__setattr__(self, "ts", ts_val)
@@ -368,6 +404,7 @@ class WorldReceipt:
             "artifacts": list(self.artifacts),
             "error": self.error,
             "data": copy.deepcopy(self.data),
+            **({} if self.vis is None else {"vis": list(self.vis)}),
         }
 
     @classmethod
@@ -384,6 +421,7 @@ class WorldReceipt:
             artifacts=tuple(raw.get("artifacts", ())),
             error=str(raw.get("error", "")),
             data=dict(raw.get("data") or {}),
+            vis=None if raw.get("vis") is None else tuple(raw["vis"]),
         )
 
 
@@ -445,6 +483,8 @@ class WorldEvent:
         norm_vis = _normalize_str_tuple(self.vis, "WorldEvent.vis", allow_empty=False)
         norm_caused = _validate_caused_by(self.caused_by)
         norm_payload = _normalize_json_dict(self.payload, "WorldEvent.payload")
+        if isinstance(norm_payload.get("data"), dict):
+            _validate_declarations(norm_payload["data"], "WorldEvent.payload['data']")
 
         object.__setattr__(self, "seq", seq_val)
         object.__setattr__(self, "ts", ts_val)
@@ -546,13 +586,432 @@ class WorldEvent:
 
 @runtime_checkable
 class WorldObject(Protocol):
-    """Equal external world object protocol mounted onto ``SharedSubstrate``."""
+    """Equal external world object protocol mounted onto ``SharedSubstrate``.
+
+    What an action left behind and what it used are the object's to say; nothing else works them
+    out. A receipt declares them in ``data``, which ``invoke_object`` records as the event's
+    ``payload["data"]``:
+
+    * ``data["wrote"]``: a non-empty list of distinct identifiers, one for each concrete thing the
+      action left at the object (a file's address, a message's id). An identifier is the exact string
+      a later event carries in ``target_ids`` or ``uris`` when it is about that thing, or cites as its
+      cause. Absent when the action left nothing; reading leaves nothing.
+    * ``data["wrote_in"]``: the identifier of the one place the content was put into, when that is a
+      place where parties add content in turn (a conversation, the thread under a post), spelled the
+      one way every record of that place spells it. Absent when there is no such place. Without
+      ``data["wrote"]`` it is the place the action was aimed at, where it left nothing: a record of an
+      action that failed belongs to a conversation as much as one that succeeded.
+    * ``data["used"]``: a non-empty list of distinct identifiers, one for each existing thing the
+      action read in or cited: the file it read, the page it opened, the things a message refers to.
+      Absent when it used none. Acting on a thing (changing, overwriting, marking, reacting to or
+      removing it) is not using it, and an action that cannot know what it read declares nothing.
+
+    What to declare as left:
+
+    * Only what a later record can point at: a thing with an identifier later records use, or content
+      in a place where others can still add theirs. A status line or a bookmark is not declared.
+    * Only what is new. Repeating something already done, which leaves nothing new, is not declared.
+    * Only what the action was asked to leave. What the object stores for its own working is not
+      declared.
+    * Whatever was left, even when the action as a whole failed.
+
+    A record the object emits itself where content was left without an actor's action (content that
+    arrived from outside, what a process left when it ended on its own) carries the same fields in
+    ``payload["data"]``. ``world_writes`` and ``follow_ups`` read these fields and nothing specific
+    to any object.
+
+    Whom and what a record is of, for a reader that does not know the object:
+
+    * A record of something a person outside did names that person's id in ``payload["sender_id"]``. Without
+      it, what arrived came from no party.
+    * The words of a thing an action left are the ``text`` beside its ``id``, in any mapping of the payload;
+      the words of the only thing a record left may also be the ``text`` of the payload, its ``data`` or its
+      ``args``.
+
+    Who can see what is the object's to say too:
+
+    * ``WorldReceipt.vis`` lists the ids of those who can see the record of that action, when they are
+      fewer than those who can see the object; a record the object emits itself carries the same list
+      in ``vis``. Follow-ups and the readings are worked out from every record, whoever can see it.
+    * ``view(actor_id)`` holds only what that actor can see, and ``view("")`` only what everyone who
+      sees the object can. A block of it (any mapping inside it) that not everyone who sees the object
+      can see carries the ids of those who can, as a list under the key ``vis``.
+
+    An object may also list its actions (``DeclaresActions``), name the place an action is aimed at
+    (``AimsActions``) and say what it no longer holds (``Forgets``).
+    """
 
     def spec(self) -> WorldObjectSpec: ...
 
     def view(self, actor_id: str) -> dict[str, Any]: ...
 
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt: ...
+
+
+@runtime_checkable
+class DeclaresActions(Protocol):
+    """The optional part of ``WorldObject``: the actions ``invoke`` takes from an actor.
+
+    Each is a mapping with exactly three keys. ``action`` is the name ``invoke`` takes. ``description``
+    is one sentence saying what the action leaves or reads. ``parameters`` is a JSON Schema of type
+    ``object`` over ``invoke``'s ``args``, written with ``type``, ``properties``, ``required``,
+    ``items``, ``enum``, ``description`` and ``additionalProperties`` only. The texts are put in front
+    of a model: they state facts, never whether, when, how often or in what style to act.
+    """
+
+    def declared_actions(self, actor_id: str) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class AimsActions(Protocol):
+    """The optional part of ``WorldObject`` for one that raises instead of returning a receipt: where the
+    action it refused was aimed. The answer is the place as a successful action there would have declared it
+    (``wrote_in``), ``""`` when the action is aimed at no place, and ``None`` when it names one that is not
+    there for this actor."""
+
+    def place_of(self, actor_id: str, action: str, args: Mapping[str, Any]) -> str | None: ...
+
+
+@runtime_checkable
+class Forgets(Protocol):
+    """The optional part of ``WorldObject`` for one whose content can be taken away: the record keeps what was
+    written, the object is the truth about what is there now. Of ``(thing, place)`` pairs as records declare
+    them (``place`` is ``""`` without one), the things it held and holds no longer."""
+
+    def gone(self, things: Iterable[tuple[str, str]]) -> set[str]: ...
+
+
+# -- writes and their follow-ups, judged from the records alone --------------------------
+
+# The kinds of cause that cite a record or a thing: a consequence of an event, a response to someone.
+# The id of a wake or of a timer, or the mark of an arrival from outside, never refers to a record or
+# to a thing, even when the strings coincide.
+_CITING_KINDS: frozenset[str] = frozenset({"event", "owner", "peer"})
+
+# Who did something: ("actor", id), or the outside party for something that arrived from outside.
+_Doer = tuple[str, str]
+_OUTSIDE: _Doer = ("outside", "")
+# Who did a record (None when the records do not say) and in which burst (None when it cannot be traced).
+_Trace = tuple[_Doer | None, str | None]
+
+
+def can_see(actor_id: str, ev: WorldEvent) -> bool:
+    """Whether an actor can see a record: one everyone or it can see, and any record of its own doing."""
+    return PUBLIC_VIS in ev.vis or actor_id == ev.actor_id or is_visible_to(
+        actor_id, vis=ev.vis, owner="", entity_id=ev.source_id)
+
+
+def declared_write(ev: WorldEvent) -> tuple[tuple[str, ...], str] | None:
+    """``(wrote, wrote_in)`` as the record's object declared them, or ``None`` when it declared nothing left.
+
+    ``wrote_in`` is ``""`` when no place was declared.
+    """
+    data = ev.payload.get("data")
+    if not isinstance(data, Mapping) or WROTE not in data:
+        return None
+    return tuple(data[WROTE]), str(data.get(WROTE_IN, ""))
+
+
+def declared_place(ev: WorldEvent) -> str:
+    """The place the record's object declared it wrote in, or aimed at in vain; ``""`` when it declared none."""
+    data = ev.payload.get("data")
+    return str(data.get(WROTE_IN, "")) if isinstance(data, Mapping) else ""
+
+
+def declared_use(ev: WorldEvent) -> tuple[str, ...]:
+    """The existing things the record's object declared the action used; empty when it declared none."""
+    data = ev.payload.get("data")
+    return tuple(data.get(USED, ())) if isinstance(data, Mapping) else ()
+
+
+def is_change(ev: WorldEvent) -> bool:
+    """Whether the record says that something changed at the object it is about.
+
+    An action changed it when its receipt says so (``delta_hash``): reading does not. Any other record
+    does when it carries an outcome or something left. Setting an object up and looking at it do not.
+    """
+    if ev.kind in BOOKKEEPING_KINDS or ev.kind == LOOKED:
+        return False
+    if ev.action:
+        return bool(ev.payload.get("delta_hash"))
+    return bool(ev.outcome_key) or declared_write(ev) is not None
+
+
+def written_texts(ev: WorldEvent) -> list[tuple[str, str]]:
+    """``(id, text)`` of each thing the record says was left that has words, in the order left."""
+    wrote, _ = declared_write(ev) or ((), "")
+    found: dict[str, str] = {}
+    pending: list[Any] = [ev.payload]
+    while pending:
+        part = pending.pop()
+        if isinstance(part, Mapping):
+            if part.get("id") in wrote and isinstance(part.get("text"), str):
+                found.setdefault(part["id"], part["text"])
+            pending.extend(part.values())
+        elif isinstance(part, list):
+            pending.extend(part)
+    if len(wrote) == 1 and not found:
+        for part in (ev.payload, ev.payload.get("data"), ev.payload.get("args")):
+            if isinstance(part, Mapping) and isinstance(part.get("text"), str):
+                found[wrote[0]] = part["text"]
+                break
+    return [(thing, found[thing]) for thing in wrote if found.get(thing)]
+
+
+@dataclass(frozen=True)
+class WorldWrite:
+    """One write: the record, who did it, in which burst, what it left and where, and its follow-up.
+
+    ``first_follow_up`` is the earliest record that is a follow-up of it, and ``followed_since`` the
+    record with whose arrival it first had one; both are ``None`` while it has none. They differ when
+    the first follow-up is the writer's own use, which counts only from the moment someone else
+    followed what that use led to.
+    """
+
+    event: WorldEvent
+    writer: str
+    burst: str | None
+    wrote: tuple[str, ...]
+    wrote_in: str
+    first_follow_up: WorldEvent | None
+    followed_since: WorldEvent | None
+
+
+def _failed(ev: WorldEvent) -> bool:
+    """Whether the record is of an action whose receipt was not ok."""
+    return ev.payload.get("ok") is False
+
+
+def _cited(ev: WorldEvent) -> str:
+    """The id the record's cause cites, of a record or of a thing; ``""`` when its cause cites nothing."""
+    cause = ev.caused_by
+    return str(cause["ref_id"]) if cause is not None and cause["kind"] in _CITING_KINDS else ""
+
+
+def _extend(ev: WorldEvent, upstream: _Trace | None) -> _Trace:
+    """The trace of a record given the trace of the earlier record its cause cites (``None`` without one).
+
+    Who: the actor written on it; without one, whoever did the upstream record; the outside party
+    when it is marked as arriving from outside; otherwise unknown. Which burst: the wake its own
+    cause names; otherwise the burst of the upstream record, but only when the same known doer did
+    that record too. A trace never passes through someone else's record.
+    """
+    cause = ev.caused_by
+    if ev.actor_id:
+        doer: _Doer | None = ("actor", ev.actor_id)
+    elif upstream is not None:
+        doer = upstream[0]
+    else:
+        doer = _OUTSIDE if cause is not None and cause["kind"] == "exogenous" else None
+    if cause is not None and cause["kind"] == "wake":
+        burst: str | None = str(cause["ref_id"])
+    elif upstream is not None and doer is not None and upstream[0] == doer:
+        burst = upstream[1]
+    else:
+        burst = None
+    return doer, burst
+
+
+def _traces(ordered: Sequence[WorldEvent]) -> dict[str, _Trace]:
+    """Who did each record and in which burst, following causes back through the records.
+
+    A cause resolves only to a record that is already there. One that names a record not yet
+    recorded cites nothing, and stays so when a record with that id arrives later.
+    """
+    traces: dict[str, _Trace] = {}
+    for ev in ordered:
+        traces[ev.event_id] = _extend(ev, traces.get(_cited(ev)))
+    return traces
+
+
+def who_did(events: Iterable[WorldEvent]) -> dict[str, str | None]:
+    """Who did each record, by its id: a party's id, ``None`` for what came from outside and from no party
+    its object names, ``""`` when the records do not say."""
+    ordered = sorted(events, key=lambda e: e.seq)
+    out: dict[str, str | None] = {}
+    for ev, (doer, _) in zip(ordered, _traces(ordered).values()):
+        if doer is None:
+            out[ev.event_id] = ""
+        elif doer != _OUTSIDE:
+            out[ev.event_id] = doer[1]
+        else:
+            sender = ev.payload.get("sender_id")
+            out[ev.event_id] = sender if isinstance(sender, str) and sender else out.get(_cited(ev))
+    return out
+
+
+def _can_follow(write: WorldEvent, ev: WorldEvent, traces: Mapping[str, _Trace]) -> bool:
+    """What any follow-up needs: it came after the write, it succeeded, and it is known who did it."""
+    # After it: later in the record, and its own time not earlier than the write's.
+    return ev.seq > write.seq and ev.ts >= write.ts and not _failed(ev) and traces[ev.event_id][0] is not None
+
+
+def _touched_by_another(
+    write: WorldEvent,
+    wrote: tuple[str, ...],
+    wrote_in: str,
+    ev: WorldEvent,
+    traces: Mapping[str, _Trace],
+) -> bool:
+    """Whether ``ev`` is someone else's record that touched what the write ``write`` left.
+
+    By its cause (citing the write itself or a thing the write left), by being about a thing the
+    write left, by declaring it used one, by writing onto one or under one, or by adding content in
+    the place the write is in.
+    """
+    if not _can_follow(write, ev, traces) or traces[ev.event_id][0] == traces[write.event_id][0]:
+        return False
+    cited = _cited(ev)
+    left, place = declared_write(ev) or ((), "")
+    named = any(token in wrote for token in (cited, *ev.target_ids, *ev.uris, *declared_use(ev), *left, place))
+    return cited == write.event_id or named or (bool(wrote_in) and place == wrote_in)
+
+
+def _used_by_the_writer(
+    write: WorldEvent, wrote: tuple[str, ...], ev: WorldEvent, traces: Mapping[str, _Trace]
+) -> bool:
+    """Whether ``ev`` is the writer's own record, in another burst, that declares it used a thing the write left.
+
+    The burst of the write must be known. Such a use is a follow-up only once the burst that used the
+    thing has itself left something that has a follow-up (``_Judgement``), which a use in an unknown
+    burst never has.
+    """
+    (writer, written_in), (doer, burst) = traces[write.event_id], traces[ev.event_id]
+    return (
+        _can_follow(write, ev, traces)
+        and doer == writer
+        and written_in is not None
+        and burst != written_in
+        and any(token in wrote for token in declared_use(ev))
+    )
+
+
+class _Judgement:
+    """Every write among the records and, for each, whether and since when it has a follow-up.
+
+    A write has a follow-up when someone else touched what it left, or when the writer used it in
+    another burst and that burst, from the use on, left something that itself has a follow-up. So a
+    chain of the writer's own uses counts only from the record with which someone else followed its
+    far end, and then for every link back.
+    """
+
+    def __init__(self, events: Iterable[WorldEvent]) -> None:
+        self.ordered = sorted(events, key=lambda e: e.seq)
+        self.traces = _traces(self.ordered)
+        self.writes: dict[str, tuple[WorldEvent, tuple[str, ...], str]] = {}
+        self.writers: dict[str, str] = {}
+        # (writer, burst) -> its writes, in record order.
+        self.left_in_burst: dict[tuple[str, str], list[str]] = {}
+        by_another: dict[str, WorldEvent] = {}
+        own_uses: dict[str, list[WorldEvent]] = {}
+        # Writes nobody else has touched yet, by each thing they left and by place and writer.
+        open_by_thing: dict[str, list[str]] = {}
+        open_by_place: dict[str, dict[str, list[str]]] = {}
+
+        def still_open(index: dict[str, list[str]], key: str) -> list[str]:
+            kept = [wid for wid in index.get(key, ()) if wid not in by_another]
+            if kept:
+                index[key] = kept
+            else:
+                index.pop(key, None)
+            return kept
+
+        for ev in self.ordered:
+            doer, burst = self.traces[ev.event_id]
+            left, place = declared_write(ev) or ((), "")
+            # Every write this record could follow; the two predicates decide.
+            cited = _cited(ev)
+            candidates: list[str] = [cited] if cited in self.writes else []
+            for token in sorted({cited, *ev.target_ids, *ev.uris, *declared_use(ev), *left, place}):
+                candidates.extend(still_open(open_by_thing, token))
+            if place:
+                by_writer = open_by_place.get(place, {})
+                # Adding content in a place touches the writes of others there, never the doer's own.
+                for other in [w for w in by_writer if doer != ("actor", w)]:
+                    candidates.extend(still_open(by_writer, other))
+            for wid in dict.fromkeys(candidates):
+                if wid in by_another:
+                    continue
+                write, wrote, wrote_in = self.writes[wid]
+                if _touched_by_another(write, wrote, wrote_in, ev, self.traces):
+                    by_another[wid] = ev
+                elif _used_by_the_writer(write, wrote, ev, self.traces):
+                    own_uses.setdefault(wid, []).append(ev)
+            if doer is not None and doer != _OUTSIDE and left:
+                self.writes[ev.event_id] = (ev, left, place)
+                self.writers[ev.event_id] = doer[1]
+                if burst is not None:
+                    self.left_in_burst.setdefault((doer[1], burst), []).append(ev.event_id)
+                for thing in left:
+                    open_by_thing.setdefault(thing, []).append(ev.event_id)
+                if place:
+                    open_by_place.setdefault(place, {}).setdefault(doer[1], []).append(ev.event_id)
+
+        # A use points only to writes recorded at or after it, so the latest writes are settled first.
+        self.first: dict[str, WorldEvent] = {}
+        self.since: dict[str, WorldEvent] = {}
+        for wid in reversed(self.writes):
+            # (the follow-up, the record since which it counts as one)
+            found = [(other, other) for other in (by_another.get(wid),) if other is not None]
+            for use in own_uses.get(wid, ()):
+                grounded = self.grounded_since(use)
+                if grounded is not None:
+                    found.append((use, grounded))
+            if found:
+                self.first[wid] = min((follow_up for follow_up, _ in found), key=lambda e: e.seq)
+                self.since[wid] = min((since for _, since in found), key=lambda e: e.seq)
+
+    def grounded_since(self, use: WorldEvent) -> WorldEvent | None:
+        """The record since which the burst of ``use`` has, from the use on, left something with a follow-up."""
+        doer, burst = self.traces[use.event_id]
+        if doer is None or burst is None:
+            return None
+        since = [
+            self.since[wid]
+            for wid in self.left_in_burst.get((doer[1], burst), ())
+            if self.writes[wid][0].seq >= use.seq and wid in self.since
+        ]
+        return min(since, key=lambda e: e.seq) if since else None
+
+    def is_follow_up(self, wid: str, ev: WorldEvent) -> bool:
+        write, wrote, wrote_in = self.writes[wid]
+        if _touched_by_another(write, wrote, wrote_in, ev, self.traces):
+            return True
+        return _used_by_the_writer(write, wrote, ev, self.traces) and self.grounded_since(ev) is not None
+
+
+def world_writes(events: Iterable[WorldEvent]) -> list[WorldWrite]:
+    """Every write among ``events``, in record order, each with its follow-up as the records stand.
+
+    A write is a record that declared something left and that a known agent did, by its own action or
+    by something its action set going. Whether it has a follow-up can change from none to one as
+    records arrive, never back. Only the records are read: the generic event fields and the declared
+    fields, never anything specific to an object.
+    """
+    judged = _Judgement(events)
+    return [
+        WorldWrite(w, judged.writers[wid], judged.traces[wid][1], wrote, wrote_in,
+                   judged.first.get(wid), judged.since.get(wid))
+        for wid, (w, wrote, wrote_in) in judged.writes.items()
+    ]
+
+
+def follow_ups(events: Iterable[WorldEvent], write: WorldEvent | str) -> tuple[WorldEvent, ...]:
+    """Every record among ``events`` that is a follow-up of ``write`` (a record or its id), in record order."""
+    judged = _Judgement(events)
+    write_id = write if isinstance(write, str) else write.event_id
+    if write_id not in judged.writes:
+        raise ValueError(f"event {write_id!r} is not a recorded write")
+    return tuple(ev for ev in judged.ordered if judged.is_follow_up(write_id, ev))
+
+
+def write_follow_up_counts(events: Iterable[WorldEvent]) -> dict[str, tuple[int, int]]:
+    """Per object: how many writes were made there, and how many of those have a follow-up."""
+    counts: dict[str, tuple[int, int]] = {}
+    for write in world_writes(events):
+        made, followed = counts.get(write.event.source_id, (0, 0))
+        counts[write.event.source_id] = (made + 1, followed + (write.followed_since is not None))
+    return counts
 
 
 class SharedSubstrate:
@@ -589,6 +1048,7 @@ class SharedSubstrate:
                 resolved_mounts.append(real_m)
         self._mounted_roots: tuple[Path, ...] = tuple(resolved_mounts)
         self._allowed_roots: tuple[Path, ...] = (self._personal_root, *self._mounted_roots)
+        self._spaces: dict[str, Path] = {}  # actor -> the personal space of its own (``give_space``)
 
         chosen_persist = persist_dir if persist_dir is not None else state_dir
         self._persist_dir: Path | None = None
@@ -627,6 +1087,7 @@ class SharedSubstrate:
         self._events_by_id: dict[str, WorldEvent] = {}
         self._events_by_seq: dict[int, WorldEvent] = {}
         self._next_seq: int = 1
+        self._last_ts: float = 0.0  # of the last record
         self._subscribers: list[Callable[[WorldEvent], None]] = []
 
         if self._events_log_path is not None and self._events_log_path.is_file():
@@ -639,6 +1100,33 @@ class SharedSubstrate:
     @property
     def mounted_roots(self) -> tuple[Path, ...]:
         return self._mounted_roots
+
+    def give_space(self, actor_id: str, root: str | Path) -> Path:
+        """Give ``actor_id`` a personal space of its own: its paths resolve there and in the mounted
+        roots, and nowhere else. ``personal_root`` stays the space of actors that were given none."""
+        actor = _require_identifier(actor_id, "actor_id")
+        path = Path(root)
+        path.mkdir(parents=True, exist_ok=True)
+        real = Path(os.path.realpath(path))
+        with self._lock:
+            for other, held in self._spaces.items():
+                if other != actor and (real.is_relative_to(held) or held.is_relative_to(real)):
+                    raise BoundaryViolationError(f"{real} overlaps the personal space of {other!r}")
+            self._spaces[actor] = real
+        return real
+
+    def space_of(self, actor_id: str) -> Path:
+        """The personal space of an actor: its own when it was given one."""
+        return self._spaces.get(actor_id, self._personal_root)
+
+    def roots_of(self, actor_id: str) -> tuple[Path, ...]:
+        """The roots an actor's paths may resolve into. The host itself (``""``) and the owner reach every space."""
+        own = self._spaces.get(actor_id)
+        if own is not None:
+            return (own, *self._mounted_roots)
+        if actor_id in ("", "owner"):
+            return (*self._allowed_roots, *self._spaces.values())
+        return self._allowed_roots
 
     @property
     def persist_dir(self) -> Path | None:
@@ -660,15 +1148,20 @@ class SharedSubstrate:
     def registry(self) -> OpenObjectRegistry:
         return self._open_objects
 
+    def exclusive(self) -> threading.RLock:
+        """The lock an action is taken under, for one who takes locks of its own around ``emit_event``."""
+        return self._lock
+
     def now(self) -> float:
-        ts = _require_finite_float(self._clock(), "clock()")
-        return ts
+        """The world's time: the clock's, but never before the last record. A clock that is set back does not
+        take the world with it. It takes no lock: objects read it under locks of their own."""
+        return max(_require_finite_float(self._clock(), "clock()"), self._last_ts)
 
     # -- filesystem & URI boundary guard -----------------------------------------------
 
     def resolve_uri(self, uri_or_path: str | Path, actor_id: str = "") -> Path:
-        """Resolve ``uri_or_path`` strictly inside ``personal_root`` or ``mounted_roots``."""
-        del actor_id  # actor-scoped root partitioning hooks cleanly here if needed
+        """Resolve ``uri_or_path`` strictly inside the roots of ``actor_id`` (``roots_of``), a relative
+        path in its personal space."""
         if isinstance(uri_or_path, Path):
             raw = str(uri_or_path)
         elif isinstance(uri_or_path, str):
@@ -728,7 +1221,7 @@ class SharedSubstrate:
                 raise BoundaryViolationError(
                     f"drive-root-anchored path without drive letter is forbidden: {raw!r}"
                 )
-            anchored = self._personal_root / candidate
+            anchored = self.space_of(actor_id) / candidate
         else:
             anchored = candidate
 
@@ -737,17 +1230,11 @@ class SharedSubstrate:
         except OSError as exc:
             raise BoundaryViolationError(f"unable to resolve path {raw!r}: {exc}") from exc
 
-        if not self._is_within_allowed_roots(resolved):
+        if not any(resolved == root or resolved.is_relative_to(root) for root in self.roots_of(actor_id)):
             raise BoundaryViolationError(
                 f"path {raw!r} resolves to {str(resolved)!r} outside authorized roots"
             )
         return resolved
-
-    def _is_within_allowed_roots(self, resolved: Path) -> bool:
-        for root in self._allowed_roots:
-            if resolved == root or resolved.is_relative_to(root):
-                return True
-        return False
 
     def guard_action(
         self,
@@ -1002,65 +1489,88 @@ class SharedSubstrate:
             if not isinstance(receipt, WorldReceipt):
                 raise TypeError(f"{obj_id}.invoke() must return a WorldReceipt")
 
-            post_view = _normalize_json_dict(obj.view(""), f"{obj_id}.view")
-            existing = self._kernel.get_entity(obj_id)
-            kernel_actor = str(actor_id or "").strip() or (
-                existing.owner if existing is not None else obj_id
-            )
-            if existing is not None:
-                if receipt.delta_hash:
-                    self._kernel.write_entity(
-                        obj_id,
-                        actor_id=kernel_actor,
-                        payload={"spec": spec.to_dict(), "view": post_view},
-                        effect=chosen_effect if chosen_effect != "read" else "reversible",
-                        allowed_cap=CAP_TOKENS,
-                    )
-                elif kernel_actor:
-                    self._kernel.check_boundary(
-                        kernel_actor,
-                        target_id=obj_id,
-                        target_vis=spec.vis,
-                        effect=chosen_effect,
-                        allowed_cap=CAP_TOKENS,
-                    )
-
-            merged_targets = _dedup_preserve(
-                (*norm_target_ids, *(a for a in receipt.artifacts if a != obj_id))
-            )
-            merged_uris = _dedup_preserve(
-                (*norm_uris, *(a for a in receipt.artifacts if _looks_like_uri_or_path(a)))
-            )
-
-            self.emit_event(
-                WorldEvent(
-                    seq=0,
-                    ts=receipt.ts,
-                    kind="object.invoked",
-                    actor_id=str(actor_id or "").strip(),
-                    source_id=obj_id,
-                    target_ids=merged_targets,
-                    uris=merged_uris,
-                    struct_links=norm_struct_links,
-                    action=act_name,
-                    outcome_key=receipt.outcome_key,
-                    prev_state_key=prev_state_key,
-                    unprocessed_delta=u_delta,
-                    unprocessed_abs=u_abs,
-                    vis=spec.vis,
-                    caused_by=norm_caused_by,
-                    payload={
-                        "ok": receipt.ok,
-                        "args": call_args,
-                        "receipt": receipt.to_dict(),
-                        "delta_hash": receipt.delta_hash,
-                        "artifacts": list(receipt.artifacts),
-                        "error": receipt.error,
-                        "data": copy.deepcopy(receipt.data),
-                    },
+            # From here on the action has happened: whatever becomes of the bookkeeping, the record says so.
+            try:
+                post_view = _normalize_json_dict(obj.view(""), f"{obj_id}.view")
+                existing = self._kernel.get_entity(obj_id)
+                kernel_actor = str(actor_id or "").strip() or (
+                    existing.owner if existing is not None else obj_id
                 )
-            )
+                if existing is not None:
+                    if receipt.delta_hash:
+                        self._kernel.write_entity(
+                            obj_id,
+                            actor_id=kernel_actor,
+                            payload={"spec": spec.to_dict(), "view": post_view},
+                            effect=chosen_effect if chosen_effect != "read" else "reversible",
+                            allowed_cap=CAP_TOKENS,
+                        )
+                    elif kernel_actor:
+                        self._kernel.check_boundary(
+                            kernel_actor,
+                            target_id=obj_id,
+                            target_vis=spec.vis,
+                            effect=chosen_effect,
+                            allowed_cap=CAP_TOKENS,
+                        )
+            finally:
+                merged_targets = _dedup_preserve(
+                    (*norm_target_ids, *(a for a in receipt.artifacts if a != obj_id))
+                )
+                merged_uris = _dedup_preserve(
+                    (*norm_uris, *(a for a in receipt.artifacts if _looks_like_uri_or_path(a)))
+                )
+
+                self.emit_event(
+                    WorldEvent(
+                        seq=0,
+                        ts=receipt.ts,
+                        kind="object.invoked",
+                        actor_id=str(actor_id or "").strip(),
+                        source_id=obj_id,
+                        target_ids=merged_targets,
+                        uris=merged_uris,
+                        struct_links=norm_struct_links,
+                        action=act_name,
+                        outcome_key=receipt.outcome_key,
+                        prev_state_key=prev_state_key,
+                        unprocessed_delta=u_delta,
+                        unprocessed_abs=u_abs,
+                        vis=spec.vis if receipt.vis is None else receipt.vis,
+                        caused_by=norm_caused_by,
+                        payload={
+                            "ok": receipt.ok,
+                            "args": call_args,
+                            "receipt": receipt.to_dict(),
+                            "delta_hash": receipt.delta_hash,
+                            "artifacts": list(receipt.artifacts),
+                            "error": receipt.error,
+                            "data": copy.deepcopy(receipt.data),
+                        },
+                    )
+                )
             return receipt
+
+    def look(self, actor_id: str, obj_id: str, *, caused_by: dict[str, Any],
+             note: Mapping[str, Any] | None = None) -> tuple[dict[str, Any] | None, WorldEvent]:
+        """What the object shows ``actor_id``, and the record that it looked, visible to it alone.
+
+        The record's ``prev_state_key`` is the key of what was shown, the one an action of the same actor
+        at that moment would carry. Nothing is asked of the object but its view. An object that raises
+        instead shows nothing (``None``), and the record says so (``ok``, ``error``). ``note`` is what the
+        one who looks keeps with the record about its looking.
+        """
+        with self._lock:
+            self.guard_action(actor_id, obj_id, effect="read")
+            view, payload = None, dict(note or {})
+            try:
+                view = _normalize_json_dict(self._objects[obj_id].view(actor_id), f"{obj_id}.view")
+            except Exception as exc:  # noqa: BLE001 - whatever it raises, that is what the look came to
+                payload |= {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            return view, self.emit_event(WorldEvent(
+                seq=0, ts=self.now(), kind=LOOKED, actor_id=_require_identifier(actor_id, "actor_id"),
+                source_id=obj_id, prev_state_key="" if view is None else _canonical_state_hash(view),
+                vis=(actor_id,), caused_by=caused_by, payload=payload))
 
     # -- append-only event stream & causality tracing ----------------------------------
 
@@ -1094,6 +1604,7 @@ class SharedSubstrate:
                 self._events.append(ev)
                 self._events_by_id[ev.event_id] = ev
                 self._events_by_seq[ev.seq] = ev
+                self._last_ts = max(self._last_ts, ev.ts)
                 if ev.seq >= self._next_seq:
                     self._next_seq = ev.seq + 1
                 valid_prefix = next_offset
@@ -1108,11 +1619,14 @@ class SharedSubstrate:
                         pass
 
     def emit_event(self, ev: WorldEvent) -> WorldEvent:
+        """Record ``ev``. Its time is when it entered the record: the time it carries, held between the record
+        before it and now. What an outside stamp says beyond that is content, for the payload to keep."""
         if not isinstance(ev, WorldEvent):
             raise TypeError("ev must be a WorldEvent")
         with self._lock:
             assigned_seq = self._next_seq
-            assigned_ts = ev.ts if ev.ts > 0.0 else self.now()
+            now = self.now()
+            assigned_ts = min(max(ev.ts, self._last_ts), now) if ev.ts > 0.0 else now
             explicit_id = ev.event_id.strip()
             if not explicit_id or (ev.seq > 0 and explicit_id == f"ev-{ev.seq:08d}" and ev.seq != assigned_seq):
                 assigned_id = f"ev-{assigned_seq:08d}"
@@ -1146,6 +1660,7 @@ class SharedSubstrate:
             self._events_by_id[committed.event_id] = committed
             self._events_by_seq[committed.seq] = committed
             self._next_seq = assigned_seq + 1
+            self._last_ts = assigned_ts
             subscribers = list(self._subscribers)
 
         for callback in subscribers:
@@ -1172,12 +1687,7 @@ class SharedSubstrate:
             for ev in self._events:
                 if ev.seq <= cursor:
                     continue
-                if (
-                    actor_id is not None
-                    and PUBLIC_VIS not in ev.vis
-                    and actor_id != ev.actor_id
-                    and not is_visible_to(actor_id, vis=ev.vis, owner="", entity_id=ev.source_id)
-                ):
+                if actor_id is not None and not can_see(actor_id, ev):
                     continue
                 out.append(ev)
             return out
@@ -1225,13 +1735,32 @@ class SharedSubstrate:
 
 
 __all__ = [
+    "BOOKKEEPING_KINDS",
     "CAUSED_BY_KINDS",
+    "LOOKED",
     "SCHEDULE_CREATORS",
     "SUBSTRATE_SCHEMA",
+    "USED",
+    "WROTE",
+    "WROTE_IN",
+    "AimsActions",
     "BoundaryViolationError",
+    "DeclaresActions",
+    "Forgets",
     "SharedSubstrate",
     "WorldEvent",
     "WorldObject",
     "WorldObjectSpec",
     "WorldReceipt",
+    "WorldWrite",
+    "can_see",
+    "declared_place",
+    "declared_use",
+    "declared_write",
+    "follow_ups",
+    "is_change",
+    "who_did",
+    "world_writes",
+    "write_follow_up_counts",
+    "written_texts",
 ]

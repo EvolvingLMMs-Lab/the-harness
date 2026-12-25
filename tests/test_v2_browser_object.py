@@ -19,6 +19,7 @@ for sub in ("src", "packages/agent", "packages/browser", "packages/computer"):
     if str(REPO / sub) not in sys.path:
         sys.path.insert(0, str(REPO / sub))
 
+from declared_action_checks import check_calls, check_form
 from harness_agent.places.browser_object import (
     FEED_PUSH,
     OPS,
@@ -29,10 +30,12 @@ from harness_agent.places.browser_object import (
 from harness_agent.places.event_topology import EventTopologyGraph
 from harness_agent.places.objective_broadcast import ObjectiveBroadcastField
 from harness_agent.places.world_substrate import (
+    DeclaresActions,
     SharedSubstrate,
     WorldEvent,
     WorldObjectSpec,
     WorldReceipt,
+    world_writes,
 )
 
 T0 = 1_800_000_000.0
@@ -66,7 +69,7 @@ class Terminal:
     """A minimal second world object (stand-in for W2C) that passes target_ids through."""
 
     def spec(self) -> WorldObjectSpec:
-        return WorldObjectSpec(id="terminal", kind="terminal", declared_action_count=4, kappa_ext=0, kappa_write=1,
+        return WorldObjectSpec(id="terminal", kind="terminal", declared_action_count=4,
                                cap=frozenset({"read", "reversible"}))
 
     def view(self, actor_id: str) -> dict:
@@ -179,6 +182,43 @@ class SelfBrowseTests(Base):
         self.assertEqual({o for _, o, _ in rows}, set(OPS) - {"open_local"})
         self.assertEqual({m for _, _, m in rows}, {SELF_BROWSE})
 
+    def test_no_browser_action_is_a_write_not_even_a_bookmark_or_a_stored_snapshot(self) -> None:
+        web = StubWeb({"https://example.org/a": page("A", "alpha", '<a href="/b">b</a>'),
+                       "https://example.org/b": page("B", "beta")})
+        w = World(self.root, web=web)
+        w.write("notes.html", page("Notes", "n"))
+        for op, args in (("open_url", {"url": "https://example.org/a"}), ("follow_link", {"href": "/b"}),
+                         ("read_page", {}), ("open_local", {"path": "notes.html"}), ("close_tab", {}),
+                         ("open_url", {"url": "https://example.org/missing"}),
+                         ("bookmark", {}), ("bookmark", {})):  # nothing later can point at a bookmark
+            with self.subTest(op=op):
+                receipt = w.browser.act("opus", op, args, caused_by=WAKE)
+                self.assertNotIn("wrote", receipt.data)
+                self.assertNotIn("wrote_in", receipt.data)
+        self.assertEqual(len(w.browser.view("opus")["bookmarks"]), 1)
+        self.assertTrue(list((self.root / "state" / "pages").iterdir()))  # snapshots are its own working files
+        pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
+        self.assertNotIn("wrote", pushed.payload["data"])
+        self.assertEqual(world_writes(w.sub.events_since()), [])
+
+    def test_loading_a_page_declares_its_address_as_used_and_no_other_action_declares_use(self) -> None:
+        web = StubWeb({"https://example.org/a": page("A", "alpha", '<a href="/b">b</a>'),
+                       "https://example.org/b": page("B", "beta")})
+        w = World(self.root, web=web)
+        local = w.sub.resolve_uri(w.write("notes.html", page("Notes", "n"))).as_uri()
+        for op, args, address in (("open_url", {"url": "https://example.org/a"}, "https://example.org/a"),
+                                  ("follow_link", {"href": "/b"}, "https://example.org/b"),
+                                  ("read_page", {}, "https://example.org/b"),
+                                  ("open_local", {"path": "notes.html"}, local)):
+            with self.subTest(op=op):
+                self.assertEqual(w.browser.act("opus", op, args, caused_by=WAKE).data["used"], [address])
+        for op, args in (("bookmark", {}), ("close_tab", {}), ("open_url", {"url": "https://example.org/missing"}),
+                         ("open_local", {"path": "nowhere.html"})):
+            with self.subTest(op=op):
+                self.assertNotIn("used", w.browser.act("opus", op, args, caused_by=WAKE).data)
+        pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
+        self.assertNotIn("used", pushed.payload["data"])
+
     def test_tabs_bookmarks_history_and_feeds_survive_a_restart(self) -> None:
         web = StubWeb({"https://example.org/a": page("A", "alpha")})
         w = World(self.root, web=web)
@@ -187,16 +227,18 @@ class SelfBrowseTests(Base):
         w.browser.act("opus", "bookmark", {}, caused_by=WAKE)
         w.browser.act("opus", "open_local", {"path": "notes.html"}, caused_by=WAKE)
         w.browser.ingest_feed_update("hn", {"id": "1", "title": "t", "link": "https://news.example/1"})
-        before = w.browser.view("")
+        before = w.browser.view("opus")
+        self.assertEqual((len(before["tabs"]), before["active_tab"], len(before["bookmarks"]), before["history_len"]),
+                         (2, "tab-2", 1, 2))
         reborn = w.make_browser()
-        self.assertEqual(reborn.view(""), before)
+        self.assertEqual(reborn.view("opus"), before)
         self.assertEqual(reborn._history, w.browser._history)
         opened = reborn.invoke("opus", "self_browse", {"op": "open_url", "url": "https://example.org/a"})
         self.assertEqual(opened.data["tab_id"], "tab-3")  # tab numbering continues
 
     def test_failures_are_recorded_without_state_change(self) -> None:
         w = World(self.root, web=StubWeb({}))
-        before = w.browser.view("")
+        before = w.browser.view("opus")
         for action, args in (("open_url", {"url": "https://example.org/missing"}), ("open_url", {"url": "ftp://x/y"}),
                              ("open_url", {"url": "https://user:pw@example.org/"}), ("follow_link", {"href": "/x"}),
                              ("read_page", {}), ("close_tab", {"tab_id": "tab-9"}), ("fly", {}),
@@ -205,7 +247,7 @@ class SelfBrowseTests(Base):
                 receipt = w.browser.act("opus", action, args, caused_by=WAKE)
                 self.assertFalse(receipt.ok)
                 self.assertTrue(receipt.error)
-                self.assertEqual(w.browser.view(""), before)
+                self.assertEqual(w.browser.view("opus"), before)
         self.assertTrue(all(not e["payload"]["ok"] for e in w.disk_events() if e["kind"] == "object.invoked"))
 
 
@@ -243,7 +285,7 @@ class BoundaryTests(Base):
             with self.subTest(vector=v):
                 receipt = w.browser.invoke("opus", "self_browse", {"op": "open_local", "path": v})
                 self.assertFalse(receipt.ok)
-                self.assertEqual(w.browser.view("")["tabs"], [])
+                self.assertEqual(w.browser.view("opus")["tabs"], [])
         w.write("ok.html", page("ok", "fine"))
         self.assertTrue(w.browser.invoke("opus", "self_browse", {"op": "open_local", "path": "ok.html"}).ok)
         wrong_action = w.browser.invoke("opus", "open_local", {"op": "open_local", "path": "ok.html"})
@@ -372,7 +414,7 @@ class KernelSeamTests(Base):
             with self.subTest(act_caused_by=bad), self.assertRaises(ValueError):
                 w.browser.act("opus", "open_url", {"url": "https://example.org/a"}, caused_by=bad)
         self.assertEqual(len(w.disk_events()), n_events)
-        self.assertEqual(w.browser.view("")["tabs"], [])
+        self.assertEqual(w.browser.view("opus")["tabs"], [])
         self.assertEqual(w.web.calls, [])
 
     def test_kernel_gate_forbids_importing_the_browser_object(self) -> None:
@@ -393,7 +435,7 @@ class SharedPreviewTests(Base):
 
     def snapshot(self, w: World):
         state = (self.root / "state" / "browser.json")
-        return (len(w.disk_events()), w.browser.view(""), list(w.browser._history),
+        return (len(w.disk_events()), w.browser.view("opus"), w.browser.view("owner"), list(w.browser._history),
                 state.read_bytes() if state.exists() else b"", list(w.web.calls))
 
     def test_preview_is_read_only_and_reports_whether_the_agent_opened_it(self) -> None:
@@ -432,6 +474,61 @@ class SharedPreviewTests(Base):
                 self.assertFalse(w.browser.get_shared_preview(viewer="owner", **kwargs)["ok"])
         self.assertTrue(w.browser.get_shared_preview(viewer="carbon", moment_id="m-private")["ok"])
         self.assertEqual(self.snapshot(w), before)
+
+
+class WhoCanSeeTests(Base):
+    def test_tabs_bookmarks_and_browsing_of_one_agent_are_visible_to_it_alone(self) -> None:
+        web = StubWeb({f"https://example.org/{n}": page(n, n, '<a href="/b">b</a>') for n in ("a", "b")})
+        w = World(self.root, web=web)
+        w.browser.act("opus", "open_url", {"url": "https://example.org/a"}, caused_by=WAKE)
+        w.browser.act("opus", "bookmark", {}, caused_by=WAKE)
+        mine = w.browser.view("opus")
+        self.assertEqual([(t["url"], t["vis"]) for t in mine["tabs"]], [("https://example.org/a", ["opus"])])
+        self.assertEqual([(b["url"], b["vis"]) for b in mine["bookmarks"]], [("https://example.org/a", ["opus"])])
+        for other in ("sonnet", ""):
+            self.assertNotIn("example.org", json.dumps(w.browser.view(other)))
+        # Nor does acting reach another's tab, by its id or as the active one.
+        for op, args in (("read_page", {}), ("read_page", {"tab_id": "tab-1"}), ("follow_link", {"href": "/b"}),
+                         ("bookmark", {}), ("close_tab", {"tab_id": "tab-1"})):
+            refused = w.browser.act("sonnet", op, args, caused_by=WAKE)
+            self.assertFalse(refused.ok)
+            self.assertNotIn("example.org", json.dumps(refused.to_dict()))
+        kept = w.browser.act("sonnet", "bookmark", {"url": "https://example.org/a"}, caused_by=WAKE)
+        self.assertEqual((kept.outcome_key, kept.data["bookmarks"]), ("bookmark:added", 1))
+        w.browser.act("sonnet", "open_url", {"url": "https://example.org/b"}, caused_by=WAKE)
+        self.assertEqual(w.browser.act("sonnet", "close_tab", {}, caused_by=WAKE).data["tabs"], 0)
+        self.assertEqual(w.browser.view("opus"), mine)
+        self.assertEqual({(ev.actor_id, ev.vis) for ev in w.sub.events_since() if ev.kind == "object.invoked"},
+                         {("opus", ("opus",)), ("sonnet", ("sonnet",))})
+        # Whose the feeds are nothing says: they are visible to whoever can see the browser.
+        pushed = w.browser.ingest_feed_update("hn", {"id": "1", "title": "t"})
+        self.assertEqual(pushed.vis, ("*",))
+        self.assertEqual(w.browser.view("sonnet")["feeds"], w.browser.view("opus")["feeds"])
+
+
+class DeclaredActionTests(Base):
+    def test_every_operation_is_declared_and_the_declaration_is_accepted(self) -> None:
+        w = World(self.root, web=StubWeb({"https://example.org/a": page("A", "alpha", '<a href="/a">a</a>')}))
+        w.write("notes.html", page("Notes", "n"))
+        self.assertIsInstance(w.browser, DeclaresActions)
+        parameters = check_form(self, w.browser.declared_actions("opus"))
+        self.assertEqual(set(parameters), {SELF_BROWSE})
+        ops = parameters[SELF_BROWSE]["properties"]["op"]["enum"]
+        self.assertEqual(set(ops), {n.removeprefix("_do_") for n in dir(BrowserWorldObject) if n.startswith("_do_")})
+        calls = [
+            (SELF_BROWSE, {"op": "open_url", "url": "https://example.org/a"}),
+            (SELF_BROWSE, {"op": "open_local", "path": "notes.html"}),
+            (SELF_BROWSE, {"op": "follow_link", "href": "/a", "tab_id": "tab-1"}),
+            (SELF_BROWSE, {"op": "read_page"}),
+            (SELF_BROWSE, {"op": "bookmark", "url": "https://example.org/a", "title": "A"}),
+            (SELF_BROWSE, {"op": "close_tab"}),
+        ]
+        check_calls(self, parameters, calls)
+        self.assertEqual({args["op"] for _, args in calls}, set(ops))
+        for action, args in calls:
+            with self.subTest(args=args):
+                receipt = w.sub.invoke_object("opus", "browser", action, args, caused_by=WAKE)
+                self.assertTrue(receipt.ok, receipt.error)
 
 
 if __name__ == "__main__":

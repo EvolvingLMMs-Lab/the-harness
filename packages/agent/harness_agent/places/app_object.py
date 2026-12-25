@@ -3,7 +3,7 @@
 Mounts the social & communication surface (multi-bubble ``send_burst``, bidirectional
 ``Moments``, single-room ``Commons`` ACLs & workspace bindings, ``set_presence``,
 lightweight ``react``, and exogenous ``incoming_message`` / ``incoming_moment`` arrivals)
-as an equal ``WorldObject`` (``kappa_ext=1, kappa_write=1``) on ``SharedSubstrate``.
+as an equal ``WorldObject`` on ``SharedSubstrate``.
 
 Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
 - Zero built-in periodic timers, polling loops, or ``time.sleep`` calls (§1.5).
@@ -16,6 +16,20 @@ Key contracts enforced (``wave2_contracts.md`` Frozen v1.5):
 - Dedicated ``object.invoked`` events for ``set_presence`` and ``react`` (§2.1).
 - Intrinsic ``struct_links`` between each contact's DM chat node and Moments node (§2.3).
 - Fine-grained per-contact ``view(actor_id)`` and ``event_id``/``seq``-indexed receipts (§1.4, §2.5).
+- An action that leaves something declares it in its receipt (``data["wrote"]``, and
+  ``data["wrote_in"]`` when it sits in a conversation or under a moment): messages, a reaction that
+  was not there yet, a moment, a new like, a comment, a room. An incoming message declares the same
+  two fields. Reading, routing, room settings, removing or repeating a reaction or a like, and a
+  presence line (nothing later can point at it) declare nothing left.
+- A message, a moment or a comment declares the existing things it cites as used (``data["used"]``):
+  the references and addresses the caller gave, the moment a message was sent from, a moment's
+  media files, the comment a comment replies to. Liking, reacting, marking read and the other
+  actions on a thing use nothing.
+- Each record, and each block of ``view(actor_id)``, says who can see it. What belongs to a private
+  conversation is visible to its participants: messages sent and arriving, reactions, and the records
+  added alongside them. What belongs to a room is visible to its members as the room store lists them,
+  or to everyone when the store lets everyone read the room. Moments and what is added under them, and
+  presence, are visible to everyone. What an actor has read, and a route it looked up, only to it.
 """
 
 from __future__ import annotations
@@ -33,9 +47,12 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import atomic_write, file_lock
-from harness_agent.places.commons import CommonsAccessError, CommonsSpace, slugify_room
-from harness_agent.places.moments import MomentsStore
+from harness_agent.places.commons import CommonsSpace
+from harness_agent.places.moments import ALLOWED_MEDIA_KINDS, MomentsStore
 from harness_agent.places.world_substrate import (
+    USED,
+    WROTE,
+    WROTE_IN,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
@@ -50,22 +67,174 @@ MAX_BUBBLE_CHARS = 4000
 MAX_PACING_SECONDS = 30.0
 DEFAULT_PACING_SECONDS = 0.6
 
-DECLARED_ACTIONS: tuple[str, ...] = (
-    "send_burst",
-    "send_message",
-    "react",
-    "set_presence",
-    "publish_moment",
-    "like_moment",
-    "comment_moment",
-    "mark_moments_read",
-    "open_dm",
-    "create_room",
-    "room_info",
-    "add_room_member",
-    "remove_room_member",
-    "set_room_workspace",
-)
+
+def _text(description: str) -> dict[str, Any]:
+    return {"type": "string", "description": description}
+
+
+def _texts(description: str) -> dict[str, Any]:
+    return {"type": "array", "items": {"type": "string"}, "description": description}
+
+
+def _parameters(properties: dict[str, Any], *required: str) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+_MOMENT_ID = _text("Id of the moment.")
+_ROOM = _text("Id or title of the room.")
+_CHAT_ID = _text("Id of the conversation: main, dm:<id>:<id> or room:<room>; main when absent.")
+_CITES = _texts("Ids or addresses of existing things it refers to.")
+_URIS = _texts("Paths or addresses of files and pages shared with it.")
+_SOURCE_REF = _text("Path or address of the file or page it is about.")
+_SENDING = {
+    "chat_id": _CHAT_ID,
+    "pacing_s": {
+        "type": ["number", "array"],
+        "items": {"type": "number"},
+        "description": f"Seconds noted before each message after the first, from 0 to {MAX_PACING_SECONDS:g}, or a list "
+        f"with one number per message; {DEFAULT_PACING_SECONDS:g} when absent.",
+    },
+    "source_moment_id": _text("Id of the moment it was written from."),
+    "source_ref": _SOURCE_REF,
+    "uris": _URIS,
+    "target_ids": _CITES,
+}
+
+# Every action ``invoke`` takes: what it leaves or reads, and its arguments. Not listed are other spellings
+# ``invoke`` also takes for an argument, and what a host states about a message rather than an actor
+# (``participants``, ``peer_id``, ``burst_id``, ``author_name``, the ``chat_id`` of a presence).
+_ACTIONS: dict[str, tuple[str, dict[str, Any]]] = {
+    "send_burst": (
+        "Leaves several messages in a conversation, one after another.",
+        _parameters(
+            {
+                "bubbles": _texts(
+                    f"The text of each message, 1 to {MAX_BURST_BUBBLES} of them; a text is cut at {MAX_BUBBLE_CHARS} characters."
+                ),
+                **_SENDING,
+            },
+            "bubbles",
+        ),
+    ),
+    "send_message": (
+        "Leaves one message in a conversation.",
+        _parameters({"text": _text(f"The text, cut at {MAX_BUBBLE_CHARS} characters."), **_SENDING}, "text"),
+    ),
+    "react": (
+        "Leaves a short reaction on a message, or withdraws one.",
+        _parameters(
+            {
+                "reaction": _text("The reaction, 1 to 16 characters."),
+                "chat_id": _CHAT_ID,
+                "target_message_id": _text("Id of the message; the latest one of the conversation when absent."),
+                "target_seq": {"type": "integer", "description": "Number of the message in its conversation, in place of its id."},
+                "active": {"type": "boolean", "description": "False withdraws the reaction; true when absent."},
+                "target_ids": _texts("Ids of other things the record refers to."),
+            },
+            "reaction",
+        ),
+    ),
+    "set_presence": (
+        "Leaves a status line next to the actor's name, visible to everyone, in place of the one before.",
+        _parameters(
+            {
+                "presence_text": _text("The line, cut at 160 characters; an empty one removes it."),
+                "target_ids": _texts("Ids of other things the record refers to."),
+            }
+        ),
+    ),
+    "publish_moment": (
+        "Leaves a moment, a post visible to everyone, made of at least one of text, media and source_ref.",
+        _parameters(
+            {
+                "text": _text("The text of the moment."),
+                "media": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"type": "string", "enum": sorted(ALLOWED_MEDIA_KINDS), "description": "What it is; link when absent."},
+                            "uri": _text("Path, address, or base64 data URL of an image."),
+                            "title": _text("Its title."),
+                            "mime": _text("Its media type."),
+                        },
+                        "required": ["uri"],
+                        "additionalProperties": False,
+                    },
+                    "description": "Pictures, files and links shown in the moment.",
+                },
+                "source_ref": _SOURCE_REF,
+                "uris": _URIS,
+                "target_ids": _CITES,
+            }
+        ),
+    ),
+    "like_moment": (
+        "Leaves a like on a moment, or removes it.",
+        _parameters(
+            {
+                "moment_id": _MOMENT_ID,
+                "liked": {"type": "boolean", "description": "False removes the like; true when absent."},
+                "target_ids": _texts("Ids of other things the record refers to."),
+            },
+            "moment_id",
+        ),
+    ),
+    "comment_moment": (
+        "Leaves a comment under a moment, visible to everyone.",
+        _parameters(
+            {
+                "moment_id": _MOMENT_ID,
+                "text": _text("The text of the comment."),
+                "reply_to_id": _text("Id of the comment it replies to."),
+                "target_ids": _CITES,
+            },
+            "moment_id",
+            "text",
+        ),
+    ),
+    "mark_moments_read": (
+        "Marks moments as read by the actor.",
+        _parameters({"moment_ids": _texts("Ids of the moments.")}, "moment_ids"),
+    ),
+    "open_dm": (
+        "Reads which conversation is the direct one with the author of a moment, and leaves nothing in it.",
+        _parameters(
+            {"moment_id": _MOMENT_ID, "chat_id": _text("Id returned when one of the two is the owner; main when absent.")},
+            "moment_id",
+        ),
+    ),
+    "create_room": (
+        "Creates a room, or sets the members and workspace given for one that is already there.",
+        _parameters(
+            {
+                "room": _text("Id of the room."),
+                "title": _text("Its title; made from the id when absent."),
+                "members": _texts("Ids of those who can read and write in it; everyone when absent."),
+                "workspace": _text("Id of the workspace bound to it."),
+            },
+            "room",
+        ),
+    ),
+    "room_info": ("Reads the title, members and workspace of a room.", _parameters({"room": _ROOM}, "room")),
+    "add_room_member": (
+        "Adds a member to a room; a room open to everyone becomes one with listed members.",
+        _parameters({"room": _ROOM, "member_id": _text("Id of who is added.")}, "room", "member_id"),
+    ),
+    "remove_room_member": (
+        "Removes a member from a room with listed members.",
+        _parameters({"room": _ROOM, "member_id": _text("Id of who is removed.")}, "room", "member_id"),
+    ),
+    "set_room_workspace": (
+        "Binds a workspace to a room, or unbinds the one it has.",
+        _parameters(
+            {"room": _ROOM, "workspace": {"type": ["string", "null"], "description": "Id of the workspace; null unbinds it."}},
+            "room",
+            "workspace",
+        ),
+    ),
+}
+DECLARED_ACTIONS: tuple[str, ...] = tuple(_ACTIONS)
 
 
 def _canonical_hash(payload: Mapping[str, Any]) -> str:
@@ -108,6 +277,18 @@ def _clean_str_list(values: Iterable[Any] | None) -> list[str]:
             seen.add(s)
             out.append(s)
     return out
+
+
+def _cited(*tokens: str | None) -> dict[str, list[str]]:
+    """The ``used`` declaration for the existing things a message, moment or comment cites; empty for none."""
+    cited = _clean_str_list([t for t in tokens if t])
+    return {USED: cited} if cited else {}
+
+
+def _require_no_nul(name: str, value: str) -> str:
+    if "\x00" in value:
+        raise ValueError(f"{name} must not contain NUL bytes")
+    return value
 
 
 def _looks_like_uri(token: str) -> bool:
@@ -257,7 +438,9 @@ class AppWorldObject:
         self._reactions_by_msg: dict[str, list[dict[str, Any]]] = {}
         self._presence_by_actor: dict[str, dict[str, Any]] = {}
         self._unread_by_actor_chat: dict[str, dict[str, int]] = {}
+        # Who everyone can know of, and who else each actor knows from conversations not everyone can see.
         self._known_contacts: set[str] = {"owner"}
+        self._contacts_by_actor: dict[str, set[str]] = {}
         if self._primary_agent_id:
             self._known_contacts.add(self._primary_agent_id)
         self._last_exo_state_key: str = "exo:init"
@@ -322,6 +505,8 @@ class AppWorldObject:
                     for cid in raw.get("known_contacts") or ():
                         if isinstance(cid, str) and cid.strip():
                             self._known_contacts.add(cid.strip())
+                    for aid, cids in (raw.get("contacts_by_actor") or {}).items():
+                        self._contacts_by_actor[str(aid)] = {str(cid) for cid in cids}
                     exo_key = raw.get("last_exo_state_key")
                     if isinstance(exo_key, str) and exo_key.strip():
                         self._last_exo_state_key = exo_key.strip()
@@ -341,7 +526,7 @@ class AppWorldObject:
                     row = json.loads(line)
                     if not isinstance(row, dict) or not row.get("id") or not row.get("chat_id"):
                         continue
-                    chat_id = str(row["chat_id"])
+                    chat_id = self._conversation(str(row["chat_id"]))
                     mid = str(row["id"])
                     self._messages_by_chat.setdefault(chat_id, []).append(row)
                     self._messages_by_id[mid] = row
@@ -377,6 +562,7 @@ class AppWorldObject:
             "presence_by_actor": dict(self._presence_by_actor),
             "unread_by_actor_chat": dict(self._unread_by_actor_chat),
             "known_contacts": sorted(self._known_contacts),
+            "contacts_by_actor": {aid: sorted(cids) for aid, cids in self._contacts_by_actor.items()},
             "last_exo_state_key": self._last_exo_state_key,
             "reactions_by_msg": dict(self._reactions_by_msg),
         }
@@ -408,6 +594,22 @@ class AppWorldObject:
         lo, hi = sorted((a, c))
         return f"dm:{lo}:{hi}"
 
+    def _room_slug(self, chat_id: str) -> str:
+        """The slug of the room a ``room:<name>`` chat id names, by slug or title."""
+        assert self._commons is not None
+        return self._commons._resolve_room_slug(chat_id.split(":", 1)[1])
+
+    def _conversation(self, chat_id: str) -> str:
+        """The one id of the conversation a chat id reaches in the store that keeps it: a Commons room
+        by its slug, however the caller spelled it; any other conversation as named."""
+        if chat_id.startswith("room:") and self._commons is not None:
+            return f"room:{self._room_slug(chat_id)}"
+        return chat_id
+
+    def _chat_place(self, chat_id: str) -> str:
+        """The one name of a conversation as a place."""
+        return f"chat:{self._conversation(chat_id)}"
+
     def dm_node_for_contact(self, contact_id: str, *, chat_id: str | None = None) -> str:
         clean_chat = str(chat_id or "").strip()
         if clean_chat:
@@ -428,14 +630,11 @@ class AppWorldObject:
         explicit: Iterable[str] | None = None,
         peer_id: str | None = None,
     ) -> list[str]:
+        """Who is in a conversation: for a room, those the room store lists; for ``dm:<a>:<b>``, the two it
+        names; for any other, those the caller states, or else the owner and this app's agent."""
         cleaned = _clean_str_list(explicit)
-        if cleaned:
-            if actor_id and actor_id not in cleaned:
-                cleaned = [actor_id, *cleaned]
-            return cleaned
-
         if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
+            slug = self._room_slug(chat_id)
             info = self._commons.room_info(slug, actor_id=actor_id or "owner")
             if info.get("membership_mode") == "explicit":
                 members = list(info.get("members") or ())
@@ -447,9 +646,13 @@ class AppWorldObject:
 
         if chat_id.startswith("dm:"):
             parts = [p for p in chat_id.split(":")[1:] if p]
-            return _clean_str_list([actor_id, *parts, *([peer_id] if peer_id else [])])
+            if len(parts) < 2:
+                parts += [*cleaned, *([peer_id] if peer_id else [])]
+            return _clean_str_list([actor_id, *parts])
 
         # Private chat (e.g. "main")
+        if cleaned:
+            return _clean_str_list([actor_id, *cleaned])
         candidates: list[str] = []
         if actor_id:
             candidates.append(actor_id)
@@ -462,14 +665,8 @@ class AppWorldObject:
         return _clean_str_list(candidates)
 
     def _total_unprocessed_for(self, actor_id: str) -> float:
-        aid = str(actor_id or self._primary_agent_id or "").strip()
-        if not aid:
-            total_dm = sum(
-                sum(chat_counts.values()) for chat_counts in self._unread_by_actor_chat.values()
-            )
-            return float(total_dm)
-        dm_unread = sum((self._unread_by_actor_chat.get(aid) or {}).values())
-        mom_unread = int(self._moments.contact_watermarks(aid).get("unread_count") or 0)
+        dm_unread = sum((self._unread_by_actor_chat.get(actor_id) or {}).values())
+        mom_unread = int(self._moments.contact_watermarks(actor_id).get("unread_count") or 0)
         return float(max(0, dm_unread + mom_unread))
 
     def _canonicalize_token(
@@ -569,22 +766,26 @@ class AppWorldObject:
                 out.append(item)
         return out
 
-    def _event_vis_for_chat(self, chat_id: str, participants: Sequence[str]) -> tuple[str, ...]:
+    def _room_vis(self, room: str) -> tuple[str, ...] | None:
+        """Who can read a room, as the room store has it now; ``None`` when everyone can."""
+        assert self._commons is not None
+        info = self._commons.room_info(room, actor_id="owner")  # the owner may look at any room's settings
+        if info["membership_mode"] != "explicit":
+            return None
+        return tuple(info["members"]) or ("owner",)
+
+    def _conversation_vis(self, chat_id: str, participants: Sequence[str]) -> tuple[str, ...] | None:
+        """Who can see what is said in a conversation; ``None`` when everyone who can see this object can."""
         if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
-            try:
-                info = self._commons.room_info(slug, actor_id="owner")
-            except (CommonsAccessError, ValueError, KeyError):
-                info = None
-            if info is None or info.get("membership_mode") == "explicit":
-                vis_members = _clean_str_list(participants)
-                if vis_members:
-                    return tuple(vis_members)
-        if chat_id.startswith("dm:") and "owner" not in participants:
-            vis_members = _clean_str_list(participants)
-            if vis_members:
-                return tuple(vis_members)
-        return self._vis
+            return self._room_vis(self._room_slug(chat_id))
+        return tuple(participants)
+
+    def _meet_unlocked(self, participants: Sequence[str], vis: tuple[str, ...] | None) -> None:
+        """Those who appear together know of each other, and everyone does where everyone can see them."""
+        if vis is None:
+            self._known_contacts.update(participants)
+        for pid in participants:
+            self._contacts_by_actor.setdefault(pid, set()).update(participants)
 
     # -- WorldObject protocol -----------------------------------------------------------
 
@@ -593,55 +794,39 @@ class AppWorldObject:
             id=self._object_id,
             kind="app",
             declared_action_count=len(DECLARED_ACTIONS),
-            kappa_ext=1,
-            kappa_write=1,
             vis=self._vis,
             cap=frozenset({"read", "reversible"}),
         )
 
     def view(self, actor_id: str) -> dict[str, Any]:
-        """Fine-grained per-contact view exposing unread counts, last interactions, moments
-        watermarks, and room/channel boundaries (§2.5)."""
+        """What ``actor_id`` can see: per contact the direct conversation, moments and presence, then the
+        actor's own unread counts and the rooms (§2.5). ``view("")`` is what everyone can see.
+
+        A direct conversation, a contact nothing public shows, and a room with listed members carry
+        ``vis``, the ids of those who can see that block; the rest is public or the viewer's own count.
+        """
         viewer = str(actor_id or "").strip()
-        eff_viewer = viewer or self._primary_agent_id or "owner"
         with self._lock:
-            moment_summary = self._moments.contact_watermarks(eff_viewer)
+            moment_summary = self._moments.contact_watermarks(viewer)
             by_moment_author = moment_summary.get("by_author") or {}
             rooms_list: list[dict[str, Any]] = []
             if self._commons is not None:
-                rooms_list = self._commons.list_rooms(actor_id=eff_viewer)
+                rooms_list = self._commons.list_rooms(actor_id=viewer)
 
-            contact_ids: set[str] = set(self._known_contacts) | set(by_moment_author.keys())
-            for r in rooms_list:
-                for mid in r.get("members") or ():
-                    if isinstance(mid, str) and mid.strip():
-                        contact_ids.add(mid.strip())
+            public_ids = self._known_contacts | set(self._presence_by_actor) | set(by_moment_author)
             if self._commons is not None:
-                for m in self._commons.members():
-                    mid = str(m.get("id") or "").strip()
-                    if mid:
-                        contact_ids.add(mid)
-            if viewer:
-                contact_ids.discard(viewer)
+                public_ids |= {str(m.get("id") or "").strip() for m in self._commons.members()}
+            contact_ids = public_ids | self._contacts_by_actor.get(viewer, set())
+            for r in rooms_list:
+                contact_ids.update(r.get("members") or ())
+            contact_ids -= {viewer, ""}
 
-            unread_map = dict(self._unread_by_actor_chat.get(eff_viewer) or {})
+            unread_map = self._unread_by_actor_chat.get(viewer) or {}
             contacts_view: dict[str, dict[str, Any]] = {}
             for cid in sorted(contact_ids):
-                dm_chat = self.dm_chat_id_for_contact(eff_viewer, cid)
-                dm_msgs = self._messages_by_chat.get(dm_chat) or []
-                if cid == "owner" or eff_viewer == "owner":
-                    rel_msgs = [
-                        m
-                        for m in dm_msgs
-                        if cid in (m.get("participants") or ())
-                        or m.get("sender_id") == cid
-                    ]
-                else:
-                    rel_msgs = dm_msgs
-                last_msg = rel_msgs[-1] if rel_msgs else None
                 mom_info = by_moment_author.get(cid) or {}
                 shared_explicit = [
-                    r["id"]
+                    {"room": r["id"], "vis": list(r["members"])}
                     for r in rooms_list
                     if r.get("membership_mode") == "explicit"
                     and r.get("can_read", True)
@@ -652,24 +837,16 @@ class AppWorldObject:
                 ]
                 pres_entry = self._presence_by_actor.get(cid) or {}
                 contacts_view[cid] = {
+                    # Someone known only from a private conversation or a room is not shown to others.
+                    **({} if cid in public_ids else {"vis": [viewer, cid]}),
                     "contact_id": cid,
                     "role": "owner" if cid == "owner" else "peer",
-                    "dm_chat_id": dm_chat,
-                    "dm_node_id": self.dm_node_for_contact(cid, chat_id=dm_chat),
+                    **({"direct": self._direct_block(viewer, cid, unread_map)} if viewer else {}),
                     "moments_node_id": f"moments:{cid}",
-                    "unread_dm_count": int(unread_map.get(dm_chat, 0)),
-                    "last_interaction_ts": (
-                        float(last_msg["ts"]) if last_msg and last_msg.get("ts") is not None else None
-                    ),
-                    "last_message_id": str(last_msg["id"]) if last_msg else None,
-                    "last_message_excerpt": (
-                        str(last_msg.get("text") or "")[:120] if last_msg else ""
-                    ),
                     "unread_moments_count": int(mom_info.get("unread_moments_count") or 0),
                     "latest_moment_id": mom_info.get("latest_moment_id"),
                     "latest_moment_ts": mom_info.get("latest_moment_ts"),
                     "presence": str(pres_entry.get("text") or ""),
-                    "shared_rooms": sorted(set(shared_explicit) | set(open_rooms)),
                     "channel_bounds": {
                         "can_dm": True,
                         "shared_explicit_rooms": shared_explicit,
@@ -677,13 +854,13 @@ class AppWorldObject:
                     },
                 }
 
-            own_pres = self._presence_by_actor.get(eff_viewer)
+            own_pres = self._presence_by_actor.get(viewer)
             return {
                 "schema": APP_OBJECT_SCHEMA,
                 "object_id": self._object_id,
                 "actor_id": viewer,
                 "presence": dict(own_pres) if isinstance(own_pres, dict) else None,
-                "unprocessed_total": self._total_unprocessed_for(eff_viewer),
+                "unprocessed_total": self._total_unprocessed_for(viewer),
                 "contacts": contacts_view,
                 "moments": {
                     "total_count": int(moment_summary.get("total_count") or 0),
@@ -699,10 +876,41 @@ class AppWorldObject:
                         "workspace": r.get("workspace"),
                         "can_manage": bool(r.get("can_manage")),
                         "can_read": bool(r.get("can_read", True)),
+                        **(
+                            # Its members, and a manager outside them, who sees its settings here.
+                            {"vis": _clean_str_list([*r["members"], viewer])}
+                            if r.get("membership_mode") == "explicit"
+                            else {}
+                        ),
                     }
                     for r in rooms_list
                 ],
             }
+
+    def _direct_block(self, viewer: str, contact_id: str, unread: Mapping[str, int]) -> dict[str, Any]:
+        """The direct conversation of ``viewer`` with a contact, as far as ``viewer`` is in it."""
+        chat = self.dm_chat_id_for_contact(viewer, contact_id)
+        both = {viewer, contact_id}
+        last = next(
+            (m for m in reversed(self._messages_by_chat.get(chat) or ()) if both <= set(m["participants"])),
+            None,
+        )
+        return {
+            "vis": list(last["participants"]) if last else [viewer, contact_id],
+            "dm_chat_id": chat,
+            "dm_node_id": self.dm_node_for_contact(contact_id, chat_id=chat),
+            "unread_dm_count": int(unread.get(chat, 0)),
+            "last_interaction_ts": float(last["ts"]) if last else None,
+            "last_message_id": str(last["id"]) if last else None,
+            "last_message_excerpt": str(last["text"])[:120] if last else "",
+        }
+
+    def declared_actions(self, actor_id: str) -> list[dict[str, Any]]:
+        del actor_id  # the same for everyone
+        return [
+            {"action": name, "description": text, "parameters": copy.deepcopy(parameters)}
+            for name, (text, parameters) in _ACTIONS.items()
+        ]
 
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt:
         act_actor = str(actor_id or "").strip()
@@ -716,31 +924,36 @@ class AppWorldObject:
         payload_args = dict(args or {})
 
         with self._lock:
-            self._known_contacts.add(act_actor)
-            if act_name == "send_burst":
-                return self._exec_send_burst(act_actor, act_name, payload_args)
-            if act_name == "send_message":
-                bubbles = payload_args.get("bubbles")
-                if bubbles is None:
-                    txt = payload_args.get("text")
-                    bubbles = [txt] if txt is not None else []
-                merged = {**payload_args, "bubbles": bubbles}
-                return self._exec_send_burst(act_actor, act_name, merged)
-            if act_name == "react":
-                return self._exec_react(act_actor, payload_args)
-            if act_name == "set_presence":
-                return self._exec_set_presence(act_actor, payload_args)
-            if act_name == "publish_moment":
-                return self._exec_publish_moment(act_actor, payload_args)
-            if act_name == "like_moment":
-                return self._exec_like_moment(act_actor, payload_args)
-            if act_name == "comment_moment":
-                return self._exec_comment_moment(act_actor, payload_args)
-            if act_name == "mark_moments_read":
-                return self._exec_mark_moments_read(act_actor, payload_args)
-            if act_name == "open_dm":
-                return self._exec_open_dm(act_actor, payload_args)
-            return self._exec_room_action(act_actor, act_name, payload_args)
+            receipt = self._perform(act_actor, act_name, payload_args)
+            if receipt.vis is None:  # everyone can see that this actor is here
+                self._known_contacts.add(act_actor)
+            return receipt
+
+    def _perform(self, act_actor: str, act_name: str, payload_args: dict[str, Any]) -> WorldReceipt:
+        if act_name == "send_burst":
+            return self._exec_send_burst(act_actor, act_name, payload_args)
+        if act_name == "send_message":
+            bubbles = payload_args.get("bubbles")
+            if bubbles is None:
+                txt = payload_args.get("text")
+                bubbles = [txt] if txt is not None else []
+            merged = {**payload_args, "bubbles": bubbles}
+            return self._exec_send_burst(act_actor, act_name, merged)
+        if act_name == "react":
+            return self._exec_react(act_actor, payload_args)
+        if act_name == "set_presence":
+            return self._exec_set_presence(act_actor, payload_args)
+        if act_name == "publish_moment":
+            return self._exec_publish_moment(act_actor, payload_args)
+        if act_name == "like_moment":
+            return self._exec_like_moment(act_actor, payload_args)
+        if act_name == "comment_moment":
+            return self._exec_comment_moment(act_actor, payload_args)
+        if act_name == "mark_moments_read":
+            return self._exec_mark_moments_read(act_actor, payload_args)
+        if act_name == "open_dm":
+            return self._exec_open_dm(act_actor, payload_args)
+        return self._exec_room_action(act_actor, act_name, payload_args)
 
     # -- action executors (caller holds self._lock) -------------------------------------
 
@@ -762,8 +975,9 @@ class AppWorldObject:
         has_shared_artifact: bool = False,
         from_owner: bool = False,
     ) -> dict[str, Any]:
+        conversation = self._conversation(chat_id)
         if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
+            slug = self._room_slug(chat_id)
             try:
                 room_msg = self._commons.post_message(
                     slug,
@@ -806,8 +1020,8 @@ class AppWorldObject:
             seq_val = int(chat_row["seq"])
             eff_ts = float(chat_row.get("time") or ts)
         else:
-            seq_val = self._chat_seqs.get(chat_id, 0) + 1
-            self._chat_seqs[chat_id] = seq_val
+            seq_val = self._chat_seqs.get(conversation, 0) + 1
+            self._chat_seqs[conversation] = seq_val
             msg_id = f"msg-{uuid.uuid4().hex[:12]}"
             eff_ts = ts
 
@@ -830,16 +1044,15 @@ class AppWorldObject:
             **({"source_ref": source_ref} if source_ref is not None else {}),
             **({"uris": list(uris)} if uris else {}),
         }
-        self._messages_by_chat.setdefault(chat_id, []).append(row)
+        self._messages_by_chat.setdefault(conversation, []).append(row)
         self._messages_by_id[msg_id] = row
         self._append_jsonl_unlocked(self._messages_log_path, row)
         for pid in participants:
-            self._known_contacts.add(pid)
             if pid != actor_id:
                 actor_unreads = self._unread_by_actor_chat.setdefault(pid, {})
-                actor_unreads[chat_id] = actor_unreads.get(chat_id, 0) + 1
+                actor_unreads[conversation] = actor_unreads.get(conversation, 0) + 1
         if actor_id in self._unread_by_actor_chat:
-            self._unread_by_actor_chat[actor_id].pop(chat_id, None)
+            self._unread_by_actor_chat[actor_id].pop(conversation, None)
         return row
 
     def _exec_send_burst(
@@ -866,7 +1079,7 @@ class AppWorldObject:
             clean_bubbles.append(txt[:MAX_BUBBLE_CHARS])
 
         pacing_list = _normalize_pacing(args.get("pacing_s"), len(clean_bubbles))
-        chat_id = str(args.get("chat_id") or "main").strip() or "main"
+        chat_id = _require_no_nul("chat_id", str(args.get("chat_id") or "main").strip() or "main")
         peer_id = str(args.get("peer_id") or "").strip() or None
         source_moment_raw = args.get("source_moment_id")
         source_moment_id: str | None = None
@@ -898,27 +1111,42 @@ class AppWorldObject:
         has_art = _has_local_shared_artifact(caller_uris, norm_source_ref)
 
         burst_id = str(args.get("burst_id") or f"burst-{uuid.uuid4().hex[:12]}").strip()
+        # What the receipt declares is worked out before anything is stored: bad input stores nothing.
+        declared = {
+            WROTE_IN: self._chat_place(chat_id),
+            **_cited(source_moment_id, *caller_targets, *caller_uris),
+        }
+        vis = self._conversation_vis(chat_id, participants)
         base_ts = self._now()
-        persisted_bubbles: list[dict[str, Any]] = []
-        for idx, bubble_text in enumerate(clean_bubbles):
-            bubble_row = self._persist_single_bubble_unlocked(
-                chat_id=chat_id,
-                actor_id=actor_id,
-                text=bubble_text,
-                ts=base_ts,
-                burst_id=burst_id,
-                burst_index=idx,
-                burst_count=len(clean_bubbles),
-                pacing_s=pacing_list[idx],
-                participants=participants,
-                source_moment_id=source_moment_id,
-                source_ref=norm_source_ref,
-                uris=caller_uris,
-                has_shared_artifact=has_art,
-                from_owner=(actor_id == "owner"),
-            )
-            persisted_bubbles.append(bubble_row)
-        self._save_state_unlocked()
+        conversation = self._conversation(chat_id)
+        self._meet_unlocked(participants, vis)
+        stored_before = len(self._messages_by_chat.get(conversation) or ())
+        error = ""
+        try:
+            for idx, bubble_text in enumerate(clean_bubbles):
+                self._persist_single_bubble_unlocked(
+                    chat_id=chat_id,
+                    actor_id=actor_id,
+                    text=bubble_text,
+                    ts=base_ts,
+                    burst_id=burst_id,
+                    burst_index=idx,
+                    burst_count=len(clean_bubbles),
+                    pacing_s=pacing_list[idx],
+                    participants=participants,
+                    source_moment_id=source_moment_id,
+                    source_ref=norm_source_ref,
+                    uris=caller_uris,
+                    has_shared_artifact=has_art,
+                    from_owner=(actor_id == "owner"),
+                )
+            self._save_state_unlocked()
+        except Exception as exc:
+            # Bubbles that were stored before the failure are there: the failed action declares them.
+            if len(self._messages_by_chat.get(conversation) or ()) == stored_before:
+                raise
+            error = str(exc) or type(exc).__name__
+        persisted_bubbles = self._messages_by_chat[conversation][stored_before:]
 
         first = persisted_bubbles[0]
         # Keep caller reference URLs out of receipt.artifacts so WorldEvent.uris records ONLY
@@ -964,97 +1192,75 @@ class AppWorldObject:
             **({"source_ref": norm_source_ref} if norm_source_ref is not None else {}),
             **({"uris": list(caller_uris)} if caller_uris else {}),
             "bubbles": persisted_bubbles,
+            WROTE: [b["id"] for b in persisted_bubbles],
+            **declared,
         }
         delta_hash = _canonical_hash({"burst_id": burst_id, "ids": [b["id"] for b in persisted_bubbles]})
         return WorldReceipt(
-            ok=True,
+            ok=not error,
             object_id=self._object_id,
             action=action_name,
-            outcome_key=f"sent:{chat_id}:{len(persisted_bubbles)}:{choice_sig}",
+            outcome_key=f"{'failed' if error else 'sent'}:{chat_id}:{len(persisted_bubbles)}:{choice_sig}",
+            error=error,
             delta_hash=delta_hash,
             ts=first["ts"],
             artifacts=tuple(artifacts),
             data=data,
+            vis=vis,
         )
 
     def _exec_react(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
         reaction = " ".join(str(args.get("reaction") or "").split()).strip()
         if not reaction or len(reaction) > 16:
             raise ValueError("reaction must be 1..16 characters")
-        chat_id = str(args.get("chat_id") or "main").strip() or "main"
+        active = bool(args.get("active", True))
+        chat_id = _require_no_nul("chat_id", str(args.get("chat_id") or "main").strip() or "main")
         target_msg_id = str(args.get("target_message_id") or args.get("message_id") or "").strip()
-        target_seq_raw = args.get("target_seq")
-        resolved_seq: int | None = int(target_seq_raw) if target_seq_raw is not None else None
+        target_seq = int(args["target_seq"]) if args.get("target_seq") is not None else None
         if target_msg_id.startswith("seq:"):
-            resolved_seq = int(target_msg_id.split(":", 1)[1])
-        if resolved_seq is not None and (not target_msg_id or target_msg_id.startswith("seq:")):
-            for cand in self._messages_by_chat.get(chat_id) or ():
-                if int(cand.get("seq") or 0) == resolved_seq:
-                    target_msg_id = str(cand["id"])
-                    break
-            if not target_msg_id:
-                target_msg_id = f"seq:{resolved_seq}"
-        if not target_msg_id:
-            msgs = self._messages_by_chat.get(chat_id) or []
+            target_msg_id, target_seq = "", int(target_msg_id.split(":", 1)[1])
+        if not target_msg_id and target_seq is None:
+            msgs = self._messages_by_chat.get(self._conversation(chat_id)) or []
             if not msgs:
                 raise ValueError(f"no message in {chat_id!r} to react to")
             target_msg_id = str(msgs[-1]["id"])
-            if resolved_seq is None and isinstance(msgs[-1].get("seq"), int):
-                resolved_seq = int(msgs[-1]["seq"])
-        if resolved_seq is None:
-            known_row = self._messages_by_id.get(target_msg_id)
-            if isinstance(known_row, dict) and isinstance(known_row.get("seq"), int):
-                resolved_seq = int(known_row["seq"])
-
-        now_ts = self._now()
-        if chat_id.startswith("room:") and self._commons is not None:
-            slug = slugify_room(chat_id.split(":", 1)[1])
-            try:
-                self._commons.set_reaction(
-                    slug,
-                    reaction,
-                    active=bool(args.get("active", True)),
-                    sender_id=actor_id,
-                    sender_name=actor_id,
-                    message_id=target_msg_id if not target_msg_id.startswith("seq:") else None,
-                    target_seq=resolved_seq,
-                    from_owner=(actor_id == "owner"),
-                )
-            except PermissionError as exc:
-                raise BoundaryViolationError(str(exc)) from exc
-        elif self._chats is not None and resolved_seq is not None:
-            self._chats.react(
-                _chats_storage_id(chat_id),
-                reaction,
-                target_seq=resolved_seq,
-                sender=actor_id,
-                from_owner=(actor_id == "owner"),
-            )
-
+        _require_no_nul("reaction", reaction)
         participants = self._resolve_participants(
             chat_id=chat_id,
             actor_id=actor_id,
             explicit=args.get("participants"),
         )
-        rec = {
-            "action_key": f"react:{chat_id}:{reaction}",
-            "actor_id": actor_id,
-            "reaction": reaction,
-            "target_message_id": target_msg_id,
-            "chat_id": chat_id,
-            "participants": participants,
-            "ts": now_ts,
-        }
-        self._reactions_by_msg.setdefault(target_msg_id, []).append(rec)
-        if actor_id in self._unread_by_actor_chat:
-            self._unread_by_actor_chat[actor_id].pop(chat_id, None)
-        self._save_state_unlocked()
         caller_targets = [
             t
             for t in _clean_str_list(args.get("target_ids"))
             if not _looks_like_uri_or_path_token(t)
         ]
+        now_ts = self._now()
+        target_msg_id, changed = self._store_reaction_unlocked(
+            chat_id, actor_id, reaction, active=active, message_id=target_msg_id, seq=target_seq
+        )
+        kept = self._messages_by_id.get(target_msg_id)
+        if kept is not None and not chat_id.startswith("room:"):  # those the message is between
+            participants = _clean_str_list([actor_id, *kept["participants"]])
+        rec = {
+            "action_key": f"react:{chat_id}:{reaction}",
+            "actor_id": actor_id,
+            "reaction": reaction,
+            "active": active,
+            "target_message_id": target_msg_id,
+            "chat_id": chat_id,
+            "participants": participants,
+            "ts": now_ts,
+        }
+        if actor_id in self._unread_by_actor_chat:
+            self._unread_by_actor_chat[actor_id].pop(self._conversation(chat_id), None)
+        self._save_state_unlocked()
         artifacts = _clean_str_list([target_msg_id, f"chat:{chat_id}", *caller_targets])
+        left = (
+            {WROTE: [f"reaction:{target_msg_id}:{actor_id}:{reaction}"], WROTE_IN: self._chat_place(chat_id)}
+            if active and changed
+            else {}
+        )
         return WorldReceipt(
             ok=True,
             object_id=self._object_id,
@@ -1063,8 +1269,83 @@ class AppWorldObject:
             delta_hash=_canonical_hash(rec),
             ts=now_ts,
             artifacts=tuple(artifacts),
-            data=rec,
+            data={**rec, **left},
+            vis=self._conversation_vis(chat_id, participants),
         )
+
+    def _store_reaction_unlocked(
+        self, chat_id: str, actor_id: str, reaction: str, *, active: bool, message_id: str, seq: int | None
+    ) -> tuple[str, bool]:
+        """Set or withdraw a reaction where the conversation's messages are kept.
+
+        The message is addressed by ``message_id`` or, without one, by ``seq``. Returns the one id this
+        object's records use for that message, and whether the store's state changed: whether the actor's
+        reaction was there before. Raises when the store has no such message.
+        """
+        conversation = self._conversation(chat_id)
+        kept = self._messages_by_id.get(message_id)
+        if kept is not None:  # a message that arrived under an id of its own is stored under another
+            message_id = str(kept["id"])
+        if chat_id.startswith("room:") and self._commons is not None:
+            try:
+                res = self._commons.set_reaction(
+                    self._room_slug(chat_id),
+                    reaction,
+                    active=active,
+                    sender_id=actor_id,
+                    sender_name=actor_id,
+                    message_id=message_id or None,
+                    target_seq=seq,
+                    from_owner=(actor_id == "owner"),
+                )
+            except PermissionError as exc:
+                raise BoundaryViolationError(str(exc)) from exc
+        elif self._chats is not None:
+            storage_chat_id, from_owner = _chats_storage_id(chat_id), actor_id == "owner"
+            if message_id:
+                seq = int(kept["seq"]) if kept is not None else None
+            # The one row when its number is known, otherwise the whole conversation.
+            rows = self._chats.read(storage_chat_id, **({"limit": None} if seq is None else {"before": seq + 1, "limit": 1}))
+            target = next(
+                (
+                    r
+                    for r in rows
+                    if r.get("event") in ("user", "reply")
+                    and (r.get("id") == message_id if message_id else r["seq"] == seq)
+                ),
+                None,
+            )
+            if target is None:
+                raise ValueError(f"no message {message_id or seq!r} in {chat_id!r}")
+            there = any(
+                r["reaction"] == reaction and r["from_owner"] == from_owner and (from_owner or r["sender"] == actor_id)
+                for r in target.get("reactions") or ()
+            )
+            self._chats.react(
+                storage_chat_id, reaction, target_seq=target["seq"], sender=actor_id, from_owner=from_owner, active=active
+            )
+            res = {"message_id": target.get("id"), "target_seq": target["seq"], "changed": there != active}
+        else:
+            target = next(
+                (
+                    m
+                    for m in self._messages_by_chat.get(conversation) or ()
+                    if (m["id"] == message_id if message_id else m["seq"] == seq)
+                ),
+                None,
+            )
+            if target is None:
+                raise ValueError(f"no message {message_id or seq!r} in {chat_id!r}")
+            there = self._reactions_by_msg.setdefault(target["id"], [])
+            same = [r for r in there if (r["actor_id"], r["reaction"]) == (actor_id, reaction)]
+            if active and not same:
+                there.append({"actor_id": actor_id, "reaction": reaction})
+            elif not active:
+                self._reactions_by_msg[target["id"]] = [r for r in there if r not in same]
+            res = {"message_id": target["id"], "changed": bool(same) != active}
+        stored_id = str(res["message_id"] or f"seq:{res['target_seq']}")
+        kept = self._messages_by_id.get(stored_id)
+        return str((kept or {}).get("external_message_id") or stored_id), bool(res["changed"])
 
     def _exec_set_presence(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
         raw_text = args.get("presence_text")
@@ -1073,7 +1354,7 @@ class AppWorldObject:
         if not isinstance(raw_text, str):
             raise TypeError("presence_text must be a string")
         clean_text = " ".join(raw_text.split()).strip()[:160]
-        chat_id = str(args.get("chat_id") or "main").strip() or "main"
+        chat_id = _require_no_nul("chat_id", str(args.get("chat_id") or "main").strip() or "main")
         now_ts = self._now()
 
         pres_record = {"actor_id": actor_id, "text": clean_text, "updated": now_ts}
@@ -1162,6 +1443,8 @@ class AppWorldObject:
             "moment_id": mid,
             "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
             "action_key": f"publish_moment:{m_sig}",
+            WROTE: [mid],
+            **_cited(*caller_targets, *own_media_uris, *caller_uris),
         }
         return WorldReceipt(
             ok=True,
@@ -1179,10 +1462,12 @@ class AppWorldObject:
         liked = args.get("liked", True)
         if not isinstance(liked, bool):
             raise TypeError("liked must be a boolean")
+        caller_targets = _clean_str_list(args.get("target_ids"))
+        before = self._moments.get_moment(mid, viewer=actor_id) if mid else None
         res = self._moments.like(actor_id, mid, liked=liked)
         now_ts = self._now()
-        caller_targets = _clean_str_list(args.get("target_ids"))
         artifacts = _clean_str_list([mid, *caller_targets])
+        newly_liked = liked and before is not None and actor_id not in (before.get("likes") or ())
         return WorldReceipt(
             ok=True,
             object_id=self._object_id,
@@ -1191,21 +1476,25 @@ class AppWorldObject:
             delta_hash=_canonical_hash({"moment_id": mid, "actor_id": actor_id, "liked": liked}),
             ts=now_ts,
             artifacts=tuple(artifacts),
-            data={**res, "action_key": f"like_moment:{mid}:{liked}"},
+            data={
+                **res,
+                "action_key": f"like_moment:{mid}:{liked}",
+                **({WROTE: [f"like:{mid}:{actor_id}"], WROTE_IN: mid} if newly_liked else {}),
+            },
         )
 
     def _exec_comment_moment(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
         mid = str(args.get("moment_id") or "").strip()
+        caller_targets = _clean_str_list(args.get("target_ids"))
         res = self._moments.comment(
             actor_id,
             mid,
             str(args.get("text") or ""),
             author_name=args.get("author_name"),
-            reply_to_id=args.get("reply_to_id"),
+            reply_to_id=_require_no_nul("reply_to_id", str(args.get("reply_to_id") or "").strip()) or None,
         )
         cmt = res["comment"]
         ts_val = float(cmt.get("created_at") or self._now())
-        caller_targets = _clean_str_list(args.get("target_ids"))
         artifacts = _clean_str_list([mid, str(cmt["id"]), *caller_targets])
         return WorldReceipt(
             ok=True,
@@ -1215,7 +1504,13 @@ class AppWorldObject:
             delta_hash=_canonical_hash(cmt),
             ts=ts_val,
             artifacts=tuple(artifacts),
-            data={**res, "action_key": f"comment_moment:{mid}"},
+            data={
+                **res,
+                "action_key": f"comment_moment:{mid}",
+                WROTE: [str(cmt["id"])],
+                WROTE_IN: mid,
+                **_cited(cmt.get("reply_to_id"), *caller_targets),
+            },
         )
 
     def _exec_mark_moments_read(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1233,6 +1528,7 @@ class AppWorldObject:
             ts=now_ts,
             artifacts=tuple(res["marked"]),
             data={**res, "action_key": f"mark_moments_read:{len(res['marked'])}"},
+            vis=(actor_id,),
         )
 
     def _exec_open_dm(self, actor_id: str, args: Mapping[str, Any]) -> WorldReceipt:
@@ -1252,6 +1548,7 @@ class AppWorldObject:
             ts=self._now(),
             artifacts=(),
             data={**res, "action_key": f"open_dm:{mid}"},
+            vis=(actor_id,),
         )
 
     def _exec_room_action(
@@ -1266,6 +1563,8 @@ class AppWorldObject:
         try:
             if action_name == "create_room":
                 raw_members = args.get("members")
+                # A room already there that the actor may not see is refused below, never returned.
+                already_there = {row["id"] for row in self._commons.list_rooms(actor_id=actor_id)}
                 info = self._commons.create_room(
                     str(args.get("room") or args.get("title") or ""),
                     str(args.get("title") or ""),
@@ -1283,7 +1582,15 @@ class AppWorldObject:
                     delta_hash=_canonical_hash(info),
                     ts=now_ts,
                     artifacts=(f"room:{slug}",),
-                    data={"ok": True, **info, "room": slug, "action_key": f"create_room:{slug}"},
+                    data={
+                        "ok": True,
+                        **info,
+                        "room": slug,
+                        "action_key": f"create_room:{slug}",
+                        # The room under both names this object's events use for it.
+                        **({} if slug in already_there else {WROTE: [f"room:{slug}", f"chat:room:{slug}"]}),
+                    },
+                    vis=self._room_vis(slug),
                 )
             if action_name == "room_info":
                 info = self._commons.room_info(str(args.get("room") or ""), actor_id=actor_id)
@@ -1296,6 +1603,7 @@ class AppWorldObject:
                     ts=now_ts,
                     artifacts=(f"room:{info['room']}",),
                     data={**info, "action_key": f"room_info:{info['room']}"},
+                    vis=self._room_vis(info["room"]),
                 )
             if action_name == "add_room_member":
                 info = self._commons.add_room_member(
@@ -1312,6 +1620,7 @@ class AppWorldObject:
                     ts=now_ts,
                     artifacts=(f"room:{info['room']}",),
                     data={**info, "action_key": f"add_room_member:{info['room']}"},
+                    vis=self._room_vis(info["room"]),
                 )
             if action_name == "remove_room_member":
                 info = self._commons.remove_room_member(
@@ -1328,6 +1637,7 @@ class AppWorldObject:
                     ts=now_ts,
                     artifacts=(f"room:{info['room']}",),
                     data={**info, "action_key": f"remove_room_member:{info['room']}"},
+                    vis=self._room_vis(info["room"]),
                 )
             if action_name == "set_room_workspace":
                 info = self._commons.set_room_workspace(
@@ -1344,6 +1654,7 @@ class AppWorldObject:
                     ts=now_ts,
                     artifacts=(f"room:{info['room']}",),
                     data={**info, "action_key": f"set_room_workspace:{info['room']}"},
+                    vis=self._room_vis(info["room"]),
                 )
         except PermissionError as exc:
             raise BoundaryViolationError(str(exc)) from exc
@@ -1381,7 +1692,6 @@ class AppWorldObject:
                             else DEFAULT_PACING_SECONDS
                         )
                         b_parts = list(extra_bubble.get("participants") or ())
-                        b_vis = self._event_vis_for_chat(b_chat, b_parts)
                         b_has_art = bool(extra_bubble.get("has_shared_artifact", False))
                         b_sig = _canonical_hash(
                             {"chat_id": b_chat, "idx": b_idx, "text": extra_bubble.get("text")}
@@ -1399,7 +1709,7 @@ class AppWorldObject:
                                 action="send_bubble",
                                 outcome_key=f"bubble:{b_chat}:{b_idx}:{b_sig}",
                                 prev_state_key=committed.prev_state_key,
-                                vis=b_vis,
+                                vis=committed.vis,
                                 caused_by={"kind": "event", "ref_id": committed.event_id},
                                 payload={
                                     "ok": True,
@@ -1532,7 +1842,8 @@ class AppWorldObject:
         )
         if role not in ("owner", "peer"):
             raise ValueError("sender_role must be 'owner' or 'peer'")
-        clean_chat = str(chat_id or "main").strip() or "main"
+        clean_chat = _require_no_nul("chat_id", str(chat_id or "main").strip() or "main")
+        given_id = _require_no_nul("message_id", str(message_id or "").strip())
         src_moment: str | None = None
         if source_moment_id is not None and str(source_moment_id).strip():
             src_moment = str(source_moment_id).strip()
@@ -1558,6 +1869,8 @@ class AppWorldObject:
             if source_ref_uri and source_ref_uri not in canon_uris:
                 canon_uris.insert(0, source_ref_uri)
             has_art = _has_local_shared_artifact(canon_uris, norm_source_ref)
+            vis = self._conversation_vis(clean_chat, resolved_participants)
+            self._meet_unlocked(resolved_participants, vis)
 
             eff_burst_id = str(burst_id or f"in-{uuid.uuid4().hex[:10]}").strip()
             if persist_chat:
@@ -1577,19 +1890,18 @@ class AppWorldObject:
                     has_shared_artifact=has_art,
                     from_owner=(role == "owner"),
                 )
-                msg_id = str(message_id or stored["id"]).strip()
-                if message_id and message_id != stored["id"]:
+                msg_id = given_id or stored["id"]
+                if msg_id != stored["id"]:
                     stored["external_message_id"] = msg_id
                     self._messages_by_id[msg_id] = stored
                 ts_val = float(stored["ts"])
             else:
-                msg_id = str(message_id or f"msg-{uuid.uuid4().hex[:12]}").strip()
-                self._known_contacts.add(sid)
+                msg_id = given_id or f"msg-{uuid.uuid4().hex[:12]}"
+                conversation = self._conversation(clean_chat)
                 for pid in resolved_participants:
-                    self._known_contacts.add(pid)
                     if pid != sid:
                         actor_unreads = self._unread_by_actor_chat.setdefault(pid, {})
-                        actor_unreads[clean_chat] = actor_unreads.get(clean_chat, 0) + 1
+                        actor_unreads[conversation] = actor_unreads.get(conversation, 0) + 1
 
             prev_exo = self._last_exo_state_key
             text_sig = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()[:8]
@@ -1608,7 +1920,6 @@ class AppWorldObject:
             norm_uris = _clean_str_list([*canon_uris, *(t for t in merged_targets if _looks_like_uri(t))])
             dm_node = self.dm_node_for_contact(sid, chat_id=clean_chat)
             struct_links = ((dm_node, f"moments:{sid}"),)
-            ev_vis = self._event_vis_for_chat(clean_chat, resolved_participants)
             substrate = self._substrate
 
         ev = WorldEvent(
@@ -1624,7 +1935,7 @@ class AppWorldObject:
             outcome_key=next_exo,
             prev_state_key=prev_exo,
             unprocessed_delta=1.0,
-            vis=ev_vis,
+            vis=self._vis if vis is None else vis,
             caused_by={"kind": "exogenous", "ref_id": msg_id},
             payload={
                 "exogenous_kind": "incoming_message",
@@ -1640,6 +1951,7 @@ class AppWorldObject:
                 **({"source_ref": norm_source_ref} if norm_source_ref is not None else {}),
                 **({"uris": list(norm_uris)} if norm_uris else {}),
                 **({"burst_id": burst_id, "burst_index": int(burst_index)} if burst_id else {}),
+                "data": {WROTE: [msg_id], WROTE_IN: self._chat_place(clean_chat)},
             },
         )
         return substrate.emit_event(ev)
@@ -1754,9 +2066,69 @@ class AppWorldObject:
                 "source_ref": moment.get("source_ref"),
                 "has_shared_artifact": bool(moment.get("has_shared_artifact", False)),
                 "server_ts": ts_val,
+                "data": {WROTE: [mid]},
             },
         )
         return substrate.emit_event(ev)
+
+    def ingest_incoming_moment_response(
+        self,
+        *,
+        sender_id: str,
+        moment_id: str,
+        comment: Mapping[str, Any] | None = None,
+        sender_role: str | None = None,
+    ) -> WorldEvent:
+        """Record that someone outside commented on a moment (``comment``: the stored row) or liked it
+        (without one). The Moments store holds it already; nothing is stored here."""
+        if self._substrate is None:
+            raise RuntimeError("AppWorldObject must be bound to SharedSubstrate to emit events")
+        sid, mid = str(sender_id or "").strip(), str(moment_id or "").strip()
+        if not sid or not mid:
+            raise ValueError("sender_id and moment_id are required")
+        role = str(sender_role or "").strip() or ("owner" if sid == "owner" else "peer")
+        if role not in ("owner", "peer"):
+            raise ValueError("sender_role must be 'owner' or 'peer'")
+        if comment is not None:
+            kind, left = "comment", _require_no_nul("comment id", str(comment.get("id") or "").strip())
+            if not left:
+                raise ValueError("the stored comment has no id")
+        else:
+            kind, left = "like", f"like:{mid}:{sid}"
+        with self._lock:
+            self._known_contacts.add(sid)
+            prev_exo = self._last_exo_state_key
+            self._last_exo_state_key = "exo:chan:moments"
+            self._save_state_unlocked()
+            ts_val = float((comment or {}).get("created_at") or self._now())
+            dm_node = self.dm_node_for_contact(sid)
+            substrate = self._substrate
+        reply_to = str((comment or {}).get("reply_to_id") or "").strip()
+        return substrate.emit_event(WorldEvent(
+            seq=0,
+            ts=ts_val,
+            kind="object.exogenous",
+            actor_id="",
+            source_id=self._object_id,
+            target_ids=tuple(_clean_str_list([mid, left, reply_to])),
+            struct_links=((dm_node, mid),),
+            action="",
+            outcome_key=f"exo:moment_{kind}:{sid}:{left}",
+            prev_state_key=prev_exo,
+            unprocessed_delta=1.0,
+            vis=self._vis,
+            caused_by={"kind": "exogenous", "ref_id": left},
+            payload={
+                "exogenous_kind": f"incoming_moment_{kind}",
+                "moment_id": mid,
+                "sender_id": sid,
+                "sender_role": role,
+                **({"comment_id": left, "text": str(comment.get("text") or "")} if comment is not None else {}),
+                **({"reply_to_id": reply_to} if reply_to else {}),
+                "server_ts": ts_val,
+                "data": {WROTE: [left], WROTE_IN: mid, **_cited(reply_to)},
+            },
+        ))
 
     # -- receipt & history queries (§1.4, §2.2) -----------------------------------------
 
@@ -1783,7 +2155,7 @@ class AppWorldObject:
         with self._lock:
             rows = [
                 copy.deepcopy(m)
-                for m in (self._messages_by_chat.get(clean_chat) or ())
+                for m in (self._messages_by_chat.get(self._conversation(clean_chat)) or ())
                 if int(m.get("seq") or 0) > int(after_seq or 0)
             ]
         if limit and limit > 0:

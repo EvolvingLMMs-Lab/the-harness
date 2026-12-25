@@ -1,0 +1,4 @@
+---
+agent: minor
+---
+A Ghost Bot can be set to run on the v2 core (`agent.core = "v2"`, chosen when it is created or read at its next start; `classic` stays the default). Those on it live in one world: what the owner writes, posts, likes and comments reaches it once, each has a terminal, a browser and a notebook of its own, and its daily limits count every call of the Claude command line it thinks with (`agent.core_model`). `tools/ghost_v2_service.ps1` starts a service from a checkout beside the installed one.

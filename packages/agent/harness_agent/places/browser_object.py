@@ -15,6 +15,13 @@ mounted in a `SharedSubstrate`; the world kernel never imports it.
   `file_diff` URI character for character. A caller's references (a thought, an earlier page)
   travel in `invoke_object(..., target_ids=...)`, which `act()` fills from `args["target_ids"]`:
   they become `target_ids` (reference edges) and never pose as addresses the browser opened.
+  No browser action declares a write (`data["wrote"]`): reading leaves nothing, nothing later can
+  point at a bookmark, and the page snapshots are the browser's own working files. Loading a page
+  declares its address as used (`data["used"]`); bookmarking and closing a tab use nothing.
+* What an actor does here is its own: its tabs, bookmarks and history are kept apart from those of any
+  other actor, `view()` shows them to it alone, and the record of its action is visible to it alone.
+  Nothing says whose the subscribed feeds are, so they and their arrivals are visible to everyone who
+  can see the browser.
 * Feed arrivals are exogenous: `ingest_feed_update` emits `kind="object.exogenous"`,
   `actor_id=""`, `action=""`, `caused_by={"kind": "exogenous", "ref_id": feed_id}` and
   `payload.browse_mode="feed_push"`. They never go through `invoke_object` and never touch tabs.
@@ -29,12 +36,14 @@ No timers: nothing here wakes on its own. Web pages are fetched by an injectable
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import mimetypes
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -43,6 +52,7 @@ from harness.sdk import atomic_write
 from harness_agent.places.feeds import FeedWatch, extract_article_text
 from harness_agent.places.open_objects import is_visible_to
 from harness_agent.places.world_substrate import (
+    USED,
     BoundaryViolationError,
     SharedSubstrate,
     WorldEvent,
@@ -64,6 +74,33 @@ MAX_HISTORY = 500
 MAX_FEED_ITEMS = 50
 HTML_MIMES = frozenset({"text/html", "application/xhtml+xml"})
 TEXT_MIMES = HTML_MIMES | frozenset({"text/plain", "text/markdown", "text/csv", "application/json", "text/xml"})
+
+# The one action `invoke` takes. Which arguments an operation reads is said in their descriptions: the part
+# of JSON Schema a declaration may use cannot require one argument for some values of another.
+_DECLARATION: dict[str, Any] = {
+    "action": ACTION,
+    "description": (
+        "Does one operation in the browser: open_url and open_local open a page in a new tab, follow_link opens a "
+        "link of a page in the same tab, read_page loads the page of a tab again (each of these four returns the "
+        f"page's title, links and up to {TEXT_EXCERPT_CHARS} characters of text), bookmark keeps a bookmark, and "
+        "close_tab closes a tab."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": list(OPS), "description": "The operation."},
+            "url": {"type": "string", "description": "For open_url, the http(s) address of the page; for bookmark, the "
+                                                     "address to keep, the page of the tab when absent."},
+            "path": {"type": "string", "description": "For open_local, the path or file:// address of the file."},
+            "href": {"type": "string", "description": "For follow_link, the link as the page gives it."},
+            "tab_id": {"type": "string", "description": "For follow_link, read_page, bookmark and close_tab, the id of "
+                                                        "the tab; the active tab when absent."},
+            "title": {"type": "string", "description": "For bookmark with a url, the title kept with it."},
+        },
+        "required": ["op"],
+        "additionalProperties": False,
+    },
+}
 
 Fetcher = Callable[[str], Mapping[str, Any]]
 
@@ -145,7 +182,7 @@ def _mime_of(path: Path) -> str:
 
 
 class BrowserWorldObject:
-    """A stateful browser mounted in a `SharedSubstrate` (kappa_ext=1, kappa_write=0)."""
+    """A stateful browser mounted in a `SharedSubstrate`."""
 
     def __init__(
         self,
@@ -157,18 +194,22 @@ class BrowserWorldObject:
         content_dir: str | Path | None = None,
         fetcher: Fetcher | None = None,
         clock: Callable[[], float] | None = None,
+        space_of: str = "",
     ) -> None:
+        """``space_of``: the actor whose personal space local pages are opened from (``SharedSubstrate.give_space``)."""
+        self._space_of = space_of
         self._substrate = substrate
         self._spec = WorldObjectSpec(id=object_id, kind="browser", declared_action_count=len(OPS),
-                                     kappa_ext=1, kappa_write=0, vis=tuple(vis),
+                                     vis=tuple(vis),
                                      cap=frozenset({"read", "reversible"}))
         self._state_path = Path(state_path) if state_path is not None else None
         self._content_dir = Path(content_dir) if content_dir is not None else None
         self._fetch = fetcher or _default_fetcher
         self._clock = clock or substrate.now
         self._lock = threading.RLock()
+        # A tab, a bookmark and a history entry each carry the `actor_id` of whoever made it.
         self._tabs: list[dict[str, Any]] = []
-        self._active: str | None = None
+        self._active: dict[str, str] = {}  # the active tab of each actor
         self._bookmarks: list[dict[str, Any]] = []
         self._history: list[dict[str, Any]] = []
         self._feeds: dict[str, dict[str, Any]] = {}
@@ -182,18 +223,27 @@ class BrowserWorldObject:
         return self._spec
 
     def view(self, actor_id: str) -> dict[str, Any]:
-        del actor_id  # one browser, one view; visibility is the spec's `vis`
         with self._lock:
             return {
-                "tabs": [{k: t[k] for k in ("id", "url", "title")} for t in self._tabs],
-                "active_tab": self._active,
-                "bookmarks": [dict(b) for b in self._bookmarks],
-                "history_len": len(self._history),
+                "tabs": [{**{k: t[k] for k in ("id", "url", "title")}, "vis": [actor_id]}
+                         for t in _own(self._tabs, actor_id)],
+                "active_tab": self._active.get(actor_id),
+                "bookmarks": [{**{k: b[k] for k in ("url", "title", "ts")}, "vis": [actor_id]}
+                              for b in _own(self._bookmarks, actor_id)],
+                "history_len": len(_own(self._history, actor_id)),
                 "feeds": {fid: {"unread": f["unread"], "last_item_id": f["last_item_id"], "title": f["title"]}
                           for fid, f in sorted(self._feeds.items())},
             }
 
+    def declared_actions(self, actor_id: str) -> list[dict[str, Any]]:
+        del actor_id  # the same for everyone
+        return [copy.deepcopy(_DECLARATION)]
+
     def invoke(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt:
+        receipt = self._perform(actor_id, action, args)
+        return replace(receipt, vis=(actor_id,)) if actor_id else receipt
+
+    def _perform(self, actor_id: str, action: str, args: Mapping[str, Any]) -> WorldReceipt:
         args = dict(args or {})
         op = args.get("op")
         if action != ACTION:
@@ -245,7 +295,7 @@ class BrowserWorldObject:
         return self._navigate("open_local", actor_id, raw, args, new_tab=True)
 
     def _do_follow_link(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
-        tab = self._tab(args.get("tab_id"))
+        tab = self._tab(actor_id, args.get("tab_id"))
         href = args.get("href")
         if not isinstance(href, str) or not href.strip():
             raise ValueError("follow_link requires an href")
@@ -253,34 +303,36 @@ class BrowserWorldObject:
         return self._navigate("follow_link", actor_id, target, args, new_tab=False, tab=tab)
 
     def _do_read_page(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
-        tab = self._tab(args.get("tab_id"))
+        tab = self._tab(actor_id, args.get("tab_id"))
         return self._navigate("read_page", actor_id, tab["url"], args, new_tab=False, tab=tab, record_history=False)
 
     def _do_bookmark(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
-        del actor_id
         if args.get("url"):
-            url = self._canonical(str(args["url"]))
+            url = self._canonical(str(args["url"]), self._space_of)
             title = str(args.get("title") or "")[:300]
         else:
-            tab = self._tab(args.get("tab_id"))
+            tab = self._tab(actor_id, args.get("tab_id"))
             url, title = tab["url"], tab["title"]
-        added = all(b["url"] != url for b in self._bookmarks)
+        added = all(b["url"] != url for b in _own(self._bookmarks, actor_id))
         if added:
-            self._bookmarks.append({"url": url, "title": title, "ts": self._clock()})
+            self._bookmarks.append({"url": url, "title": title, "ts": self._clock(), "actor_id": actor_id})
         return self._receipt(ACTION, ok=True, outcome="bookmark:added" if added else "bookmark:kept",
                              artifacts=(url,), changed=added,
                              data={"browse_mode": SELF_BROWSE, "op": "bookmark", "action_key": f"bookmark:{url}",
-                                   "url": url, "canonical_uri": url, "title": title, "bookmarks": len(self._bookmarks)})
+                                   "url": url, "canonical_uri": url, "title": title,
+                                   "bookmarks": len(_own(self._bookmarks, actor_id))})
 
     def _do_close_tab(self, actor_id: str, args: dict[str, Any]) -> WorldReceipt:
-        del actor_id
-        tab = self._tab(args.get("tab_id"))
+        tab = self._tab(actor_id, args.get("tab_id"))
         self._tabs = [t for t in self._tabs if t["id"] != tab["id"]]
-        if self._active == tab["id"]:
-            self._active = self._tabs[-1]["id"] if self._tabs else None
+        left = _own(self._tabs, actor_id)
+        if self._active.get(actor_id) == tab["id"]:
+            del self._active[actor_id]
+            if left:
+                self._active[actor_id] = left[-1]["id"]
         return self._receipt(ACTION, ok=True, outcome="tab:closed", changed=True,
                              data={"browse_mode": SELF_BROWSE, "op": "close_tab", "action_key": "close_tab",
-                                   "closed_tab": tab["id"], "url": tab["url"], "tabs": len(self._tabs)})
+                                   "closed_tab": tab["id"], "url": tab["url"], "tabs": len(left)})
 
     # -- exogenous feed arrivals ----------------------------------------------
 
@@ -373,11 +425,11 @@ class BrowserWorldObject:
 
     # -- internals ---------------------------------------------------------------
 
-    def _canonical(self, address: str) -> str:
+    def _canonical(self, address: str, actor_id: str = "") -> str:
         address = address.strip()
         if urllib.parse.urlsplit(address).scheme in ("http", "https"):
             return validate_web_url(address)
-        return canonical_local_uri(self._substrate, address)
+        return canonical_local_uri(self._substrate, address, actor_id)
 
     def _canonical_or_none(self, address: str) -> str | None:
         try:
@@ -396,7 +448,7 @@ class BrowserWorldObject:
 
     def _load_page(self, canonical: str) -> dict[str, Any]:
         if canonical.startswith("file:"):
-            return self._read_local(self._substrate.resolve_uri(canonical))
+            return self._read_local(self._substrate.resolve_uri(canonical, self._space_of))
         fetched = dict(self._fetch(canonical) or {})
         if not fetched.get("ok"):
             raise ValueError(f"fetch failed: {fetched.get('error') or 'unknown'} {fetched.get('detail') or ''}".strip())
@@ -408,27 +460,27 @@ class BrowserWorldObject:
 
     def _navigate(self, op: str, actor_id: str, address: str, args: dict[str, Any], *, new_tab: bool,
                   tab: dict[str, Any] | None = None, record_history: bool = True) -> WorldReceipt:
-        del actor_id
-        canonical = self._canonical(address)
+        canonical = self._canonical(address, self._space_of)
         doc = self._load_page(canonical)
         canonical = doc.get("final_url") or canonical
         now = self._clock()
         if new_tab:
-            tab = {"id": f"tab-{self._next_tab}", "url": canonical, "title": doc["title"]}
+            tab = {"id": f"tab-{self._next_tab}", "url": canonical, "title": doc["title"], "actor_id": actor_id}
             self._next_tab += 1
             self._tabs.append(tab)
         else:
             assert tab is not None
             tab["url"], tab["title"] = canonical, doc["title"]
-        self._active = tab["id"]
+        self._active[actor_id] = tab["id"]
         if record_history:
-            self._history = [*self._history, {"url": canonical, "title": doc["title"], "ts": now, "op": op}][-MAX_HISTORY:]
+            self._history = [*self._history, {"url": canonical, "title": doc["title"], "ts": now, "op": op,
+                                              "actor_id": actor_id}][-MAX_HISTORY:]
         excerpt = doc["text"][:TEXT_EXCERPT_CHARS]
         data: dict[str, Any] = {
             "browse_mode": SELF_BROWSE, "op": op, "action_key": f"{op}:{canonical}", "url": canonical,
             "canonical_uri": canonical,
             "title": doc["title"], "text_excerpt": excerpt, "text_chars": len(doc["text"]), "mime": doc["mime"],
-            "tab_id": tab["id"], "links": doc.get("links", [])[:50], "ts": now,
+            "tab_id": tab["id"], "links": doc.get("links", [])[:50], "ts": now, USED: [canonical],
         }
         if self._content_dir is not None and doc["text"]:
             path = self._content_dir / f"{_sha(canonical)}-{_sha(doc['text'], 8)}.txt"
@@ -439,9 +491,9 @@ class BrowserWorldObject:
         return self._receipt(ACTION, ok=True, outcome=f"page:{_sha(canonical + _sha(doc['text']), 8)}", changed=True,
                              artifacts=(canonical,), data=data, ts=now)
 
-    def _tab(self, tab_id: Any) -> dict[str, Any]:
-        wanted = tab_id or self._active
-        for tab in self._tabs:
+    def _tab(self, actor_id: str, tab_id: Any) -> dict[str, Any]:
+        wanted = tab_id or self._active.get(actor_id)
+        for tab in _own(self._tabs, actor_id):
             if tab["id"] == wanted:
                 return tab
         raise ValueError("no such tab" if tab_id else "no open tab")
@@ -460,7 +512,7 @@ class BrowserWorldObject:
                             artifacts=tuple(dict.fromkeys(artifacts)), error=error, data=dict(data or {}))
 
     def _state(self) -> dict[str, Any]:
-        return {"schema": SCHEMA, "tabs": self._tabs, "active_tab": self._active, "bookmarks": self._bookmarks,
+        return {"schema": SCHEMA, "tabs": self._tabs, "active_tabs": self._active, "bookmarks": self._bookmarks,
                 "history": self._history, "feeds": self._feeds, "next_tab": self._next_tab}
 
     def _state_hash(self) -> str:
@@ -476,11 +528,16 @@ class BrowserWorldObject:
         if raw.get("schema") != SCHEMA:
             raise ValueError(f"browser state must have schema {SCHEMA!r}")
         self._tabs = [dict(t) for t in raw.get("tabs", [])]
-        self._active = raw.get("active_tab")
+        self._active = dict(raw.get("active_tabs", {}))
         self._bookmarks = [dict(b) for b in raw.get("bookmarks", [])]
         self._history = [dict(h) for h in raw.get("history", [])]
         self._feeds = {str(k): dict(v) for k, v in raw.get("feeds", {}).items()}
         self._next_tab = int(raw.get("next_tab", len(self._tabs) + 1))
+
+
+def _own(items: Sequence[dict[str, Any]], actor_id: str) -> list[dict[str, Any]]:
+    """The items this actor made. One kept without its maker is nobody's."""
+    return [item for item in items if actor_id and item.get("actor_id") == actor_id]
 
 
 def _share_id(ev: WorldEvent, kind: str | None) -> tuple[str, str] | None:
