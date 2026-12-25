@@ -4877,7 +4877,9 @@ class Identity:
         else:
             checked = check_setting(section_name, key, value)
             if (section_name, key) == ("agent", "workspace_path") and str(checked).strip():
-                checked = str(self._validate_workspace_path(str(checked)))
+                workspace = self._validate_workspace_path(str(checked))
+                self._refuse_shared_workspace(workspace)
+                checked = str(workspace)
             section[key] = checked
         if not section:
             own.pop(section_name, None)
@@ -4935,7 +4937,7 @@ class Identity:
             if str(k).strip() and v is not None and str(v).strip() not in ("", "default")
         }
 
-    _RESERVED_IDENTITY_DIRS = frozenset({"memory", "sessions", "tree", "library", "usage", "calendar"})
+    _RESERVED_IDENTITY_DIRS = frozenset({"memory", "sessions", "tree", "library", "usage", "calendar", "world"})
 
     def _validate_workspace_path(self, raw: str) -> Path:
         text = str(raw or "").strip()
@@ -4970,6 +4972,21 @@ class Identity:
             ws.mkdir(parents=True, exist_ok=True)
         return ws
 
+    def _refuse_shared_workspace(self, workspace: Path) -> None:
+        """No two identities have the same workspace, nor one inside that of the other: its files are objects of the
+        identity's own world, and the worlds of two identities share nothing."""
+        for other_id in identities(self.root):
+            if other_id == self.id:
+                continue
+            try:
+                other = Identity(other_id, root=self.root, create=False).workspace_dir(create=False)
+            except (OSError, ValueError):
+                continue
+            if workspace == other:
+                raise ValueError(f"workspace folder {workspace} is already used by Ghost Bot {other_id!r}")
+            if workspace in other.parents or other in workspace.parents:
+                raise ValueError(f"workspace folder {workspace} overlaps {other}, which Ghost Bot {other_id!r} uses")
+
     def move_workspace(self, target_path: str | None, *, busy_chats=None) -> dict:
         """Physically move this identity's personal space folder to `target_path`
         (or back to the default `<identity>/workspace` when `target_path` is None/empty)
@@ -4982,15 +4999,7 @@ class Identity:
         old_ws = self.workspace_dir(create=False)
         clean = str(target_path or "").strip() or None
         new_ws = self._validate_workspace_path(clean) if clean else (self.directory / "workspace").resolve()
-        for other_id in identities(self.root):
-            if other_id == self.id:
-                continue
-            try:
-                other_ws = Identity(other_id, root=self.root, create=False).workspace_dir(create=False)
-            except (OSError, ValueError):
-                continue
-            if other_ws == new_ws:
-                raise ValueError(f"workspace folder {new_ws} is already used by Ghost Bot {other_id!r}")
+        self._refuse_shared_workspace(new_ws)
         moved_on_disk = False
         if old_ws != new_ws:
             if new_ws.exists() and not new_ws.is_dir():
