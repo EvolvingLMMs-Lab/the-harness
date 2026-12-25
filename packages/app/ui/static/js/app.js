@@ -38,6 +38,7 @@ import * as contextmenu from './contextmenu.js'
 import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
+import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from './workspaces.js'
 import * as plugins from './plugins.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
@@ -49,24 +50,27 @@ const EXPECT_MS = 4000
 const INITIAL_CHAT_LIMIT = 200
 
 const lastChats = perIdentity('identity.lastChat')
+const workspaceOrder = perIdentity('workspaces.order') // paths, as this window lists them
 const rememberIdentityChat = (identityId, chat) => { if (identityId && chat) lastChats.set(identityId, chat) }
 
 const app = window.harnessApp = {
-    identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [] }, chats: [], chat: 'main',
+    identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
     records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, waiting: {}, loaded: {}, problems: {},
-    hasMore: {}, loadingOlder: {}, stopping: {},
+    hasMore: {}, loadingOlder: {}, stopping: {}, commands: {}, opened: {},
     usage: {}, view: 'chat', section: null, values: {}, schema: {},
     expect: 0, workspaceStats: {},
 }
-// What the files, the changes and the terminal beside the conversation are of.
-app.pickedPlace = () => composer.pickedPlace(app)
-app.chatScope = () => { const place = app.pickedPlace(); return place ? { place } : { chat: 'main' } }
-app.pickProject = (place) => {
-    composer.pickPlace(app, place === app.pickedPlace() ? null : place)
-    app.workspaceStats = {}
+// `chat` is the conversation that is open, or the path of the workspace whose window is (workspaces.js).
+// The files, the changes and the terminal beside it are of that workspace, else of the agent's work directory.
+app.workspace = (path = app.chat) => app.workspaces.find((w) => w.workspace === path) || null
+app.workspaceName = (path) => (app.workspace(path) || {}).title || (path.startsWith('/App/terminal/') ? nameOf(path) : '')
+app.chatScope = () => (isWorkspace(app.chat) ? { workspace: app.chat } : { chat: 'main' })
+app.orderWorkspaces = (order) => {
+    workspaceOrder.set(app.identity.id, order)
+    app.workspaces = ordered(app.workspaces, order)
     sidebar.draw(app)
-    if (app.view === 'chat') { drawDiffBar(); composer.draw(app); statusbar.draw(app); panel.syncOpen(app) }
 }
+const windows = () => [...app.chats, ...app.workspaces.map((w) => ({ chat: w.workspace }))]
 const lastSseBusyAt = {}
 const navHistory = []
 let navIndex = -1
@@ -92,6 +96,7 @@ app.isStopping = (chat = app.chat) => app.busy(chat) && (Boolean(app.stopping[ch
 app.setStopping = (chat, on) => { if (on) app.stopping[chat] = true; else delete app.stopping[chat] }
 // The list's row of a conversation (the open one by default), or what its own record says of it.
 app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat)
+    || (isWorkspace(chat) ? { chat, kind: 'workspace', title: app.workspaceName(chat) || chat } : null)
     || { chat, kind: chat === 'main' ? 'main' : 'place', title: (app.meta[chat] || {}).title || chat }
 const row = () => app.row()
 
@@ -193,13 +198,14 @@ app.updateWorkspaceStats = (ws) => {
 function drawBar() {
     const c = row()
     const titleEl = $('.pg-bar .title')
-    if (titleEl) titleEl.textContent = sidebar.title(c)
+    const workspace = app.workspace()
+    if (titleEl) { titleEl.textContent = sidebar.title(c); titleEl.title = whereOf(workspace) }
     const s = $('.pg-bar .state'), busy = app.busy(app.chat) || c.busy
     const stopping = app.isStopping(app.chat)
     const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
     const { text, kind } = chatBarState({ paused: app.life.paused, state: app.life.state, problem: app.life.problem, stopping, busy, presence })
     s.className = kind ? `state ${kind}` : 'state'
-    s.textContent = text
+    s.textContent = [stateText(workspace), text].filter(Boolean).join(' · ')
     s.title = kind === 'presence' ? presence : [app.life.problem?.error, app.life.problem?.fix].filter(Boolean).join('\n')
 }
 function drawChat(opts = {}) {
@@ -343,6 +349,8 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
             else if (got.complete === true) app.hasMore[chat] = false
         } else {
             unseen = fresh.filter((r) => r.seq > lastSeq)
+            const again = new Map(fresh.filter((r) => r.seq <= lastSeq).map((r) => [r.seq, r])) // another state than before: it was sent
+            if (again.size) { app.records[chat] = (app.records[chat] || []).map((r) => again.get(r.seq) || r); addedRecords = true }
             if (unseen.length) {
                 app.records[chat] = [...(app.records[chat] || []), ...unseen]
                 app.last[chat] = unseen.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), lastSeq)
@@ -388,11 +396,50 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         if (!document.hidden) {
             const hit = app.chats.find((c) => c.chat === chat)
             if (hit && hit.unread) { hit.unread = 0; sidebar.draw(app) }
-            agent.opened(id, chat).finally(() => tick())
+            seen(id, chat).finally(() => tick())
         } else {
             tick()
         }
     }
+}
+
+// The person has seen what the open conversation has. The window of a workspace has only some messages of the main one: these are not
+// marked as read there, unless nothing else is new in it (`list`).
+const seen = (id, chat) => (isWorkspace(chat) ? Promise.resolve() : agent.opened(id, chat))
+
+// The commands of the workspace whose window is open, read again when one began or was over; and the output of those that are opened.
+const commandsAt = {}
+async function readCommands(path = app.chat) {
+    const id = app.identity.id, epoch = identityEpoch, stamp = commandsStamp(app.workspace(path))
+    if (!stamp || commandsAt[path] === stamp) return
+    commandsAt[path] = stamp
+    const got = await agent.workspace(id, path, { limit: 50 }, { signal: identitySignal() })
+    if (epoch !== identityEpoch) return
+    if (!got) { delete commandsAt[path]; return }
+    app.commands[path] = got.workspace.commands
+    if (app.view === 'chat' && app.chat === path) drawChat()
+    for (const number of Object.keys(app.opened[path] || {})) readOutput(path, Number(number))
+}
+async function readOutput(path, number) {
+    const epoch = identityEpoch, known = () => (app.opened[path] || {})[number]
+    const command = (app.commands[path] || []).find((one) => one.number === number)
+    if (!command || command.state === 'started' || !known() || known().output !== undefined) return
+    const got = await agent.workspace(app.identity.id, path, { number }, { signal: identitySignal() })
+    if (epoch !== identityEpoch || !known()) return
+    app.opened[path][number] = got ? got.command : { problem: (failed.get('/api/agent/workspaces') || {}).error || tt('无法加载输出', 'Could not load output') }
+    drawKeeping(number)
+}
+function toggleCommand(number) {
+    const path = app.chat, opened = app.opened[path] = app.opened[path] || {}
+    if (opened[number]) delete opened[number]
+    else { opened[number] = {}; readOutput(path, number) }
+    drawKeeping(number)
+}
+// Its row is drawn anew, and the keyboard stays on it.
+function drawKeeping(number) {
+    const row = `[data-command="${number}"]`, focused = document.activeElement?.closest?.(row)
+    drawChat()
+    if (focused) $(`${row} button`)?.focus({ preventScroll: true })
 }
 
 const STREAM_DRAW_MIN_MS = 40
@@ -536,15 +583,17 @@ async function openChat(chat) {
     settings.closeSettings(app)
     composer.show(app)
     const myEpoch = identityEpoch
+    if (prevChat !== chat) app.workspaceStats = {}
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
     if (app.identity && app.identity.moved) return
+    if (isWorkspace(chat)) readCommands(chat)
     if (pulling && pulling.epoch === myEpoch) await pulling.promise
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     await pull({ initial: true })
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { seen(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
@@ -630,19 +679,22 @@ app.exportChat = () => {
         identity: id,
         chat,
         fallbackTitle: meta && meta.title,
-        fetchHistory: (identity, chatId) => get('/api/agent/chat', { identity, chat: chatId, after: 0, all: 1 }),
+        fetchHistory: async (identity, chatId) => {
+            const got = await agent.chat(identity, chatId, 0, { all: 1 })
+            return got && isWorkspace(chatId) ? { ...got, meta: { title: meta.title } } : got
+        },
         lastError: () => failed.get('/api/agent/chat'),
         notify: toast,
         t: tt,
     })
 }
 app.showStatus = () => {
-    const m = composer.modelOf(app), place = (app.life.places || []).find((p) => p.id === app.pickedPlace()), home = app.life.workspace
+    const m = composer.modelOf(app), workspace = app.workspace(), home = app.life.workspace
     const rows = [
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
-        [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy('main') ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
+        [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
-        [tt('工作区', 'Workspace'), place ? (place.folder || place.title || place.id) : home ? home.path : tt('无项目', 'No project')],
+        [tt('工作区', 'Workspace'), workspace ? whereOf(workspace) : home ? home.path : '—'],
     ]
     const d = dialog(`<h5>${tt('状态', 'Status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`
@@ -661,14 +713,10 @@ app.showSide = () => {
     if (narrow()) root.classList.add('side-open')
     else if (root.classList.contains('side-hidden')) sideToggle()
 }
-app.openProjectFolder = () => composer.openFolder(app)
-app.openProjectSsh = () => composer.openSshProject(app)
-app.openSshFolder = (placeRow) => composer.openSshProject(app, {
-    initialHost: placeRow && (placeRow.target || placeRow.host),
-    initialPort: placeRow && placeRow.port ? Number(placeRow.port) : null,
-    initialPath: placeRow && placeRow.folder ? placeRow.folder : '~',
-    skipHostStep: true,
-})
+app.openWorkspaceFolder = (options) => composer.openFolder(app, options)
+app.openWorkspaceSsh = (options) => composer.openSsh(app, options)
+app.reconnectWorkspace = (workspace, options) => composer.reconnect(app, workspace, options)
+app.disconnectWorkspace = (workspace, options) => composer.disconnect(app, workspace, options)
 app.openSshAuthTerminal = (spec) => panel.openSshAuthTerminal(app, spec)
 async function find() {
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
@@ -688,7 +736,8 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, waiting: {}, loaded: {}, problems: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], chat: 'main', usage: {} })
+    Object.assign(app, { records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, waiting: {}, loaded: {}, problems: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], workspaces: [], commands: {}, opened: {}, chat: 'main', usage: {} })
+    for (const path of Object.keys(commandsAt)) delete commandsAt[path]
     navHistory.length = 0; navIndex = -1
     return identityEpoch
 }
@@ -759,7 +808,7 @@ async function useIdentity(id, { destination, tab } = {}) {
     const chatTask = openChat(savedChat)
     await Promise.all([listTask, chatTask])
     if (identityEpoch !== epoch || app.identity.id !== id || app.chat !== savedChat || savedChat === 'main') return
-    if (Array.isArray(app.chats) && app.chats.length > 0 && resolveRestoredChat(savedChat, app.chats) !== savedChat) {
+    if (Array.isArray(app.chats) && app.chats.length > 0 && resolveRestoredChat(savedChat, windows()) !== savedChat) {
         lastChats.set(id, null)
         await openChat('main')
     }
@@ -786,7 +835,7 @@ app.afterUnretire = async (id) => {
     if (app.section) {
         await settings.openFor(app, app.section, id)
     } else if (app.identity.id === id) {
-        const restored = resolveRestoredChat(lastChats.get(id), app.chats)
+        const restored = resolveRestoredChat(lastChats.get(id), windows())
         await openChat(restored)
     }
     if (!app.identity.moved) app.refresh()
@@ -838,11 +887,13 @@ async function list() {
     }
     const more = sidebar.query() // a search, beside the list itself
     const reqOpts = { signal: identitySignal() }
-    const [life, chats, extra] = await Promise.all([get('/api/agent/life', { identity: id }, reqOpts), agent.chats(id, {}, reqOpts), more ? agent.chats(id, more, reqOpts) : null])
+    const [life, chats, workspaces, extra] = await Promise.all([get('/api/agent/life', { identity: id }, reqOpts), agent.chats(id, {}, reqOpts),
+        agent.workspaces(id, reqOpts), more ? agent.chats(id, more, reqOpts) : null])
     if (app.identity.id !== id) return
     if (life) {
-        // SSE precedence guard: never let a stale 1.5s poll snapshot bounce the open chat's busy state
-        if (Date.now() - (lastSseBusyAt[app.chat] || 0) < 3000) {
+        // SSE precedence guard: never let a stale 1.5s poll snapshot bounce the open chat's busy state. What goes on for a workspace is
+        // not among what the life says.
+        if (isWorkspace(app.chat) || Date.now() - (lastSseBusyAt[app.chat] || 0) < 3000) {
             const wasBusyInLife = (app.life.busy || []).includes(app.chat)
             const nextBusy = Array.isArray(life.busy) ? life.busy.filter((c) => c !== app.chat) : []
             if (wasBusyInLife) nextBusy.push(app.chat)
@@ -859,10 +910,16 @@ async function list() {
         for (const c of (life.stopping || [])) {
             if (app.busy(c)) app.setStopping(c, true)
         }
-        const cur = app.identities.find((x) => x.id === id)
-        if (cur && Array.isArray(life.places)) cur.places_count = life.places.length
     }
     if (chats) app.chats = chats.chats || []
+    const was = app.workspace()
+    if (workspaces) app.workspaces = ordered(workspaces.workspaces, workspaceOrder.get(id))
+    if (was && app.workspace()?.state !== was.state) panel.render(app, { force: true })
+    if (app.view === 'chat' && isWorkspace(app.chat)) {
+        readCommands()
+        const { unread, last_unread_seq: last } = app.meta[app.chat] || {}
+        if (unread && !document.hidden && app.row('main').unread === unread) agent.opened(id, 'main', last)
+    }
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
     if (app.view === 'chat') drawChat()
@@ -1091,14 +1148,17 @@ function commands() {
             ? { title: tt(`重新启用 ${i.name || i.id}`, `Re-enable ${i.name || i.id}`), group: tt('伙伴', 'Partner'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
             : { title: i.name || i.id, group: tt('伙伴', 'Partner'), icon: 'user', also: i.id, run: () => app.shell?.openDirect(i.id) })),
         ...app.chats.map((c) => ({ title: sidebar.title(c), group: tt('对话', 'Chat'), also: c.chat, run: () => openChat(c.chat) })),
+        ...app.workspaces.map((w) => ({ title: w.title, group: tt('工作区', 'Workspace'), icon: w.place.ssh ? 'server' : 'folder', also: whereOf(w), run: () => openChat(w.workspace) })),
     ]
 }
 
 // ── actions and keys ──
 function actions() {
     on('chat-open', (n) => openChat(n.dataset.arg))
-    on('project-open-folder', () => composer.openFolder(app))
-    on('project-open-ssh', () => composer.openSshProject(app))
+    on('workspace-open-folder', () => app.openWorkspaceFolder())
+    on('workspace-open-ssh', () => app.openWorkspaceSsh())
+    on('workspace-connect', (n) => app.reconnectWorkspace(app.workspace(n.dataset.arg)))
+    on('command-toggle', (n) => toggleCommand(Number(n.dataset.arg)))
     on('agent-page-retry', () => app.shell?.refreshTab())
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
@@ -1262,7 +1322,7 @@ async function main() {
     follow()
     await tick()
     if (!userNavigated) {
-        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats)
+        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), windows())
         if (!chat && (!view || view === 'messages' || view === 'moments')) {
             app.chat = initialChat
             app.openSocial(view || 'messages')
@@ -1289,7 +1349,7 @@ async function main() {
                 const hit = app.chats.find((c) => c.chat === app.chat)
                 if (hit && hit.unread) {
                     hit.unread = 0; sidebar.draw(app)
-                    agent.opened(app.identity.id, app.chat).finally(() => tick())
+                    seen(app.identity.id, app.chat).finally(() => tick())
                 }
             }
             app.kick()

@@ -63,6 +63,7 @@ export function perIdentity(name) {
     }
 }
 
+// `chats`: those there are, the windows of the workspaces with them.
 export function resolveRestoredChat(savedChat, chats = null, { draftId = '__draft__' } = {}) {
     const candidate = typeof savedChat === 'string' ? savedChat.trim() : ''
     if (!candidate || candidate === draftId || candidate === 'main') return 'main'

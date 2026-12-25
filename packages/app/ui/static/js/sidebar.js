@@ -1,4 +1,4 @@
-// The left column of the workspace: the conversation with the agent, the connected project folders, and the
+// The left column of the workspace: the conversation with the agent, the workspaces, and the
 // conversations and groups on connected platforms, which are read here. After Hermes Desktop's session
 // list ("Sessions & profiles", the left sidebar): the search looks in titles and in what was said (the host does it).
 import { esc, tt, when } from './i18n.js'
@@ -7,83 +7,28 @@ import { $, $$, ic, on, menu, overlayHost, said, toast, loading, empty, problem,
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
+import { isRemote, moveBy, reorder, stateText, whereOf } from './workspaces.js'
 
 // Milliseconds after the last key before the host is asked to search.
 const SEARCH_MS = 200
 const DRAG_THRESHOLD = 5
-const PROJECT_KINDS = new Set(['folder', 'ssh'])
 
 let q = '' // what the search field holds
 let found = null // the host's answer for the search; null while it is read
 let searching = null
-let activeDrag = null // pointer-based project drag session
+let activeDrag = null // pointer-based drag session of a workspace
 let deferredDrawApp = null // redraw deferred until drag finishes
 let suppressNextClick = false
-let lastVisibleProjectIds = [] // current rendered visual order of projects in .pg-list
+let shownWorkspaces = [] // their paths, as they are drawn
 
-const DEFAULT_VIEW = { sortChats: 'updated', sortProjects: 'custom', filter: 'all' }
+const DEFAULT_VIEW = { sortChats: 'updated', sortWorkspaces: 'custom', filter: 'all' }
 const viewPrefs = () => ({ ...DEFAULT_VIEW, ...(prefs.get('side.view', {}) || {}) })
 function setViewPref(patch) {
     prefs.set('side.view', { ...viewPrefs(), ...patch })
 }
 const hasCustomView = () => { const v = viewPrefs(); return Object.keys(DEFAULT_VIEW).some((key) => v[key] !== DEFAULT_VIEW[key]) }
 
-// Reorder `draggedId` relative to `targetId` ('before' | 'after') within `visibleIds`,
-// then merge back into `allProjectIds` so filtered/hidden projects keep their original slots.
-// Returns null when the move is a no-op or invalid.
-export function reorderProjectIds(allProjectIds, visibleIds, draggedId, targetId, position = 'before') {
-    const all = Array.isArray(allProjectIds) ? [...allProjectIds] : []
-    const visible = Array.isArray(visibleIds) ? [...visibleIds] : []
-    if (!draggedId || !targetId || draggedId === targetId) return null
-    const fromIdx = visible.indexOf(draggedId)
-    const toIdx = visible.indexOf(targetId)
-    if (fromIdx < 0 || toIdx < 0) return null
-    const nextVisible = [...visible]
-    nextVisible.splice(fromIdx, 1)
-    let insertAt = nextVisible.indexOf(targetId)
-    if (position === 'after') insertAt += 1
-    nextVisible.splice(insertAt, 0, draggedId)
-    if (nextVisible.every((id, i) => id === visible[i])) return null
-    const visibleSet = new Set(visible)
-    let cursor = 0
-    const merged = all.map((id) => (visibleSet.has(id) ? nextVisible[cursor++] : id))
-    for (const id of nextVisible.slice(cursor)) {
-        if (!merged.includes(id)) merged.push(id)
-    }
-    return merged
-}
-
-export function moveProjectByDelta(allProjectIds, visibleIds, projectId, delta) {
-    const visible = Array.isArray(visibleIds) ? visibleIds : []
-    const idx = visible.indexOf(projectId)
-    if (idx < 0 || !delta) return null
-    const targetIdx = idx + delta
-    if (targetIdx < 0 || targetIdx >= visible.length) return null
-    return reorderProjectIds(allProjectIds, visible, projectId, visible[targetIdx], delta < 0 ? 'before' : 'after')
-}
-
-export function applyPlacesOrder(allPlaces, orderedProjectIds) {
-    const places = Array.isArray(allPlaces) ? allPlaces : []
-    const order = Array.isArray(orderedProjectIds) ? orderedProjectIds : []
-    const projectRows = places.filter((p) => p && PROJECT_KINDS.has(p.kind))
-    const byId = new Map(projectRows.map((p) => [p.id, p]))
-    const ordered = []
-    const seen = new Set()
-    for (const pid of order) {
-        if (byId.has(pid) && !seen.has(pid)) {
-            seen.add(pid)
-            ordered.push(byId.get(pid))
-        }
-    }
-    for (const p of projectRows) {
-        if (!seen.has(p.id)) ordered.push(p)
-    }
-    let idx = 0
-    return places.map((p) => (p && PROJECT_KINDS.has(p.kind) ? ordered[idx++] : p))
-}
-
 export const title = (c) => (c.kind === 'main' ? tt('主对话', 'Main') : c.title || c.chat)
-export const projectName = (p) => String(p.title || p.id || '').replace(/^(folder|ssh)\s*·\s*/i, '').trim()
 
 export function frameHtml() {
     return `<aside class="pg-side" aria-label="${tt('导航', 'Navigation')}">
@@ -95,7 +40,7 @@ export function frameHtml() {
     ${ic('search', tt('搜索对话', 'Search chats'), { act: 'chats-search', keys: keys.keysOf('search-chats'), cls: 'search-btn', attrs: 'aria-pressed="false"' })}
   </div>
   <input class="pg-find${q ? ' on' : ''}" type="search" value="${esc(q)}" placeholder="${tt('搜索标题和内容', 'Search titles and messages')}" aria-label="${tt('搜索对话', 'Search chats')}">
-  <nav class="pg-list" aria-label="${tt('项目与对话', 'Projects and conversations')}">${loading()}</nav>
+  <nav class="pg-list" aria-label="${tt('工作区与对话', 'Workspaces and conversations')}">${loading()}</nav>
   <div class="pg-foot"><div class="pg-upd" hidden></div></div>
 </aside>`
 }
@@ -115,34 +60,28 @@ export function mount(app) {
         searching = setTimeout(() => app.refreshList(), SEARCH_MS)
         draw(app)
     }
-    // the keyboard in the list: arrows move between conversations, Alt+arrows move a project
+    // the keyboard in the list: arrows move between its rows, Alt+arrows move a workspace
     list.addEventListener('keydown', (e) => {
-        const projHead = e.target.closest('.pg-proj-head')
-        if (projHead && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-            const proj = projHead.closest('.pg-proj')
-            const pid = proj && proj.dataset.project
-            if (pid) {
-                e.preventDefault()
-                reorderProjectStep(app, pid, e.key === 'ArrowUp' ? -1 : 1, { refocus: true })
-                return
-            }
-        }
-        const row = e.target.closest('.pg-row')
-        if (!row || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
-        const rows = $$('.pg-row', list)
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const step = { ArrowUp: -1, ArrowDown: 1 }[e.key]
+        if (!step || e.isComposing || e.ctrlKey || e.metaKey) return
+        const workspace = e.target.closest('.pg-ws')
+        if (e.altKey) {
+            if (!workspace) return
             e.preventDefault()
-            const next = rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]
-            if (next) next.querySelector('.pg-chat').focus()
+            moveWorkspace(app, workspace.dataset.workspace, step, { refocus: true })
+            return
         }
-    })
-    mountProjectDrag(list, app)
-    list.addEventListener('contextmenu', (e) => {
-        const projHead = e.target.closest('.pg-proj-head')
-        const proj = projHead && projHead.closest('.pg-proj')
-        if (!proj || !proj.dataset.project) return
+        const rows = $$('.pg-chat, .ws-tog', list), at = rows.indexOf(e.target.closest('.pg-chat, .ws-tog'))
+        if (at < 0) return
         e.preventDefault()
-        projectMenu(app, proj.dataset.project, projHead.querySelector('[data-act="project-menu"]'), { x: e.clientX, y: e.clientY })
+        rows[at + step]?.focus()
+    })
+    mountWorkspaceDrag(list, app)
+    list.addEventListener('contextmenu', (e) => {
+        const head = e.target.closest('.ws-head')
+        if (!head) return
+        e.preventDefault()
+        workspaceMenu(app, head.closest('.pg-ws').dataset.workspace, head.querySelector('[data-act="workspace-menu"]'), { x: e.clientX, y: e.clientY })
     })
 }
 export function actions(app) {
@@ -157,8 +96,7 @@ export function actions(app) {
         }
         await app.refreshList()
     })
-    on('project-pick', (n) => app.pickProject(n.dataset.arg))
-    on('project-menu', (n) => projectMenu(app, n.dataset.arg, n))
+    on('workspace-menu', (n) => workspaceMenu(app, n.dataset.arg, n))
 }
 
 const activeChatOf = (app) => (app.view === 'chat' && !app.section ? app.chat : null)
@@ -180,9 +118,9 @@ function filterMenu(app, anchor) {
         { label: tt('最近更新', 'Last Updated'), checked: v.sortChats === 'updated', run: pick({ sortChats: 'updated' }) },
         { label: tt('创建时间', 'Created'), checked: v.sortChats === 'created', run: pick({ sortChats: 'created' }) },
         { label: tt('标题名称', 'Title'), checked: v.sortChats === 'title', run: pick({ sortChats: 'title' }) },
-        { head: tt('项目排序', 'Sort Projects') },
-        { label: tt('默认顺序', 'Custom Order'), checked: v.sortProjects === 'custom', run: pick({ sortProjects: 'custom' }) },
-        { label: tt('名称排序', 'Name'), checked: v.sortProjects === 'name', run: pick({ sortProjects: 'name' }) },
+        { head: tt('工作区排序', 'Sort Workspaces') },
+        { label: tt('默认顺序', 'Custom Order'), checked: v.sortWorkspaces === 'custom', run: pick({ sortWorkspaces: 'custom' }) },
+        { label: tt('名称排序', 'Name'), checked: v.sortWorkspaces === 'name', run: pick({ sortWorkspaces: 'name' }) },
         { head: tt('筛选', 'Filter') },
         { label: tt('全部对话', 'All'), checked: v.filter === 'all', run: pick({ filter: 'all' }) },
         { label: tt('仅未读', 'Unread'), checked: v.filter === 'unread', run: pick({ filter: 'unread' }) },
@@ -209,52 +147,23 @@ function rowHtml(app, c, busy, extraCls = '') {
         + `<span class="chat-line"><span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button></div>`
 }
 
-async function commitProjectReorder(app, nextOrder, { refocusId = null } = {}) {
-    if (!nextOrder || !nextOrder.length) return false
-    const v = viewPrefs()
-    if (v.sortProjects !== 'custom') setViewPref({ sortProjects: 'custom' })
-    if (app.life && Array.isArray(app.life.places)) {
-        app.life.places = applyPlacesOrder(app.life.places, nextOrder)
-    }
-    draw(app)
-    if (refocusId) {
-        const list = $('.pg-list')
-        const btn = list && list.querySelector(`.pg-proj[data-project="${refocusId}"] .proj-tog`)
-        if (btn && typeof btn.focus === 'function') btn.focus()
-    }
-    const r = await agent.places(app.identity.id, { action: 'reorder', order: nextOrder })
-    if (!r.ok) {
-        said(r)
-        await app.refreshList()
-        return false
-    }
-    if (r.data && Array.isArray(r.data.places) && app.life) {
-        app.life.places = r.data.places
-        draw(app)
-    }
-    return true
+// Another order of the workspaces is one that was chosen by hand.
+function keepOrder(app, order) {
+    if (viewPrefs().sortWorkspaces !== 'custom') setViewPref({ sortWorkspaces: 'custom' })
+    app.orderWorkspaces(order)
+}
+// The order that a move changes: all of them, or as they are drawn when that is by name.
+const orderNow = (app) => (viewPrefs().sortWorkspaces === 'custom' ? app.workspaces.map((w) => w.workspace) : shownWorkspaces)
+
+function moveWorkspace(app, path, delta, { refocus = false } = {}) {
+    const next = moveBy(orderNow(app), shownWorkspaces, path, delta)
+    if (!next) return
+    keepOrder(app, next)
+    if (refocus) $$('.pg-ws', $('.pg-list')).find((el) => el.dataset.workspace === path)?.querySelector('.ws-tog').focus()
 }
 
-function currentAllProjectIds(app) {
-    const raw = (app.life && app.life.places) || []
-    return raw.filter((p) => p && PROJECT_KINDS.has(p.kind)).map((p) => p.id)
-}
-
-function reorderProjectStep(app, placeId, delta, { refocus = false } = {}) {
-    const visible = lastVisibleProjectIds.length ? lastVisibleProjectIds : currentAllProjectIds(app)
-    const allIds = viewPrefs().sortProjects === 'custom' ? currentAllProjectIds(app) : visible
-    const nextOrder = moveProjectByDelta(allIds, visible, placeId, delta)
-    if (!nextOrder) return
-    commitProjectReorder(app, nextOrder, { refocusId: refocus ? placeId : null })
-}
-
-function canReorderProjects(list) {
-    if (q) return false
-    return $$('.pg-proj[data-project]', list).length > 1
-}
-
-function mountProjectDrag(list, app) {
-    // Capture-phase click suppressor so releasing a drag never picks a project.
+function mountWorkspaceDrag(list, app) {
+    // Capture-phase click suppressor so releasing a drag never opens a workspace.
     list.addEventListener('click', (e) => {
         if (!suppressNextClick) return
         suppressNextClick = false
@@ -264,12 +173,12 @@ function mountProjectDrag(list, app) {
 
     list.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
-        if (e.target.closest('.proj-acts')) return
-        const head = e.target.closest('.pg-proj-head')
+        if (e.target.closest('.ws-acts')) return
+        const head = e.target.closest('.ws-head')
         if (!head) return
-        const sourceEl = head.closest('.pg-proj[data-project]')
-        if (!sourceEl || !canReorderProjects(list)) return
-        const draggedId = sourceEl.dataset.project
+        const sourceEl = head.closest('.pg-ws')
+        if (!sourceEl || q || $$('.pg-ws', list).length < 2) return
+        const draggedId = sourceEl.dataset.workspace
         if (!draggedId) return
 
         const headRect = head.getBoundingClientRect()
@@ -302,7 +211,7 @@ function mountProjectDrag(list, app) {
         }
 
         const updateDropTarget = (clientY) => {
-            const items = $$('.pg-proj[data-project]', list)
+            const items = $$('.pg-ws', list)
             if (items.length < 2) return
             let targetEl = null
             let pos = 'before'
@@ -319,10 +228,9 @@ function mountProjectDrag(list, app) {
                 targetEl = items[items.length - 1]
                 pos = 'after'
             }
-            const visible = items.map((el) => el.dataset.project)
-            const targetId = targetEl.dataset.project
-            const allIds = viewPrefs().sortProjects === 'custom' ? currentAllProjectIds(app) : visible
-            const preview = reorderProjectIds(allIds, visible, draggedId, targetId, pos)
+            const visible = items.map((el) => el.dataset.workspace)
+            const targetId = targetEl.dataset.workspace
+            const preview = reorder(orderNow(app), visible, draggedId, targetId, pos)
             if (!preview) {
                 state.dropTargetId = null
                 state.dropPos = null
@@ -360,19 +268,19 @@ function mountProjectDrag(list, app) {
             state.active = true
             activeDrag = state
             sourceEl.classList.add('is-dragging')
-            document.body.classList.add('proj-dragging')
+            document.body.classList.add('ws-dragging')
             const ghost = document.createElement('div')
-            ghost.className = 'pg-proj-ghost'
-            const tog = head.querySelector('.proj-tog')
+            ghost.className = 'ws-ghost'
+            const tog = head.querySelector('.ws-tog')
             const labelEl = tog && tog.querySelector('span')
-            const isSsh = !!(app.life && (app.life.places || []).find((p) => p.id === draggedId && p.kind === 'ssh'))
+            const isSsh = isRemote(app.workspace(draggedId))
             ghost.innerHTML = `${icon(isSsh ? 'server' : 'folder', 13)}<span>${esc(labelEl ? labelEl.textContent : draggedId)}</span>`
             ;(overlayHost() || document.body).appendChild(ghost)
             state.ghost = ghost
             positionGhost()
 
             const dropLine = document.createElement('div')
-            dropLine.className = 'pg-proj-drop-line'
+            dropLine.className = 'ws-drop-line'
             dropLine.hidden = true
             list.appendChild(dropLine)
             state.dropLine = dropLine
@@ -392,22 +300,21 @@ function mountProjectDrag(list, app) {
             state.active = false
             if (activeDrag === state) activeDrag = null
             sourceEl.classList.remove('is-dragging')
-            document.body.classList.remove('proj-dragging')
+            document.body.classList.remove('ws-dragging')
             if (state.ghost) state.ghost.remove()
             if (state.dropLine) state.dropLine.remove()
             if (wasActive) {
                 suppressNextClick = true
                 setTimeout(() => { suppressNextClick = false }, 0)
             }
-            const items = $$('.pg-proj[data-project]', list)
-            const visible = items.map((el) => el.dataset.project)
-            const allIds = viewPrefs().sortProjects === 'custom' ? currentAllProjectIds(app) : visible
+            const items = $$('.pg-ws', list)
+            const visible = items.map((el) => el.dataset.workspace)
             const nextOrder = (commit && wasActive && targetId && pos)
-                ? reorderProjectIds(allIds, visible, draggedId, targetId, pos)
+                ? reorder(orderNow(app), visible, draggedId, targetId, pos)
                 : null
             if (nextOrder) {
                 deferredDrawApp = null
-                commitProjectReorder(app, nextOrder)
+                keepOrder(app, nextOrder)
             } else if (deferredDrawApp) {
                 const pending = deferredDrawApp
                 deferredDrawApp = null
@@ -454,37 +361,33 @@ function mountProjectDrag(list, app) {
     })
 }
 
-function projectMenu(app, placeId, anchor, point) {
-    const p = (app.life.places || []).find((x) => x.id === placeId)
-    if (!p) return
-    const pathText = p.kind === 'ssh' ? `${p.target || p.host || ''}:${p.folder || '~'}` : (p.folder || '')
-    const visible = lastVisibleProjectIds.length ? lastVisibleProjectIds : currentAllProjectIds(app)
-    const idx = visible.indexOf(placeId)
-    const canMove = !q && visible.length > 1 && idx >= 0
+function workspaceMenu(app, path, anchor, point) {
+    const w = app.workspace(path)
+    if (!w) return
+    const { folder, ssh } = w.place, at = shownWorkspaces.indexOf(path)
+    const where = ssh ? `${ssh.target}:${ssh.folder}` : folder
     menu(anchor, [
-        ...(pathText ? [{ label: tt('复制路径', 'Copy path'), icon: 'copy', run: () => copy(pathText, tt('路径已复制', 'Path copied')) }] : []),
-        ...(p.kind === 'ssh' ? [{ label: tt('在此主机打开其他目录…', 'Open folder on this host…'), icon: 'folderPlus', run: () => app.openSshFolder && app.openSshFolder(p) }] : []),
-        ...(canMove ? [
+        { label: tt('复制路径', 'Copy path'), icon: 'copy', run: () => copy(where, tt('路径已复制', 'Path copied')) },
+        ...(ssh ? [{ label: tt('打开此主机的其他目录…', 'Open folder on this host…'), icon: 'folderPlus',
+            run: () => app.openWorkspaceSsh({ host: ssh.target, port: ssh.port, path: ssh.folder }) }] : []),
+        ...(shownWorkspaces.length > 1 ? [
             '-',
-            { label: tt('上移', 'Move up'), icon: 'up', keys: 'Alt+↑', disabled: idx === 0, run: () => reorderProjectStep(app, placeId, -1) },
-            { label: tt('下移', 'Move down'), icon: 'down', keys: 'Alt+↓', disabled: idx === visible.length - 1, run: () => reorderProjectStep(app, placeId, 1) },
+            { label: tt('上移', 'Move up'), icon: 'up', keys: 'Alt+↑', disabled: at === 0, run: () => moveWorkspace(app, path, -1) },
+            { label: tt('下移', 'Move down'), icon: 'down', keys: 'Alt+↓', disabled: at === shownWorkspaces.length - 1, run: () => moveWorkspace(app, path, 1) },
         ] : []),
         '-',
-        { label: tt('从项目列表移除', 'Remove project'), icon: 'trash', danger: true, run: async () => {
-            const r = await agent.places(app.identity.id, { action: 'disconnect', place: placeId })
-            if (!r.ok) return said(r)
-            await app.refreshList()
-        } },
-    ], { label: p.title || placeId, point })
+        w.state === 'connected' ? { label: tt('断开', 'Disconnect'), icon: 'close', run: () => app.disconnectWorkspace(w) }
+            : { label: tt('连接', 'Connect'), icon: 'retry', run: () => app.reconnectWorkspace(w) },
+    ], { label: w.title, point })
 }
 
-function projectHtml(app, p, draggable) {
-    const label = projectName(p), picked = app.pickedPlace() === p.id
-    const path = p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || '')
-    return `<div class="pg-proj${draggable ? ' can-drag' : ''}" data-project="${esc(p.id)}">`
-        + `<div class="pg-proj-head${picked ? ' on' : ''}" title="${esc(path)}">`
-        + `<button type="button" class="proj-tog" data-act="project-pick" data-arg="${esc(p.id)}" aria-pressed="${picked}">${icon(p.kind === 'ssh' ? 'server' : 'folder', 13)}<span>${esc(label)}</span></button>`
-        + `<span class="proj-acts">${ic('more', tt(`${label} 菜单`, `${label} menu`), { act: 'project-menu', cls: 'pa', attrs: `data-arg="${esc(p.id)}"` })}</span></div></div>`
+function workspaceHtml(app, w, draggable) {
+    const shown = w.workspace === activeChatOf(app), off = stateText(w)
+    const meta = w.running ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>` : off ? `<span class="chat-meta">${esc(off)}</span>` : ''
+    return `<div class="pg-ws${draggable ? ' can-drag' : ''}${off ? ' off' : ''}" data-workspace="${esc(w.workspace)}">`
+        + `<div class="ws-head${shown ? ' on' : ''}" title="${esc(`${w.title}\n${whereOf(w)}`)}">`
+        + `<button type="button" class="ws-tog" data-act="chat-open" data-arg="${esc(w.workspace)}"${shown ? ' aria-current="page"' : ''}>${icon(isRemote(w) ? 'server' : 'folder', 13)}<span>${esc(w.title)}</span>${meta}</button>`
+        + `<span class="ws-acts">${ic('more', tt(`${w.title} 菜单`, `${w.title} menu`), { act: 'workspace-menu', cls: 'pa', attrs: `data-arg="${esc(w.workspace)}"` })}</span></div></div>`
 }
 
 export function draw(app) {
@@ -505,9 +408,9 @@ export function draw(app) {
             : v.filter === 'busy' ? !!(c.busy || busy.has(c.chat)) : true)
         const byChoice = (a, b) => (v.sortChats === 'title' ? title(a).localeCompare(title(b))
             : v.sortChats === 'created' ? (b.created || 0) - (a.created || 0) : (b.updated || 0) - (a.updated || 0))
-        const projects = (app.life.places || []).filter((p) => PROJECT_KINDS.has(p.kind))
-        if (v.sortProjects === 'name') projects.sort((a, b) => projectName(a).localeCompare(projectName(b)))
-        lastVisibleProjectIds = projects.map((p) => p.id)
+        const workspaces = [...app.workspaces]
+        if (v.sortWorkspaces === 'name') workspaces.sort((a, b) => a.title.localeCompare(b.title))
+        shownWorkspaces = workspaces.map((w) => w.workspace)
         const others = app.chats.filter((c) => c.kind !== 'main')
         const shown = others.filter(matches).sort(byChoice)
         const bits = [
@@ -515,12 +418,12 @@ export function draw(app) {
             { created: tt('按创建', 'Created'), title: tt('按名称', 'A–Z') }[v.sortChats],
         ].filter(Boolean)
         html = app.chats.filter((c) => c.kind === 'main').map((c) => rowHtml(app, c, busy, 'main-row')).join('')
-            + `<div class="pg-sec"><span>${tt('项目', 'Projects')}</span>`
-            + `<span class="sec-acts">${ic('filter', tt('筛选与排序', 'Filter & Sort'), { act: 'chats-filter', cls: hasCustomView() ? 'filter-btn on' : 'filter-btn' })}${ic('server', tt('连接 SSH 远程项目', 'Connect SSH project'), { act: 'project-open-ssh' })}${ic('folderPlus', tt('打开本地文件夹', 'Open local folder'), { act: 'project-open-folder' })}</span></div>`
+            + `<div class="pg-sec"><span>${tt('工作区', 'Workspaces')}</span>`
+            + `<span class="sec-acts">${ic('filter', tt('筛选与排序', 'Filter & Sort'), { act: 'chats-filter', cls: hasCustomView() ? 'filter-btn on' : 'filter-btn' })}${ic('server', tt('连接 SSH', 'Connect SSH'), { act: 'workspace-open-ssh' })}${ic('folderPlus', tt('打开文件夹', 'Open folder'), { act: 'workspace-open-folder' })}</span></div>`
             + (bits.length ? `<div class="pg-filter-bar"><span>${esc(bits.join(' · '))}</span><button type="button" data-act="chats-filter-reset">${tt('重置', 'Reset')}</button></div>` : '')
-            + (projects.length ? projects.map((p) => projectHtml(app, p, projects.length > 1)).join('')
-                : `<button type="button" class="pg-proj-empty" data-act="project-open-folder">${icon('folderPlus', 13)}<span>${tt('打开文件夹…', 'Open folder…')}</span></button>`
-                + `<button type="button" class="pg-proj-empty" data-act="project-open-ssh">${icon('server', 13)}<span>${tt('连接 SSH 项目…', 'Connect SSH…')}</span></button>`)
+            + (workspaces.length ? workspaces.map((w) => workspaceHtml(app, w, workspaces.length > 1)).join('')
+                : `<button type="button" class="ws-empty" data-act="workspace-open-folder">${icon('folderPlus', 13)}<span>${tt('打开文件夹…', 'Open folder…')}</span></button>`
+                + `<button type="button" class="ws-empty" data-act="workspace-open-ssh">${icon('server', 13)}<span>${tt('连接 SSH…', 'Connect SSH…')}</span></button>`)
             + (others.length ? `<div class="pg-sec"><span>${tt('对话', 'Conversations')}</span></div>`
                 + (shown.length ? shown.map((c) => rowHtml(app, c, busy)).join('') : empty(tt('没有符合筛选条件的对话', 'No matching conversations'), '')) : '')
     }
@@ -529,10 +432,10 @@ export function draw(app) {
     } else if (list._html !== html) {
         // drawn again only when something changed, and the keyboard stays on the row/control it was on
         const at = document.activeElement && list.contains(document.activeElement) ? document.activeElement : null
-        const row = at && at.closest('.pg-row')
+        const row = at && at.closest('.pg-row, .pg-ws'), key = row && (row.dataset.chat || row.dataset.workspace)
         list._html = html; list.innerHTML = html
-        const same = row && $$('.pg-row', list).find((r) => r.dataset.chat === row.dataset.chat)
-        if (same) same.querySelector('.pg-chat').focus()
+        const same = row && $$('.pg-row, .pg-ws', list).find((r) => (r.dataset.chat || r.dataset.workspace) === key)
+        if (same) same.querySelector('.pg-chat, .ws-tog').focus()
     }
     const backBtn = $('.pg-top .nav-back'), fwdBtn = $('.pg-top .nav-fwd')
     if (backBtn) backBtn.disabled = !(app.canNavBack && app.canNavBack())

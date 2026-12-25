@@ -95,13 +95,14 @@ class AppUiPolishTests(TestCase):
             (project / name).write_bytes(content)
         secret = self.root / "secret.pdf"
         secret.write_bytes(pdf)
-        life = SimpleNamespace(places={"project": SimpleNamespace(row={"kind": "folder", "folder": str(project)})})
+        life = SimpleNamespace(world_terminal=SimpleNamespace(rows=lambda: [
+            {"workspace": "project", "place": {"folder": str(project)}, "title": "project", "state": "connected"}]))
         srv, port = _start_server(self.root / "runs", {"default": life})
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
 
         def request(path, **query):
-            return _http_get(port, "/api/app/place_file?" + urlencode({"place": "project", "path": path, **query}), token="")
+            return _http_get(port, "/api/app/place_file?" + urlencode({"workspace": "project", "path": path, **query}), token="")
 
         for name in ("report.PDF", "report.dat", "empty.pdf"):
             with self.subTest(name=name):

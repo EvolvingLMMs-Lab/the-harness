@@ -13,8 +13,8 @@ test('local media of messages is read through the host, in the scope of the conv
     const app = { identity: { id: 'neon' }, chat: 'main', chatScope: () => scope }
     hydrateLocalMedia(root, app)
     assert.match(attrs.get('src'), /^\/api\/app\/place_file\?identity=neon&chat=main&path=exports%2Fdemo\.mp4&raw=1/)
-    scope = { place: 'proj' }
+    scope = { workspace: '/App/terminal/x' }
     app.identity = { id: 'other' }
     hydrateLocalMedia(root, app)
-    assert.match(attrs.get('src'), /identity=other&place=proj/)
+    assert.match(attrs.get('src'), /identity=other&workspace=%2FApp%2Fterminal%2Fx/)
 })

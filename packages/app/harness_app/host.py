@@ -5,10 +5,8 @@ harness/extensions.py, and imports nothing of this package):
     api      /api/app/<name> beside the core's own /api/app/... routes:
                elsewhere  GET: the OpenClaw and Hermes agents on this computer; POST {kind}:
                           bring one over as a new identity (the agent package's take.py)
-               persona    an identity's persona files (IDENTITY.md, SOUL.md, USER.md, MEMORY.md);
-                          POST {identity, file, text} writes one
                skill      a skill's own files (SKILL.md and its program) for What it learned
-               place      what a place chat works in: its folder's changes (git diff) and files
+               place_...  the files of a workspace or of the work directory, and what changed there (git diff)
                about      the version, the identity's fingerprint and where its files are
                update     the desktop app's own update (update.py): what the page shows, and
                           the desktop shell's reports and the owner's Restart to update
@@ -240,28 +238,28 @@ def skill(server, body):
     return {"name": raw_name, "files": files}
 
 
-def _place_row(server, identity, place_id) -> dict:
-    places = getattr(_life(server, identity), "places", None) or {}
-    return getattr(places.get(place_id), "row", None) or {}
+def _workspace(server, identity, path) -> dict:
+    """What is known of the workspace of the agent's world at a path (`LifeTerminal.rows`). Empty if there is none, or it is disconnected."""
+    terminal = getattr(_life(server, identity), "world_terminal", None) if path else None
+    return next((row for row in (terminal.rows() if terminal else ()) if row["workspace"] == path and row["state"] == "connected"), {})
 
 
-def _place_folder(server, identity, chat, *, place_id=None):
-    """The folder of a connected place, or without one the personal space of the agent, for its main conversation."""
-    if place_id:
-        row = _place_row(server, identity, place_id)
-        folder = row.get("folder") if row.get("kind") == "folder" else None
+def _workspace_folder(server, identity, chat, *, workspace=None):
+    """The folder on this computer that a workspace stands for, or without one the work directory of the agent, for its main conversation."""
+    if workspace:
+        folder = _workspace(server, identity, workspace).get("place", {}).get("folder")
         return Path(folder) if folder and Path(folder).is_dir() else None
     if chat != "main" or (life := _life(server, identity)) is None:
         return None
     try:
-        workspace = life.identity.workspace_dir(create=True)
+        own = life.identity.workspace_dir(create=True)
     except (OSError, ValueError):
         return None
-    return workspace if workspace.is_dir() else None
+    return own if own.is_dir() else None
 
 
 def folders(server, body):
-    """GET {path}: the folders inside `path` on this computer, to choose a project from as an
+    """GET {path}: the folders inside `path` on this computer, to choose a workspace from as an
     editor's "Open Folder" lists them: {path, parent, folders: [{name, path, git}], roots}.
     Without `path`: the home folder. Hidden folders are left out; `git` says a repository
     starts there. `roots`: the home folder and, on Windows, the drives."""
@@ -376,7 +374,7 @@ def _safe_inside(root: Path, rel: str) -> Path:
     base = root.resolve()
     target = (base / str(rel or "").lstrip("/\\")).resolve()
     if target != base and base not in target.parents:
-        raise ValueError("path must stay inside the project folder")
+        raise ValueError("path must stay inside the folder")
     return target
 
 
@@ -427,9 +425,10 @@ def _git_status_map(folder: Path) -> dict[str, str]:
     return out
 
 
-def _place_ssh(server, identity, place_id) -> dict | None:
-    row = _place_row(server, identity, place_id)
-    return dict(row) if row.get("kind") == "ssh" else None
+def _workspace_ssh(server, identity, path) -> dict | None:
+    """The machine and the folder there that a workspace stands for, with its title; None if it is on this computer."""
+    row = _workspace(server, identity, path)
+    return {**row["place"]["ssh"], "title": row["title"]} if "ssh" in row.get("place", {}) else None
 
 
 def _ssh_client(ssh_row: dict):
@@ -481,11 +480,10 @@ def ssh_probe(server, body):
         row = _identity_row(server, _one(body, "identity"))
         life = _life(server, row["id"])
         if life is not None:
-            for pl in (getattr(life, "places", None) or {}).values():
-                if getattr(pl, "kind", None) == "ssh" and pl.row.get("target") == spec["target"]:
-                    f = str(pl.row.get("folder") or "").strip()
-                    if f and f not in recent:
-                        recent.append(f)
+            for known in life.world_terminal.rows():
+                machine = known["place"].get("ssh")
+                if machine and machine["target"] == spec["target"] and machine["folder"] not in recent:
+                    recent.append(machine["folder"])
     except Exception:
         pass
     return {"ok": True, "spec": spec, "recent_folders": recent, **info}
@@ -512,18 +510,18 @@ def ssh_browse(server, body):
 
 
 def place_tree(server, body):
-    """GET {identity, chat?, place?, path?}: lazy directory listing inside a project or SSH project."""
+    """GET {identity, chat?, workspace?, path?}: lazy directory listing inside a workspace, or the work directory."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
-    place_id = _one(body, "place") or None
-    ssh_row = _place_ssh(server, identity, place_id)
+    workspace = _one(body, "workspace") or None
+    ssh_row = _workspace_ssh(server, identity, workspace)
     if ssh_row is not None:
         rel = str(_one(body, "path") or "").strip().replace("\\", "/").strip("/")
         got = _ssh_call(ssh_row, "tree", {"root": ssh_row.get("folder", "~"), "path": rel}, timeout=15.0)
         title = ssh_row.get("title") or f"{got.get('folder') or '~'} @ {ssh_row.get('target')}"
         return {"folder": title, "root": f"ssh://{ssh_row.get('target')}:{got.get('root') or ssh_row.get('folder')}",
                 "path": got.get("path", rel), "entries": got.get("entries", []), "ssh": True}
-    root = _place_folder(server, identity, chat, place_id=place_id)
+    root = _workspace_folder(server, identity, chat, workspace=workspace)
     if root is None:
         return {"folder": None, "root": None, "path": "", "entries": []}
     rel = str(_one(body, "path") or "").strip().replace("\\", "/")
@@ -620,9 +618,9 @@ def _clean_local_ref(raw: str) -> tuple[str, bool]:
     return norm, is_abs
 
 
-def _authorized_local_roots(server, identity: str, chat: str | None, *, place_id: str | None = None):
+def _authorized_local_roots(server, identity: str, chat: str | None, *, workspace: str | None = None):
     """Return `(primary_root, secondary_roots)` where `secondary_roots` are `(kind, Path)` tuples."""
-    primary = _place_folder(server, identity, chat, place_id=place_id)
+    primary = _workspace_folder(server, identity, chat, workspace=workspace)
     life = _life(server, identity)
     seen = set()
     if primary is not None:
@@ -646,14 +644,13 @@ def _authorized_local_roots(server, identity: str, chat: str | None, *, place_id
 
     if life is not None and getattr(life, "identity", None) is not None:
         try:
-            _add("workspace", life.identity.workspace_dir(create=False))
+            _add("own", life.identity.workspace_dir(create=False))
         except (OSError, ValueError):
             pass
     if life is not None:
-        for pid, pobj in (getattr(life, "places", None) or {}).items():
-            row = getattr(pobj, "row", None) or {}
-            if row.get("kind") == "folder" and row.get("folder"):
-                _add(f"place:{pid}", Path(str(row["folder"])))
+        for row in life.world_terminal.rows() if hasattr(life, "world_terminal") else ():
+            if row["state"] == "connected" and "folder" in row["place"]:
+                _add("connected", Path(row["place"]["folder"]))
     return primary, secondary
 
 
@@ -661,7 +658,7 @@ _AMBIGUOUS_MATCH_LIMIT = 10
 
 
 class _AmbiguousFile(ValueError):
-    """A bare file reference matches several files inside the project root."""
+    """A bare file reference matches several files inside the root."""
 
     def __init__(self, raw_path: str, matches: list[str], truncated: bool):
         super().__init__(f"{len(matches)}{'+' if truncated else ''} files match {raw_path!r}")
@@ -734,7 +731,7 @@ def _try_file_in_root(root: Path, rel: str) -> tuple[Path, str] | None:
     return None
 
 
-def _resolve_place_file(server, identity: str, chat: str | None, place_id: str | None,
+def _resolve_place_file(server, identity: str, chat: str | None, workspace: str | None,
                         raw_path: str, *, base_dir: str | None = None) -> tuple[Path, Path, str]:
     """Resolve a user-clicked file reference strictly within authorized local roots.
 
@@ -750,7 +747,7 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             unq = unquote(base_cand)
             if unq != base_cand and "\x00" not in unq and not unq.replace("\\", "/").startswith("//"):
                 candidates.append(unq)
-    primary, secondary = _authorized_local_roots(server, identity, chat, place_id=place_id)
+    primary, secondary = _authorized_local_roots(server, identity, chat, workspace=workspace)
 
     if is_abs:
         for cand in candidates:
@@ -767,18 +764,18 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             for kind, root in secondary:
                 if resolved == root or root in resolved.parents:
                     rel_part = resolved.relative_to(root).as_posix()
-                    if kind == "workspace":
+                    if kind == "own":
                         return root, resolved, f"workspace/{rel_part}"
                     return root, resolved, f"{root.name}/{rel_part}"
             raise Problem(
-                f"file is outside connected project folders: {raw_path}",
+                f"file is outside the connected folders: {raw_path}",
                 "open with the system app",
-                code="outside_project",
+                code="outside_workspace",
             )
         raise ValueError(f"no file {raw_path!r}")
 
     if primary is None and not secondary:
-        raise ValueError("this chat has no project folder")
+        raise ValueError("no folder is connected here")
 
     clean_base = str(base_dir or "").strip().replace("\\", "/").strip("/")
     had_traversal_attempt = False
@@ -794,7 +791,7 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             if hit is not None:
                 return primary, hit[0], hit[1]
 
-    # 2. Direct project-root relative resolution (enforces strict containment against `..` escape)
+    # 2. Direct root-relative resolution (enforces strict containment against `..` escape)
     if primary is not None:
         for cand in candidates:
             rel_cand = cand.lstrip("/")
@@ -819,7 +816,7 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
                     return primary, hit[0], hit[1]
 
     if had_traversal_attempt:
-        raise ValueError("path must stay inside the project folder")
+        raise ValueError("path must stay inside the folder")
 
     # 3. Explicit `workspace/` -> identity workspace_dir
     for kind, root in secondary:
@@ -827,13 +824,13 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             rel_cand = cand.lstrip("/")
             if rel_cand.startswith("./"):
                 rel_cand = rel_cand[2:]
-            if kind == "workspace":
+            if kind == "own":
                 sub = rel_cand[len("workspace/"):] if rel_cand.startswith("workspace/") else rel_cand
                 hit = _try_file_in_root(root, sub)
                 if hit is not None:
                     return root, hit[0], f"workspace/{hit[1]}"
 
-    # 4. Bounded unique suffix match inside primary project root (several matches are listed if nothing else resolves)
+    # 4. Bounded unique suffix match inside the primary root (several matches are listed if nothing else resolves)
     ambiguous: list[Path] = []
     if primary is not None:
         for cand in candidates:
@@ -846,15 +843,15 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             if len(hits) > 1 and not ambiguous:
                 ambiguous = hits
 
-    # 5. Connected sibling local folder places (exact match first, then unique multi-segment suffix)
-    place_roots = [root for kind, root in secondary if kind.startswith("place:")]
-    if place_roots:
+    # 5. The other connected folders (exact match first, then unique multi-segment suffix)
+    other_roots = [root for kind, root in secondary if kind == "connected"]
+    if other_roots:
         for cand in candidates:
             rel_cand = cand.lstrip("/")
             if rel_cand.startswith("./"):
                 rel_cand = rel_cand[2:]
             direct_hits = []
-            for root in place_roots:
+            for root in other_roots:
                 hit = _try_file_in_root(root, rel_cand)
                 if hit is None:
                     root_prefix = root.name + "/"
@@ -871,7 +868,7 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
             if "/" not in rel_cand:
                 continue
             suffix_hits = []
-            for root in place_roots:
+            for root in other_roots:
                 matched = _unique_suffix_match(root, rel_cand)
                 if matched is not None:
                     suffix_hits.append((root, matched, f"{root.name}/{matched.relative_to(root.resolve()).as_posix()}"))
@@ -889,22 +886,22 @@ def _resolve_place_file(server, identity: str, chat: str | None, place_id: str |
 
 
 def place_file(server, body):
-    """GET {identity, chat?, place?, path, base_dir?, raw?}: inspect a project file, or get its bytes locally.
+    """GET {identity, chat?, workspace?, path, base_dir?, raw?}: inspect a file, or get its bytes locally.
 
-    A bare name that several project files end with returns `{ambiguous, query, matches, truncated}` instead.
+    A bare name that several files end with returns `{ambiguous, query, matches, truncated}` instead.
     """
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
-    place_id = _one(body, "place") or None
+    workspace = _one(body, "workspace") or None
     raw_input = str(_one(body, "path") or "").strip()
     if not raw_input:
         raise ValueError("path is required")
     base_dir = _one(body, "base_dir") or None
     raw_requested = str(_one(body, "raw") or "").lower() in ("1", "true")
-    ssh_row = _place_ssh(server, identity, place_id)
+    ssh_row = _workspace_ssh(server, identity, workspace)
     if ssh_row is not None:
         if raw_requested:
-            raise ValueError("raw files are only available in local projects")
+            raise ValueError("raw files are only available on this computer")
         rel = _strip_line_suffix(raw_input).replace("\\", "/").strip("/")
         if base_dir and not rel.startswith("/"):
             clean_base = str(base_dir).strip().replace("\\", "/").strip("/")
@@ -918,7 +915,7 @@ def place_file(server, body):
             got = {**got, "binary": True, "text": "", "lines": 0, "truncated": False, "language": ""}
         return {**got, "mime": mime, "full_path": f"ssh://{ssh_row.get('target')}:{got.get('full_path') or rel}", "ssh": True}
     try:
-        _matched_root, target, rel = _resolve_place_file(server, identity, chat, place_id, raw_input, base_dir=base_dir)
+        _matched_root, target, rel = _resolve_place_file(server, identity, chat, workspace, raw_input, base_dir=base_dir)
     except _AmbiguousFile as err:
         if raw_requested:
             raise
@@ -950,12 +947,12 @@ def _file_mime(path: str, name: str, pdf_signature: bool) -> str:
 
 
 def place_search(server, body):
-    """GET {identity, chat?, place?, q}: fuzzy path search inside a project (local or SSH) for @ mentions."""
+    """GET {identity, chat?, workspace?, q}: fuzzy path search inside a workspace (local or SSH) for @ mentions."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
-    place_id = _one(body, "place") or None
+    workspace = _one(body, "workspace") or None
     query = str(_one(body, "q") or "").strip().lower()
-    ssh_row = _place_ssh(server, identity, place_id)
+    ssh_row = _workspace_ssh(server, identity, workspace)
     if ssh_row is not None:
         title = str(ssh_row.get("title") or "").removeprefix("ssh · ").strip() or (
             f"{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
@@ -965,7 +962,7 @@ def place_search(server, body):
         except Exception:
             return {"folder": title, "matches": [], "ssh": True}
         return {"folder": got.get("folder") or title, "matches": got.get("matches", []), "ssh": True}
-    root = _place_folder(server, identity, chat, place_id=place_id)
+    root = _workspace_folder(server, identity, chat, workspace=workspace)
     if root is None:
         return {"folder": None, "matches": []}
     base = root.resolve()
@@ -1001,12 +998,12 @@ def place_search(server, body):
 
 
 def place_changes(server, body):
-    """GET {identity, chat?, place?}: structured per-file git diff (local or SSH).
-    POST {action: revert, identity, chat?, place?, path}: revert one file in the project/SSH repo."""
+    """GET {identity, chat?, workspace?}: structured per-file git diff (local or SSH).
+    POST {action: revert, identity, chat?, workspace?, path}: revert one file."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
-    place_id = _one(body, "place") or None
-    ssh_row = _place_ssh(server, identity, place_id)
+    workspace = _one(body, "workspace") or None
+    ssh_row = _workspace_ssh(server, identity, workspace)
     if ssh_row is not None:
         action = _one(body, "action")
         if action == "revert":
@@ -1017,7 +1014,7 @@ def place_changes(server, body):
         else:
             got = _ssh_call(ssh_row, "git_changes", {"root": ssh_row.get("folder", "~")}, timeout=15.0)
         return {**got, "ssh": True}
-    root = _place_folder(server, identity, chat, place_id=place_id)
+    root = _workspace_folder(server, identity, chat, workspace=workspace)
     if root is None:
         return {"folder": None, "branch": "", "files": []}
     action = _one(body, "action")
@@ -1106,16 +1103,18 @@ def terminal(server, body):
             ssh_cmd = harness_ssh.auth_terminal_cmd(spec["target"], spec.get("port"))
             label = f"ssh · {spec['target']}"
         elif not cwd:
+            workspace = _one(body, "workspace") or None
+            if workspace and not _workspace(server, _identity_row(server, _one(body, "identity"))["id"], workspace):
+                raise sdk.Problem("the workspace is disconnected", "connect it again", code="disconnected")
             try:
                 identity = _identity_row(server, _one(body, "identity"))["id"]
                 chat = _one(body, "chat") or None
-                place_id = _one(body, "place") or None
-                ssh_row = _place_ssh(server, identity, place_id)
+                ssh_row = _workspace_ssh(server, identity, workspace)
                 if ssh_row is not None:
                     ssh_cmd = harness_ssh.interactive_terminal_cmd(ssh_row)
                     label = f"ssh · {ssh_row.get('target')}"
                 else:
-                    folder = _place_folder(server, identity, chat, place_id=place_id)
+                    folder = _workspace_folder(server, identity, chat, workspace=workspace)
                     cwd = str(folder) if folder else None
             except Exception:
                 cwd = None
@@ -1166,7 +1165,7 @@ def _reveal_path(target: Path) -> None:
 
 
 def open_path(server, body):
-    """POST {path, reveal?, editor?, identity?, chat?, place?, base_dir?}: open or reveal a local path."""
+    """POST {path, reveal?, editor?, identity?, chat?, workspace?, base_dir?}: open or reveal a local path."""
     raw = str(_one(body, "path") or "").strip()
     if not raw or "\x00" in raw:
         raise ValueError("path is required")
@@ -1185,11 +1184,11 @@ def open_path(server, body):
     reveal = bool(_one(body, "reveal"))
     identity = _one(body, "identity")
     chat = _one(body, "chat") or None
-    place = _one(body, "place") or None
+    workspace = _one(body, "workspace") or None
     base_dir = _one(body, "base_dir") or None
     target = Path(path).expanduser()
     # A relative link in a chat or preview belongs to that context, even if a name matches in cwd.
-    scoped = reveal and identity and (chat or place or base_dir) and not target.is_absolute()
+    scoped = reveal and identity and (chat or workspace or base_dir) and not target.is_absolute()
     if not scoped:
         target = target.resolve()
         if not target.exists():
@@ -1201,7 +1200,7 @@ def open_path(server, body):
     if identity and (scoped or (not target.exists() and not Path(path).is_absolute())):
         try:
             id_val = _identity_row(server, identity)["id"]
-            _, target, _ = _resolve_place_file(server, id_val, chat, place, raw, base_dir=base_dir)
+            _, target, _ = _resolve_place_file(server, id_val, chat, workspace, raw, base_dir=base_dir)
         except Exception:
             if scoped:
                 raise
@@ -1249,20 +1248,20 @@ def pick_file(server, body):
     return dialogs.pick_file(initial=initial, title=title, extensions=extensions)
 
 
-def _resolve_preview_target(server, identity: str, chat: str | None, place_id: str | None,
+def _resolve_preview_target(server, identity: str, chat: str | None, workspace: str | None,
                             raw_path: str, *, require_dir: bool = False) -> tuple[Path, Path, str]:
     """Resolve a static preview target or service cwd strictly within authorized local roots.
 
     Returns `(authorized_root, target_path, canonical_rel_posix)` with zero symlink traversal.
     """
     norm, is_abs = _clean_local_ref(raw_path)
-    primary, secondary = _authorized_local_roots(server, identity, chat, place_id=place_id)
+    primary, secondary = _authorized_local_roots(server, identity, chat, workspace=workspace)
     roots: list[tuple[str, Path]] = []
     if primary is not None:
         roots.append(("primary", primary))
     roots.extend(secondary)
     if not roots:
-        raise ValueError("this chat has no local workspace or project folder")
+        raise ValueError("no local folder is connected here")
 
     def _matches_kind(p: Path) -> bool:
         return p.is_dir() if require_dir else p.exists()
@@ -1276,7 +1275,7 @@ def _resolve_preview_target(server, identity: str, chat: str | None, place_id: s
                 continue
             if _matches_kind(resolved):
                 rel_part = resolved.relative_to(root.resolve()).as_posix()
-                if kind == "workspace":
+                if kind == "own":
                     canon = f"workspace/{rel_part}" if rel_part != "." else "workspace"
                 elif kind == "primary":
                     canon = rel_part if rel_part != "." else "."
@@ -1310,7 +1309,7 @@ def _resolve_preview_target(server, identity: str, chat: str | None, place_id: s
             return ws_root, resolved, f"workspace/{rel_part}" if rel_part != "." else "workspace"
         raise ValueError(f"preview path not found: {raw_path}")
 
-    # 2. Primary folder (a project, or the personal workspace)
+    # 2. Primary folder (a workspace, or the work directory)
     if primary is not None:
         resolved = _preview._assert_inside_without_symlinks(primary, Path(rel_cand), label="preview path")
         if _matches_kind(resolved):
@@ -1319,7 +1318,7 @@ def _resolve_preview_target(server, identity: str, chat: str | None, place_id: s
 
     # 3. Identity personal workspace fallback
     for kind, root in secondary:
-        if kind == "workspace":
+        if kind == "own":
             resolved = _preview._assert_inside_without_symlinks(root, Path(rel_cand), label="preview path")
             if _matches_kind(resolved):
                 rel_part = resolved.relative_to(root.resolve()).as_posix()
@@ -1332,7 +1331,7 @@ def previews(server, body):
     """GET/POST /api/app/previews: manage host-owned persistent static mounts and local preview services."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or "main"
-    place_id = _one(body, "place") or None
+    workspace = _one(body, "workspace") or None
     action = str(_one(body, "action") or "list").strip().lower()
     mgr = _preview.manager_for(server)
 
@@ -1354,11 +1353,11 @@ def previews(server, body):
             raw_path = str(_one(body, "path") or "").strip()
             if not raw_path:
                 raise ValueError("path is required to mount a static preview")
-            auth_root, target, canon = _resolve_preview_target(server, identity, chat, place_id, raw_path)
+            auth_root, target, canon = _resolve_preview_target(server, identity, chat, workspace, raw_path)
             mount_root = None
             raw_root = str(_one(body, "root") or "").strip()
             if raw_root:
-                r_auth, mount_root, _ = _resolve_preview_target(server, identity, chat, place_id, raw_root, require_dir=True)
+                r_auth, mount_root, _ = _resolve_preview_target(server, identity, chat, workspace, raw_root, require_dir=True)
                 if r_auth != auth_root:
                     raise PermissionError("preview root and path must belong to the same authorized folder")
             row = mgr.mount_static(
@@ -1377,7 +1376,7 @@ def previews(server, body):
             if not command:
                 raise ValueError("command is required to start a managed preview service")
             raw_cwd = str(_one(body, "cwd") or ".").strip() or "."
-            auth_root, cwd_dir, _ = _resolve_preview_target(server, identity, chat, place_id, raw_cwd, require_dir=True)
+            auth_root, cwd_dir, _ = _resolve_preview_target(server, identity, chat, workspace, raw_cwd, require_dir=True)
             port_raw = _one(body, "port")
             port_val = int(port_raw) if port_raw not in (None, "") else None
             timeout_raw = _one(body, "ready_timeout")
@@ -1428,25 +1427,24 @@ RULES = ("AGENTS.md", "CLAUDE.md")
 
 
 def rules(server, body):
-    """GET {identity, place?}: the instruction files that the tasks started here read: the one of this computer and those of the connected project
-    folders. POST {scope: "global" | "project", file, text, place}: write one."""
+    """GET {identity, workspace?}: the instruction files that the tasks started here read: the one of this computer and those of the connected folders,
+    each `{scope, name, path, exists, text}`. POST {scope: "global" | "workspace", file, text, workspace}: write one."""
     row = _identity_row(server, _one(body, "identity"))
-    home, chosen = sdk.home(), _one(body, "place") or None
-    rows = {id: place.row for id, place in (getattr(_life(server, row["id"]), "places", None) or {}).items()
-            if place.kind == "folder" and Path(place.row.get("folder") or "").is_dir()}
-    projects = {id: Path(rows[id]["folder"]) for id in {Path(found["folder"]).resolve(): id for id, found in reversed(rows.items())}.values()}
-    projects = {id: projects[id] for id in rows if id in projects}  # a folder once, in the order they are connected
+    home, chosen = sdk.home(), _one(body, "workspace") or None
+    terminal = getattr(_life(server, row["id"]), "world_terminal", None)
+    folders = {one["workspace"]: (one["title"], Path(one["place"]["folder"])) for one in (terminal.rows() if terminal else ())
+               if one["state"] == "connected" and "folder" in one["place"] and Path(one["place"]["folder"]).is_dir()}
     if body.get("file") is not None and body.get("text") is not None:
         scope, name = str(body.get("scope") or ""), str(body["file"])
         if scope == "global" and name == "AGENTS.md":
             home.mkdir(parents=True, exist_ok=True)
             target = home / name
-        elif scope == "project" and name in RULES:
-            if chosen not in projects:
-                raise ValueError(f"unknown project place {chosen!r}")
-            target = projects[chosen] / name
+        elif scope == "workspace" and name in RULES:
+            if chosen not in folders:
+                raise ValueError(f"no connected folder {chosen!r}")
+            target = folders[chosen][1] / name
             if target.is_symlink():
-                raise ValueError(f"cannot write rule {name!r} outside project folder")
+                raise ValueError(f"cannot write rule {name!r} outside the folder")
         else:
             raise ValueError(f"cannot write rule {name!r} in scope {scope!r}")
         target.write_text(str(body["text"]), encoding="utf-8")
@@ -1456,12 +1454,10 @@ def rules(server, body):
         return {"scope": scope, "name": name, "path": str(path), "exists": path.is_file(), **more,
                 "text": path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""}
 
-    titles = {id: str(rows[id].get("title") or folder.name).removeprefix("folder · ") for id, folder in projects.items()}
-    given = {id: [entry("project", folder, name, place=id, place_title=titles[id]) for name in RULES] for id, folder in projects.items()}
-    return {"identity": row["id"], "project": projects[chosen].name if chosen in projects else None, "place": chosen if chosen in projects else None,
-            "place_title": titles.get(chosen), "files": [entry("global", home, "AGENTS.md"), *given.get(chosen, [])],
-            "projects": [{"place": id, "title": titles[id], "folder": str(folder), "active": id == chosen, "files": given[id]}
-                         for id, folder in sorted(projects.items(), key=lambda one: one[0] != chosen)]}
+    return {"identity": row["id"], "files": [entry("global", home, "AGENTS.md")],
+            "workspaces": [{"workspace": path, "title": title, "folder": str(folder), "active": path == chosen,
+                            "files": [entry("workspace", folder, name, workspace=path) for name in RULES]}
+                           for path, (title, folder) in sorted(folders.items(), key=lambda one: one[0] != chosen)]}
 
 
 api = {"moments": moments, "moment_media": moment_media, "artifact-preview": artifact_preview,

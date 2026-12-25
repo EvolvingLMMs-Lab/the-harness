@@ -12,6 +12,7 @@ import { perChat } from './prefs.js'
 import { renderFeed, fmtDur, isMessageRecord } from './chat.js'
 import { label } from './keys.js'
 import { hydrateLocalMedia } from './place_media.js'
+import { isWorkspace } from './workspaces.js'
 
 // Pixels from the bottom within which the chat counts as "at the latest".
 const NEAR = 48
@@ -192,6 +193,7 @@ export function mount(app) {
 const key = (app) => `${app.identity.id}/${app.chat}`
 
 function emptyState(app) {
+    if (isWorkspace(app.chat)) return `<div class="pg-empty start"><b>${tt('空', 'Empty')}</b></div>`
     const who = app.identity && app.identity.name && app.identity.name !== 'default' ? app.identity.name : ''
     return `<div class="pg-empty start"><b>${esc(who || tt('暂无消息', 'No messages'))}</b></div>`
 }
@@ -220,7 +222,7 @@ export function draw(app, { anchorPrepend = false } = {}) {
     const pending = (app.pending && app.pending[chat]) || []
     const busy = app.busy(chat)
     const stopping = typeof app.isStopping === 'function' ? app.isStopping(chat) : false
-    const own = chat === 'main'
+    const own = chat === 'main' || isWorkspace(chat)
     const waiting = app.waiting[chat] || []
     const ctx = {
         name: app.identity.name,
@@ -231,6 +233,8 @@ export function draw(app, { anchorPrepend = false } = {}) {
         live: app.live[chat],
         waiting,
         ...(own ? { state: app.life.state, problem: app.life.problem } : {}),
+        workspaceName: app.workspaceName,
+        ...(isWorkspace(chat) ? { commands: app.commands[chat], opened: app.opened[chat], more: app.hasMore[chat] } : {}),
         handoffUrls: (app.handoff && app.handoff[chat]) || null,
     }
     let html

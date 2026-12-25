@@ -66,8 +66,8 @@ class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
 
             with (
                 patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
-                patch.object(app_host, "_place_ssh", return_value=None),
-                patch.object(app_host, "_place_folder", return_value=proj),
+                patch.object(app_host, "_workspace_ssh", return_value=None),
+                patch.object(app_host, "_workspace_folder", return_value=proj),
                 patch.object(app_host, "_life", return_value=None),
             ):
                 # place() must not crash on broken symlink
@@ -107,8 +107,8 @@ class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
 
             with (
                 patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
-                patch.object(app_host, "_place_ssh", return_value=None),
-                patch.object(app_host, "_place_folder", return_value=proj),
+                patch.object(app_host, "_workspace_ssh", return_value=None),
+                patch.object(app_host, "_workspace_folder", return_value=proj),
                 patch.object(app_host, "_life", return_value=None),
                 patch.object(Path, "is_symlink", fake_is_symlink),
                 patch.object(Path, "stat", fake_stat),

@@ -26,7 +26,7 @@ for pkg in ("agent", "app"):
 
 from harness import settings  # noqa: E402
 from harness.runtime.safety import permissions  # noqa: E402
-from harness_agent.places import places as agent_places  # noqa: E402
+from harness.core.ssh import parse_ssh_config  # noqa: E402
 from harness_app import host as app_host, terminal  # noqa: E402
 
 
@@ -96,8 +96,8 @@ class WorkspaceFilesAndWorktreeTests(TestCase):
             app_host, "_agent", lambda name: (lambda server, body: self.rows) if name == "identities" else None
         )
         self.agent_patch.start()
-        places = {"proj": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(self.project)})}
-        life = SimpleNamespace(places=places)
+        row = {"workspace": "proj", "place": {"folder": str(self.project)}, "title": "repo", "state": "connected"}
+        life = SimpleNamespace(world_terminal=SimpleNamespace(rows=lambda: [row]))
         self.server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _id: life)})
 
     def tearDown(self):
@@ -110,72 +110,72 @@ class WorkspaceFilesAndWorktreeTests(TestCase):
         (self.project / "extra.txt").write_text("untracked\n", encoding="utf-8")
         (self.project / "blob.bin").write_bytes(b"\x00\x01\x02\x03")
 
-        tree = app_host.place_tree(self.server, {"identity": "default", "place": "proj", "path": ""})
+        tree = app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": ""})
         names = [e["name"] for e in tree["entries"]]
         self.assertIn("sub", names)
         self.assertIn("app.py", names)
         app_entry = next(e for e in tree["entries"] if e["name"] == "app.py")
         self.assertEqual(app_entry.get("status"), "M")
 
-        sub = app_host.place_tree(self.server, {"identity": "default", "place": "proj", "path": "sub"})
+        sub = app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": "sub"})
         self.assertEqual([e["path"] for e in sub["entries"]], ["sub/util.js"])
 
         # Path traversal rejected
         with self.assertRaises(ValueError):
-            app_host.place_tree(self.server, {"identity": "default", "place": "proj", "path": "../agents"})
+            app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": "../agents"})
         with self.assertRaises(ValueError):
-            app_host.place_file(self.server, {"identity": "default", "place": "proj", "path": "../agents/default"})
+            app_host.place_file(self.server, {"identity": "default", "workspace": "proj", "path": "../agents/default"})
 
         # Text and binary reads
-        py = app_host.place_file(self.server, {"identity": "default", "place": "proj", "path": "app.py"})
+        py = app_host.place_file(self.server, {"identity": "default", "workspace": "proj", "path": "app.py"})
         self.assertEqual(py["language"], "python")
         self.assertFalse(py["binary"])
         self.assertIn("hello", py["text"])
-        binf = app_host.place_file(self.server, {"identity": "default", "place": "proj", "path": "blob.bin"})
+        binf = app_host.place_file(self.server, {"identity": "default", "workspace": "proj", "path": "blob.bin"})
         self.assertTrue(binf["binary"])
 
         # Fuzzy @ search
-        found = app_host.place_search(self.server, {"identity": "default", "place": "proj", "q": "util"})
+        found = app_host.place_search(self.server, {"identity": "default", "workspace": "proj", "q": "util"})
         self.assertEqual([m["path"] for m in found["matches"]], ["sub/util.js"])
 
         # Directory git status propagation: purely untracked dir -> '??', modified dir -> 'M'
         (self.project / "untracked_dir").mkdir(exist_ok=True)
         (self.project / "untracked_dir" / "draft.md").write_text("hi\n", encoding="utf-8")
-        tree_after = app_host.place_tree(self.server, {"identity": "default", "place": "proj", "path": ""})
+        tree_after = app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": ""})
         by_name = {e["name"]: e for e in tree_after["entries"]}
         self.assertEqual(by_name["untracked_dir"].get("status"), "??")
         (self.project / "untracked_dir" / "draft.md").unlink()
         (self.project / "untracked_dir").rmdir()
 
         # Structured git changes + revert tracked & untracked
-        changes = app_host.place_changes(self.server, {"identity": "default", "place": "proj"})
+        changes = app_host.place_changes(self.server, {"identity": "default", "workspace": "proj"})
         paths = {f["path"]: f for f in changes["files"]}
         self.assertIn("app.py", paths)
         self.assertIn("extra.txt", paths)
         self.assertGreaterEqual(paths["app.py"]["added"], 1)
 
-        app_host.place_changes(self.server, {"identity": "default", "place": "proj", "action": "revert", "path": "app.py"})
+        app_host.place_changes(self.server, {"identity": "default", "workspace": "proj", "action": "revert", "path": "app.py"})
         self.assertIn("'hi'", (self.project / "app.py").read_text(encoding="utf-8"))
-        app_host.place_changes(self.server, {"identity": "default", "place": "proj", "action": "revert", "path": "extra.txt"})
+        app_host.place_changes(self.server, {"identity": "default", "workspace": "proj", "action": "revert", "path": "extra.txt"})
         self.assertFalse((self.project / "extra.txt").exists())
 
-    def test_rules_read_and_write_global_and_project(self):
+    def test_rules_read_and_write_global_and_workspace(self):
         fake_home = self.root / "home"
         with mock.patch.object(app_host.sdk, "home", lambda: fake_home, create=True):
-            got = app_host.rules(self.server, {"identity": "default", "place": "proj"})
-            scopes = {(f["scope"], f["name"]) for f in got["files"]}
+            got = app_host.rules(self.server, {"identity": "default", "workspace": "proj"})
+            scopes = {(f["scope"], f["name"]) for f in [*got["files"], *got["workspaces"][0]["files"]]}
             self.assertIn(("global", "AGENTS.md"), scopes)
-            self.assertIn(("project", "AGENTS.md"), scopes)
-            self.assertIn(("project", "CLAUDE.md"), scopes)
+            self.assertIn(("workspace", "AGENTS.md"), scopes)
+            self.assertIn(("workspace", "CLAUDE.md"), scopes)
             self.assertEqual(len(scopes), 3)
 
-            app_host.rules(self.server, {"identity": "default", "place": "proj", "scope": "global", "file": "AGENTS.md", "text": "Global rule\n"})
-            app_host.rules(self.server, {"identity": "default", "place": "proj", "scope": "project", "file": "AGENTS.md", "text": "Project rule\n"})
+            app_host.rules(self.server, {"identity": "default", "workspace": "proj", "scope": "global", "file": "AGENTS.md", "text": "Global rule\n"})
+            app_host.rules(self.server, {"identity": "default", "workspace": "proj", "scope": "workspace", "file": "AGENTS.md", "text": "Project rule\n"})
             self.assertEqual((fake_home / "AGENTS.md").read_text(encoding="utf-8"), "Global rule\n")
             self.assertEqual((self.project / "AGENTS.md").read_text(encoding="utf-8"), "Project rule\n")
 
             with self.assertRaises(ValueError):
-                app_host.rules(self.server, {"identity": "default", "place": "proj", "scope": "project", "file": "evil.py", "text": "x"})
+                app_host.rules(self.server, {"identity": "default", "workspace": "proj", "scope": "workspace", "file": "evil.py", "text": "x"})
 
 
 class BehaviorTreeAndStreamTests(TestCase):
@@ -233,7 +233,7 @@ class BehaviorTreeAndStreamTests(TestCase):
         t.join(timeout=2.0)
         self.assertIn("CONPTY_UNIT_PASS", app_terminal._decode_console(bytes(got), app_terminal._oem_encoding()))
 
-    def test_ssh_project_place_and_config_parser(self):
+    def test_ssh_config_parser(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         cfg = Path(tmp.name) / "ssh_config"
@@ -241,16 +241,5 @@ class BehaviorTreeAndStreamTests(TestCase):
             "# comment\nHost prod-gpu\n  HostName 10.2.3.4\n  User ubuntu\n  Port 2222\n\nHost *\n  ServerAliveInterval 60\n",
             encoding="utf-8",
         )
-        hosts = agent_places.ssh_config_hosts(cfg)
+        hosts = parse_ssh_config(cfg)
         self.assertEqual(hosts, [{"host": "prod-gpu", "hostname": "10.2.3.4", "user": "ubuntu", "port": 2222, "proxy_jump": "", "identity_file": ""}])
-
-        identity = SimpleNamespace(directory=Path(tmp.name))
-        row = agent_places.add(identity, "ssh", id="ssh-prod", host="ubuntu@10.2.3.4", port=2222, folder="/srv/app")
-        self.assertEqual(row["kind"], "ssh")
-        self.assertEqual(row["target"], "ubuntu@10.2.3.4")
-        self.assertEqual(row["port"], 2222)
-        self.assertEqual(row["folder"], "/srv/app")
-        opened = agent_places.open_place(row, lambda *_: None)
-        desc = opened.describe()
-        self.assertTrue(desc["ssh"])
-        self.assertEqual(desc["target"], "ubuntu@10.2.3.4")

@@ -16,7 +16,8 @@ import { REACTIONS, WAVE, isWave, isSticker, stickerFile, filePayload, pickExpre
 import { renderAttachments, isImageAttachment, attachmentUrl } from './attachments.js'
 import { groupReactions, toggleReaction, highlightMentionsHtml, matchMentionTrigger, mentionCandidates } from './commons.js'
 import { modelLabel } from './models.js'
-import { roomAccess, roomPeople, roomWorkspaces, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
+import { nameOf as workspaceName } from './workspaces.js'
+import { roomAccess, roomPeople, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
 import { historyDialog } from './talk_history.js'
 import { lifeState } from './chat-state.js'
 import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, seenAmong, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
@@ -181,13 +182,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         const reactions = !t.group ? '' : groupReactions(m.reactions).map(g => `<button class="tk-reaction${g.mine ? ' mine' : ''}" aria-pressed="${g.mine}" title="${esc(g.senders.map(senderName).join('、'))}" data-reaction="${esc(g.reaction)}">${esc(g.reaction)}${g.count > 1 ? ` ${g.count}` : ''}</button>`).join('')
         const stamp = m.time ? new Date(m.time * 1000).toLocaleString() : ''
         const moment = m.source_moment_id ? `<small class="tk-quote" data-source-moment="${esc(m.source_moment_id)}">${tt('来自朋友圈','From Moments')}${m.moment_excerpt ? ` · ${esc(m.moment_excerpt)}` : ''}</small>` : ''
+        const about = m.about?.startsWith('/App/terminal/') ? `<button data-tk="about" data-ref="${esc(m.about)}" class="msg-about">${icon('folder',12)}<span>${esc((t.id === app.identity.id && app.workspaceName(m.about)) || workspaceName(m.about))}</span></button>` : ''
         return `<div class="tk-entry${joined ? ' tk-joined' : ''}${picking ? ' tk-pickable' : ''}" ${at}${picking ? ` role="checkbox" tabindex="0" aria-checked="${checked}"` : ''}>
             ${head}
             <div class="tk-turn${m.mine ? ' tk-mine' : ''}">
               ${picking ? `<span class="tk-check">${checked ? icon('check',12) : ''}</span>` : ''}
               <span class="tk-author" data-sender="${esc(m.sender)}" title="${esc(stamp ? who + ' · ' + stamp : who)}">${av}</span>
               <div class="tk-content">${t.group && !m.mine && !joined ? `<small>${esc(who)}</small>` : ''}
-                ${moment}${quote}${body(m)}
+                ${about}${moment}${quote}${body(m)}
                 ${imagesHtml}${filesHtml}
                 ${sharedCard('message', m)}
                 ${reactions ? `<div class="tk-reactions">${reactions}</div>` : ''}
@@ -710,7 +712,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     function details() {
-        const t = current, bot = byId(t.id), workspace = t.access?.workspace
+        const t = current, bot = byId(t.id)
         const go = (command, glyph, name, value = '', attrs = '') => `<button type="button" class="tk-go" data-tk="${command}" ${attrs}>${icon(glyph,15)}<span>${name}</span><em>${esc(value)}</em></button>`
         const key = (command, glyph, name, on) => `<button type="button" data-tk="${command}"${on == null ? '' : ` aria-pressed="${!!on}"`}>${icon(glyph,16)}<span>${name}</span></button>`
         const kinds = (t.group ? [['link','link',tt('链接','Links')]]
@@ -729,7 +731,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
               <div><strong title="${esc(t.name)}">${esc(t.name)}</strong><small>${esc(about)}</small></div>
               ${rename ? btn('rename','edit',tt('重命名','Rename')) : ''}</div>
              <div class="tk-keys">${key('history','search',tt('搜索','Search'))}${key('mute','mute',tt('静音','Mute'),t.muted)}${key('pin','pin',tt('置顶','Pin'),t.pinned)}${t.group ? '' : key('workspace','folder',tt('工作区','Workspace'))}</div>`,
-            kinds + (t.group ? t.access?.can_manage ? go('bind','folder',tt('工作区','Workspace'),app.life?.places?.find(p => p.id === workspace)?.title || workspace || tt('未绑定','Not linked')) : ''
+            kinds + (t.group ? ''
                 : go('profile','user',tt('档案','Profile')) + go('invite','userPlus',tt('新建群聊','New group'))),
             t.group ? `<header><span>${tt('成员','Members')}</span>${canAdd(t.access) ? btn('invite','plus',tt('添加成员','Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
             deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
@@ -793,12 +795,6 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         showCurrent()
         return refresh()
     }
-    async function bind(t, workspace) {
-        try { await updateRoom(agent, t.id, 'set_room_workspace', workspace) }
-        catch (e) { report({ error:e.message }) }
-        load(t)
-    }
-
     async function expel(t, id) {
         const name = label(byId(id) || { id })
         if (!await confirm({ title:tt(`移出${name}？`,`Remove ${name}?`), yes:tt('移出','Remove'), danger:true })) return
@@ -905,13 +901,11 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             case 'invite':
                 if (!t.group) return newRoom([t.id])
                 return addMembersDialog(app,t.id,t.access,t.members,() => load(t))
-            case 'bind': return menu(b, roomWorkspaces(app.life?.places).map(w => ({
-                label:w.label, sub:w.sub, checked:w.value === (t.access.workspace || ''), run:() => bind(t,w.value),
-            })), { align:'end' })
             case 'delete-room': return removeRoom(t)
             case 'older': t.limit += 100; return load(t,null,true)
             case 'rename': return roomName(t)
             case 'workspace': return openWork(t.id,t.chat)
+            case 'about': return openWork(t.id,b.dataset.ref)
             case 'pin': return toggle(t,'pinned')
             case 'mute': return toggle(t,'muted')
             case 'send': return send()

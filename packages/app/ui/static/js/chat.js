@@ -1,10 +1,12 @@
 // A conversation as the page shows it: what was said, by whom and what became of it, the messages
-// that wait while the agent is stopped, and what it does now.
+// that wait while the agent is stopped, and what it does now. In the window of a workspace also the
+// commands that were executed there.
 import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
 import { lifeState } from './chat-state.js'
+import { isWorkspace } from './workspaces.js'
 
 const FILE_MENTION_RE = /(^|[^A-Za-z0-9._%+-])@file:([^\s@,;，。！？、）)》」』\]"']+)/g
 
@@ -78,19 +80,40 @@ function foot(r, state, copyName) {
     return `<div class="msg-foot">${r.time ? `<span>${esc(when(r.time))}</span>` : ''}${state}${acts}</div>`
 }
 
+// Which workspace a message is about, where the messages about others are too.
+function aboutHtml(r, ctx) {
+    const name = r.about && !isWorkspace(ctx.chat) && ctx.workspaceName?.(r.about)
+    return name ? `<button type="button" class="msg-about" data-act="chat-open" data-arg="${esc(r.about)}" title="${esc(name)}">${icon('folder', 12)}<span>${esc(name)}</span></button>` : ''
+}
+
 function mine(r, ctx, { attrs, waiting = false }) {
     const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
     const state = waiting ? `<span class="msg-unread-tag">${tt('等待中', 'Waiting')}</span>` : sentState(r)
     const cls = `pe say me${waiting ? ' unread' : ''}${r.text || filesHtml ? '' : ' media-only'}`
-    return `<div class="pe pe-user-wrap" ${attrs}>${imagesHtml}<div class="${cls}">`
+    return `<div class="pe pe-user-wrap" ${attrs}>${imagesHtml}<div class="${cls}">${aboutHtml(r, ctx)}`
         + `${r.text ? `<div class="tx">${renderUserText(r.text)}</div>` : ''}${filesHtml}${foot(r, state, tt('复制', 'Copy'))}</div></div>`
 }
 
 function said(r, ctx) {
     const who = r.event === 'reply' ? ctx.name : r.name || r.sender || ''
     const { imagesHtml, filesHtml } = renderAttachments(r.files || [], 'message', ctx)
-    return `<div class="pe say" data-seq="${r.seq}"><small>${esc(who)}</small>${imagesHtml}${r.text ? `<div class="md">${markdown(r.text)}</div>` : ''}${filesHtml}`
+    return `<div class="pe say" data-seq="${r.seq}"><small>${esc(who)}${aboutHtml(r, ctx)}</small>${imagesHtml}${r.text ? `<div class="md">${markdown(r.text)}</div>` : ''}${filesHtml}`
         + `${foot(r, sentState(r), tt('复制 Markdown', 'Copy Markdown'))}</div>`
+}
+
+// A command in the window of its workspace. `opened`: null while it is closed, else all that is known of it, or {} until that is read.
+export function commandRow(command, opened = null) {
+    const { number, state, exit_code: code, reason } = command
+    const failed = state === 'failed' || (state === 'ended' && code !== 0)
+    const name = state === 'started' ? tt('运行中', 'Running') : state === 'failed' ? tt('失败', 'Failed') : tt(`退出码 ${code}`, `Exit ${code}`)
+    const mark = state === 'started' ? '<span class="spin"></span>' : icon(failed ? 'alert' : 'check', 13)
+    const output = !opened || state === 'started' ? '' : opened.problem ? `<p class="c-failed">${esc(opened.problem)}</p>`
+        : opened.output === undefined ? '<p><span class="spin"></span></p>'
+            : opened.output ? `<pre tabindex="0">${esc(opened.output)}</pre>` : `<p>${tt('无输出', 'No output')}</p>`
+    return `<div class="pe cmdline${opened ? ' open' : ''}${failed ? ' failed' : ''}" data-command="${number}">`
+        + `<button type="button" data-act="command-toggle" data-arg="${number}" aria-expanded="${!!opened}" title="${esc(command.command)}">`
+        + `${icon('right', 12)}<code>${esc(command.command)}</code><span class="cmd-state">${mark}${name}</span><time>${esc(when(command.time))}</time></button>`
+        + (reason ? `<p class="c-failed">${esc(reason)}</p>` : '') + output + `</div>`
 }
 
 // Why it takes nothing now, or why its model failed the last time.
@@ -115,17 +138,23 @@ export function liveRow(live, { stopping = false } = {}) {
     return `<div class="pe think${stopping ? ' stopping' : ''}" role="status"><span class="spin"></span><span class="t">${esc(label)}</span>${timer}</div>`
 }
 
-// The rows of the open conversation, the earliest first. `ctx`: name, identity, chat, handoffUrls, busy, stopping, live, waiting, state, problem.
+// The rows of the open conversation, the earliest first. `ctx`: name, identity, chat, handoffUrls, busy, stopping, live, waiting, state, problem,
+// workspaceName (what a path is called); in the window of a workspace its commands, `opened` (by number: what `commandRow` takes) and
+// `more`: there are earlier messages, so the commands before the first of these are left out.
 export function renderFeed(records, ctx) {
-    const rows = []
-    for (const r of records) {
-        if (!isMessageRecord(r)) continue
+    const rows = [], shown = records.filter(isMessageRecord)
+    const from = ctx.more && shown.length ? shown[0].time : 0
+    const commands = (ctx.commands || []).filter((one) => one.time >= from)
+    const until = (time) => { while (commands.length && commands[0].time < time) { const one = commands.shift(); rows.push(commandRow(one, ctx.opened?.[one.number])) } }
+    for (const r of shown) {
+        until(r.time)
         if (r.event === 'user' && r.from_owner !== false) {
             rows.push(mine(r, ctx, { attrs: r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"` }))
         } else rows.push(said(r, ctx))
     }
+    until(Infinity)
     for (const m of ctx.waiting || []) {
-        rows.push(mine({ text: m.text, files: m.files, time: m.queued }, ctx, { attrs: `data-waiting="${esc(m.id || '')}"`, waiting: true }))
+        rows.push(mine({ text: m.text, files: m.files, time: m.queued, about: m.about }, ctx, { attrs: `data-waiting="${esc(m.id || '')}"`, waiting: true }))
     }
     if (ctx.busy) rows.push(liveRow(ctx.live, ctx))
     const why = stateCard(ctx)

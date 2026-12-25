@@ -91,14 +91,11 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
             directory=root / "agent_dir",
             workspace_dir=lambda create=False: ws,
         )
-        places = {
-            "p-main": SimpleNamespace(row={"kind": "folder", "folder": str(project)}),
-            "p-home": SimpleNamespace(row={"kind": "folder", "folder": str(sibling)}),
-            "p-commons": SimpleNamespace(row={"kind": "space", "title": "Commons"}),
-        }
+        rows = [{"workspace": name, "place": {"folder": str(folder)}, "title": name, "state": "connected"}
+                for name, folder in (("p-main", project), ("p-home", sibling))]
         life = SimpleNamespace(
             identity=ident_obj,
-            places=places,
+            world_terminal=SimpleNamespace(rows=lambda: rows),
         )
         srv = SimpleNamespace(background={})
         return {
@@ -123,56 +120,56 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
                 mock.patch.object(app_host, "_life", return_value=env["life"]),
             ):
                 # 1. Direct relative + line suffix + URL-encoded space
-                r1 = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "./src/pkg/app.py:42"})
+                r1 = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "./src/pkg/app.py:42"})
                 self.assertEqual(r1["path"], "src/pkg/app.py")
-                r1b = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "docs/my%20guide.md#L1-L2"})
+                r1b = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "docs/my%20guide.md#L1-L2"})
                 self.assertEqual(r1b["path"], "docs/my guide.md")
 
                 # 2. Doc-relative resolution via base_dir (`../AGENTS.md` from `docs/TESTING.md`)
-                r2 = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "../AGENTS.md", "base_dir": "docs"})
+                r2 = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "../AGENTS.md", "base_dir": "docs"})
                 self.assertEqual(r2["path"], "AGENTS.md")
 
                 # 3. Stripped root folder name prefix (`my-repo/src/pkg/app.py`)
-                r3 = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "my-repo/src/pkg/app.py"})
+                r3 = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "my-repo/src/pkg/app.py"})
                 self.assertEqual(r3["path"], "src/pkg/app.py")
 
                 # 4. Identity workspace & the workspace without a project
-                r4 = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "workspace/notes/memo.md"})
+                r4 = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "workspace/notes/memo.md"})
                 self.assertEqual(r4["path"], "workspace/notes/memo.md")
                 r4b = app_host.place_file(srv, {"identity": "neon", "path": "notes/memo.md"})
                 self.assertEqual(r4b["path"], "workspace/notes/memo.md")
 
                 # 5. Bounded unique suffix match inside project; ambiguous matches are listed, not opened
-                r6 = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "pieces/cover/cover.js"})
+                r6 = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "pieces/cover/cover.js"})
                 self.assertEqual(r6["path"], "nested/pieces/cover/cover.js")
-                r6b = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "dup.txt"})
+                r6b = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "dup.txt"})
                 self.assertEqual(r6b["matches"], ["a/dup.txt", "b/dup.txt"])
 
-                # 6. Connected sibling folder place (collision-free prefix!)
+                # 6. Connected sibling folder (collision-free prefix!)
                 r7 = app_host.place_file(
                     srv,
-                    {"identity": "neon", "place": "p-main", "path": "building-autonomous-agents/pieces/cover/hero.js"},
+                    {"identity": "neon", "workspace": "p-main", "path": "building-autonomous-agents/pieces/cover/hero.js"},
                 )
                 self.assertEqual(r7["path"], "homepage/building-autonomous-agents/pieces/cover/hero.js")
                 # Re-fetching with canonical prefixed path resolves sibling README without colliding with primary
                 abs_sib = (env["sibling"] / "README.md").resolve()
-                r7b = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": abs_sib.as_uri() + "#L1"})
+                r7b = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": abs_sib.as_uri() + "#L1"})
                 self.assertEqual(r7b["path"], "homepage/README.md")
                 self.assertIn("Homepage", r7b["text"])
-                r7c = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": r7b["path"]})
+                r7c = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": r7b["path"]})
                 self.assertIn("Homepage", r7c["text"])
 
-                # 7. Absolute path outside all connected roots raises Problem(code="outside_project") without leaking content
+                # 7. Absolute path outside all connected roots raises Problem(code="outside_workspace") without leaking content
                 with self.assertRaises(Problem) as ctx:
-                    app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": str(env["outside"])})
-                self.assertEqual(ctx.exception.code, "outside_project")
+                    app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": str(env["outside"])})
+                self.assertEqual(ctx.exception.code, "outside_workspace")
 
                 # 8. Strict traversal & network/UNC/NUL rejection
                 for bad in ("../../outside_secret.txt", "//server/share/a.txt", "file://server/share/a.txt", "/%2fserver/a.txt", "a\x00b.txt"):
                     with self.assertRaises(ValueError, msg=f"expected rejection for {bad!r}"):
-                        app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": bad})
+                        app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": bad})
                 with self.assertRaises(ValueError):
-                    app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "../../outside_secret.txt", "base_dir": "docs"})
+                    app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "../../outside_secret.txt", "base_dir": "docs"})
 
     def test_ambiguous_bare_filename_lists_project_matches_inside_the_root(self):
         from harness_app import host as app_host
@@ -198,7 +195,7 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
                 mock.patch.object(app_host, "_identity_row", return_value=env["identity_row"]),
                 mock.patch.object(app_host, "_life", return_value=env["life"]),
             ):
-                got = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "architecture.md"})
+                got = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "architecture.md"})
                 self.assertEqual(got, {
                     "ambiguous": True,
                     "query": "architecture.md",
@@ -206,21 +203,21 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
                     "truncated": False,
                 })
                 # A longer suffix that is unique still opens the file directly
-                one = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "zh-cn/contribute/architecture.md"})
+                one = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "zh-cn/contribute/architecture.md"})
                 self.assertEqual(one["path"], "docs/zh-cn/contribute/architecture.md")
                 # A file at the exact path wins over suffix matches
                 (project / "architecture.md").write_text("# Root\n", encoding="utf-8")
-                root_hit = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "architecture.md"})
+                root_hit = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "architecture.md"})
                 self.assertEqual(root_hit["path"], "architecture.md")
                 # The list is bounded
-                many = app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "notes.txt"})
+                many = app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "notes.txt"})
                 self.assertEqual(len(many["matches"]), 10)
                 self.assertTrue(many["truncated"])
                 # Raw bytes need one file, and zero matches still report the missing file
                 with self.assertRaises(ValueError):
-                    app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "dup.txt", "raw": "1"})
+                    app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "dup.txt", "raw": "1"})
                 with self.assertRaisesRegex(ValueError, "no file 'missing.md'"):
-                    app_host.place_file(srv, {"identity": "neon", "place": "p-main", "path": "missing.md"})
+                    app_host.place_file(srv, {"identity": "neon", "workspace": "p-main", "path": "missing.md"})
 
 
 if __name__ == "__main__":

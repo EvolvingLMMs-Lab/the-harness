@@ -79,22 +79,22 @@ class AppHostTests(TestCase):
             os.environ.pop("HARNESS_APP_SHELL", None)
             self.assertEqual(shell.find(), exe)
 
-    def test_a_folder_place_shows_its_changes_and_files_and_a_space_shows_none(self):
+    def test_a_workspace_shows_its_changes_and_files_and_a_disconnected_one_shows_none(self):
         project = self.root / "project"
         project.mkdir()
         (project / "parser.py").write_text("def parse(text):\n    raise ValueError\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
             subprocess.run(["git", "-C", str(project), *args], check=True, capture_output=True)
         (project / "parser.py").write_text("def parse(text):\n    return []\n", encoding="utf-8")
-        places = {"project": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(project)}),
-                  "qq": SimpleNamespace(kind="space", row={"kind": "space", "address": "ws://x"}, folder=str(self.identity))}
-        life = SimpleNamespace(places=places)
+        rows = [{"workspace": f"/App/terminal/{state}", "place": {"folder": str(project)}, "title": "parser", "state": state}
+                for state in ("connected", "disconnected")]
+        life = SimpleNamespace(world_terminal=SimpleNamespace(rows=lambda: rows))
         server = server_with([], {"default": life})
-        changed = host.place_changes(server, {"identity": "default", "place": "project"})
+        changed = host.place_changes(server, {"identity": "default", "workspace": "/App/terminal/connected"})
         self.assertEqual(changed["folder"], "project")
         self.assertIn("+    return []", changed["files"][0]["diff"])
-        self.assertEqual([f["name"] for f in host.place_tree(server, {"identity": "default", "place": "project"})["entries"]], ["parser.py"])
-        self.assertIsNone(host.place_tree(server, {"identity": "default", "place": "qq"})["folder"])
+        self.assertEqual([f["name"] for f in host.place_tree(server, {"identity": "default", "workspace": "/App/terminal/connected"})["entries"]], ["parser.py"])
+        self.assertIsNone(host.place_tree(server, {"identity": "default", "workspace": "/App/terminal/disconnected"})["folder"])
 
     def test_harness_app_prints_the_address_and_opens_no_browser(self):
         fake = SimpleNamespace(page=lambda: "http://127.0.0.1:8780/?token=key")

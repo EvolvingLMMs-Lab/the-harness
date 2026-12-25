@@ -744,7 +744,7 @@ function renderRoomBarHtml(curRoom, msgCount) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
-          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员与工作区', 'Members & workspace'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
+          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员', 'Members'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
           ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
 

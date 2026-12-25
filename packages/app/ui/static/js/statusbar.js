@@ -1,11 +1,11 @@
-// The row under the composer: the place it is to work in (drawn by composer.js) with its git
+// The row under the composer: the workspace whose window is open (drawn by composer.js) with its git
 // branch, and what was spent today.
 import { esc, tt, usd } from './i18n.js'
 import { $ } from './ui.js'
 import { icon } from './icons.js'
 
 export const frameHtml = () => `<div class="pg-status" aria-label="${tt('工作区与状态', 'Workspace and status')}">`
-    + `<button type="button" class="pick where" data-act="where-pick" data-tip="${tt('项目', 'Project')}"></button>`
+    + `<button type="button" class="pick where" data-act="where-pick" data-tip="${tt('工作区', 'Workspace')}"></button>`
     + `<span class="pg-status-meta" role="status"></span></div>`
 
 export function draw(app) {

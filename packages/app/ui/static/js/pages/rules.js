@@ -1,5 +1,5 @@
 // Settings › Rules (Global): the global ~/.harness/AGENTS.md, the AGENTS.md / CLAUDE.md of the connected
-// projects, and which instruction files are read (instructions.*).
+// folders, and which instruction files are read (instructions.*).
 import { esc, tt } from '../i18n.js'
 import { post, failed } from '../api.js'
 import { empty, problem, toast, said } from '../ui.js'
@@ -10,7 +10,7 @@ import { ruleKey, collectRuleGroups } from '../rules_logic.js'
 export const identity = false
 export const split = true
 
-let selectedRule = null // "global:AGENTS.md" or "project:<place>:<name>"
+let selectedRule = null // "global:AGENTS.md" or "workspace:<path>:<name>"
 let lastData = null
 
 const chatScope = (app) => (app.chatScope ? app.chatScope() : {})
@@ -23,7 +23,7 @@ function groupedRules(got) {
     return collectRuleGroups(got, {
         labels: {
             global: tt('本机', 'Global'),
-            project: tt('项目', 'Project'),
+            workspace: tt('工作区', 'Workspace'),
         },
     })
 }
@@ -130,7 +130,7 @@ export function wire(ctx, pane) {
             const r = await post('/api/app/rules', {
                 identity: identId,
                 ...scopeParams,
-                ...(cur.place ? { place: cur.place } : {}),
+                ...(cur.workspace ? { workspace: cur.workspace } : {}),
                 scope: cur.scope,
                 file: cur.name,
                 text: ta.value,

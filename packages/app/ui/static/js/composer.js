@@ -6,7 +6,8 @@
 //     of the next message;
 //   - the model picker beside the input changes the model the agent uses; signed-in agents,
 //     keys and local models are one list. Settings › Model changes the default.
-// Only the conversation with the agent is written in; those on connected platforms are read.
+// The conversation with the agent is written in, and the windows of the workspaces, where it is about these; the conversations
+// on connected platforms are read.
 import { esc, tt } from './i18n.js'
 import { get, post, failed, agent } from './api.js'
 import { $, ic, toast, said, menu, closeMenu, dialog, closeDialog } from './ui.js'
@@ -18,7 +19,7 @@ import { label } from './keys.js'
 import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
-import { projectName } from './sidebar.js'
+import { at, isRemote, isWorkspace, nameOf, whereOf } from './workspaces.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment]}
@@ -85,7 +86,7 @@ const SLASH = [
     ['stop', 'stop', '停止', 'Stop', 'cancel 停止'],
     ['model', 'model', '模型', 'Model', 'models 模型'],
     ['effort', 'sliders', '思考强度', 'Reasoning effort', 'effort 思考 强度', '[level]'],
-    ['project', 'folder', '项目', 'Project', 'where 项目'],
+    ['workspace', 'folder', '工作区', 'Workspace', 'where 工作区'],
     ['diff', 'changes', '改动', 'Changes', 'diff 改动'],
     ['usage', 'sliders', '用量', 'Usage', 'cost stats 费用'],
     ['status', 'overview', '状态', 'Status', 'status 状态'],
@@ -109,7 +110,7 @@ async function runSlashAction(app, name, arg = '') {
         tree: () => app.openCustomizations('tree'), memory: () => app.openCustomizations('memory'), calendar: () => app.openCalendar(),
         export: () => app.exportChat(), copy: () => app.copyLastReply(), rules: () => app.openSettings('rules'), skills: () => app.openSettings('skills'),
         mcp: () => app.openSettings('mcp'), settings: () => app.openSettings('general'), help: () => app.openHelp(),
-        stop: () => stop(app), model: () => pickModel(app), project: () => pickWhere(app),
+        stop: () => stop(app), model: () => pickModel(app), workspace: () => pickWhere(app),
     }[cmd]
     if (open) { open(); return true }
     if (cmd === 'effort') {
@@ -211,7 +212,7 @@ async function loadFiles(app, q, mySeq) {
     ac.items = ((got && got.matches) || []).slice(0, 14).map((m) => ({
         icon: m.dir ? 'folder' : 'file', label: m.path, sub: m.dir ? tt('文件夹', 'Folder') : '', insert: `@file:${m.path} `, mono: true,
     }))
-    if (!ac.items.length) ac.items = [{ icon: 'folder', label: got && got.folder ? tt('没有匹配的文件', 'No matching files') : tt('未选择项目', 'No project selected'), hint: true }]
+    if (!ac.items.length) ac.items = [{ icon: 'folder', label: got && got.folder ? tt('没有匹配的文件', 'No matching files') : tt('文件夹不可用', 'Folder unavailable'), hint: true }]
     ac.index = firstSelectable(ac.items)
     ac.open = true
     drawAc(app)
@@ -352,7 +353,7 @@ function restoreFailedDraft(app, origin, originKey, text) {
 export async function send(app, given) {
     closeAc()
     const a = area(), identity = app.identity.id
-    const origin = { identity: { id: identity }, chat: 'main' }
+    const origin = { identity: { id: identity }, chat: app.chat }
     const originKey = key(origin)
     const mine = of(origin)
     const typed = typeof given !== 'string'
@@ -378,21 +379,20 @@ export async function send(app, given) {
     if (files.some((f) => f.state === 'failed')) return toast(tt('部分附件上传失败，请移除或重试后再发送。', 'An attachment failed to upload. Remove or retry it before sending.'), { error: true })
     if (files.some((f) => f.state === 'uploading')) return toast(tt('附件上传中，请稍候。', 'Attachments are still uploading.'))
     sending.add(originKey)
-    const place = pickedPlace(app)
     const clientId = `p-${crypto.randomUUID()}`
     if (typed) clear()
     if (files.length) {
         mine.files = mine.files.filter((f) => !files.includes(f))
         if (key(app) === originKey) drawFiles(app)
     }
-    app.addPending('main', {
+    app.addPending(origin.chat, {
         event: 'user', optimistic: true, clientId, text, time: Date.now() / 1000,
         files: files.map((f) => ({ id: f.id, name: f.name, mime: f.mime || f.type || '', type: f.type || f.mime || '', size: f.size, url: f.url || '', ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}) })),
     })
     let r
     try {
-        r = await agent.say(identity, 'main', text, {
-            client_id: clientId, ...(place ? { place } : {}), ...(files.length ? { files: files.map((f) => f.id) } : {}),
+        r = await agent.say(identity, origin.chat, text, {
+            client_id: clientId, ...(files.length ? { files: files.map((f) => f.id) } : {}),
         })
     } finally {
         sending.delete(originKey)
@@ -400,7 +400,7 @@ export async function send(app, given) {
     }
     if (!r.ok) {
         // not sent: the words and the attachments are back in the composer
-        if (app.identity.id === identity) app.dropPending('main', clientId)
+        if (app.identity.id === identity) app.dropPending(origin.chat, clientId)
         if (files.length) {
             mine.files = [...files, ...mine.files]
             if (key(app) === originKey) drawFiles(app)
@@ -409,7 +409,7 @@ export async function send(app, given) {
         return said(r, tt('发送失败', 'Failed to send'))
     }
     // app.js revokes a previewUrl once the host's own picture loads.
-    if (app.identity.id === identity) app.confirmPending('main', clientId, { messageId: r.data?.message_id, queuedId: r.data?.queued })
+    if (app.identity.id === identity) app.confirmPending(origin.chat, clientId, { messageId: r.data?.message_id, queuedId: r.data?.queued })
     if (key(app) === originKey) recall = null
     app.kick()
     void recordPromptSent()
@@ -494,7 +494,7 @@ async function upload(app, item) {
 function drawFiles(app) {
     const box = $('.pg-atts'), files = of(app).files
     box.hidden = !files.length
-    box.innerHTML = renderAttachments(files, 'composer', { identity: app.identity.id, chat: app.chat })
+    box.innerHTML = renderAttachments(files, 'composer', { identity: app.identity.id, chat: at(app.chat).chat })
     drawSend(app)
 }
 export function attachRemove(app, index) {
@@ -506,7 +506,7 @@ export function attachRetry(app, index) { const item = of(app).files[index]; if 
 export function attachPreview(app, index) {
     const files = of(app).files
     if (!files.length) return
-    const ctx = { identity: app.identity.id, chat: app.chat }
+    const ctx = { identity: app.identity.id, chat: at(app.chat).chat }
     const items = files.map((f) => ({
         name: f.name || tt('文件', 'file'),
         size: f.size,
@@ -707,34 +707,48 @@ async function describe(app, m) {
     }
 }
 
-// ── where it is to work ──
-// The project folder, the browser or the desktop that is said with each message, remembered by this
-// window. The files, the changes and the terminal beside the conversation are of the same place.
-const kept = perChat('where')
-const placeOf = (app, id) => (app.life.places || []).find((p) => p.id === id) || null
-export function pickedPlace(app) {
-    const id = kept.get({ identity: app.identity, chat: 'main' }, '')
-    return placeOf(app, id) ? id : null
-}
-export const pickPlace = (app, place) => kept.set({ identity: app.identity, chat: 'main' }, place || '')
-const PLACE_ICON = { folder: 'folder', ssh: 'server', browser: 'browser', desktop: 'terminal' }
-
+// ── the workspaces ──
 export function pickWhere(app, anchor) {
-    const places = app.life.places || [], picked = pickedPlace(app), home = app.life.workspace
-    const projects = places.filter((p) => p.kind === 'folder' || p.kind === 'ssh')
-    const others = places.filter((p) => ['browser', 'desktop'].includes(p.kind))
-    const item = (p, sub = '') => ({ label: projectName(p), sub, icon: PLACE_ICON[p.kind], checked: picked === p.id, run: () => app.pickProject(p.id) })
+    const home = app.life.workspace
     menu(anchor && document.contains(anchor) ? anchor : $('.pick.where'), [
-        { head: tt('项目', 'Project') },
-        { label: home ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'), sub: home ? (home.path || '') : '', checked: !picked, run: () => app.pickProject(null) },
-        ...projects.map((p) => item(p, p.kind === 'ssh' ? `SSH · ${p.target || p.host}:${p.folder || '~'}` : (p.folder || ''))),
-        { label: tt('打开本地文件夹…', 'Open local folder…'), icon: 'folderPlus', run: () => openFolder(app) },
-        { label: tt('连接 SSH 远程项目…', 'Connect SSH project…'), icon: 'server', run: () => openSshProject(app) },
-        ...(others.length ? [{ head: tt('环境', 'Places') }, ...others.map((p) => item(p))] : []),
-    ], { side: 'top', align: 'start', label: tt('项目', 'Project'), filter: projects.length > 8 ? tt('搜索项目', 'Find project') : '' })
+        { head: tt('工作区', 'Workspace') },
+        { label: tt('个人空间', 'Personal space'), sub: home ? home.path || '' : '', checked: !isWorkspace(app.chat), run: () => app.openChat('main') },
+        ...app.workspaces.map((w) => ({ label: w.title, sub: whereOf(w), icon: isRemote(w) ? 'server' : 'folder', checked: app.chat === w.workspace,
+            run: () => app.openChat(w.workspace) })),
+        { label: tt('打开文件夹…', 'Open folder…'), icon: 'folderPlus', run: () => openFolder(app) },
+        { label: tt('连接 SSH…', 'Connect SSH…'), icon: 'server', run: () => openSsh(app) },
+    ], { side: 'top', align: 'start', label: tt('工作区', 'Workspace'), filter: app.workspaces.length > 8 ? tt('搜索工作区', 'Find workspace') : '' })
 }
 
-export async function openSshProject(app, { initialHost = '', initialPort = null, initialPath = '', skipHostStep = false } = {}) {
+// What became of connecting or disconnecting one: while the agent is stopped it is done when that goes on.
+async function changed(app, r, held) {
+    if (!r.data.workspace) toast(held)
+    await app.refresh()
+}
+// Connects a place for an identity, and opens the window of its workspace unless `onOpened` says what to do then. The answer of the host.
+async function connect(app, place, { identity = app.identity.id, onOpened = (path) => app.openChat(path) } = {}) {
+    const r = await agent.connect(identity, place)
+    if (!r.ok) return r
+    closeDialog()
+    await changed(app, r, tt('恢复运行后连接', 'Connects on resume'))
+    if (r.data.workspace) onOpened(r.data.workspace.workspace)
+    return r
+}
+export async function reconnect(app, workspace, options = {}) {
+    if (!workspace) return
+    const { folder, ssh } = workspace.place
+    const r = await connect(app, folder ? { folder } : { ssh: { host: ssh.target, port: ssh.port, folder: ssh.folder } }, { onOpened: () => {}, ...options })
+    if (!r.ok) said(r)
+}
+export async function disconnect(app, workspace, { identity = app.identity.id } = {}) {
+    const r = await agent.disconnect(identity, workspace.workspace)
+    if (!r.ok) return said(r)
+    await changed(app, r, tt('恢复运行后断开', 'Disconnects on resume'))
+}
+const failure = (r) => `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
+
+// `host`, `port` and `path`: where it starts, else with the choice of a host. `identity` and `onOpened` are as `connect` takes them.
+export async function openSsh(app, { host: initialHost = '', port: initialPort = null, path: initialPath = '', ...options } = {}) {
     const got = (await get('/api/app/ssh_hosts')) || {}
     const hosts = Array.isArray(got.hosts) ? got.hosts : []
     const targetOf = (h) => {
@@ -760,21 +774,11 @@ export async function openSshProject(app, { initialHost = '', initialPort = null
 
     const finishOpenFolder = async (spec, remoteDir, resEl, btnEl) => {
         if (btnEl) btnEl.disabled = true
-        if (resEl) resEl.innerHTML = `<span class="spin"></span>${tt('正在打开远程目录…', 'Opening remote folder…')}`
-        const r = await agent.places(app.identity.id, {
-            action: 'ssh',
-            host: spec.target || spec.host,
-            folder: remoteDir || '~',
-            ...(spec.port ? { port: spec.port } : {}),
-        })
-        if (!r.ok) {
-            if (btnEl) btnEl.disabled = false
-            if (resEl) resEl.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
-            return
-        }
-        closeDialog()
-        await app.refresh()
-        app.pickProject(r.data.place)
+        if (resEl) resEl.innerHTML = `<span class="spin"></span>${tt('正在连接…', 'Connecting…')}`
+        const r = await connect(app, { ssh: { host: spec.target || spec.host, folder: remoteDir || '~', ...(spec.port ? { port: spec.port } : {}) } }, options)
+        if (r.ok) return
+        if (btnEl) btnEl.disabled = false
+        if (resEl) resEl.innerHTML = failure(r)
     }
 
     // Step 2 (Cursor Remote-SSH "Open Folder"): browse arbitrary remote paths (/pfs/..., ~, /, symlinks)
@@ -793,7 +797,7 @@ export async function openSshProject(app, { initialHost = '', initialPort = null
   <button type="button" class="btn quiet" data-ssh-change>${tt('切换主机', 'Change host')}</button>
 </div>
 <div class="ssh-nav">
-  <input class="field ssh-dir-input" data-ssh-dir spellcheck="false" value="${esc(initialPath || home)}" placeholder="/path/to/project">
+  <input class="field ssh-dir-input" data-ssh-dir spellcheck="false" value="${esc(initialPath || home)}" placeholder="/path/to/folder">
   <button type="button" class="btn quiet" data-ssh-go>${tt('前往', 'Go')}</button>
   <button type="button" class="btn quiet" data-ssh-hidden aria-pressed="false" title="${tt('显示隐藏目录', 'Show hidden folders')}">.*</button>
 </div>
@@ -974,7 +978,7 @@ ${hosts.length ? `<div class="ssh-list-head"><span>SSH Config</span><small data-
                 host: parsed.host,
                 ...(parsed.port ? { port: parsed.port } : {}),
                 ...(fresh ? { fresh: true } : {}),
-                identity: app.identity.id,
+                identity: options.identity || app.identity.id,
             })
             ok.disabled = false
             if (r.ok && r.data && r.data.ok) {
@@ -1016,25 +1020,23 @@ ${hosts.length ? `<div class="ssh-list-head"><span>SSH Config</span><small data-
         ok.onclick = () => probeAndAdvance()
         renderList()
         hostEl.focus()
-        if (skipHostStep && prefill) probeAndAdvance()
+        if (initialHost && prefill === initialHost) probeAndAdvance()
     }
 
     renderHostStep(initialHost)
 }
 // "Open folder": tries the native OS folder dialog first when available; falls back to the
 // built-in folder browser (for remote browsers, headless sessions, or Linux without zenity).
-export async function openFolder(app) {
-    const now = placeOf(app, pickedPlace(app))
-    const initial = now && now.folder ? now.folder.replace(/[\\/][^\\/]+[\\/]?$/, '') : ''
-    const onOpened = (place) => app.pickProject(place)
+export async function openFolder(app, options = {}) {
+    const now = app.workspace()
+    const initial = now && now.place.folder ? now.place.folder.replace(/[\\/][^\\/]+[\\/]?$/, '') : ''
     if (!window.__HARNESS_NO_NATIVE_DIALOG && !navigator.webdriver) {
         const picked = await post('/api/app/pick_folder', initial ? { initial } : {})
         if (picked.ok && picked.data && picked.data.supported) {
             if (picked.data.cancelled || !picked.data.path) return
-            const r = await agent.places(app.identity.id, { action: 'project', folder: picked.data.path })
-            if (!r.ok) return said(r)
-            await app.refresh()
-            return onOpened(r.data.place)
+            const r = await connect(app, { folder: picked.data.path }, options)
+            if (!r.ok) said(r)
+            return
         }
     }
     const d = dialog(`<h5>${tt('打开文件夹', 'Open folder')}</h5>
@@ -1055,7 +1057,7 @@ export async function openFolder(app) {
         const rows = [...(got.parent ? [{ name: '..', path: got.parent, up: true }] : (got.roots || []).filter((r) => r !== got.path).map((r) => ({ name: r, path: r, up: true }))), ...got.folders]
         list.innerHTML = rows.map((f) => `<button type="button" class="opt" role="option" data-go="${esc(f.path)}">${icon(f.up ? 'up' : 'folder', 14)}<b>${esc(f.up && f.name === '..' ? tt('上一级', 'Up one level') : f.name)}</b>${f.git ? `<em>git</em>` : ''}</button>`).join('') || `<p class="note">${tt('暂无子文件夹', 'No subfolders')}</p>`
         list.scrollTop = 0
-        ok.textContent = got.git ? tt('打开此文件夹（Git 项目）', 'Open folder (Git repository)') : tt('打开此文件夹', 'Open folder')
+        ok.textContent = got.git ? tt('打开此文件夹（Git 仓库）', 'Open folder (Git repository)') : tt('打开此文件夹', 'Open folder')
     }
     list.onclick = (e) => { const b = e.target.closest('[data-go]'); if (b) show(b.dataset.go) }
     list.onkeydown = (e) => {
@@ -1069,14 +1071,11 @@ export async function openFolder(app) {
     }
     ok.onclick = async () => {
         ok.disabled = true
-        res.innerHTML = `<span class="spin"></span>${tt('正在连接项目…', 'Connecting project…')}`
-        const r = await agent.places(app.identity.id, { action: 'project', folder: path.value.trim() })
-        if (!r.ok) { ok.disabled = false; res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
-        closeDialog()
-        await app.refresh()
-        return onOpened(r.data.place)
+        res.innerHTML = `<span class="spin"></span>${tt('正在连接…', 'Connecting…')}`
+        const r = await connect(app, { folder: path.value.trim() }, options)
+        if (!r.ok) { ok.disabled = false; res.innerHTML = failure(r) }
     }
-    // it opens beside the project this chat is on, else in the home folder
+    // it opens beside the workspace whose window is open, else in the home folder
     await show(initial)
     path.focus(); path.select()
 }
@@ -1091,15 +1090,14 @@ function drawSend(app, usable = ready(app)) {
 export function draw(app) {
     const row = chatRow(app), a = area()
     if (!a) return
-    const own = app.chat === 'main'
+    const own = app.chat === 'main' || isWorkspace(app.chat)
     $('.pg-compose').classList.toggle('is-read-only', !own)
-    const where = $('.pick.where'), place = placeOf(app, pickedPlace(app)), home = app.life.workspace
+    const where = $('.pick.where'), workspace = app.workspace(), home = app.life.workspace
     where.hidden = !own
-    const html = `${icon(place ? PLACE_ICON[place.kind] || 'folder' : 'folder', 13)}<span>${esc(place ? projectName(place) : home ? tt('个人空间', 'Personal space') : tt('无项目', 'No project'))}</span>`
+    const html = `${icon(isRemote(workspace) ? 'server' : 'folder', 13)}<span>${esc(workspace ? workspace.title : isWorkspace(app.chat) ? nameOf(app.chat) : tt('个人空间', 'Personal space'))}</span>`
     if (where._html !== html) { where.innerHTML = html; where._html = html }
-    where.classList.toggle('own', !!place)
-    where.dataset.tip = place ? (place.kind === 'ssh' ? `SSH · ${place.target || place.host}:${place.folder || '~'}` : place.folder || projectName(place))
-        : home ? home.path : tt('项目', 'Project')
+    where.classList.toggle('own', isWorkspace(app.chat))
+    where.dataset.tip = whereOf(workspace) || (home && !isWorkspace(app.chat) ? home.path : tt('工作区', 'Workspace'))
     a.disabled = !own
     a.placeholder = own ? tt('输入消息，@ 引用文件，/ 调起命令…', 'Message, @ for files, / for actions…') : tt('只读', 'Read-only')
     const stopBtn = $('.pg-compose .stop'), phase = stopButtonState(app)

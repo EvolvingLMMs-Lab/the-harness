@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 TERMINAL = f"/{APP}/{NAME}"
 ANSWER = 60.0  # seconds a world has to take an event
 PROBE = 18.0  # seconds a machine has to answer when it is connected, the time to connect to it included
+WERE_PLACES = ("folder", "ssh")  # the kinds of the rows of `places.json` that are workspaces now
 LOOK = 3.0  # seconds a message waits for the instructions; if they come later they are there for the next one. Not measured.
 
 
@@ -139,10 +140,11 @@ class LifeTerminal:
     def _folder(self, given: Any) -> dict[str, Any]:
         path = Path(str(given or "")).expanduser()
         if not str(given or "").strip() or not path.is_absolute() or not path.is_dir():
-            raise Problem(f"there is no folder {str(given or '')!r}", "give the path of a folder that exists", code="no_folder")
+            raise Problem(f"there is no folder {given or ''}".rstrip(), "give the path of a folder that exists", code="no_folder")
         path = path.resolve()
         if (over := work_directory_over(path, self._life.identity.root)) is not None:
-            raise Problem(f"{path} and {over[1]}, the work directory of {over[0]}, are not apart", "choose another folder", code="work_directory")
+            raise Problem(f"{path} is the work directory of {over[0]}" if path == over[1] else f"{path} overlaps {over[1]}, the work directory of {over[0]}",
+                          "choose another folder", code="work_directory")
         return {"place": {"folder": str(path)}, "title": path.name or str(path), "system": platform.system(), "shell": _shell(platform.system())}
 
     @staticmethod
@@ -157,7 +159,7 @@ class LifeTerminal:
         except ssh.SshError as error:
             raise Problem(str(error), error.fix, code=error.code) from None
         if not found.get("path_is_dir"):
-            raise Problem(f"there is no folder {spec['folder']!r} on {spec['target']}", "give the path of a folder that exists", code="no_folder")
+            raise Problem(f"there is no folder {spec['folder']} on {spec['target']}", "give the path of a folder that exists", code="no_folder")
         folder, target = str(found["path"]), spec["target"]
         leaf = folder.replace("\\", "/").rstrip("/").rpartition("/")[2] or folder
         machine = {"target": target, "folder": folder} | ({"port": spec["port"]} if "port" in spec else {})
@@ -206,7 +208,7 @@ class LifeTerminal:
     def bring_over(self) -> None:
         """Connect the folders and the machines that `places.json` has, as the person did who connected them, each once in this world. The file stays as
         it is. One that is not there now is tried again when the world goes on the next time. A thread does it: a machine can take long to answer."""
-        left = [row for row in places.load(self._life.identity) if row.get("kind") in places.PROJECT_KINDS and _key(row) not in read(self._file, [], recover=True)]
+        left = [row for row in places.load(self._life.identity) if row.get("kind") in WERE_PLACES and _key(row) not in read(self._file, [], recover=True)]
         if not left or self._bringing is not None and self._bringing.is_alive():
             return
         self._bringing = threading.Thread(target=self._bring, args=(left, self._file), name=f"places-{self._life.identity.id}", daemon=True)

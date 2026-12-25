@@ -97,12 +97,12 @@ class MainConversationTests(TalkCase):
         self.comes(self.ada, PERSON, (on_host(USER), "hi", "received"))
         self.assertEqual(self.ask("chat")["records"][0]["client_id"], "c1")
 
-    def test_with_files_and_a_place(self):
+    def test_with_files(self):
         kept = self.ask("attach", name="shot.png", type="image/png", data="iVBORw==")
-        self.say("look", files=[kept["id"]], place="p1", burst_id="b", burst_index=0)
+        self.say("look", files=[kept["id"]], burst_id="b", burst_index=0)
         files = [{"id": kept["id"], "name": "shot.png", "type": kept["type"], "size": 4}]
         self.assertEqual(self.content(self.ada, f"/App/{PERSON}/1")["content"],
-                         {"text": "look", "burst_id": "b", "burst_index": 0, "place": "p1", "files": files})
+                         {"text": "look", "burst_id": "b", "burst_index": 0, "files": files})
         self.assertEqual(self.ask("chat")["records"][0]["files"], files)
         with self.assertRaises(Problem):
             self.say("look", files=["none"])
@@ -216,7 +216,6 @@ class PlatformTests(TalkCase):
         before = len(self.records(self.ada))
         others = [{"type": "echo.online", "data": {"online": True}, "source": "outside"},
                   {"type": "asp.outcome", "verb": "echo.send", "end": "done", "source": "presence/me"},
-                  {"type": "folder.changed", "data": {"files": ["a"]}, "source": "place"},
                   self.entry("group:g") | {"data": {"chat": "group:g", "text": "a build failed", "message": "n1"}},  # nobody sent it
                   self.entry("private:u1") | {"source": f"presence/{echo.presence}"},  # its own
                   self.entry("private:u1") | {"type": "echo.edited"}, self.entry("private:")]

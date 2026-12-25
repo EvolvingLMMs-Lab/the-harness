@@ -5,7 +5,7 @@ export function placeFileRawUrl(app, relPath, baseDir = '') {
     if (app && app.identity && app.identity.id) q.set('identity', app.identity.id)
     const scope = app.chatScope()
     if (scope.chat) q.set('chat', scope.chat)
-    if (scope.place) q.set('place', scope.place)
+    if (scope.workspace) q.set('workspace', scope.workspace)
     q.set('path', String(relPath || ''))
     if (baseDir) q.set('base_dir', String(baseDir))
     q.set('raw', '1')

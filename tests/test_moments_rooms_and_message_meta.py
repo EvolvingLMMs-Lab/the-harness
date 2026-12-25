@@ -1,4 +1,4 @@
-"""MomentsStore, single-room Commons ACLs and workspace bindings, DM moment metadata passthrough,
+"""MomentsStore, single-room Commons ACLs, DM moment metadata passthrough,
 Identity M3 Ed25519 iris avatar persistence, and the owner's artifact_preview.
 """
 
@@ -171,8 +171,8 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
         self.assertEqual(mr["unread_count"], 3)
         self.assertEqual(mr["watermark"], mids[4])
 
-class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
-    """Contract §2.4: atomic explicit rooms, workspace binding, ACLs, and global member isolation."""
+class CommonsSingleRoomAclTests(unittest.TestCase):
+    """Contract §2.4: atomic explicit rooms, ACLs, and global member isolation."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -202,20 +202,18 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
                 "room": "w2-review",
                 "title": "W2 Review",
                 "members": ["carbon", "astra"],
-                "workspace": "  harness-policy  ",
             },
         )
         self.assertTrue(created["ok"])
         self.assertEqual(created["membership_mode"], "explicit")
         self.assertEqual(created["members"], ["carbon", "astra"])
-        self.assertEqual(created["workspace"], "harness-policy")
         self.assertTrue(created["can_manage"])
 
         # Default #lounge remains open_default and visible to non-member fable.
         fable_view = agent_host.commons(self.server, {"actor_id": "fable"})
         self.assertEqual(
             fable_view["capabilities"],
-            {"room_membership": True, "room_workspace": True},
+            {"room_membership": True},
         )
         fable_room_ids = [r["id"] for r in fable_view["rooms"]]
         self.assertIn("lounge", fable_room_ids)
@@ -235,7 +233,7 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         with self.assertRaises(CommonsAccessError):
             self.space.read_room("w2-review", actor_id="fable")
 
-        # Member astra can read & post, sees can_manage=False, and cannot alter members or workspace.
+        # Member astra can read & post, sees can_manage=False, and cannot alter members.
         astra_info = agent_host.commons(
             self.server,
             {"action": "room_info", "room": "w2-review", "actor_id": "astra"},
@@ -270,7 +268,6 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         for unauthorized_mgmt in (
             {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "astra"},
             {"action": "remove_room_member", "room": "w2-review", "member_id": "carbon", "actor_id": "astra"},
-            {"action": "set_room_workspace", "room": "w2-review", "workspace": "other", "actor_id": "astra"},
             {"action": "rename_room", "room": "w2-review", "title": "Hijack", "actor_id": "astra"},
             {"action": "delete_room", "room": "w2-review", "actor_id": "astra"},
         ):
@@ -278,7 +275,7 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
                 agent_host.commons(self.server, unauthorized_mgmt)
             self.assertEqual(ctx.exception.code, "forbidden")
 
-        # Creator carbon adds opus, owner removes astra and unbinds workspace via "".
+        # Creator carbon adds opus, owner removes astra.
         added = agent_host.commons(
             self.server,
             {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "carbon"},
@@ -291,12 +288,6 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(removed["members"], ["carbon", "opus"])
 
-        unbound = agent_host.commons(
-            self.server,
-            {"action": "set_room_workspace", "room": "w2-review", "workspace": "   ", "actor_id": "owner"},
-        )
-        self.assertIsNone(unbound["workspace"])
-
         # Global resident directory must remain completely untouched by single-room edits.
         self.assertEqual([m["id"] for m in self.space.members()], initial_global_ids)
 
@@ -306,7 +297,6 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
             info_reloaded = reloaded.room_info("w2-review", actor_id="carbon")
             self.assertEqual(info_reloaded["membership_mode"], "explicit")
             self.assertEqual(info_reloaded["members"], ["carbon", "opus"])
-            self.assertIsNone(info_reloaded["workspace"])
             with self.assertRaises(CommonsAccessError):
                 reloaded.read_room("w2-review", actor_id="astra")
         finally:
@@ -325,7 +315,6 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
                 "room": "peers",
                 "title": "Peers Only",
                 "members": ["reed", "luna"],
-                "workspace": "harness-policy",
             },
         )
         self.assertTrue(created["ok"])
@@ -369,7 +358,6 @@ class CommonsSingleRoomAclAndWorkspaceTests(unittest.TestCase):
         self.assertTrue(peers_row["can_manage"])
         self.assertFalse(peers_row["can_read"])
         self.assertEqual(peers_row["members"], ["reed", "luna"])
-        self.assertEqual(peers_row["workspace"], "harness-policy")
         self.assertEqual(peers_row["message_count"], 0)
         self.assertEqual(peers_row["last_at"], created_ts)
         self.assertIsNone(peers_row["last_speaker"])

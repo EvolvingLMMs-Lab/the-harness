@@ -5,6 +5,7 @@
 // page says it instead of showing that part empty. A host that does not answer at all is told
 // to whoever listens (onReach): the frame then says so and keeps asking.
 import { tt } from './i18n.js'
+import { at } from './workspaces.js'
 
 const KEY = 'harness.token'
 let token = new URLSearchParams(location.search).get('token')
@@ -101,27 +102,33 @@ export async function post(path, body, opts = {}) {
 export const sessionKey = () => token
 
 // ── The chat's own requests, one function each, as the host's API gives them ──
-// (the agent package's /api/agent/<name>; every one takes the identity).
+// (the agent package's /api/agent/<name>; every one takes the identity). Where one takes a `chat`, that is a conversation
+// or the path of a workspace, for the messages of the main conversation about it (workspaces.js).
 export const agent = {
     // The messages after number `after`, and what goes on for the conversation:
-    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {step, since}, waiting: [{id, text, queued, files}]}.
-    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }, opts),
+    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {step, since}, waiting: [{id, text, queued, files, about?}]}.
+    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, ...at(chat), after, ...extra }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
-    chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, chat, after, token })),
-    // The person's words: {message_id}, or {queued: id} while the agent is stopped. `more`: {place, files, client_id}.
-    say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
+    chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
+    // The person's words: {message_id}, or {queued: id} while the agent is stopped. `more`: {files, client_id}.
+    say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, ...at(chat), text, ...more }),
     // Stop what goes on for the conversation: {stopped, stopping}.
-    stop: (identity, chat) => post('/api/agent/stop', { identity, chat }),
+    stop: (identity, chat) => post('/api/agent/stop', { identity, ...at(chat) }),
     // The conversations: [{chat, kind, title, updated, unread, busy, model, effort}]; q finds by title and content.
     chats: (identity, { q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, q }, opts),
     // {model, effort, model_options}: the entry of the model list the agent uses from now on, null for the one of its settings → the list.
     setModel: (identity, more = {}) => post('/api/agent/chats', { identity, action: 'model', ...more }),
-    // {action: 'project', folder}: the place of that project folder, connected when it was not: {places, place}.
-    places: (identity, body = {}) => post('/api/agent/places', { identity, ...body }),
-    opened: (identity, chat) => post('/api/agent/opened', { identity, chat }),
+    // The workspaces: {workspaces: [{workspace: its path, place: {folder} | {ssh}, title, state, running, last_command, …}]}.
+    workspaces: (identity, opts = {}) => get('/api/agent/workspaces', { identity }, opts),
+    // One of them with its last commands, {workspace: {…, commands}}; with `number`, all of one command: {command}.
+    workspace: (identity, workspace, more = {}, opts = {}) => get('/api/agent/workspaces', { identity, workspace, ...more }, opts),
+    // {folder} or {ssh: {host, port?, folder}}: → {workspace: the row, or null while the agent is stopped, workspaces}.
+    connect: (identity, place) => post('/api/agent/workspaces', { identity, action: 'connect', place }),
+    disconnect: (identity, workspace) => post('/api/agent/workspaces', { identity, action: 'disconnect', workspace }),
+    opened: (identity, chat, through) => post('/api/agent/opened', { identity, chat, ...(through == null ? {} : { through }) }),
     // A file for the next message: {identity, chat, name, type, data (base64)} → {id, name, size}.
-    attach: (identity, chat, file) => post('/api/agent/attach', { identity, chat, ...file }),
+    attach: (identity, chat, file) => post('/api/agent/attach', { identity, chat: at(chat).chat, ...file }),
     // Quarantines what is corrupt and starts the agent's service anew: {recovered, problems, …}.
     recover: (identity) => post('/api/agent/recover', { identity }),
     // What the agent consists of, as it is now: its behavior tree, what the last tick measured, and its records.

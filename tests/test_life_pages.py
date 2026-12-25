@@ -233,7 +233,7 @@ class BeginningTests(AgentCase):
 class LeftOverTests(AgentCase):
     """The folder of an identity that earlier versions used. What of it comes into the world is in `test_life_earlier_files`; this is the rest."""
 
-    SECRET = "only an earlier version knew this"
+    MARK = "only an earlier version knew this"
 
     def left(self):
         folder = Identity("cy").directory
@@ -243,12 +243,12 @@ class LeftOverTests(AgentCase):
                      "tree-stats.json", "novelty-state.json", "library/skills/fetch.py", "global-skill-approvals.json"):
             file = folder / name
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(f"{self.SECRET}: {name}", encoding="utf-8")
+            file.write_text(f"{self.MARK}: {name}", encoding="utf-8")
         db = sqlite3.connect(folder / "sessions" / "chats.db")
         db.execute("CREATE TABLE records (chat, seq, event, time, payload)")
         db.execute("CREATE TABLE migrated_legacy (chat, size, mtime_ns)")
         for chat, event in (("main", "commentary"), ("main", "task_step"), ("chat-1", "user")):
-            db.execute("INSERT INTO records VALUES (?, 1, ?, 1.0, ?)", (chat, event, json.dumps({"event": event, "text": self.SECRET})))
+            db.execute("INSERT INTO records VALUES (?, 1, ?, 1.0, ?)", (chat, event, json.dumps({"event": event, "text": self.MARK})))
         db.commit()
         db.close()
         return folder
@@ -275,8 +275,8 @@ class LeftOverTests(AgentCase):
         self.assertEqual(self.ask("worktrees", identity="cy")["worktrees"],
                          [{"name": name, "path": str(folder / "worktrees" / name)} for name in ("chat-1", "chat-2")])
         self.assertTrue(life.given_ask.asked)
-        self.assertNotIn(self.SECRET, json.dumps(life.given_ask.asked, ensure_ascii=False))
-        self.assertNotIn(self.SECRET, json.dumps(self.ask("memory", identity="cy")))
+        self.assertNotIn(self.MARK, json.dumps(life.given_ask.asked, ensure_ascii=False))
+        self.assertNotIn(self.MARK, json.dumps(self.ask("memory", identity="cy")))
         self.service.close_life("cy")
         after = self.files(folder)
         self.assertEqual({name: after.get(name) for name in before}, before)

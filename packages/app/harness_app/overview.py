@@ -1,7 +1,7 @@
 """Aggregate Overview snapshot endpoint (`GET /api/app/overview`).
 
 Combines real existing backend state for a chat into a single collapsible Overview panel:
-- workspace (project, folder, git branch/dirty count; zero errors in non-git workspaces)
+- workspace (title, folder, git branch/dirty count; zero errors in non-git workspaces)
 - tools (Review/Changes, Files, Terminal, Plugins/Customizations, plus Browser when active)
 - background_tasks (running/queued turns, active session pending task, and active host sessions)
 - goals (pending intentions from `life.intentions` (`what`), and plan artifact checklist items)
@@ -329,18 +329,18 @@ def _cached_ssh_git_info(ssh_row: dict, *, force: bool = False) -> tuple[dict, b
 
 
 def overview(server, body):
-    """GET {identity, place?}: the folder of a place, or else the personal space of the agent, and what goes on."""
+    """GET {identity, workspace?}: the folder of a workspace, or else the work directory of the agent, and what goes on."""
     from . import host as app_host
 
     identity_arg = _one(body, "identity")
-    place_id = _one(body, "place") or None
+    workspace = _one(body, "workspace") or None
     force_refresh = _truthy(_one(body, "refresh")) or _truthy(_one(body, "force"))
     row = app_host._identity_row(server, identity_arg)
     identity_id = row["id"]
     life = app_host._life(server, identity_id)
 
-    ssh_row = app_host._place_ssh(server, identity_id, place_id)
-    folder = None if ssh_row is not None else app_host._place_folder(server, identity_id, None if place_id else "main", place_id=place_id)
+    ssh_row = app_host._workspace_ssh(server, identity_id, workspace)
+    folder = None if ssh_row is not None else app_host._workspace_folder(server, identity_id, None if workspace else "main", workspace=workspace)
     git_pending = False
     if ssh_row is not None:
         if _ssh_git_info is _ORIGINAL_SSH_GIT_INFO:
@@ -351,20 +351,7 @@ def overview(server, body):
         git, git_pending = _cached_git_info(folder, force=force_refresh)
     else:
         git = _git_info(folder)
-    place = (getattr(life, "places", None) or {}).get(place_id)
-    project_name = ""
-    if place is not None:
-        prow = getattr(place, "row", None) or {}
-        project_name = str(prow.get("title") or prow.get("id") or "")
-        for prefix in ("folder · ", "ssh · "):
-            project_name = project_name.removeprefix(prefix)
-        project_name = project_name.strip()
-    if not project_name and ssh_row is not None:
-        project_name = str(ssh_row.get("title") or "").removeprefix("ssh · ").strip() or (
-            f"{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
-        )
-    if not project_name and folder is not None:
-        project_name = folder.name
+    title = app_host._workspace(server, identity_id, workspace).get("title") or (folder.name if folder is not None else "")
     folder_display = (
         f"ssh://{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
         if ssh_row is not None
@@ -398,7 +385,7 @@ def overview(server, body):
     return {
         "identity": identity_id,
         "workspace": {
-            "project": project_name,
+            "title": title,
             "folder": folder_display,
             "branch": git["branch"],
             "is_git": git["is_git"],

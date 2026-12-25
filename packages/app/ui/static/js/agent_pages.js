@@ -69,7 +69,8 @@ let view = 'tree' // the one that was open last
 export function mountTree(app, host, first = null) {
     if (first && VIEWS[first]) view = first
     const id = app.identity.id
-    host.innerHTML = `<div class="ag-page">${pageHeader(tt('行为树', 'Behavior tree'), {
+    host.innerHTML = `<div class="ag-page">${pageHeader('', {
+        tabLabel: tt('行为树', 'Behavior tree'),
         tabs: Object.entries(VIEWS).map(([key, one]) => `<button type="button" role="tab" data-view="${key}">${one.name()}</button>`).join(''),
     })}<div class="cu-body ag-body" tabindex="-1">${loading()}</div></div>`
     const root = host.firstElementChild, body = root.querySelector('.ag-body')

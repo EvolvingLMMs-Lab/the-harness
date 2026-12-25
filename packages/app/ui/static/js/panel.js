@@ -1,6 +1,6 @@
 // The workspace's right side: the panel with its overview (tools, pull requests, previews, background
 // tasks) and its tabs (changes, files, a file, the browser), and the terminal
-// drawer below the conversation. All of it is of the place that is picked for the conversation.
+// drawer below the conversation. All of it is of the workspace whose window is open, or else of the agent's work directory.
 import { esc, tt } from './i18n.js'
 import { get, post, failed, sessionKey } from './api.js'
 import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding } from './ui.js'
@@ -11,6 +11,7 @@ import { insertText } from './composer.js'
 import { markdown } from './markdown.js'
 import { createTabStore, browserHostLabel, fileTabLabel, normalizeTabPath } from './panel_tabs.js'
 import { revealButton } from './file-reveal.js'
+import { isRemote } from './workspaces.js'
 
 export const RAIL = [
     ['overview', '概览', 'Overview'],
@@ -39,16 +40,16 @@ export const isExpanded = () => sidePanelExpanded
 export const isOverviewCardVisible = () => overviewCardVisible
 export const isTerminalOpen = () => terminalOpen
 const tabStore = createTabStore()
-const panelKey = (app) => `${app.identity?.id || ''}:${app.pickedPlace?.() || 'main'}`
+const panelKey = (app) => `${app.identity?.id || ''}:${app.chatScope().workspace || 'main'}`
 const activeKind = (app) => {
     const t = tabStore.activeTab(panelKey(app))
     return t ? t.kind : 'home'
 }
 
-const terms = new Map() // `${identity}:${place}` -> {id, cwd, shell, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
-const filesState = new Map() // `${identity}:${place}` -> {root, folder, ssh, loaded, expanded: Set, children: Map}
-const changesState = new Map() // `${identity}:${place}` -> last /api/app/place_changes response
-const expandedLists = new Set() // keys like `${identity}:${place}:prs`
+const terms = new Map() // `${identity}:${workspace}` -> {id, cwd, shell, term, fit, ro, es, lastSeq, wrap, host, alive, closing}
+const filesState = new Map() // `${identity}:${workspace}` -> {root, folder, ssh, loaded, expanded: Set, children: Map}
+const changesState = new Map() // `${identity}:${workspace}` -> last /api/app/place_changes response
+const expandedLists = new Set() // keys like `${identity}:${workspace}:prs`
 
 // Native child WebView controller (Tauri 2 Window::add_child("browser")):
 // renders real OS WebView2 / WKWebView / WebKitGTK over `.br-stage` with zero X-Frame-Options/CSP limits.
@@ -228,8 +229,7 @@ export function syncOpen(app) {
     syncTerminal(app)
 }
 
-// The place is told too: the overview is of the picked one.
-const overviewQuery = (app, force) => ({ identity: app.identity.id, place: app.pickedPlace() || undefined, ...(force ? { refresh: '1' } : {}) })
+const overviewQuery = (app, force) => ({ identity: app.identity.id, workspace: app.chatScope().workspace, ...(force ? { refresh: '1' } : {}) })
 
 async function refreshWorkspaceStats(app, { force = false } = {}) {
     if (!app.identity?.id) return {}
@@ -456,7 +456,7 @@ async function loadFileTab(app, tab, key = panelKey(app)) {
     if (tab.data.loadSeq !== loadSeq) return
     if (!data) {
         const why = failed.get('/api/app/place_file') || { error: tt('无法加载文件。', 'Failed to load file.') }
-        if (why && why.code === 'outside_project' && isAbsoluteLocalPath(tab.data.path)) {
+        if (why && why.code === 'outside_workspace' && isAbsoluteLocalPath(tab.data.path)) {
             tabStore.closeTab(key, tab.id)
             const opened = await post('/api/app/open_path', { path: tab.data.path })
             if (!opened.ok) said(opened)
@@ -528,7 +528,7 @@ function pauseOtherTermStreams(activeKey = null) {
 
 const OV_CACHE_KEY = 'harness.overview.cache.v1'
 const OV_CACHE_MAX = 20
-const overviewSnapCache = new Map() // `${identity}:${place}` -> snap
+const overviewSnapCache = new Map() // `${identity}:${workspace}` -> snap
 let overviewCacheLoaded = false
 
 function loadOverviewCacheOnce() {
@@ -584,7 +584,7 @@ let overviewInflightSeq = 0
 let overviewTrailingRefresh = false
 let lastOverviewChatKey = ''
 const PENDING_BACKOFF_MS = [500, 1000, 1500, 2000]
-const pendingRetryCount = new Map() // `${identity}:${place}` -> retries used
+const pendingRetryCount = new Map() // `${identity}:${workspace}` -> retries used
 export function scheduleOverviewRefresh(app, delayMs = 600, { force = false } = {}) {
     if (force) overviewRefreshForce = true
     if (overviewRefreshTimer) clearTimeout(overviewRefreshTimer)
@@ -613,9 +613,8 @@ export function getContextInfo(app) {
     const fst = getFileState(key)
     const changes = changesState.get(key)
     const workspace = app.workspaceStats
-    const placeId = app.pickedPlace?.()
-    const placeSsh = app.life?.places?.some((p) => p.id === placeId && p.kind === 'ssh')
-    const fileSsh = !!(fst.ssh || changes?.ssh || workspace?.ssh || placeSsh)
+    const remote = isRemote(app.workspace?.())
+    const fileSsh = !!(fst.ssh || changes?.ssh || workspace?.ssh || remote)
     const active = tabStore.activeTab(key)
     const chatTabs = tabStore.getChat(key)
     return {
@@ -623,7 +622,7 @@ export function getContextInfo(app) {
         fileRoot: fileSsh ? '' : (fst.root || changes?.root || workspace?.folder || ''),
         fileSsh,
         diffRoot: changes?.root || '',
-        diffSsh: !!(changes?.ssh || placeSsh),
+        diffSsh: !!(changes?.ssh || remote),
         tabCount: chatTabs.items.length,
     }
 }
@@ -910,7 +909,7 @@ export async function render(app, { force = false } = {}) {
         const st = getFileState(ovKey)
         if (st.loaded && !force) {
             const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
-            pane.innerHTML = `<div class="pg-view">${buildFilesHtml(st)}</div>`
+            pane.innerHTML = `<div class="pg-view">${buildFilesHtml(st, app.workspace?.())}</div>`
             wireView(app, pane, shown, active)
             if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
             syncNativeBrowser(app)
@@ -920,7 +919,7 @@ export async function render(app, { force = false } = {}) {
         const cached = changesState.get(ovKey)
         if (cached && !force) {
             const prevScroll = sameView ? ((pane.querySelector('.pane-scroll') && pane.querySelector('.pane-scroll').scrollTop) || 0) : 0
-            pane.innerHTML = `<div class="pg-view">${buildChangesHtml(cached)}</div>`
+            pane.innerHTML = `<div class="pg-view">${buildChangesHtml(cached, app.workspace?.())}</div>`
             wireView(app, pane, shown, active)
             if (prevScroll) { const sc = pane.querySelector('.pane-scroll'); if (sc) sc.scrollTop = prevScroll }
             syncNativeBrowser(app)
@@ -1299,8 +1298,7 @@ export function prStateClass(pr) {
 
 function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
     const isFull = mode === 'full'
-    // The files and the changes are of the picked place, whatever the conversation is of.
-    const place = (app.life?.places || []).find((p) => p.id === app.pickedPlace?.())
+    const workspace = app.workspace?.(), connected = !!workspace && workspace.state === 'connected'
     const baseTools = Array.isArray(snap.tools) && snap.tools.length ? snap.tools : [
         { id: 'changes', label: 'Review', available: false, badge: 0 },
         { id: 'files', label: 'Files', available: false },
@@ -1318,11 +1316,11 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         plugins: tt('插件', 'Plugins'),
     }[t.id] || t.label || t.id)
     const unavailableReason = (t) => (t.id === 'changes'
-        ? tt('需要本地 Git 工作区', 'Requires a local Git workspace')
-        : tt('未绑定项目目录', 'No workspace attached'))
+        ? tt('不是 Git 仓库', 'Not a Git repository')
+        : tt('文件夹不可用', 'Folder unavailable'))
     const toolsHtml = `<div class="${isFull ? 'sp-tools' : 'ov-tools'}">`
         + tools.map((t) => {
-            const avail = t.available !== false || (!!place && (t.id === 'files' ? ['folder', 'ssh'].includes(place.kind) : t.id === 'changes' && (place.git || place.kind === 'ssh')))
+            const avail = t.available !== false || (connected && (t.id === 'files' || t.id === 'changes' && isRemote(workspace)))
             if (!avail) {
                 return `<button type="button" class="ov-tool is-unavailable" disabled aria-disabled="true" data-tip="${esc(unavailableReason(t))}">`
                     + `${icon(t.id, 14)}<span>${esc(toolLabel(t))}</span></button>`
@@ -1448,7 +1446,7 @@ function wireOverviewHost(app, host) {
 function buildSideHomeShellHtml(bodyHtml) {
     return `<div class="pane-scroll sp-home"><div class="sp-home-in">`
         + `<div class="sp-search-row"><form class="sp-search-box">${icon('search', 14)}`
-        + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索工作区文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
+        + `<input type="search" class="sp-search-in" placeholder="${esc(tt('搜索文件或输入网址…', 'Search files or enter a URL'))}" autocomplete="off" spellcheck="false">`
         + `</form>${ic('moreVert', tt('侧边栏操作', 'Side panel actions'), { act: 'overview-menu' })}`
         + `<div class="sp-search-pop" hidden></div></div>`
         + `<div class="sp-home-body">${bodyHtml}</div>`
@@ -1513,7 +1511,7 @@ export function filePreviewKind(f) {
     return null
 }
 
-// A bare file name that several project files end with: list them, each opens in this tab.
+// A bare file name that several files end with: list them, each opens in this tab.
 function buildFileMatchesHtml(m) {
     const paths = Array.isArray(m.matches) ? m.matches : []
     const count = `${paths.length}${m.truncated ? '+' : ''}`
@@ -1593,7 +1591,7 @@ function buildFileHtml(tab) {
                     const q = new URLSearchParams({
                         identity: tab.data.fileQuery.identity || '',
                         ...(tab.data.fileQuery.chat ? { chat: tab.data.fileQuery.chat } : {}),
-                        ...(tab.data.fileQuery.place ? { place: tab.data.fileQuery.place } : {}),
+                        ...(tab.data.fileQuery.workspace ? { workspace: tab.data.fileQuery.workspace } : {}),
                         path: target,
                         ...(baseDir ? { base_dir: baseDir } : {}),
                         raw: '1',
@@ -1630,10 +1628,14 @@ function buildFileHtml(tab) {
         + `<div class="fv-code"><pre class="fv-nums" aria-hidden="true">${nums}</pre><pre class="fv-body"><code class="hljs">${bodyLines}</code></pre></div>`
 }
 
-function buildFilesHtml(st) {
-    if (!st.folder) {
-        return `<div class="ft-empty">${empty(tt('未选择项目', 'No project selected'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
-    }
+// There is no folder to show: the workspace is disconnected, or its folder is gone.
+function noFolderHtml(workspace) {
+    if (workspace?.state !== 'disconnected') return empty(tt('文件夹不可用', 'Folder unavailable'), '')
+    return empty(tt('已断开', 'Disconnected'), '', `<button type="button" class="b" data-act="workspace-connect" data-arg="${esc(workspace.workspace)}">${tt('连接', 'Connect')}</button>`)
+}
+
+function buildFilesHtml(st, workspace) {
+    if (!st.folder) return noFolderHtml(workspace)
     return `<div class="ft-bar">
         <span class="ft-title" title="${esc(st.root)}">${icon(st.ssh ? 'server' : 'folder', 14)}<b>${esc(st.folder)}</b></span>
         <span class="grow"></span>
@@ -1643,17 +1645,15 @@ function buildFilesHtml(st) {
     </div><div class="pane-scroll flush"><div class="ft-tree">${renderTreeRows(st, '', 0)}</div></div>`
 }
 
-function buildChangesHtml(got) {
-    if (!got || !got.folder) {
-        return `<div class="ft-empty">${empty(tt('未选择项目', 'No project selected'), '')}<button type="button" class="b" data-act="project-open-folder">${icon('folderPlus', 14)}${tt('打开文件夹…', 'Open folder…')}</button></div>`
-    }
+function buildChangesHtml(got, workspace) {
+    if (!got || !got.folder) return noFolderHtml(workspace)
     const files = Array.isArray(got.files) ? got.files : []
     const header = `<div class="ft-bar">
         <span class="ft-title">${icon('branch', 14)}<b>${esc(got.branch || got.folder)}</b><small>${files.length}</small></span>
         <span class="grow"></span>
         ${ic('retry', tt('刷新', 'Refresh'), { attrs: 'data-ch-act="refresh"' })}
     </div>`
-    if (!files.length) return header + `<div class="pane-scroll">${empty(tt('工作区干净，暂无改动', 'No uncommitted changes'))}</div>`
+    if (!files.length) return header + `<div class="pane-scroll">${empty(tt('没有未提交的改动', 'No uncommitted changes'))}</div>`
     const cards = files.map((f) => `<details class="df-card" open>
         <summary class="df-head">
             ${renderGitStatusBadge(f.status, 'span')}
@@ -1684,13 +1684,13 @@ const VIEWS = {
         st.loaded = true
         if (!got.folder) {
             st.root = ''; st.folder = ''; st.ssh = false; st.expanded.clear(); st.children.clear()
-            return buildFilesHtml(st)
+            return buildFilesHtml(st, app.workspace?.())
         }
         if (st.root !== got.root) { st.root = got.root; st.folder = got.folder; st.expanded.clear(); st.children.clear() }
         st.folder = got.folder
         st.ssh = !!got.ssh
         st.children.set('', got.entries || [])
-        return buildFilesHtml(st)
+        return buildFilesHtml(st, app.workspace?.())
     },
 
     async changes(app, { hadImmediate = false } = {}) {
@@ -1698,7 +1698,7 @@ const VIEWS = {
         const got = await get('/api/app/place_changes', { identity: app.identity.id, ...app.chatScope() })
         if (!got) return hadImmediate ? null : broke('/api/app/place_changes')
         changesState.set(key, got)
-        return buildChangesHtml(got)
+        return buildChangesHtml(got, app.workspace?.())
     },
 }
 
@@ -1726,7 +1726,7 @@ function wireView(app, pane, shown, activeTab = null) {
                     if (p) items.push(`<button type="button" class="sp-hit" data-sp-file="${esc(p)}">${icon('file', 13)}<span>${esc(p)}</span></button>`)
                 }
                 if (!items.length) {
-                    pop.innerHTML = `<div class="sp-hit-empty">${esc(tt('没有匹配的工作区文件', 'No matching workspace files'))}</div>`
+                    pop.innerHTML = `<div class="sp-hit-empty">${esc(tt('没有匹配的文件', 'No matching files'))}</div>`
                 } else {
                     pop.innerHTML = items.join('')
                 }

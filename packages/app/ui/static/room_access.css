@@ -1,7 +1,6 @@
 .dlg.ra-dialog { width: 460px; }
 .ra-dialog .ra-field { display:flex; align-items:center; gap:12px; color:var(--ar-muted); margin-top:14px; }
 .ra-field>span { flex:none; min-width:96px; }
-.ra-field .ra-workspace { min-width:0; }
 .ra-members:not(:empty) { overflow-y:auto; max-height:min(32vh,300px); margin:8px 0; border:1px solid var(--line-card); border-radius:var(--r-md); }
 .ra-members>div:not(.ra-none) { display:flex; align-items:center; gap:10px; margin:0; padding:7px 10px; font-size:var(--fs-13); }
 .ra-members>div:hover { background:var(--ar-raise); }

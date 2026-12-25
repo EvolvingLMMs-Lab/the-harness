@@ -206,15 +206,15 @@ globalThis.fetch = (url, opts) => fetchHandler(String(url), opts || {})
 
 const panel = await import('./panel.js')
 
-// What the panel is of is the place that is picked for the conversation.
-function makeApp(place = 'place-1') {
+// What the panel is of is the workspace whose window is open, or the work directory of the agent.
+function makeApp(path = '/App/terminal/one') {
     return {
         identity: { id: 'gemini' },
-        chat: 'main',
-        place,
-        life: { places: [] },
-        pickedPlace() { return this.place },
-        chatScope() { return this.place ? { place: this.place } : { chat: 'main' } },
+        chat: path || 'main',
+        life: {},
+        workspaces: [],
+        workspace() { return this.workspaces.find((w) => w.workspace === this.chat) || null },
+        chatScope() { return this.chat === 'main' ? { chat: 'main' } : { workspace: this.chat } },
         updateWorkspaceStats() {},
     }
 }
@@ -234,7 +234,7 @@ test('switching to already-open tabs and opening newtab never flashes loading wh
     const overviewSnap = {
         identity: 'gemini',
         chat: 'chat-cache-test',
-        workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
+        workspace: { title: 'harness-policy', is_git: true, dirty_count: 1 },
         tools: [
             { id: 'changes', label: 'Review', available: true, badge: 1 },
             { id: 'files', label: 'Files', available: true },
@@ -322,7 +322,7 @@ test('switching to already-open tabs and opening newtab never flashes loading wh
 
 test('workspace PDF previews are scoped to the local project and can open in the default app', async () => {
     const app = makeApp('__draft_pdf__')
-    app.chatScope = () => ({ place: 'my-project' })
+    app.chatScope = () => ({ workspace: 'my-folder' })
     const path = 'docs/report & notes.pdf'
     const fullPath = `/project/${path}`
     let ssh = false
@@ -340,7 +340,7 @@ test('workspace PDF previews are scoped to the local project and can open in the
     const src = paneEl.innerHTML.match(/<iframe class="fv-pdf" src="([^"]+)"/)[1]
     const url = new URL(src.replaceAll('&amp;', '&'), location.href)
     assert.equal(url.pathname, '/api/app/place_file')
-    assert.deepEqual(Object.fromEntries(url.searchParams), { identity: 'gemini', place: 'my-project', path, raw: '1', token: 'test-token' })
+    assert.deepEqual(Object.fromEntries(url.searchParams), { identity: 'gemini', workspace: 'my-folder', path, raw: '1', token: 'test-token' })
     assert.match(paneEl.innerHTML, /data-fv="open"/)
     assert.match(paneEl.innerHTML, /data-act="reveal-local-path" aria-label="Reveal in file manager"[^>]*data-arg="\/project\/docs\/report &amp; notes\.pdf"/)
     await paneEl.onclick({ target: { closest: () => ({ dataset: { fv: 'open', full: fullPath } }) } })
@@ -380,9 +380,9 @@ test('file context follows the active workspace before its file tree is loaded',
     assert.equal(panel.getContextInfo(app).diffRoot, '/project/changes')
     assert.equal(panel.getContextInfo(app).diffSsh, false)
 
-    app.place = 'ssh-place'
+    app.chat = 'far'
     app.workspaceStats = {}
-    app.life = { places: [{ kind: 'ssh', id: 'ssh-place' }] }
+    app.workspaces = [{ workspace: 'far', state: 'connected', place: { ssh: { target: 'ada@far', folder: '/srv' } } }]
     assert.equal(panel.getContextInfo(app).fileRoot, '')
     assert.equal(panel.getContextInfo(app).fileSsh, true)
     assert.equal(panel.getContextInfo(app).diffRoot, '')
@@ -391,7 +391,7 @@ test('file context follows the active workspace before its file tree is loaded',
 
 test('workspace markdown, html, svg default to preview with source toggle and line jump switches to source', async () => {
     const app = makeApp('chat-preview-test')
-    app.chatScope = () => ({ place: 'my-project' })
+    app.chatScope = () => ({ workspace: 'my-folder' })
     const files = {
         'README.md': {
             path: 'README.md', name: 'README.md', full_path: '/project/README.md',
@@ -595,7 +595,7 @@ test('terminal drawer keeps at most one active EventSource and resumes from last
     es1.emit({ seq: 3, data: Buffer.from('hello\n').toString('base64') })
 
     // Switching to another chat closes the first chat's EventSource so HTTP/1.1 connection pool cannot exhaust
-    app.place = 'term-chat-2'
+    app.chat = 'term-chat-2'
     await panel.syncTerminal(app)
     await new Promise((r) => setTimeout(r, 15))
     assert.equal(es1.closed, true, 'previous chat terminal EventSource is closed on chat switch')
@@ -607,7 +607,7 @@ test('terminal drawer keeps at most one active EventSource and resumes from last
     assert.equal(eventSources.filter((es) => !es.closed).length, 0, 'all terminal EventSources closed when drawer hides')
 
     // Re-opening chat-1 resumes its terminal stream with after=3
-    app.place = 'term-chat-1'
+    app.chat = 'term-chat-1'
     panel.openTerminal(app)
     await new Promise((r) => setTimeout(r, 15))
     const openStreams = eventSources.filter((es) => !es.closed)
@@ -634,7 +634,7 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
                     json: async () => ({
                         identity: 'gemini',
                         chat: 'chat-pr-refresh',
-                        workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
+                        workspace: { title: 'harness-policy', is_git: true, dirty_count: 1 },
                         tools: [],
                         pull_requests: [{ number: 293, title: 'old pr', state: 'OPEN' }],
                         pull_requests_pending: true,
@@ -648,7 +648,7 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
                 json: async () => ({
                     identity: 'gemini',
                     chat: 'chat-pr-refresh',
-                    workspace: { project: 'harness-policy', is_git: true, dirty_count: 1 },
+                    workspace: { title: 'harness-policy', is_git: true, dirty_count: 1 },
                     tools: [],
                     pull_requests: prRefreshed
                         ? [{ number: 294, title: 'fresh pr', state: 'OPEN' }, { number: 293, title: 'old pr', state: 'OPEN' }]
@@ -681,7 +681,7 @@ test('force overview refresh sends refresh=1 and retries pending PRs without ref
     assert.ok(paneEl.innerHTML.includes('#294'), 'overview updates DOM with newly fetched PR')
 })
 
-test('panel opens doc-relative links with base_dir, and delegates outside_project paths', async () => {
+test('panel opens doc-relative links with base_dir, and delegates outside_workspace paths', async () => {
     const app = makeApp('chat-links-media')
     const requestedUrls = []
     const postedPaths = []
@@ -695,7 +695,7 @@ test('panel opens doc-relative links with base_dir, and delegates outside_projec
             const u = new URL(url, 'http://localhost')
             const p = u.searchParams.get('path') || ''
             if (p.startsWith('C:/external/')) {
-                return { ok: false, status: 400, json: async () => ({ error: 'outside', code: 'outside_project' }) }
+                return { ok: false, status: 400, json: async () => ({ error: 'outside', code: 'outside_workspace' }) }
             }
             if (p === 'docs/guide.md') {
                 return {
@@ -782,7 +782,7 @@ test('switching identities on main isolates open file tabs, files/changes caches
                         json: async () => ({
                             identity: 'bot-a',
                             chat: 'main',
-                            workspace: { project: 'proj-a', is_git: true, dirty_count: 9 },
+                            workspace: { title: 'proj-a', is_git: true, dirty_count: 9 },
                             tools: [],
                             pull_requests: [{ number: 9, title: 'Box A', state: 'OPEN' }],
                             background_tasks: [],
@@ -796,7 +796,7 @@ test('switching identities on main isolates open file tabs, files/changes caches
                 json: async () => ({
                     identity: id,
                     chat: 'main',
-                    workspace: { project: `proj-${id}`, is_git: true, dirty_count: id === 'bot-a' ? 3 : 0 },
+                    workspace: { title: `proj-${id}`, is_git: true, dirty_count: id === 'bot-a' ? 3 : 0 },
                     tools: [],
                     pull_requests: [],
                     background_tasks: [],
@@ -863,7 +863,7 @@ test('switching identities on main isolates open file tabs, files/changes caches
     await new Promise((r) => setTimeout(r, 15))
     assert.doesNotMatch(paneEl.innerHTML, /Box A/, 'stale Bot A overview must not overwrite Bot B panel')
     assert.equal(
-        workspaceUpdates.some((u) => u.ws && u.ws.project === 'proj-a'),
+        workspaceUpdates.some((u) => u.ws && u.ws.title === 'proj-a'),
         false,
         'stale Bot A workspace stats must not overwrite Bot B stats',
     )
@@ -898,7 +898,7 @@ test('overview renders active host-managed preview services and supports open an
                 json: async () => ({
                     identity: 'default',
                     chat: 'chat-previews',
-                    workspace: { project: 'demo', is_git: false, dirty_count: 0 },
+                    workspace: { title: 'demo', is_git: false, dirty_count: 0 },
                     tools: [],
                     previews: services,
                     pull_requests: [],
@@ -952,24 +952,29 @@ test('overview renders active host-managed preview services and supports open an
     assert.doesNotMatch(paneEl.innerHTML, /Handbook Dev/)
 })
 
-test('the files and the changes are of the picked place, also where the overview does not say they are there', async () => {
+test('the files and the changes are of the workspace whose window is open', async () => {
     const asked = []
     fetchHandler = async (url) => {
         asked.push(url)
-        return { ok: true, status: 200, json: async () => (url.startsWith('/api/app/overview') ? { workspace: {}, tools: [{ id: 'changes', available: false }, { id: 'files', available: false }] } : { folder: 'repo', root: '/repo', entries: [] }) }
+        return { ok: true, status: 200, json: async () => (url.startsWith('/api/app/overview') ? { workspace: {}, tools: [{ id: 'changes', available: false }, { id: 'files', available: false }] }
+            : asked.gone ? { folder: null, files: [] } : { folder: 'repo', root: '/repo', entries: [] }) }
     }
-    const app = makeApp('repo')
-    app.life.places = [{ id: 'repo', kind: 'folder', folder: '/repo', git: true }]
+    const app = makeApp('/App/terminal/repo')
+    app.workspaces = [{ workspace: '/App/terminal/repo', title: 'repo', state: 'connected', place: { ssh: { target: 'ada@far', folder: '/repo' } } }]
     panel.open(app, 'home')
     await new Promise((r) => setTimeout(r, 15))
     assert.match(paneEl.innerHTML, /data-act="tool" data-arg="changes"/)
     assert.match(paneEl.innerHTML, /data-act="tool" data-arg="files"/)
     panel.open(app, 'files')
     await new Promise((r) => setTimeout(r, 15))
-    assert.ok(asked.some((url) => url.startsWith('/api/app/place_tree?identity=gemini&place=repo')))
-    app.place = null
+    assert.ok(asked.some((url) => url.startsWith('/api/app/place_tree?identity=gemini&workspace=%2FApp%2Fterminal%2Frepo')))
+    asked.gone = true
+    app.workspaces[0].state = 'disconnected'
+    await panel.render(app, { force: true })
+    assert.match(paneEl.innerHTML, /Disconnected[\s\S]*data-act="workspace-connect" data-arg="\/App\/terminal\/repo"/)
+    app.chat = 'main'
     panel.open(app, 'home')
     await new Promise((r) => setTimeout(r, 15))
     assert.doesNotMatch(paneEl.innerHTML, /data-act="tool" data-arg="changes"/)
-    assert.ok(asked.some((url) => url.startsWith('/api/app/overview?identity=gemini') && !url.includes('place=') && !url.includes('chat=')))
+    assert.ok(asked.some((url) => url.startsWith('/api/app/overview?identity=gemini') && !url.includes('workspace=') && !url.includes('chat=')))
 })

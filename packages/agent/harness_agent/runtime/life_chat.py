@@ -60,7 +60,7 @@ CALLED = 512  # messages of the frontends of which it is known what they called 
 SEARCHED = 2000  # messages of a conversation at most that are looked through for words
 WITH_THE_PERSON = f"/{APP}/{CHAT}/{participant_name(PERSON)}"
 # Fields of the content of a message that a frontend draws.
-DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", "place", "files", OBJECT)
+DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", "files", OBJECT)
 
 
 def _with(platform: str, thing: str) -> tuple[str, dict[str, Any]]:

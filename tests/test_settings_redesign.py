@@ -217,7 +217,7 @@ class AtomicIdentityCreationTests(unittest.TestCase):
 
 
 class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
-    def test_identity_to_dict_reports_places_today_cost_and_resolved_model_name(self):
+    def test_identity_to_dict_reports_today_cost_and_resolved_model_name(self):
         import json
         from unittest import mock
         from harness import model_list
@@ -244,10 +244,6 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": str(data_dir)}):
                 ident = state.Identity("claude", root=agents_root)
-                (ident.directory / "places.json").write_text(
-                    json.dumps([{"id": "repo-a", "kind": "folder"}, {"id": "repo-b", "kind": "folder"}]),
-                    encoding="utf-8",
-                )
                 usage_dir = ident.directory / "usage"
                 usage_dir.mkdir(parents=True, exist_ok=True)
                 (usage_dir / f"{spending.today()}.jsonl").write_text(
@@ -258,7 +254,6 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                 ident.set_setting("model", api_entry["id"])
 
                 row = ident.to_dict()
-                self.assertEqual(row["places_count"], 2)
                 self.assertTrue(row["budget_available"])
                 self.assertEqual(row["model_provider"], "anthropic")
                 self.assertAlmostEqual(row["today_cost_usd"], 0.15, places=6)
@@ -280,7 +275,6 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                 # Untouched identity inheriting global API default stays read-only with $0.00
                 idle = state.Identity("grok", root=agents_root)
                 idle_row = idle.to_dict()
-                self.assertEqual(idle_row["places_count"], 0)
                 self.assertTrue(idle_row["budget_available"])
                 self.assertEqual(idle_row["today_cost_usd"], 0.0)
                 self.assertEqual(idle_row["model_name"], "")
@@ -367,23 +361,22 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
             "name": "claude",
             "model": orphan_hash,
             "model_name": "",
-            "places_count": 1,
             "today_cost_usd": 0.0025,
         }
-        self.assertEqual(tui_settings.identity_summary(row, "zh"), "1 个环境 · $0.0025 今天")
-        self.assertEqual(tui_settings.identity_summary(row, "en"), "1 place · $0.0025 today")
+        self.assertEqual(tui_settings.identity_summary(row, "zh"), "$0.0025 今天")
+        self.assertEqual(tui_settings.identity_summary(row, "en"), "$0.0025 today")
         self.assertEqual(tui_settings.identity_model_label(row, "zh"), "全局默认")
         self.assertEqual(tui_settings.identity_model_label(row, "en"), "default")
         self.assertNotIn("f543bed", tui_settings.identity_model_label(row, "en"))
 
-        named = {**row, "model_name": "Claude Opus 4.6", "places_count": 4, "today_cost_usd": 0.0}
-        self.assertEqual(tui_settings.identity_summary(named, "zh"), "4 个环境 · $0.00 今天")
-        self.assertEqual(tui_settings.identity_summary(named, "en"), "4 places · $0.00 today")
+        named = {**row, "model_name": "Claude Opus 4.6", "today_cost_usd": 0.0}
+        self.assertEqual(tui_settings.identity_summary(named, "zh"), "$0.00 今天")
+        self.assertEqual(tui_settings.identity_summary(named, "en"), "$0.00 today")
         self.assertEqual(tui_settings.identity_model_label(named, "en"), "Claude Opus 4.6")
 
         acp = {**named, "budget_available": False, "today_cost_usd": None}
-        self.assertEqual(tui_settings.identity_summary(acp, "zh"), "4 个环境")
-        self.assertEqual(tui_settings.identity_summary(acp, "en"), "4 places")
+        self.assertEqual(tui_settings.identity_summary(acp, "zh"), "")
+        self.assertEqual(tui_settings.identity_summary(acp, "en"), "")
 
 
 if __name__ == "__main__":

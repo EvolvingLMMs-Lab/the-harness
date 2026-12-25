@@ -4,7 +4,7 @@ and closes but goes on, and the terminal, the command line, the Python API, the 
     Service      background(server): starts a Life for each identity, keeps the host up while one is alive (keep_alive), closes them
                  when the host stops.
     Life         what holds the world of one identity (`life_world`) and connects it with what is outside: the frontends, the places it is
-                 connected to (channels, folders, the Commons), the sources of its subscriptions, and the model.
+                 connected to (channels, the Commons), the sources of its subscriptions, and the model.
 
 All that happens in the world comes from there by the App, as external events, or from its clock; a thread, the loop of the life, has each
 occur, one after another. What the Agent makes of it is decided in the world (`harness_agent.agent`), and the model executes there only when a
@@ -23,7 +23,6 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from harness.sdk import Problem
@@ -197,7 +196,8 @@ class Life(_LifeWorldMixin):
         self.alive = True
         self._open_world()
         for row in places_module.load(self.identity):
-            self._open_place(row)
+            if row.get("kind") in places_module.KINDS:
+                self._open_place(row)
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
 
@@ -374,62 +374,6 @@ class Life(_LifeWorldMixin):
         self.chats.notify()
         return row
 
-    def project(self, folder) -> dict:
-        """The place of the project `folder` (a path): the one that is connected already, or
-        the folder connected now under its own name. What "Open folder" does."""
-        path = Path(str(folder or "")).expanduser()
-        if not str(folder or "").strip() or not path.is_dir():
-            raise Problem(f"there is no folder {str(folder or '')!r}", "give the path of a folder that exists",
-                          code="no_folder")
-        path = path.resolve()
-        for found in self.places.values():
-            if found.kind == "folder" and Path(found.row["folder"]).resolve() == path:
-                return found.row
-        rows = places_module.load(self.identity)
-        return self.connect(
-            "folder",
-            id=places_module.project_id(rows, path),
-            title=path.name,
-            folder=str(path),
-        )
-
-    def ssh_project(self, host, folder="~", *, user=None, port=None, title=None) -> dict:
-        """Connect a remote SSH project (or return the existing one for the same target + path)."""
-        from harness.sdk import ssh as harness_ssh
-
-        try:
-            spec = harness_ssh.normalize_spec(host, user=user, port=port, folder=folder)
-        except ValueError as err:
-            raise Problem(str(err), "enter a host name to connect over SSH", code="no_ssh_host") from None
-        raw_host = spec["host"]
-        raw_user = spec.get("user") or ""
-        norm_port = spec.get("port")
-        remote_path = spec["folder"]
-        target = spec["target"]
-        for found in self.places.values():
-            if found.kind == "ssh" and found.row.get("target") == target \
-                    and found.row.get("folder") == remote_path and found.row.get("port") == norm_port:
-                return found.row
-        rows = places_module.load(self.identity)
-        leaf = remote_path.replace("\\", "/").rstrip("/").split("/")[-1] if remote_path not in ("~", "/") else remote_path
-        label = str(title or "").strip() or (f"{leaf} @ {target}" if leaf else target)
-        return self.connect("ssh", id=places_module.ssh_project_id(rows, raw_host, remote_path),
-                            title=label, host=raw_host, user=raw_user, port=norm_port, folder=remote_path)
-
-    def reorder_places(self, order) -> list[dict]:
-        """Persist and apply a custom order for project places (`folder`/`ssh`)."""
-        rows = places_module.reorder(self.identity, order)
-        ordered = {}
-        for row in rows:
-            pid = row.get("id")
-            if pid in self.places:
-                ordered[pid] = self.places[pid]
-        for pid, place in self.places.items():
-            if pid not in ordered:
-                ordered[pid] = place
-        self.places = ordered
-        return rows
-
     def disconnect(self, place: str) -> None:
         found = self.places.pop(place, None)
         if found is not None:
@@ -456,7 +400,7 @@ class Life(_LifeWorldMixin):
         return row
 
     def tell(self, place: str | None, entry: dict[str, Any]) -> None:
-        """What a place pushed (a space's record entry, a folder's change, an outcome)."""
+        """What a place pushed (a space's record entry, an outcome)."""
         self.inbox.put(self.world_chat.handed_over(place, entry))
 
     def _own(self, place, entry) -> bool:
@@ -466,8 +410,8 @@ class Life(_LifeWorldMixin):
         return presence is not None and entry.get("source") == f"presence/{presence}"
 
     def _event(self, place: str | None, entry: dict[str, Any]) -> None:
-        """What a place pushed that is not the message of a participant. No component of the App has the changes of a folder, or that a
-        platform is there or not or asks for a login: they do not reach the world."""
+        """What a place pushed that is not the message of a participant. No component of the App has that a platform is there
+        or not or asks for a login: it does not reach the world."""
         kind, data = entry.get("type") or "", entry.get("data") if isinstance(entry.get("data"), dict) else {}
         if place == COMMONS and self.commons_space is not None:
             if kind == "place.online" and (presence := getattr(self.places.get(COMMONS), "presence", None)):

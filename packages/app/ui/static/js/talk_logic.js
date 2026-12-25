@@ -43,7 +43,7 @@ export function directMessages(rows, id, previous = []) {
             ...meta, mine, sender: mine ? 'owner' : id,
             seq:meta.seq ?? old?.seq, time:meta.time ?? old?.time,
             text:r.text ?? old?.text ?? '', client:r.client_id ?? old?.client,
-            source_ref:r.source_ref ?? old?.source_ref, target_ids:r.target_ids ?? old?.target_ids,
+            about:r.about ?? old?.about, source_ref:r.source_ref ?? old?.source_ref, target_ids:r.target_ids ?? old?.target_ids,
             media:r.media ?? old?.media, moment_excerpt:r.moment_excerpt ?? old?.moment_excerpt,
             burst_id:r.burst_id ?? old?.burst_id, burst_index:r.burst_index ?? old?.burst_index,
             source_moment_id:r.source_moment_id ?? old?.source_moment_id,

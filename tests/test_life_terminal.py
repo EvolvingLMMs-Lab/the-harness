@@ -417,11 +417,10 @@ class MessageTests(WorkspaceCase):
 class BroughtTests(WorkspaceCase):
     def test_the_places_that_were_connected_before(self):
         cy, one, two = Identity("cy"), self.folder("one", AGENTS="Be brief."), self.folder("two")
-        places.add(cy, "folder", id="one", folder=str(one), title="folder · one")
-        places.add(cy, "ssh", id="two", host="far", folder=str(two))
-        places.add(cy, "folder", id="gone", folder=str(self.folder("gone")))
-        (self.root / "gone").rmdir()
-        places.add(cy, "browser")
+        places.store(cy, [{"id": "one", "kind": "folder", "title": "folder · one", "folder": str(one)},
+                          {"id": "two", "kind": "ssh", "title": "two @ far", "host": "far", "target": "far", "folder": str(two)},
+                          {"id": "gone", "kind": "folder", "title": "folder · gone", "folder": str(self.root / "gone")},
+                          {"id": "browser", "kind": "browser", "title": "browser"}])
         file = cy.directory / "places.json"
         before = file.read_bytes()
 
@@ -443,6 +442,7 @@ class BroughtTests(WorkspaceCase):
         self.assertEqual(found, [("one", "connected", on_host(USER)), ("two @ far", "disconnected", on_host(USER)), ("gone", "connected", on_host(USER))])
         self.assertEqual(len([one for one in self.records(life, program="receive") if one.path == TERMINAL and one.arguments["kind"] == "connect"]), 3)
         self.assertEqual(file.read_bytes(), before)
+        self.assertEqual(sorted(life.places), ["browser", "commons"])  # nothing else opens what was a folder or a machine there
 
     def test_a_world_that_is_put_aside(self):
         folder = self.folder()

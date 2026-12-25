@@ -15,42 +15,6 @@ globalThis.localStorage = {
 const sidebar = await import('./sidebar.js')
 const { prefs } = await import('./prefs.js')
 
-test('reorderProjectIds reorders visible projects while keeping hidden projects in original slots', () => {
-    const all = ['p1', 'p2', 'p3', 'p4']
-    // Full visible list: drag p3 before p1
-    assert.deepEqual(sidebar.reorderProjectIds(all, all, 'p3', 'p1', 'before'), ['p3', 'p1', 'p2', 'p4'])
-    // Drag p1 after p4
-    assert.deepEqual(sidebar.reorderProjectIds(all, all, 'p1', 'p4', 'after'), ['p2', 'p3', 'p4', 'p1'])
-    // No-op moves return null (dropping right where it already is)
-    assert.equal(sidebar.reorderProjectIds(all, all, 'p2', 'p1', 'after'), null)
-    assert.equal(sidebar.reorderProjectIds(all, all, 'p2', 'p3', 'before'), null)
-    assert.equal(sidebar.reorderProjectIds(all, all, 'p2', 'p2', 'before'), null)
-
-    // Filtered subset (p2 and p4 hidden): dragging p3 before p1 swaps only visible slots, preserving p2 and p4 positions
-    assert.deepEqual(sidebar.reorderProjectIds(all, ['p1', 'p3'], 'p3', 'p1', 'before'), ['p3', 'p2', 'p1', 'p4'])
-
-    // moveProjectByDelta moves up/down cleanly and blocks out-of-bounds
-    assert.deepEqual(sidebar.moveProjectByDelta(all, all, 'p2', -1), ['p2', 'p1', 'p3', 'p4'])
-    assert.deepEqual(sidebar.moveProjectByDelta(all, all, 'p2', 1), ['p1', 'p3', 'p2', 'p4'])
-    assert.equal(sidebar.moveProjectByDelta(all, all, 'p1', -1), null)
-    assert.equal(sidebar.moveProjectByDelta(all, all, 'p4', 1), null)
-})
-
-test('applyPlacesOrder reorders folder/ssh projects while preserving non-project place slots', () => {
-    const places = [
-        { id: 'p1', kind: 'folder' },
-        { id: 'qq', kind: 'qq' },
-        { id: 'p2', kind: 'ssh' },
-        { id: 'p3', kind: 'folder' },
-        { id: 'browser', kind: 'browser' },
-    ]
-    const next = sidebar.applyPlacesOrder(places, ['p3', 'p1', 'p2'])
-    assert.deepEqual(next.map((p) => p.id), ['p3', 'qq', 'p1', 'p2', 'browser'])
-    // Unlisted project preserved at end of project slots
-    const partial = sidebar.applyPlacesOrder(places, ['p2'])
-    assert.deepEqual(partial.map((p) => p.id), ['p2', 'qq', 'p1', 'p3', 'browser'])
-})
-
 test('toggleSearch opens and closes cleanly even when focus moves to the search button, and clears query', () => {
     const makeClasses = () => {
         const set = new Set()
@@ -78,7 +42,8 @@ test('toggleSearch opens and closes cleanly even when focus moves to the search 
         showSide() {},
         refreshList() { refreshed += 1 },
         chats: [],
-        life: { places: [], busy: [] },
+        workspaces: [],
+        life: { busy: [] },
         identity: { id: 'default', name: 'Harness' },
     }
     try {
@@ -110,37 +75,39 @@ test('toggleSearch opens and closes cleanly even when focus moves to the search 
     }
 })
 
-test('the list holds the main conversation, the projects, and what is on connected platforms, which has no menu', async () => {
+test('the list holds the main conversation, the workspaces with their state, and what is on connected platforms, which has no menu', async () => {
     const { setLanguage } = await import('./i18n.js')
     const prevDoc = globalThis.document
     const listEl = { innerHTML: '' }
     globalThis.document = { documentElement: {}, activeElement: null, querySelector: (sel) => (sel === '.pg-list' ? listEl : null), querySelectorAll: () => [] }
-    let picked = 'p1'
+    const path = '/App/terminal/%2Frepo'
     const app = {
         chats: [
             { chat: 'qq/1', kind: 'place', title: 'QQ · <b>friends</b>', updated: 20, unread: 2 },
             { chat: 'main', kind: 'main', updated: 10 },
             { chat: 'qq/2', kind: 'place', title: 'QQ · work', updated: 30 },
         ],
-        life: { places: [{ id: 'p1', kind: 'folder', title: 'folder · repo', folder: '/repo' }, { id: 'web', kind: 'browser', title: 'Browser' }], busy: ['qq/2'] },
-        identity: { id: 'neon', name: 'Neon' }, chat: 'main', view: 'chat', section: null,
-        pickedPlace: () => picked,
+        workspaces: [{ workspace: path, title: 'repo', state: 'connected', running: 0, place: { folder: '/repo' } },
+            { workspace: '/App/terminal/far', title: '<i>srv</i> @ far', state: 'disconnected', running: 0, place: { ssh: { target: 'ada@far', folder: '/srv' } } }],
+        life: { busy: ['qq/2'] },
+        identity: { id: 'neon', name: 'Neon' }, chat: path, view: 'chat', section: null,
     }
     try {
         setLanguage('en')
         prefs.set('side.view', null)
         sidebar.draw(app)
         const html = listEl.innerHTML
-        const order = ['data-chat="main"', 'data-project="p1"', 'data-chat="qq/2"', 'data-chat="qq/1"'].map((part) => html.indexOf(part))
+        const order = ['data-chat="main"', `data-workspace="${path}"`, 'data-workspace="/App/terminal/far"', 'data-chat="qq/2"', 'data-chat="qq/1"'].map((part) => html.indexOf(part))
         assert.deepEqual(order, [...order].sort((a, b) => a - b))
         assert.ok(order.every((at) => at >= 0))
-        assert.match(html, /data-act="project-pick" data-arg="p1" aria-pressed="true"[^>]*>.*<span>repo<\/span>/)
+        assert.match(html, /data-act="chat-open" data-arg="\/App\/terminal\/%2Frepo" aria-current="page"[^>]*>.*<span>repo<\/span>/)
+        assert.match(html, /<span>&lt;i&gt;srv&lt;\/i&gt; @ far<\/span><span class="chat-meta">Disconnected<\/span>/)
         assert.match(html, /&lt;b&gt;friends/)
-        assert.doesNotMatch(html, /data-project="web"|chat-menu|project-new-chat|chat-new|archive/)
-        picked = null
+        assert.doesNotMatch(html, /chat-menu|chat-new|archive/)
+        app.chat = 'main'
         prefs.set('side.view', { filter: 'unread' })
         sidebar.draw(app)
-        assert.match(listEl.innerHTML, /aria-pressed="false"/)
+        assert.doesNotMatch(listEl.innerHTML, /class="ws-head on"/)
         assert.match(listEl.innerHTML, /data-chat="qq\/1"/)
         assert.doesNotMatch(listEl.innerHTML, /data-chat="qq\/2"/)
         assert.match(listEl.innerHTML, /data-chat="main"/)
@@ -157,7 +124,7 @@ test('a list that could not be read says why and can be tried again', async () =
     globalThis.document = { activeElement: null, querySelector: (sel) => (sel === '.pg-list' ? listEl : null), querySelectorAll: () => [] }
     try {
         api.failed.set('/api/agent/chats', { status: 503, code: 'no_life', error: 'RuntimeError: boom', fix: 'the-harness host restart starts it' })
-        sidebar.draw({ chats: [], life: { places: [], busy: [] }, identity: { id: 'default' }, chat: 'main', view: 'chat', section: null })
+        sidebar.draw({ chats: [], workspaces: [], life: { busy: [] }, identity: { id: 'default' }, chat: 'main', view: 'chat', section: null })
         assert.match(listEl.innerHTML, /data-act="chats-retry"/)
         assert.match(listEl.innerHTML, /RuntimeError: boom/)
     } finally {

@@ -271,8 +271,8 @@ export function mountNewPartner(app, d, {
                 created = targetId
             }
             if (draft.folder) {
-                const linked = await agent.places(created, { action: 'project', folder: draft.folder })
-                if (!linked.ok) throw new Error(linked.error || tt('未能关联项目', 'Could not link project'))
+                const linked = await agent.connect(created, { folder: draft.folder })
+                if (!linked.ok) throw new Error([linked.error, linked.fix].filter(Boolean).join(' '))
             }
             if (d.isConnected) await finish()
             else await app.reloadIdentities?.()
@@ -280,9 +280,9 @@ export function mountNewPartner(app, d, {
             if (!d.isConnected) return toast(err.message)
             if (created) {
                 $('.ps-body').inert = true
-                result.textContent = tt('伙伴已创建，项目关联失败。', 'Partner created. Project not linked. ') + err.message
-                $('[data-create]').textContent = tt('重试关联','Retry link')
-                $('[data-cancel]').textContent = tt('暂不关联','Skip')
+                result.textContent = tt('伙伴已创建，工作区未连接。', 'Partner created. Workspace not connected. ') + err.message
+                $('[data-create]').textContent = tt('重试连接','Retry')
+                $('[data-cancel]').textContent = tt('跳过','Skip')
             } else result.textContent = err.message || tt('创建失败，请重试','Could not create. Try again')
         } finally {
             busy = false
@@ -323,8 +323,8 @@ export function mountNewPartner(app, d, {
             })}</label>
             <label class="ps-text"><span>${tt('人设','Persona')}</span>
               <textarea class="field" rows="3" data-text placeholder="${tt('可选','Optional')}">${esc(draft.text)}</textarea></label>
-            <div class="ps-project"><span>${tt('项目','Project')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
-              ${draft.folder ? ic('close', tt('取消关联','Unlink'), { attrs: 'data-ps="unlink"' }) : ''}
+            <div class="ps-workspace"><span>${tt('工作区','Workspace')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
+              ${draft.folder ? ic('close', tt('清除','Clear'), { attrs: 'data-ps="unlink"' }) : ''}
             </div>
           </div>
           <div class="ps-status" role="status"></div>

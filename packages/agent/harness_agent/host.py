@@ -604,7 +604,7 @@ def _collect_shared_uris(body: dict) -> tuple[list[str], object, bool]:
 def _said_besides(body: dict) -> dict:
     """What came with the words of a message and says something about them."""
     uris, source_ref, _ = _collect_shared_uris(body)
-    besides = {"uris": uris, "source_ref": source_ref, "place": body.get("place")}
+    besides = {"uris": uris, "source_ref": source_ref}
     for name in ("source_moment_id", "burst_id"):
         besides[name] = str(body.get(name) or "").strip()
         if any(ord(letter) < 32 for letter in besides[name]):
@@ -674,24 +674,13 @@ def resume(server, body):
 
 
 def places(server, body):
-    """POST {action: connect, kind, ...}, {action: disconnect, place} or {action: project,
-    folder} (the place of that project folder, connected now when it was not: `place` is its
-    id); else the places."""
+    """POST {action: connect, kind, ...} or {action: disconnect, place}; else the places."""
     found = _life(server, body)
-    if body.get("action") == "project":
-        row = found.project(body.get("folder"))
-        return {"places": [place.describe() for place in found.places.values()], "place": row["id"]}
-    if body.get("action") == "ssh":
-        row = found.ssh_project(body.get("host"), body.get("folder") or body.get("path") or "~",
-                                user=body.get("user"), port=body.get("port"), title=body.get("title"))
-        return {"places": [place.describe() for place in found.places.values()], "place": row["id"]}
     if body.get("action") == "connect":
         fields = {key: value for key, value in body.items() if key not in ("action", "identity", "kind")}
         found.connect(body["kind"], **fields)
     elif body.get("action") == "disconnect":
         found.disconnect(body["place"])
-    elif body.get("action") == "reorder":
-        found.reorder_places(body.get("order"))
     return {"places": [place.describe() for place in found.places.values()]}
 
 
@@ -962,7 +951,7 @@ def commons(server, body):
     """GET {room?, limit?, after?, identity?, path?}: list rooms, members/presence, shared files,
     and selected room messages (or read one shared file when `path` is set).
     POST {action|op: send | react | create_room | room_info | add_room_member | remove_room_member |
-    set_room_workspace | rename_room | delete_room | delete_message | read_file | write_file |
+    rename_room | delete_room | delete_message | read_file | write_file |
     delete_file, ...}: owner/participant actions in the shared local multi-agent Commons."""
     from harness_agent.places.commons import CommonsAccessError
 
@@ -1012,7 +1001,7 @@ def commons(server, body):
             "members": detail["members"],
             "files": space.list_files(),
             "files_dir": str(space.files_dir),
-            "capabilities": {"room_membership": True, "room_workspace": True},
+            "capabilities": {"room_membership": True},
         }
     if action == "create_room":
         try:
@@ -1022,18 +1011,16 @@ def commons(server, body):
                 creator_id=actor_id,
                 actor_id=actor_id,
                 members=body.get("members"),
-                workspace=body.get("workspace"),
             )
         except CommonsAccessError as err:
             raise Problem(str(err), "only the room creator or owner may reconfigure this room", code="forbidden") from None
         except (ValueError, TypeError) as err:
-            raise Problem(str(err), "check room name, members list, and workspace identifier", code="bad_room") from None
+            raise Problem(str(err), "check room name and members list", code="bad_room") from None
         return {
             "ok": True,
             "room": info,
             "membership_mode": info["membership_mode"],
             "members": info["members"],
-            "workspace": info["workspace"],
             "can_manage": info["can_manage"],
             "can_read": info["can_read"],
             "rooms": space.list_rooms(actor_id=actor_id),
@@ -1066,16 +1053,6 @@ def commons(server, body):
             raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "provide an existing explicit room and removable member_id", code="bad_room") from None
-        return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
-    if action == "set_room_workspace":
-        if not raw_room:
-            raise Problem("room is required", "specify the room id", code="bad_room")
-        try:
-            res = space.set_room_workspace(raw_room, body.get("workspace"), actor_id=actor_id)
-        except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may set the room workspace", code="forbidden") from None
-        except (ValueError, TypeError) as err:
-            raise Problem(str(err), "provide an existing room and valid workspace identifier", code="bad_room") from None
         return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
     if action == "rename_room":
         if not raw_room:

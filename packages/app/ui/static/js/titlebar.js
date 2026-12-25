@@ -52,8 +52,8 @@ export function frameHtml() {
 function openTitleMenu(app, kind, anchor) {
     if (kind === 'file') {
         menu(anchor, [
-            { label: tt('打开本地文件夹…', 'Open Folder…'), icon: 'folderPlus', run: () => app.openProjectFolder() },
-            { label: tt('连接 SSH 项目…', 'Connect SSH Project…'), icon: 'server', run: () => app.openProjectSsh() },
+            { label: tt('打开文件夹…', 'Open Folder…'), icon: 'folderPlus', run: () => app.openWorkspaceFolder() },
+            { label: tt('连接 SSH…', 'Connect SSH…'), icon: 'server', run: () => app.openWorkspaceSsh() },
             '-',
             { label: tt('设置', 'Settings'), icon: 'settings', keys: keys.keysOf('settings'), run: () => app && app.openSettings && app.openSettings('general') },
         ], { align: 'start', label: tt('文件', 'File') })

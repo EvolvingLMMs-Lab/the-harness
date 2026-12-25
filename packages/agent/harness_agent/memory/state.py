@@ -951,10 +951,6 @@ class Identity:
                 continue
         return best
 
-    def _places_count(self) -> int:
-        raw = read(self.directory / "places.json", [])
-        return len(raw) if isinstance(raw, list) else 0
-
     def _today_cost_usd(self) -> float:
         from harness.sdk import spending
 
@@ -1010,7 +1006,6 @@ class Identity:
         row["model_name"] = self._model_name(model_id)
         row["model_provider"] = provider
         row["budget_available"] = budget_ok
-        row["places_count"] = self._places_count()
         row["today_cost_usd"] = self._today_cost_usd() if budget_ok else None
         row["last_active"] = self._last_active()
         row.update(self.avatar_info())
