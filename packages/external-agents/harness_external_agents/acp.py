@@ -15,7 +15,7 @@ import threading
 import time
 import secrets
 
-from harness.sdk import ProcessTree, approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
+from harness.sdk import ProcessTree, SpendingLimit, approval, chat_model, file_lock, hidden_window_kwargs, home, noninteractive_environment, read_records
 
 from .session import Session
 from .scope import ProjectGrant
@@ -280,7 +280,10 @@ class AcpSession(Session):
         self.release_tools = None
         self.tool_server = None
         self.model_options = {}
-        self.account = None  # the spending account its turns count against
+        self.account = None  # the spending account its turns are charged to
+        # What lets a model execute in an agent's world (harness_agent.world.Model), and the turn's execution.
+        self.world_model = self.execution = None
+        self.cost = 0.0  # what the session cost so far, as the agent reports it
         self.ready = False
         self.early = None  # the message sent while it was still connecting
 
@@ -465,8 +468,11 @@ class AcpSession(Session):
     def _start_turn(self, text, prompt):
         if self.ended or not self.external_id or self.active is not None:
             raise ValueError("the ACP session is busy or unavailable")
-        if self.account is not None:
-            self.account.check(self._choice())
+        if self.world_model is not None:
+            self.execution = self.world_model.begin(self._choice(), on_stop=self.cancel)
+            if self.execution is None:
+                raise SpendingLimit()
+            self.began, self.cost_began = time.monotonic(), self.cost
         self.begin(text)
         self.reply_chunks.clear()
         self.active = self.peer.request("session/prompt", {"sessionId": self.external_id, "prompt": prompt})
@@ -486,6 +492,21 @@ class AcpSession(Session):
                 raise ValueError("an ACP interruption is already queued or the session ended")
             self.next_prompt = (text, prompt)
             self._cancel()
+
+    def _report(self, used=None, *, finished=False, error=None):
+        """Say what the turn used so far; when the quota runs out the world calls cancel()."""
+        execution = self.execution
+        if execution is None:
+            return
+        if finished:
+            self.execution = None
+        used = used or {}
+        read, written = int(used.get("cachedReadTokens") or 0), int(used.get("cachedWriteTokens") or 0)
+        self.world_model.report(execution, {
+            "input_tokens": int(used.get("inputTokens") or 0) + read + written, "cached_tokens": read,
+            "cache_write_tokens": written, "output_tokens": int(used.get("outputTokens") or 0),
+            **({"cost_usd": self.cost - self.cost_began} if self.cost > self.cost_began else {}),
+            "seconds": time.monotonic() - self.began}, finished=finished, error=error)
 
     def cancel(self):
         with self.lock:
@@ -524,8 +545,9 @@ class AcpSession(Session):
                 if self.reply_chunks:
                     self.trace.emit("agent_message", text="".join(self.reply_chunks))
                 self.trace.emit("external_turn_end", stop_reason=answer.get("stopReason"))
+                used = answer.get("usage") or {}
+                self._report(used, finished=True)
                 if self.account is not None:
-                    used = answer.get("usage") or {}
                     self.account.charge(self._choice(), {"input_tokens": used.get("inputTokens") or 0,
                                                          "output_tokens": used.get("outputTokens") or 0},
                                         {"kind": "task", "id": self.directory.name})
@@ -536,9 +558,11 @@ class AcpSession(Session):
                 if next_prompt is not None:
                     self._start_turn(*next_prompt)
         except Exception as error:
+            self._report(finished=True, error=error)
             self.fail(error)
 
     def disconnected(self, reason):
+        self._report(finished=True, error=reason)
         with self.lock:
             if not self.ended:
                 self.trace.emit("external_connection", connected=False, reason=reason)
@@ -730,6 +754,10 @@ class AcpSession(Session):
             if span:
                 self.trace.emit("span_end", id=span, status=value["status"])
         elif kind == "usage_update":
+            amount = value.get("cost") or {}
+            if amount.get("currency") == "USD" and isinstance(amount.get("amount"), (int, float)):
+                self.cost = float(amount["amount"])
+                self._report()
             self.trace.emit("external_usage", usage={key: value[key] for key in ("used", "size", "cost") if key in value})
         elif kind == "plan":
             self.trace.emit("plan", steps=[{"step": item.get("content"), "done": item.get("status") == "completed"}
