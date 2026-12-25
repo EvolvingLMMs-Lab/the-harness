@@ -5,7 +5,7 @@ An item is `{"what": text, "object": path or None, "value": number}`. What it is
 into the world through the App, or a quantity of the world itself. What one change of the world has come to the Agent is in one
 tick: an external event with the signals of what it had the App create, or all signals that arrive by one step to another location. Each is
 an item, and is there only in that tick. A signal that arrived can also be there as one that is received at the current location, which is
-another item.
+another item. The strongest signal received there, but for those of the Agent itself and of what it contains, is always one more item.
 
 CHOICE, REPLACEABLE: that all this is one tick and not one for each, and which of it `caused` the tick.
 
@@ -20,6 +20,7 @@ from harness_agent.world.signals import MOST
 
 ARRIVED = "signal that arrived"
 RECEIVED = "signal received"  # at the current location of the Agent
+STRONGEST = "strongest signal received"  # at the same place; there is one at most, about the object that emits it
 CLOCK = "clock"  # seconds since the epoch
 QUOTA = "remaining quota"  # 0 to 100
 EXTERNAL = EXTERNAL_EVENT + " "  # followed by the component of the App, `/` and the kind, as in "external event chat/message"
@@ -58,12 +59,19 @@ def known(what: Any) -> bool:
     if not isinstance(what, str):
         return False
     component, separate, kind = what.removeprefix(EXTERNAL).partition("/")
-    return what in (ARRIVED, RECEIVED, *WITHOUT_OBJECT) or what.startswith(EXTERNAL) and bool(component and separate and kind)
+    return what in (ARRIVED, RECEIVED, STRONGEST, *WITHOUT_OBJECT) or what.startswith(EXTERNAL) and bool(component and separate and kind)
 
 
-def found(situation: dict[str, Any], what: str, object: str | None) -> list[dict[str, Any]]:
-    """The items of this about an object, or about any if none is given."""
-    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"])]
+def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None, caused: bool = False) -> list[dict[str, Any]]:
+    """The items of this about an object, about any that is contained `inside` one, or about whatever object if neither is given. With
+    `caused`, only the one that caused the tick."""
+    return [one for one in ([cause(situation)] if caused else situation["items"]) if one["what"] == what and object in (None, one["object"])
+            and (inside is None or one["object"] is not None and container(one["object"]) == inside)]
+
+
+def container(path: str) -> str:
+    """The path of what contains the object at a path."""
+    return path.rpartition("/")[0] or "/"
 
 
 def cause(situation: dict[str, Any]) -> dict[str, Any]:
