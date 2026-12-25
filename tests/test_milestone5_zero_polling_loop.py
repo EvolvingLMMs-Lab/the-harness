@@ -28,6 +28,7 @@ from harness_agent.places.chats import MAIN
 from harness.sdk import SpendingLimit
 from harness_agent.runtime.life import LOOP_WAKE_SLACK, Job, Life
 from harness_agent.runtime.session import Interrupted
+from quota_helper import use_up
 
 # A timed wake may land this much after its instant (thread scheduling on a loaded CI box).
 LATE = 0.35
@@ -265,8 +266,8 @@ class ZeroPollingLoopTests(unittest.TestCase):
         return life
 
     def test_a_wake_that_did_not_end_leaves_no_episode(self):
-        # Raised by the model, or where the session raises them: the spending check opening the
-        # turn, and the stop check right after it.
+        # Raised by the model, or where the session raises them: the first execution refused,
+        # and the stop check that opens the turn.
         for error in (RuntimeError("model exploded"), SpendingLimit("probe limit"), Interrupted("probe stop")):
             with self.subTest(error=type(error).__name__):
                 life = self._raising_life(error, f"not-ended-{type(error).__name__.lower()}")
@@ -276,12 +277,12 @@ class ZeroPollingLoopTests(unittest.TestCase):
                     def refuse(error=error):
                         raise error
 
-                    life._session(MAIN)._check_spending_before = refuse
+                    life._session(MAIN)._execute_turn = lambda *_a, **_k: refuse()
                 job = Job("wake", MAIN, why=["probe"], whose="own", paced=False)
                 job.started = life.clock()
                 if refused:
                     out = life._run(MAIN, job)
-                    self.assertIn("asleep" if isinstance(error, SpendingLimit) else "chat", out or {})
+                    self.assertIn("out_of_quota" if isinstance(error, SpendingLimit) else "chat", out or {})
                 else:
                     with self.assertRaises(RuntimeError):
                         life._run(MAIN, job)
@@ -321,15 +322,6 @@ class ZeroPollingLoopTests(unittest.TestCase):
         self.assertLess(life.looks[n] - t0, 0.3)
         self.assertEqual(life.loop_idle_wakeups, 0)
 
-    def test_spending_charge_elsewhere_gets_one_look(self):
-        life = self._life(name="charge-look")
-        self._settle_asleep(life, beyond=6.0)
-        n = len(life.looks)
-        t0 = life.clock()
-        threading.Thread(target=lambda: self._charge(Identity(life.identity.id))).start()
-        self.assertTrue(_wait(lambda: len(life.looks) > n, timeout=2), "a charge went unheard")
-        self.assertLess(life.looks[n] - t0, 0.3)
-
     def test_another_identitys_writes_are_not_heard(self):
         life = self._life(name="hears-only-itself")
         self._settle_asleep(life, beyond=6.0)
@@ -340,17 +332,17 @@ class ZeroPollingLoopTests(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(life.looks[n:], [])
 
-    def test_budget_sleep_rechecks_within_a_minute_and_awake_does_not(self):
-        life = self._life(name="budget-recheck")
+    def test_a_quota_used_up_or_back_plans_no_wake_and_gets_no_look(self):
+        life = self._life(name="quota-plans-nothing")
+        self._settle_asleep(life, beyond=6.0)
+        n = len(life.looks)
+        use_up(life.world_model)
         now = life.clock()
-        self.assertIsNone(life._loop_wake_clocks(now)["budget_sleep"])
-        life.asleep_since = now
-        recheck = life._loop_wake_clocks(now)["budget_sleep"]
-        self.assertIsNotNone(recheck)
-        self.assertLessEqual(recheck - now, 60.0)
-        self.assertLessEqual(life._next_loop_wake_time(now) - now, 60.0)
-        life.asleep_since = None
-        self.assertIsNone(life._loop_wake_clocks(now)["budget_sleep"])
+        self.assertGreater(life._next_loop_wake_time(now) - now, 60.0)
+        life.world_model.change(fill=True)
+        life.world_model.change(limit=None)
+        time.sleep(0.5)
+        self.assertEqual(life.looks[n:], [])
 
     def test_wake_plan_reads_only_strictly_future_instants(self):
         life = self._life()

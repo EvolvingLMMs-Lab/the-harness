@@ -39,8 +39,8 @@ from harness_agent.tree.evolution import (  # noqa: E402
 from harness_agent.tree.reactions import SEED_NODE_NAMES, Tree, check_condition, holds  # noqa: E402
 
 FREE = {
-    "asleep": False, "paused": False, "busy": False, "chat_busy": False, "place_thread_busy": False,
-    "proactive_mode": "on", "pace_ok": True, "learning_mode": "off", "chat_others": False,
+    "quota_left": 100, "paused": False, "busy": False, "chat_busy": False, "place_thread_busy": False,
+    "proactive_mode": "on", "learning_mode": "off", "chat_others": False,
     "has_pending_work": False, "calendar_active_block": False, "free_slot_minutes": 60,
     "idle_settled": False, "fault_backoff_active": False, "idle_backoff_ok": True,
 }

@@ -149,8 +149,8 @@ class TestGrowthEpisodes(unittest.TestCase):
                 with self.subTest(weight=weight, kind=kind):
                     event = {"kind": kind, "scope": "world", "place": "ops", "data": {}}
                     view = self.life._view(event, chat=MAIN, now=now)
-                    view["facts"].update(asleep=False, paused=False, busy=False, chat_busy=False,
-                                         proactive_mode="on", pace_ok=True, idle_backoff_ok=True)
+                    view["facts"].update(quota_left=100, paused=False, busy=False, chat_busy=False,
+                                         proactive_mode="on", idle_backoff_ok=True)
                     self.assertEqual(tree.judge_tick(view, record_use=False).primary["node"], expected)
 
     def test_seed_gates(self):

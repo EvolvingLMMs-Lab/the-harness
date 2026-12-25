@@ -771,7 +771,7 @@ class BehaviorTreeAndStreamTests(TestCase):
             "usage": {"model_calls": 1, "cost_usd": 0.0},
         })
         state_save(identity.directory / "life-state.json", {
-            "paused": False, "paused_own": False, "day": "2026-11-27", "asleep_since": None, "held": [],
+            "paused": False, "paused_own": False, "day": "2026-11-27", "held": [],
             "queue": [
                 {"id": "job-started", "kind": "owner", "chat": "main", "text": "open a pr", "started": True},
                 {"id": "job-waiting", "kind": "owner", "chat": "main", "text": "next task"},

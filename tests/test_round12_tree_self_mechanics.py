@@ -5,7 +5,7 @@ Verifies:
    escalations:
    - Fires immediately ahead of `unhandled_world` even when `unhandled_world` has an
      active 120s cooldown or is disabled (zero dropped escalations).
-   - Respects L4 budget (`asleep=True` under `awake_own` never burns owner reserve).
+   - Respects L4 budget (with no quota left `awake_own` wakes nothing).
    - Existing pre-upgrade identity tree repos idempotently adopt `skill_escalated` on load
      without clobbering custom branches/decorators, and never resurrect it if later removed.
 2. Self-edited `folder.changed` (`own=True`) routed to the Behavior Tree:
@@ -55,6 +55,7 @@ from harness_agent.runtime.session import (
     _SHARED_ROOM_INTEND_METADATA,
 )
 from harness_agent.memory.state import Identity
+from quota_helper import use_up
 
 
 class _StubChat:
@@ -185,9 +186,8 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
             esc_wakes = [w for w in wakes if w[2].get("node") == "skill_escalated"]
             self.assertEqual(len(esc_wakes), 3)
 
-            # L4 budget hard line: when asleep (`asleep == True`), `awake_own` blocks escalation
-            # (never burns owner reserve).
-            life.asleep_since = now[0]
+            # With no quota left `awake_own` blocks the escalation.
+            use_up(life.world_model)
             life.run_skill(MAIN, "check_schema", {}, {"kind": "folder.changed"}, {"node": "auto_check"})
             esc_wakes = [w for w in wakes if w[2].get("node") == "skill_escalated"]
             self.assertEqual(len(esc_wakes), 3)
@@ -254,7 +254,7 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
             migrated.judge(
                 {
                     "event": {"kind": "folder.changed", "scope": "world", "place": "p1", "own": True, "data": {}},
-                    "facts": {"asleep": False, "proactive_mode": "on", "pace_ok": True, "chat_busy": False, "place_thread_busy": False},
+                    "facts": {"quota_left": 100, "proactive_mode": "on", "chat_busy": False, "place_thread_busy": False},
                 }
             )
         )
@@ -794,7 +794,7 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
         self.assertEqual(te.get("kind"), "state")
         self.assertEqual(te.get("condition"), {"fact": "busy", "is": False})
 
-    def test_11_skill_escalation_kept_when_busy_or_asleep_and_unthrottled_by_unhandled_world(self):
+    def test_11_skill_escalation_kept_when_busy_or_out_of_quota_and_unthrottled_by_unhandled_world(self):
         now = [1_796_400_000.0]
         life, _ident, _stub, _ = self._make_life("esc-busy", clock=lambda: now[0])
         res = life._learn_skill_action(
@@ -820,18 +820,14 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
             self.assertEqual(len(woke), 1)
             self.assertEqual(woke[0][2].get("node"), "skill_escalated")
 
-            # While asleep (`asleep_since` set): `awake_own` blocks immediate wake, and escalation
-            # is retained in `life.waiting[MAIN]` with `deferred=True` instead of dropped.
+            # With no quota left `awake_own` blocks the wake, and the escalation is kept in
+            # `life.waiting[MAIN]` instead of dropped.
             woke.clear()
-            life.asleep_since = now[0]
-            try:
-                life.run_skill(MAIN, "ask_help", {"n": 2}, None, {"node": "asker"})
-            finally:
-                life.asleep_since = None
+            use_up(life.world_model)
+            life.run_skill(MAIN, "ask_help", {"n": 2}, None, {"node": "asker"})
             self.assertEqual(len(woke), 0)
             deferred = [e for e in (life.waiting.get(MAIN) or ()) if e.get("kind") == "skill.escalated"]
             self.assertEqual(len(deferred), 1)
-            self.assertTrue(deferred[0].get("deferred"))
 
     def test_12_high_frequency_habits_never_evict_owner_dialogue_from_experience_stream(self):
         life, _ident, _stub, _ = self._make_life("habit-quota")

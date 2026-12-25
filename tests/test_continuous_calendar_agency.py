@@ -1,5 +1,5 @@
 """Contracts for continuous open-slot calendar agency, Blackboard calendar facts,
-due-before-idle tick priority, calendar block outcome writeback, daily_calls pacing,
+due-before-idle tick priority, calendar block outcome writeback,
 and zero-guidance end_turn_silent semantics."""
 from __future__ import annotations
 
@@ -375,51 +375,6 @@ class TestContinuousCalendarAgency(unittest.TestCase):
         calendar = Calendar(life)
         rows = [r for r in calendar.week(start, day_four + 1)["entries"] if r["id"] == row["id"]]
         self.assertEqual([r["outcome"] for r in rows], ["old report", None, None, "new report"])
-
-    def test_daily_calls_hourly_pacing_and_sleep_exhaustion(self):
-        from datetime import date as Date, datetime
-        import json as _json
-
-        today_10am = datetime.combine(Date.today(), datetime.min.time()).replace(hour=10).timestamp()
-        now = [today_10am]
-        lf = self._make_life(_ScriptedChat([]), now_ref=now)
-        try:
-            # 14 hours left today, cap = 14 unpriced calls -> hourly pace is ~1 call/hour.
-            lf.identity.set_setting("daily_calls", 14)
-            ledger = lf.identity.directory / "usage" / f"{Date.today().isoformat()}.jsonl"
-            ledger.parent.mkdir(parents=True, exist_ok=True)
-
-            def _append_calls(count: int, when: float) -> None:
-                with ledger.open("a", encoding="utf-8") as fh:
-                    for _ in range(count):
-                        fh.write(_json.dumps({
-                            "time": when,
-                            "model": "local/llama",
-                            "cost_usd": 0.0,
-                            "priced": False,
-                            "basis": "local",
-                            "source": {"kind": "chat", "id": "main", "whose": "own"},
-                        }) + "\n")
-
-            self.assertTrue(lf._view(now=now[0])["facts"]["pace_ok"])
-            self.assertFalse(lf._view(now=now[0])["facts"]["asleep"])
-
-            # Record 1 own unpriced call in the current hour -> pace_ok drops to False on Blackboard
-            # (Behavior Tree governs pacing; L4 may_wake only enforces daily asleep boundary).
-            _append_calls(1, now[0] - 10)
-            self.assertFalse(lf._view(now=now[0])["facts"]["pace_ok"])
-            self.assertIsNone(lf.may_wake("own"))
-
-            # After an hour passes, pace_ok returns True.
-            self.assertTrue(lf._view(now=now[0] + 3700)["facts"]["pace_ok"])
-
-            # Exhaust all 14 calls -> _sleep_check puts agent asleep.
-            _append_calls(13, now[0] - 10)
-            lf._sleep_check()
-            self.assertTrue(bool(lf.asleep_since))
-            self.assertEqual(lf.may_wake("own"), "asleep")
-        finally:
-            lf.close()
 
     def test_wake_prompts_decouple_silence_from_inaction_without_guidance(self):
         for blob, send in ((WAKE, "life.send("), (WAKE_NATIVE, "life__send(")):

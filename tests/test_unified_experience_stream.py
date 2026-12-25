@@ -748,7 +748,6 @@ class UnifiedExperienceStreamTests(unittest.TestCase):
 
     def test_zero_model_bt_skill_execution_records_habit_in_ledger_for_main_and_lounge(self):
         ident = Identity("neon-bt-habit")
-        ident.set_setting("daily_budget", 0.0)
         ident.set_setting("proactive", "on")
         commons = self._track(CommonsSpace(self.root / "commons-bt-habit"))
         commons.start()

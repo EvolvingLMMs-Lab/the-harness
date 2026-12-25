@@ -134,8 +134,6 @@ class TestInitialOrientationIsolation(unittest.TestCase):
         now = [datetime(2026, 12, 7, 10, 30).timestamp()]
         commons = self._make_populated_commons()
         ident = Identity("newborn-ctx")
-        ident.set_setting("daily_budget", 1.0)
-        ident.set_setting("reserve", 0.2)
         life = self._track(
             Life(
                 ident,
@@ -187,7 +185,7 @@ class TestInitialOrientationIsolation(unittest.TestCase):
         self.assertNotIn("shared_handbook.md", startup_notes)
         self.assertNotIn("Opus", startup_notes)
         self.assertIn("Current local time: 2026-12-07 10:30", startup_notes)
-        self.assertIn("Own-budget envelope today:", startup_notes)
+        self.assertIn("Quota of the model:", startup_notes)
         self.assertIn("Connected places", startup_notes)
         self.assertIn("Kickoff", startup_notes)
         self.assertIn("check project notes", startup_notes)
@@ -209,8 +207,6 @@ class TestInitialOrientationIsolation(unittest.TestCase):
         now = [datetime(2026, 12, 7, 10, 30).timestamp()]
         commons = self._make_populated_commons()
         ident = Identity("regular-wake")
-        ident.set_setting("daily_budget", 1.0)
-        ident.set_setting("reserve", 0.2)
         life = self._track(
             Life(
                 ident,
@@ -245,7 +241,7 @@ class TestInitialOrientationIsolation(unittest.TestCase):
             self.assertIn("budget", ctx_off["providers"])
             notes_off = life.notes(MAIN, job_kind="wake")
             self.assertNotIn("Local Commons:", notes_off)
-            self.assertIn("Own-budget envelope today:", notes_off)
+            self.assertIn("Quota of the model:", notes_off)
         finally:
             life.tree.enable("wake_spaces_context", True)
 

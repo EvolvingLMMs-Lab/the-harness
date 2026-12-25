@@ -55,13 +55,13 @@ from harness_agent.tree.tree_git import (  # noqa: E402
 )
 
 _FREE_FACTS = {
-    "asleep": False,
+    "quota_left": 100,
     "paused": False,
     "busy": False,
     "chat_busy": False,
     "place_thread_busy": False,
     "proactive_mode": "on",
-    "pace_ok": True,
+    
     "learning_mode": "off",
     "chat_others": False,
     "has_pending_work": False,
@@ -192,7 +192,7 @@ class ModulatedAutonomousDispatchTests(TestCase):
         tree.dynamics.set_slow_weight("grown_idle_reader", 1.2, now=100.0, persist=False)
         answered: list[str] = []
         life = SimpleNamespace(
-            tree=tree, busy=set(), asleep_since=None, paused=False, _next_world_flip_at=None,
+            tree=tree, busy=set(), paused=False, _next_world_flip_at=None,
             _answer=lambda chat, taken, ev, view=None: answered.append(taken["node"]),
         )
         _LifeTreeMixin._tick_drive_flip(life, _view(100.0, idle_settled=True), now=100.0)

@@ -142,7 +142,6 @@ class TracebackPersistenceTests(unittest.TestCase):
 
     def test_session_preserves_error_traceback_without_polluting_message(self):
         sess = Session.__new__(Session)
-        sess._check_spending_before = lambda: None
         sess.stopping = None
         sess._turn_injected_nodes = set()
         sess._turn_event = threading.Event()
@@ -223,7 +222,6 @@ class TracebackPersistenceTests(unittest.TestCase):
                 life._persist = lambda: None
                 life._body = lambda chat: None
                 life._is_context_overflow_halted = lambda chat: False
-                life.may_wake = lambda whose="own": None
                 life._normalize_wait_chats = lambda raw: []
                 life._resolve_target_model_info = lambda chat: {"model": "local-llama", "provider": "openai_chat"}
                 life._error_model_info = lambda *a, **kw: {"model": "local-llama", "provider": "openai_chat"}

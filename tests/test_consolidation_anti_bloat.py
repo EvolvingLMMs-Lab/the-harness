@@ -388,7 +388,7 @@ class ConsolidationAntiBloatTests(unittest.TestCase):
         )
 
         # Runtime check: assemble_context ticks from root, so the 3 unconditional leaves fire even on an unrelated place
-        assembled = self.life.tree.assemble_context({"facts": {"chat_place": "other_repo", "asleep": True}})
+        assembled = self.life.tree.assemble_context({"facts": {"chat_place": "other_repo", "quota_left": 0}})
         self.assertIn("root_direct_uncond_inject", assembled["nodes"])
         self.assertIn("root_nested_uncond_inject", assembled["nodes"])
         self.assertIn("root_any_bypass_inject", assembled["nodes"])

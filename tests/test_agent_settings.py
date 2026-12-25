@@ -51,7 +51,7 @@ class UsageTests(Base):
                          [("main", "Main conversation", 2, 0.4)])
         self.assertEqual([(row["kind"], row["title"], row["cost_usd"]) for row in week["by_task"]],
                          [("task", "sort the photos", 0.01), ("learning", "Main conversation", 0.0)])
-        self.assertEqual(week["today"]["daily_budget"], 0.0)
+        self.assertEqual(week["quota"], {"limit": None, "left": 100, "next": None, "refused": False, "refused_until": None})
         # The month reaches the older day; a chat that is gone is said to be.
         month = Agent().usage("month")
         self.assertEqual((month["calls"]["total"], round(month["cost_usd"], 2), len(month["days"])), (5, 0.53, 30))
@@ -174,16 +174,14 @@ class TakeTests(Base):
         done = restore()
         self.assertEqual((done["identity"], done["name"]), ("travel", "Travel"))
         self.assertIn("travel", state.identities())
-        # Raising today's budget when no daily limit is set is refused; once a budget is set, raising below it is refused.
-        with self.assertRaises(Problem) as unset:
-            self.host.post("/api/agent/usage", {"identity": "default", "raise_today": 1})
-        self.assertEqual(unset.exception.code, "budget_not_raised")
-        self.assertIn("agent.daily_budget", unset.exception.fix)
-        self.host.post("/api/agent/settings", {"identity": "default", "key": "agent.daily_budget", "value": 2.0})
-        with self.assertRaises(Problem) as low:
-            self.host.post("/api/agent/usage", {"identity": "default", "raise_today": 1})
-        self.assertEqual(low.exception.code, "budget_not_raised")
-        self.assertIn("above $2.00", low.exception.fix)
+        # The limit is a number of dollars or none, and the quota can be filled up.
+        for limit in (0, 5000, "2", True):
+            with self.assertRaises(Problem) as refused:
+                self.host.post("/api/agent/usage", {"identity": "default", "limit": limit})
+            self.assertEqual(refused.exception.code, "quota_limit")
+        self.assertEqual(self.host.post("/api/agent/usage", {"identity": "default", "limit": 2})["quota"]["limit"], 2.0)
+        self.assertEqual(self.host.post("/api/agent/usage", {"identity": "default", "fill": True})["quota"]["left"], 100)
+        self.assertIsNone(self.host.post("/api/agent/usage", {"identity": "default", "limit": None})["quota"]["limit"])
 
 
 class SettingTests(Base):
@@ -196,21 +194,21 @@ class SettingTests(Base):
 
         life = self.life()
         # The whole name as the key; the section and the key; and the section given twice
-        # (what the page sent, which used to end as "no setting agent.agent.daily_budget"
+        # (what the page sent, which used to end as "no setting agent.agent.stale_hours"
         # and then change the global value).
-        self.assertEqual(self.post(key="agent.daily_budget", value=3.5)["own"], {"agent.daily_budget": 3.5})
-        self.post(section="agent", key="reserve", value=0.25)
+        self.assertEqual(self.post(key="agent.stale_hours", value=3.5)["own"], {"agent.stale_hours": 3.5})
+        self.post(section="agent", key="keep_days", value=9)
         found = self.post(section="agent", key="agent.proactive", value="learn_only")
-        self.assertEqual(found["own"], {"agent.daily_budget": 3.5, "agent.reserve": 0.25, "agent.proactive": "learn_only"})
-        self.assertEqual((found["values"]["agent.daily_budget"], found["values"]["agent.stale_hours"]), (3.5, 0.0))
-        self.assertEqual(settings.Settings(data()).get()["agent"]["daily_budget"], 0.0)   # the global one is untouched
-        self.assertEqual(life.identity.account().day()["daily_budget"], 3.5)
+        self.assertEqual(found["own"], {"agent.stale_hours": 3.5, "agent.keep_days": 9, "agent.proactive": "learn_only"})
+        self.assertEqual(found["values"]["agent.stale_hours"], 3.5)
+        self.assertEqual(settings.Settings(data()).get()["agent"]["stale_hours"], 0.0)   # the global one is untouched
+        self.assertEqual(life.identity.settings()["stale_hours"], 3.5)
         self.assertEqual(self.post(key="learning.mode", value="review_first")["values"]["learning.mode"], "review_first")
         self.assertEqual(life.learning.mode(), "review_first")
         self.assertEqual(self.post(key="learning.admission", value="by_environment")["own"]["learning.admission"],
                          "by_environment")
         # null: the global value again. Python reads and writes the same.
-        self.assertNotIn("agent.daily_budget", self.post(key="agent.daily_budget", value=None)["own"])
+        self.assertNotIn("agent.stale_hours", self.post(key="agent.stale_hours", value=None)["own"])
         self.assertEqual(Agent().set("agent.keep_days", 30)["values"]["agent.keep_days"], 30)
         self.assertEqual(Agent().settings()["own"]["agent.keep_days"], 30)
         for body, code in ((dict(key="general.theme", value="dark"), "global_setting"),

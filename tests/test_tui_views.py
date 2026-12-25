@@ -146,13 +146,12 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
 
 
 class UsageTests(unittest.TestCase):
-    TODAY = {"date": "2026-11-26", "cost_usd": 0.5, "daily_budget": 2.0, "reserve": 0.4, "left_usd": 1.5, "own_usd": 0.1,
-             "unpriced_calls": 3, "daily_calls": 200, "raised": False}
+    TODAY = {"date": "2026-11-26", "cost_usd": 0.5, "own_usd": 0.1, "unpriced_calls": 3}
+    QUOTA = {"limit": 2.0, "left": 0, "next": 1798174800.0, "refused": False, "refused_until": None}
 
     def test_a_stretch_without_a_call_says_so(self):
-        text = "\n".join(usage.rows({"today": self.TODAY, "days": [], "start": "2026-11-20", "end": "2026-11-26"}, "Last 7 days"))
-        self.assertIn("Today's limit   $0.50 / $2.00", text)
-        self.assertIn("$1.50 left", text)
+        text = "\n".join(usage.rows({"today": self.TODAY, "quota": self.QUOTA, "days": [], "start": "2026-11-20", "end": "2026-11-26"}, "Last 7 days"))
+        self.assertRegex(text, r"24-hour limit +\$2\nLeft +0% · \d\d:\d\d\nToday \$0\.50 · on its own \$0\.10")
         self.assertIn("No model calls in this stretch yet.", text)
         self.assertNotIn("By day", text)
 
@@ -507,11 +506,11 @@ class LibraryTests(unittest.TestCase):
         failed = life_view.lines({"event": "error", "error": "the provider refused the key", "fix": "/login adds one",
                                   "code": "key_refused", "kind": "HTTPError"})
         self.assertEqual([text for text, _ in failed], ["the provider refused the key", "  /login adds one"])
-        asleep = life_view.lines({"event": "asleep", "code": "spending_limit", "fix": "harness usage raise 5"})
-        self.assertEqual(asleep[1][0], "  harness usage raise 5")
+        self.assertEqual(life_view.lines({"event": "spending_limit", "reason": "The model's quota is used up"})[0][0],
+                         "— The model's quota is used up")
 
     def test_spending_in_the_status_line(self):
-        self.assertEqual(life_view.spend({"spent_today": 0.4567, "budget": 2}), "$0.46 today / $2.00")
+        self.assertEqual(life_view.spend({"spent_today": 0.4567}), "$0.46 today")
 
     def test_background_status_tag_in_chat_status_line(self):
         from types import SimpleNamespace
@@ -558,7 +557,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                          "choices": ["ask_each", "allow"],
                                          "labels": {"ask_each": {"en": "Ask each time"}, "allow": {"en": "Allow"}},
                                          "scope": "global", "default": "ask_each"}},
-              "agent": {"daily_budget": {"name": "agent.daily_budget", "title": {"en": "Daily limit"}, "about": {"en": "dollars a day"},
+              "agent": {"stale_hours": {"name": "agent.stale_hours", "title": {"en": "Hours"}, "about": {"en": "hours"},
                                          "type": "float", "scope": "identity", "default": 2.0},
                         "proactive": {"name": "agent.proactive", "title": {"en": "Acting on its own"}, "about": {"en": ""},
                                       "type": "bool", "scope": "identity", "default": True}},
@@ -566,12 +565,12 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                     "choices": ["system"], "scope": "global", "default": "system"}}}
 
     def test_rows_have_titles_pages_and_values_in_words(self):
-        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.daily_budget": 5.0}, lang="en")
+        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.stale_hours": 5.0}, lang="en")
         self.assertEqual([(row["page"], row["title"], tui_settings.shown(row["description"], row["value"]), row["scope"])
                           for row in rows],
                          [("Safety & Defaults", "What programs may do", "Allow", "global"),
-                          ("Budget & Autonomy", "Daily limit", "5.0", "identity"),
-                          ("Budget & Autonomy", "Acting on its own", "on", "identity")])   # the page's looks are left out
+                          ("Budget & Autonomy", "Acting on its own", "on", "identity"),
+                          ("Budget & Autonomy", "Hours", "5.0", "identity")])   # the page's looks are left out
         only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",), lang="en")
         self.assertEqual(only, [])
 
@@ -641,7 +640,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, 1)
 
     async def test_an_identitys_setting_is_written_for_the_identity_and_a_choice_by_its_name(self):
-        client = Client({"settings": {"values": {"agent.daily_budget": 2.0, "agent.proactive": True},
+        client = Client({"settings": {"values": {"agent.stale_hours": 2.0, "agent.proactive": True},
                                       "schema": {name: description for section in ("agent",)
                                                  for name, description in ((f"{section}.{key}", value)
                                                                            for key, value in self.SCHEMA[section].items())}}})
@@ -651,8 +650,8 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         async def choose(title, rows, **options):
             chosen.append((title, rows))
-            # index 0 is [Scope], index 1 is approvals.programs, index 2 is agent.daily_budget
-            return {0: 2, 1: None}.get(len(chosen) - 1) if title == "Settings" else 1
+            # index 0 is [Scope], index 1 is approvals.programs, index 3 is agent.stale_hours
+            return {0: 3, 1: None}.get(len(chosen) - 1) if title == "Settings" else 1
 
         with mock.patch("harness.settings.Settings", return_value=store), \
                 mock.patch.object(tui_settings, "described", return_value={"approvals": self.SCHEMA["approvals"]}), \
@@ -660,9 +659,9 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             changed = await tui_settings.config_view("unused", client)
         self.assertIn("Safety & Defaults › What programs may do", chosen[0][1][1])
         self.assertTrue(chosen[0][1][1].rstrip().endswith("Ask each time"))
-        self.assertEqual(client.posted, [("settings", {"key": "agent.daily_budget", "value": 3.5})])
+        self.assertEqual(client.posted, [("settings", {"key": "agent.stale_hours", "value": 3.5})])
         store.update.assert_not_called()
-        self.assertEqual(changed, ["Daily limit (agent.daily_budget) = 3.5"])
+        self.assertEqual(changed, ["Hours (agent.stale_hours) = 3.5"])
 
     def test_deleting_an_identity_lists_what_goes_with_it(self):
         host = mock.Mock()

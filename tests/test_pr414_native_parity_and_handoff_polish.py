@@ -98,7 +98,6 @@ class Pr414NativeParityAndHandoffTests(unittest.TestCase):
 
     def _make_life(self, name: str, *, commons: CommonsSpace | None = None) -> Life:
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         ident.set_setting("proactive", "on")
         if commons is None:
             commons = self._track(CommonsSpace(self.root / f"commons-{name}"))

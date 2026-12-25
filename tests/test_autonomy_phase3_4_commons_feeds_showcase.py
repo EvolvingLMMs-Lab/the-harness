@@ -340,17 +340,13 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         f_list = host.feeds(srv, {"identity": "ssot-bot"})
         self.assertEqual(f_list["feeds"], [])
 
-    def test_06_single_brain_turn_settled_main_only_and_first_person_sleep_copy(self):
+    def test_06_single_brain_turn_settled_main_only(self):
         from harness_agent.runtime.life import Life
         from harness_agent.memory.state import Identity
 
         ident = Identity("single-brain")
         life = Life(ident, model=lambda *a, **k: _StubChat([]))
         self.closables.append(life)
-
-        # First-person sleep wake copy
-        reason = life._wake_reason({"node": "deferred_wakeup"}, {"kind": "sleep.deferred_ready"})
-        self.assertEqual(reason, "what piled up while I was asleep")
 
         # _emit_turn_settled fires ONLY for MAIN (not project place chats)
         life.chats.ensure("place-proj", kind="place", title="Proj", place="proj")

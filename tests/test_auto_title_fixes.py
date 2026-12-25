@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -32,6 +33,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.places.chats import Chats
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.session import Session
+from harness_agent.world.model import Model
 
 
 class AutoTitleFixesTests(unittest.TestCase):
@@ -107,6 +109,7 @@ class AutoTitleFixesTests(unittest.TestCase):
                 "max_tokens_key": "max_completion_tokens",
             },
             "Please help me debug why login sessions time out after 5 minutes",
+            world_model=Model(self.root / "world", clock=time.time),
             transport=transport_empty_then_ok,
         )
         self.assertEqual(titles.clean_title(raw_a or ""), "Fix Login Session Timeout")
@@ -129,7 +132,8 @@ class AutoTitleFixesTests(unittest.TestCase):
             raw_b = titles.complete_title_from_config(
                 {"backend": "openrouter", "model": "deepseek/deepseek-r1"},
                 "Help me optimize this slow PostgreSQL query",
-                transport=transport_400_then_ok,
+                world_model=Model(self.root / "world", clock=time.time),
+            transport=transport_400_then_ok,
             )
         self.assertEqual(titles.clean_title(raw_b or ""), "SQL Query Optimization")
         self.assertEqual(len(payloads_b), 2)
@@ -143,7 +147,8 @@ class AutoTitleFixesTests(unittest.TestCase):
                 titles.complete_title_from_config(
                     {"backend": "openrouter", "model": "deepseek/deepseek-v4.1-flash"},
                     "Test missing key safety",
-                    transport=transport_400_then_ok,
+                    world_model=Model(self.root / "world", clock=time.time),
+            transport=transport_400_then_ok,
                 )
             )
 

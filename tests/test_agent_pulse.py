@@ -20,6 +20,7 @@ from harness_agent import host as agent_host
 from harness_agent.places.chats import Chats
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.moments import MomentsStore
+from harness_agent.world.model import Remaining
 from harness_app import host as app_host
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
@@ -38,9 +39,10 @@ class Pulse(unittest.TestCase):
             self.addCleanup(chats.close)
             self.lives[name] = SimpleNamespace(
                 identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, paused=False, paused_own=False,
-                asleep_since=None, busy=set(), current={}, _queued=[], holding=set(), places={},
+                world_model=SimpleNamespace(remaining=lambda name=name: Remaining(self.left[name], 9, 1.0)),
+                busy=set(), current={}, _queued=[], holding=set(), places={},
                 stopping=lambda chat: False, approvals=SimpleNamespace(rows=[], pending=lambda name=name: self.waiting[name]))
-        self.waiting = {"nova": [], "echo": []}
+        self.waiting, self.left = {"nova": [], "echo": []}, {"nova": 100, "echo": 100}
         self.space = CommonsSpace(root / "commons")
         self.moments = MomentsStore(root / "moments")
         self.server = SimpleNamespace(background={"agent": SimpleNamespace(
@@ -71,8 +73,8 @@ class Pulse(unittest.TestCase):
             after = self.pulse(before["token"])
             moved = [key for key in changes if after[key] != before[key]]
             self.assertEqual(moved, [part])
-        self.lives["echo"].asleep_since = 1.0
-        self.assertEqual(self.pulse()["asleep"], ["echo"])
+        self.left["echo"] = 0
+        self.assertEqual(self.pulse()["out_of_quota"], ["echo"])
 
     def test_it_waits_for_a_change_and_not_longer_than_it_holds(self):
         before = self.pulse()

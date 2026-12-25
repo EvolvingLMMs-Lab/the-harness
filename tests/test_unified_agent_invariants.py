@@ -32,6 +32,7 @@ from harness.sdk import NoEnvironment, SpendingLimit, TaskConfig, TaskRun, saved
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.session import Session, stream_reply_text
 from harness_agent.memory.state import Identity
+from quota_helper import use_up
 
 
 def wait_for(predicate, timeout=20.0):
@@ -118,6 +119,7 @@ class UnifiedAgentInvariantTests(TestCase):
         # 1a. Plain chat: 1 model call, 0 kernel subprocess spawned, direct streaming reply.
         chat1 = ScriptedStreamChat(["Hello directly from one brain."], reasoning="Direct greeting.")
         lf = self._life(chat1)
+        lf.paused_own = True      # what it does of its own accord in between is not counted here
         res = lf.say("main", "hi", wait=True)
         self.assertEqual(res["answer"], "Hello directly from one brain.")
         self.assertEqual(len(chat1.calls), 1)
@@ -285,38 +287,27 @@ class UnifiedAgentInvariantTests(TestCase):
         state, why = lf.approvals.ask("main", "git push origin main", verb="send")
         self.assertEqual(state, "cancelled")
 
-    # ── Invariant 5: Budget, owner reserve, sleep & zero-cost behavior tree ─────────────
+    # ── Invariant 5: The quota & zero-cost behavior tree ─────────────
 
-    def test_05_budget_reserve_sleep_and_zero_cost_tree_independence(self):
-        chat = ScriptedStreamChat(["Owner answer on reserve."],
-                                  usage={"cost_usd": 0.6}, provider="openrouter")
+    def test_05_no_quota_no_execution_and_zero_cost_tree_independence(self):
+        chat = ScriptedStreamChat(["Never said."])
         lf = self._life(chat)
-        lf.identity.set_setting("daily_budget", 1.0)
-        lf.identity.set_setting("reserve", 0.5)
-        # Burn $0.60 (> $0.50 own allowance, still < $1.00 total budget).
-        lf.identity.account().charge(SimpleNamespace(model="m", provider="openrouter"),
-                                     {"cost_usd": 0.6}, {"kind": "chat", "id": "main", "whose": "own"})
-        lf._sleep_check()
-        self.assertIsNotNone(lf.asleep_since)
+        use_up(lf.world_model)
 
-        # Own wake is deferred while asleep (0 model calls).
+        # For its own matters and for the owner's the same: the model does not execute.
         lf.wake("main", "own exploration", whose="own")
-        wait_for(lambda: any(r["event"] == "deferred" and r.get("reason") == "asleep"
-                             for r in lf.chats.read("main")), timeout=10.0)
+        wait_for(lambda: any(r["event"] == "spending_limit" for r in lf.chats.read("main")), timeout=10.0)
+        res = lf.say("main", "owner urgent question", wait=True)
+        self.assertIn("quota", res["out_of_quota"])
         self.assertEqual(len(chat.calls), 0)
 
-        # Owner turn still works on reserve!
-        res = lf.say("main", "owner urgent question", wait=True)
-        self.assertEqual(res["answer"], "Owner answer on reserve.")
-        self.assertEqual(len(chat.calls), 1)
-
-        # Behavior tree still fires zero-cost situation node (desktop_yield) while asleep.
+        # Behavior tree still fires zero-cost situation node (desktop_yield) then.
         taken = lf.tree.judge_situations(
-            {"event": None, "facts": {"working_in": ["desktop"], "owner_active": True, "asleep": True}, "now": time.time()},
+            {"event": None, "facts": {"working_in": ["desktop"], "owner_active": True, "quota_left": 0}, "now": time.time()},
             set(),
         )
         self.assertTrue(any(t["node"] == "desktop_yield" for t in taken))
-        self.assertEqual(len(chat.calls), 1)  # Still 0 extra model calls!
+        self.assertEqual(len(chat.calls), 0)
 
     # ── Invariant 6: Zero reverse dependency & pure core TaskRun operation ──────────────
 

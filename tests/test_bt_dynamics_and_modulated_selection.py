@@ -119,7 +119,7 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
 
             view0 = {
                 "event": {"kind": "studio.prompt", "place": "studio", "scope": "world", "data": {}},
-                "facts": {"asleep": False},
+                "facts": {"quota_left": 100},
                 "now": 1000.0,
             }
             r1 = tree.tick(view0)
@@ -173,7 +173,7 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
             h_res = tree.tick(
                 {
                     "event": {"kind": "studio.hyst", "place": "studio", "scope": "world", "data": {}},
-                    "facts": {"asleep": False},
+                    "facts": {"quota_left": 100},
                     "now": 2000.0,
                 },
                 record_use=False,
@@ -284,7 +284,7 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
 
             view = {
                 "event": {"kind": "room.ambient", "place": "studio", "scope": "world", "data": {"cue": "chime"}},
-                "facts": {"asleep": False},
+                "facts": {"quota_left": 100},
                 "now": 5000.0,
             }
             res = tree.tick(view)
@@ -327,7 +327,7 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
             # while Rolle bracketing finds the exact upward crossing in O(1).
             tree.add(
                 "rebound_leaf",
-                when={"all": [{"fact": "asleep", "is": False}, {"drive_gte": 0.90}]},
+                when={"all": [{"fact": "quota_left", "above": 0}, {"drive_gte": 0.90}]},
                 do={"nothing": True},
                 parent="awake_own",
                 order=230.0,
@@ -376,7 +376,7 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
             tree.tick(
                 {
                     "event": {"kind": "studio.tick", "place": "studio", "scope": "world", "data": {}},
-                    "facts": {"asleep": False},
+                    "facts": {"quota_left": 100},
                     "now": 1000.0,
                 }
             )
@@ -412,10 +412,10 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
             )
 
             sample_views = [
-                {"event": {"kind": "sensor.kind_7", "place": "lab", "scope": "world", "data": {}}, "facts": {"asleep": False}, "now": 2000.0},
-                {"event": {"kind": "sensor.kind_7", "place": "other", "scope": "world", "data": {}}, "facts": {"asleep": False}, "now": 2000.0},
-                {"event": {"kind": "sensor.unknown", "place": "lab", "scope": "world", "data": {}}, "facts": {"asleep": False, "fallback_flag": True}, "now": 2000.0},
-                {"event": None, "facts": {"asleep": False, "fallback_flag": True}, "now": 2000.0},
+                {"event": {"kind": "sensor.kind_7", "place": "lab", "scope": "world", "data": {}}, "facts": {"quota_left": 100}, "now": 2000.0},
+                {"event": {"kind": "sensor.kind_7", "place": "other", "scope": "world", "data": {}}, "facts": {"quota_left": 100}, "now": 2000.0},
+                {"event": {"kind": "sensor.unknown", "place": "lab", "scope": "world", "data": {}}, "facts": {"quota_left": 100, "fallback_flag": True}, "now": 2000.0},
+                {"event": None, "facts": {"quota_left": 100, "fallback_flag": True}, "now": 2000.0},
             ]
 
             # Bucketed candidate list for sensor.kind_7@lab should have ONLY ev_leaf_7 + ev_wildcard (2 << 26)
@@ -463,7 +463,7 @@ class TestBtDynamicsAndModulatedSelection(unittest.TestCase):
             res1 = tree1.tick(
                 {
                     "event": {"kind": "studio.work", "place": "studio", "scope": "world", "data": {}},
-                    "facts": {"asleep": False},
+                    "facts": {"quota_left": 100},
                     "now": 3000.0,
                 }
             )

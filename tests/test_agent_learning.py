@@ -43,7 +43,7 @@ class LearningTests(TestCase):
         life = self.life(chat, review)
         # Edit the explicit Behavior Tree `quiet_review` node threshold (zero hidden Python timers)
         life.tree.edit("quiet_review", when={"all": [
-            {"fact": "pace_ok", "is": True},
+            {"fact": "quota_left", "above": 0},
             {"any": [
                 {"event": "chat.quiet"},
                 {"all": [

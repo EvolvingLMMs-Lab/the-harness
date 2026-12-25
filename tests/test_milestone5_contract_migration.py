@@ -214,7 +214,7 @@ class ContractMigrationTests(unittest.TestCase):
             self.assertIsNone(maint.get("decorator"))
             self.assertNotIn("chat_quiet_seconds", json.dumps(maint["when"]))
             when = check_condition(maint["when"])
-            facts = {"settled_unmaintained_episodes": 1, "asleep": False, "learning_mode": "on",
+            facts = {"settled_unmaintained_episodes": 1, "quota_left": 100, "learning_mode": "on",
                      "busy": False, "has_pending_work": False}
             # the owner's room still bounds the situational branch, with the old gate gone
             self.assertTrue(holds(when, _view({**facts, "chat_place": "study"})))

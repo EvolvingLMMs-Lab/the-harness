@@ -1445,8 +1445,8 @@ class SkillTreeShareImportTests(unittest.TestCase):
                 },
             )
 
-        # R2-H3: Low `order` under `dispatch` (< named=500) and `awake_own` (< deferred_wakeup=100) is cleared
-        # so imported nodes can never starve hard kernel siblings
+        # R2-H3: Low `order` under `dispatch` (< named=500) is cleared so imported nodes can never
+        # starve hard kernel siblings; `awake_own` has none, and there it stands
         floor_bundle = {
             "format": tree_share.BUNDLE_FORMAT,
             "nodes": [
@@ -1470,7 +1470,7 @@ class SkillTreeShareImportTests(unittest.TestCase):
         }
         tree_share.apply_import(self.nova, target_tree=self.nova_tree, bundle=floor_bundle)
         self.assertGreater(float(self.nova_tree.node("low_disp_node")["order"]), 500.0)
-        self.assertGreater(float(self.nova_tree.node("low_awake_node")["order"]), 100.0)
+        self.assertEqual(float(self.nova_tree.node("low_awake_node")["order"]), 1.0)
 
         # R2-H4: 6to4 IPv6 mapping loopback (`2002:7f00:1::1`) is blocked by SSRF guard
         with self.assertRaises(ValueError):
@@ -1567,7 +1567,7 @@ class SkillTreeShareImportTests(unittest.TestCase):
             "low_owner_node",
             {"event": "feed.mine"},
             {"remind": "mine"},
-            parent="awake_own",
+            parent="dispatch",
             order=50.0,
             kind="leaf",
             authority="owner",
@@ -1580,7 +1580,7 @@ class SkillTreeShareImportTests(unittest.TestCase):
                 "nodes": [
                     {
                         "name": "low_owner_node",
-                        "parent": "awake_own",
+                        "parent": "dispatch",
                         "kind": "leaf",
                         "when": {"event": "feed.mine"},
                         "do": {"remind": "imported"},
@@ -1590,7 +1590,7 @@ class SkillTreeShareImportTests(unittest.TestCase):
             default_strategy="theirs",
         )
         updated_low = self.nova_tree.node("low_owner_node")
-        self.assertGreater(float(updated_low["order"]), 100.0)
+        self.assertGreater(float(updated_low["order"]), 500.0)
         self.assertEqual((updated_low.get("origin") or {}).get("source"), "imported")
         self.assertNotEqual((updated_low.get("origin") or {}).get("by"), "owner")
 

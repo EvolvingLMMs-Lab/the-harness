@@ -90,17 +90,8 @@ class _ScriptedBlankModel:
             return self.replies.pop(0)
         return '{"wake_verdict":"valuable","action":"none","reason":"default"}'
 
-    def ask(self, messages, **kwargs):
-        return self._next(messages)
-
-    def chat(self, messages, **kwargs):
-        return self._next(messages)
-
-    def complete(self, messages, **kwargs):
-        return ChatReply(text=self._next(messages), usage=dict(USAGE))
-
-    def __call__(self, messages, **kwargs):
-        return self._next(messages)
+    def complete(self, system, messages, **kwargs):
+        return ChatReply(text=self._next([{"role": "system", "content": system}, *messages]), usage=dict(USAGE))
 
     def close(self) -> None:
         return None
@@ -148,7 +139,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
     def _make_life(self, name: str, replies: list[str] | None = None):
         clock = _FakeClock()
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         (ident.directory / "SOUL.md").write_text("# Soul\nTOP_SECRET_PERSONA_MARKER\n", encoding="utf-8")
         (ident.directory / "USER.md").write_text("# User\nTOP_SECRET_OWNER_MARKER\n", encoding="utf-8")
         stub = _ScriptedBlankModel(replies or [])
@@ -328,7 +318,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
 
     def test_03_startup_auto_upgrade_and_external_disk_hot_reload(self) -> None:
         ident = Identity("p5b-autoup")
-        ident.set_setting("daily_budget", 0.0)
         tree = Tree(ident)
         tree_dir = ident.directory / "tree"
 
@@ -603,7 +592,6 @@ class TestRuntimeWakeupClosureAndAutoUpgrade(unittest.TestCase):
     def test_09_acp_agent_choice_blank_maintenance_advances_cursor_updates_verdicts_and_stops_spinning(self) -> None:
         clock = _FakeClock()
         ident = Identity("p5b-acp-nospin")
-        ident.set_setting("daily_budget", 0.0)
         acp_choice = AgentChoice({"model": "antigravity", "agent": "acp:antigravity"})
         acp_close_calls = 0
         orig_acp_close = acp_choice.close

@@ -35,6 +35,7 @@ from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
 from harness_agent.tree.reactions import FAILURE, FORMAT, RUNNING, SUCCESS, Tree
 from harness_agent.memory.state import Identity
+from quota_helper import use
 
 
 def _wait(pred, timeout: float = 10.0):
@@ -942,7 +943,7 @@ class AutonomousAgentContractTests(TestCase):
         self.assertEqual(learned.get("learned"), "fast_echo")
 
         lf.tree_evolve(MAIN, {"op": "add", "name": "domain_ops", "kind": "selector",
-                              "when": {"fact": "asleep", "is": False}, "parent": "dispatch"})
+                              "when": {"fact": "quota_left", "above": 0}, "parent": "dispatch"})
         lf.tree_evolve(MAIN, {"op": "add", "name": "ops_health", "kind": "selector",
                               "when": {"event": "ops.ping"}, "parent": "domain_ops"})
         leaf = lf.tree_evolve(MAIN, {"op": "add", "name": "ops_fast_echo", "kind": "leaf",
@@ -997,7 +998,7 @@ class AutonomousAgentContractTests(TestCase):
         3. Disabling `wake_context` and `wake_calendar_context` removes those slices immediately (zero hardcoded fallback).
         4. Shared multi-participant space blocks private slices both in tree (`chat_others`) AND L4 safety layer.
         5. Default `inject` placement routes under `root`; Format 6 migration re-homes stranded ones under `root`.
-        6. Objective Blackboard budget facts (`own_left_usd`, `own_budget_ratio`, `hours_left_today`) drive adaptive `inject` nodes.
+        6. Objective Blackboard budget facts (`quota_left`, `hours_left_today`) drive adaptive `inject` nodes.
         """
         from datetime import datetime
         import json
@@ -1005,15 +1006,14 @@ class AutonomousAgentContractTests(TestCase):
 
         now = [datetime(2026, 12, 1, 14, 0).timestamp()]
         lf = self._make_life(_StubChat("<done>ok</done>"), clock=lambda: now[0])
-        lf.identity.set_setting("daily_budget", 1.0)
-        lf.identity.set_setting("reserve", 0.2)
+        lf.world_model.change(limit=3)
         lf.calendar.add("Owner sync", "2026-12-01T15:00", until="2026-12-01T16:00", kind="task", by="owner")
         lf.intend(MAIN, {"what": "inspect weekend feed", "kind": "idea", "status": "incubating"})
 
         # 1. Normal owner chat is lightweight: NO budget, NO calendar, NO clock, NO wake envelope!
         owner_notes = lf.notes(MAIN, job_kind="owner")
         self.assertIn("Your tree of reactions:", owner_notes)
-        self.assertNotIn("Own-budget envelope", owner_notes)
+        self.assertNotIn("Quota of the model", owner_notes)
         self.assertNotIn("Upcoming calendar blocks", owner_notes)
         self.assertNotIn("Current local time:", owner_notes)
         self.assertNotIn("You were woken autonomously", owner_notes)
@@ -1022,7 +1022,7 @@ class AutonomousAgentContractTests(TestCase):
         wake_notes = lf.notes(MAIN, job_kind="wake")
         self.assertIn("My behavior tree woke me", wake_notes)
         self.assertIn("Current local time: 2026-12-01 14:00", wake_notes)
-        self.assertIn("Own-budget envelope today:", wake_notes)
+        self.assertIn("Quota of the model:", wake_notes)
         self.assertIn("Owner sync", wake_notes)
         self.assertIn("2026-12-01T16:00", wake_notes)
         self.assertIn("inspect weekend feed", wake_notes)
@@ -1032,7 +1032,7 @@ class AutonomousAgentContractTests(TestCase):
         lf.tree.enable("wake_calendar_context", False)
         wake_disabled = lf.notes(MAIN, job_kind="wake")
         self.assertNotIn("You were woken autonomously", wake_disabled)
-        self.assertNotIn("Own-budget envelope", wake_disabled)
+        self.assertNotIn("Quota of the model", wake_disabled)
         self.assertNotIn("Owner sync", wake_disabled)
         lf.tree.enable("wake_context", True)
         lf.tree.enable("wake_calendar_context", True)
@@ -1055,7 +1055,7 @@ class AutonomousAgentContractTests(TestCase):
         )
         shared_notes = lf.notes("shared-room", job_kind="wake")
         self.assertIn("Shared space public-room verbs", shared_notes)
-        self.assertNotIn("Own-budget envelope", shared_notes)
+        self.assertNotIn("Quota of the model", shared_notes)
         self.assertNotIn("Owner sync", shared_notes)
         self.assertNotIn("inspect weekend feed", shared_notes)
         self.assertNotIn("Your tree of reactions:", shared_notes)
@@ -1086,22 +1086,15 @@ class AutonomousAgentContractTests(TestCase):
         #    and an untimed incubating intention MUST NOT set has_pending_work=True (prevents active_idle deadlock!).
         bb = lf._view(chat=MAIN, action={"name": "wake"})
         self.assertFalse(bb["facts"]["has_pending_work"])
-        self.assertAlmostEqual(bb["facts"]["daily_budget"], 1.0, places=3)
-        self.assertAlmostEqual(bb["facts"]["own_left_usd"], 0.8, places=3)
-        self.assertAlmostEqual(bb["facts"]["own_budget_ratio"], 0.8, places=3)
+        self.assertEqual((bb["facts"]["quota_left"], bb["facts"]["quota_executions"]), (100, 10))
         self.assertAlmostEqual(bb["facts"]["hours_left_today"], 10.0, places=1)
         lf.tree.evolve(
             authority="own", op="add", name="low_budget_mode", parent="root", kind="leaf",
-            when={"all": [{"action": "wake"}, {"fact": "own_budget_ratio", "below": 0.25}]},
+            when={"all": [{"action": "wake"}, {"fact": "quota_left", "below": 25}]},
             do={"inject": {"text": "budget low: defer heavy tasks to tomorrow"}},
         )
         self.assertNotIn("budget low: defer heavy tasks", lf.notes(MAIN, job_kind="wake"))
-        # Spend $0.70 of own budget -> own_left_usd = $0.10 (ratio 0.10 < 0.25)
-        lf.identity.account().charge(
-            type("M", (), {"prices": {"input": 0.7e6, "output": 0}, "model": "m"})(),
-            {"input_tokens": 1, "output_tokens": 0},
-            {"kind": "chat", "id": "x", "whose": "own"},
-        )
+        use(lf.world_model, 0.8)  # of $1.00 that is kept: 20 %
         self.assertIn("budget low: defer heavy tasks to tomorrow", lf.notes(MAIN, job_kind="wake"))
 
     def test_16_format8_node_equivalence_wrap_and_native_git_branch_merge_rebase_gate(self):
@@ -1138,7 +1131,7 @@ class AutonomousAgentContractTests(TestCase):
             tree.tick({
                 "event": {"kind": "owner.message", "data": {"text": f"hi {i}"}},
                 "action": {"name": "respond"},
-                "facts": {"asleep": False, "chat_others": False},
+                "facts": {"quota_left": 100, "chat_others": False},
             })
         self.assertEqual(tree.node("owner_message")["uses"], 25)
         self.assertTrue(tree.git_status()["clean"])
@@ -1147,7 +1140,7 @@ class AutonomousAgentContractTests(TestCase):
         # 3. Rule branch `rule/reactive`: 0 wakes on world observations & 24h idle, while still answering owner!
         tree.git_checkout("rule/reactive")
         world_ev = {"kind": "folder.changed", "scope": "world", "place": "proj", "data": {"files": ["a.py"]}}
-        facts_idle = {"asleep": False, "pace_ok": True, "proactive_mode": "on", "busy": False,
+        facts_idle = {"quota_left": 100, "proactive_mode": "on", "busy": False,
                       "has_pending_work": False, "idle_seconds": 86400}
         self.assertIsNone(tree.judge({"event": world_ev, "facts": facts_idle}))
         held: set[str] = set()
@@ -1179,7 +1172,7 @@ class AutonomousAgentContractTests(TestCase):
                     when={"event": "folder.changed", "place": "proj"}, do={"nothing": True})
         tree.evolve(authority="own", op="wrap", target="repo_changes", name="proj_router",
                     kind="selector", about="proj-specific router")
-        taken = tree.judge({"event": world_ev, "facts": {"asleep": False}})
+        taken = tree.judge({"event": world_ev, "facts": {"quota_left": 100}})
         self.assertEqual(taken["node"], "repo_changes")
         self.assertEqual(taken["path"], ["root", "dispatch", "awake_own", "world_router", "proj_router", "repo_changes"])
 

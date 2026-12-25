@@ -128,7 +128,6 @@ class TestUnifiedWorldEmbodimentAndTreeUpgrade(unittest.TestCase):
     def _make_life(self, name: str = "neon-p4"):
         clock = _FakeClock()
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         commons = CommonsSpace(self.root / f"commons-{name}", clock=clock)
         self._closables.append(commons)
         stub = _CountingStubModel()
@@ -551,7 +550,7 @@ class TestUnifiedWorldEmbodimentAndTreeUpgrade(unittest.TestCase):
         # Verify evolution_blank_maintenance matches evolution.maintain_settled & split_counterexample
         for evo_kind in ("evolution.maintain_settled", "evolution.split_counterexample"):
             ev_res = upgraded.judge_tick(
-                {"event": {"kind": evo_kind, "scope": "internal", "data": {}}, "facts": {"asleep": False}},
+                {"event": {"kind": evo_kind, "scope": "internal", "data": {}}, "facts": {"quota_left": 100}},
                 record_use=False,
             )
             self.assertIn("evolution_blank_maintenance", [t["node"] for t in ev_res.taken])
@@ -559,7 +558,7 @@ class TestUnifiedWorldEmbodimentAndTreeUpgrade(unittest.TestCase):
         # Verify body_idle_settle fires under the modulated idle fallback when driven
         upgraded.dynamics.set_slow_weight("body_idle_settle", 1.35, now=1000.0)
         idle_res = upgraded.judge_tick(
-            {"event": {"kind": "world.idle", "scope": "internal", "data": {}}, "facts": {"asleep": False}, "now": 1000.0},
+            {"event": {"kind": "world.idle", "scope": "internal", "data": {}}, "facts": {"quota_left": 100}, "now": 1000.0},
             record_use=False,
         )
         self.assertEqual(idle_res.primary["node"], "body_idle_settle")

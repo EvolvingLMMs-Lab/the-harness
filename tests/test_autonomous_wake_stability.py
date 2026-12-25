@@ -566,43 +566,6 @@ class TestPaceOkAndHourlyCallsParity(unittest.TestCase):
                 pass
         self._tmp.cleanup()
 
-    def test_own_calls_1h_tracks_both_api_and_acp_even_when_unlimited_and_enforces_configured_caps(self):
-        today_10am = datetime.combine(Date.today(), datetime.min.time()).replace(hour=10).timestamp()
-        now = [today_10am]
-        ident = Identity("neon", root=self.root)
-        lf = Life(ident, model=lambda *a, **k: _ScriptedChat([]), clock=lambda: now[0], orient_on_start=False)
-        self.lives.append(lf)
-
-        # Default: unlimited (daily_budget=0, daily_calls=0)
-        lf.identity.set_setting("daily_budget", 0.0)
-        lf.identity.set_setting("daily_calls", 0)
-        acc = lf.identity.account()
-        # Charge 2 autonomous ACP (plan/unpriced) calls + 1 autonomous API (priced) call + 1 owner call
-        acp_chat = SimpleNamespace(model="acp:claude", plan=True)
-        api_chat = SimpleNamespace(model="openrouter/deepseek", prices={"input": 1.0, "output": 2.0})
-        with mock.patch("harness.spending.time.time", return_value=today_10am - 60.0):
-            acc.charge(acp_chat, {"input_tokens": 500, "output_tokens": 100, "seconds": 1.2}, {"kind": "chat", "id": "main", "whose": "own"})
-            acc.charge(acp_chat, {"input_tokens": 500, "output_tokens": 100, "seconds": 1.0}, {"kind": "chat", "id": "main", "whose": "own"})
-            acc.charge(api_chat, {"input_tokens": 1000, "output_tokens": 500, "seconds": 0.8}, {"kind": "chat", "id": "main", "whose": "own"})
-            acc.charge(acp_chat, {"input_tokens": 200, "output_tokens": 50, "seconds": 0.5}, {"kind": "chat", "id": "main", "whose": "owner"})
-
-        facts = lf._view(now=today_10am)["facts"]
-        # Even with unlimited caps (daily_calls=0, daily_budget=0), own_calls_1h MUST report all 3 own calls
-        # and pace_ok stays True (zero hardcoded cap priors!).
-        self.assertEqual(facts["own_calls_1h"], 3)
-        self.assertTrue(facts["pace_ok"])
-
-        # Configure daily_calls=14 (14h left -> ~1 unpriced call/hour allowance): 2 own unpriced calls -> pace_ok=False!
-        lf.identity.set_setting("daily_calls", 14)
-        facts_capped = lf._view(now=today_10am)["facts"]
-        self.assertEqual(facts_capped["own_calls_1h"], 3)
-        self.assertFalse(facts_capped["pace_ok"])
-
-        # After 1 hour passes, old calls roll out of the 1h window -> own_calls_1h=0, pace_ok=True
-        facts_later = lf._view(now=today_10am + 3700.0)["facts"]
-        self.assertEqual(facts_later["own_calls_1h"], 0)
-        self.assertTrue(facts_later["pace_ok"])
-
     def test_acp_conversation_run_charges_spending_account_with_turn_whose(self):
         from harness_external_agents.conversation import AcpConversationRun
 

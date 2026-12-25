@@ -78,13 +78,11 @@ class TestOptimizeEngineSSOT(unittest.TestCase):
             {"id": "m-opus", "provider": "anthropic", "model": "claude-opus-4-6", "model_name": "Claude Opus 4.6"},
             {"id": "m-haiku", "provider": "anthropic", "model": "claude-haiku-4-5", "model_name": "Claude Haiku 4.5"},
         ]
-        # 1. Fresh onboarded bot: review_model + daily_budget + proactive -> learn_only (zh labels from settings SSOT)
+        # 1. Fresh onboarded bot: review_model + proactive -> learn_only (zh labels from settings SSOT)
         fresh = opt.build_recommendations(
             values={
                 "agent.model": "m-opus",
                 "agent.proactive": "on",
-                "agent.daily_budget": 0,
-                "agent.reserve": 0,
                 "agent.stale_hours": 0,
                 "learning.mode": "on",
                 "learning.review_model": "",
@@ -92,31 +90,25 @@ class TestOptimizeEngineSSOT(unittest.TestCase):
             },
             schema=schema,
             models_list=models_list,
-            budget_available=True,
             places_count=0,
             channels_count=0,
             waiting_skills_count=0,
             has_desktop_place=False,
             lang="zh",
         )
-        self.assertEqual([r["key"] for r in fresh], ["learning.review_model", "agent.daily_budget", "agent.proactive"])
+        self.assertEqual([r["key"] for r in fresh], ["learning.review_model", "agent.proactive"])
         self.assertEqual(fresh[0]["recommended_value"], "m-haiku")
         self.assertEqual(fresh[0]["from_label"], "Claude Opus 4.6")
         self.assertEqual(fresh[0]["to_label"], "Claude Haiku 4.5")
-        self.assertEqual(fresh[1]["recommended_value"], 2)
-        self.assertEqual(fresh[1]["from_label"], "不限")
-        self.assertEqual(fresh[1]["to_label"], "$2.00")
-        self.assertEqual(fresh[2]["recommended_value"], "learn_only")
-        self.assertEqual(fresh[2]["from_label"], "打开")
-        self.assertEqual(fresh[2]["to_label"], "只为学习")
+        self.assertEqual(fresh[1]["recommended_value"], "learn_only")
+        self.assertEqual(fresh[1]["from_label"], "打开")
+        self.assertEqual(fresh[1]["to_label"], "只为学习")
 
-        # 2. Active bot with workspace, $4 budget, no reserve, stale_hours=0, waiting skills, no desktop
+        # 2. Active bot with workspace, stale_hours=0, waiting skills, no desktop
         active = opt.build_recommendations(
             values={
                 "agent.model": "m-opus",
                 "agent.proactive": "on",
-                "agent.daily_budget": 4,
-                "agent.reserve": 0,
                 "agent.stale_hours": 0,
                 "learning.mode": "on",
                 "learning.review_model": "m-haiku",
@@ -124,24 +116,20 @@ class TestOptimizeEngineSSOT(unittest.TestCase):
             },
             schema=schema,
             models_list=models_list,
-            budget_available=True,
             places_count=1,
             channels_count=0,
             waiting_skills_count=2,
             has_desktop_place=False,
             lang="en",
         )
-        self.assertEqual([r["key"] for r in active], ["agent.reserve", "agent.stale_hours", "learning.admission"])
-        self.assertEqual(active[0]["recommended_value"], 1.0)
-        self.assertEqual(active[0]["to_label"], "$1.00")
-        self.assertEqual(active[1]["recommended_value"], 6)
-        self.assertEqual(active[2]["recommended_value"], "own_test")
+        self.assertEqual([r["key"] for r in active], ["agent.stale_hours", "learning.admission"])
+        self.assertEqual(active[0]["recommended_value"], 6)
+        self.assertEqual(active[1]["recommended_value"], "own_test")
 
-        # 3. ACP bot suppresses budget and reserve recommendations
+        # 3. With learning off only the settings of its own remain
         acp = opt.build_recommendations(
-            values={"agent.proactive": "on", "agent.daily_budget": 0, "agent.reserve": 0, "learning.mode": "off"},
+            values={"agent.proactive": "on", "learning.mode": "off"},
             schema=schema,
-            budget_available=False,
             places_count=1,
             channels_count=0,
             lang="en",
@@ -152,7 +140,6 @@ class TestOptimizeEngineSSOT(unittest.TestCase):
         desktop = opt.build_recommendations(
             values={"agent.proactive": "off", "learning.mode": "on", "learning.admission": "fixture"},
             schema=schema,
-            budget_available=False,
             places_count=1,
             waiting_skills_count=3,
             has_desktop_place=True,
@@ -192,9 +179,8 @@ class TestOptimizeEngineSSOT(unittest.TestCase):
 
         schema = opt.identity_settings_schema()
         recs = opt.build_recommendations(
-            values={"agent.proactive": "on", "agent.daily_budget": 2, "agent.reserve": 0.5, "learning.mode": "off"},
+            values={"agent.proactive": "on", "learning.mode": "off"},
             schema=schema,
-            budget_available=True,
             places_count=0,
             channels_count=0,
             identity_id="default",
@@ -297,16 +283,13 @@ class TestOptimizeHostAndParityContract(unittest.TestCase):
             self.assertEqual(by_key["agent.workspace_path"]["action_kind"], "move")
             self.assertIn("places.folder", by_key)
             self.assertEqual(by_key["places.folder"]["action_kind"], "pick_project")
-            self.assertIn("agent.daily_budget", by_key)
             self.assertIn("agent.proactive", by_key)
             self.assertIn("learning.review_model", by_key)
 
-            # Apply agent.daily_budget via /api/agent/settings -> daily_budget disappears, reserve appears
-            agent_host.settings(srv, {"identity": "default", "key": "agent.daily_budget", "value": 2})
+            # Apply agent.stale_hours via /api/agent/settings -> its recommendation disappears
+            agent_host.settings(srv, {"identity": "default", "key": "agent.stale_hours", "value": 6})
             after = agent_host.optimize(srv, {"identity": "default", "lang": "en"})
-            after_keys = [r["key"] for r in after["recommendations"]]
-            self.assertNotIn("agent.daily_budget", after_keys)
-            self.assertIn("agent.reserve", after_keys)
+            self.assertNotIn("agent.stale_hours", [r["key"] for r in after["recommendations"]])
 
             # Retired identity returns eligible=False cleanly
             (ident.directory / agent_state.RETIRED).write_text("{}", encoding="utf-8")

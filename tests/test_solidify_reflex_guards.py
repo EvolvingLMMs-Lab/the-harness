@@ -121,7 +121,6 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         os.environ["HARNESS_CACHE"] = str(self._tmp / "cache")
         self.clock = _FakeClock()
         self.identity = Identity("fable_guard_test")
-        self.identity.set_setting("daily_budget", 0.0)
         self.identity.set_setting("proactive", "on")
         self.model = _StubModel()
         self.life = Life(self.identity, model=lambda *_a, **_k: self.model, clock=self.clock)
@@ -578,7 +577,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
         view = normalize_event_view(
             ev_world,
             now=self.clock(),
-            default_facts={"asleep": False, "proactive_mode": "on", "pace_ok": True, "busy": False},
+            default_facts={"quota_left": 100, "proactive_mode": "on", "busy": False},
         )
         tick_res = self.life.tree.tick(view, record_use=False)
         self.assertTrue(
@@ -971,7 +970,7 @@ class TestSolidifyReflexGuards(unittest.TestCase):
                 {
                     "not": {
                         "all": [
-                            {"fact": "asleep", "is": True},
+                            {"fact": "quota_left", "below": 1},
                             {
                                 "not": {
                                     "event": "room.handoff",

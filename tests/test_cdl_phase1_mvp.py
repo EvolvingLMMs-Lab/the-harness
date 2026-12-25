@@ -105,7 +105,6 @@ class TestCdlPhase1Mvp(TestCase):
 
     def _make_life(self, name: str = "cdl-agent", *, clock=None) -> tuple[Life, Identity]:
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         life = Life(
             ident,
             model=lambda *_a, **_k: _StubChat(["ok"] * 12),

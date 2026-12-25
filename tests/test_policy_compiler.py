@@ -263,9 +263,9 @@ class SkillAndPolicyCompilerTests(unittest.TestCase):
                 },
             )()
             base_facts = {
-                "asleep": False,
+                "quota_left": 100,
                 "paused": False,
-                "pace_ok": True,
+                
                 "proactive_mode": "on",
                 "learning_mode": "on",
                 "chat_busy": False,

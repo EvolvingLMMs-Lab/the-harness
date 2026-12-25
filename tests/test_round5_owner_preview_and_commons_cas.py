@@ -99,9 +99,9 @@ class TestOwnerRoomDetectionAndSchemaParity(unittest.TestCase):
         self.assertFalse(is_owner_row({"event_kind": "commons.message", "data": {"owner": False}}))
 
         base_facts = {
-            "asleep": False,
+            "quota_left": 100,
             "paused": False,
-            "pace_ok": True,
+            
             "proactive_mode": "on",
             "learning_mode": "on",
             "chat_busy": False,

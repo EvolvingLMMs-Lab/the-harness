@@ -83,7 +83,6 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
 
     def _make_life(self, name: str, replies: list[str] | None = None, *, clock=None):
         ident = Identity(name)
-        ident.set_setting("daily_budget", 0.0)
         commons = CommonsSpace(self.root / f"commons-{name}")
         commons.start()
         self._closers.append(commons.close)
@@ -1154,7 +1153,7 @@ class UnifiedConsolidationG1ToG12Tests(TestCase):
         pre_files = {p.name: p.read_bytes() for p in sorted(pre_nodes_dir.glob("*.json"))}
         overlap_view = {
             "event": {"kind": "g7.overlap", "scope": "private"},
-            "facts": {"asleep": False, "chat_others": False, "proactive_mode": "on", "pace_ok": True},
+            "facts": {"quota_left": 100, "chat_others": False, "proactive_mode": "on"},
         }
         pre_tick = tree.tick(overlap_view, record_use=False)
         pre_taken = [(it["node"], it["answer"]) for it in pre_tick.taken]
