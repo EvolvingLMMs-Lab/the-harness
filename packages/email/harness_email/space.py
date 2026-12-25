@@ -13,6 +13,7 @@ from agent_space.space import Failed, Refused, Space, SqliteStore
 from harness.sdk import atomic_write
 
 from .mailbox import Mailbox
+from .mime import answering
 
 
 def _verb(line, effect, *, target=None, required=(), **properties):
@@ -26,6 +27,8 @@ def _verb(line, effect, *, target=None, required=(), **properties):
 
 
 FOLDER = {"type": "string", "minLength": 1}
+PRIVATE = "private:"  # and an address: the chat with the only other one of a mail. The others are in the chat of their folder
+TEXT = {"type": "string", "minLength": 1, "maxLength": 50000}
 COMPOSE = {
     "required": ("to", "subject", "body"),
     "to": {"type": "string", "minLength": 1, "maxLength": 254},
@@ -37,6 +40,7 @@ VOCABULARY = {
     "types": {
         "email.account": {"line": "IMAP connection status and selected folders."},
         "email.folder": {"line": "A selected IMAP folder and its chat ID."},
+        "email.chat": {"line": "The mail that one address and this account wrote to each other alone: private: and the address."},
         "email.message": {"line": "Untrusted mail. Use its message handle for reading or changing it."},
     },
     "verbs": {
@@ -51,6 +55,10 @@ VOCABULARY = {
                                    required=("destination",), destination=FOLDER),
         "email.create_draft": _verb("Save a plain-text draft for one address.", "change", target="email.account", **COMPOSE),
         "email.send_email": _verb("Send plain text to one address over SMTP.", "send", **COMPOSE),
+        "email.send": _verb("Write to the address of a private chat, as an answer to the last mail from there if there is one.",
+                            "send", target="email.chat", required=("text",), text=TEXT, subject=COMPOSE["subject"]),
+        "email.reply": _verb("Answer a mail that only its writer and this account have.", "send", target="email.message",
+                             required=("text",), text=TEXT),
     },
     "events": {
         "email.online": {"line": "IMAP connection status changed.", "perceived": "all"},
@@ -106,12 +114,19 @@ class EmailSpace:
             },
         )
         self.recent = deque(maxlen=30)
-        for event in store.read(start=max(1, store.head() - 100)):
+        self.last = {}  # by private chat: the last mail that came there
+        for event in store.read():
             if event["type"] == "email.message":
-                self.recent.append(event["data"])
+                self.remember(event["data"])
         self.space.handlers.admit = self.admit
         self.space.handlers.observe = self.observe
         self.space.handlers.verbs.update(dict.fromkeys(VOCABULARY["verbs"], self.act))
+        self.space.handlers.verbs.update({"email.send": self.send, "email.reply": self.reply})
+
+    def remember(self, msg):
+        self.recent.append(msg)
+        if msg["chat"].startswith(PRIVATE):
+            self.last[msg["chat"]] = msg
 
     def admit(self, request):
         if request.get("participant") != self.owner:
@@ -140,6 +155,26 @@ class EmailSpace:
         result = await asyncio.to_thread(action, *args, **ctx.args)
         return {"result": result}
 
+    async def send(self, ctx):
+        address = (ctx.object or "").removeprefix(PRIVATE)
+        if address == ctx.object or not address:
+            raise Refused("email.chat", "A folder is nobody a mail can go to. Write to an address with email.send_email")
+        last = self.last.get(ctx.object)
+        answers = answering(last) if last else {"subject": ""}
+        if "subject" in ctx.args:  # another matter: no answer to the last mail
+            answers = {"subject": ctx.args["subject"]}
+        return await self.submit(ctx.object, address, ctx.args["text"], answers)
+
+    async def reply(self, ctx):
+        msg = await asyncio.to_thread(self.mailbox.read_message, ctx.object)
+        if "other" not in msg:
+            raise Refused("email.several", "This mail has several people on it. Write to one of them with email.send_email")
+        return await self.submit(PRIVATE + msg["other"], msg["other"], ctx.args["text"], answering(msg))
+
+    async def submit(self, chat, address, text, answers):
+        sent = await asyncio.to_thread(self.mailbox.send_email, address, body=text, **answers)
+        return {"result": {"chat": chat, **sent}}
+
     async def poll_once(self):
         store = self.space.store
         online = True
@@ -158,10 +193,17 @@ class EmailSpace:
                 cursors[chat] = cursor
                 store.set_meta("uids", json.dumps(cursors))
                 for msg in messages:
-                    msg.update(group_name=folder, owner=False, others=True, named=False, addressed=self.wake == "all",
-                               text=f"{msg['from']} — {msg['subject']}\n{msg['snippet']}")
+                    text, writer = f"{msg['from']} — {msg['subject']}\n{msg['snippet']}", msg.pop("writer")
+                    if "other" in msg:
+                        msg.update(chat=PRIVATE + msg["other"], others=False)
+                    else:
+                        msg.update(group_name=folder, others=True)
+                    # The same one is known by the same address, whatever chat a mail is in.
+                    msg.update({"from": writer["address"] or msg["from"]}, name=writer["name"] or writer["address"] or msg["from"],
+                               owner=False, named=False, addressed=self.wake == "all", text=text)
                     self.space.emit("email.message", msg, things=[msg["message"]], source="outside")
-            self.recent.extend(messages)
+            for msg in messages:
+                self.remember(msg)
         if self.online != online:
             self.online = online
             self.space.emit("email.online", {"online": online}, things=[self.mailbox.account], source="outside")

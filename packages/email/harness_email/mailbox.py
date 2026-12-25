@@ -52,12 +52,12 @@ def _uids(client, *criteria):
     return sorted({int(uid) for row in rows if row for uid in row.split()})
 
 
-def _fetch(client, folder, chat, validity, uid, *, body=False):
+def _fetch(client, folder, chat, validity, uid, *, me, body=False):
     rows = _ok(client.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{FETCH_BYTES}>)"))
     raw = next((item[1] for item in rows if isinstance(item, tuple)), None)
     if raw is None:
         raise Refused("email.missing", "Message unavailable. Search the folder again.")
-    message = parse_message(raw[:FETCH_BYTES])
+    message = parse_message(raw[:FETCH_BYTES], me)
     if not body:
         message.pop("body")
     return {**message, "message": f"{chat}:{validity}:{uid}", "chat": chat, "folder": folder, "uid": uid}
@@ -130,7 +130,7 @@ class Mailbox:
             # A reversed range (n:*) includes the last UID even when it is below n.
             uids = _uids(client, "UID", f"{watermark + 1}:*")
             pending = [uid for uid in uids if uid > watermark][:BATCH]
-            messages = [_fetch(client, folder, chat, validity, uid) for uid in pending]
+            messages = [_fetch(client, folder, chat, validity, uid, me=self.username) for uid in pending]
             return [validity, pending[-1] if pending else watermark], messages
 
     def list_folders(self):
@@ -149,7 +149,7 @@ class Mailbox:
                 uids = _uids(client, "CHARSET", "UTF-8", "TEXT")
             else:
                 uids = _uids(client, "ALL")
-            return {"messages": [_fetch(client, folder, chat, validity, uid) for uid in reversed(uids[-BATCH:])]}
+            return {"messages": [_fetch(client, folder, chat, validity, uid, me=self.username) for uid in reversed(uids[-BATCH:])]}
 
     @contextmanager
     def _message(self, message, *, writable=False):
@@ -167,7 +167,7 @@ class Mailbox:
 
     def read_message(self, message):
         with self._message(message) as (client, folder, chat, validity, uid):
-            return _fetch(client, folder, chat, validity, uid, body=True)
+            return _fetch(client, folder, chat, validity, uid, me=self.username, body=True)
 
     def mark_read(self, message, read=True):
         with self._message(message, writable=True) as (client, _, _, _, uid), _writing():
@@ -185,9 +185,9 @@ class Mailbox:
                 _ok(client.uid("MOVE", str(uid), _folder(destination)))
         return {"message": message, "destination": destination}
 
-    def _compose(self, to, subject, body):
+    def _compose(self, to, subject, body, **answers):
         try:
-            return compose(self.username, to, subject, body)
+            return compose(self.username, to, subject, body, **answers)
         except ValueError:
             raise Refused("email.invalid", "Check sender, recipient and subject. Use one plain address.") from None
 
@@ -197,8 +197,8 @@ class Mailbox:
             _ok(client.append(_folder(self.drafts), r"(\Draft)", None, mail.as_bytes(policy=policy.SMTP)))
         return {"folder": self.drafts, "message_id": str(mail["Message-ID"])}
 
-    def send_email(self, to, subject, body):
-        mail = self._compose(to, subject, body)
+    def send_email(self, to, subject, body, **answers):
+        mail = self._compose(to, subject, body, **answers)
         try:
             client = smtplib.SMTP_SSL(self.smtp_host, 465, timeout=TIMEOUT, context=self._tls)
             try:
