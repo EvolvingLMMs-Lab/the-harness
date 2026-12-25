@@ -435,9 +435,9 @@ class WorldStore:
         """The strength of one that others created was computed. One that is kept already stays."""
         self._db.execute("INSERT OR IGNORE INTO seen (object, strength, time, noticed) VALUES (?, ?, ?, 0)", (json.dumps(object), strength, time))
 
-    def notice(self, object: str) -> None:
-        """The world knows from now on that this object is there. Its strength is kept."""
-        self._db.execute("UPDATE seen SET noticed = 1 WHERE object = ?", (json.dumps(object),))
+    def notice(self, object: str) -> bool:
+        """The world knows from now on that this object is there. False if its strength is not kept."""
+        return self._db.execute("UPDATE seen SET noticed = 1 WHERE object = ?", (json.dumps(object),)).rowcount == 1
 
     def seen(self) -> dict[str, bool]:
         """The id of each object of a shared storage whose strength is kept, and whether it is noticed."""

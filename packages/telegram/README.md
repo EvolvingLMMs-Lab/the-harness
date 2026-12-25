@@ -21,6 +21,9 @@ test server.
 Once connected, bind yourself as the owner by sending the displayed one-time code to the bot
 in a private message within ten minutes. No group is entered by default. Groups are discovered
 as updates (`message` or `my_chat_member`) arrive and can be entered via `telegram.enter_group`.
+When the bot is added to a group or removed from it on Telegram, the agent knows that it is in the
+group or no longer. A message that is edited is changed for the agent too. The Bot API does not say
+that a message was deleted, so a deleted one stays as it was.
 
 | Policy | Behavior |
 | --- | --- |
@@ -62,4 +65,6 @@ Token，凭据会通过 `HARNESS_TELEGRAM_TOKEN` 环境变量传入，绝不写�
 
 连接后十分钟内将主人绑定码私聊发给机器人即可绑定主人。默认不进入任何群聊，机器人收到群消息
 或 `my_chat_member` 更新后可在群列表中使用 `telegram.enter_group` 放行（`mention` 模式仅在
-被 `@` 或被回复时唤醒，`all` 模式每条消息均唤醒）。
+被 `@` 或被回复时唤醒，`all` 模式每条消息均唤醒）。机器人在 Telegram 上被拉进群或被移出群时，Agent
+会知道自己在或不在那个群里；消息被编辑后，Agent 那里的也随之改变。Bot API 不会告知消息被删除，
+所以删除的消息在 Agent 那里不变。

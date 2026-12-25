@@ -77,6 +77,7 @@ online = "chat.online"    # the event that says it logged in or out (data.online
 list = "chat.groups"          # -> {groups: [{group, name, entered}]}
 enter = "chat.enter_group"    # args {group, mode}
 leave = "chat.leave_group"    # args {group}
+member = "chat.membership"    # optional: the event that the account is in a group now or no longer (data: chat, member)
 modes = [
     { value = "mention", en = "When it is named", zh = "被点名时" },
     { value = "all", en = "Every message", zh = "每条消息" },
@@ -103,6 +104,12 @@ text = { en = "From your own account, send this code to it.", zh = "用你自己
 event = "chat.message"   # data: chat, text, message, name, owner, addressed, group_name
 reply = "chat.reply"     # object: the message; args {text}
 send = "chat.send"       # object: the chat; args {text}
+private = "private:"     # optional: what `chat` begins with for a private chat, the user follows
+changed = "chat.changed" # optional: a message became another (data: chat, message, change, ...)
+
+[channel.notifications]  # optional: what the service tells besides messages
+event = "chat.notification"
+said = ["comment"]       # the kinds, in `what` of the data, that are what somebody said
 
 [channel.pairing]
 requested = "chat.pairing_requested"   # data: user, name, code, expires
@@ -110,7 +117,11 @@ approve = "chat.pair"                  # args {code} -> {user}
 revoke = "chat.unpair"                 # args {user}
 ```
 
-消息事件里，`chat` 是 `private:<user>` 时表示私聊，其余的都是群；`owner` 表示发送者是已绑定的主人；`addressed` 表示这条消息点名了这个账号，或者是发给它的；`message` 是 `reply` 的对象。配对请求和账号列在一起。
+消息事件里，`chat` 是 `private:<user>`（或以 `private` 声明的前缀开头）时表示私聊，其余的都是群；`owner` 表示发送者是已绑定的主人；`addressed` 表示这条消息点名了这个账号，或者是发给它的；`message` 是 `reply` 的对象。配对请求和账号列在一起。
+
+`changed` 事件说明某个 `chat` 里的一条 `message` 后来怎样了，写在 `change` 里：`edited` 带新的 `text`；`withdrawn` 表示撤回；`reaction` 带 `reaction`（文字），取消时加 `removed: true`。`from` 是做这件事的人，平台没说就不写。`send` 和 `reply` 的结果里也带上 `message`，别人对 Agent 发出的消息的反应才找得到那条消息。
+
+通知的 `what` 在 `said` 里时，它是一条消息，数据和消息一样。其余的通知，如果 Agent 订阅了它的 `url` 或 `sources`（它所属的那些页面的 URL）之一，就成为那个订阅的新条目，标题是 `text`；没有这样的订阅就丢掉。
 
 空间把它了解到的东西用下面这些名字写进账号的文件，账号列表就是从这里读的：`owner`、`paired`（列表）、`pending`（`{code: {user, name, expires}}`）、`groups`（`{group: mode}`）。
 

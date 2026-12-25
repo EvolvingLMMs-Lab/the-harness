@@ -116,7 +116,8 @@ class Records:
         return iter(self.counts if key == "all" else ())
 
     def appeared(self, key):
-        return iter(())  # it does not know that of any
+        inside = ((name, name) for name in self.counts) if key == "all" else self.components(key)
+        return ((name, found, None) for name, found in inside)
 
     def content(self, key):
         return {"text": key}

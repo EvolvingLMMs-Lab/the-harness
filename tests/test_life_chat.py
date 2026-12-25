@@ -9,7 +9,9 @@ import inspect
 import io
 import json
 import textwrap
+import tomllib
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from test_life_exchange import ExchangeCase, on_host  # first: it finds the packages
@@ -17,6 +19,7 @@ from test_life_world import until
 
 from harness.sdk import Problem
 from harness_agent import host
+from harness_agent.places import channels
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.world_exchange import USER
 
@@ -74,6 +77,10 @@ class TalkCase(ExchangeCase):
         path = f"/App/{name}"
         found = [self.content(life, f"{path}/{number}") for number in self.names(life, path)]
         return [(one["sender"], one["content"]["text"], one["state"]) for one in found]
+
+    def groups(self):
+        """The groups of connected platforms; that of this computer has one from the beginning."""
+        return [name for name in self.names(self.ada, "/App/group_chat") if not name.startswith("commons:")]
 
     def comes(self, life, name, *messages):
         """The messages are these before long."""
@@ -233,6 +240,197 @@ class PlatformTests(TalkCase):
             self.ada.tell("echo", self.entry("private:u1", text, f"msg:{text}"))
         self.settled(self.ada)
         self.assertEqual([text for _, text, _ in self.talk(self.ada, "chat/echo:u1")], ["one", "two"])
+
+
+class SlackShapeTests(TalkCase):
+    """A platform that calls a private chat by another name than most, as its package declares."""
+
+    WHO, NAME = {"platform": "echo", "account": "U2"}, "chat/echo:U2"
+
+    def connected(self, life, **row):
+        place = super().connected(life, **row)
+        life.channel_kinds["echo"]["messages"] |= {"private": "dm:", "changed": "echo.changed"}
+        return place
+
+    def comes_in(self, chat, text, message, **data):
+        self.ada.tell("echo", self.entry(chat, text, message, **{"from": "echo:U2"} | data))
+
+    def test_a_private_chat_is_in_the_chat_and_a_channel_in_the_group_chat(self):
+        echo = self.connected(self.ada)
+        self.comes_in("dm:U2", "hi", "m1")
+        self.comes_in("group:C1", "all", "m2")
+        self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"))
+        self.comes(self.ada, "group_chat/echo:group%3AC1", (self.WHO, "all", "received"))
+        self.assertEqual((self.names(self.ada, "/App/chat"), self.groups()), (["echo:U2"], ["echo:group%3AC1"]))
+        self.call(self.ada, "/App/chat", "send", participant=self.WHO, content={"text": "yes"})
+        self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"), (AGENT, "yes", "sent"))
+        self.assertEqual(echo.did, [("echo.send", {"text": "yes"}, "dm:U2")])
+        self.assertEqual([(row["title"], row["thing"]) for row in self.ask("chats")["chats"][1:]], [("Echo · Lin", "dm:U2"), ("Echo · group:C1", "group:C1")])
+
+    def test_one_that_was_a_group_moves_with_the_next_message(self):
+        self.connected(self.ada)
+        old, group = "group_chat/echo:dm%3AU2", {"platform": "echo", "group": "dm:U2"}
+        with mock.patch.dict(self.ada.channel_kinds["echo"]["messages"], {"private": "private:"}):  # as an earlier version had it
+            for number in (1, 2):
+                self.comes_in("dm:U2", f"n{number}", f"m{number}")
+            self.comes(self.ada, old, (self.WHO, "n1", "received"), (self.WHO, "n2", "received"))
+            self.settled(self.ada)
+            chat = next(row["chat"] for row in self.ask("chats")["chats"] if row["thing"] == "dm:U2")
+            self.ask("opened", chat=chat, through=1)
+        self.comes_in("dm:U2", "n3", "m3")
+        moved = [(self.WHO, f"n{number}", "received") for number in (1, 2, 3)]
+        self.comes(self.ada, self.NAME, *moved)
+        self.assertEqual([row["unread"] for row in self.ask("chats")["chats"] if row["thing"] == "dm:U2"], [2, 1])
+        refused = self.becomes(self.ada, self.call(self.ada, "/App/group_chat", "send", group=group, content={"text": "x"}), "sent", "not sent")
+        self.assertEqual(refused["state"], "not sent")
+        self.assertIn("sent by the chat", refused["reason"])
+        self.service.close_life("ada")
+        ada = self.ada = self.service.life("ada")
+        self.connected(ada)
+        for number in (2, 3, 4):
+            self.comes_in("dm:U2", f"n{number}", f"m{number}")
+        self.comes(ada, self.NAME, *moved, (self.WHO, "n4", "received"))
+        self.assertEqual(len(self.names(ada, f"/App/{old}")), 3)
+
+    def test_it_moves_once_also_into_the_world_after_one_that_cannot_be_read(self):
+        self.connected(self.ada)
+        with mock.patch.dict(self.ada.channel_kinds["echo"]["messages"], {"private": "private:"}):
+            self.comes_in("dm:U2", "n1", "m1")
+            self.settled(self.ada)
+            self.settled_message(self.ada, self.call(self.ada, "/App/group_chat", "send", group={"platform": "echo", "group": "dm:U2"}, content={"text": "yes"}))
+        self.comes_in("dm:U2", "n2", "m2")
+        said = (self.WHO, "n1", "received"), (AGENT, "yes", "sent"), (self.WHO, "n2", "received")
+        self.settled(self.ada)
+        self.service.close_life("ada")
+        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ada = self.ada = self.service.life("ada")
+        self.connected(ada)
+        self.comes_in("dm:U2", "n3", "m3")
+        self.comes(ada, self.NAME, *said, (self.WHO, "n3", "received"))
+
+
+class ChangesTests(SlackShapeTests):
+    test_a_private_chat_is_in_the_chat_and_a_channel_in_the_group_chat = None
+    test_one_that_was_a_group_moves_with_the_next_message = None
+    test_it_moves_once_also_into_the_world_after_one_that_cannot_be_read = None
+
+    def changed(self, chat, message, change, **data):
+        self.ada.tell("echo", {"type": "echo.changed", "source": "outside", "data": {"chat": chat, "message": message, "change": change} | data})
+
+    def test_a_message_becomes_another(self):
+        echo = self.connected(self.ada)
+        echo.outcome = {"end": "done", "result": {"message": "m9"}}
+        for chat, name in (("dm:U2", self.NAME), ("group:C1", "group_chat/echo:group%3AC1")):
+            with self.subTest(chat):
+                path = f"/App/{name}/1"
+                self.comes_in(chat, "at 4", f"{chat} m1")
+                self.changed(chat, f"{chat} m1", "edited", text="at 5", **{"from": "echo:U2"})  # at once
+                self.assertTrue(until(lambda: name.rpartition("/")[2] in self.names(self.ada, f"/App/{name.partition('/')[0]}")
+                                      and self.content(self.ada, path)["content"]["text"] == "at 5"))
+                by = [one.path for one in self.records(self.ada) if any(change.how == "changed" and change.path == path for change in one.changed)]
+                self.assertEqual(by, [path])
+                self.changed(chat, f"{chat} m1", "reaction", reaction="👍", **{"from": "echo:U2"})
+                self.changed(chat, f"{chat} m1", "withdrawn")
+                self.assertTrue(until(lambda: "withdrawn" in self.content(self.ada, path)))
+                self.assertEqual(self.content(self.ada, path)["reactions"], [{"participant": self.WHO, "reaction": "👍"}])
+        group = {"platform": "echo", "group": "group:C1"}
+        mine = self.call(self.ada, "/App/group_chat", "send", group=group, content={"text": "yes"})
+        self.becomes(self.ada, mine, "sent")
+        self.changed("group:C1", "m9", "reaction", reaction="🍵", **{"from": "echo:U3"})
+        self.assertTrue(until(lambda: self.content(self.ada, mine).get("reactions")))
+        self.assertEqual(self.content(self.ada, mine)["reactions"], [{"participant": {"platform": "echo", "account": "U3"}, "reaction": "🍵"}])
+        shown = self.ask("chat", chat=next(row["chat"] for row in self.ask("chats")["chats"] if row["thing"] == "dm:U2"))["records"][0]
+        self.assertEqual((shown["text"], len(shown["reactions"]), "edited" in shown, "withdrawn" in shown), ("at 5", 1, True, True))
+
+    def test_while_the_world_is_stopped(self):
+        self.connected(self.ada)
+        self.ada.pause()
+        self.comes_in("dm:U2", "at 4", "m1")
+        self.changed("dm:U2", "m1", "edited", text="at 5")
+        self.settled(self.ada)
+        self.ada.resume()
+        self.comes(self.ada, self.NAME, (self.WHO, "at 5", "received"))
+
+    def test_one_that_is_not_here_is_nothing(self):
+        said = self.told()
+        self.connected(self.ada)
+        self.comes_in("dm:U2", "hi", "m1")
+        self.settled(self.ada)
+        before = len(self.records(self.ada))
+        for chat, message, change in (("dm:U2", "m0", "withdrawn"), ("dm:U3", "m1", "withdrawn"), ("group:C1", "m1", "withdrawn"),
+                                      ("dm:U2", "m1", "painted"), ("dm:U2", None, "withdrawn")):
+            self.changed(chat, message, change)
+        self.settled(self.ada)
+        self.assertEqual((len(self.records(self.ada)), said()), (before, []))
+
+    def test_the_agent_is_taken_into_a_group_and_out_of_it(self):
+        self.connected(self.ada)
+        self.ada.channel_kinds["echo"]["groups"] = {"member": "echo.membership"}
+
+        def member(chat, member):
+            self.ada.tell("echo", {"type": "echo.membership", "source": "outside", "data": {"chat": chat, "member": member}})
+
+        said, path = self.told(), "/App/group_chat/echo:group%3AC1"
+        member("group:C1", False)  # of which the world never knew
+        self.settled(self.ada)
+        self.assertEqual(self.groups(), [])
+        for is_in, state in ((True, "joined"), (False, "not joined"), (True, "joined")):
+            member("group:C1", is_in)
+            self.assertTrue(until(lambda: self.groups() and self.content(self.ada, path)["state"] == state))
+        self.assertEqual(said(), [])
+        self.assertIn("Echo · group:C1", [row["title"] for row in self.ask("chats")["chats"]])
+
+
+class NotificationTests(TalkCase):
+    def connected(self, life, **row):
+        place = super().connected(life, **row)
+        life.channel_kinds["echo"]["notifications"] = {"event": "echo.message", "said": ["comment"]}
+        return place
+
+    def tells(self, message, what, **data):
+        self.ada.tell("echo", {"type": "echo.message", "source": "outside", "data": {
+            "chat": "repo:a-b", "message": message, "what": what, "text": f"{what} {message}", "url": "https://code.example/a/b/issues/1",
+            "sources": ["https://code.example/a/b"]} | data})
+
+    def test_what_a_participant_said_is_a_message(self):
+        self.connected(self.ada)
+        self.tells("n1", "comment", **{"from": "echo:rev"})
+        self.comes(self.ada, "group_chat/echo:repo%3Aa-b", ({"platform": "echo", "account": "rev"}, "comment n1", "received"))
+
+    def test_any_other_is_a_new_item_of_the_subscription_to_it(self):
+        self.connected(self.ada)
+        self.settled(self.ada)
+        before = len(self.records(self.ada))
+        self.tells("n1", "build", **{"from": "echo:rev"})  # and there is none
+        self.settled(self.ada)
+        self.assertEqual((len(self.records(self.ada)), self.names(self.ada, "/App/browser")), (before, []))
+        with mock.patch.object(self.ada.feeds, "look_if_due"):
+            path = self.call(self.ada, "/App/browser", "subscribe", url="https://code.example/a/b/")
+            other = self.call(self.ada, "/App/browser", "subscribe", url="https://code.example/a")
+            for _ in range(2):
+                self.tells("n2", "build", body="It failed")
+            self.assertTrue(until(lambda: self.content(self.ada, path)["items"]))
+            self.settled(self.ada)
+        item, = self.content(self.ada, path)["items"]
+        self.assertEqual({name: item[name] for name in ("id", "title", "url", "summary")},
+                         {"id": "n2", "title": "build n2", "url": "https://code.example/a/b/issues/1", "summary": "It failed"})
+        self.assertEqual((self.content(self.ada, other)["items"], self.groups()), ([], []))
+
+
+class DeclaredTests(unittest.TestCase):
+    def test_what_the_packages_declare(self):
+        found = {}
+        for file in sorted((Path(__file__).parents[1] / "packages").glob("*/spaces/*.toml")):
+            space = tomllib.loads(file.read_text(encoding="utf-8"))
+            if "channel" in space:
+                found[file.stem] = channels.checked(file.stem, file.parts[-3], space)
+        self.assertEqual({name: one["messages"]["private"] for name, one in found.items() if one["messages"]["private"] != "private:"}, {"slack": "dm:"})
+        self.assertEqual({name: one["notifications"]["said"] for name, one in found.items() if one["notifications"]},
+                         {"github": ["comment"], "huggingface": [], "overleaf": [], "wandb": []})
+        self.assertEqual({name for name, one in found.items() if one["messages"]["changed"]}, {"slack", "telegram"})
+        with self.assertRaisesRegex(ValueError, "notifications.said"):
+            channels.checked("x", "x", {"entry": "x", "channel": {"messages": {"event": "x"}, "notifications": {"event": "x", "said": "comment"}}})
 
 
 class AnyParticipantTests(TalkCase):

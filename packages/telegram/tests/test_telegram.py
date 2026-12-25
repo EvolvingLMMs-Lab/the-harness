@@ -236,12 +236,13 @@ class MockTelegramServer:
         self.push_update({"message": msg})
         return mid
 
-    def push_my_chat_member(self, group_id: int, *, title: str = "Test Group", status: str = "member") -> int:
+    def push_my_chat_member(self, group_id: int, *, title: str = "Test Group", status: str = "member", before: dict | None = None) -> int:
         return self.push_update({
             "my_chat_member": {
                 "chat": {"id": group_id, "type": "supergroup", "title": title},
                 "from": {"id": 1, "is_bot": False, "first_name": "Admin"},
                 "date": 1700000000,
+                **({"old_chat_member": before} if before else {}),
                 "new_chat_member": {"user": {"id": self.bot_id, "is_bot": True}, "status": status},
             },
         })
@@ -341,6 +342,7 @@ class DeclarationAndCLITests(unittest.TestCase):
         self.assertEqual(channel["pairing"]["approve"], "telegram.pair")
         self.assertEqual(channel["pairing"]["revoke"], "telegram.unpair")
         self.assertEqual(channel["messages"]["event"], "telegram.message")
+        self.assertLessEqual({channel["messages"]["changed"], channel["groups"]["member"]}, set(telegram.VOCABULARY["events"]))
         self.assertEqual(channel["messages"]["reply"], "telegram.reply")
         self.assertEqual(channel["messages"]["send"], "telegram.send")
 
@@ -492,6 +494,45 @@ class OwnerAndPairingTests(unittest.TestCase):
                 w.server.push_private_message(900, "owner ok")
                 await w.until(lambda: len(w.messages()) == 1)
                 self.assertEqual(w.messages()[0]["data"]["chat"], "private:900")
+
+        run(go())
+
+
+class ChangeTests(unittest.TestCase):
+    def test_added_to_a_group_and_removed(self):
+        async def go():
+            async with World() as w:
+                def told():
+                    return [e["data"] for e in w.channel.space.store.read() if e["type"] == "telegram.membership"]
+
+                w.server.push_my_chat_member(-5, title="Tea", before={"status": "left"})
+                w.server.push_my_chat_member(-5, title="Tea", status="administrator", before={"status": "member"})
+                w.server.push_my_chat_member(-5, title="Tea", status="kicked", before={"status": "administrator"})
+                w.server.push_my_chat_member(-5, title="Tea", status="left", before={"status": "kicked"})
+                w.server.push_my_chat_member(-6, title="Cake", status="left", before={"status": "restricted", "is_member": True})
+                w.server.push_private_message(1, "done")
+                await w.until(lambda: len(told()) == 3 and w.settings.pending)
+                self.assertEqual([(one["chat"], one["member"]) for one in told()], [("group:-5", True), ("group:-5", False), ("group:-6", False)])
+                self.assertNotIn("-5", w.settings.known_groups)
+
+        run(go())
+
+    def test_an_edited_message_is_told_of_the_chats_it_is_in(self):
+        async def go():
+            async with World(groups={"-5": "mention"}, paired=["901"]) as w:
+                def edit(chat, user, text):
+                    kind = "private" if chat > 0 else "supergroup"
+                    w.server.push_update({"edited_message": {"message_id": 7, "from": {"id": user, "first_name": "A"}, "text": text, "edit_date": 1,
+                                                             "chat": {"id": chat, "type": kind, "title": "Tea"}}})
+
+                edit(902, 902, "a stranger"), edit(-6, 901, "a group it was not let into"), edit(-5, w.server.bot_id, "its own")
+                edit(901, 901, "at 5"), edit(-5, 77, "at 6")
+                await w.until(lambda: any(e["type"] == "telegram.changed" and e["data"]["text"] == "at 6" for e in w.channel.space.store.read()))
+                self.assertEqual([e["data"] for e in w.channel.space.store.read() if e["type"] == "telegram.changed"], [
+                    {"chat": "private:901", "message": "msg:901:7", "change": "edited", "text": "at 5", "from": "telegram:901"},
+                    {"chat": "group:-5", "message": "msg:-5:7", "change": "edited", "text": "at 6", "from": "telegram:77"}])
+                asked = [body["allowed_updates"] for _, endpoint, body in w.server.requests if endpoint == "getUpdates"]
+                self.assertIn("edited_message", asked[0])
 
         run(go())
 

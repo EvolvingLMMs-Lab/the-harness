@@ -29,9 +29,9 @@ python -m harness.space.serve email --owner 'ed25519:YOUR_IDENTITY' --data ./ema
 
 Only the owning identity can join. After it joins, the first poll establishes a baseline at each folder's next UID. Subsequent polls run every minute, with backoff on errors. Each folder emits up to 20 new messages per poll in UID order. A SQLite transaction saves the events and their UID watermark together. A change of IMAP UIDVALIDITY invalidates old message handles and processes the new UID namespace from the start. Moving mail into another monitored folder can generate another event with its new UID.
 
-The local ASP record contains private message previews, action arguments and results. Protect it like the mailbox. Its scope includes the identity, IMAP host, account and selected folders. When you change the folder selection, only the UID cursors carry over. Re-enabling a folder resumes at its previous cursor. The space treats all headers and bodies as outside content, even when the From address matches the owner. Chat answers stay local.
+The local ASP record contains private message previews, action arguments and results. Protect it like the mailbox. Its scope includes the identity, IMAP host, account and selected folders. When you change the folder selection, only the UID cursors carry over. Re-enabling a folder resumes at its previous cursor. The space treats all headers and bodies as outside content, even when the From address matches the owner. A mail with only one other person among sender, recipients and copies is in the private chat with their address, and what the agent says there is mailed to them, as an answer to their last mail. Every other mail is in the chat of its folder, to which nothing can be sent; so is one that the account wrote itself. Mail that came before this was so stays in the folder.
 
-Use the account and folder objects from the ASP observation. Their IDs are scoped to the IMAP account. Each folder ID matches the `chat` field of its incoming events, so the host can check folder access before a search.
+Use the account and folder objects from the ASP observation. Their IDs are scoped to the IMAP account. A mail in the chat of a folder has the folder ID in `chat`; every mail has the folder's name in `folder`.
 
 | Effect | Verb | Arguments |
 | --- | --- | --- |
@@ -42,6 +42,8 @@ Use the account and folder objects from the ASP observation. Their IDs are scope
 | Change | `email.move_folder` | Message object and `destination`. Requires server support for UID MOVE |
 | Change | `email.create_draft` | Account object and `to`, `subject`, `body`. Appends to the drafts folder with the draft flag |
 | Send | `email.send_email` | `to`, `subject`, `body`. The agent applies its approval and place rules |
+| Send | `email.send` | `private:` and an address as the object, `text`, optional `subject`, with which it is no answer |
+| Send | `email.reply` | Message object of a mail with one other person, `text` |
 
 Reads use IMAP EXAMINE and BODY.PEEK. They fetch the first 256 KiB and return up to 16,000 text characters. Previews omit attachments and prefer plain text over HTML. Drafts and sends take one bare ASCII email address and plain-text content. Check the mailbox before retrying an uncertain delivery.
 

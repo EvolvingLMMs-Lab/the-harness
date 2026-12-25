@@ -290,6 +290,44 @@ class Polls:
         return [args[0] for args, _ in self.gh.calls if "/files" in args[0]]
 
 
+class Comments(unittest.TestCase):
+    @staticmethod
+    def comment(id, at, body="I agree", by="rev"):
+        return {"id": id, "created_at": f"2026-12-01T{at}:00Z", "body": body, "user": {"login": by, "type": "User"},
+                "html_url": f"https://github.com/acme/app/pull/7#issuecomment-{id}"}
+
+    def test_a_comment_is_told_as_what_somebody_said(self):
+        polls = Polls(repos=None)
+        polls.gh.issue_comments[("acme/app", 7)] = [
+            self.comment(1, "08:00", "before it connected"), self.comment(2, "09:30"), self.comment(3, "09:40", by=polls.space.login),
+            self.comment(4, "09:50", "  And me  ", by="dev")]
+        polls.gh.notify(7, updated="2026-12-01T10:00:00Z")
+        first, second = polls.poll()
+        self.assertEqual([first[name] for name in ("what", "from", "name", "text", "message", "url", "title")],
+                         ["comment", "github:rev", "rev", "I agree", "msg:gh-comment-2", "https://github.com/acme/app/pull/7#issuecomment-2", "Fix the parser"])
+        self.assertEqual((second["from"], second["text"], second["chat"]), ("github:dev", "And me", "repo:acme-app"))
+        self.assertIn("msg:gh-comment-2", polls.space.threads)  # what is done with the thread takes it
+        polls.gh.notify(7, reason="assign", updated="2026-12-01T11:00:00Z")
+        other, = polls.poll()  # it changed, and nobody said anything
+        self.assertEqual((other["what"], "from" in other, other["url"], other["sources"]),
+                         ("PullRequest", False, "https://github.com/acme/app/pull/7", ["https://github.com/acme/app", "https://github.com/notifications"]))
+
+    def test_so_is_one_in_a_watched_repository(self):
+        polls = Polls()
+        polls.gh.open_item("acme/app", 8, kind="Issue", updated="2026-12-01T10:00:00Z", comments=[self.comment(5, "10:00")])
+        polls.gh.repo_issues["acme/app"][0]["comments"] = 1
+        told, = polls.poll()
+        self.assertEqual((told["what"], told["from"], told["number"], told["message"]), ("comment", "github:rev", 8, "msg:gh-comment-5"))
+
+    def test_what_cannot_be_asked_is_told_as_changed(self):
+        polls = Polls(repos=None)
+        with mock.patch.object(github, "COMMENTS_CALLS_PER_POLL", 1):
+            for number in (7, 8):
+                polls.gh.issue_comments[("acme/app", number)] = [self.comment(number, "09:30")]
+                polls.gh.notify(number, updated=f"2026-12-01T10:0{number}:00Z")
+            self.assertEqual([one["what"] for one in polls.poll()], ["comment", "PullRequest"])
+
+
 class Arriving(unittest.TestCase):
     def test_only_threads_changed_after_it_connected_arrive_once_each(self):
         async def go():
@@ -474,7 +512,8 @@ class Arriving(unittest.TestCase):
                 )
                 new_calls = [c[0][0] for c in w.gh.calls[calls_before:]]
                 self.assertEqual([q for q in new_calls if "/pulls/88" in q or "/issues/88" in q],
-                                 [f"repos/acme/app/pulls/88/files?per_page={github.EVENT_FILES_MAX}"], new_calls)
+                                 [f"repos/acme/app/pulls/88/files?per_page={github.EVENT_FILES_MAX}",
+                                  "repos/acme/app/issues/88/comments?since=2026-12-01T09:00:00Z&per_page=100"], new_calls)
 
                 mr = await w.agent.act("github.mark_read", d3["message"])
                 self.assertIs(mr.end, End.DONE)

@@ -28,6 +28,11 @@ repository's chat (`repo:<owner>-<name>`), never in the owner's private chat. Th
 stay in that chat for the owner: nothing is posted to GitHub unless it calls github.comment,
 which asks the owner first.
 
+What somebody said is told as that: when an issue or a pull request has new comments, the event is not
+"it changed" but one for each comment, with `what` "comment", who wrote it (`from`, `name`) and what
+(`text`), at most 10 such threads a poll. Every other event has the kind of the thread in `what`, and in
+`sources` the pages it belongs to besides its own `url`: a subscription to one of them gets it.
+
 Acting on them:
 
   github.read       The thread: the issue or pull request (state, labels, body, recent comments,
@@ -88,6 +93,7 @@ DIFF_CHARS = 16000
 TREE_ENTRIES_MAX = 100
 FILE_CHARS = 12000
 SEARCH_MAX = 10
+COMMENTS_CALLS_PER_POLL = 10            # issues/<n>/comments calls a poll; past them a thread is told as changed only
 REPLY_WINDOW_SECONDS = 3600.0
 REPLY_BURST_MAX = 3
 PERSISTED_SEEN_MAX = 500
@@ -494,6 +500,7 @@ class GitHubSpace:
         self.own_comment_at: dict[str, str] = dict(settings.own_comment_at) # canonical API url -> newest own comment/reply timestamp
         self._replied_updated: dict[str, str] = dict(settings.replied_updated) # canonical API url -> updated_at already replied to
         self._reply_times: dict[str, list[float]] = {}                    # canonical API url -> recent github.reply epoch times
+        self._comments_calls_left = COMMENTS_CALLS_PER_POLL               # issues/{n}/comments calls left in this poll
         self._files_calls_left = FILES_CALLS_PER_POLL                     # pulls/{n}/files calls left in this poll
         self._legacy_boundary_poll: bool = bool(settings.since is not None and not settings.has_persisted_seen)
         self._self_checks_left: int = SELF_ACTIVITY_CHECKS_PER_POLL
@@ -1040,11 +1047,11 @@ class GitHubSpace:
                     self.thread_by_api[api] = thread
                 dirty_since = True
                 continue
+            entry = {**row, "_after": self.seen.get(thread) or self.settings.since}
             self.seen[thread] = updated
             if api and updated:
                 self.seen_subjects[api] = max(self.seen_subjects.get(api, ""), updated)
                 self.thread_by_api[api] = thread
-            entry = dict(row)
             changed.append(entry)
             if api:
                 notif_by_api[api] = entry
@@ -1143,6 +1150,8 @@ class GitHubSpace:
                     "updated_at": updated,
                     "title": row.get("title"),
                     "html_url": row.get("html_url"),
+                    "_after": prev_seen or since_ts,
+                    "_comments": row.get("comments"),
                     **meta,
                     **extra_fields,
                 })
@@ -1152,6 +1161,8 @@ class GitHubSpace:
         if dirty_since:
             self._sync_settings_caches()
             self.settings.save()
+        self._comments_calls_left = COMMENTS_CALLS_PER_POLL
+        changed = [told for row in changed for told in self._with_comments(row)]
         for cache in (
             self.seen,
             self.seen_subjects,
@@ -1166,6 +1177,28 @@ class GitHubSpace:
         except ValueError:
             wait = self.poll
         return changed, wait
+
+    def _with_comments(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """A thread that changed, once for each comment that others wrote since it was told last, and once as it is if there is none or
+        that cannot be known."""
+        if row.get("_repo_watch"):
+            repo, number, commented = row["repo"], row.get("number"), bool(row.get("_comments"))
+        else:
+            subject = row.get("subject") or {}
+            repo, number = (row.get("repository") or {}).get("full_name"), number_of(subject.get("url"))
+            commented = "/comments/" in str(subject.get("latest_comment_url") or "")
+        if not (repo and commented and isinstance(number, int)) or self._comments_calls_left <= 0:
+            return [row]
+        self._comments_calls_left -= 1
+        try:
+            _, found = self.gh([f"repos/{repo}/issues/{number}/comments?since={row['_after']}&per_page=100"])
+        except (GhError, OSError):
+            self._comments_calls_left = 0
+            return [row]
+        said = [one for one in (found if isinstance(found, list) else ())
+                if isinstance(one, dict) and one.get("id") and str(one.get("body") or "").strip() and str(one.get("created_at") or "") > row["_after"]
+                and (by := _user_fields(one.get("user"))) and by["author"].lower() != str(self.login).lower()]
+        return [{**row, "_comment": one} for one in sorted(said, key=lambda one: one["created_at"])] or [row]
 
     def _record(self, row: dict[str, Any]) -> None:
         if row.get("_repo_watch"):
@@ -1215,6 +1248,9 @@ class GitHubSpace:
                      "updated": row.get("updated_at"), "chat": chat_of(repo), "time": now(),
                      **({"number": number} if number is not None else {}),
                      **repo_meta}
+        comment = row.get("_comment")
+        if comment:  # the same one whichever way it is found
+            thing["id"] = f"msg:gh-comment-{comment['id']}"
         self.threads[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.threads) > self.order.maxlen:
@@ -1231,10 +1267,15 @@ class GitHubSpace:
                 "number", "state", "draft", "author", "author_type", "actor", "actor_type",
                 "labels", "body", "files", "files_truncated",
             ) if k in thing},
+            "what": thing["kind"], "sources": [f"https://github.com/{repo}", "https://github.com/notifications"],
             "text": text,
             "message": thing["id"], "group_name": repo, "addressed": addressed, "named": False,
             "owner": False,
         }
+        if comment:
+            by = _user_fields(comment["user"])["author"]
+            payload.update({"what": "comment", "from": f"github:{by}", "name": by, "text": str(comment["body"]).strip()[:TEXT_CHARS],
+                            "url": str(comment.get("html_url") or thing["url"])})
         self.space.emit("github.notification", payload, things=[thing["id"]], source="outside")
 
     async def run_notifications(self) -> None:
