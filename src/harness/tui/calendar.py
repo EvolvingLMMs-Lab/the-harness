@@ -72,7 +72,7 @@ def entry_row(entry: dict) -> str:
     elif entry.get("planned"):
         missed = entry.get("missed") or entry.get("outcome") == "missed"
         mark = MISSED if missed else "✓" if entry.get("outcome") == "done" else "·"
-        label = "yours" if entry.get("by") == "owner" else "its own"
+        label = {"owner": "yours", "agent": "its own"}.get(entry.get("by"), entry.get("by") or "")
         tail = " · ".join(part for part in ("missed: put at a time already past" if missed else "",
                                            kind if kind not in ("task", None) else "", entry.get("repeat") or "") if part)
     else:
