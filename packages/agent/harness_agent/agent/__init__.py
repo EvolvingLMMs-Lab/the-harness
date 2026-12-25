@@ -1,5 +1,5 @@
-"""The Agent of a world: its behavior tree, its blackboard and its memory, how a tick walks the tree, and how a node wakes the
-model.
+"""The Agent of a world: its behavior tree, its blackboard and its memory, how a tick walks the tree, how a node wakes the
+model, and how the tree changes by itself: its thresholds (`thresholds`), the nodes that grow and that split (`growth`).
 
 `INITIAL_AGENT` is given to `create_initial_objects`, and an `AgentExecutions` to `open_world` as `go_on`. The model is no part of
 the Agent: the code that opens the world gives the function that has it execute (`wake.Ask`)."""

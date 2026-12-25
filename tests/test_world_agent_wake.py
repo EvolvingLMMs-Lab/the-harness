@@ -75,7 +75,7 @@ class ContextTests(WakeCase):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
         self.assertEqual(self.contexts(), {})
-        self.assertEqual([one[0] for one in self.blackboard()[0]], ["external event chat/message", "clock", "remaining quota"])
+        self.assertEqual([one[0] for one in self.blackboard()[0]], ["external event chat/message", "clock", "remaining quota", "strongest signal received"])
 
     def test_the_model_reads_and_sends_a_message(self):
         wake = self.woken(call("/App/chat", "read", participant=ADA), call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
@@ -141,7 +141,8 @@ class CallTests(WakeCase):
 
     def test_text_alone_ends_the_wake_and_has_no_effect(self):
         def objects():
-            return {path: self.w.content(obj) for path, obj in everything(self.w).items() if path not in ("/Agent/blackboard",)}
+            """All but what a tick and the end of a wake always change: the blackboard, the behavior tree and the memory."""
+            return {path: self.w.content(obj) for path, obj in everything(self.w).items() if path.split("/")[1:2] != ["Agent"] or path == "/Agent"}
 
         self.stand_in.answer = lambda given, stopped: Reply(text="hello Ada")
         before, last = objects(), self.last()
@@ -149,8 +150,12 @@ class CallTests(WakeCase):
         self.settled()
         self.assertEqual(objects(), before)
         self.assertEqual(len(self.stand_in.asked), 1)
-        self.assertEqual(self.steps(last), [("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
-                                            ("/Agent", "write_facts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake")])
+        self.assertEqual(self.steps(last), [
+            ("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
+            ("/Agent", "trigger"), ("/Agent/blackboard", "read"), ("/Agent/memory", "record"), (FIRST + "/1", "trigger"),
+            ("/Agent", "write_facts"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
+            ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), (FIRST + "/1", "read"), (FIRST, "insert"),
+            (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete")])
         self.assertEqual(self.sent, [])
         self.assertFalse(any(b"hello Ada" in file.read_bytes() for file in (self.base / "world").rglob("*") if file.is_file()))
 
@@ -179,7 +184,7 @@ class CallTests(WakeCase):
                    *(call(path, program, node="1", name="1") for path in ("/Agent/behavior_tree", FIRST, FIRST + "/1") for program in ("remove", "change")),
                    call(FIRST, "insert", content={}, position=0))
         added, *others = calls_in(self.stand_in.asked[-1])
-        self.assertEqual((added["result"], self.names(FIRST), self.content(FIRST)["children"]), (FIRST + "/2", ["1", "2"], ["2", "1"]))
+        self.assertEqual((added["result"], self.content(FIRST)["children"][0]), (FIRST + "/2", "2"))
         self.assertTrue(all("failed" in entry for entry in others))
         asked = len(self.stand_in.asked)
         self.happen("b")
@@ -200,7 +205,8 @@ class TopLevelTests(WakeCase):
         items, cause = self.blackboard()
         self.assertEqual([one[:2] for one in items], [
             ("external event chat/message", "/App/chat/test:ada/1"), ("signal that arrived", "/App/chat/test:ada"),
-            ("signal that arrived", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None)])
+            ("signal that arrived", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None),
+            ("strongest signal received", "/App")])
         self.assertEqual((cause, tick.result["situation"]["cause"]), (0, 0))
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", given[1]["text"])
 
@@ -274,7 +280,7 @@ class TogetherTests(WakeCase):
         self.assertIn("test:ada", str(one))
         self.assertNotIn("test:bob", str(one) + str(again))
         self.assertNotIn("test:ada", str(two))
-        self.assertEqual((again[:2], again[2]["result"]), (one, "/Agent/memory/1"))
+        self.assertEqual((again[:2], self.content(again[2]["result"])["text"]), (one, "of the first"))
         self.assertEqual((self.ended[-1], self.ended[-1].ended, self.contexts()), (first, "done", {}))
 
     def test_events_occur_during_a_wake(self):
@@ -326,7 +332,113 @@ class TogetherTests(WakeCase):
         self.settled()
         [record] = [one for one in self.w.executions(tick.number) if one.program == "wake"]
         self.assertEqual((record.result["ended"], record.result["reason"], len(self.stand_in.asked)), ("failed", "OSError: no network", 1))
+        self.assertEqual(self.names(FIRST), ["1"])  # what the model would have done is not known, so nothing grows
         self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
+
+
+class MeanwhileTests(WakeCase):
+    """A model that makes its calls while it executes."""
+
+    def answers(self, answer):
+        """`answer(call)` is what the model does. Gives what the context had just before it was dropped, once the wake has ended."""
+        self.stand_in.answer = lambda given, stopped: answer(self.stand_in.call) or Reply(text="done")
+        contexts, drop = [], context.drop
+        with mock.patch.object(context, "drop", lambda content, number: (contexts.append(content["contexts"].get(str(number))), drop(content, number))[1]):
+            self.message()
+            self.settled()
+        self.assertEqual(self.contexts(), {})
+        return calls_in(contexts[-1])
+
+    def test_each_call_is_written_as_it_is_given_back(self):
+        calls, given = [call("/App/probe", "ok", n=1), call("/App/probe", "fail", n=2), call("/App/chat", "read", participant=ADA)], []
+        entries = self.answers(lambda make: given.extend(make(one) for one in calls))
+        [wake] = self.ended
+        self.assertEqual((given, wake.calls, wake.ended), (entries, entries, "done"))
+        self.assertEqual([{name: entry[name] for name in ("path", "program", "arguments")} for entry in entries], calls)
+        self.assertEqual(["failed" in entry for entry in entries], [False, True, False])
+        [made] = self.w.executions(object=self.w.resolve("/App/probe"), program="ok")
+        self.assertEqual((self.log(), made.cause.object, made.cause.number), ([1], self.agent, wake.execution.number))
+        self.assertEqual((wake.changed, len(self.stand_in.asked)), (["/App/probe"], 1))
+
+    def test_two_threads_call_at_once(self):
+        given = []
+
+        def answer(make):
+            together = [threading.Thread(target=lambda n=n: given.append(make(call("/App/probe", "ok", n=n)))) for n in range(8)]
+            for one in together:
+                one.start()
+            for one in together:
+                one.join()
+
+        entries = self.answers(answer)
+        self.assertEqual((sorted(self.log()), len(entries)), (list(range(8)), 8))
+        self.assertTrue(all(entry in entries for entry in given))
+
+    def test_nothing_is_called_once_it_is_to_stop_or_is_over(self):
+        def answer(make):
+            for stop in (self.go.stop, lambda wake: None):
+                stop(self.go.wakes[0])
+                refused.append(make(call("/App/probe", "ok", n=1)))
+            kept.append(make)
+
+        refused, kept = [], []
+        self.assertEqual(self.answers(answer), [])
+        self.assertEqual((self.ended[-1].ended, self.ended[-1].calls), ("stopped", []))
+        self.answers(lambda make: kept.append(make))
+        before = self.last()
+        refused.append(kept[-1](call("/App/probe", "ok", n=2)))
+        self.assertEqual([entry["failed"] for entry in refused], ["nothing was called, the wake is to stop: stopped"] * 2 + ["nothing was called, the wake is over"])
+        self.assertEqual((self.log(), self.last()), ([], before))
+
+    def test_a_stop_while_a_call_is_made(self):
+        """Between two executions of the model."""
+        by_the_world = lambda wake: self.model.stop(wake.model_execution)
+        for stop in (self.go.stop, by_the_world):
+            self.stand_in.asked.clear()
+            before, asked = len(self.log()), []
+            make = self.go._call_for_model
+
+            def making(wake, one):
+                self.assertTrue(wake.model_execution.finished)
+                asked.append(one)
+                stop(wake)
+                return make(wake, one)
+
+            self.stand_in.answer = lambda given, stopped: Reply([call("/App/probe", "ok", n=1), call("/App/probe", "ok", n=2)])
+            with mock.patch.object(self.go, "_call_for_model", making):
+                self.message()
+                self.settled()
+            wake = self.ended[-1]
+            self.assertEqual((wake.ended, len(self.stand_in.asked), len(asked), self.log()[before:], len(wake.calls)), ("stopped", 1, 1, [1], 1))
+            self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
+
+    def test_a_stop_just_before_the_model_begins(self):
+        ask = self.go._ask
+
+        def stopping(given, **functions):
+            self.go.stop(self.go.wakes[0])
+            return ask(given, **functions)
+
+        self.go._ask, seen = stopping, []
+        self.stand_in.answer = lambda given, stopped: seen.append(stopped.is_set()) or Reply([call("/App/probe", "ok", n=1)])
+        self.message()
+        self.settled()
+        self.assertEqual((seen, self.ended[-1].ended, self.log()), ([True], "stopped", []))
+
+    def test_what_is_too_long_is_cut_before_it_is_written(self):
+        with self.w._changing():
+            self.w._change(self.w.resolve("/a"), {"programs": {"same": "def run(me, a):\n    return a['value']"}})
+        given = []
+        entries = self.answers(lambda make: given.extend(
+            make(call("/a", "same", value=value)) for value in ("x" * 119_000, 'a"\n' * 60_000, ["long " * 5] * 9_000)))
+        self.assertEqual(given, entries)
+        whole, escaped, many = (entry["result"] for entry in entries)
+        self.assertEqual(whole, "x" * 119_000)
+        self.assertTrue(escaped.endswith("... [180000 characters]") and escaped.startswith('a"\na"\n'))
+        self.assertTrue(many.startswith('["long long') and many.endswith(" characters]"))
+        for entry in entries:
+            self.assertLessEqual(len(context.came_of(entry)), context.LONGEST)
+        self.assertGreater(len(context.came_of(entries[1])), context.LONGEST * 0.9)
 
 
 class BeginTests(WakeCase):
@@ -345,7 +457,7 @@ class BeginTests(WakeCase):
         self.assertEqual(len(self.stand_in.asked), 1)
 
     def test_a_reply_that_did_not_begin_at_the_model_of_the_world_has_no_effect(self):
-        self.go._ask = lambda given, on_begin: Reply([call("/App/probe", "ok", n=1)])
+        self.go._ask = lambda given, on_begin, call: Reply([call("/App/probe", "ok", n=1)])
         self.assertEqual(self.message().result["triggered"][0]["result"], "failure")
         self.assertEqual((self.log(), self.contexts()), ([], {}))
 
@@ -405,7 +517,7 @@ class LeftTests(WakeCase):
         [wake] = self.ended
         self.assertEqual(wake.tick.situation, {"cause": 0, "items": [
             {"what": "external event probe/a", "object": "/App/chat", "value": 100.0}, {"what": "clock", "object": None, "value": 1_000_000.0},
-            {"what": "remaining quota", "object": None, "value": 100}]})
+            {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": self.FAR, "value": 35.0}]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/2/1", "success"), (FIRST + "/2/2", "success")])
         self.assertEqual(([(one["path"], one["program"], "failed" in one) for one in wake.calls], wake.changed),
                          ([("/App/chat", "send", False), ("/App/probe", "fail", True), ("/App/chat", "read", False)],
@@ -422,12 +534,12 @@ class LeftTests(WakeCase):
 class MemoryTests(WakeCase):
     def test_the_model_records_something_and_finds_it(self):
         wake = self.woken(call("/Agent/memory", "create", text="Ada likes tea"), call("/Agent/memory", "find", text="TEA"),
-                          call("/Agent/memory", "find", text="coffee"), call("/Agent/memory", "read", record="/Agent/memory/1"), call("/Agent/memory", "read", record="/App"))
+                          call("/Agent/memory", "find", text="coffee"), call("/Agent/memory", "read", record="/Agent/memory/2"), call("/Agent/memory", "read", record="/App"))
         made, found, none, read, wrong = wake.calls
         record = {"text": "Ada likes tea", "time": 1_000_000.0}
-        self.assertEqual((made["result"], found["result"]), ("/Agent/memory/1", {"records": [{"record": "/Agent/memory/1"} | record], "before": None}))
+        self.assertEqual((made["result"], found["result"]), ("/Agent/memory/2", {"records": [{"record": "/Agent/memory/2"} | record], "before": None}))
         self.assertEqual((none["result"]["records"], read["result"], "failed" in wrong), ([], record, True))
-        self.assertEqual(wake.changed, ["/Agent/memory", "/Agent/memory/1"])
+        self.assertEqual(wake.changed, ["/Agent/memory", "/Agent/memory/2"])
 
     def test_of_thousands_of_records_only_some_are_read(self):
         with mock.patch("os.fsync"), self.w._changing():

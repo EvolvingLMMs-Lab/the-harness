@@ -69,6 +69,20 @@ class ProgramCase(WorldCase):
 
 
 class ExecutionTests(ProgramCase):
+    def test_a_number_is_drawn_for_a_name(self):
+        [a] = self.begin(a=having(draw=source("return [me.drawn(name) for name in a['names']]")))
+        first = execute(self.w, a, "draw", {"names": ["x", "y", "x"]})
+        self.assertEqual((first[0], first[0] == first[1]), (first[2], False))
+        self.assertTrue(all(0 <= number < 1 for number in first))
+        self.assertEqual(self.w.drawn("x"), first[0])
+        self.assertNotEqual(self.world("other").drawn("x"), first[0])
+
+    def test_a_content_that_stays_the_same_is_no_change(self):
+        [a] = self.begin(a=having(fields={"n": 1}, put=PUT))
+        for value, changed in ((1, []), (2, ["/a"]), (2, [])):
+            execute(self.w, a, "put", {"field": "n", "value": value})
+            self.assertEqual([one.path for one in self.records()[-1].changed], changed)
+
     def test_programs_are_listed_and_executed(self):
         [a] = self.begin(a=having(fields={"n": 2, "text": GET}, double=source("return me.content()['n'] * 2 + a['more']"),
                                   broken="def run(me, a) return 1", other="def go(): pass", number=7))

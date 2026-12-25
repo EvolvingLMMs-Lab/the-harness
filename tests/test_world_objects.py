@@ -483,7 +483,7 @@ class WorkDirectoryTests(WorldCase):
 class OutsideThingsTests(WorldCase):
     def test_an_open_world_has_no_operation_that_brings_in_what_others_change(self):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
-        self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content",
+        self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content", "drawn",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions",
                                       "initial_state", "location", "path", "programs", "received", "resolve", "signals", "strength",
                                       "time", "unfinished"})

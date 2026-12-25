@@ -365,9 +365,11 @@ class Own:
 
     @_operation
     def change(self, content: dict[str, Any]) -> None:
-        """Replace the content of this object."""
+        """Replace the content of this object. If the new one is the same, nothing has changed, and the record does not say so."""
+        before = self._world.content(self._execution.object)
         self._world._change(self._execution.object, copied(content))
-        self._did("changed", self._execution.object, self._execution.path)
+        if content != before:
+            self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
     def create(self, name: str, content: dict[str, Any] | None = None) -> str:
@@ -489,6 +491,12 @@ class Own:
     def time(self) -> float:
         """The time the clock of the world shows now, in seconds since the epoch."""
         return self._world.time()
+
+    @_operation
+    @takes({"name": "any text"})
+    def drawn(self, name: str) -> float:
+        """The number that the seed of the world gives for a name, at least 0 and below 1: for the same name the same again."""
+        return self._world.drawn(name)
 
     @_operation
     def executions(self, path: str | None = None, program: str | None = None, since: float | None = None,

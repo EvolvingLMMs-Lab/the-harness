@@ -8,9 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 
-def only_in(me: Any, agent: str, program: str) -> int:
-    """Refuse whoever calls but this program of the Agent, which is given by its id. Gives the number of the execution that called."""
+def only_in(me: Any, agent: str, *programs: str) -> int:
+    """Refuse whoever calls but one of these programs of the Agent, which is given by its id. Gives the number of the execution that called."""
     cause = me.execution()["cause"]
-    if cause["kind"] != "call" or (cause["object"], cause["program"]) != (agent, program):
-        raise ValueError(f"only {program!r} of the Agent calls this")
+    if cause["kind"] != "call" or cause["object"] != agent or cause["program"] not in programs:
+        raise ValueError(f"only {' or '.join(map(repr, programs))} of the Agent calls this")
     return cause["number"]

@@ -220,6 +220,10 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_signals",
     "test_world_agent_tick",
     "test_world_agent_wake",
+    "test_world_agent_growth",
+    "test_world_agent_thresholds",
+    "test_world_ask_http",
+    "test_world_ask_external",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (

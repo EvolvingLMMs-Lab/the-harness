@@ -6,6 +6,7 @@ How a model is asked is not known here. The code that opens the world gives a fu
 from __future__ import annotations
 
 import base64
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -17,16 +18,26 @@ from harness_agent.world import ModelExecution, Refused, UnfinishedExecution
 @dataclass(frozen=True)
 class Reply:
     """What the model answers to a context: `calls`, each `{"path", "program", "arguments"}`, to be made in this order; or none. Bytes in the
-    arguments are `{"$bytes": base64}`. The `text` it answers besides has no effect."""
+    arguments are `{"$bytes": base64}`. One the model wrote so that it cannot be made has in `failed` why. The `text` it answers besides
+    has no effect."""
 
     calls: Sequence[Mapping[str, Any]] = ()
     text: str = ""
 
 
-# `ask(context, on_begin=on_begin)` has the model execute once with the entries of a context (`context`) as its only input, and gives the
-# `Reply`. Before it asks the model it has the execution begin at `harness_agent.world.model`, as `Model.complete` does, and gives
+# `ask(context, on_begin=on_begin, call=call)` has the model execute once with the entries of a context (`context`) as its only input, and
+# gives the `Reply`. Before it asks the model it has the execution begin at `harness_agent.world.model`, as `Model.complete` does, and gives
 # `on_begin` what begins there; it reports there what was used. If the model must not execute it raises, without a call of `on_begin`.
-# Until it has either called that or raised, the event that led to the wake waits, so it does nothing before that takes long.
+# Until it has either called that or raised, the event that led to the wake waits, so it does nothing before that takes long, and takes no
+# lock that whoever has the event occur may hold.
+#
+# A model that is given what its calls return while it executes, as an external agent is, asks with `call`: `call({"path", "program",
+# "arguments"})` makes one call and gives the entry that is now in the context, with the `result` or why it `failed`. Any thread can use
+# it, and there is one call at a time. Once the wake is to stop or is over it calls nothing, and says so in `failed`. Such an `ask` gives a
+# `Reply` without calls in the end.
+#
+# The model has executed in a wake once something it put out was received: when `ask` returned, or used `call`. An `ask` that raises after it
+# received something in another way says so by setting the attribute `model_answered` of the exception to True.
 Ask = Callable[..., Reply]
 
 # How a wake ended.
@@ -39,23 +50,39 @@ INTERRUPTED = "interrupted"  # the world was closed before the end
 
 @dataclass(eq=False)
 class Wake:
-    """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `changed` the paths of the
-    objects whose content changed by them, or that were created or removed. `tick` has the situation and the nodes that were triggered."""
+    """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `made` are
+    the same with their paths from the top level, for the record; `changed` the paths of the objects whose content changed by them, or that
+    were created or removed. `tick` has the situation and the nodes that were triggered. `answered` is whether anything the model put out was
+    received. If it was, then when the wake has ended `grown` is the path of the node that grew from it, None if another node handles the
+    situation, and `due` whether the model was due to be woken."""
 
     tick: Tick
     node: str  # the path of the node that began it
+    record: str  # the path of the record of the trigger
+    condition: list[dict[str, Any]]  # of that node, as it was when it was triggered
     execution: UnfinishedExecution | None = None
-    model_execution: ModelExecution | None = None  # the present or the last one, for `Model.stop`
-    begun: bool = False
+    model_execution: ModelExecution | None = None  # the present or the last one
+    begun: bool = False  # the world let the model execute
+    answered: bool = False
+    stopping: str = ""  # why it is to stop (`AgentExecutions.stop`)
+    over: bool = False  # nothing is called any more
+    calling: threading.Lock = field(default_factory=threading.Lock, repr=False)  # held for one call
     calls: list[dict[str, Any]] = field(default_factory=list)
+    made: list[dict[str, Any]] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
+    grown: str | None = None
+    due: bool | None = None
     ended: str | None = None
     reason: str | None = None
+
+    def to_stop(self) -> str:
+        """Why no execution of the model and no call may follow, "" if one may. Also `Model.stop` of the present or the last one says so."""
+        return self.stopping or (self.model_execution.stopped if self.model_execution is not None else "")
 
     def told(self) -> dict[str, Any]:
         """The result of the execution, which stays in its record."""
         return {"tick": self.tick.number, "node": self.node, "ended": self.ended, "reason": self.reason, "calls": self.calls,
-                "changed": self.changed}
+                "changed": self.changed, "grown": self.grown, "due": self.due}
 
 
 def given(value: Any) -> Any:

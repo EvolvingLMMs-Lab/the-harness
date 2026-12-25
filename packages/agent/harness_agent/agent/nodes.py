@@ -2,12 +2,15 @@
 
 There is one kind of object. Its content says how it is walked, `kind`: a `LEAF` has a `condition` and an `action`; a Selector, a
 Sequence and a Parallel have `children`, the names of the nodes they contain in the order they are walked, and can have a `condition`.
-There is nothing else in it but its programs. In particular no number of a node changes.
+Besides its programs there is one more field in it, `computed_until`: the time up to which its thresholds have been computed. What the time
+since then does to them is computed whenever they are needed (`up_to`), and is written when they change for another reason. What changes in a
+leaf is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`).
 
 A condition is a list of judgments, and holds if each of them does. A judgment is `{"item": item, "direction": direction, "threshold":
 threshold}`: the item is on the blackboard, and its value is `NOT_BELOW` or `NOT_ABOVE` the threshold (`thresholds`). `item` names it,
-`{"what": what, "object": path}`, without an object for whatever object it is about, or is `CAUSE`, the item that caused the tick. If the
-item is not on the blackboard, the judgment does not hold, whatever the threshold.
+`{"what": what, "object": path}`, without an object for whatever object it is about, or `{"what": what, "in": path}`, for any object that the
+one at the path contains. With `"cause": true` it is that item only if it caused the tick. `CAUSE` in place of all this is whatever caused the
+tick. If the item is not on the blackboard, the judgment does not hold, whatever the threshold.
 
 An action is one of three: `{"kind": "call", "path", "program", "arguments"}` calls a program; `{"kind": "wake", "before": [{"path",
 "program", "arguments"}, ...]}` calls programs one after another and then wakes the model; `{"kind": "nothing"}`. The calls before a wake
@@ -36,20 +39,23 @@ NOTHING = "nothing"
 
 CAUSE = "cause"
 
-# Programs of the Agent that are steps of a tick. The walk calls them itself, and no action names them.
+# Programs of the Agent that are steps of a tick or of a wake. They are called by the code that carries these out, and neither an action
+# nor the model can call them.
 MEASURE = "measure"
+TRIGGER = "trigger"
 WAKE = "wake"
-STEPS = (MEASURE, WAKE)
+CONCLUDE = "conclude"
+DETERMINE = "determine"
+SPLIT = "split"
+STEPS = (MEASURE, TRIGGER, WAKE, CONCLUDE, DETERMINE, SPLIT)
 
 DEPTH = 64  # nodes inside one another
 
 
-def content(node: dict[str, Any], tree: str) -> dict[str, Any]:
-    """The content of a node object from its fields, and the id of the behavior tree."""
-    programs = {"read": (native("Agent.behavior_tree.node.read"), ANYONE)}
-    if node["kind"] != LEAF:
-        programs["insert"] = native("Agent.behavior_tree.node.insert"), only(tree)
-    return node | having(**programs)
+def content(node: dict[str, Any], tree: str, agent: str, time: float) -> dict[str, Any]:
+    """The content of a node object from its fields, the ids of the behavior tree and of the Agent, and the time it is created."""
+    who = {"read": ANYONE, "insert": only(tree)} | dict.fromkeys(("trigger", "settle", "determine", "split"), only(agent))
+    return node | {"computed_until": time} | having(**{name: (native(f"Agent.behavior_tree.node.{name}"), may) for name, may in who.items()})
 
 
 def fields(content: dict[str, Any]) -> dict[str, Any]:
@@ -60,29 +66,48 @@ def wakes(node: dict[str, Any]) -> bool:
     return node["kind"] == LEAF and node["action"]["kind"] == WAKE_MODEL
 
 
-def in_order(waking: Iterable[bool]) -> bool:
-    """Whether the nodes of a Selector, each given as whether it wakes the model, are in an order in which that is left to the last: one
-    that wakes it handles only what no other does."""
-    waking = list(waking)
+def in_order(children: Iterable[dict[str, Any]]) -> bool:
+    """Whether the leaves of a Selector are in an order in which waking the model is left to the last: one that does handles only what no
+    other does. What a Selector, a Sequence or a Parallel among them does is not looked at."""
+    waking = [wakes(child) for child in children if child["kind"] == LEAF]
     return waking == sorted(waking)
+
+
+def kind_of(judgment: dict[str, Any]) -> tuple[str | None, str]:
+    """What the operations on its threshold have to know: what the value is of, None for whatever caused the tick, and the direction."""
+    return None if judgment["item"] == CAUSE else judgment["item"]["what"], judgment["direction"]
+
+
+def up_to(condition: list[dict[str, Any]], seconds: float) -> list[dict[str, Any]]:
+    """A condition as it is so many seconds after its thresholds were computed."""
+    if seconds <= 0:
+        return condition
+    return [judgment | {"threshold": thresholds.passed(judgment["threshold"], *kind_of(judgment), seconds)} for judgment in condition]
 
 
 def holds(condition: list[dict[str, Any]], now: dict[str, Any]) -> bool:
     """Whether a condition holds in a situation."""
-    return all(any(thresholds.holds(judgment["threshold"], judgment["direction"], one["value"], one["what"])
-                   for one in _asked(judgment["item"], now)) for judgment in condition)
+    return all(value_that_holds(judgment, now) is not None for judgment in condition)
 
 
-def _asked(item: Any, now: dict[str, Any]) -> list[dict[str, Any]]:
-    return [situation.cause(now)] if item == CAUSE else situation.found(now, item["what"], item["object"])
+def value_that_holds(judgment: dict[str, Any], now: dict[str, Any]) -> float | None:
+    """The first value in a situation for which a judgment holds, None if it does not hold."""
+    return next((one["value"] for one in asked(judgment["item"], now) if thresholds.holds(judgment["threshold"], *kind_of(judgment), one["value"])), None)
+
+
+def asked(item: Any, now: dict[str, Any]) -> list[dict[str, Any]]:
+    """The items of a situation that the item of a judgment names."""
+    if item == CAUSE:
+        return [situation.cause(now)]
+    return situation.found(now, item["what"], item.get("object"), item.get("in"), item.get("cause", False))
 
 
 # A node that is to be added.
 
 
-def checked(given: Any, path: Callable[[str], str | None], agent: str, depth: int = 1) -> dict[str, Any]:
+def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Callable[[], float], depth: int = 1) -> dict[str, Any]:
     """The fields of a new node as they are kept, with whole nodes as its `children`. `path` gives the path from the top level of what a
-    path names, None if there is nothing, and `agent` is the path of the Agent."""
+    path names, None if there is nothing, `agent` is the path of the Agent, and `draw` gives another number of the world each time."""
     if depth > DEPTH:
         raise ValueError(f"more than {DEPTH} nodes inside one another")
     kind = given.get("kind") if isinstance(given, dict) else None
@@ -92,14 +117,14 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, depth: in
     condition = given.get("condition", [])
     if not isinstance(condition, list) or kind == LEAF and not condition:
         raise ValueError("a condition is a list of judgments, and that of a leaf has one at least")
-    node = {"kind": kind, "condition": [_judgment(one, path) for one in condition]}
+    node = {"kind": kind, "condition": [_judgment(one, path, draw) for one in condition]}
     if kind == LEAF:
         return node | {"action": _action(given.get("action"), path, agent)}
     children = given.get("children")
     if not isinstance(children, list) or not children:
         raise ValueError(f"a {kind} is added with the nodes it contains, one at least")
-    children = [checked(one, path, agent, depth + 1) for one in children]
-    if kind == SELECTOR and not in_order(map(wakes, children)):
+    children = [checked(one, path, agent, draw, depth + 1) for one in children]
+    if kind == SELECTOR and not in_order(children):
         raise ValueError(LAST)
     return node | {"children": children}
 
@@ -107,14 +132,17 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, depth: in
 LAST = "in a Selector a node that wakes the model has none to the right of it that does not"
 
 
-def _judgment(given: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
+def _judgment(given: Any, path: Callable[[str], str | None], draw: Callable[[], float]) -> dict[str, Any]:
     _only(given, {"item", "direction", "threshold"}, "a judgment")
     item, direction = given.get("item"), given.get("direction")
     if direction not in thresholds.DIRECTIONS:
         raise ValueError(f"a direction is {' or '.join(map(repr, thresholds.DIRECTIONS))}, not {direction!r}")
     if item != CAUSE:
-        _only(item, {"what", "object"}, "an item")
-        what, object = item.get("what"), item.get("object")
+        _only(item, {"what", "object", "in", "cause"}, "an item")
+        what, field, caused = item.get("what"), "in" if item.get("in") is not None else "object", item.get("cause", False)
+        object = item.get(field)
+        if field == "in" and item.get("object") is not None or type(caused) is not bool:
+            raise ValueError("an item is about an `object` or about what is `in` one, and `cause` is true or false")
         if not situation.known(what):
             raise ValueError(f"nothing on the blackboard is {what!r}")
         if object is not None:
@@ -123,10 +151,10 @@ def _judgment(given: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
             if not isinstance(object, str) or not object.startswith("/"):
                 raise ValueError("an object is named by its path from the top level")
             object = path(object) or object
-        elif what == situation.RECEIVED:
+        if what == situation.RECEIVED and (object is None or field == "in"):
             raise ValueError("which object the signal is of has to be said")
-        item = {"what": what, "object": object}
-    threshold = thresholds.initial(None if item == CAUSE else item["what"], direction, given.get("threshold"))
+        item = {"what": what, field: object} | ({"cause": True} if caused else {})
+    threshold = thresholds.initial(None if item == CAUSE else item["what"], direction, draw(), given.get("threshold"))
     return {"item": item, "direction": direction, "threshold": threshold}
 
 

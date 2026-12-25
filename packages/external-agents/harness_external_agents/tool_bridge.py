@@ -216,6 +216,7 @@ def _tool_descriptor(
         "name": tool_name,
         "description": description,
         "inputSchema": schema,
+        **(getattr(fn, "_mcp_fields", None) or {}),
     }
     return _fit_tool_descriptor(descriptor, max_tool_bytes)
 
@@ -560,8 +561,9 @@ class HostToolServer:
                     pass
             return {"ok": False, "error": err}
 
-    def mcp_server_spec(self, *, name: str = "harness-host") -> dict[str, Any]:
-        """Standard ACP v1 stdio `mcpServers` entry pointing at `mcp_stdio_bridge.py`.
+    def mcp_server_spec(self, *, name: str = "harness-host", timeout: float | None = None) -> dict[str, Any]:
+        """Standard ACP v1 stdio `mcpServers` entry pointing at `mcp_stdio_bridge.py`. `timeout`: seconds the bridge
+        waits for a call, 0 for as long as it takes, None for its own default.
 
         When `bridge_file` is configured, `env` stays byte-for-byte invariant across restarts
         and hibernations so ACP clients reuse a single stable `harness-host` server instead of
@@ -580,6 +582,8 @@ class HostToolServer:
                 {"name": "PYTHONUTF8", "value": "1"},
                 {"name": "PYTHONIOENCODING", "value": "utf-8"},
             ]
+        if timeout is not None:
+            env.append({"name": "HARNESS_BRIDGE_TIMEOUT", "value": f"{timeout:g}"})
         return {
             "name": name,
             "command": sys.executable,

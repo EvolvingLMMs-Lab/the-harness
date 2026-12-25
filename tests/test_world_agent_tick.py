@@ -7,6 +7,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):
@@ -14,7 +15,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness.sdk import SpendingLimit
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial, situation, thresholds
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial, nodes, situation, thresholds
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, STORAGE, Component, ObjectStore, create_initial_objects,
                                exchanged, having, native, natives, only)
 from harness_agent.app.browser import BROWSER
@@ -66,18 +67,20 @@ def happens(kind):
 
 
 class StandIn:
-    """In place of a model. It is asked as one is, and answers what the test says: `answer(context, stopped)` gives the reply."""
+    """In place of a model. It is asked as one is, and answers what the test says: `answer(context, stopped)` gives the reply.
+    It can make calls meanwhile, with `call`."""
 
     def __init__(self, model):
         self.model, self.asked, self.answer = model, [], lambda context, stopped: Reply()
 
-    def __call__(self, context, *, on_begin):
+    def __call__(self, context, *, on_begin, call):
         stopped = threading.Event()
         execution = self.model.begin(None, on_stop=stopped.set)
         if execution is None:
             raise SpendingLimit()
         on_begin(execution)
         self.asked.append(context)
+        self.call = call
         try:
             return self.answer(context, stopped)
         finally:
@@ -88,6 +91,7 @@ class AgentCase(AppCase):
     COMPONENTS = (CHAT, BROWSER, TERMINAL, PROBE)
     FAR = "/"  # a location that is there too, so many steps from the App that no signal from there is received
     AT = "/"  # where the Agent is when the world begins
+    SEED = 0  # of the world, a byte: what it draws is the same in every run
 
     def setUp(self):
         self.go = None
@@ -113,8 +117,9 @@ class AgentCase(AppCase):
         self.stand_in = StandIn(self.model)
         self.go = AgentExecutions(self.stand_in, on_end=self.ended.append)
         self.addCleanup(self.go.close)
-        self.w = self.world(attached={STORAGE: self.store}, top_level={AGENT_STORAGE: self.agents}, model=self.model,
-                            send=lambda number, value: self.sent.append(value), go_on=go_on or self.take)
+        with mock.patch("os.urandom", lambda count: bytes([self.SEED]) * count):
+            self.w = self.world(attached={STORAGE: self.store}, top_level={AGENT_STORAGE: self.agents}, model=self.model,
+                                send=lambda number, value: self.sent.append(value), go_on=go_on or self.take)
         if self.w.begun():
             self.go.resume(self.w)
         else:
@@ -185,11 +190,10 @@ class CompositionTests(AgentCase):
         self.assertEqual(self.names(), [APP, AGENT])
         self.assertEqual(self.names("/Agent"), ["behavior_tree", "blackboard", "memory"])
         self.assertEqual(self.names("/Agent/behavior_tree"), ["1"])
-        self.assertEqual((self.content(FIRST)["kind"], self.names(FIRST)), ("Selector", ["1"]))
+        self.assertEqual(self.content(FIRST)["kind"], "Selector")
         self.assertEqual(self.names(FIRST + "/1"), [])
         self.assertEqual(self.content(FIRST + "/1")["action"]["kind"], "wake")
-        self.do("/Agent/memory", "create", text="a")
-        for path in ("/Agent/behavior_tree", "/Agent/blackboard", "/Agent/memory", FIRST, FIRST + "/1", "/Agent/memory/1"):
+        for path in ("/Agent/behavior_tree", "/Agent/blackboard", "/Agent/memory", FIRST, FIRST + "/1", self.do("/Agent/memory", "create", text="a")):
             obj = self.w.resolve(path)
             self.assertEqual(self.w.path(obj), path)
             self.assertEqual(self.w.path(self.w.location(obj)), path.rpartition("/")[0])
@@ -206,12 +210,13 @@ class CompositionTests(AgentCase):
         self.assertEqual({path: self.content(path) for path in there}, there)
 
     def test_the_fields_of_a_node(self):
-        self.assertEqual(set(self.content(FIRST)), {"kind", "condition", "children", "programs", "permissions"})
+        self.assertEqual(set(self.content(FIRST)), {"kind", "condition", "children", "computed_until", "programs", "permissions"})
         leaf = self.content(FIRST + "/1")
-        self.assertEqual(set(leaf), {"kind", "condition", "action", "programs", "permissions"})
-        self.assertEqual(leaf["condition"], [{"item": "cause", "direction": "not below", "threshold": thresholds.EASY["not below"]}])
+        self.assertEqual(set(leaf), {"kind", "condition", "action", "computed_until", "programs", "permissions"})
+        [judgment] = leaf["condition"]
+        self.assertEqual((set(judgment), judgment["item"], judgment["direction"]), ({"item", "direction", "threshold"}, "cause", "not below"))
         self.assertEqual({name: sorted(self.content(path)["programs"]) for name, path in (("tree", "/Agent/behavior_tree"), ("node", FIRST), ("leaf", FIRST + "/1"))},
-                         {"tree": ["add", "read"], "node": ["insert", "read"], "leaf": ["read"]})
+                         {"tree": ["add", "grow", "read"]} | dict.fromkeys(("node", "leaf"), ["determine", "insert", "read", "settle", "split", "trigger"]))
 
 
 class WalkTests(AgentCase):
@@ -310,10 +315,9 @@ class ConditionTests(AgentCase):
         browser = self.w.resolve("/App/browser")
         there = {path: self.w.received(browser, self.w.resolve(path)) for path in ("/App", "/App/terminal", self.FAR)}
         self.assertTrue(there["/App"] > there["/App/terminal"] > there[self.FAR] == 0)
-        self.add(leaf("ok", "high", judged("signal received", "/App/browser", there["/App"])))
-        self.add(leaf("ok", "low", judged("signal received", "/App/browser", there["/App/terminal"])))
-        self.add(leaf("ok", "lowest", judged("signal received", "/App/browser", -1)))
-        for path, expected in (("/App", "high"), ("/App/terminal", "low"), (self.FAR, None)):
+        for n, threshold in (("high", there["/App"]), ("low", there["/App/terminal"]), ("lowest", -1)):
+            self.add(leaf("ok", n, happens("a") + judged("signal received", "/App/browser", threshold)))
+        for path, expected in ((self.FAR, None), ("/App/terminal", "low"), ("/App", "high")):
             with self.subTest(path):
                 self.go_to(path)
                 before = len(self.log())
@@ -341,7 +345,7 @@ class ConditionTests(AgentCase):
             self.happen("a", "/App/chat")
             self.assertEqual(self.blackboard(), ([
                 ("external event probe/a", "/App/chat", MOST), ("clock", None, 1_000_000.0), ("remaining quota", None, 100),
-                ("signal received", "/App/browser", here[path])], 0))
+                ("strongest signal received", *self.strongest()), ("signal received", "/App/browser", here[path])], 0))
         self.assertGreater(here["/App"], here["/App/terminal"])
         self.model.change(limit=6)
         self.model.report(self.model.begin(None), {"cost_usd": 1.0}, finished=True)
@@ -354,6 +358,10 @@ class ConditionTests(AgentCase):
         self.assertEqual([one["value"] for one in arrived["items"] if one["object"] == "/App/browser"], [here["/App"]] * 2)
         self.assertEqual({one["what"] for one in arrived["items"] if one["object"] == "/App/browser"}, {"signal that arrived", "signal received"})
 
+    def strongest(self):
+        found = ((self.w.path(obj), strength) for obj, strength in self.w.signals(self.w.location(self.agent)))
+        return next(one for one in found if not one[0].startswith("/Agent"))
+
     def test_only_a_tick_writes_the_blackboard(self):
         before = self.blackboard()
         for path, program, arguments in (("/Agent/blackboard", "write", {"items": [], "cause": 0}), ("/Agent", "measure", {"came": [], "signals": []})):
@@ -361,12 +369,10 @@ class ConditionTests(AgentCase):
                 self.do(path, program, **arguments)
         self.assertEqual(self.blackboard(), before)
 
-    def test_the_two_operations_on_a_threshold(self):
-        for direction, held in (("not below", (0, 5, 100)), ("not above", (0, 5, 100))):
-            easy = thresholds.initial("remaining quota", direction)
-            self.assertTrue(all(thresholds.holds(easy, direction, value, "remaining quota") for value in held))
-        self.assertEqual([thresholds.holds(5, direction, value, "clock") for direction in thresholds.DIRECTIONS for value in (4, 5, 6)],
-                         [False, True, True, True, True, False])
+    def test_a_value_is_compared_with_the_number_that_was_given(self):
+        for what in (None, "remaining quota", "clock"):
+            self.assertEqual([thresholds.holds(thresholds.initial(what, direction, 0.0, 5), what, direction, value)
+                              for direction in thresholds.DIRECTIONS for value in (4, 5, 6)], [False, True, True, True, True, False])
 
 
 class EventTests(AgentCase):
@@ -430,7 +436,8 @@ class StepTests(AgentCase):
             self.assertEqual({one["object"]: one["value"] for one in arrived}, there)
             self.assertEqual(len(arrived), len(there))
             self.assertEqual(now["items"][now["cause"]]["value"], max(there.values()))
-        self.assertEqual(len(self.stand_in.asked), len(steps))
+            [node] = ticks[-1].result["triggered"]
+        self.assertGreaterEqual(len(self.stand_in.asked), len(steps) - 1)  # the strongest signal can be of the same object twice
 
 
 class NewWorldTests(AgentCase):
@@ -490,7 +497,10 @@ class AddTests(AgentCase):
             leaf("ok", 1, judged("signal received", "browser")),
             {"kind": "Selector", "children": [leaf("ok", 1) | {"action": wake}, leaf("ok", 2)]},
             leaf("ok", 1) | {"under": "/App"}, leaf("ok", 1) | {"under": FIRST + "/1"}, leaf("ok", 1) | {"position": 9},
-            leaf("ok", 1) | {"position": 1}]  # after the node that wakes the model
+            leaf("ok", 1) | {"position": 1}, leaf("ok", 1) | {"action": wake, "position": 1},  # after the node that wakes the model
+            leaf("ok", 1, judged("signal that arrived", "/App") + [CAUSED[0] | {"item": {"what": "clock event", "cause": 1}}]),
+            leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal that arrived", "object": "/App", "in": "/App"}}]),
+            leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal received", "in": "/App"}}])]
         still = self.disk()
         for given in wrong:
             with self.subTest(str(given)), self.assertRaises(Failed):
@@ -498,8 +508,8 @@ class AddTests(AgentCase):
         self.assertEqual(self.disk(), still)
 
     def test_a_threshold_that_is_not_given_is_easy_to_hold(self):
-        path = self.add(leaf("ok", 1, [{"item": "cause", "direction": "not above"}]))
-        self.assertEqual(self.content(path)["condition"][0]["threshold"], thresholds.EASY["not above"])
+        path = self.add(leaf("ok", 1, [{"item": {"what": "remaining quota"}, "direction": direction} for direction in thresholds.DIRECTIONS]))
+        self.assertTrue(nodes.holds(self.content(path)["condition"], {"items": [situation.item("remaining quota", 50)], "cause": 0}))
 
 
 class SourceTests(unittest.TestCase):
@@ -516,12 +526,15 @@ class SourceTests(unittest.TestCase):
                     self.assertNotIn(node.attr, {"Timer", "sleep", "monotonic", "complete"}, file.name)
 
     def test_the_numbers_of_thresholds_are_in_one_file(self):
+        used = {"initial", "holds", "triggered", "after_wake", "passed", "inherited", "NOT_BELOW", "NOT_ABOVE", "DIRECTIONS"}
         for file in self.FOLDER.glob("*.py"):
             if file.name == "thresholds.py":
                 continue
             for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.Attribute):
-                    self.assertNotEqual(node.attr, "EASY", file.name)
+                if isinstance(node, ast.Attribute) and getattr(node.value, "id", None) == "thresholds":
+                    self.assertIn(node.attr, used, file.name)
+                if isinstance(node, ast.ImportFrom):
+                    self.assertNotEqual(node.module, "harness_agent.agent.thresholds", file.name)
                 if isinstance(node, ast.Dict):
                     for key, value in zip(node.keys, node.values):
                         if getattr(key, "value", None) == "threshold":

@@ -5,12 +5,15 @@ execution. It is a list of entries from two sources. A node writes, before it wa
 each call the model asks for is written there with what came of it, `{"from": "call", "path", "program", "arguments", "result"}`, or in
 place of the result `"failed"`, the reason why there is none.
 
+Of a wake in which something the model put out was received the number is also in the field `answered`, until the context is dropped.
+
 What a node writes is kept by the number of the tick until the wake takes it over (`take`). `drop` ends a context.
 
 All that is always written, whatever happened, is text in this file, and is only what is so."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from harness_agent.agent import situation
@@ -18,6 +21,7 @@ from harness_agent.agent.callers import only_in
 from harness_agent.app.component import takes
 
 CONTEXTS = "contexts"
+ANSWERED = "answered"
 TICK = "tick"  # the program of the Agent that is executed for a tick
 
 FACTS = """\
@@ -37,7 +41,34 @@ def written_by_node(text: str) -> dict[str, Any]:
 
 
 def of_call(call: dict[str, Any], **outcome: Any) -> dict[str, Any]:
-    return {"from": "call"} | call | outcome
+    """The entry for a call with its `result` or why it `failed`. If that is too long as text, it is the beginning of that text."""
+    return {"from": "call"} | call | {name: _cut(value) for name, value in outcome.items()}
+
+
+# Characters of what one call came to, as the text of `came_of`. CHOICE, REPLACEABLE: it is as much as the bridge to the external agents
+# passes on (`harness_external_agents.tool_bridge.MAX_RESULT_CHARS`), so that nothing cuts it once more.
+LONGEST = 120_000
+
+
+def came_of(entry: dict[str, Any]) -> str:
+    """What a call came to, as the text the model is given for it: `{"result": ...}` or `{"failed": ...}`."""
+    return _json({name: entry[name] for name in ("result", "failed") if name in entry})
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _cut(value: Any) -> Any:
+    most = LONGEST - 20  # for what `came_of` puts around it
+    if len(_json(value)) <= most:
+        return value
+    whole = value if isinstance(value, str) else _json(value)
+    rest = f"... [{len(whole)} characters]"
+    most, kept = most - len(rest), whole[:most]
+    while (length := len(_json(kept))) > most:  # what is escaped is longer
+        kept = kept[:len(kept) * most // length]
+    return kept + rest
 
 
 # On the content of the Agent, each giving another one.
@@ -53,7 +84,12 @@ def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
 
 
 def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
-    return content | {CONTEXTS: {name: entries for name, entries in content[CONTEXTS].items() if name != str(number)}}
+    return content | {CONTEXTS: {name: entries for name, entries in content[CONTEXTS].items() if name != str(number)},
+                      ANSWERED: [one for one in content[ANSWERED] if one != number]}
+
+
+def answered(content: dict[str, Any], number: int) -> dict[str, Any]:
+    return content | {ANSWERED: [*content[ANSWERED], number]}
 
 
 # Programs of the Agent. A node calls them, and nobody else can. Each gives the text it wrote.

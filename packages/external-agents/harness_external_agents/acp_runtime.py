@@ -550,6 +550,27 @@ class SharedPeerPool:
     def __init__(self):
         self._lock = threading.Lock()
         self._peers: dict[str, SharedAcpPeer] = {}
+        self._borrowed: dict[SharedAcpPeer, int] = {}
+
+    def borrow(self, *key, **scope) -> SharedAcpPeer:
+        """`get`, for one that is given back (`give_back`) by each that borrowed it."""
+        with self._lock:
+            peer = self._get(*key, **scope)
+            self._borrowed[peer] = self._borrowed.get(peer, 0) + 1
+            return peer
+
+    def give_back(self, peer: SharedAcpPeer, *, keep: bool = True) -> None:
+        """One that borrowed it needs it no more. Unless it is to `keep`, nobody gets it any more, and its process ends
+        when the last one gave it back."""
+        with self._lock:
+            left = self._borrowed.pop(peer) - 1
+            if left:
+                self._borrowed[peer] = left
+            if not keep:
+                self._peers = {key: one for key, one in self._peers.items() if one is not peer}
+            over = not left and peer not in self._peers.values()
+        if over:
+            peer.close()
 
     @staticmethod
     def _key(
@@ -572,13 +593,16 @@ class SharedPeerPool:
         *,
         scope_key: str | None = None,
     ) -> SharedAcpPeer:
-        key = self._key(agent, argv, environment, auth_method, scope_key)
         with self._lock:
-            peer = self._peers.get(key)
-            if peer is None:
-                peer = SharedAcpPeer(argv, environment, auth_method)
-                self._peers[key] = peer
-            return peer
+            return self._get(agent, argv, environment, auth_method, scope_key=scope_key)
+
+    def _get(self, agent, argv, environment=None, auth_method=None, *, scope_key=None) -> SharedAcpPeer:
+        key = self._key(agent, argv, environment, auth_method, scope_key)
+        peer = self._peers.get(key)
+        if peer is None:
+            peer = SharedAcpPeer(argv, environment, auth_method)
+            self._peers[key] = peer
+        return peer
 
     def release(self, peer: SharedAcpPeer | None, *, close: bool = False) -> None:
         """Detach `peer` from the pool and optionally close its underlying ACP subprocess."""
