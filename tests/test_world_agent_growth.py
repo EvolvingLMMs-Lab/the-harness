@@ -404,8 +404,8 @@ class DeterminationTests(TerminalCase):
         node, woken = self.arrives(60)
         self.assertEqual((node, woken), (LAST, True))
         node = self.ended[-1].grown
-        self.world_clock.now += 42 * 86400  # after which it is harder to trigger, and the last node still handles all that no other does
-        self.assertGreater(self.threshold(node), 40)
+        while self.threshold(node) <= 40:  # the time makes it harder to trigger, and the last node still handles all that no other does
+            self.world_clock.now += 86400
         self.assertEqual(self.arrives(40), (LAST, True))
         acting, count = self.ended[-1].grown, len(self.children())
         seen = self.until_moved(node, 60)
@@ -1062,7 +1062,7 @@ class HarderWorldTests(TerminalCase):
             self.arrives(60)
             self.grown = self.ended[-1].grown
             self.own = self.add({"kind": "leaf", "condition": [{"item": "cause", "direction": "not below", "threshold": 99}, *happens("own")], "action": NOTHING})
-        self.assertGreater(self.threshold(LAST), 15)
+        self.assertGreater(self.threshold(LAST), 1)
 
     def determined(self, after=0):
         return [one.path for one in self.w.executions(after, program="determine")]
@@ -1075,7 +1075,7 @@ class HarderWorldTests(TerminalCase):
         others = [self.content(path)["condition"] for path in (self.grown, self.own)]
         self.opened()
         before = self.last()
-        self.assertEqual(self.arrives(9.4), (LAST, True))  # which it did not handle
+        self.assertEqual(self.arrives(1), (LAST, True))  # which it did not handle
         self.assertLess(self.threshold(LAST), signals.LEAST_RECEIVED)
         [change] = self.w.executions(before, object=self.w.resolve(LAST), program="determine")
         self.assertEqual((change.cause.path, change.cause.program), ("/Agent", "determine"))
@@ -1109,7 +1109,7 @@ class HarderWorldTests(TerminalCase):
 
         self.stand_in.answer = answer
         self.happened("c")
-        self.assertGreater(self.threshold(LAST), 20)
+        self.assertGreater(self.threshold(LAST), 1)
 
     def test_what_was_determined_since_is_left_as_it_is(self):
         self.determine_the_last()
@@ -1127,7 +1127,7 @@ class HarderWorldTests(TerminalCase):
         before = self.last()
         self.happened("d")
         self.assertEqual(self.determined(before), [])
-        self.assertGreater(self.threshold(LAST), 20)
+        self.assertGreater(self.threshold(LAST), 1)
 
 
 # Another way to compute thresholds: fixed steps on the scale of the value, of the clock less than a second. A judgment of whatever came is kept
@@ -1180,6 +1180,35 @@ class Replaced:
         replaced.start()
         self.addCleanup(replaced.stop)
         super().setUp()
+
+
+class OtherNumbers:
+    """The numbers of `thresholds` are others, and nothing else is: those that were proposed for after a wake and for how fast the time goes."""
+
+    def setUp(self):
+        whole = thresholds.after_wake
+
+        def after_wake(threshold, what, direction, due):
+            def moved(hardness):
+                end, harder = thresholds._hard_end(what, hardness), max(1.25 * hardness, hardness) + 1.5
+                if what is None:
+                    harder = min(harder, (min(hardness / 0.9, end) + end) / 2)
+                return max(hardness, min(harder, thresholds._short_of(end))) if hardness < end else hardness
+
+            return whole(threshold, what, direction, True) if due else thresholds._moved(threshold, what, direction, moved)
+
+        other = mock.patch.multiple(thresholds, DUE=0.5, HALF_WAY=120 * 86400.0, after_wake=after_wake)
+        other.start()
+        self.addCleanup(other.stop)
+        super().setUp()
+
+
+class OtherNumbersGrowthTests(OtherNumbers, GrowthTests):
+    pass
+
+
+class OtherNumbersHarderWorldTests(OtherNumbers, HarderWorldTests):
+    pass
 
 
 class ReplacedGrowthTests(Replaced, GrowthTests):

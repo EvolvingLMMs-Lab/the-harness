@@ -332,6 +332,7 @@ class TriggerTests(ThresholdCase):
         self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
         self.happened("a")
         node, counts = self.ended[-1].grown, []
+        expected = not_due_until_it_rests(self.threshold(node), "external event probe/a", MOST)
         for due_at in (None, 10):
             count = 0
             while count < 200:
@@ -355,7 +356,7 @@ class TriggerTests(ThresholdCase):
                 node = self.ended[-1].grown
                 self.happened = lambda _kind, happened=self.happened: happened("b")
         self.assertGreater(counts[1], counts[0])
-        self.assertEqual(counts[0], 59)
+        self.assertEqual(counts[0], expected)
 
     def test_a_grown_node_inherits(self):
         begun = self.threshold(LAST)
@@ -422,9 +423,18 @@ class SignalTests(TerminalCase):
     def test_a_node_that_got_easier_is_put_back_before_the_next_tick(self):
         """Because the model was due it comes to hold for a weaker signal of the same object, for which another result is recorded."""
         self.acts[60] = self.ACT
-        acting = self.of_terminal(57, self.content(LAST)["action"])
-        self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, True), (LAST, True)))
-        kind, begun = (NAMED, NOT_BELOW), self.threshold(acting)
+        kind, begun = (NAMED, NOT_BELOW), 45
+        acting = self.of_terminal(50, self.content(LAST)["action"])
+
+        def put(threshold):
+            own = self.content(acting)
+            with self.w._changing():
+                self.w._change(self.w.resolve(acting), own | {"condition": [own["condition"][0] | {"threshold": threshold}]})
+
+        self.assertEqual(self.arrives(60), (acting, True))
+        put(50)
+        self.assertEqual(self.arrives(40), (LAST, True))
+        put(begun)
         self.assertLess(thresholds.after_wake(thresholds.triggered(begun, *kind), *kind, True), 40)
         self.assertGreater(thresholds.triggered(begun, *kind), 40)  # so it is the wake that does it
         self.assertEqual(self.arrives(60), (acting, True))

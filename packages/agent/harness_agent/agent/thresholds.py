@@ -2,7 +2,8 @@
 
 CHOICE, REPLACEABLE: all of this file. Whoever is not in it takes a threshold as a value that only the six operations here can read, and has
 neither a formula nor a number of them. Each only computes. `what` is what the value is of (`situation`), None if the judgment does not say of
-what: it is of whatever came. That is all they are told of a judgment; which node it is of they do not know.
+what: it is of whatever came. That is all they are told of a judgment; which node it is of they do not know. What the others rely on: one of
+whatever came that began without a number holds for all that can come, whatever happened since.
 
     initial(what, direction, draw, number, seconds) the threshold that a new condition begins with. `seconds` is for the clock only: it is
                                                     perturbed then, and neither that nor all triggers and wakes there can be make it
