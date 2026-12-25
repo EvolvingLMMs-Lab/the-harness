@@ -568,8 +568,12 @@ class IdentityError(ValueError):
     elsewhere."""
 
 
+def is_identifier(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is not None
+
+
 def identifier(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
+    if not is_identifier(value):
         raise ValueError("identity/session IDs use 1-64 letters, digits, underscores or hyphens")
     return value
 

@@ -6,11 +6,14 @@ messages; both are for every object. The other programs are steps of these and o
 the object that needs a step may call it.
 
 External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
-`NOT_SENT` for a message that was sent out. The object of each is the message. The chat sends out `MESSAGE`.
+`NOT_SENT` for a message that was sent out. The object of each is the message. The chat sends out `MESSAGE`. `KEPT`, which
+no participant can bring about, has the messages of a conversation of an earlier world, `{"participant": participant,
+"messages": [...]}`, each with its fields as they were and the `event` it was created for; the object is the conversation.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
@@ -18,6 +21,7 @@ from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, e
 
 NAME = "chat"
 MESSAGE = "message"
+KEPT = "kept"
 
 # The states of a message, besides `SENT` and `NOT_SENT`.
 RECEIVED = "received"
@@ -41,7 +45,7 @@ def _chat(app: str) -> dict[str, Any]:
 def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
     return {"participant": participant, "messages": 0} | having(
         send=(native("chat.conversation.send"), only(chat)), read=(native("chat.conversation.read"), ANYONE),
-        receive=(native("chat.conversation.receive"), only(chat)))
+        receive=(native("chat.conversation.receive"), only(chat)), keep=(native("chat.conversation.keep"), only(chat)))
 
 
 def _message(fields: dict[str, Any], chat: str) -> dict[str, Any]:
@@ -76,6 +80,10 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         if path is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"the chat contains no {value['object']!r}")
         me.call(path, "settle", {"state": value["kind"], "reason": (value["content"] or {}).get("reason")})
+    elif value["kind"] == KEPT and value["participant"] is None:
+        name = _conversation_with(me, value["content"]["participant"])
+        me.call(name, "keep", {"messages": value["content"]["messages"]})
+        path = me.path(name)
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the chat")
     return {"kind": value["kind"], "object": path}
@@ -103,6 +111,20 @@ def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     path = _create_message(me, arguments["content"], arguments["sender"], SENDING)
     me.send(exchanged(NAME, MESSAGE, participant=me.content()["participant"], content=arguments["content"], object=path))
     return path
+
+
+def _keep(me: Any, arguments: dict[str, Any]) -> None:
+    _keep_messages(me, arguments["messages"], _message)
+
+
+def _keep_messages(me: Any, messages: list[dict[str, Any]], made: Callable[[dict[str, Any], str], dict[str, Any]]) -> None:
+    """Create messages after those there are, as they were in an earlier world. `made` gives the content of one."""
+    own, container = me.content(), me.id("..")
+    for message in messages:
+        number = own["messages"] + 1
+        own = remembering(own | {"messages": number}, message.pop("event", None), str(number))
+        me.create(str(number), made(message, container))
+    me.change(own)
 
 
 def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, event: str | None = None) -> str:
@@ -166,6 +188,7 @@ CHAT = Component(NAME, _chat, "receive", {
     "chat.conversation.send": _send_message,
     "chat.conversation.read": _read_conversation,
     "chat.conversation.receive": _receive_message,
+    "chat.conversation.keep": _keep,
     "chat.message.read": _read_message,
     "chat.message.settle": _settle,
 })

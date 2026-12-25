@@ -55,6 +55,7 @@ from harness_agent.runtime.session import (
     _SHARED_ROOM_INTEND_METADATA,
 )
 from harness_agent.memory.state import Identity
+from world_entries import opened
 from quota_helper import use_up
 
 
@@ -114,6 +115,7 @@ class Round12TreeSelfMechanicsTests(unittest.TestCase):
             commons = self._track(CommonsSpace(self.root / f"commons-{name}"))
             commons.start()
             life.attach_commons(commons, connect_place=False)
+            opened(life)
         return life, ident, chat_stub, commons
 
     # ── 1. High-Priority BT Dispatch for Skill Escalations ─────────────────────────

@@ -47,6 +47,7 @@ from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Job, Life
 from harness_agent.tree.policy_compiler import classify_error_kind
 from harness_agent.memory.state import Identity
+from world_entries import opened
 
 
 def _wait(predicate, timeout: float = 5.0) -> None:
@@ -313,6 +314,7 @@ class TestFaultBackoffIsolation(unittest.TestCase):
                 if lf.alive:
                     lf.close()
                 else:
+                    lf._close_world()
                     lf.chats.close()
             except Exception:
                 pass
@@ -339,6 +341,7 @@ class TestFaultBackoffIsolation(unittest.TestCase):
         self.assertEqual(lf._fault_backoff_until, 1_700_000_060.0)
         self.assertTrue(lf._view(now=now[0] + 5.0)["facts"]["fault_backoff_active"])
 
+        opened(lf)
         # Incoming commons.message (even @mentioning us) and folder.changed call _mark_active()
         # -> MUST NOT clear _fault_backoff_until or _error_wake_streak!
         with mock.patch.object(lf, "_submit"):
@@ -349,6 +352,7 @@ class TestFaultBackoffIsolation(unittest.TestCase):
                     "data": {
                         "chat": "room:lounge",
                         "room": "lounge",
+                        "sender": "opus",
                         "name": "opus",
                         "text": "@neon ping",
                         "mentions": ["neon"],

@@ -234,6 +234,8 @@ Everything has an entry in every frontend:
 | Approvals | approval cards, notifications | `/approve`, `/reject` | `the-harness sessions approve` | session interface |
 | Channels | Settings › Connectors | `/channels` | `the-harness channels` | `Agent.channels()` |
 | Calendar | Calendar in the left column | `/calendar` | `the-harness calendar` | `Agent.calendar()` |
+| Showcase | Commons › Showcase | `/showcase` | `the-harness showcase` | — |
+| Tasks | Commons › Tasks | `/tasks` | `the-harness tasks` | — |
 | Usage | title bar, Settings › Usage | `/usage` | `the-harness usage` | `Agent.usage()` |
 | Resident service | tray menu | `/host` | `the-harness host install/uninstall/stop` | `Host` |
 | Taking it with you | Settings › Data | — | `the-harness agent share/adopt/backup/restore/retire` | `Agent.share()` and others |

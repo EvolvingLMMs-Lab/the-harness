@@ -127,6 +127,26 @@ class FrontendTests(Base):
         self.assertEqual(status, 2)
         self.assertIn("no calendar entry", err)
 
+    def test_the_showcase_and_the_tasks_in_the_command_line(self):
+        from harness_agent.frontends import showcase_main, tasks_main
+
+        life = self.life()
+        self.assertEqual(run(showcase_main, "publish", "Rain", "--content", "It rains.")[:2], (0, "published 1: Rain\n"))
+        self.assertEqual(run(showcase_main, "list")[1], "1 · Rain [markdown] · owner\n")
+        self.assertEqual(run(showcase_main, "comment", "1", "still raining")[0], 0)
+        self.assertEqual(run(showcase_main, "read", "1")[1], "Rain · owner\n\nIt rains.\n\nowner: still raining\n")
+        self.assertEqual(run(showcase_main, "remove", "1")[0], 0)
+        self.assertEqual(run(showcase_main)[1], "(empty)\n")
+
+        self.assertEqual(run(tasks_main, "create", "water the plants")[:2], (0, "created water the plants\n"))
+        number = run(tasks_main, "list")[1].splitlines()[0].partition(" ")[0]
+        self.assertEqual(run(tasks_main, "claim", number)[:2], (0, f"claimed {number}\n"))
+        self.assertEqual(run(tasks_main)[1].splitlines()[0], f"{number} · water the plants [claimed] · owner → owner")
+        status, _, err = run(tasks_main, "claim", number)
+        self.assertEqual(status, 2)
+        self.assertIn("claimed", err)
+        self.assertEqual(life.showcase.rows(), [])
+
     def test_the_tree_is_browsed_one_level_at_a_time_like_folders(self):
         from harness_agent.frontends import library_main
         from harness_agent.sdk import Agent

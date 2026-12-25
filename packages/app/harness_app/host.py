@@ -127,7 +127,7 @@ def moments(server, body):
     request = dict(body)
     writing = request.pop("_write", None) is True
     if writing:
-        if request.get("op") not in ("publish", "like", "comment", "delete", "delete_comment", "mark_read", "open_dm"):
+        if request.get("op") not in ("publish", "like", "comment", "delete", "delete_comment", "mark_read"):
             raise ValueError("unknown moments operation")
         request["actor_id"] = "owner"
     else:

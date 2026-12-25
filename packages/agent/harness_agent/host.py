@@ -89,12 +89,22 @@ def recover(server, body):
     return recover_host(server, identity=ident, diagnose=bool(body.get("diagnose")))
 
 
+def _said_in_main(server, found, chat, text, **said) -> None:
+    """What the person at the frontend says in the main conversation is a message of the chat in the world of the agent (`LifeChat.said`).
+    Whatever becomes of that, the caller goes on and has it answered."""
+    from harness_agent.runtime.world_exchange import USER
+
+    if chat == "main" and isinstance(text, str) and (text.strip() or said.get("files")):
+        found.world_chat.said(partial(_service(server).exchange.event, USER, found.identity.id), text, **said)
+
+
 def dialogue(server, body):
     """One turn in a chat of the identity (the main conversation by default): through its life
     when the host runs it, so every frontend shares one queue."""
     if (getattr(server, "background", None) or {}).get("agent") is not None:
         life = _life(server, body)
         chat = body.get("session") or body.get("chat") or "main"
+        _said_in_main(server, life, chat, body["text"])
         result = life.say(chat, body["text"], wait=True, timeout=float(body.get("timeout") or 900)) or {}
         if result.get("error") or result.get("out_of_quota"):
             raise ValueError(result.get("error") or result.get("out_of_quota"))
@@ -1167,6 +1177,11 @@ def _pre_persist_owner_user_message(
     return chats_obj.record(chat_id, "user", **record_fields)
 
 
+def _said_besides(msg_meta: dict) -> dict:
+    """What came with the words and says something about them."""
+    return {name: value for name, value in msg_meta.items() if name != "has_shared_artifact"}
+
+
 def say(server, body):
     """POST {chat, text, files, source_moment_id?, burst_id?, burst_index?, uris?}: the owner's words
     join the identity's one queue; answered in the record. `files`: ids of attachments of that
@@ -1190,6 +1205,8 @@ def say(server, body):
         msg_meta=msg_meta,
         has_art=has_art,
     )
+    _said_in_main(server, found, chat_id, raw_text, files=raw_files, id=eff_cid,
+                  **_said_besides(msg_meta), **({"place": body["place"]} if text != raw_text else {}))
     res = found.say(
         chat_id,
         text,
@@ -1221,6 +1238,7 @@ def steer(server, body):
         msg_meta=msg_meta,
         has_art=has_art,
     )
+    _said_in_main(server, found, chat_id, raw_text, files=raw_files, id=eff_cid, **_said_besides(msg_meta))
     res = found.steer(
         chat_id,
         raw_text,
@@ -2470,29 +2488,62 @@ def commons(server, body):
 
 
 def showcase(server, body):
-    """GET {identity, id?}: list passive showcase items or read one item's full content.
-    POST {identity, action: publish | remove, ...}: publish or remove a showcase work."""
+    """GET {identity, id?}: the last works in the showcase of the agent's world, or one with what it consists of and the comments on it.
+    An `id` is the path of the work; the last step of it will do. Nothing is executed for it.
+    POST {identity, action: publish | comment | remove, ...}: the person at the frontend publishes a work {title, content | path, name, summary,
+    tags; id: of one they published, which it takes the place of}, comments on one {id, text}, or removes one they published {id}.
+    It is in the showcase of every agent here."""
+    from harness_agent.places.showcase import work_of
+    from harness_agent.runtime.world_exchange import USER
+
     found = _life(server, body)
     action = str(_one(body.get("action")) or "").strip().lower()
-    item_id = _one(body.get("id"))
+    work = _one(body.get("id"))
+    mine = found.showcase
     if not action:
-        if item_id:
-            try:
-                return {"item": found.showcase_store.read_item(str(item_id))}
-            except ValueError as err:
-                raise Problem(str(err), "pick an existing showcase item", code="no_item") from None
-        return {"identity": found.identity.id, "items": found.showcase_store.list()}
-    if action == "publish":
-        res = found.showcase_action("main", {**body, "op": "publish"})
-        if res.get("error"):
-            raise Problem(str(res["error"]), "provide a title and content or workspace path", code="bad_showcase")
-        return res
+        if not work:
+            return {"identity": found.identity.id, "items": mine.rows()}
+        try:
+            return {"item": mine.item(work)}
+        except ValueError as err:
+            raise Problem(str(err), "pick an existing showcase item", code="no_item") from None
+    if action not in ("publish", "comment", "remove"):
+        raise Problem(f"unknown showcase action {action!r}", "use publish, comment or remove", code="no_action")
+    if found.world is None:
+        raise Problem("the world of this agent is not open", "the-harness host restart opens it", code="no_world")
+    shared = _service(server).exchange.showcase
+    try:
+        id = None
+        if work or action != "publish":
+            path = mine.item(work)["id"]
+            if (id := mine.shared_id(path)) is None:
+                raise ValueError(f"{path} is not published")
+        if action == "publish":
+            id = shared.publish(USER, work_of(body, found.identity.workspace_dir()), id)
+        elif action == "comment":
+            shared.comment(USER, id, body.get("text"))
+        else:
+            shared.remove(USER, id)
+    except (ValueError, OSError) as err:
+        raise Problem(str(err), "the showcase is as it was", code="bad_showcase") from None
+    shared.deliver(found)  # the others are told meanwhile
     if action == "remove":
-        res = found.showcase_action("main", {"op": "remove", "id": item_id})
-        if res.get("error"):
-            raise Problem(str(res["error"]), "provide a valid showcase item id", code="no_item")
-        return res
-    raise Problem(f"unknown showcase action {action!r}", "use publish or remove", code="no_action")
+        return {"ok": True, "removed": path}
+    if (path := mine.path(id)) is None:
+        raise Problem("it is published, and the world of this agent did not take it yet", "look again in a moment", code="showcase_late")
+    return {"ok": True, "item": mine.item(path)}
+
+
+def tasks(server, body):
+    """GET {identity}: the tasks in the agent's world, the latest first: the `id`, which is the path, the `text`, the `state`, `by` whom
+    it was created, `claimed_by` whom, and whether it is `claimable` by the person at the frontend. Nothing is executed for it.
+    A task is created and claimed by `exchange`, component "tasks": kind "create", content {"text"}; kind "claim", object id."""
+    from harness_agent.runtime.life_tasks import rows
+
+    found = _life(server, body)
+    if (shown := rows(found)) is None:
+        raise Problem("the world of this agent is not open", "the-harness host restart opens it", code="no_world")
+    return {"identity": found.identity.id, "tasks": shown}
 
 
 def world(server, body):
@@ -2600,7 +2651,10 @@ def feeds(server, body):
                 space.emit_feed_deltas(deltas)
             return {"ok": True, "scope": "shared", "new_items": deltas, "count": len(deltas)}
         found = _life(server, body)
-        res = found.feeds_action("main", {**body, "op": action, "scope": scope, "emit": bool(body.get("emit", True))})
+        from harness_agent.runtime.world_exchange import USER
+
+        does = found.feeds.by_events(partial(_service(server).exchange.event, USER, found.identity.id, "browser"))
+        res = found.feeds_action("main", {**body, "op": action, "scope": scope, "emit": bool(body.get("emit", True))}, does=does)
         if res.get("error"):
             raise Problem(str(res["error"]), "check the feed URL or ID", code="bad_feed")
         return {"ok": True, **res}
@@ -2885,27 +2939,18 @@ def access(server, body):
 
 
 def _moments_store(server):
-    from harness_agent.places.moments import MomentsStore, default_moments_root
+    from harness_agent.places.moments import MomentsStore
 
-    cached = getattr(server, "_w2a_moments_store", None) if server is not None else None
-    if isinstance(cached, MomentsStore) and (
-        not getattr(server, "_w2a_moments_store_auto", False) or cached.root == default_moments_root()
-    ):
-        return cached
-    target_root = default_moments_root()
-    store = MomentsStore(target_root)
-    if server is not None:
-        import contextlib
-
-        with contextlib.suppress(AttributeError, TypeError):
-            server._w2a_moments_store = store
-            server._w2a_moments_store_auto = True
-    return store
+    given = getattr(server, "_w2a_moments_store", None)
+    if isinstance(given, MomentsStore):
+        return given
+    exchange = getattr((getattr(server, "background", None) or {}).get("agent"), "exchange", None)
+    return MomentsStore() if exchange is None else exchange.moments.store()
 
 
 def moments(server, body):
     """GET {viewer?, identity?, before?, limit?}: shared bidirectional Moments timeline.
-    POST {op: publish | like | comment | delete | delete_comment | mark_read | open_dm, actor_id?, ...}: Moments actions."""
+    POST {op: publish | like | comment | delete | delete_comment | mark_read, actor_id?, ...}: Moments actions."""
     store = _moments_store(server)
     req = dict(body or {})
     req.pop("_write", None)
@@ -3066,7 +3111,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "tree": tree, "own": own, "learned": learned, "access": access, "take": take, "calendar": calendar, "summary": summary,
-       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "feeds": feeds, "world": world, "exchange": exchange, "opened": opened,
+       "settings": settings, "optimize": optimize, "approvals": approvals, "notifications": notifications, "life": life, "state": agent_state, "chats": chats, "chat": chat, "stream": stream, "say": say, "steer": steer, "react": react, "commons": commons, "pulse": pulse, "find": find, "react": react, "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks, "feeds": feeds, "world": world, "exchange": exchange, "opened": opened,
        "queue": queue, "stop": stop, "background/stop": background_stop, "attach": attach, "compact": compact, "context": context, "commands": commands, "worktree": worktree,
        "new_chat": new_chat, "pause": pause, "resume": resume, "places": places, "memory": memory, "identities": identities, "identity": identity_change, "presets": presets, "avatar": avatar, "usage": usage,
        "recover": recover}

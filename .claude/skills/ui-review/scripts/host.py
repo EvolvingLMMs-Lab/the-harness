@@ -37,6 +37,20 @@ def fill(server):
     soon = (time.time() // 1800 + 1) * 1800
     for account, text, after in (("@user", SAID[0], 0), ("j", SAID[1], 1), ("solid", LONG * 2, 2), ("@user", "J", 26)):
         lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600})
+    shared, works = lives.exchange.showcase, []
+    for account, title, body, name in (("@user", "J", SAID[2], "j.md"), ("solid", SOLID * 2, SAID[4], "a" * 90 + ".txt"),
+                                       ("j", "<b>Bold</b>", "<h1>hi</h1><script>document.body.append('script')</script>", "page.html"),
+                                       ("accents", LONG * 2, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 4"><circle cx="4" cy="2" r="2"/></svg>', "dot.svg")):
+        kind = {"md": "markdown", "txt": "text", "svg": "image"}.get(name.rpartition(".")[2], "html")
+        works.append(shared.publish(account, {"title": title, "kind": kind, "body": body, "name": name}))
+    for n in range(30):
+        shared.comment(("@user", "solid", "markup")[n % 3], works[-1], SAID[n % len(SAID)])
+    shared.deliver(lives.life("long"))
+    tasks = lives.exchange.event
+    for n in range(40):
+        tasks(("@user", "solid", "j")[n % 3], "long", "tasks", "create", content={"text": SAID[n % len(SAID)]})
+    for account, number in (("j", 9), ("@user", 10), ("solid", 11)):
+        tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
     for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
         agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members, "actor_id": "owner"})
 

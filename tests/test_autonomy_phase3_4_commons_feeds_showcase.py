@@ -216,7 +216,8 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         try:
             url = f"http://127.0.0.1:{port}/atom.xml"
             ident = Identity("feed-bot")
-            life = Life(ident, model=lambda *a, **k: _StubChat([]))
+            life = Life(ident, model=lambda *a, **k: _StubChat([]), orient_on_start=False)
+            life.start()
             self.closables.append(life)
 
             sub = life.feeds_action("main", {"op": "subscribe", "url": url, "interval_seconds": 60})
@@ -248,10 +249,13 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
     def test_04_showcase_passive_publish_workspace_copy_and_l4(self):
         from harness_agent.runtime.life import Life
         from harness_agent.memory.state import Identity
+        from harness_agent.runtime.world_exchange import Exchange
 
         ident = Identity("maker")
-        life = Life(ident, model=lambda *a, **k: _StubChat([]))
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), orient_on_start=False)
         self.closables.append(life)
+        Exchange(lambda name: life).connect(life)
+        life.start()
 
         # Publish Markdown & HTML directly
         p1 = life.showcase_action("main", {
@@ -277,7 +281,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
 
         # Strictly passive: ZERO reply bubbles in main!
         self.assertEqual([r for r in life.chats.read("main") if r.get("event") == "reply"], [])
-        self.assertEqual(len(life.showcase_store.list()), 2)
+        self.assertEqual(len(life.showcase.rows()), 2)
 
         # Read back full content
         got = life.showcase_action("main", {"op": "read", "id": p2["item"]["id"]})
@@ -291,7 +295,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         # Owner/self remove works cleanly
         rm = life.showcase_action("main", {"op": "remove", "id": p1["item"]["id"]})
         self.assertTrue(rm.get("ok"))
-        self.assertEqual(len(life.showcase_store.list()), 1)
+        self.assertEqual(len(life.showcase.rows()), 1)
 
     def test_05_host_http_api_and_cross_frontend_ssot(self):
         from harness.terminal import COMMANDS
@@ -300,9 +304,10 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         from harness_agent.places.commons import CommonsSpace
         from harness_agent.runtime.life import Life
         from harness_agent.memory.state import Identity
+        from harness_agent.runtime.world_exchange import Exchange
 
         # Host API endpoints exist in SSOT `host.api`
-        for key in ("commons", "showcase", "feeds"):
+        for key in ("commons", "showcase", "tasks", "feeds"):
             self.assertIn(key, host.api)
             self.assertIn(key, COMMANDS)
             self.assertTrue(hasattr(Commands, f"do_{key}"))
@@ -312,10 +317,13 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         commons = CommonsSpace(Path(self.tmp.name) / "host_commons")
         self.closables.append(commons)
         ident = Identity("ssot-bot")
-        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
+        life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons, orient_on_start=False)
         self.closables.append(life)
+        life.start()
 
         class _FakeService:
+            exchange = Exchange(lambda name: life)
+
             def life(self, name):
                 return life
 
@@ -585,6 +593,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         self.assertEqual(len(pd["files"]), 1)
 
     def test_10_commons_permission_policy_do_ask_off_and_approvals(self):
+        from world_entries import opened
         from harness_agent import host
         from harness_agent.places.commons import CommonsSpace
         from harness_agent.runtime.life import Life
@@ -596,6 +605,7 @@ class Phase34CommonsFeedsShowcaseTests(TestCase):
         ident.rename("PolBot")
         life = Life(ident, model=lambda *a, **k: _StubChat([]), commons_space=commons)
         self.closables.append(life)
+        opened(life)
 
         class _FakeService:
             def life(self, name):

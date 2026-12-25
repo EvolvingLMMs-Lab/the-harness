@@ -37,6 +37,7 @@ from harness.runtime.decision.model import USAGE, ChatReply
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Life, MAIN
 from harness_agent.memory.state import Identity, sealed_payload_read_probe
+from world_entries import opened
 from harness_external_agents.tool_bridge import DEFAULT_MAX_TOOL_SCHEMA_BYTES, HostToolServer
 
 
@@ -129,7 +130,7 @@ class UnifiedSelfContinuityTests(unittest.TestCase):
         if start:
             life.start()
             _wait_for(lambda: life.places["commons"].online)
-        return life
+        return opened(life)
 
     def _ensure_room(self, life: Life, commons: CommonsSpace, slug: str, title: str) -> str:
         commons.ensure_room(slug, title)

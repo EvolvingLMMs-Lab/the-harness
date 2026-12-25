@@ -2,19 +2,24 @@
 
 What the works are shared on is outside the world. A work is `/App/showcase/<number>`, a comment on it
 `/App/showcase/<number>/<number>`, each numbered from 1 in the order they were created. A work has a title, a kind, and
-either a body, which is text, or an object of this world that is the work: then it contains the link
-`/App/showcase/<number>/link` to that object. The programs `publish`, `comment` and `read` of the showcase are for every
-object. The others are steps of these and of what the App hands in, and only the object that needs a step may call it.
+either a body, which is text or bytes, or an object of this world that is the work: then it contains the link
+`/App/showcase/<number>/link` to that object. It can have a summary, the name of a file it would be, and tags. Who
+published a work, and nobody else, can publish another in its place, which keeps its path and its comments, and can remove it.
 
-External events for the showcase: `WORK`, a participant published a work, whose title, kind and body are the content;
-`COMMENT`, a participant commented on the work that `object` names, with the text as the content; and `SENT` or
-`NOT_SENT` for a work or a comment that was sent out. The showcase sends out both kinds, a work with the path of the
-object in place of the body if it is one, and a comment with the path of its own, which begins with that of the work.
-The object of each event is the work or the comment.
+The programs `publish`, `comment`, `remove` and `read` of the showcase are for every object. The others are steps of these and
+of what the App hands in, and only the object that needs a step may call it.
+
+External events for the showcase: `WORK`, a participant published the work that is the content, in place of the one that `object`
+names if there is one; `COMMENT`, a participant commented on the work that `object` names, with the text as the content; `REMOVE`, a
+participant removed the work that `object` names; and `SENT` or `NOT_SENT` for what was sent out. The showcase sends out the
+same three kinds: a work with the path of the object in place of the body if it is one, and a comment with the path of its own,
+which begins with that of the work. The object of each event is the work or the comment.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
@@ -23,18 +28,26 @@ from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, e
 NAME = "showcase"
 WORK = "work"
 COMMENT = "comment"
+REMOVE = "remove"
 LINK = "link"  # the name of the link in a work
 
 # The states of a work: one of somebody else is `PUBLISHED` when it comes in.
 PUBLISHING = "publishing"
 PUBLISHED = "published"
 NOT_PUBLISHED = "not published"
+REMOVING = "removing"
 # The states of a comment, besides `SENT` and `NOT_SENT`.
 RECEIVED = "received"
 SENDING = "sending"
 
-# What becomes of a work or a comment that was sent out.
-_SETTLED = {PUBLISHING: {SENT: PUBLISHED, NOT_SENT: NOT_PUBLISHED}, SENDING: {SENT: SENT, NOT_SENT: NOT_SENT}}
+# What becomes of a work or a comment that was sent out. None: it is removed.
+_SETTLED = {PUBLISHING: {SENT: PUBLISHED, NOT_SENT: NOT_PUBLISHED}, SENDING: {SENT: SENT, NOT_SENT: NOT_SENT},
+            REMOVING: {SENT: None, NOT_SENT: PUBLISHED}}
+
+# What a work can have besides its title, its kind, and its body or the object it is.
+MORE = ("summary", "name", "tags")
+# What is another once another work is published in its place. The bytes of a body are kept as base64, in `bytes`.
+_OF_A_WORK = ("title", "kind", "body", "bytes", "object", *MORE, "reason")
 
 READ = 20  # works or comments at once, if the reader does not say
 READ_AT_MOST = 100
@@ -48,14 +61,15 @@ LAST = {"before": "only those with a lower number than this",
 def _showcase(app: str) -> dict[str, Any]:
     return {"works": 0} | having(
         publish=(native("showcase.publish"), ANYONE), comment=(native("showcase.comment"), ANYONE),
-        read=(native("showcase.read"), ANYONE), receive=(native("showcase.receive"), only(app)))
+        remove=(native("showcase.remove"), ANYONE), read=(native("showcase.read"), ANYONE),
+        receive=(native("showcase.receive"), only(app)))
 
 
 def _work(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
     return fields | {"comments": 0} | having(
         read=(native("showcase.work.read"), ANYONE), summary=(native("showcase.work.summary"), ANYONE),
         point=(native("showcase.work.point"), only(showcase)), comment=(native("showcase.work.comment"), only(showcase)),
-        receive=(native("showcase.work.receive"), only(showcase)), settle=(native("showcase.settle"), only(showcase)))
+        change=(native("showcase.work.change"), only(showcase)), receive=(native("showcase.work.receive"), only(showcase)), settle=(native("showcase.settle"), only(showcase)))
 
 
 def _comment(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
@@ -65,22 +79,30 @@ def _comment(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
 # Programs of the showcase.
 
 
-@takes({"title": "text", "kind": "text"},
-       {"body": "text; this or `object`", "object": "the path of the object that is the work; this or `body`"})
+@takes(optional={
+        "title": "text; needed, except with nothing but `work`", "kind": "text, such as markdown, html, image or text; needed like the title",
+        "body": "text or bytes; this or `object`", "object": "the path of the object that is the work; this or `body`",
+        "summary": "text", "name": "the name of the file it would be, such as rain.md", "tags": "a list of texts",
+        "work": "the path of a work of yours, which this one takes the place of; with nothing else, that work is published as it is"})
 def _publish(me: Any, arguments: dict[str, Any]) -> str:
-    """Publish a work: `title`, `kind`, and its `body` or an `object`, the path of it from the top level. Gives the path
-    of the work."""
-    _check(arguments, ("title", "kind", "body", "object"))
+    """Publish a work: `title`, `kind`, and its `body` or an `object`, the path of it from the top level; also `summary`, `name` and
+    `tags`. With `work`, the path of one of the caller, it takes the place of that; with nothing else, that work is published as it is, such
+    as one that was not published before. Gives the path of the work."""
+    _check(arguments, ("title", "kind", "body", "object", "work", *MORE))
+    if set(arguments) == {"work"}:
+        work = me.call(_name(me, arguments["work"]), "read", {"limit": 1})["work"]
+        arguments = {name: work[name] for name in ("title", "kind", "body", "object", *MORE) if name in work} | arguments
     if ("body" in arguments) == ("object" in arguments):
         raise ValueError("a work has a body or is an object, one of them")
-    content, target = dict(arguments), None
+    content, target, who = dict(arguments), None, {"object": me.caller()["path"]}
+    instead = _own_work(me, content.pop("work"), who) if "work" in content else None
     if "object" in arguments:
         path = _text(arguments, "object")
         target = me.id(path) if path.startswith("/") else None
         if target is None:
             raise ValueError(f"there is no object {path!r}")
         content["object"] = me.path(path)
-    name = _create_work(me, content, {"object": me.caller()["path"]}, PUBLISHING)
+    name = _create_work(me, content, who, PUBLISHING) if instead is None else _replace_work(me, instead, content, PUBLISHING)
     if target is not None:
         me.call(name, "point", {"id": target})
     me.send(exchanged(NAME, WORK, content=content, object=me.path(name)))
@@ -93,6 +115,15 @@ def _comment_on(me: Any, arguments: dict[str, Any]) -> str:
     _check(arguments, ("work", "text"))
     return me.call(_name(me, arguments.get("work")), "comment",
                    {"text": _text(arguments, "text"), "commenter": {"object": me.caller()["path"]}})
+
+
+@takes({"work": "the path of a work you published"})
+def _remove(me: Any, arguments: dict[str, Any]) -> None:
+    """Remove a `work` the caller published, given by its path. It is there until it is gone everywhere."""
+    _check(arguments, ("work",))
+    name = _own_work(me, arguments.get("work"), {"object": me.caller()["path"]})
+    me.call(name, "change", {"state": REMOVING})
+    me.send(exchanged(NAME, REMOVE, object=me.path(name)))
 
 
 @takes(optional={"work": "the path of a work, to read all of it with its last comments; without it the last works"} | LAST)
@@ -111,19 +142,29 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     """Take what an external event brought. Gives its kind and the work or the comment."""
     kind, participant, content = value["kind"], value["participant"], value["content"]
-    if kind in (WORK, COMMENT):
+    if kind in (WORK, COMMENT, REMOVE):
         participant_name(participant)  # it is one
-        _check(content, ("title", "kind", "body") if kind == WORK else ("text",))
-        if kind == WORK:
-            event = event_key(value)
-            path = me.path(created_for(me.content(), event)
-                           or _create_work(me, content | {"body": _text(content, "body", empty=True)}, participant, PUBLISHED, event))
+    if kind == WORK:
+        _check(content, ("title", "kind", "body", *MORE))
+        if "body" not in content:
+            raise ValueError("the body of the work is missing")
+        event = event_key(value)
+        if value["object"] is not None:
+            path = me.path(_replace_work(me, _own_work(me, value["object"], participant), content, PUBLISHED))
         else:
-            path = me.call(_name(me, value["object"]), "receive",
-                           {"comment": {"text": _text(content, "text"), "commenter": participant}, "event": event_key(value)})
+            path = me.path(created_for(me.content(), event) or _create_work(me, content, participant, PUBLISHED, event))
+    elif kind == COMMENT:
+        _check(content, ("text",))
+        path = me.call(_name(me, value["object"]), "receive",
+                       {"comment": {"text": _text(content, "text"), "commenter": participant}, "event": event_key(value)})
+    elif kind == REMOVE:
+        me.remove(_own_work(me, value["object"], participant))
+        path = None
     elif kind in (SENT, NOT_SENT):
         path = _inside(me, value["object"])
-        me.call(path, "settle", {"kind": kind, "reason": (content or {}).get("reason")})
+        if me.call(path, "settle", {"kind": kind, "reason": (content or {}).get("reason")}) is None:
+            me.remove(_name(me, path))
+            path = None
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the showcase")
     return {"kind": kind, "object": path}
@@ -131,13 +172,57 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
 
 def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], state: str, event: str | None = None) -> str:
     """Create a work and give its name."""
-    for name in content.keys() | {"title", "kind"}:
-        _text(content, name, empty=name == "body")
-    own = me.content()
+    content, own = _checked_work(content), me.content()
     number = own["works"] + 1
-    me.change(remembering(own | {"works": number}, event, str(number)))
+    # One that was created before there was `remove` has it from its next work on.
+    programs = {"programs": own["programs"] | {"remove": native("showcase.remove")}, "permissions": own["permissions"] | {"remove": ANYONE}}
+    me.change(remembering(own | programs | {"works": number}, event, str(number)))
     me.create(str(number), _work(content | {"publisher": publisher, "time": me.time(), "state": state}, me.id()))
     return str(number)
+
+
+def _replace_work(me: Any, name: str, content: dict[str, Any], state: str) -> str:
+    """Have another content in place of what a work has, and give its name."""
+    me.call(name, "change", {"content": _checked_work(content), "state": state})
+    return name
+
+
+def _checked_work(content: dict[str, Any]) -> dict[str, Any]:
+    """What a participant says of a work, as the work keeps it."""
+    for name in ("title", "kind"):
+        _text(content, name)
+    for name in {"summary", "name", "object"} & set(content):
+        _text(content, name)
+    tags = content.get("tags", [])
+    if not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in tags):
+        raise ValueError("the tags are a list of texts")
+    if isinstance(content.get("body"), bytes):
+        content = {name: value for name, value in content.items() if name != "body"} | {
+            "bytes": base64.b64encode(content["body"]).decode("ascii")}
+    elif "body" in content:
+        _text(content, "body", empty=True)
+    return content
+
+
+def body_of(content: dict[str, Any]) -> str | bytes | None:
+    """The body of a work with this content; None if the work is an object."""
+    if "bytes" not in content:
+        return content.get("body")
+    try:
+        return base64.b64decode(content["bytes"], validate=True)
+    except binascii.Error:
+        return b""
+
+
+def _own_work(me: Any, path: Any, participant: dict[str, str]) -> str:
+    """The name of the work at a path, which this participant published and which is not on its way out."""
+    name = _name(me, path)
+    work = me.call(name, "summary")
+    if work["publisher"] != participant:
+        raise ValueError(f"only who published {path!r} can publish another in its place, or remove it")
+    if work["state"] in (PUBLISHING, REMOVING):
+        raise ValueError(f"{path!r} is {work['state']} now; try again once it is not")
+    return name
 
 
 def _inside(me: Any, path: Any) -> str:
@@ -160,8 +245,23 @@ def _name(me: Any, path: Any) -> str:
 
 
 def _point(me: Any, arguments: dict[str, Any]) -> None:
-    """Contain a link to the object that is the work."""
+    """Contain a link to the object that is the work, and no other."""
+    if me.id(LINK) is not None:
+        me.remove(LINK)
     me.create(LINK, {"link": arguments["id"]})
+
+
+def _change_work(me: Any, arguments: dict[str, Any]) -> None:
+    """Have this state, and with a `content` that in place of the one it has. The same content is no change."""
+    own, content = me.content(), arguments.get("content")
+    if content is not None:
+        same = {name: own[name] for name in _OF_A_WORK if name in own and name != "reason"} == content
+        if same and own["state"] == arguments["state"]:
+            return
+        own = {name: value for name, value in own.items() if name not in _OF_A_WORK} | content | ({} if same else {"changed": me.time()})
+        if "object" not in content and me.id(LINK) is not None:
+            me.remove(LINK)
+    me.change(own | {"state": arguments["state"]})
 
 
 def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
@@ -188,13 +288,15 @@ def _create_comment(me: Any, fields: dict[str, Any], state: str, event: str | No
 @takes()
 def _summary(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The work without what it consists of. `comments` is how many there are."""
-    return _fields(me, "title", "kind", "publisher", "time", "state", "reason", "comments")
+    return _fields(me, "title", "kind", *MORE, "publisher", "time", "changed", "state", "reason", "comments")
 
 
 @takes(optional=LAST)
 def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     comments, before = _last(me, COMMENT, me.content()["comments"], arguments, "read")
-    work = {WORK: me.path()} | _fields(me, "title", "kind", "body", "object", "publisher", "time", "state", "reason")
+    work = {WORK: me.path()} | _fields(me, "title", "kind", *MORE, "body", "object", "publisher", "time", "changed", "state", "reason")
+    if "bytes" in (own := me.content()):
+        work["body"] = body_of(own)
     return {"work": work, "comments": comments, "before": before}
 
 
@@ -206,12 +308,17 @@ def _read_comment(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     return _fields(me, "text", "commenter", "time", "state", "reason")
 
 
-def _settle(me: Any, arguments: dict[str, Any]) -> None:
-    """What became of a work or a comment that was sent out. It stays, and is not sent again."""
+def _settle(me: Any, arguments: dict[str, Any]) -> str | None:
+    """What became of a work or a comment that was sent out. It stays, and is not sent again. Gives the state it has now; None if it
+    is to be removed."""
     own, reason = me.content(), arguments["reason"]
     if own["state"] not in _SETTLED:
         raise ValueError(f"{me.path()!r} is not being sent: it is {own['state']}")
-    me.change(own | {"state": _SETTLED[own["state"]][arguments["kind"]]} | ({} if reason is None else {"reason": reason}))
+    state = _SETTLED[own["state"]][arguments["kind"]]
+    if state is not None:
+        me.change({name: value for name, value in own.items() if name != "reason"} | {"state": state}
+                  | ({} if reason is None else {"reason": reason}))
+    return state
 
 
 def _fields(me: Any, *names: str) -> dict[str, Any]:
@@ -221,17 +328,20 @@ def _fields(me: Any, *names: str) -> dict[str, Any]:
 
 def _last(me: Any, what: str, last: int, arguments: dict[str, Any], program: str) -> tuple[list[dict[str, Any]], int | None]:
     """What `program` gives of the last objects in this one that are numbered up to `last`, each with its path as
-    `what`, and the number before which there are more."""
+    `what`, and the number before which there are more. One that was removed is passed over."""
     _check(arguments, ("before", "limit"))
     before, limit = arguments.get("before"), arguments.get("limit", READ)
     if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
         raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
     if before is not None and type(before) is not int:
         raise ValueError("before is a number")
-    end = last if before is None else max(0, min(before - 1, last))
-    start = max(0, end - limit)
-    found = [{what: me.path(str(number))} | me.call(str(number), program) for number in range(start + 1, end + 1)]
-    return found, start + 1 if start else None
+    number = last if before is None else max(0, min(before - 1, last))
+    found: list[dict[str, Any]] = []
+    while number and len(found) < limit:
+        if (path := me.path(str(number))) is not None:
+            found.insert(0, {what: path} | me.call(str(number), program))
+        number -= 1
+    return found, number + 1 if number else None
 
 
 def _check(given: Any, known: tuple[str, ...]) -> None:
@@ -251,12 +361,14 @@ def _text(given: dict[str, Any], name: str, empty: bool = False) -> str:
 SHOWCASE = Component(NAME, _showcase, "receive", {
     "showcase.publish": _publish,
     "showcase.comment": _comment_on,
+    "showcase.remove": _remove,
     "showcase.read": _read,
     "showcase.receive": _receive,
     "showcase.settle": _settle,
     "showcase.work.read": _read_work,
     "showcase.work.summary": _summary,
     "showcase.work.point": _point,
+    "showcase.work.change": _change_work,
     "showcase.work.comment": _send_comment,
     "showcase.work.receive": _receive_comment,
     "showcase.comment.read": _read_comment,

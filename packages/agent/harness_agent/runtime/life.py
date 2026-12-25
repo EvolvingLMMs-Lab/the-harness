@@ -45,6 +45,7 @@ wait stay where they are until the queue is resumed. While the model writes a re
 it has written so far is in `live` for the frontends to show."""
 
 from datetime import date as Date
+import hashlib
 import inspect
 import json
 from pathlib import Path
@@ -65,15 +66,18 @@ from harness_agent.memory.learning import (
     _WRITE_MODULES,
     check_read_only_python_source,
 )
-from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, identifier, read, release, save
+from harness_agent.memory.state import Identity, IdentityError, agents_root, first, identities, identifier, is_identifier, read, release, save
 from harness_agent.memory.task_board import TaskBoard
 from harness_agent.places import channels as channels_module
 from harness_agent.places import places as places_module
 from harness_agent.places.chats import MAIN, MAINTENANCE, Chats, outcome_fields, compact_commons_reactions
 from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM as COMMONS_DEFAULT_ROOM
-from harness_agent.places.feeds import FeedWatch
-from harness_agent.places.showcase import Showcase
 from harness_agent.runtime.life_calendar import LifeCalendar
+from harness_agent.runtime.life_chat import LifeChat
+from harness_agent.runtime.life_feeds import LifeFeeds
+from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
+from harness_agent.runtime.life_showcase import LifeShowcase
+from harness_agent.runtime.life_tasks import LifeTasks
 from harness_agent.runtime.life_chats import (
     CHAT_SPAWN_MAX_AGENT_ACTIVE,
     CHAT_SPAWN_MAX_AUTONOMOUS_ACTIVE,
@@ -100,7 +104,7 @@ from harness_agent.runtime.life_skills import (
 )
 from harness_agent.runtime.life_tree import _LifeTreeMixin
 from harness_agent.runtime.life_world import _LifeWorldMixin
-from harness_agent.runtime.world_exchange import Exchange
+from harness_agent.runtime.world_exchange import PLATFORM, USER, Exchange
 from harness_agent.runtime.maintenance import MaintenanceEngine, arbitrate_tick
 from harness_agent.runtime.scope import Scope, resolve_action_targets, scope_of
 from harness_agent.runtime.session import Interrupted, Session
@@ -437,6 +441,8 @@ class Life(
         self.hooks["notify"] = lambda kind, title, body, **k: self.approvals.notify(kind, title, body, **k)
         self.activity = Activity(self)
         self.calendar = LifeCalendar(self)
+        self.world_chat = LifeChat(self)
+        self.group_chat = LifeGroupChat(self)
         self.review_model = None               # a ChatModel factory for review and dreaming (tests)
         self.title_model_fn = None             # optional (seed_text) -> str override for auto-titling
         self._titling = set()                  # chats with an in-flight auto-title worker
@@ -471,10 +477,9 @@ class Life(
         self.contagion = ContagionMonitor(clock=clock)
         self._last_body_frame: dict | None = None
         self._last_room_to_personal_wake_at: float | None = None
-        self.feeds = FeedWatch(identity.directory, clock=clock, fetcher=feed_fetcher)
-        self.showcase_store = Showcase(identity, clock=clock)
-        self._feeds_poll_lock = threading.Lock()
-        self._feeds_polling = False
+        self.feeds = LifeFeeds(self, feed_fetcher)
+        self.showcase = LifeShowcase(self)
+        self.world_tasks = LifeTasks(self)
         self.hooks["tick:feeds"] = self._feeds_tick
         self.hooks["action:commons"] = self.commons_action
         self.hooks["action:feeds"] = self.feeds_action
@@ -496,8 +501,11 @@ class Life(
         for row in places_module.load(self.identity):
             self._open_place(row)
         self.calendar.bring_over()
+        self.feeds.bring_over()
+        self.showcase.bring_over()
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
+        self.showcase.catch_up()
         resume_jobs = self._recover_interrupted()
         # What was queued and not done before a restart, in its order.
         deferred_queued = False
@@ -1306,7 +1314,7 @@ class Life(
                 "spent_today": self.identity.account().day()["cost_usd"] if budget_ok else None,
                 "quota": self.world_model.change(),
                 "intentions": len(self.intentions),
-                "showcase_count": len(self.showcase_store.list()),
+                "showcase_count": self.showcase.count(),
                 "feeds_count": len(self.feeds.list()) + (
                     len(self.commons_space.feeds.list()) if self.commons_space is not None else 0
                 ),
@@ -1381,8 +1389,8 @@ class Life(
             "tasks": total,
         }
 
-    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None):
-        """The owner said `text` in `chat` (any frontend, or their private chat in a channel),
+    def say(self, chat, text, *, channel=None, wait=False, timeout=600, files=(), client_id=None, reply_to=None, said_in=None):
+        """The owner said `text` in `chat` (any frontend, or their private chat in a channel, `said_in`),
         with `files`: ids of attachments of that chat (chats.attach)."""
         from harness_agent.identity import commands as slash_commands
 
@@ -1423,6 +1431,7 @@ class Life(
         job = Job("owner", chat, text=text, channel=channel, queued=self.clock(),
                   **({"trigger_facts": trigger_facts} if trigger_facts else {}),
                   **({"reply_to": list(reply_to)} if reply_to else {}),
+                  **({"said_in": said_in} if said_in else {}),
                   **({"expanded_text": expanded.prompt, "command": expanded.name} if expanded is not None else {}),
                   **({"files": attached} if attached else {}),
                   **({"client_id": cid} if cid else {}))
@@ -1453,7 +1462,7 @@ class Life(
 
     def tell(self, place, entry) -> None:
         """What a place pushed (a space's record entry, a folder's change, an outcome)."""
-        self.inbox.put(("event", place, entry))
+        self.inbox.put(self.world_chat.handed_over(place, entry))
 
     def _submit(self, job, persist=True) -> None:
         if persist:
@@ -1635,6 +1644,8 @@ class Life(
         chat = self.chats.find(place, thing)
         if chat is None:
             chat = f"place-{place}" + (f"-{str(thing).replace(':', '-')}" if thing else "")
+            if not is_identifier(chat):  # what a platform calls a chat can be anything
+                chat = f"place-{hashlib.blake2b(f'{place}:{thing}'.encode(), digest_size=16).hexdigest()}"
             self.chats.ensure(chat, kind="place", title=title, place=place, thing=thing)
         row_kind = str(row.get("kind") or "").strip().lower()
         is_channel_place = bool(
@@ -1809,6 +1820,13 @@ class Life(
             # L4: `room.handoff` is strictly an internal Private->Room handoff minted by
             # `Life.commons_action` from a verified private window; never accept over ASP/places.
             return
+        if place != COMMONS or not self.group_chat.takes(entry):
+            self._place_event(place, entry)
+
+    def _place_event(self, place, entry) -> None:
+        """An event of a place as the chats and the behaviour tree have it. A message in a group of Commons comes here from the
+        world (`life_group_chat.message_came`)."""
+        kind = entry.get("type") or ""
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {"value": entry.get("data")}
         chat, how = self._chat_of(place, entry)
         if kind == "place.online" and place == "commons" and self.commons_space is not None:
@@ -1901,7 +1919,7 @@ class Life(
             # The reply goes to this message: kept on its own job (a second message before the
             # first was answered took the first's reply when this was one per chat).
             self.say(MAIN, data.get("text") or "", channel=channel_name,
-                     reply_to=(place, data.get("message")))
+                     reply_to=(place, data.get("message")), said_in=data.get("chat"))
             return
         scope = self._event_scope(place, kind, entry)
         if scope == "muted":
@@ -4429,7 +4447,8 @@ class Life(
                                       **({"client_id": job.data["client_id"]} if job.data.get("client_id") else {}))
                 if answer and not str(job.data.get("text") or "").strip():
                     self._maybe_auto_title(chat, answer)
-                self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"))
+                self._deliver(chat, answer, channel=job.data.get("channel"), reply_to=job.data.get("reply_to"),
+                              said_in=job.data.get("said_in"))
                 self._record_owner_trace(chat, job, answer, start_seq, facts=turn_facts, matched_path=owner_path)
                 turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
                 substantive = self._is_substantive_dialogue_turn(
@@ -4444,6 +4463,8 @@ class Life(
                     sender=job.data.get("sender") or self.identity.name,
                     from_chat=job.data.get("from_chat"),
                 )
+                if chat == MAIN:
+                    self._deliver(chat, answer)
                 turn_rows = [r for r in self.chats.read(chat) if int(r.get("seq") or 0) >= start_seq]
                 substantive = self._is_substantive_dialogue_turn(
                     str(job.data.get("text") or ""), str(answer or ""), turn_rows
@@ -5306,17 +5327,17 @@ class Life(
                    "matter instead of answering old messages one by one:\n" + "\n".join(lines))
         return recent, summary
 
-    def act(self, chat, verb, obj, args):
-        """One action of the model in `chat`'s place: its outcome (the safety layer first), as
+    def act(self, chat, verb, obj, args, *, place=None, does=None):
+        """One action of the model in `chat`'s place, or in `place`: its outcome (the safety layer first), as
         the place gives it (SpacePlace.act: end, result, reason {code, text, data}, ...); one
-        this life refuses has the same shape."""
+        this life refuses has the same shape. `does` is what is done if nothing refuses it, `LifeChat.act` if not given."""
         denied_maint = self._deny_if_maintenance(chat, "act")
         if denied_maint is not None:
             return {"end": "refused", "reason": {"code": "maintenance_refused", "text": denied_maint["error"]}}
         meta = self.chats.meta(chat)
         running = self.current.get(chat)
         target = (running.data.get("reply_to") if running is not None else None) or self.reply_to.get(chat, (None,))
-        place = self.places.get(meta.get("place")) or (self.places.get(target[0]) if chat == MAIN else None)
+        place = place or self.places.get(meta.get("place")) or (self.places.get(target[0]) if chat == MAIN else None)
 
         def refused(code, text, end="refused"):
             return {"end": end, "reason": {"code": code, "text": text}}
@@ -5407,7 +5428,7 @@ class Life(
         blocked, assembled = self._assemble_action_reflex(chat, act_desc)
         if blocked is not None:
             return refused("behavior_tree_stop", str(blocked.get("reason") or "blocked by Behavior Tree"))
-        outcome = place.act(verb, args, obj)
+        outcome = (does or self.world_chat.act)(chat, place, verb, obj, args)
         if isinstance(outcome, dict) and assembled.get("texts"):
             outcome = {**outcome, "situated_context": assembled["texts"]}
         return outcome
@@ -5511,15 +5532,18 @@ class Life(
             policy_reason=reason,
         )
 
-    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None):
+    def _deliver(self, chat, answer, *, channel=None, events=(), reply_to=None, target_chat=None, said_in=None):
         """A reply goes back where it was asked: the place's chat (a reply to the message that
-        woke it), or the owner's channel chat."""
+        woke it), or the owner's channel chat. It is a message the Agent sends in its world, which is
+        done for the model here (`life_chat`)."""
         if not answer:
             return
         meta = self.chats.meta(chat)
         if chat == MAIN and channel and (reply_to or chat in self.reply_to):
             place, message = reply_to if reply_to else self.reply_to.pop(chat)
             found = self.places.get(place)
+            if found is None and self.world_chat.has(place, said_in):
+                self.world_chat.say(chat, place, said_in, answer)  # it is not sent, and says so
             names = (self.channel_kinds.get(place) or {}).get("messages") or {}
             if found is not None and hasattr(found, "act"):
                 if message and names.get("reply"):
@@ -5529,11 +5553,24 @@ class Life(
                 else:
                     verb, obj, label = None, None, None
                 if verb:
-                    outcome = found.act(verb, {"text": answer}, obj)
-                    self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
+                    def became(outcome):
+                        self.chats.record(chat, "outcome", verb=label, channel=channel, **outcome_fields(outcome))
+
+                    outcome = self.world_chat.act(chat, found, verb, obj, {"text": answer}, said_in=said_in or target_chat, later=became)
+                    if outcome is not None:
+                        became(outcome)
+                    return
+            if found is not None:  # nothing is said there: it is only in the main conversation
+                self.world_chat.say(chat, PLATFORM, f"private:{USER}", answer)
+            return
+        if chat == MAIN:
+            self.world_chat.say(chat, PLATFORM, f"private:{USER}", answer)
             return
         if meta.get("kind") == "place":
             found = self.places.get(meta.get("place"))
+            if found is None and self.world_chat.has(meta.get("place"), meta.get("thing")):
+                self.world_chat.say(chat, meta["place"], meta["thing"], answer)  # to an agent on this host, or it is not sent
+                return
             # How a reply is said there is what the place's channel declares; a place that
             # declares none keeps the reply in its record.
             names = (self.channel_kinds.get(meta.get("place")) or {}).get("messages") or {}

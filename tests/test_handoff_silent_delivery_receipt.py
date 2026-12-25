@@ -53,6 +53,7 @@ from harness_agent.places.chats import MAIN, Chats
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Job, Life
 from harness_agent.memory.state import Identity
+from world_entries import opened
 
 
 class _StubChat:
@@ -100,7 +101,7 @@ class TestHandoffSilentDeliveryReceipt(unittest.TestCase):
             Life(ident, model=lambda *a, **k: chat_model, orient_on_start=False, commons_space=commons)
         )
         life.attach_commons(commons, connect_place=False)
-        return life
+        return opened(life)
 
     def _handoff_receipts(self, life: Life, chat: str) -> list[dict]:
         return [r for r in life.chats.read(chat, limit=0) if r.get("event") == "handoff_status"]

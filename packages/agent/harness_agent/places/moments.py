@@ -6,7 +6,11 @@ Provides atomic, lock-serialized persistence under ``<moments_root>/``:
 
 Implements all ``wave1_contracts.md`` §4.1 and ``wave2_contracts.md`` Frozen v1.5 §2.3
 operations: ``list_moments`` (GET), ``publish``, idempotent ``like``, ``comment``,
-``mark_read``, and side-effect-free ``open_dm`` (0 messages sent, 0 ref edges).
+and ``mark_read``.
+
+``on_new(kind, post, one)`` is told of each new post, comment and like where it is written: ``post`` is the
+post as it is then, ``one`` the comment, the id of who likes it, or None for the post itself. It is called
+with the store locked, in the order of what is written, so it must not wait for anything.
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ MAX_COMMENTS_PER_MOMENT = 200
 MAX_MEDIA_ITEMS = 9
 
 MOMENT_WRITE_OPS: frozenset[str] = frozenset(
-    {"publish", "like", "comment", "delete", "delete_comment", "mark_read", "open_dm"}
+    {"publish", "like", "comment", "delete", "delete_comment", "mark_read"}
 )
 ALLOWED_MEDIA_KINDS: frozenset[str] = frozenset(
     {"image", "sticker", "link", "artifact", "file", "video", "html"}
@@ -177,6 +181,7 @@ class MomentsStore:
         *,
         clock: Callable[[], float] = time.time,
         name_resolver: Callable[[str], str] | None = None,
+        on_new: Callable[[str, dict[str, Any], Any], None] | None = None,
     ) -> None:
         self.root: Path = Path(root) if root is not None else default_moments_root()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -186,6 +191,7 @@ class MomentsStore:
         self._lock = threading.RLock()
         self._clock = clock
         self._name_resolver = name_resolver
+        self._on_new = on_new
 
     def _now(self) -> float:
         return round(float(self._clock()), 3)
@@ -262,10 +268,13 @@ class MomentsStore:
             "read_watermarks": watermarks,
         }
 
-    def _write_unlocked(self, store: Mapping[str, Any]) -> None:
+    def _write_unlocked(self, store: Mapping[str, Any], new: tuple[str, Mapping[str, Any], Any] | None = None) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(dict(store), ensure_ascii=False, indent=2) + "\n"
         atomic_write(self.store_path, payload)
+        if new is not None and self._on_new is not None:
+            kind, post, one = new
+            self._on_new(kind, self._project_post(post, viewer="", read_set=set()), one)
 
     def _save_image_blob(self, raw_b64_or_data_url: str, moment_id: str, index: int) -> dict[str, Any]:
         text = str(raw_b64_or_data_url or "").strip()
@@ -479,6 +488,11 @@ class MomentsStore:
                 return None
             return self._project_post(found, viewer=clean_viewer, read_set=read_set)
 
+    def posts(self) -> list[dict[str, Any]]:
+        """All posts with their comments and likes, in the order they were made."""
+        with self._lock, file_lock(self._lock_path):
+            return [self._project_post(post, viewer="", read_set=set()) for post in self._sorted_posts(self._read_unlocked()["posts"])[::-1]]
+
     def list_moments(
         self,
         *,
@@ -558,6 +572,7 @@ class MomentsStore:
         author_name: str | None = None,
         moment_id: str | None = None,
     ) -> dict[str, Any]:
+        """Add a post. One that `actor_id` published with this `moment_id` before is not added again."""
         aid = _clean_id(actor_id, "actor_id")
         clean_text = str(text or "").strip()
         if len(clean_text) > MAX_MOMENT_TEXT_CHARS:
@@ -582,8 +597,12 @@ class MomentsStore:
 
         with self._lock, file_lock(self._lock_path):
             store = self._read_unlocked()
-            if any(str(p.get("id")) == mid for p in store["posts"]):
-                raise ValueError(f"duplicate moment_id {mid!r}")
+            there = next((p for p in store["posts"] if str(p.get("id")) == mid), None)
+            if there is not None:
+                if str(there.get("author_id")) != aid:
+                    raise ValueError(f"duplicate moment_id {mid!r}")
+                read_set = set(store["read_by_viewer"].get(aid) or ())
+                return {"ok": True, "moment_id": mid, "moment": self._project_post(there, viewer=aid, read_set=read_set)}
             order_num = int(store["next_order"])
             store["next_order"] = order_num + 1
             post: dict[str, Any] = {
@@ -605,7 +624,7 @@ class MomentsStore:
             if mid not in actor_reads:
                 actor_reads.append(mid)
             store["read_watermarks"][aid] = mid
-            self._write_unlocked(store)
+            self._write_unlocked(store, ("post", post, None))
             projected = self._project_post(post, viewer=aid, read_set=set(actor_reads))
         return {"ok": True, "moment_id": mid, "moment": projected}
 
@@ -627,13 +646,14 @@ class MomentsStore:
             if target is None:
                 raise KeyError(f"moment {mid!r} not found")
             likes = self._normalized_likes(target.get("likes"))
+            new = liked and aid not in likes
             if liked:
                 if aid not in likes:
                     likes.append(aid)
             else:
                 likes = [uid for uid in likes if uid != aid]
             target["likes"] = likes
-            self._write_unlocked(store)
+            self._write_unlocked(store, ("like", target, aid) if new else None)
             read_set = set(store["read_by_viewer"].get(aid) or ())
             projected = self._project_post(target, viewer=aid, read_set=read_set)
         return {
@@ -653,7 +673,9 @@ class MomentsStore:
         *,
         author_name: str | None = None,
         reply_to_id: str | None = None,
+        comment_id: str | None = None,
     ) -> dict[str, Any]:
+        """Add a comment to a post. One that `actor_id` made there with this `comment_id` before is not added again."""
         aid = _clean_id(actor_id, "actor_id")
         mid = _clean_id(moment_id, "moment_id")
         clean_text = str(text or "").strip()
@@ -661,6 +683,7 @@ class MomentsStore:
             raise ValueError("comment text must be non-empty")
         if len(clean_text) > MAX_COMMENT_TEXT_CHARS:
             clean_text = clean_text[:MAX_COMMENT_TEXT_CHARS]
+        cid = _clean_id(comment_id, "comment_id") if comment_id else f"cmt-{uuid.uuid4().hex[:10]}"
         reply_id = str(reply_to_id).strip()[:64] if reply_to_id and str(reply_to_id).strip() else None
         resolved_name = self._resolve_name(aid, author_name)
         now_ts = self._now()
@@ -671,7 +694,7 @@ class MomentsStore:
             if target is None:
                 raise KeyError(f"moment {mid!r} not found")
             comment_row: dict[str, Any] = {
-                "id": f"cmt-{uuid.uuid4().hex[:10]}",
+                "id": cid,
                 "author_id": aid,
                 "author_name": resolved_name,
                 "text": clean_text,
@@ -681,9 +704,15 @@ class MomentsStore:
             comments = [
                 dict(c) for c in (target.get("comments") or ()) if isinstance(c, Mapping)
             ]
-            comments.append(comment_row)
-            target["comments"] = comments[-MAX_COMMENTS_PER_MOMENT:]
-            self._write_unlocked(store)
+            there = next((c for c in comments if str(c.get("id")) == cid), None)
+            if there is None:
+                comments.append(comment_row)
+                target["comments"] = comments[-MAX_COMMENTS_PER_MOMENT:]
+                self._write_unlocked(store, ("comment", target, comment_row))
+            elif str(there.get("author_id")) != aid:
+                raise ValueError(f"duplicate comment_id {cid!r}")
+            else:
+                comment_row = there
             read_set = set(store["read_by_viewer"].get(aid) or ())
             projected = self._project_post(target, viewer=aid, read_set=read_set)
         return {
@@ -763,40 +792,6 @@ class MomentsStore:
             "watermark": watermark,
         }
 
-    def open_dm(
-        self,
-        actor_id: str,
-        moment_id: str,
-        *,
-        default_chat_id: str = "main",
-    ) -> dict[str, Any]:
-        """Resolve author and DM route for ``moment_id`` without sending any message or ref edge."""
-        aid = _clean_id(actor_id, "actor_id")
-        mid = _clean_id(moment_id, "moment_id")
-        with self._lock, file_lock(self._lock_path):
-            store = self._read_unlocked()
-            target = next((p for p in store["posts"] if str(p.get("id")) == mid), None)
-            if target is None:
-                raise KeyError(f"moment {mid!r} not found")
-            peer_id = str(target.get("author_id") or "owner")
-            peer_name = str(target.get("author_name") or self._resolve_name(peer_id))
-            raw_text = " ".join(str(target.get("text") or "").split())
-            excerpt = raw_text[:160]
-
-        if "owner" in (aid, peer_id):
-            resolved_chat_id = str(default_chat_id or "main").strip() or "main"
-        else:
-            lo, hi = sorted((aid, peer_id))
-            resolved_chat_id = f"dm:{lo}:{hi}"
-        return {
-            "ok": True,
-            "chat_id": resolved_chat_id,
-            "peer_id": peer_id,
-            "peer_name": peer_name,
-            "source_moment_id": mid,
-            "moment_excerpt": excerpt,
-        }
-
     def dispatch(self, request: Mapping[str, Any]) -> dict[str, Any]:
         """Dispatch a read or write operation dictionary from ``api['moments']``."""
         if not isinstance(request, Mapping):
@@ -867,16 +862,10 @@ class MomentsStore:
             return self.delete(actor_id, str(request.get("moment_id") or ""))
         if op == "delete_comment":
             return self.delete(actor_id, str(request.get("moment_id") or ""), comment_id=str(request.get("comment_id") or ""))
-        if op == "mark_read":
-            mids = request.get("moment_ids")
-            if mids is None and request.get("moment_id") is not None:
-                mids = [str(request["moment_id"])]
-            return self.mark_read(actor_id, mids or [])
-        return self.open_dm(
-            actor_id,
-            str(request.get("moment_id") or ""),
-            default_chat_id=str(request.get("chat_id") or "main"),
-        )
+        mids = request.get("moment_ids")
+        if mids is None and request.get("moment_id") is not None:
+            mids = [str(request["moment_id"])]
+        return self.mark_read(actor_id, mids or [])
 
 
 __all__ = [

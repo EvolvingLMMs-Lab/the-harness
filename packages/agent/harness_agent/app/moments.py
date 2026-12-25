@@ -12,7 +12,7 @@ belong to, whose participant is the `participant`, None if it was sent out from 
 the comment, None for a like. External events for moments: `POST`, with what the platform calls it and its content,
 `{"id": text, "post": fields}`; `COMMENT`, with its content, and `LIKE`, in which `object` is the post and
 `participant` the one who did it; and `SENT` or `NOT_SENT` for what was sent out. The object of each is the post, the comment or
-the like.
+the like. `SENT` can have the content `{"id": text}`, what the platform calls it, which the object keeps as its `id`.
 
 A post has the name its platform gave it, so one that comes in again is found by it. A comment or a like that comes in again is
 found by the `id` of the event.
@@ -121,7 +121,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"moments contains no {value['object']!r}")
-        me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason")})
+        said = content or {}
+        me.call(path, "settle", {"state": kind, "reason": said.get("reason"), "id": said.get("id")})
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to moments")
     return {"kind": kind, "object": path}
@@ -244,6 +245,12 @@ def _read_one(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
             if name in ("kind", "participant", "content", "time", "state", "reason", "previous")}
 
 
+def _settle_and_name(me: Any, arguments: dict[str, Any]) -> None:
+    _settle(me, arguments)
+    if (id := arguments["id"]) is not None:
+        me.change(me.content() | {"id": id})
+
+
 def _send_again(me: Any, arguments: dict[str, Any]) -> None:
     own = me.content()
     if own["state"] != NOT_SENT:
@@ -264,5 +271,5 @@ MOMENTS = Component(NAME, _moments, "receive", {
     "moments.post.read_components": _read_components,
     "moments.like.send_again": _send_again,
     "moments.read_one": _read_one,
-    "moments.settle": _settle,
+    "moments.settle": _settle_and_name,
 })

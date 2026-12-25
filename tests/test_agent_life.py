@@ -215,12 +215,13 @@ class LifeTests(TestCase):
 
     def test_say_and_steer_persist_client_id_and_attachments_on_user_record(self):
         from harness_agent import host as agent_host
+        from harness_agent.runtime.world_exchange import Exchange
 
         chat = Recorder(["got it"])
         life = self.life(chat)
         try:
             att = life.chats.attach("main", "shot.png", b"\x89PNG\r\n\x1a\n", "image/png")
-            svc = type("Svc", (), {"life": lambda _self, _id: life})()
+            svc = type("Svc", (), {"life": lambda _self, _id: life, "exchange": Exchange(lambda _id: life)})()
             server = type("Srv", (), {"background": {"agent": svc}})()
             res = agent_host.say(server, {
                 "identity": "default",

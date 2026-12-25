@@ -15,6 +15,8 @@ A component of the App has its lines in three tables, and nothing else here know
   program. It raises `WorldError` if that turn may not.
 - `AFTER`, the same: `note(life, chat, execution)`, once a turn has called it and that took effect.
 
+`AT_REST` names those of `HAPPENED` that are told also while the tree is at rest: what they are given to keeps them until then itself.
+
 What has no line in a table is done without anything of the kind.
 """
 
@@ -27,9 +29,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.app import APP
+from harness_agent.app.browser import NAME as BROWSER, NEW_ITEM
 from harness_agent.app.calendar import CHANGE, CREATE, NAME as CALENDAR, REMOVE
+from harness_agent.app.chat import MESSAGE, NAME as CHAT
+from harness_agent.app.group_chat import JOIN, LEAVE, NAME as GROUP_CHAT
+from harness_agent.app.showcase import COMMENT, NAME as SHOWCASE, REMOVE as REMOVE_WORK
 from harness_agent.memory.state import read, save
-from harness_agent.runtime import life_calendar
+from harness_agent.runtime import group_platforms, life_calendar, life_chat, life_feeds, life_showcase
 from harness_agent.world import CLOCK_EVENT, Event, Execution
 
 if TYPE_CHECKING:
@@ -37,15 +43,26 @@ if TYPE_CHECKING:
 
 HAPPENED: dict[tuple[str, str], Callable[[Life, dict[str, Any]], Any]] = {
     (CALENDAR, life_calendar.COME_DUE): life_calendar.came_due,
+    (BROWSER, NEW_ITEM): life_feeds.new_item,
+    (CHAT, MESSAGE): life_chat.message_came,
+    (GROUP_CHAT, MESSAGE): group_platforms.message_came,
 }
+AT_REST = {(CHAT, MESSAGE), (GROUP_CHAT, MESSAGE)}
 BEFORE: dict[tuple[str, str], Callable[[Life, str, str, dict[str, Any]], None]] = {
     (CALENDAR, CHANGE): life_calendar.may_change,
     (CALENDAR, REMOVE): life_calendar.may_change,
+    (CHAT, "send"): life_chat.may_send,
+    (GROUP_CHAT, "send"): group_platforms.may("send"),
+    (GROUP_CHAT, JOIN): group_platforms.may(JOIN),
+    (GROUP_CHAT, LEAVE): group_platforms.may(LEAVE),
 }
 AFTER: dict[tuple[str, str], Callable[[Life, str, Execution], None]] = {
     (CALENDAR, CREATE): life_calendar.turn_created,
     (CALENDAR, CHANGE): life_calendar.turn_changed,
     (CALENDAR, REMOVE): life_calendar.turn_removed,
+    (SHOWCASE, life_showcase.PUBLISH): life_showcase.turn_published,
+    (SHOWCASE, COMMENT): life_showcase.turn_commented,
+    (SHOWCASE, REMOVE_WORK): life_showcase.turn_removed,
 }
 
 
@@ -85,9 +102,13 @@ class Onward:
         """Whether the tree is still to be told that this happened."""
         return {"component": component, "kind": kind, "object": object} in self._left
 
-    def tell(self) -> None:
+    def tell(self, component: str | None = None, *, at_rest: bool = False) -> None:
+        """Tell the tree what is left, or of that only what happened in one component. `at_rest`: it takes no events now, except for
+        those that are kept for it elsewhere."""
         with self._telling:
             for happened in list(self._left):
+                if component not in (None, happened["component"]) or at_rest and (happened["component"], happened["kind"]) not in AT_REST:
+                    continue
                 try:
                     told = HAPPENED[happened["component"], happened["kind"]](self._life, happened) is not False
                 except Exception:  # it fails again the next time too

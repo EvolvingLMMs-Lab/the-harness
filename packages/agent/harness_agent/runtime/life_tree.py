@@ -429,7 +429,9 @@ class _LifeTreeMixin:
     def _next_feed_due(self, now: float) -> float | None:
         """Next subscription check of this life's feeds and of the shared Commons feeds."""
         found: list[float] = []
-        stores = [getattr(self, "feeds", None)]
+        if (own := getattr(self, "feeds", None)) is not None:
+            found += own.next_due()
+        stores = []
         space = getattr(self, "commons_space", None)
         if space is not None:
             stores.append(getattr(space, "feeds", None))

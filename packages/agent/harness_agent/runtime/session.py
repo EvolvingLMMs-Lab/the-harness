@@ -243,7 +243,7 @@ Host-owned `life` tools available inside <python> blocks (enforced by the host s
   {"items": [...], "total": int, "next_cursor": int|None} for op="list" paginated enumeration
 - life.history(query) -> {"matches": [...]} (search earlier conversations)
 - life.intend(what="", at=None, in_minutes=None, after_event=None, kind="act", op="add", id=None)
-- life.world(op="list|move|call|wait", path=None, step=None, program=None, arguments=None, seconds=30, offset=0, limit=50); the calendar is /App/calendar
+- life.world(op="list|move|call|wait", path=None, step=None, program=None, arguments=None, seconds=30, offset=0, limit=50); the calendar is /App/calendar, moments /App/moments
 - life.persona(name=None, soul=None) -> update identity name / SOUL.md (owner in main chat only)
 - life.tree_evolve(op="add|edit|move|wrap|enable|disable|remove|batch|preview|git_*", name="", when=None, do=None, parent=None, before=None, after=None, target=None, about=None, preview_op=None, window_hours=None)
 - life.write_artifact(name="implementation_plan.md", content="", title="", summary="", request_approval=False)
@@ -482,7 +482,7 @@ _LIFE_TOOL_METADATA: dict[str, tuple[str, dict]] = {
         },
     ),
     "showcase": (
-        "Manage works in passive private Showcase (list/publish/read/remove).",
+        "The Showcase, which you share with your owner and the other agents here: list | publish | read | remove works. A publish with the id of a work of yours takes its place, and one with nothing but the id publishes that work as it is. To comment on one, use world on /App/showcase.",
         {
             "type": "object",
             "properties": {
@@ -1758,11 +1758,11 @@ class Session:
         if "inspect_evidence" in registered:
             items.append("evidence inspection (`life__inspect_evidence`)")
         if "showcase" in registered:
-            items.append("passive showcase (`life__showcase`)")
+            items.append("the showcase you share with the other participants here (`life__showcase`)")
         if "feeds" in registered:
             items.append("world subscriptions (`life__feeds`)")
         if "world" in registered:
-            items.append("objects of your world and their programs, such as your calendar /App/calendar (`life__world`)")
+            items.append("objects of your world and their programs, such as your calendar /App/calendar and the posts of all participants /App/moments (`life__world`)")
         if "commons" in registered:
             items.append("local multi-agent Commons (`life__commons`)")
         if "act" in registered and self.place is not None and bool(self.place.get("verbs")):

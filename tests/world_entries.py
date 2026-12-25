@@ -7,14 +7,15 @@ from harness_agent.app import exchanged
 from harness_agent.runtime.life_calendar import CALENDAR, PERSON
 
 
-def _opened(life):
+def opened(life):
+    """A life that is not started has no world until this."""
     if life.world is None:
         life._open_world()
     return life
 
 
 def _done(life, program, by, entry=None, **given):
-    _opened(life)
+    opened(life)
     if by == "agent":
         result = life._agent_in_world().call(CALENDAR, program, given | ({} if entry is None else {"entry": entry}))
         life._world_changed()

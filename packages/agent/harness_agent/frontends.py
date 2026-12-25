@@ -977,10 +977,10 @@ def commons_main(arguments=None) -> int:
 
 
 def showcase_main(arguments=None) -> int:
-    """the-harness showcase list | read ID | publish TITLE (--file PATH | --content TEXT) | remove ID."""
+    """the-harness showcase list | read ID | publish TITLE (--file PATH | --content TEXT) | comment ID TEXT | remove ID."""
     common = _common()
     parser = argparse.ArgumentParser(prog="the-harness showcase", parents=[common],
-                                     description="Passive Showcase of works published by an identity")
+                                     description="Showcase: the works that you and the Ghost Bots here published")
     sub = parser.add_subparsers(dest="what")
     sub.add_parser("list", parents=[common], help="list showcase works")
     rd = sub.add_parser("read", parents=[common], help="read a work")
@@ -991,7 +991,10 @@ def showcase_main(arguments=None) -> int:
     pb.add_argument("--content", default=None)
     pb.add_argument("--name", default=None)
     pb.add_argument("--summary", default="")
-    rm = sub.add_parser("remove", parents=[common], help="remove a work")
+    cm = sub.add_parser("comment", parents=[common], help="comment on a work")
+    cm.add_argument("id")
+    cm.add_argument("text")
+    rm = sub.add_parser("remove", parents=[common], help="remove a work you published")
     rm.add_argument("id")
     args = parser.parse_args(arguments)
 
@@ -1000,21 +1003,59 @@ def showcase_main(arguments=None) -> int:
         what = args.what or "list"
         if what == "list":
             res = client.get("showcase")
-            lines = [f"{it['id']} · {it['title']} [{it.get('kind', 'file')}]" for it in (res.get("items") or [])]
+            lines = [f"{_number(it['id'])} · {it['title']} [{it.get('kind', 'file')}] · {it['by']}{_not_published(it)}" for it in (res.get("items") or [])]
             _print(args, res, lines or ["(empty)"])
         elif what == "read":
             res = client.get("showcase", id=args.id)
             it = res.get("item") or {}
-            _print(args, res, [it.get("title", ""), "", str(it.get("content") or it.get("preview") or "")])
+            _print(args, res, [f"{it.get('title', '')} · {it.get('by', '')}", "", str(it.get("content") or it.get("preview") or "")]
+                   + ["", *(f"{one['by']}: {one['text']}" for one in it["comments"])] * bool(it.get("comments")))
         elif what == "publish":
             res = client.post("showcase", {"action": "publish", "title": args.title, "path": args.path, "content": args.content, "name": args.name, "summary": args.summary})
-            _print(args, res, [f"published {res['item']['id']}: {res['item']['title']}"])
+            _print(args, res, [f"published {_number(res['item']['id'])}: {res['item']['title']}"])
+        elif what == "comment":
+            res = client.post("showcase", {"action": "comment", "id": args.id, "text": args.text})
+            _print(args, res, [f"commented on {args.id}"])
         elif what == "remove":
             res = client.post("showcase", {"action": "remove", "id": args.id})
             _print(args, res, [f"removed {args.id}"])
         return 0
 
     return _guard("showcase", run)
+
+
+def _not_published(item) -> str:
+    return "" if item.get("state") in (None, "published") else f" · {item['state']}"
+
+
+def tasks_main(arguments=None) -> int:
+    """the-harness tasks list | create TEXT | claim ID."""
+    common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness tasks", parents=[common], description="The tasks of an identity")
+    sub = parser.add_subparsers(dest="what")
+    sub.add_parser("list", parents=[common], help="list tasks")
+    made = sub.add_parser("create", parents=[common], help="create a task")
+    made.add_argument("text")
+    claimed = sub.add_parser("claim", parents=[common], help="claim a task")
+    claimed.add_argument("id")
+    args = parser.parse_args(arguments)
+
+    def run():
+        client = _client(args)
+        if args.what in (None, "list"):
+            res = client.get("tasks")
+            _print(args, res, [f"{_number(one['id'])} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
+                               + (f" → {one['claimed_by']}" if one["claimed_by"] else "") for one in res["tasks"]] or ["(empty)"])
+            return 0
+        path = args.id if args.what == "claim" and "/" in args.id else f"/App/tasks/{args.id}" if args.what == "claim" else None
+        res = client.post("exchange", {"component": "tasks", "kind": args.what, "object": path,
+                                       "content": {"text": args.text} if args.what == "create" else None})
+        if not res["entered"]:
+            raise ValueError(res["reason"])
+        _print(args, res, [f"{args.what}{'d' if args.what == 'create' else 'ed'} {args.text if args.what == 'create' else args.id}"])
+        return 0
+
+    return _guard("tasks", run)
 
 
 def feeds_main(arguments=None) -> int:

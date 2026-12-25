@@ -15,7 +15,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, exchanged
-from harness_agent.app.group_chat import JOIN, JOINED, LEAVE, MESSAGE, NOT_JOINED, _message, group_name
+from harness_agent.app.group_chat import EARLIER, JOIN, JOINED, LEAVE, MESSAGE, NOT_JOINED, _message, group_name
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import AppCase
 from test_agent_app_chat import comes_twice, gave
@@ -248,6 +248,28 @@ class MessageTests(GroupCase):
         self.is_in(kind=NOT_JOINED)
         self.external("group_chat", MESSAGE, id="e1", **hi)  # it tells nothing of now
         self.assertEqual((self.state(), self.names(G)), ("not joined", ["1", "2", "3", "4"]))
+
+    def test_messages_that_come_in_later_than_they_were_sent(self):
+        self.begin()
+        earlier = [{"participant": who, "id": id, "message": {"text": text}} for who, id, text in ((ADA, "e1", "one"), (BOB, "e2", "two"))]
+        self.assertEqual(gave(self, "group_chat", lambda: self.external("group_chat", EARLIER, content={"group": HERE, "messages": earlier})),
+                         [{"kind": "earlier messages", "object": G}])
+        self.assertEqual([(own["sender"], own["content"], own["state"]) for own in (self.content(f"{G}/{number}") for number in self.names(G))],
+                         [(ADA, {"text": "one"}, "received"), (BOB, {"text": "two"}, "received")])
+        self.assertEqual(self.state(), "joined")
+        # Each is the same event as when it comes by itself, whichever is first.
+        self.external("group_chat", MESSAGE, id="e1", participant=ADA, content={"group": HERE, "message": {"text": "one"}})
+        self.external("group_chat", MESSAGE, id="e3", participant=ADA, content={"group": HERE, "message": {"text": "three"}})
+        self.external("group_chat", EARLIER, content={"group": HERE, "messages": [*earlier, earlier[0] | {"id": "e3"}]})
+        self.assertEqual(self.texts(), (["one", "two", "three"], None))
+        self.refused(exchanged("group_chat", EARLIER, content={"group": HERE, "messages": [earlier[0] | {"id": "e4"}, {"participant": ADA}]}))
+        self.assertEqual(len(self.names(G)), 3)
+
+    def test_what_the_platform_says_of_a_message_that_is_sent(self):
+        self.begin(HERE)
+        path = self.say("hello")
+        self.external("group_chat", SENT, object=path, content={"message": {"id": "m1", "seq": 4}})
+        self.assertEqual((self.state(path), self.content(path)["content"]), ("sent", {"text": "hello", "id": "m1", "seq": 4}))
 
     def alike(self, *runs):
         """What each run executed, but for the words that are its own, is the same."""

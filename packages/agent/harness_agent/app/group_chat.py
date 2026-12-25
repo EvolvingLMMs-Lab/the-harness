@@ -11,12 +11,17 @@ The group chat sends out `MESSAGE`, with the content `{"group": group, "message"
 
 - `MESSAGE` with the same content, which a participant sent in a group. A platform hands on only what is sent in the
   groups the agent is in, so the agent is in that one, whatever was known before.
-- `SENT` or `NOT_SENT` for what was sent out. A group that was to be joined is so with `SENT`, and one that was to be left is
-  left with it; with `NOT_SENT` it is as it was before.
+- `EARLIER` with `{"group": group, "messages": [{"participant": participant, "id": id, "message": fields}, ...]}`: messages that
+  were sent in a group the agent is in and could not be handed on when they were, the first of them first. Each is the
+  same one as in a `MESSAGE` from this participant with this `id`.
+- `SENT` or `NOT_SENT` for what was sent out. With `{"message": fields}` the platform says what else belongs to the
+  message now that it is sent, such as what it is called there. A group that was to be joined is so with `SENT`, and
+  one that was to be left is left with it; with `NOT_SENT` it is as it was before.
 - `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
   longer, whoever brought that about.
+- `KEPT` as for a conversation of the chat, with `{"group": group, "state": state, "messages": [...]}`.
 
-The object of `MESSAGE` is the message, and of the others the message or the group.
+The object of `MESSAGE` is the message, of `EARLIER` the group, and of the others the message or the group.
 """
 
 from __future__ import annotations
@@ -24,7 +29,8 @@ from __future__ import annotations
 from typing import Any
 
 # A group is read, and a message in it kept, as in a conversation of the chat.
-from harness_agent.app.chat import CONTENT, MESSAGE, MESSAGES, RECEIVED, SENDING, _read_conversation, _read_message, _settle
+from harness_agent.app.chat import (CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _keep_messages, _read_conversation, _read_message,
+                                    _settle)
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
@@ -32,6 +38,7 @@ NAME = "group_chat"
 JOIN = "join"
 LEAVE = "leave"
 
+EARLIER = "earlier messages"
 JOINED = "joined"
 NOT_JOINED = "not joined"
 
@@ -60,7 +67,8 @@ def _group(group: dict[str, str], group_chat: str) -> dict[str, Any]:
     return {"group": group, "state": NOT_JOINED, "messages": 0} | having(
         send=(native("group_chat.group.send"), only(group_chat)), read=(native("group_chat.group.read"), ANYONE),
         join=(native("group_chat.group.join"), only(group_chat)), leave=(native("group_chat.group.leave"), only(group_chat)),
-        receive=(native("group_chat.group.receive"), only(group_chat)), settle=(native("group_chat.group.settle"), only(group_chat)))
+        receive=(native("group_chat.group.receive"), only(group_chat)), keep=(native("group_chat.group.keep"), only(group_chat)),
+        settle=(native("group_chat.group.settle"), only(group_chat)))
 
 
 def _message(fields: dict[str, Any], group_chat: str) -> dict[str, Any]:
@@ -108,14 +116,23 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     if kind == MESSAGE:
         path = me.call(_group_of(me, content["group"]), "receive",
                        {"content": content["message"], "sender": value["participant"], "event": event_key(value)})
+    elif kind == EARLIER:
+        name = _group_of(me, content["group"])
+        for one in content["messages"]:
+            me.call(name, "receive", {"content": one["message"], "sender": one["participant"], "event": event_key({"kind": MESSAGE} | one)})
+        path = me.path(name)
     elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"the group chat contains no {value['object']!r}")
-        me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason")})
+        me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason"), "message": (content or {}).get("message")})
     elif kind in (JOINED, NOT_JOINED):
         path = me.path(_group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"]))
         me.call(path, "settle", {"state": kind, "reason": content.get("reason")})
+    elif kind == KEPT and value["participant"] is None:
+        name = _group_of(me, content["group"])
+        me.call(name, "keep", {"messages": content["messages"], "state": content["state"]})
+        path = me.path(name)
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the group chat")
     return {"kind": kind, "object": path}
@@ -193,6 +210,12 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
     return _create_message(me, _settled(own, JOINED), arguments["content"], arguments["sender"], RECEIVED, event)
 
 
+def _keep(me: Any, arguments: dict[str, Any]) -> None:
+    """What was asked for in the earlier world, to join or to leave, is not known to have been done."""
+    _keep_messages(me, arguments["messages"], _message)
+    me.change(me.content() | {"state": JOINED if arguments["state"] in _IN else NOT_JOINED})
+
+
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     own = me.content()
     if own["state"] != JOINED:
@@ -212,6 +235,13 @@ def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str
     return me.path(str(number))
 
 
+def _settle_message(me: Any, arguments: dict[str, Any]) -> None:
+    _settle(me, arguments)
+    if arguments["message"]:
+        own = me.content()
+        me.change(own | {"content": own["content"] | arguments["message"]})
+
+
 @takes(optional=MESSAGES)
 def _read_group(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = me.content()
@@ -229,7 +259,8 @@ GROUP_CHAT = Component(NAME, _group_chat, "receive", {
     "group_chat.group.join": _join_group,
     "group_chat.group.leave": _leave_group,
     "group_chat.group.receive": _receive_message,
+    "group_chat.group.keep": _keep,
     "group_chat.group.settle": _settle_group,
     "group_chat.message.read": _read_message,
-    "group_chat.message.settle": _settle,
+    "group_chat.message.settle": _settle_message,
 })

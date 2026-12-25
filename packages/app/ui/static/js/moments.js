@@ -10,7 +10,7 @@ import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { confirm, copy, copyImage, ic, menu, said, MODAL_OVERLAY_SELECTOR } from './ui.js'
 import {
-    filterMomentsByAuthor, getUnreadMomentAuthors, interactions, isOwner, momentImage, momentRequests, momentSeconds, timeline, matchesDirect, visibleUnread,
+    filterMomentsByAuthor, getUnreadMomentAuthors, interactions, isOwner, momentImage, momentRequests, momentSeconds, timeline, directReceipt, visibleUnread,
 } from './moments_logic.js'
 
 const PAGE_SIZE = 24
@@ -69,7 +69,7 @@ async function fitted(file) {
 export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     const publishing = tt('发布', 'Publish')
     const prompt = tt('此刻想记点什么…', 'What’s on your mind?')
-    host.innerHTML = `<section class="mom-canvas" aria-label="${esc(tt('动态', 'Moments'))}">
+    host.innerHTML = `<section class="mom-canvas" aria-label="${esc(tt('朋友圈', 'Moments'))}">
         <div class="mom-stream-col">
             <div data-mom-top></div>
             <section class="mom-compose">
@@ -97,7 +97,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     const picker = find('input[type=file]'), input = find('textarea')
     const photo = find('.mom-preview img'), remove = find('[data-remove-photo]')
     const drafts = new Map()
-    let replyDrafts = new Map(), navigation = 0, opening
+    let replyDrafts = new Map()
     const inView = () => app.view === 'moments' && !document.hidden && canvas.getClientRects().length
         && !document.querySelector(MODAL_OVERLAY_SELECTOR)
     let posts = [], active = null, limit = PAGE_SIZE, reply = null
@@ -315,7 +315,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         else onUnread?.(0)
         notice.textContent = ''
         if (!connected) {
-            notice.textContent = unavailable ? tt('动态服务未连接', 'Moments service unavailable')
+            notice.textContent = unavailable ? tt('朋友圈服务未连接', 'Moments service unavailable')
                 : tt('动态加载失败', 'Could not load moments')
             const retry = document.createElement('button')
             retry.type = 'button'
@@ -339,7 +339,6 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     }, accept)
     function refresh() {
         if (ownerView !== app.identity?.id) {
-            ++navigation
             drafts.set(ownerView, { text:input.value, picture, expanded:!editor.hidden, replies:replyDrafts })
             ownerView = app.identity?.id
             const saved = drafts.get(ownerView)
@@ -384,26 +383,19 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     async function write(op, body) {
         try {
             const receipt = await act(op, body, JSON.stringify([ownerView, op, body.moment_id || body.moment_ids]))
-            if (receipt && op !== 'open_dm') await refresh()
+            if (receipt) await refresh()
             return receipt?.data || false
         } catch (err) {
             said({ error: err.message }, tt('操作失败，请重试', 'Operation failed. Please retry.'))
             return false
         }
     }
-    async function direct(post) {
-        if (!openDirect || isOwner(author(post))) return
-        if (opening?.ticket === navigation && opening.id === post.id) return
-        const ticket = ++navigation
-        opening = { ticket, id:post.id }
-        const receipt = await write('open_dm', { moment_id: post.id })
-        if (opening?.ticket === ticket) opening = null
-        if (ticket !== navigation || !inView() || !receipt || ownerView !== app.identity?.id) return
-        if (matchesDirect(posts.find(p => p.id === post.id), receipt)) openDirect(receipt.peer_id, receipt)
-        else said(null, tt('无法打开私聊', 'Could not open conversation'))
+    function direct(post) {
+        const receipt = directReceipt(posts.find(p => p.id === post.id))
+        if (!openDirect || !receipt) return
+        openDirect(receipt.peer_id, receipt)
     }
     function openAuthor(id) {
-        navigation++
         active = id || null
         reply = null
         limit = PAGE_SIZE
@@ -549,9 +541,8 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     refresh()
     return {
         refresh, openAuthor,
-        pause() { navigation++; observer.disconnect() },
+        pause() { observer.disconnect() },
         dispose() {
-            navigation++
             observer.disconnect()
             overlay.disconnect()
             document.removeEventListener('visibilitychange', observeVisible)

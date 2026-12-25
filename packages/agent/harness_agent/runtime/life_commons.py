@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import partial
 import math
 import re
 import secrets
-import threading
 import time
 
 from harness_agent.memory.task_board import (
@@ -1011,25 +1011,7 @@ class _LifeCommonsMixin:
             return
         if self.commons_space is not None:
             self.commons_space.poll_feeds_if_due(now)
-        if not self.feeds.has_due(now):
-            return
-        with self._feeds_poll_lock:
-            if self._feeds_polling:
-                return
-            self._feeds_polling = True
-
-        def _poll_bg() -> None:
-            try:
-                deltas = self.feeds.poll(now=now, force=False)
-                if deltas and not self.closing.is_set():
-                    self.inbox.put(("feed_items", deltas))
-            except Exception:
-                pass
-            finally:
-                with self._feeds_poll_lock:
-                    self._feeds_polling = False
-
-        threading.Thread(target=_poll_bg, name=f"feeds-{self.identity.id}", daemon=True).start()
+        self.feeds.look_if_due(now)
 
     def _handle_feed_items(self, deltas: list[dict]) -> None:
         """Inject newly discovered world feed items as standard `scope='world'` events into MAIN."""
@@ -1432,6 +1414,31 @@ class _LifeCommonsMixin:
         except Exception:
             pass
 
+    def _post_in_group(
+        self, chat: str, slug: str, text: str, req: dict, idem_key: str | None, already_committed: dict | None
+    ) -> tuple[dict, None] | tuple[None, dict]:
+        """Send a message in a group by the group chat of the world, once the tool has checked it. Gives the message as the
+        platform has it, or what the tool answers instead. One that the platform has already is not sent again."""
+        if already_committed is not None:
+            return {**already_committed, "deduplicated": True}, None
+        try:
+            return self.group_chat.send(
+                chat,
+                slug,
+                text,
+                reply_to=str(req.get("reply_to") or "").strip() or None,
+                idempotency_key=idem_key,
+                expected_seq=None if req.get("force") else req.get("expected_seq"),
+            ), None
+        except CommonsStaleConflict as conflict:
+            return None, conflict.to_dict()
+        except CommonsAccessError as err:
+            return None, {"ok": False, "error": str(err)}
+        except ValueError as err:
+            return None, {"error": str(err)}
+        except Exception as err:
+            return None, {"ok": False, "error": f"the message was not sent: {err}"}
+
     def send_message(self, chat, request) -> dict:
         """Explicitly send a visible message to `chat` (decouples thinking from overt speech)."""
         from harness_agent.runtime.session import _format_clock
@@ -1496,27 +1503,9 @@ class _LifeCommonsMixin:
                 )
                 if outreach_err is not None:
                     return outreach_err
-            place_obj = self.places.get("commons")
-            presence = getattr(place_obj, "presence", None)
-            src = f"presence/{presence}" if presence else None
-            reply_to = req.get("reply_to")
-            try:
-                msg = self.commons_space.post_message(
-                    commons_room,
-                    text,
-                    sender_id=self.identity.id,
-                    sender_name=self.identity.name,
-                    source=src,
-                    reply_to=reply_to,
-                    idempotency_key=idem_key,
-                    expected_seq=None if force else req.get("expected_seq"),
-                )
-            except CommonsStaleConflict as conflict:
-                return conflict.to_dict()
-            except CommonsAccessError as err:
-                return {"ok": False, "error": str(err)}
-            except ValueError as err:
-                return {"error": str(err)}
+            msg, refused = self._post_in_group(chat, commons_room, text, req, idem_key, already_committed)
+            if refused is not None:
+                return refused
             self._commit_task_commons_send(guard_ctx, commons_room, msg)
             completed_handoffs = self._complete_pending_room_handoffs(
                 chat, commons_room, msg, explicit_handoff_id=explicit_hid
@@ -2397,23 +2386,9 @@ class _LifeCommonsMixin:
                     )
                     if outreach_err is not None:
                         return outreach_err
-                try:
-                    msg = self.commons_space.post_message(
-                        slug,
-                        text,
-                        sender_id=self.identity.id,
-                        sender_name=self.identity.name,
-                        source=src,
-                        reply_to=req.get("reply_to"),
-                        idempotency_key=idem_key,
-                        expected_seq=None if force else req.get("expected_seq"),
-                    )
-                except CommonsStaleConflict as conflict:
-                    return conflict.to_dict()
-                except CommonsAccessError as err:
-                    return {"ok": False, "error": str(err)}
-                except ValueError as err:
-                    return {"error": str(err)}
+                msg, refused = self._post_in_group(chat, slug, text, req, idem_key, already_committed)
+                if refused is not None:
+                    return refused
                 self._commit_task_commons_send(guard_ctx, slug, msg)
                 completed_handoffs = self._complete_pending_room_handoffs(
                     chat,
@@ -2676,10 +2651,11 @@ class _LifeCommonsMixin:
             )
         }
 
-    def feeds_action(self, chat, request) -> dict:
+    def feeds_action(self, chat, request, *, does=None) -> dict:
         """Manage zero-domain-prior world subscriptions:
         op='list' | 'subscribe' | 'unsubscribe' | 'read' | 'read_article' | 'poll',
-        scope='all' | 'shared' | 'personal'."""
+        scope='all' | 'shared' | 'personal'. The personal ones are in the world of this agent (`life_feeds`). `does` is how what
+        is asked for is done there; without it the Agent does it."""
         denied = self._deny_if_worker(chat, "feeds")
         if denied is not None:
             return denied
@@ -2692,6 +2668,7 @@ class _LifeCommonsMixin:
         if raw_scope not in ("", "all", "shared", "personal"):
             return {"error": f"unknown feeds scope {raw_scope!r} (expected all, shared, or personal)"}
         shared_watch = self.commons_space.feeds if self.commons_space is not None else None
+        does = does or self.feeds.by_turn(chat)
 
         if op == "list":
             scope = raw_scope or "all"
@@ -2763,6 +2740,7 @@ class _LifeCommonsMixin:
                 )
             if scope == "personal":
                 return self.feeds.read_article(
+                    chat,
                     fid,
                     iid,
                     max_chars=req.get("max_chars"),
@@ -2771,6 +2749,7 @@ class _LifeCommonsMixin:
             # scope == "all": search `self.feeds` first, then `self.commons_space.feeds`
             if self.feeds.has_item(fid, iid) or shared_watch is None:
                 return self.feeds.read_article(
+                    chat,
                     fid,
                     iid,
                     max_chars=req.get("max_chars"),
@@ -2784,6 +2763,7 @@ class _LifeCommonsMixin:
                     offset=req.get("offset"),
                 )
             return self.feeds.read_article(
+                chat,
                 fid,
                 iid,
                 max_chars=req.get("max_chars"),
@@ -2796,17 +2776,16 @@ class _LifeCommonsMixin:
             if scope == "shared":
                 if shared_watch is None:
                     return {"error": "local Commons space is not attached"}
-                target_watch = shared_watch
+                added_by = str(req.get("added_by") or self.identity.name or self.identity.id).strip()[:80]
+                subscribe = partial(shared_watch.subscribe, added_by=added_by)
             else:
-                target_watch = self.feeds
-            added_by = str(req.get("added_by") or self.identity.name or self.identity.id).strip()[:80]
+                subscribe = partial(self.feeds.subscribe, does)
             try:
-                res = target_watch.subscribe(
+                res = subscribe(
                     str(req.get("url") or ""),
                     title=str(req.get("title") or ""),
                     interval_seconds=req.get("interval_seconds"),
                     seed_existing=bool(req.get("seed_existing", True)),
-                    added_by=added_by,
                 )
             except ValueError as err:
                 return {"error": str(err)}
@@ -2822,11 +2801,11 @@ class _LifeCommonsMixin:
                     return {"error": str(err)}
             if raw_scope == "personal":
                 try:
-                    return {**self.feeds.unsubscribe(target_id), "scope": "personal"}
+                    return {**self.feeds.unsubscribe(does, target_id), "scope": "personal"}
                 except ValueError as err:
                     return {"error": str(err)}
             try:
-                return {**self.feeds.unsubscribe(target_id), "scope": "personal"}
+                return {**self.feeds.unsubscribe(does, target_id), "scope": "personal"}
             except ValueError as personal_err:
                 if shared_watch is not None:
                     try:
@@ -2845,13 +2824,9 @@ class _LifeCommonsMixin:
                     self.commons_space.emit_feed_deltas(deltas)
                 return {"scope": "shared", "new_items": deltas, "count": len(deltas)}
             if raw_scope == "personal":
-                deltas = self.feeds.poll(fid, force=True)
-                if deltas and emit:
-                    self.inbox.put(("feed_items", deltas))
+                deltas = self.feeds.look_now(fid, tell=emit)
                 return {"scope": "personal", "new_items": deltas, "count": len(deltas)}
-            personal_deltas = self.feeds.poll(fid, force=True)
-            if personal_deltas and emit:
-                self.inbox.put(("feed_items", personal_deltas))
+            personal_deltas = self.feeds.look_now(fid, tell=emit)
             shared_deltas = shared_watch.poll(fid, force=True) if shared_watch is not None else []
             if shared_deltas and emit and self.commons_space is not None:
                 self.commons_space.emit_feed_deltas(shared_deltas)
@@ -2860,8 +2835,7 @@ class _LifeCommonsMixin:
         return {"error": f"unknown feeds op {op!r} (expected list, subscribe, unsubscribe, read, read_article, poll)"}
 
     def showcase_action(self, chat, request) -> dict:
-        """Manage passive private-space Showcase works (never spams chat):
-        op='list' | 'publish' | 'read' | 'remove'."""
+        """The works in the showcase of its world, which every participant here shares: op='list' | 'publish' | 'read' | 'remove'."""
         denied = self._deny_if_worker(chat, "showcase")
         if denied is not None:
             return denied
@@ -2870,38 +2844,9 @@ class _LifeCommonsMixin:
         denied_maint = self._deny_if_maintenance(chat, "showcase", op=op)
         if denied_maint is not None:
             return denied_maint
-        if op == "list":
-            return {"items": self.showcase_store.list()}
-        if op == "read":
-            try:
-                return {"item": self.showcase_store.read_item(str(req.get("id") or ""))}
-            except ValueError as err:
-                return {"error": str(err)}
-        if self.levels.get(chat) == "other":
+        if op not in ("list", "read") and self.levels.get(chat) == "other":
             return {"error": "other participants cannot publish to or modify your showcase"}
-        if op == "publish":
-            try:
-                item = self.showcase_store.publish(
-                    title=str(req.get("title") or ""),
-                    summary=str(req.get("summary") or ""),
-                    content=req.get("content"),
-                    path=req.get("path"),
-                    name=req.get("name"),
-                    item_id=req.get("id"),
-                    tags=req.get("tags") if isinstance(req.get("tags"), list) else None,
-                )
-            except ValueError as err:
-                return {"error": str(err)}
-            self.chats.record(chat, "showcase", quiet=True, op="publish", id=item["id"], title=item["title"], kind=item["kind"])
-            return {"ok": True, "item": item}
-        if op == "remove":
-            try:
-                res = self.showcase_store.remove(str(req.get("id") or ""))
-            except ValueError as err:
-                return {"error": str(err)}
-            self.chats.record(chat, "showcase", quiet=True, op="remove", id=res["removed"])
-            return {"ok": True, **res}
-        return {"error": f"unknown showcase op {op!r} (expected list, publish, read, remove)"}
+        return self.showcase.action(chat, req, op)
 
     _DEPARTURE_AWAY_PRESENCE = "外出中"
 

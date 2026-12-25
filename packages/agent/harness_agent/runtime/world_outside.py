@@ -28,6 +28,8 @@ from harness_agent.app import NOT_SENT, exchanged
 from harness_agent.app.browser import NAME as BROWSER, NOT_OPENED, OPENED
 from harness_agent.app.chat import NAME as CHAT
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
+from harness_agent.app.moments import NAME as MOMENTS
+from harness_agent.app.showcase import NAME as SHOWCASE
 from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL
 from harness_agent.memory.state import read, save
 from harness_agent.world.programs import outgoing_text, outgoing_value
@@ -35,7 +37,8 @@ from harness_agent.world.programs import outgoing_text, outgoing_value
 _LOG = logging.getLogger(__name__)
 
 AT_ONCE = 8  # values of one component that are worked on at the same time; the others wait their turn
-IN_ORDER = (CHAT, GROUP_CHAT)  # of these it is one: messages arrive in the order they were sent
+# Of these it is one: messages arrive in the order they were sent, and a post or a work before its comments.
+IN_ORDER = (CHAT, GROUP_CHAT, MOMENTS, SHOWCASE)
 CLOSING = 8.0  # seconds that closing waits for what was stopped to be over
 INTERRUPTED = "interrupted before it ended"
 
@@ -132,6 +135,11 @@ class Outside:
             else:
                 self._start(number, row)
 
+    def under_way(self) -> dict[str, str | None]:
+        """The `id` of each value that is not answered yet (`Request`), and the path of the object that waits for it."""
+        with self._lock:
+            return {row["id"]: outgoing_value(row["value"])["object"] for row in self._unanswered.values()}
+
     def answered(self, number: int, event: dict[str, Any], reason: str | None) -> None:
         """The world took the event that answers a value, or refused it for a reason. If it refused what was got, the object
         is told that nothing was; what it does not want to know either is over for it."""
@@ -147,6 +155,12 @@ class Outside:
                 _LOG.warning("what became of %d is not wanted: %s", number, reason)
             del self._unanswered[number]
             self._save()
+
+    def unanswered(self, component: str) -> list[tuple[str, dict[str, Any]]]:
+        """The `Request.id` and the value of all that a component sent and does not know yet what became of it."""
+        with self._lock:
+            rows = [(row["id"], outgoing_value(row["value"])) for row in self._unanswered.values()]
+        return [(id, value) for id, value in rows if value["component"] == component]
 
     def _start(self, number: int, row: dict[str, Any]) -> None:
         value = outgoing_value(row["value"])

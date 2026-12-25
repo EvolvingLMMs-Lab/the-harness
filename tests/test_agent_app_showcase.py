@@ -14,7 +14,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, natives
-from harness_agent.app.showcase import COMMENT, WORK, _comment, _work
+from harness_agent.app.showcase import COMMENT, REMOVE, WORK, _comment, _work
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
 from test_agent_app import AppCase
 from test_agent_app_chat import comes_twice, gave
@@ -235,6 +235,70 @@ class CommentingTests(ShowcaseCase):
             with self.subTest(given), self.assertRaises(WorldError):
                 self.ask("comment", **given)
             self.assertEqual((self.disk(), self.sent), (still, []))
+
+
+class ReplacingTests(ShowcaseCase):
+    def test_who_published_a_work_publishes_another_in_its_place(self):
+        (self.dir / "a.html").write_text("a")
+        self.begin()
+        path = self.ask("publish", title="Site", kind="html", object="/a.html", summary="s", name="a.html", tags=["t"])
+        self.external("showcase", NOT_SENT, object=path, content={"reason": "closed"})
+        self.assertEqual(self.ask("publish", work=path, title="Dot", kind="image", body=b"\x00\xff"), path)
+        self.assertEqual(self.sent[-1], exchanged("showcase", WORK, object=path, content={"title": "Dot", "kind": "image", "body": b"\x00\xff"}))
+        self.assertEqual(self.fields(path), {"title": "Dot", "kind": "image", "bytes": "AP8=", "publisher": {"object": "/caller"}, "time": 100,
+                                             "changed": 100, "state": "publishing", "comments": 0})
+        self.assertEqual((self.names(path), self.ask("read", work=path)["work"]["body"]), ([], b"\x00\xff"))
+        for program, more in (("publish", POEM), ("remove", {})):  # it is not known yet what became of it
+            with self.assertRaisesRegex(WorldError, "publishing now"):
+                self.ask(program, work=path, **more)
+        self.external("showcase", SENT, object=path)
+        self.assertEqual((self.state(path), self.names(SHOWCASE)), ("published", ["1"]))
+
+    def test_a_work_that_was_not_published_is_published_as_it_is(self):
+        self.begin()
+        given = {"title": "Dot", "kind": "image", "body": b"\x00\xff", "name": "dot.png", "tags": ["t"]}
+        path = self.ask("publish", **given)
+        self.external("showcase", NOT_SENT, object=path, content={"reason": "closed"})
+        before = self.fields(path)
+        self.assertEqual(self.ask("publish", work=path), path)
+        self.assertEqual(self.sent[-1], exchanged("showcase", WORK, object=path, content=given))
+        self.assertEqual(self.fields(path), {name: value for name, value in before.items() if name != "reason"} | {"state": "publishing"})
+        self.external("showcase", SENT, object=path)
+        self.assertEqual(self.state(path), "published")
+
+    def test_a_participant_replaces_and_removes_its_own(self):
+        self.begin()
+        self.comes()
+        self.comment_comes("lovely")
+        path, last = f"{SHOWCASE}/1", self.last()
+        self.external("showcase", WORK, participant=ADA, content=POEM, object=path)
+        self.assertNotIn("changed", self.content(path))  # it is the same
+        self.assertFalse([change for record in self.w.executions(last) for change in record.changed])
+        self.external("showcase", WORK, participant=ADA, content=POEM | {"title": "Sun"}, object=path)
+        self.assertEqual((self.titles()[0], self.texts()[0]), (["Sun"], ["lovely"]))
+        for value in (exchanged("showcase", WORK, participant=BOB, content=POEM, object=path), exchanged("showcase", REMOVE, participant=BOB, object=path),
+                      exchanged("showcase", REMOVE, object=path), exchanged("showcase", REMOVE, participant=ADA, object=f"{path}/1")):
+            self.refused(value)
+        for program, more in (("publish", POEM), ("remove", {})):
+            with self.assertRaisesRegex(WorldError, "only who published"):
+                self.ask(program, work=path, **more)
+        self.assertEqual(gave(self, "showcase", lambda: self.external("showcase", REMOVE, participant=ADA, object=path)), [{"kind": REMOVE, "object": None}])
+        self.assertEqual(self.names(SHOWCASE), [])
+
+    def test_a_work_is_removed_once_it_is_gone_outside(self):
+        self.begin()
+        paths = [self.ask("publish", **POEM | {"title": title}) for title in "abc"]
+        for path in paths:
+            self.external("showcase", SENT, object=path)
+        self.ask("remove", work=paths[1])
+        self.assertEqual((self.sent[-1], self.state(paths[1])), (exchanged("showcase", REMOVE, object=paths[1]), "removing"))
+        self.external("showcase", NOT_SENT, object=paths[1], content={"reason": "closed"})
+        self.assertEqual((self.state(paths[1]), self.content(paths[1])["reason"]), ("published", "closed"))
+        self.ask("remove", work=paths[1])
+        self.external("showcase", SENT, object=paths[1])
+        self.assertEqual(self.names(SHOWCASE), ["1", "3"])
+        self.assertEqual((self.titles(), self.titles(limit=1), self.titles(limit=1, before=3)), ((["a", "c"], None), (["c"], 3), (["a"], None)))
+        self.assertEqual(self.ask("publish", **POEM), f"{SHOWCASE}/4")
 
 
 class PermissionTests(ShowcaseCase):

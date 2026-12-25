@@ -37,6 +37,7 @@ from harness_agent.runtime.life import Job, Life
 from harness_agent.places.places import FolderPlace
 from harness_agent.tree.reactions import Tree
 from harness_agent.memory.state import Identity
+from world_entries import opened
 
 
 class _StubChat:
@@ -585,7 +586,7 @@ class TestZeroTimerDreamingIdleAndRelay(unittest.TestCase):
         commons = self._track(CommonsSpace(self.root / "commons"))
         commons.start()
         life = self._track(Life(ident, model=lambda *a, **k: _StubChat(), orient_on_start=False))
-        life.attach_commons(commons)
+        opened(life).attach_commons(commons)
 
         c_agent = "place-commons-room-agent"
         life.chats.ensure(c_agent, kind="place", title="Commons · #agent", place="commons", thing="room:agent")

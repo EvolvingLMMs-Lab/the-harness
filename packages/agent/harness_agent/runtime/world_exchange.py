@@ -8,8 +8,9 @@ its id.
 In: `Exchange.event` has what a participant does occur as an external event in the world of an agent. Who the participant
 is follows from the connection it came by, the route of the frontends or the world of an agent, and never from what is said.
 
-Out: `Exchange.connect` has a life give the performers here what its world sends out (`Life.register_outside`). For what
-another component sends to a participant there is one more line in `Exchange.__init__`.
+Out: `Exchange.connect` has a life give the performers here what its world sends out (`Life.register_outside`). What is for a
+platform that a package connects to the life goes out there (`LifeChat.send_out`). For what another component sends to a
+participant there is one more line in `Exchange.__init__`.
 """
 
 from __future__ import annotations
@@ -20,7 +21,13 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.app import SENT, exchanged
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
+from harness_agent.app.moments import COMMENT, LIKE, NAME as MOMENTS, POST
+from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE, REMOVE, WORK
+from harness_agent.memory.state import agents_root
+from harness_agent.places.showcase import SharedShowcase
+from harness_agent.runtime.world_moments import Moments
 from harness_agent.runtime.world_outside import NotDone, Request
+from harness_agent.runtime.world_showcase import ShowcasePlatform
 from harness_agent.world import Occurred
 
 if TYPE_CHECKING:
@@ -41,11 +48,19 @@ class Exchange:
         self._running = running
         self._ways: dict[str, Way] = {USER: _shown_at_the_frontends}  # of the participants that have no world
         self._performers = {(CHAT, MESSAGE): self._to_participant}
+        self.moments = Moments(PLATFORM, USER)
+        self._performers |= {(MOMENTS, POST): self.moments.post, (MOMENTS, COMMENT): self.moments.comment, (MOMENTS, LIKE): self.moments.like}
+        self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"), self._occur)
+        self._performers |= {(SHOWCASE, WORK): self.showcase.send_work, (SHOWCASE, WORK_COMMENT): self.showcase.send_comment,
+                             (SHOWCASE, REMOVE): self.showcase.send_removal}
 
     def connect(self, life: Life) -> None:
         """From now on what the world of this life sends to participants here is sent by this."""
         for (component, kind), performer in self._performers.items():
-            life.register_outside(component, kind, partial(performer, life))
+            # A message may be for a platform that a package connects, which does it twice if asked twice (`LifeChat.send_out`).
+            life.register_outside(component, kind, partial(performer, life), repeatable=kind != MESSAGE)
+        self.moments.connect(life)
+        self.showcase.connect(life)
 
     def event(self, account: str, agent: str, component: str, kind: str, *, content: dict[str, Any] | None = None,
               object: str | None = None, id: str | None = None) -> Occurred:
@@ -54,10 +69,13 @@ class Exchange:
         life = self._running(agent)
         if life is None:
             return Occurred(False, f"no agent {agent!r} is running here")
-        participant = {"platform": PLATFORM, "account": account}
-        value = exchanged(component, kind, participant=participant, content=content, object=object, id=id)
-        return life.world_event(value, wait=ANSWER) or Occurred(
+        return self._occur(life, account, component, kind, content=content, object=object, id=id) or Occurred(
             False, f"{agent!r} did not answer in {ANSWER:g} seconds; it can still arrive")
+
+    @staticmethod
+    def _occur(life: Life, account: str, component: str, kind: str, **value: Any) -> Occurred | None:
+        """None: the world did not answer."""
+        return life.world_event(exchanged(component, kind, participant={"platform": PLATFORM, "account": account}, **value), wait=ANSWER)
 
     # Performers.
 
@@ -65,7 +83,7 @@ class Exchange:
         """What is for one participant, which the value names."""
         participant = request.value["participant"]
         if participant["platform"] != PLATFORM:
-            raise NotDone(f"nothing here sends to the platform {participant['platform']!r}")
+            return sender.world_chat.send_out(request)
         self._ways.get(participant["account"], self._into_the_world)(sender, request)
         return SENT, {}
 

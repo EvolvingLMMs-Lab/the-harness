@@ -39,6 +39,7 @@ from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Job, Life
 from harness_agent.runtime.session import _SHARED_ROOM_INTEND_METADATA
 from harness_agent.memory.state import Identity
+from world_entries import opened
 
 
 class _StubChat:
@@ -101,7 +102,7 @@ class TestUnifiedSelfLastMileLiveVisibility(unittest.TestCase):
             )
         )
         if commons is not None:
-            life.attach_commons(commons, connect_place=False)
+            opened(life).attach_commons(commons, connect_place=False)
         return life
 
     def _ensure_room_chat(self, life: Life, commons: CommonsSpace, slug: str, title: str = "Agent") -> str:

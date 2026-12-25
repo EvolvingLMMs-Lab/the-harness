@@ -2,7 +2,7 @@
 export const SHELL_PAGES = [
     ['messages', '消息', 'Messages'], ['work', '工作区', 'Workspace'],
     ['calendar', '日历', 'Calendar'], ['customize', '自定义', 'Customize'],
-    ['moments', '动态', 'Moments'],
+    ['moments', '朋友圈', 'Moments'],
 ].map(([id, zh, en], i) => ({ id, zh, en, keys: ['mod+' + (i + 1)] }))
 
 // What a partner is made of, each on its own page of Customize. A page with no name of its own is a

@@ -102,6 +102,16 @@ class FeedsArticleReaderTests(TestCase):
         self.closables.append(obj)
         return obj
 
+    def _open_pages_by(self, fetch):
+        """The browser of the App gets its pages by this, and not from the web."""
+        def got(url):
+            raw, content_type = fetch(url)
+            return {"ok": True, "raw_bytes": raw, "content_type": content_type.split(";")[0], "charset": "utf-8"}
+
+        patched = mock.patch("harness_agent.places.feeds.FeedWatch._default_fetch_article", side_effect=got)
+        patched.start()
+        self.addCleanup(patched.stop)
+
     def test_01_commons_and_private_read_article_extraction_provenance_and_pagination(self):
         from harness_agent.memory.state import Identity
         from harness_agent.places.commons import CommonsSpace
@@ -139,7 +149,8 @@ class FeedsArticleReaderTests(TestCase):
         ident = Identity("carbon-reader-01")
         life = self._track(Life(ident, model=lambda *a, **k: None, commons_space=commons, orient_on_start=False))
         life.feeds._fetcher = _feed_fetch
-        life.feeds._article_fetcher = _article_fetch
+        self._open_pages_by(_article_fetch)
+        life.start()
         life.attach_commons(commons)
 
         sub_shared = life.feeds_action(
@@ -235,7 +246,7 @@ class FeedsArticleReaderTests(TestCase):
         self.assertTrue(priv_md["ok"])
         self.assertEqual(priv_md["provenance"], "external_feed")
         self.assertIs(priv_md["untrusted"], True)
-        self.assertEqual(priv_md["content_type"], "text/markdown")
+        self.assertTrue(priv_md["page"].startswith("/App/browser/"))
         self.assertEqual(
             priv_md["content"],
             "# Private Field Note\n\nFirst markdown paragraph.\n\n- Bullet A\n- Bullet B",
@@ -248,7 +259,7 @@ class FeedsArticleReaderTests(TestCase):
         self.assertEqual(shared_via_feeds["returned_chars"], 200)
 
         # FeedSpace ASP wrapper exposes `feed.read_article`
-        fspace = FeedSpace(life.feeds)
+        fspace = FeedSpace(commons.feeds)
         self.assertIn("feed.read_article", fspace.space.vocabulary["verbs"])
 
         # Schema & quiet read-only classification checks
@@ -281,7 +292,8 @@ class FeedsArticleReaderTests(TestCase):
         ident = Identity("carbon-reader-02")
         life = self._track(Life(ident, model=lambda *a, **k: None, commons_space=commons, orient_on_start=False))
         life.feeds._fetcher = lambda _u: (ATOM_PERSONAL_FEED, "application/atom+xml")
-        life.feeds._article_fetcher = lambda u: (personal_fetches.append(u) or (b"Secret personal note", "text/plain"))
+        self._open_pages_by(lambda u: (personal_fetches.append(u) or (b"Secret personal note", "text/plain")))
+        life.start()
 
         shared_fid = life.feeds_action(
             "main", {"op": "subscribe", "scope": "shared", "url": "https://feeds.example/s.xml"}

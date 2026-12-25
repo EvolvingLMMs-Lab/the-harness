@@ -107,10 +107,11 @@ export function momentRequests(api, accept) {
     return { refresh, act }
 }
 
-export function matchesDirect(post, receipt) {
-    return !!post?.author_id && !isOwner(post.author_id) && receipt?.ok === true
-        && receipt.peer_id === post.author_id && receipt.source_moment_id === post.id
-        && typeof receipt.chat_id === 'string' && !!receipt.chat_id.trim()
+// The conversation of the owner with the author of a post, and the post it is about. Nothing is sent by opening it.
+export function directReceipt(post) {
+    if (!post?.id || !post.author_id || isOwner(post.author_id)) return null
+    return { ok: true, chat_id: 'main', peer_id: post.author_id, peer_name: post.author_name || post.author_id,
+        source_moment_id: post.id, moment_excerpt: String(post.text || '').split(/\s+/).filter(Boolean).join(' ').slice(0, 160) }
 }
 
 // Author selection is not a read receipt. Report only rows in the active scrollport.

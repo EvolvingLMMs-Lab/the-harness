@@ -167,9 +167,11 @@ export const agent = {
     // Every partner's chats, the rooms and the calendars, by the words in them: {messages, chats, events}.
     find: (q, opts = {}) => get('/api/agent/find', { q }, opts),
     commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
-    // Passive private Showcase works.
+    // The Showcase that everybody here shares, as it is in the world of an identity; its tasks; and doing something in its App.
     showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
     showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
+    tasks: (identity) => get('/api/agent/tasks', { identity }),
+    exchange: (identity, component, kind, more = {}) => post('/api/agent/exchange', { identity, component, kind, ...more }),
     // Shared world subscriptions. The list and subscribe/unsubscribe calls do not send an identity;
     // GET asks for scope=shared, which is also the host default.
     feeds: (id = '') => get('/api/agent/feeds', id ? { scope: 'shared', id } : { scope: 'shared' }),

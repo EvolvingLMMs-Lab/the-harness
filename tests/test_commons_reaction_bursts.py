@@ -18,6 +18,7 @@ from harness_agent.places import chats as chat_store
 from harness_agent.places.commons import CommonsSpace
 from harness_agent.runtime.life import Job, Life
 from harness_agent.places.chats import compact_commons_reactions
+from world_entries import opened
 
 
 def _tap(**fields):
@@ -256,7 +257,7 @@ class ReactionBurstTests(unittest.TestCase):
     def test_partial_queue_reads_and_retries_do_not_move_or_recount_messages(self):
         space = CommonsSpace(self.root / "rooms")
         self.addCleanup(space.close)
-        self.life.attach_commons(space, connect_place=False)
+        opened(self.life).attach_commons(space, connect_place=False)
         anchor = space.post_message("lounge", "topic", sender_id="a", sender_name="A")
 
         def receive(kind, data, source=None):
