@@ -24,6 +24,7 @@ from harness_watch.feed import Item, WatchError, chat_of, serve_main
 POLL_SECONDS = 1800.0
 HTTP_SECONDS = 30
 BASE = "https://huggingface.co"
+NOTIFICATIONS = f"{BASE}/notifications"
 KEPT = 500                                     # notification ids remembered
 
 
@@ -64,10 +65,12 @@ def describe(row: dict) -> tuple[str, str, str, dict]:
         post = row.get("post") or {}
         data = {"kind": "post", "title": post.get("title"), "author": post.get("authorName"),
                 "url": f"{BASE}/posts/{post.get('authorName')}/{post.get('slug')}"}
+        data["sources"] = [f"{BASE}/{post.get('authorName')}", NOTIFICATIONS]
         return "hf:posts", "Hugging Face posts", f"Hugging Face post by {post.get('authorName')}: {post.get('title')!r}", data
     if kind == "paper":
         paper = row.get("paper") or {}
         data = {"kind": "paper", "title": paper.get("title"), "url": f"{BASE}/papers/{paper.get('_id')}"}
+        data["sources"] = [NOTIFICATIONS]
         return "hf:papers", "Hugging Face papers", f"Hugging Face paper discussion: {paper.get('title')!r}", data
     discussion, repo = row.get("discussion") or {}, row.get("repo") or {}
     what = "pull request" if discussion.get("isPullRequest") else "discussion"
@@ -75,7 +78,8 @@ def describe(row: dict) -> tuple[str, str, str, dict]:
     prefix = "" if repo_type == "model" else f"{repo_type}s/"
     data = {"kind": "repo", "repo": name, "repo_type": repo_type, "num": discussion.get("num"),
             "title": discussion.get("title"), "pull_request": bool(discussion.get("isPullRequest")),
-            "url": f"{BASE}/{prefix}{name}/discussions/{discussion.get('num')}"}
+            "url": f"{BASE}/{prefix}{name}/discussions/{discussion.get('num')}",
+            "sources": [f"{BASE}/{prefix}{name}", f"{BASE}/{prefix}{name}/discussions", NOTIFICATIONS]}
     text = f"Hugging Face {repo_type} {name}: {what} #{discussion.get('num')} {discussion.get('title')!r}"
     return chat_of("hf", name), name, text, data
 

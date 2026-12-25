@@ -69,3 +69,8 @@ online = "github.online"
 # owner; posting to GitHub is github.comment, which asks the owner first.
 [channel.messages]
 event = "github.notification"
+
+# A comment is what somebody said, and is a message in the repository's chat. The others are news of what they are about.
+[channel.notifications]
+event = "github.notification"
+said = ["comment"]

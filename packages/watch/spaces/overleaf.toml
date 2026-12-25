@@ -34,3 +34,7 @@ online = "overleaf.online"
 
 [channel.messages]
 event = "overleaf.changed"
+
+# None of these is what somebody said: they are news of what is at their `url`.
+[channel.notifications]
+event = "overleaf.changed"
