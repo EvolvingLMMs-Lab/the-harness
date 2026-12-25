@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import atomic_read_text, atomic_write, file_lock
+from harness_agent.places.places import raw_bytes_sha256, validate_relative_path
 
 WORLD_SCHEMA = "world-v1"
 WORLD_STATE_FILENAME = "world-state.json"
@@ -47,12 +48,6 @@ VALID_QUALITY_STATUSES = frozenset({"pass", "fail", "stale", "unknown"})
 def bytes_sha256(raw: bytes) -> str:
     """Return lowercase SHA-256 hex digest of raw bytes."""
     return hashlib.sha256(raw).hexdigest()
-
-
-def raw_bytes_sha256(path: Path) -> tuple[bytes, str]:
-    """Read raw file bytes directly without newline translation and return `(raw, sha256)`."""
-    raw = path.read_bytes()
-    return raw, hashlib.sha256(raw).hexdigest()
 
 
 def canonical_entity_hash(payload: Any) -> str:
@@ -71,37 +66,6 @@ def normalize_quality_status(raw: Any) -> str:
     if low in ("stale", "dirty", "outdated", "modified"):
         return "stale"
     return "unknown"
-
-
-def validate_relative_path(rel_path: str, *, root: Path | None = None) -> tuple[bool, str, Path | None]:
-    """Validate that `rel_path` is a safe relative path contained strictly within `root` (if given).
-
-    Fail-closed against NUL bytes, drive specifiers, `..` traversal, control chars,
-    and symlink escapes outside `root`.
-    """
-    raw = str(rel_path or "").strip()
-    if not raw or "\x00" in raw:
-        return False, "empty_or_nul_path", None
-    norm = raw.replace("\\", "/")
-    if norm.startswith("/") or ":" in norm:
-        return False, "absolute_or_drive_path", None
-    parts = [p for p in norm.split("/") if p]
-    if not parts:
-        return False, "empty_path", None
-    if any(p in (".", "..") or any(ord(ch) < 32 for ch in p) for p in parts):
-        return False, "path_traversal", None
-    clean = "/".join(parts)
-    if len(clean) > 400:
-        return False, "path_too_long", None
-    if root is None:
-        return True, clean, None
-    try:
-        base = root.resolve()
-        candidate = (base / clean).resolve()
-        candidate.relative_to(base)
-    except (OSError, ValueError):
-        return False, "path_escapes_root", None
-    return True, clean, candidate
 
 
 @dataclass

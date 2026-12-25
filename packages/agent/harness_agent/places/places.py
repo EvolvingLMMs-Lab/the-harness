@@ -31,6 +31,7 @@ that branch is merged."""
 import contextlib
 import ctypes
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -690,6 +691,43 @@ def is_explicit_off(identity, place: dict) -> bool:
     return value == "off"
 
 
+def raw_bytes_sha256(path: Path) -> tuple[bytes, str]:
+    """Read raw file bytes directly without newline translation and return `(raw, sha256)`."""
+    raw = path.read_bytes()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def validate_relative_path(rel_path: str, *, root: Path | None = None) -> tuple[bool, str, Path | None]:
+    """Validate that `rel_path` is a safe relative path contained strictly within `root` (if given).
+
+    Fail-closed against NUL bytes, drive specifiers, `..` traversal, control chars,
+    and symlink escapes outside `root`.
+    """
+    raw = str(rel_path or "").strip()
+    if not raw or "\x00" in raw:
+        return False, "empty_or_nul_path", None
+    norm = raw.replace("\\", "/")
+    if norm.startswith("/") or ":" in norm:
+        return False, "absolute_or_drive_path", None
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return False, "empty_path", None
+    if any(p in (".", "..") or any(ord(ch) < 32 for ch in p) for p in parts):
+        return False, "path_traversal", None
+    clean = "/".join(parts)
+    if len(clean) > 400:
+        return False, "path_too_long", None
+    if root is None:
+        return True, clean, None
+    try:
+        base = root.resolve()
+        candidate = (base / clean).resolve()
+        candidate.relative_to(base)
+    except (OSError, ValueError):
+        return False, "path_escapes_root", None
+    return True, clean, candidate
+
+
 class Place:
     """A connected place: tells the life what happens there (`tell(place, entry)`)."""
 
@@ -700,11 +738,6 @@ class Place:
         self.online = False
         self.max_cascade_events = max(1, int(row.get("max_cascade_events") or DEFAULT_MAX_CASCADE_EVENTS))
         self.cascade_truncations = 0
-        self.world_engine = None
-
-    def bind_world(self, world_engine) -> None:
-        """Bind this place to a `WorldEngine` instance for ontology-consistent state tracking."""
-        self.world_engine = world_engine
 
     def bound_cascade_events(self, events) -> tuple[list, int]:
         """Enforce `max_cascade_events` conservation cap on a single propagation batch."""
@@ -1206,8 +1239,6 @@ class FolderPlace(Place):
 
     def _raw_file_hashes(self, files: list[str]) -> dict[str, str]:
         """Compute strict raw-byte SHA-256 digests for existing regular files under `self.folder`."""
-        from harness_agent.places.world_engine import raw_bytes_sha256, validate_relative_path
-
         out: dict[str, str] = {}
         for rel in files:
             ok, clean, target = validate_relative_path(rel, root=self.folder)

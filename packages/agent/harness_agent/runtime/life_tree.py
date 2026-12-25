@@ -2737,9 +2737,6 @@ class _LifeTreeMixin:
                 pass
         self.world = shared
         self.world.subscribe(self.identity.id, self._on_world_rule_event)
-        for place_obj in list(self.places.values()):
-            if hasattr(place_obj, "bind_world"):
-                place_obj.bind_world(self.world)
         self._sync_world_agent(emit_rules=False)
 
     def _world_budget_ratio(self) -> float:

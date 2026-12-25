@@ -35,8 +35,6 @@ from harness_agent.safety.novelty import (
 
 # Minimum seconds between self-initiated gentle wakes from a local-Commons room seat to MAIN.
 ROOM_TO_PERSONAL_WAKE_COOLDOWN_SECONDS = 90.0
-# Per-identity resume point for reading world consequences (frozen `trajectory_since` contract).
-WORLD_CONSEQUENCE_CURSOR_FILENAME = "world-consequence-cursor.json"
 
 
 class _LifeCommonsMixin:
@@ -996,7 +994,6 @@ class _LifeCommonsMixin:
                     pass
         self.commons_space = commons_space
         self._bind_shared_world_engine(commons_space)
-        self._ensure_world_consequence_cursor()
         commons_space.register_feed_listener(self.identity.id, self._on_shared_feed_items)
         pres = self.identity.presence() or {}
         commons_space.register_member(
@@ -1015,80 +1012,6 @@ class _LifeCommonsMixin:
                 "proactive": "off" if pol == "off" else "do",
             }
             self._open_place(row)
-
-    # ── World consequences (frozen `WorldEngine.trajectory_since`) ──
-
-    def _world_consequence_cursor_path(self):
-        return self.identity.directory / WORLD_CONSEQUENCE_CURSOR_FILENAME
-
-    def _read_world_consequence_cursors(self) -> dict:
-        from harness_agent.memory.state import read as read_state
-
-        raw = read_state(self._world_consequence_cursor_path(), {})
-        cursors = raw.get("cursors") if isinstance(raw, dict) else None
-        out: dict[str, int] = {}
-        for key, val in (cursors or {}).items():
-            try:
-                out[str(key)] = max(0, int(val))
-            except (TypeError, ValueError):
-                continue
-        return out
-
-    def _write_world_consequence_cursors(self, cursors: dict) -> None:
-        from harness_agent.memory.state import save as save_state
-
-        save_state(self._world_consequence_cursor_path(), {"cursors": dict(sorted(cursors.items()))})
-
-    def _ensure_world_consequence_cursor(self) -> None:
-        """First binding to a shared world starts reading consequences from now, not from history."""
-        world = getattr(self, "world", None)
-        if world is None:
-            return
-        try:
-            with self._lock:
-                cursors = self._read_world_consequence_cursors()
-                if "*" not in cursors:
-                    cursors["*"] = int(world.version)
-                    self._write_world_consequence_cursors(cursors)
-        except Exception:
-            pass
-
-    def world_consequences(
-        self,
-        *,
-        until_ts: float | None = None,
-        place: str | None = None,
-        since_version: int | None = None,
-    ) -> dict:
-        """What the shared world did after this agent's actions, read through the frozen
-        `trajectory_since(since_version, agent_id=..., place=..., until_ts=...)` contract.
-
-        Without `since_version` the read resumes from this identity's persisted cursor (one per
-        `place`, `*` for all) and advances it to the returned `to_version`, which the engine stops
-        at the last rule wave completed by `until_ts`. Two consecutive reads therefore neither
-        miss nor repeat an event, across restarts. An explicit `since_version` is a pure look-up."""
-        world = getattr(self, "world", None)
-        empty = {"from_version": 0, "to_version": 0, "events": [], "agent_state": None}
-        if world is None or not hasattr(world, "trajectory_since"):
-            return {**empty, "available": False}
-        key = str(place) if place else "*"
-        with self._lock:
-            cursors = self._read_world_consequence_cursors()
-            start = int(since_version) if since_version is not None else cursors.get(key, cursors.get("*", 0))
-            result = world.trajectory_since(
-                start,
-                agent_id=self.identity.id,
-                place=place,
-                until_ts=until_ts,
-            )
-            if not isinstance(result, dict):
-                return {**empty, "from_version": start, "available": True}
-            if since_version is None:
-                to_version = int(result.get("to_version") or start)
-                if to_version > cursors.get(key, -1):
-                    cursors[key] = to_version
-                    self._write_world_consequence_cursors(cursors)
-        return {**result, "available": True}
 
     def _on_shared_feed_items(self, deltas: list[dict]) -> None:
         """Receive deduplicated shared Commons feed deltas into this identity's private MAIN event bus."""

@@ -837,8 +837,6 @@ class Life(
         except Exception:
             key = None
         place = places_module.open_place(row, self.tell, key=key, folder=str(self.identity.directory))
-        if hasattr(place, "bind_world") and hasattr(self, "world"):
-            place.bind_world(self.world)
         self.places[row["id"]] = place
         if row.get("channel"):
             # The verbs and events of its channel, as the package that provides it declares them.
