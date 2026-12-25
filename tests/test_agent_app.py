@@ -4,6 +4,7 @@ to one component, a component that is only registered, and the storage behind th
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import subprocess
 import sys
@@ -311,6 +312,11 @@ class StorageTests(AppCase):
         self.external("board", "note", content={"name": "m", "text": "hi"})
         self.assertEqual(reader.execute("SELECT name FROM objects WHERE container > 0 ORDER BY id").fetchall(),
                          [("first",), ("n",), ("m",)])
+
+    def test_all_steps_of_a_change_are_written_to_the_disk_at_once(self):
+        with mock.patch("harness_agent.app.storage.os.fsync", wraps=os.fsync) as written:
+            self.external("board", "note", content={"name": "n", "text": "hi"})
+        self.assertEqual((written.call_count, self.names("/App/board")), (1, ["first", "n"]))
 
     def test_a_failed_change_leaves_the_files_as_they_were(self):
         with mock.patch.dict(self.store._natives, {"board.receive": lambda me, value: (note(me, value), 1 / 0)}):

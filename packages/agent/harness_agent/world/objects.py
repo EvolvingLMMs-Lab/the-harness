@@ -62,7 +62,7 @@ import sqlite3
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import chain, islice
@@ -76,13 +76,13 @@ from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSu
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
 from harness_agent.world.model import Model
-from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
+from harness_agent.world.programs import (PARAMETERS, VALUE_SIZE, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
 ARRIVALS = 256  # programs executed for signals before the code outside goes on; the others are left for the next event
-TOGETHER = 20_000  # signals given to one execution: what one value can hold (`programs.VALUE_SIZE`). For more there is another execution
+TOGETHER = VALUE_SIZE // 10  # signals given to one execution: what one value can hold. For more there is another execution
 
 
 class _NotAwaited(Exception):
@@ -555,6 +555,8 @@ class World:
                 self._determine_strengths()
                 self._keep_arrivals(held)
                 ways, number, same = self._ways, self._own.changes(), not self._changes.links_differ
+                for backend in self._outside.values():
+                    backend.prepare()
                 self._own.commit()  # decides: before it everything is undone, after it nothing is
                 if ways is not None and ways[0] == number and same:
                     self._ways = number + 1, ways[1]
@@ -917,6 +919,14 @@ class World:
         return new, gone
 
     # Reading.
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """For the code outside that reads much at once: every read inside sees one state of the world, and costs less than by itself."""
+        with ExitStack() as held:
+            for storage in (self._own, *self._outside.values()):
+                held.enter_context(storage.reading())
+            yield
 
     def container(self, obj: WorldObject) -> WorldObject | None:
         """The object that contains this one."""

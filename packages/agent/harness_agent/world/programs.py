@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 PARAMETERS = ("me", "arguments")  # of `run` in a program that is source
 CALL_DEPTH = 32  # executions inside one another, the first included
 STEPS = 200_000  # of source, in one change of the world
-VALUE_SIZE = 200_000  # in one value handed from one program to another
+VALUE_SIZE = 2_000_000  # in one value handed from one program to another. All that one change brings has to be in one: ten and more for a message
 RECORDS = 256  # of executions, given to a program at once
 SIGNALS = 256  # given to a program at once
 RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution

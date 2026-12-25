@@ -19,7 +19,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -158,10 +158,17 @@ class Backend(Protocol):
     def links(self) -> Iterator[str]:
         """The key of every link in this storage, found without reading the other objects."""
 
+    def reading(self) -> AbstractContextManager[None]:
+        """Every read inside sees one state of this storage, as far as only the world changes it."""
+
     def begin(self, folder: Path, number: int) -> None:
         """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
         in `folder`. A number found there from before belongs to a change that was cut short: a lower one
         was committed, any other was not and is undone now."""
+
+    def prepare(self) -> None:
+        """Nothing more is done in the change, and the world is about to decide on it. After this returns it can be committed, also after
+        a crash."""
 
     def commit(self) -> None:
         """The change is part of the world."""
@@ -1078,6 +1085,12 @@ class WorkDirectory:
                 self._take_back(undo)
             self._discard(undo)
         self._undo = _UndoLog(folder / str(number))
+
+    def reading(self) -> AbstractContextManager[None]:
+        return nullcontext()
+
+    def prepare(self) -> None:
+        pass  # each step is done already
 
     def commit(self) -> None:
         undo, self._undo = self._changing(), None

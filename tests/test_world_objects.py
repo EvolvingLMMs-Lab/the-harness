@@ -3,6 +3,7 @@ and the files of the agent's work directory are objects that never lead out of i
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import itertools
 import os
@@ -142,7 +143,8 @@ class Records:
     waits = permissions
     waiting = startups = links
 
-    commit = rollback = lambda self: None
+    prepare = commit = rollback = lambda self: None
+    reading = contextlib.nullcontext
 
 
 class WorldCase(unittest.TestCase):
@@ -485,7 +487,7 @@ class OutsideThingsTests(WorldCase):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
         self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content", "drawn",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions", "given_by",
-                                      "initial_state", "location", "path", "programs", "received", "resolve", "signals", "strength",
+                                      "initial_state", "location", "path", "reading", "programs", "received", "resolve", "signals", "strength",
                                       "time", "unfinished"})
         outside = self.work()
         world = self.world()

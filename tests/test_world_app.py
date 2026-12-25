@@ -3,6 +3,7 @@ the world, the records of executions, external events that enter at one object, 
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import sys
@@ -87,6 +88,11 @@ class Shelf:
 
     def begin(self, folder, number):
         self.before = dict(self.rows)
+
+    reading = contextlib.nullcontext
+
+    def prepare(self):
+        pass
 
     def commit(self):
         self.before = None

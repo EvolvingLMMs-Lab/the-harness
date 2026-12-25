@@ -8,7 +8,7 @@ import os
 import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from harness_agent.world.backends import Native, WorldError, WorldStore
 
@@ -22,8 +22,8 @@ class ObjectStore(WorldStore):
     storage under that name. A name nothing is registered under is no program.
 
     What a change of the world does here is one SQLite transaction, open until the world has decided. The
-    world commits its own file first, so a crash in between would lose this part. Each step is therefore noted on
-    disk before it returns, in the folder the world gives, and the next change begins with carrying out again what
+    world commits its own file first, so a crash in between would lose this part. Each step is therefore noted in
+    the folder the world gives, all of it is on the disk before the world decides, and the next change begins with carrying out again what
     was committed there and is not in this file. A change that is not committed leaves the file as it was.
 
     The signals of the objects here are kept in the world's own file, so this one has the format from before there were any.
@@ -39,7 +39,7 @@ class ObjectStore(WorldStore):
         self._natives = dict(natives or {})
         self._number: int | None = None  # of the change under way
         self._notes: Path | None = None  # what it did so far, a line for each step
-        self._noted = False
+        self._out: BinaryIO | None = None  # where that is written, from the first step on
 
     def _begin_format(self) -> None:
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -56,7 +56,7 @@ class ObjectStore(WorldStore):
 
     def begin(self, folder: Path, number: int) -> None:
         self._lock.acquire()
-        self._number, self._notes, self._noted = number, folder / str(number), False
+        self._number, self._notes = number, folder / str(number)
         try:
             if self._db.in_transaction:  # the last commit did not succeed; its notes are there
                 self._db.execute("ROLLBACK")
@@ -73,9 +73,15 @@ class ObjectStore(WorldStore):
                 raise WorldError(f"{os.path.basename(self._file)} cannot be changed now: {err}") from None
             raise
 
+    def prepare(self) -> None:
+        if self._out is not None:
+            self._out.flush()
+            os.fsync(self._out.fileno())
+            self._out.close()
+
     def commit(self) -> None:
         try:
-            if self._noted:
+            if self._out is not None:
                 self._committed(self._number)
                 self._clear_away(self._notes)
             else:
@@ -91,13 +97,14 @@ class ObjectStore(WorldStore):
         try:
             if self._db.in_transaction:
                 self._db.execute("ROLLBACK")
-            if self._noted:
+            if self._out is not None:
+                self._out.close()
                 self._clear_away(self._notes)
         finally:
             self._over()
 
     def _over(self) -> None:
-        self._number = self._notes = None
+        self._number = self._notes = self._out = None
         self._lock.release()
 
     def _committed(self, number: int) -> None:
@@ -121,12 +128,10 @@ class ObjectStore(WorldStore):
     def _note(self, *step: Any) -> None:
         if self._number is None:
             raise RuntimeError("the objects change only as part of a change of the world")
-        self._notes.parent.mkdir(parents=True, exist_ok=True)
-        mode, self._noted = "ab" if self._noted else "wb", True
-        with open(self._notes, mode) as out:
-            out.write(json.dumps(step).encode() + b"\n")
-            out.flush()
-            os.fsync(out.fileno())
+        if self._out is None:
+            self._notes.parent.mkdir(parents=True, exist_ok=True)
+            self._out = open(self._notes, "wb")
+        self._out.write(json.dumps(step).encode() + b"\n")
 
     @staticmethod
     def _clear_away(notes: Path) -> None:
