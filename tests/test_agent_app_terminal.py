@@ -1,34 +1,226 @@
-"""The Terminal of the App (harness_agent.app.terminal): commands in the agent's work directory, whose files are objects of the
-top level whoever made them, and what is given and recorded of a command."""
+"""The Terminal of the App (harness_agent.app.terminal): commands that are started and end while the world goes on, what is
+kept of them and for how long, and the files of the agent's work directory, which are objects of the top level whoever
+made them."""
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.app import STORAGE, ObjectStore, exchanged, natives
-from harness_agent.app.terminal import OUTPUT, SECONDS, SECONDS_AT_MOST, natives_with
+from harness_agent.app import SENT, STORAGE, ObjectStore, exchanged, natives
+from harness_agent.app import terminal as module
+from harness_agent.app.terminal import COMMAND, ENDED, EXECUTE, FAILED, KEPT, OUTPUT, READ, SECONDS, SECONDS_AT_MOST, TERMINAL
 from harness_agent.memory.state import Identity
-from harness_agent.world import CLOCK_EVENT, WorldError, open_world
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError, open_world
 from test_agent_app import AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
+T = "/App/terminal"
+
 
 class TerminalCase(AppCase):
     def setUp(self):
-        self.ran, self.gives = [], (0, "done\n")
-        self.run_command = self.pretend
         super().setUp()
         self.agent = self.add("caller", {"programs": {  # what the Agent will be able to do, by an object of the test
             "call": CALL, "adjacent": source("return me.adjacent_objects()")}})
+
+    def begin(self, time=100):
+        self.w.begin()
+        self.w.event_occurred(CLOCK_EVENT, time)
+
+    def ask(self, program, path=T, **given):
+        return execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
+
+    def became(self, kind, number, object=T, **content):
+        self.external("terminal", kind, object=object, content={"number": number} | content)
+
+    def numbers(self, **asked):
+        found = self.ask("read", **asked)
+        return [one["number"] for one in found["commands"]], found["before"]
+
+
+class CommandTests(TerminalCase):
+    def test_the_app_has_a_terminal_with_two_programs_for_every_object(self):
+        self.assertIn("terminal", self.names("/App"))
+        content = self.content(T)
+        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["execute", "read"])
+        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "read", "receive"])
+        self.assertEqual((content["commands"], self.names(T)), ([], []))
+
+    def test_a_command_is_started_and_nothing_waits_for_it(self):
+        self.begin()
+        self.assertEqual(self.ask("execute", command="cat x", seconds=7.5), 1)
+        started = {"number": 1, "command": "cat x", "seconds": 7.5, "time": 100, "state": "started"}
+        self.assertEqual(self.content(T)["commands"], [started])
+        self.assertEqual(self.sent, [exchanged("terminal", EXECUTE, content={"number": 1, "command": "cat x", "seconds": 7.5}, object=T)])
+        self.assertEqual(self.ask("read", number=1), started)
+        self.ask("send", "/App/chat", participant={"platform": "mail", "account": "ada"}, content={"text": "wait"})
+        self.ask("execute", command="ls")
+        self.assertEqual(self.sent[-1]["content"]["seconds"], SECONDS)
+        self.assertEqual(self.names(T), [])
+
+    def test_the_command_that_was_started_last_ends_first(self):
+        self.begin()
+        self.ask("execute", command="slow")
+        self.ask("execute", command="fast")
+        before = self.last()
+        self.became(ENDED, 2, exit_code=3, output="no such file\n")
+        self.assertEqual(self.steps(before), [("/App", "receive"), (T, "receive")])
+        app, terminal = self.w.executions(before)
+        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2})
+        self.assertEqual([(change.how, change.path) for change in terminal.changed], [("changed", T)])
+        self.assertEqual([one["state"] for one in self.content(T)["commands"]], ["started", "ended"])
+        self.became(ENDED, 1, exit_code=0, output="done\n")
+        self.assertEqual([self.ask("read", number=number) for number in (1, 2)], [
+            {"number": 1, "command": "slow", "seconds": SECONDS, "time": 100, "state": "ended", "exit_code": 0, "output": "done\n",
+             "left_out": 0, "reason": None},
+            {"number": 2, "command": "fast", "seconds": SECONDS, "time": 100, "state": "ended", "exit_code": 3, "output": "no such file\n",
+             "left_out": 0, "reason": None}])
+
+    def test_a_command_that_was_not_executed_to_its_end_has_the_reason(self):
+        self.begin()
+        for number, content in enumerate(({"output": "so far", "reason": "timed out after 2 seconds"}, {"reason": "no shell"}), 1):
+            self.ask("execute", command="sleep 9", seconds=2)
+            before = self.last()
+            self.became(FAILED, number, **content)
+            self.assertEqual(list(self.w.executions(before))[-1].result, {"kind": FAILED, "object": T, "command": number})
+            found = self.ask("read", number=number)
+            self.assertEqual([found[name] for name in ("state", "exit_code", "output", "reason")],
+                             ["failed", None, content.get("output", ""), content["reason"]])
+
+    def test_an_output_that_is_too_long_is_shortened(self):
+        self.begin()
+        for number, output in enumerate(("a" * OUTPUT, "a" * OUTPUT + "b" * OUTPUT), 1):
+            self.ask("execute", command="x")
+            self.became(ENDED, number, exit_code=0, output=output)
+        first, second = (self.ask("read", number=number) for number in (1, 2))
+        half = OUTPUT // 2
+        self.assertEqual((first["output"], first["left_out"]), ("a" * OUTPUT, 0))
+        self.assertEqual((second["output"], second["left_out"]), ("a" * half + f"\n[{OUTPUT} characters left out]\n" + "b" * half, OUTPUT))
+
+    def test_the_last_commands_are_read_without_their_output(self):
+        self.begin()
+        for number in range(1, 26):
+            self.ask("execute", command=str(number))
+        self.became(ENDED, 25, exit_code=0, output="done")
+        self.assertEqual(self.ask("read", limit=1), {"before": 25, "commands": [
+            {"number": 25, "command": "25", "seconds": SECONDS, "time": 100, "state": "ended", "exit_code": 0, "left_out": 0, "reason": None}]})
+        self.assertEqual(self.numbers(), (list(range(26 - READ, 26)), 26 - READ))
+        self.assertEqual(self.numbers(before=26 - READ), (list(range(1, 26 - READ)), None))
+        self.assertEqual((self.numbers(limit=KEPT), self.numbers(before=1)), ((list(range(1, 26)), None), ([], None)))
+        still = self.disk()
+        for wrong in ({"limit": 0}, {"limit": KEPT + 1}, {"limit": True}, {"before": "3"}, {"number": 99}, {"number": "1"}, {"number": None},
+                      {"number": True}, {"number": 1, "limit": 1}, {"since": 1}):
+            with self.subTest(wrong), self.assertRaises(WorldError):
+                self.ask("read", **wrong)
+        self.assertEqual(self.disk(), still)
+
+    def test_what_cannot_be_executed_changes_nothing(self):
+        self.begin()
+        for given in ({}, {"command": " "}, {"command": ["ls"]}, {"command": "ls", "seconds": 0}, {"command": "ls", "seconds": True},
+                      {"command": "ls", "seconds": SECONDS_AT_MOST + 1}, {"command": "ls", "directory": "/"}, {"command": "x" * (COMMAND + 1)}):
+            still = self.disk()
+            with self.subTest(str(given)[:60]), self.assertRaises(WorldError):
+                self.ask("execute", **given)
+            self.assertEqual((self.disk(), self.sent), (still, []))
+
+    def test_what_the_terminal_does_not_know_is_refused(self):
+        self.begin()
+        for _ in range(2):
+            self.ask("execute", command="ls")
+        self.became(ENDED, 1, exit_code=0, output="")
+        good, bad = {"number": 2, "exit_code": 0, "output": ""}, {"number": 2, "reason": "why"}
+        for kind, content, path in (
+                (ENDED, good | {"number": 3}, T), (FAILED, bad | {"number": 3}, T), (ENDED, good | {"number": 1}, T), (ENDED, good | {"number": "2"}, T),
+                (ENDED, good, "/App/chat"), (ENDED, good, None), (ENDED, None, T), (ENDED, bad, T), (ENDED, good | {"exit_code": None}, T),
+                (ENDED, good | {"output": None}, T), (FAILED, good, T), (FAILED, bad | {"reason": ""}, T), (FAILED, bad | {"output": 1}, T),
+                (SENT, None, T), (EXECUTE, {"command": "ls"}, T)):
+            with self.subTest(f"{kind} {content} {path}"):
+                self.refused(exchanged("terminal", kind, content=content, object=path))
+        self.refused({"component": "terminal"})
+
+    def test_only_the_last_commands_are_kept(self):
+        self.begin()
+        for db in (self.w._own._db, self.store._db):
+            db.execute("PRAGMA synchronous=OFF")
+        file, sizes = self.base / "world" / "app.db", []
+        with mock.patch("os.fsync"):
+            self.ask("execute", command="never over")
+            for number in range(2, 201):
+                self.ask("execute", command=f"echo {number}")
+                self.became(ENDED, number, exit_code=0, output=str(number % 10) * 2000)
+                if number % 50 == 0:
+                    sizes.append(file.stat().st_size)
+        kept = [one["number"] for one in self.content(T)["commands"]]
+        self.assertEqual(kept, [1, *range(202 - KEPT, 201)])  # what is not over is kept
+        self.assertEqual(len(set(sizes[1:])), 1, sizes)
+        self.assertEqual(self.names(T), [])
+        with self.assertRaisesRegex(WorldError, "no longer"):
+            self.ask("read", number=2)
+        self.refused(exchanged("terminal", ENDED, content={"number": 2, "exit_code": 0, "output": ""}, object=T))
+        self.became(ENDED, 1, exit_code=0, output="over")
+        self.ask("execute", command="one more")
+        self.assertNotIn(1, [one["number"] for one in self.content(T)["commands"]])
+
+    def test_commands_that_are_never_over_do_not_keep_others_from_being_started(self):
+        self.begin()
+        with mock.patch("os.fsync"):
+            for number in range(1, KEPT + 3):
+                self.assertEqual(self.ask("execute", command="hang"), number)
+        self.assertEqual([one["number"] for one in self.content(T)["commands"]], list(range(3, KEPT + 3)))
+
+    def test_the_world_is_opened_again(self):
+        self.begin()
+        for number in (1, 2):
+            self.ask("execute", command="ls")
+        self.became(ENDED, 1, exit_code=0, output="a")
+        still = self.content(T)
+        self.open()
+        self.w.begin()
+        self.assertEqual((self.content(T), len(self.sent)), (still, 2))
+        self.became(ENDED, 2, exit_code=0, output="b")
+        self.assertEqual((self.ask("read", number=2)["output"], self.ask("execute", command="ls")), ("b", 3))
+
+    def test_only_the_programs_of_the_terminal_change_it(self):
+        attempts = [text.replace("PATH", repr(T)) for text in (
+            "me.change(PATH, {})", "me.remove(PATH)", "me.create(PATH + '/9', {})", "me.content(PATH)['commands'] = []",
+            "me._world._change(PATH, {})", "me.call(PATH, 'change', {'content': {}})")]
+        other = self.add("other", {"programs": {f"p{n}": source(text) for n, text in enumerate(attempts)}})
+        self.begin()
+        self.ask("execute", command="ls")
+        value = exchanged("terminal", ENDED, content={"number": 1, "exit_code": 0, "output": "forged"}, object=T)
+        still = self.disk()
+        for path, given in ((T, value), ("/App", {"event": EXTERNAL_EVENT, "value": value})):
+            with self.assertRaisesRegex(WorldError, "does not let"):
+                self.ask("receive", path, **given)
+        for number, text in enumerate(attempts):
+            with self.subTest(text), self.assertRaises(WorldError):
+                execute(self.w, other, f"p{number}")
+        self.assertEqual(self.disk(), still)
+
+    def test_the_source_has_no_way_to_execute_a_command(self):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        found = {name for node in ast.walk(tree) for name in (
+            [alias.name for alias in node.names] if isinstance(node, ast.Import) else
+            [node.module] if isinstance(node, ast.ImportFrom) else [])}
+        self.assertEqual(found, {"__future__", "typing", "harness_agent.app.component", "harness_agent.app.exchange"})
+        self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__})
+
+
+class FileTests(TerminalCase):
+    def setUp(self):
+        super().setUp()
+        self.w.begin()
 
     def open(self, send=None):
         """The world of an identity, with its work directory."""
@@ -37,127 +229,52 @@ class TerminalCase(AppCase):
             self.store.close()
         identity = Identity("ada", root=self.base / "agents")
         self.directory = identity.workspace_dir()
-        self.store = ObjectStore(identity.directory / "world" / "app.db",
-                                 natives() | natives_with(self.run_command, self.directory))
+        self.store = ObjectStore(identity.directory / "world" / "app.db", natives())
         self.addCleanup(self.store.close)
-        self.w = open_world(identity, attached={STORAGE: self.store}, send=lambda number, value: self.sent.append(value))
+        self.w = open_world(identity, attached={STORAGE: self.store}, send=self.outside)
         self.addCleanup(self.w.close)
 
-    def disk(self):
-        return {str(file): file.read_bytes() if file.is_file() else None for file in sorted(self.base.rglob("*"))}
-
-    def pretend(self, command, directory, seconds):
-        self.ran.append((command, directory, seconds))
-        if isinstance(self.gives, Exception):
-            raise self.gives
-        return self.gives
-
-    def ask(self, program, path="/App/terminal", **given):
-        return execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
-
-
-class CommandTests(TerminalCase):
-    def test_the_app_has_a_terminal_with_one_program_for_every_object(self):
-        self.assertIn("terminal", self.names("/App"))
-        self.assertEqual(self.names("/App/terminal"), [])
-        self.assertEqual(self.w.programs(self.w.resolve("/App/terminal")), ["execute"])
-        self.assertEqual(self.content("/App/terminal")["permissions"], {"execute": {"*": True}})
-
-    def test_a_command_is_executed_in_the_work_directory_and_recorded(self):
-        self.w.begin()
-        self.w.event_occurred(CLOCK_EVENT, 100)
-        self.gives = 3, "no such file\n"
-        found = self.ask("execute", command="cat x", seconds=7.5)
-        self.assertEqual(found, {"exit_code": 3, "output": "no such file\n", "left_out": 0, "failed": None})
-        self.ask("execute", command="ls")
-        self.assertEqual(self.ran, [("cat x", str(self.directory), 7.5), ("ls", str(self.directory), SECONDS)])
-        record, _ = self.w.executions(object=self.w.resolve("/App/terminal"))
-        self.assertEqual((record.program, record.arguments, record.result, record.caller, record.time, record.changed),
-                         ("execute", {"command": "cat x", "seconds": 7.5}, found, self.agent, 100, []))
-        self.open()
-        self.assertEqual([record.arguments["command"] for record in self.w.executions(program="execute")], ["cat x", "ls"])
-
-    def test_an_output_that_is_too_long_is_shortened(self):
-        self.w.begin()
-        self.gives = 0, "a" * OUTPUT
-        self.assertEqual((self.ask("execute", command="x")["output"], self.ask("execute", command="x")["left_out"]), ("a" * OUTPUT, 0))
-        self.gives = 0, "a" * OUTPUT + "b" * OUTPUT
-        found = self.ask("execute", command="x")
-        half = OUTPUT // 2
-        self.assertEqual(found["output"], "a" * half + f"\n[{OUTPUT} characters left out]\n" + "b" * half)
-        self.assertEqual((found["left_out"], found["exit_code"]), (OUTPUT, 0))
-
-    def test_a_command_that_was_not_executed_to_its_end_has_failed(self):
-        self.w.begin()
-        for gives, output, reason in (((None, "so far"), "so far", "timed out after 2 seconds"),
-                                      (OSError("no shell"), "", "no shell"), (TimeoutError(), "", "TimeoutError")):
-            self.gives = gives
-            with self.subTest(reason):
-                found = self.ask("execute", command="sleep 9", seconds=2)
-                self.assertEqual(found, {"exit_code": None, "output": output, "left_out": 0, "failed": reason})
-                self.assertEqual([record.result for record in self.w.executions(program="execute")][-1], found)
-
-    def test_what_cannot_be_executed_changes_nothing(self):
-        self.w.begin()
-        for given in ({}, {"command": " "}, {"command": ["ls"]}, {"command": "ls", "seconds": 0}, {"command": "ls", "seconds": True},
-                      {"command": "ls", "seconds": SECONDS_AT_MOST + 1}, {"command": "ls", "directory": "/"}):
-            still = self.disk()
-            with self.subTest(given), self.assertRaises(WorldError):
-                self.ask("execute", **given)
-            self.assertEqual(self.disk(), still)
-        self.assertEqual(self.ran, [])
-        self.run_command = None
-        self.open()
-        still = self.disk()
-        with self.assertRaisesRegex(WorldError, "nothing to execute commands with"):
-            self.ask("execute", command="ls")
-        self.assertEqual(self.disk(), still)
-
-    def test_no_external_event_is_for_the_terminal(self):
-        self.w.begin()
-        for value in (exchanged("terminal", "execute", content={"command": "ls"}), {"component": "terminal"}):
-            self.refused(value)
-        self.assertEqual(self.ran, [])
-
-
-class FileTests(TerminalCase):
-    def setUp(self):
-        super().setUp()
-        self.run_command = self.really
-        self.open()
-        self.w.begin()
-
-    def really(self, command, directory, seconds):
-        """Has this Python execute the command."""
-        done = subprocess.run([sys.executable, "-c", command], cwd=directory, timeout=seconds, text=True,
+    def outside(self, number, value):
+        """What is outside the world: it has this Python execute a command."""
+        self.assertEqual((value["component"], value["kind"]), ("terminal", EXECUTE))
+        asked = value["content"]
+        done = subprocess.run([sys.executable, "-c", asked["command"]], cwd=self.directory, timeout=asked["seconds"], text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return done.returncode, done.stdout
+        self.became(ENDED, asked["number"], value["object"], exit_code=done.returncode, output=done.stdout)
+
+    def executed(self, command):
+        return self.ask("read", number=self.ask("execute", command=command))
 
     def test_a_file_that_a_command_makes_is_an_object_of_the_top_level(self):
-        found = self.ask("execute", command="import os; open('made.txt', 'w').write('one'); print(os.getcwd())")
-        self.assertEqual((found["exit_code"], found["failed"]), (0, None))
+        found = self.executed("import os; open('made.txt', 'w').write('one'); print(os.getcwd())")
+        self.assertEqual((found["state"], found["exit_code"]), ("ended", 0))
         self.assertTrue(Path(found["output"].strip()).samefile(self.directory))
         self.assertEqual((self.directory / "made.txt").read_bytes(), b"one")
 
         made = self.w.resolve("/made.txt")
         self.assertIsNone(self.w.container(made))
-        self.assertEqual(self.w.path(made), "/made.txt")
         self.assertIsNone(self.w.location(self.agent))  # the top level
         self.assertIn("made.txt", execute(self.w, self.agent, "adjacent"))
         self.assertEqual(self.ask("read", "/made.txt"), b"one")
 
-        self.ask("execute", command="open('made.txt', 'a').write(' two')")
+        self.executed("open('made.txt', 'a').write(' two')")
         self.assertEqual(self.ask("read", "/made.txt"), b"one two")
         self.ask("write", "/made.txt", data=b"three")
-        self.assertEqual(self.ask("execute", command="print(open('made.txt').read())")["output"], "three\n")
-        self.assertEqual(self.names("/App/terminal"), [])
+        self.assertEqual(self.executed("print(open('made.txt').read())")["output"], "three\n")
+        self.assertEqual(self.names(T), [])
         self.open()
         self.assertEqual(self.ask("read", "/made.txt"), b"three")
 
-    def test_the_exit_code_and_the_errors_of_a_command_are_given(self):
-        found = self.ask("execute", command="import sys; print('out'); sys.exit('wrong')")
-        self.assertEqual(found["exit_code"], 1)
-        self.assertEqual(sorted(found["output"].split()), ["out", "wrong"])
+    def test_a_file_is_an_object_before_the_command_is_over(self):
+        seen = []
+
+        def outside(number, value):
+            (self.directory / "half.txt").write_bytes(b"half")
+            seen.append((self.ask("read", number=1)["state"], self.ask("read", "/half.txt")))
+
+        self.w._send = outside
+        self.ask("execute", command="slow")
+        self.assertEqual(seen, [("started", b"half")])
 
 
 if __name__ == "__main__":

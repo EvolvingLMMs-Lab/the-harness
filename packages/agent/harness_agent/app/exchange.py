@@ -8,9 +8,9 @@ Every value has the same five fields, whichever component it is for or from:
 - `content`: named fields that belong to the kind; None if there are none.
 - `object`: the path of the object it is about; None if there is none.
 
-A value that is sent out names in `object` what was created for it. What became of it comes back as an external event
-with the same `component` and `object` and the kind `SENT` or `NOT_SENT`, the latter with the content
-`{"reason": text}`.
+A value that is sent out names in `object` the object that waits to know what became of it. That comes back as an external
+event with the same `component` and `object`. Its kind is `SENT` or `NOT_SENT`, the latter with the content
+`{"reason": text}`. The browser and the Terminal ask for something that has a result, and have kinds of their own for it.
 """
 
 from __future__ import annotations
