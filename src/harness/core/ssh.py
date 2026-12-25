@@ -15,6 +15,7 @@ from __future__ import annotations
 import atexit
 import base64
 import glob
+import inspect
 import json
 import os
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -27,7 +28,7 @@ import time
 from types import SimpleNamespace
 import uuid
 
-from . import user_env
+from . import output_text, user_env
 
 DEFAULT_CONNECT_TIMEOUT = 10
 DEFAULT_RPC_TIMEOUT = 30.0
@@ -271,7 +272,7 @@ def auth_terminal_cmd(target: str, port: int | None = None) -> list[str]:
 
 # Self-contained stdlib-only Python 3 remote JSON-RPC agent.
 # Injected on stdin line 1 (base64); lines 2..N are JSON-RPC requests.
-_REMOTE_AGENT_SCRIPT = r'''
+_REMOTE_AGENT_SCRIPT = inspect.getsource(output_text) + r'''
 import contextlib, hashlib, json, math, os, platform, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 try:
@@ -295,7 +296,7 @@ _DIFF_LIMIT = 400_000
 _FILE_LIMIT = 512 * 1024
 
 def _send(obj):
-    line = json.dumps(obj, ensure_ascii=False, default=str) + "\n"
+    line = json.dumps(obj, default=str) + "\n"  # ASCII: the pipe has the encoding of the locale here
     with _OUT_LOCK:
         _OUT.write(line)
         _OUT.flush()
@@ -729,6 +730,7 @@ class _RemoteProc:
         else:
             raise ValueError("command must be a nonempty argv list or shell string")
         merged_env = {**BASE_ENV, **{str(k): str(v) for k, v in (env or {}).items()}}
+        self._text = Utf8Output(other_encoding(merged_env))
         popts = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                  if os.name == "nt" else {"start_new_session": True})
         self.process = subprocess.Popen(
@@ -742,11 +744,11 @@ class _RemoteProc:
     def _read(self):
         try:
             with self.output.open("ab", buffering=0) as out:
-                total = 0
-                while True:
+                total, over = 0, False
+                while not over:
                     chunk = self.process.stdout.read1(8192)
-                    if not chunk:
-                        break
+                    over = not chunk
+                    chunk = self._text.write(chunk, last=over)
                     rem = max(0, _OUTPUT_LIMIT - total)
                     if rem:
                         out.write(chunk[:rem])
@@ -1311,7 +1313,7 @@ class SshClient:
                         continue
                     raise SshError("SSH connection is not active", code="disconnected")
                 self._pending[rid] = slot
-            payload = json.dumps({"id": rid, "method": method, "params": params or {}}, ensure_ascii=False) + "\n"
+            payload = json.dumps({"id": rid, "method": method, "params": params or {}}) + "\n"  # ASCII, as what comes back
             try:
                 with self._write_lock:
                     assert proc.stdin is not None

@@ -6,15 +6,17 @@ import math
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 
 from harness.sdk import (
-    BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, WORKER_METHODS,
-    hidden_window_kwargs, noninteractive_environment, ssh as harness_ssh,
+    BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, Utf8Output, WORKER_METHODS,
+    hidden_window_kwargs, noninteractive_environment, other_encoding, ssh as harness_ssh,
 )
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -22,19 +24,35 @@ ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTE
 # Env policy aligned with Codex shell_environment.rs: inherit the user's real toolchain/network
 # environment (SSH_AUTH_SOCK, GIT_SSH, HTTP_PROXY, VIRTUAL_ENV, etc.) while scrubbing secrets
 # and controller-launch isolation variables.
-_ENV_SECRET_TOKENS = ("KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL")
+#
+# What holds a secret is told by its name alone (`names_a_secret`): what is in it, and what it ends with. "PASS" is in PASSWORD, PASSWD
+# and PASSPHRASE as well.
+_ENV_SECRET_TOKENS = ("KEY", "SECRET", "TOKEN", "PASS", "CREDENTIAL", "PRIVATE", "AUTH", "COOKIE", "SESSION")
+_ENV_SECRET_ENDINGS = ("_PWD", "_PAT")
+# These have such a word in their name and say something else: who writes a commit, where the agent of SSH, the display and the bus of the
+# desktop are, which kind of session it is.
+_ENV_NO_SECRET = frozenset({
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "SSH_AUTH_SOCK", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+    "DESKTOP_SESSION", "SESSIONNAME", "XDG_SESSION_CLASS", "XDG_SESSION_DESKTOP", "XDG_SESSION_ID", "XDG_SESSION_TYPE",
+})
 _ENV_CONTROLLER_EXACT = frozenset({"PYTHONPATH", "PYTHONHOME"})
 _ENV_CONTROLLER_PREFIXES = ("HARNESS_",)
 _GIT_SNAPSHOT_TIMEOUT = 2.0
 _GIT_DIRTY_PREVIEW = 8
 
 
+def names_a_secret(name: str) -> bool:
+    """Whether a variable of this name is kept from the commands."""
+    name = name.upper()
+    return name not in _ENV_NO_SECRET and (any(token in name for token in _ENV_SECRET_TOKENS) or name.endswith(_ENV_SECRET_ENDINGS))
+
+
 def target_environment(source=None, overrides=None) -> dict[str, str]:
     """Build the default child-process environment for a trusted-local workspace.
 
     Inherits the user's environment so developer tools (SSH, Git, proxies, virtualenvs)
-    work as in their terminal, while stripping secret-bearing variables (*KEY*, *SECRET*,
-    *TOKEN*, *PASSWORD*, *CREDENTIAL*) and controller Python/Harness launch variables.
+    work as in their terminal, while stripping secret-bearing variables (`names_a_secret`)
+    and controller Python/Harness launch variables.
     """
     raw = os.environ if source is None else source
     env = {}
@@ -44,7 +62,7 @@ def target_environment(source=None, overrides=None) -> dict[str, str]:
         up = k.upper()
         if up in _ENV_CONTROLLER_EXACT or up.startswith(_ENV_CONTROLLER_PREFIXES):
             continue
-        if any(tok in up for tok in _ENV_SECRET_TOKENS):
+        if names_a_secret(up):
             continue
         env[k] = v
     if os.name == "nt" and not any(k.upper() == "PATHEXT" for k in env):
@@ -348,6 +366,14 @@ class Process:
             argv = command
         else:
             raise ValueError("command must be a nonempty argv list or shell string")
+        if os.name == "nt":
+            if shutil.which(argv[0], path=next((v for k, v in environment.items() if k.upper() == "PATH"), None)) is None \
+                    and not Path(cwd, argv[0]).is_file():
+                raise FileNotFoundError(f"there is no program {argv[0]!r}")
+            argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("utf8_console.py")), *argv]
+            # Python asks the system for the encoding of a pipe, not the console.
+            environment = {"PYTHONIOENCODING": "utf-8", **environment}
+        self._text = Utf8Output(other_encoding(environment))
         options = (hidden_window_kwargs(new_process_group=True)
                    if os.name == "nt" else {"start_new_session": True})
         self.process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
@@ -361,7 +387,11 @@ class Process:
         try:
             with self.output.open("ab", buffering=0) as output:
                 total = 0
-                while chunk := self.process.stdout.read1(8192):
+                over = False
+                while not over:
+                    chunk = self.process.stdout.read1(8192)
+                    over = not chunk
+                    chunk = self._text.write(chunk, last=over)
                     remaining = max(0, OUTPUT_LIMIT - total)
                     self.evidence.reserve(min(len(chunk), remaining))
                     output.write(chunk[:remaining])
