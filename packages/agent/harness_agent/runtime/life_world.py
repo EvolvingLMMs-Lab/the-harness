@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, renewed
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial_agent, renewed
 from harness_agent.agent.context import TICK
 from harness_agent.agent.nodes import WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
@@ -172,7 +172,7 @@ class _LifeWorldMixin:
         storages = {"top_level": {AGENT_STORAGE: agent}, "attached": {STORAGE: app}}
         # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
-            create_initial_objects(world, agent=INITIAL_AGENT)
+            create_initial_objects(world, agent=initial_agent(self.identity.beginning()))
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -227,7 +227,7 @@ class _LifeWorldMixin:
             if self.world is not None and self.identity.workspace_dir(create=False) != self._world_workspace:
                 self._drop_world()
                 self._open_world()
-        self._rearm_loop()  # it can be another model
+        self._rearm_loop()  # it can be another model, or another name
 
     # Going on and stopping.
 
@@ -279,6 +279,7 @@ class _LifeWorldMixin:
         if (aside := read(folder / ASIDE, None, recover=True)) is not None:
             self._bring_from(folder.with_name(aside))
             (folder / ASIDE).unlink()
+        self.world_chat.name_account()
         while self._entering:
             one = self._entering[0]
             value = outgoing_value(one["value"])
@@ -452,6 +453,7 @@ class _LifeWorldMixin:
     def _world_look(self) -> None:
         """Have the world go on if it is to, and a clock event occur if an object waits for a time that is reached."""
         self._go_on_or_stop()
+        self.world_chat.name_account()
         due = self._world_due
         if self._world_stopped or due is None or due > self.clock():
             return
@@ -485,6 +487,11 @@ class _LifeWorldMixin:
         return next((last.number for last in self.world.executions(limit=1, latest_first=True)), 0)
 
     # Showing it.
+
+    def world_gives(self, path: str, program: str, **arguments: Any) -> Any:
+        """What a program that only reads gives, for a frontend. Nothing is executed for the world (`World.given_by`). None if no world is open."""
+        with self._world_lock:
+            return None if self.world is None else self.world.given_by(path, program, arguments)
 
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
         """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what

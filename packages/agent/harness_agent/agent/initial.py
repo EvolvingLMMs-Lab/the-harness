@@ -23,6 +23,7 @@ from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, Worl
 
 START = "start"
 RENEW = "renew"
+FIRST_RECORD = "first_record"  # the field with the text that whoever has a world begin gives the Agent, until `start` has made it a record
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -35,8 +36,9 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     me.create(behavior_tree.NAME, behavior_tree.content(me.id()))
     me.create(blackboard.NAME, blackboard.content(me.id()))
     me.create(memory.NAME, memory.content(me.id()))
-    me.call(behavior_tree.NAME, "plant")
     own = me.content()
+    text = own.pop(FIRST_RECORD, None)
+    me.call(behavior_tree.NAME, "plant", {} if text is None else {"record": me.call(memory.NAME, "create", {"text": text})})
     permissions = {name: rule if name in (START, TICK) else rule | {me.id(): True} for name, rule in own["permissions"].items()}
     me.change(own | {"permissions": permissions})
     me.wait(EXTERNAL_EVENT, TICK, together=True)
@@ -206,3 +208,11 @@ def _content(_app: str) -> dict[str, Any]:
 
 INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in (_PROGRAMS | {RENEW: _renew}).items()}
                              | behavior_tree.NATIVES | blackboard.NATIVES | memory.NATIVES)
+
+
+def initial_agent(text: str | None = None) -> InitialAgent:
+    """The Agent of a world that is to begin. A `text` becomes the first record of its memory, and the node there is at the beginning writes
+    that record to the context of each wake."""
+    if not text:
+        return INITIAL_AGENT
+    return InitialAgent(lambda app: _content(app) | {FIRST_RECORD: text}, INITIAL_AGENT.natives)

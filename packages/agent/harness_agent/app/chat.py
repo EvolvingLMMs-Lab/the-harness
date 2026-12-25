@@ -8,7 +8,9 @@ the object that needs a step may call it.
 External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; and `SENT` or
 `NOT_SENT` for a message that was sent out. The object of each is the message. The chat sends out `MESSAGE`. `KEPT`, which
 no participant can bring about, has the messages of a conversation of an earlier world, `{"participant": participant,
-"messages": [...]}`, each with its fields as they were and the `event` it was created for; the object is the conversation.
+"messages": [...]}`, each with its fields as they were and the `event` it was created for; the object is the conversation. `NAMED`, which no participant can bring
+about either, says what the account that this App is of is called on a platform: the participant is that account itself, and the content
+`{"name": name}`. `accounts` gives these. That is nothing that happened to another object, so nobody is told of it.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, e
 NAME = "chat"
 MESSAGE = "message"
 KEPT = "kept"
+NAMED = "named"
 
 # The states of a message, besides `SENT` and `NOT_SENT`.
 RECEIVED = "received"
@@ -39,7 +42,8 @@ MESSAGES = {"since": "only what came after this time, in seconds since the epoch
 
 
 def _chat(app: str) -> dict[str, Any]:
-    return having(send=(native("chat.send"), ANYONE), read=(native("chat.read"), ANYONE), receive=(native("chat.receive"), only(app)))
+    return {"accounts": {}} | having(send=(native("chat.send"), ANYONE), read=(native("chat.read"), ANYONE), accounts=(native("chat.accounts"), ANYONE),
+                                     receive=(native("chat.receive"), only(app)))
 
 
 def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
@@ -70,8 +74,26 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+@takes()
+def _accounts(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
+    """The account that this App is of on each platform, `{"account", "name"}` by the name of the platform."""
+    return me.content().get("accounts", {})
+
+
+def _named(me: Any, participant: Any, name: Any) -> None:
+    participant_name(participant)
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("the name of an account is text and not empty")
+    own = me.content()
+    accounts = own.get("accounts", {}) | {participant["platform"]: {"account": participant["account"], "name": name.strip()}}
+    program = having(accounts=(native("chat.accounts"), ANYONE))  # a chat of an earlier world has it from now on
+    me.change(own | {"accounts": accounts} | {field: own[field] | program[field] for field in program})
+
+
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the message."""
+    if value["kind"] == NAMED:
+        return _named(me, value["participant"], (value["content"] or {}).get("name"))
     if value["kind"] == MESSAGE:
         path = me.call(_conversation_with(me, value["participant"]), "receive",
                        {"content": value["content"], "event": event_key(value)})
@@ -185,6 +207,7 @@ CHAT = Component(NAME, _chat, "receive", {
     "chat.send": _send,
     "chat.read": _read,
     "chat.receive": _receive,
+    "chat.accounts": _accounts,
     "chat.conversation.send": _send_message,
     "chat.conversation.read": _read_conversation,
     "chat.conversation.receive": _receive_message,

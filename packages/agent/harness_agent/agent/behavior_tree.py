@@ -40,11 +40,13 @@ def content(agent: str) -> dict[str, Any]:
                   grow=(native("Agent.behavior_tree.grow"), only(agent)), plant=(native("Agent.behavior_tree.plant"), only(agent)))
 
 
-def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
+def initial(drawn: Callable[[str], float], record: str | None = None) -> dict[str, Any]:
     """The root at the beginning, with whole nodes as its children: a Selector with one node, which wakes the model for whatever caused the
-    tick. `drawn` gives the number of the world for a name."""
+    tick. `drawn` gives the number of the world for a name. If there is a `record` at the beginning, given by its path, the node writes that
+    to the context too."""
     threshold = thresholds.initial(None, thresholds.NOT_BELOW, drawn(f"{NAME}/1/1"))
-    writes = [{"path": "/Agent", "program": program, "arguments": {}} for program in ("write_facts", "write_cause")]
+    calls = [("write_facts", {}), *([] if record is None else [("write_record", {"record": record})]), ("write_cause", {})]
+    writes = [{"path": "/Agent", "program": program, "arguments": arguments} for program, arguments in calls]
     return {"kind": nodes.SELECTOR, "condition": [], "children": [
         {"kind": nodes.LEAF, "condition": [{"item": nodes.CAUSE, "direction": thresholds.NOT_BELOW, "threshold": threshold}],
          "action": {"kind": nodes.WAKE_MODEL, "before": writes}}]}
@@ -53,11 +55,11 @@ def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
 # Programs of the tree.
 
 
-def _plant(me: Any, _arguments: dict[str, Any]) -> None:
+def _plant(me: Any, arguments: dict[str, Any]) -> None:
     """Create the root with the nodes there are at the beginning (`initial`)."""
     if me.components():
         raise ValueError("the behavior tree has a root")
-    root = initial(me.drawn)
+    root = initial(me.drawn, arguments.get("record"))
     me.create("1", nodes.content(root | {"children": []}, me.id(), me.id(".."), me.time()))
     for number, child in enumerate(root["children"]):
         _put_in(me, f"{me.path()}/1", child, number)

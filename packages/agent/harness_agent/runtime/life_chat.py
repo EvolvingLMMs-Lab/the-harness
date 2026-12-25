@@ -30,7 +30,7 @@ from harness_agent.agent.context import TICK
 from harness_agent.agent.situation import cause
 from harness_agent.agent.wake import FAILED, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, SENT, ObjectStore, exchanged, natives, participant_name
-from harness_agent.app.chat import KEPT, MESSAGE, NAME as CHAT, SENDING
+from harness_agent.app.chat import KEPT, MESSAGE, NAME as CHAT, NAMED, SENDING
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.memory.state import read, save
 from harness_agent.places.chats import MAIN
@@ -75,6 +75,7 @@ class LifeChat:
         self._life = life
         self._called: dict[str, str] = {}  # by the path of a message: what the frontend that sent it calls it
         self._file: Path | None = None
+        self._named: dict[str, str] | None = None  # the account and its name as this world was told last, or had them
         self._read: dict[str, int] = {}  # by the path of a conversation: the last message the person has seen
 
     def open(self, folder: Path) -> None:
@@ -82,6 +83,7 @@ class LifeChat:
         has been read."""
         self._file = folder / "chat-read.json"
         self._called.clear()
+        self._named = None
         if self._file.is_file():
             self._read = read(self._file, {}, recover=True)
         else:
@@ -97,7 +99,7 @@ class LifeChat:
         content = {"text": text, **more}
         if files:
             content["files"] = [{name: row.get(name) for name in ("id", "name", "type", "size")}
-                                for row in self._life.chats.attachments(MAIN, list(files))]
+                                for row in self._life.chats.attachments(list(files))]
         id = id or uuid.uuid4().hex
         occurred = event(CHAT, MESSAGE, content=content, id=id)
         if not occurred.entered and not isinstance(occurred, Held):
@@ -112,6 +114,22 @@ class LifeChat:
             self._called[self._life.world_happened(occurred)["object"]] = id
             while len(self._called) > CALLED:
                 del self._called[next(iter(self._called))]
+
+    def name_account(self) -> None:
+        """What the account of this agent is called on this host is in the chat as it is here. In the thread of the loop."""
+        life, account = self._life, self._life.identity.id
+        with life._world_lock:
+            if life.world is None or life._world_stopped:  # it is done when the world goes on
+                return
+            called = {"account": account, "name": life.identity.name}
+            if called == self._named:
+                return
+            self._named = called
+            if (self._content(f"/{APP}/{CHAT}") or {}).get("accounts", {}).get(PLATFORM) == called:
+                return
+            occurred = life._world_event(exchanged(CHAT, NAMED, participant={"platform": PLATFORM, "account": account}, content={"name": called["name"]}))
+            if not occurred.entered:
+                life._world_warning(f"the App does not have the name of the agent: {occurred.reason}")
 
     def handed_over(self, place: str | None, entry: dict[str, Any]) -> tuple:
         """The item for the loop of the life for what a place pushed: a message that a participant sent is an external event."""
@@ -249,9 +267,9 @@ class LifeChat:
             path = self.path(chat)
             unread = self._unread(path)
             if chat == MAIN:  # with the model that is chosen there
-                about = self._life.chats.meta(MAIN)
+                about = {"kind": "main", "title": "Main conversation"} | self._life.chats.meta()
             else:
-                about = {"kind": "place", "title_source": "auto", **self._called_there(path)}
+                about = {"kind": "place", **self._called_there(path)}
         return about | {"unread": len(unread), "last_unread_seq": unread[-1] if unread else None}
 
     def _called_there(self, path: str) -> dict[str, Any]:
@@ -301,12 +319,8 @@ class LifeChat:
                     if match is None:
                         continue
                 last = page["records"][-1] if page["records"] else None
-                rows.append({name: meta.get(name) for name in ("kind", "title", "title_source", "place", "thing", "unread", "model", "effort",
-                                                               "model_options", "mode")}
-                            | {"chat": chat, "title": title, "busy": chat in busy, "pinned": False, "archived": False, "children_count": 0,
-                               "parent_chat": None, "created_by": "owner", "waiting": None, "approval_count": 0, "last_error": None,
-                               "created": meta.get("created") or (last or {}).get("time") or 0,
-                               "updated": (last or {}).get("time") or meta.get("created") or 0, "has_turns": last is not None,
+                rows.append({name: meta.get(name) for name in ("kind", "place", "thing", "unread", "model", "effort", "model_options")}
+                            | {"chat": chat, "title": title, "busy": chat in busy, "updated": (last or {}).get("time") or meta.get("created") or 0,
                                "preview": _on_one_line((last or {}).get("text"))[:120], **({} if match is None else {"match": match})})
         rows.sort(key=lambda row: (row["chat"] != MAIN, -row["updated"]))
         return rows

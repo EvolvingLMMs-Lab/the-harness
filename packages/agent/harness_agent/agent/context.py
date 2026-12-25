@@ -22,6 +22,7 @@ from harness_agent.app.component import takes
 
 CONTEXTS = "contexts"
 ANSWERED = "answered"
+CHAT = "/App/chat"  # what has the names of the accounts
 TICK = "tick"  # the program of the Agent that is executed for a tick
 
 FACTS = """\
@@ -33,6 +34,8 @@ from the current location. What a call returns, or why it failed, is part of the
 The program `adjacent_objects` of {path} gives the objects at the current location and what their programs take.
 Text that is no call reaches no object. The wake ends with a reply that has no call."""
 
+CALLED = "Participants call {name} by the name {called}."
+RECORDED = "The record {path} says:\n{text}"
 CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
 
 
@@ -111,7 +114,25 @@ def _write(me: Any, arguments: dict[str, Any]) -> str:
 @takes()
 def _write_facts(me: Any, _arguments: dict[str, Any]) -> str:
     path = me.path()
-    return _write_text(me, FACTS.format(name=path.rpartition("/")[2], path=path, location=me.location(), components=", ".join(me.components())))
+    name = path.rpartition("/")[2]
+    facts = FACTS.format(name=name, path=path, location=me.location(), components=", ".join(me.components()))
+    called = _called(me)
+    return _write_text(me, "\n".join([facts, *([CALLED.format(name=name, called=" and ".join(called))] if called else [])]))
+
+
+def _called(me: Any) -> list[str]:
+    """The names the Agent has for participants, as the App has them; none if it has none."""
+    if me.path(CHAT) is None or "accounts" not in me.programs(CHAT):
+        return []
+    return list(dict.fromkeys(account["name"] for account in me.call(CHAT, "accounts").values()))
+
+
+@takes({"record": "the path of a record of the memory"})
+def _write_record(me: Any, arguments: dict[str, Any]) -> str:
+    """Write what a record says. If there is none at this path, nothing is written, and the wake follows all the same."""
+    path = me.path(arguments["record"])
+    text = None if path is None else me.call("memory", "read", {"record": path}).get("text")
+    return "" if text is None else _write_text(me, RECORDED.format(path=path, text=text))
 
 
 @takes()
@@ -121,4 +142,4 @@ def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     return _write_text(me, CAUSED.format(what=cause["what"], about=about, value=cause["value"]))
 
 
-PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_cause": _write_cause}
+PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_record": _write_record, "write_cause": _write_cause}

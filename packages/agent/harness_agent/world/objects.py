@@ -987,6 +987,20 @@ class World:
             left = [] if self._own.next_arrival() is None else [self.time()]
             return min((*left, *(wait["time"] for _, wait in self._waiting() if wait["event"] == CLOCK_EVENT)), default=None)
 
+    def given_by(self, path: str, program: str, arguments: Mapping[str, Any] | None = None) -> Any:
+        """What a program of the object at a path gives, for the code outside that shows the world. Nothing is changed by it and nothing is
+        recorded, so for the world it was not executed: a program that would change anything is refused, and its permissions, which are
+        about objects that call, do not apply."""
+        obj = self.resolve(path)
+        if obj is None:
+            raise Refused("the top level has no programs")
+        tree = ExecutionTree(self, 0, reading=True)
+        with self._own.reading():
+            try:
+                return tree.execute(Startup(), obj, program, {} if arguments is None else arguments)
+            except Stopped as stopped:
+                raise tree.failure from stopped.__cause__
+
     def _waiting(self) -> Iterator[tuple[WorldObject, dict[str, Any]]]:
         """Every wait of every object."""
         for name, backend in self._backends():

@@ -257,8 +257,9 @@ class ExecutionTree:
     """The executions of one change: for a startup, an event or a step of one that goes on, with every execution it causes
     by calls. `inside` is how many executions the first is called by."""
 
-    def __init__(self, world: World, first: int, inside: int = 0) -> None:
+    def __init__(self, world: World, first: int, inside: int = 0, *, reading: bool = False) -> None:
         self._world = world
+        self._reading = reading  # nothing of it may change the world
         self._first = first
         self._depth = inside
         self._steps = 0
@@ -302,6 +303,8 @@ class ExecutionTree:
                 program = load_source(program, PARAMETERS, self._tick)
             else:
                 given = native_own(world, obj)
+            if self._reading:
+                given = ReadingOwn
             execution.result = copied(program(given(self, execution), copied(execution.arguments)))
             if execution.number not in self.unfinished:
                 execution.ended = world.time()
@@ -593,6 +596,24 @@ class SendingOwn(NativeOwn):
         """Have a value sent out of the world after all that the event or startup caused has taken effect, and
         not at all if it takes none. What becomes of it comes back as an external event."""
         self._tree.outgoing.append(outgoing_text(value))
+
+
+def _refused(name: str) -> Callable[..., Any]:
+    @_operation
+    @functools.wraps(getattr(SendingOwn, name))
+    def refused(self: ReadingOwn, *_values: Any, **_named: Any) -> Any:
+        raise Refused(f"{name!r} is not for a program that is only to read")
+
+    return refused
+
+
+class ReadingOwn(SendingOwn):
+    """What a program is given of which only what it gives is asked for (`World.given_by`)."""
+
+    __slots__ = ()
+
+    change, create, create_at_top_level, remove = map(_refused, ("change", "create", "create_at_top_level", "remove"))
+    wait, cancel_wait, move, go_on, send = map(_refused, ("wait", "cancel_wait", "move", "go_on", "send"))
 
 
 def native_own(world: World, obj: WorldObject) -> type[Own]:
