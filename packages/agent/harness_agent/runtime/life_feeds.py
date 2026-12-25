@@ -283,7 +283,7 @@ class LifeFeeds:
 
     def subscribe(self, does: Does, url: Any, *, title: Any = "", interval_seconds: Any = None, seed_existing: bool = True) -> dict[str, Any]:
         """Subscribe to what is at a URL, or to the feed that the page there names. What it has already is not new, unless
-        `seed_existing` is False: then it is not looked at now."""
+        `seed_existing` is False: then the loop looks at it after this, and all of it is new."""
         url, title = feeds._validate_url(url), str(title or "").strip()[:TITLE]
         interval = max(feeds.MIN_INTERVAL_SECONDS, float(interval_seconds or feeds.DEFAULT_INTERVAL_SECONDS))
         now, got, look = self._life.clock(), None, {"interval": interval}
@@ -309,9 +309,10 @@ class LifeFeeds:
             self._note(row, **({"interval": interval} if already else look | discovered))
             if got is not None and already is None:
                 self._occurs(row, got)
+            answer = {"subscribed": self._shown(self._find(source) or row)} | ({"already": True} if already else {}) | discovered
         finally:
             self._under_way.discard(path)
-        answer = {"subscribed": self._shown(self._find(source) or row)} | ({"already": True} if already else {}) | discovered
+            self._life._rearm_loop()  # it passed over this one meanwhile, and did not know its interval
         if got is not None and got.source_type == "html" and not already:
             answer["warning"] = feeds._HTML_FALLBACK_WARNING
         return answer
