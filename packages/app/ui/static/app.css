@@ -1456,12 +1456,12 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .ag-num, .ag-board .num { font-variant-numeric: tabular-nums; }
 .ag-calls li { padding: 2px 0; }
 .ag-calls .c-failed { margin-left: 8px; }
+.ag-calls pre { max-height: 180px; margin: 4px 0; padding: 8px 10px; overflow: auto; border-radius: var(--r-sm); background: var(--ar-surface); color: var(--ar-fg); font: 400 var(--fs-12)/1.5 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ag-board { width: 100%; border-collapse: collapse; font-size: var(--fs-13); }
 .ag-board th { padding: 4px 10px; text-align: left; font: 500 var(--fs-11) var(--ar-mono); color: var(--ar-dim); border-bottom: 1px solid var(--line-soft); }
 .ag-board td { padding: 6px 10px; vertical-align: baseline; border-bottom: 1px solid var(--line-soft); }
 .ag-board .num { text-align: right; white-space: nowrap; }
 .ag-board tr.on td { background: var(--ar-raise); }
-.ag-board .ev { margin-left: 6px; }
 .ag-tools { flex: none; padding: 10px 18px 0; }
 .ag-tools .field { width: 100%; height: var(--control-h, 28px); padding: 0 10px; border: 1px solid var(--ar-line); border-radius: var(--r-sm); background: var(--ar-bg); color: var(--ar-fg); font-size: var(--fs-13); }
 .ag-records { list-style: none; margin: 0; padding: 0; }
