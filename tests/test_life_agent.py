@@ -392,7 +392,7 @@ class DueTests(LifeWorldCase):
                     self.assertTrue(until(lambda: self.content(life, entry)["due"] == now[0]))
                     self.settled(life)
                     self.assertEqual(self.names(life, entry), ["due"])
-                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"entry": entry, "due": now[0]})
+                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"participant": self.content(life, entry)["creator"], "entry": entry, "due": now[0]})
                     causes = [event["value"]["object"]["path"] for tick in self.records(life, program="tick")[ticks:]
                               for event in tick.arguments["events"] if event["event"] == "signal"]
                     self.assertEqual(causes.count(f"{entry}/due"), 1)

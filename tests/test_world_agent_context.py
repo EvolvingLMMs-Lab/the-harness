@@ -395,6 +395,28 @@ class RelatedTests(ContextCase):
                 self.assertEqual((found["participant"], found["result"]["participants"]), (who, [who]))
                 self.assertNotIn("blue door", part(given, "What the program `read`"))
 
+    def test_what_was_recorded_here_is_there_whatever_was_recorded_since(self):
+        self.says("my birthday is in May", ADA, call("/Agent/memory", "create", text="the birthday of Ada is in May"))
+        for number in range(memory.FOUND + 5):
+            self.do("/Agent/memory", "create", text=f"other {number}")
+        self.assertNotIn("the birthday of Ada is in May", [one.get("text") for one in records_in(self.says("hello", BOB, call("/App/probe", "ok", n=1)))])
+        for given in (self.says("hello", ADA, call("/App/probe", "ok", n=1)), self.in_group("hi all")):
+            self.assertIn("the birthday of Ada is in May", [one.get("text") for one in records_in(given)])
+
+    def test_of_one_tick_it_is_the_record_of_the_node_that_handled_it(self):
+        self.add(leaf("fail", 1, happens("a")))
+        self.add(leaf("fail", 3, happens("c")))
+        self.add({"kind": "leaf", "condition": happens("c"), "action": {"kind": "nothing"}})
+        self.add({"kind": "Sequence", "condition": happens("b"), "children": [leaf("ok", 0), leaf("ok", 0) | {"action": {"kind": "call"} | call("/Agent", "write", text="x")}, leaf("ok", 2)]})
+        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
+        for kind in "abc":  # an action that fails and another node, two that are done, and one that fails and a node that does nothing
+            self.happen(kind)
+            self.settled()
+        self.assertEqual([one["result"] for one in self.happen("c").result["triggered"]], ["failure", "success"])
+        acted = [self.content(one["record"]) for one in self.do("/Agent/memory", "find", acted=True)["records"]]
+        self.assertEqual([(one["situation"]["items"][0]["what"], one["result"]["calls"][0]["arguments"], "executed" in one["result"]) for one in acted],
+                         [("external event probe/b", {"n": 2}, False), ("external event probe/a", {"n": 1}, True)])
+
     def test_a_clock_event_has_what_was_just_said(self):
         self.says("the blue door is mine", ADA, call("/App/probe", "ok", n=1))
         self.many_records(30, self.done(None, what=CLOCK_EVENT))
@@ -513,9 +535,11 @@ class RelatedTests(ContextCase):
             asked = []
             whole = memory.participant_of
             with mock.patch.object(memory, "participant_of", lambda me, path: asked.append(path) or whole(me, path)):
-                while not asked or "unasked" in self.content("/Agent/memory"):
+                left = []
+                for _ in range(4):
                     self.do("/Agent/memory", "create", text="next")
-                self.do("/Agent/memory", "create", text="next")
+                    left.append("unasked" in self.content("/Agent/memory"))
+        self.assertEqual(left, [True, True, False, False])
         self.assertEqual(sorted(asked), sorted({"/App/probe", CHAT, f"{CHAT}/1"}))
         self.assertEqual(len(self.do("/Agent/memory", "find", participant=ADA, limit=100)["records"]), 100)
 

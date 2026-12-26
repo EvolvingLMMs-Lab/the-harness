@@ -227,7 +227,8 @@ INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, progr
 
 def beginning(text: str | None = None, records: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     """What an Agent begins with. A `text` becomes a record of its memory, and the node there is at the beginning writes that record to the
-    context of each wake. The `records`, each with a `text` and a `time`, are what it had recorded before: no node writes them anywhere."""
+    context of each wake. The `records`, each with a `text` and a `time`, are what it had recorded before: of
+    these a node writes only what `write_records` finds, as of all others."""
     records = list(records)
     return ({FIRST_RECORD: text} if text else {}) | ({EARLIER_RECORDS: records} if records else {})
 

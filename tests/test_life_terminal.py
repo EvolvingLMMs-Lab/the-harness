@@ -78,12 +78,12 @@ class WorkspaceCase(TalkCase):
         return self.call(self.ada, path, "read", number=number)
 
     def contexts(self, happen):
-        """What the nodes wrote for the wakes that a message led to."""
+        """What the nodes wrote for the wakes that a message led to, without the records."""
         self.settled(self.ada)
         self.ada.given_ask.asked.clear()
         happen()
         self.settled(self.ada)
-        return [text for text in self.ada.given_ask.texts() if "external event chat/message" in text]
+        return [text for text in self.ada.given_ask.texts(records=False) if "external event chat/message" in text]
 
     def ticks(self):
         return [one for one in self.records(self.ada, program="tick") if one.path == "/Agent"]
@@ -237,7 +237,7 @@ class CommandsCase:
         self.ada.given_ask.asked.clear()
         self.executed(path, "echo hi")
         self.settled(self.ada)
-        [context] = [text for text in self.ada.given_ask.texts() if "external event terminal/ended" in text]
+        [context] = [text for text in self.ada.given_ask.texts(records=False) if "external event terminal/ended" in text]
         self.assertIn(f"about {path}, with the value", context)
         self.assertIn(f"The instructions of {path} itself:\n{self.call(self.ada, path, 'read')['instructions']}", context)
         self.assertEqual(context.count("Use tabs."), 1)
