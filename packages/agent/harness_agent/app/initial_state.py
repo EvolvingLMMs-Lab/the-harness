@@ -11,6 +11,7 @@ from harness_agent.app.component import NOBODY, Component, InitialAgent, having
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
 from harness_agent.app.moments import MOMENTS
+from harness_agent.app.participants import reading, receiving
 from harness_agent.app.calendar import CALENDAR
 from harness_agent.app.showcase import SHOWCASE
 from harness_agent.app.tasks import TASKS
@@ -21,6 +22,8 @@ APP = "App"
 AGENT = InitialAgent.name
 STORAGE = "app"  # what the storage of the components is attached to a world as
 AGENT_STORAGE = "agent"  # the storage of the top level that holds an `InitialAgent`
+
+READS = ("read", "read_one")  # the last part of the name of a function that is the program `read` of an object
 
 # The components of the App, in the order they are created. One is added by its file and a line here.
 COMPONENTS: tuple[Component, ...] = (
@@ -58,6 +61,9 @@ def natives(components: Iterable[Component | InitialAgent] = COMPONENTS) -> dict
         for name, function in component.natives.items():
             if not name.startswith(component.name + "."):
                 raise ValueError(f"the native program {name!r} is one of {component.name!r}, but is not named so")
+            if isinstance(component, Component):
+                what = name.rpartition(".")[2]
+                function = receiving(function) if name == f"{component.name}.{component.receive}" else reading(function, name in component.brought_in) if what in READS else function
             found[name] = function
     return found
 

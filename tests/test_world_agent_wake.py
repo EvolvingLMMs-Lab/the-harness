@@ -114,8 +114,9 @@ class ContextTests(WakeCase):
         self.settled()
         [given] = self.stand_in.asked
         self.assertEqual({entry["from"] for entry in given}, {"node"})
-        self.assertNotIn("the first", str(given))
-        self.assertNotIn("test:ada", str(given))
+        others = [entry for entry in given if not entry["text"].startswith("The memory contains ")]  # which has what was recorded of the first
+        self.assertNotIn("the first", str(others))
+        self.assertNotIn("test:ada", str(others))
 
     def test_a_node_writes_and_then_wakes(self):
         self.add({"kind": "leaf", "condition": happens("a"), "action": {"kind": "wake", "before": [call("/Agent", "write", text="The current location is Terminal.")]}},
@@ -208,8 +209,8 @@ class CallTests(WakeCase):
             ("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
             ("/Agent", "trigger"), ("/Agent/blackboard", "read"), ("/Agent/memory", "record"), (FIRST + "/1", "trigger"),
             ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_programs"), ("/Agent/blackboard", "read"), ("/Agent", "write_container"),
-            ("/Agent/blackboard", "read"), ("/Agent", "write_records"), ("/Agent/blackboard", "read"), ("/Agent/memory", "find"), ("/Agent/memory/1", "read"),
-            ("/Agent", "write_wakes"), ("/Agent/blackboard", "read"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "wake"),
+            ("/Agent/blackboard", "read"), ("/Agent", "write_records"), ("/Agent/blackboard", "read"), *[("/Agent/memory", "find")] * 4,
+            ("/Agent", "write_wakes"), ("/Agent/blackboard", "read"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "conclude"), ("/Agent/memory/1", "complete"), ("/Agent", "wake"),
             ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), (FIRST + "/1", "read"), (FIRST, "insert"),
             (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete"), ("/Agent/memory", "record"), ("/Agent/memory/1", "read")])
         self.assertEqual(self.sent, [])
@@ -342,6 +343,7 @@ class TogetherTests(WakeCase):
         self.assertEqual([entry["text"].splitlines()[0] for entry in two], [
             "This is a wake of the object Agent, whose path is /Agent, in a world of objects. Its current location is /a/b/c/d/e/f/g/h/i/j/k.",
             context.PROGRAMS_THERE.splitlines()[0], "What the program `read` of /App/chat/test:bob gives, which contains /App/chat/test:bob/1:",
+            "The memory contains 2 records. 0 of them are written here, and the program `find` of /Agent/memory gives the others.",
             "Other wakes of /Agent that are still in progress as this is written:", cause_in(two).splitlines()[0]])
         [_, goes_on] = part(two, "Other wakes").splitlines()
         self.assertTrue(goes_on.startswith(begun) and goes_on.endswith(", caused by: external event chat/message, about /App/chat/test:ada/1"), goes_on)
@@ -623,7 +625,8 @@ class MemoryTests(WakeCase):
                           call("/Agent/memory", "find", text="coffee"), call("/Agent/memory", "read", record="/Agent/memory/2"), call("/Agent/memory", "read", record="/App"))
         made, found, none, read, wrong = wake.calls
         record = {"text": "Ada likes tea", "time": 1_000_000.0}
-        self.assertEqual((made["result"], found["result"]), ("/Agent/memory/2", {"records": [{"record": "/Agent/memory/2"} | record], "before": None}))
+        about = {"about": ["/App/chat/test:ada/1"]}
+        self.assertEqual((made["result"], found["result"]), ("/Agent/memory/2", {"records": [{"record": "/Agent/memory/2"} | record | about], "before": None}))
         self.assertEqual((none["result"]["records"], read["result"], "failed" in wrong), ([], record, True))
         self.assertEqual(wake.changed, ["/Agent/memory", "/Agent/memory/2"])
 

@@ -306,4 +306,4 @@ TERMINAL = Component(NAME, _terminal, "receive", {
     "terminal.workspace.read": _read_workspace,
     "terminal.workspace.describe": _describe,
     "terminal.workspace.receive": _receive_from_terminal,
-})
+}, brought_in=("terminal.workspace.read",))

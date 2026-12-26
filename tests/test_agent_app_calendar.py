@@ -240,7 +240,7 @@ class ParticipantTests(CalendarCase):
         self.comes(CREATE, {"text": "lunch", "time": day(1), "repeat": "daily"})
         path = f"{CALENDAR}/2"
         self.assertEqual(self.steps(before), [("/App", "receive"), (CALENDAR, "receive"), (CALENDAR, "create"), (path, "plan")])
-        self.assertEqual(self.entry(path), {"text": "lunch", "time": day(1), "repeat": "daily", "creator": ADA, "created": NINE - 100,
+        self.assertEqual(self.entry(path), {"participant": ADA, "text": "lunch", "time": day(1), "repeat": "daily", "creator": ADA, "created": NINE - 100,
                                             "state": "planned", "due": None, "next": day(1)})
         self.assertEqual(self.w.earliest_awaited_time(), NINE)
         self.comes(CHANGE, {"time": NINE - 10}, path)

@@ -12,7 +12,8 @@ what was written until then (`take`), so that what one node writes is there when
 `drop` ends a context, and what was written in a tick.
 
 What a node can write besides what the objects have is in the field `ticks`, by the number of the tick, for as long: the `event`, all that the
-App gave of the external event; the calls that each of the `wakes` in progress had made (`AgentExecutions._calls`); and what was `read` for this
+App gave of the external event; the `participant` that the cause is of; what `came`, of each thing what the App gave and what the object gave, which goes
+into the record of the trigger when the wake begins; the `records` that were written; the calls that each of the `wakes` in progress had made (`AgentExecutions._calls`); and what was `read` for this
 context, by the path of the object, with whether its instructions were in it. None of it is on the blackboard, so no condition judges it.
 
 All that is always written, whatever happened, is text in this file, and is only what is so."""
@@ -51,7 +52,7 @@ RECORDED = "The record {path} says:\n{text}"
 TRIGGERED = "The record {path} of a trigger:\n{record}"
 PROGRAMS_THERE = "Programs of objects, by the paths of these, with what they take. What was said of one is not said again where another object has the same:\n{programs}"
 CONTAINER = "What the program `read` of {path} gives, which contains {object}:\n{found}"
-RELATED = "Records of the memory about {about}, the latest first:\n{records}"
+RELATED = "The memory contains {count} records. {written} of them are written here, and the program `find` of {path} gives the others.{records}"
 GO_ON = "Other wakes of {path} that are still in progress as this is written:\n{wakes}"
 GOES_ON = "- begun at {clock}, caused by: {what}{about}"
 CALLS = "  its calls until now: {calls}"
@@ -169,6 +170,7 @@ def _write_record(me: Any, arguments: dict[str, Any]) -> str:
     if path is None:
         return ""
     record = me.call("memory", "read", {"record": path})
+    me.change(of_tick(me.content(), only_in(me, me.id(), TICK), records=[*_of_this_tick(me).get("records", []), path]))
     if "text" in record:
         return _write_text(me, RECORDED.format(path=path, text=record["text"]))
     return _write_text(me, TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
@@ -243,25 +245,34 @@ def _about_this(me: Any) -> dict[str, Any]:
     return {"objects": list(dict.fromkeys([cause["object"], *_of_this_tick(me).get("read", {})]))}
 
 
-@takes()
-def _write_records(me: Any, _arguments: dict[str, Any]) -> str:
-    """Write the last records about what this tick is about (`_about_this`), as `find` of the memory gives them. Those of triggers that are not over are left
-    out: this one, and those of the wakes in progress, which `write_wakes` writes. If there are none, nothing is written.
+@takes(optional={"objects": "a list of paths: only the records about these objects", "participant": "only the records about this participant; with `objects`, about either"})
+def _write_records(me: Any, arguments: dict[str, Any]) -> str:
+    """Write records of the memory, the latest first, each once, how many there are in all, and what gives the others. Those of triggers are only those
+    in which something was done (`acted` of the memory). A node that is given `objects` or a `participant` has the last ones about these written. Else they
+    are what these five finds give, each as many as `find` gives if it is not told how many:
+    - with a text, about this tick (`_about_this`) or its participant;
+    - of triggers, about this tick;
+    - of triggers, about the same participant, but not about this tick;
+    - with a text, about neither, so whatever the Agent recorded last;
+    - of triggers, about neither, so whatever it did last.
 
-    CHOICE, REPLACEABLE: which records these are (`memory.is_about`), and that there are as many as `find` gives if it is not told how many."""
-    about = _about_this(me)
-    asked = about | {"also": [one["record"] for one in _in_progress(me, about) if one["about_this"]]}
-    found: list[dict[str, Any]] = []
-    while len(found) < memory.FOUND:
-        page = me.call("memory", "find", asked)
-        found += [one for one in page["records"] if "text" in one or one["result"] is not None]
-        if page["before"] is None:
-            break
-        asked = asked | {"before": page["before"]}
-    if not found:
-        return ""
-    records = "\n".join(map(_json, found[:memory.FOUND]))
-    return _write_text(me, RELATED.format(about=", ".join(about.get("objects") or [about["cause"]]), records=_cut(records)))
+    CHOICE, REPLACEABLE: that it is these. A record does not have to be about the same conversation: it is the Agent that goes on from one to the next."""
+    number, path = only_in(me, me.id(), TICK), f"{me.path()}/{memory.NAME}"
+    texts, triggers = {"kind": memory.TEXT}, {"kind": memory.OF_TRIGGER, "acted": True}
+    if arguments:
+        finds = [texts | arguments, triggers | arguments]
+    else:
+        about, of = _about_this(me), _of_this_tick(me).get("participant")
+        either = about | ({} if of is None else {"participant": of})
+        also = {"also": [one["record"] for one in _in_progress(me, about) if one["about_this"]]}
+        finds = [texts | either | also, triggers | about, *([] if of is None else [triggers | {"participant": of, "without": about}]),
+                 texts | {"without": either} | also, triggers | {"without": either}]
+    before = _of_this_tick(me).get("records", [])
+    found = {one["record"]: one for asked in finds for one in me.call(memory.NAME, "find", asked)["records"] if one["record"] not in before}
+    latest = sorted(found, key=lambda one: int(one.rpartition("/")[2]), reverse=True)
+    me.change(of_tick(me.content(), number, records=[*before, *latest]))
+    lines = _cut("\n".join(_json(found[one]) for one in latest))
+    return _write_text(me, RELATED.format(path=path, count=len(me.components(memory.NAME)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
 
 
 @takes()
@@ -280,14 +291,15 @@ def _write_wakes(me: Any, _arguments: dict[str, Any]) -> str:
 
 def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
     """The other wakes that go on: when each began, its `cause`, the path of its `record`, the `calls` it has made, and whether it is `about_this`."""
-    found, calls = [], _of_this_tick(me).get("wakes", {})
+    found, calls, scope = [], _of_this_tick(me).get("wakes", {}), memory.Scope(tuple(about.get("objects", ())), None, about.get("cause"))
     for number in sorted(map(int, me.content()[CONTEXTS])):  # there is one of each wake until it has ended, and that of this tick
         [begun] = me.executions(after=number - 1, limit=1)
         if begun["program"] == WAKE:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
             cause = situation.cause(me.call("memory", "read", {"record": record})["situation"])
+            about_made = memory.about_of({"tick": 0, "cause": cause, "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
             found.append({"time": begun["time"], "cause": cause, "record": record, "calls": made,
-                          "about_this": memory.is_about({"cause": cause, "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, **about)})
+                          "about_this": memory.is_about(about_made, scope)})
     return found
 
 
@@ -295,18 +307,28 @@ def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
 def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     """Write what caused the tick: all that the App gave of it if it was an external event, what the object it is about gives by its program `read`, and
     the instructions that come with that object (`_instructions`). An object that gives nothing, or is gone, adds nothing."""
-    cause = _cause(me)
-    object = cause["object"]
-    texts = [CAUSED.format(what=cause["what"], about=_about(cause), value=cause["value"])]
-    event = (_of_this_tick(me).get("event") or {}) if cause["what"].startswith(situation.EXTERNAL) else {}
+    return _write_text(me, _what_came(me, _cause(me)))
+
+
+def _what_came(me: Any, item: dict[str, Any]) -> str:
+    """The text about an item of the blackboard that came in this tick. What was read for it is kept, for the record of the trigger."""
+    object, came = item["object"], {"object": item["object"]}
+    texts = [CAUSED.format(what=item["what"], about=_about(item), value=item["value"])]
+    event = (_of_this_tick(me).get("event") or {}) if item["what"].startswith(situation.EXTERNAL) else {}
     if event:
+        came["event"] = event
         texts.append(HAPPENED.format(event=_json(_cut(event))))
     if object is not None and (path := me.path(object)) is not None:
         asked = event.get("read", {})
         if (found := me.reads(path, "read", asked)) is not None:
+            came["read"] = shown(found)
             texts.append(READ.format(path=path, asked=f" with {_json(asked)}" if asked else "", found=_read(me, path, found)))
         texts += _instructions(me, object, {path for path, instructed in _of_this_tick(me).get("read", {}).items() if instructed})
-    return _write_text(me, "\n".join(texts))
+    if len(came) > 1:
+        each = {one["object"]: one for one in _of_this_tick(me).get("came", [])}
+        each[object] = each.get(object, {}) | came  # an object can come by the event and by its signal
+        me.change(of_tick(me.content(), only_in(me, me.id(), TICK), came=list(each.values())))
+    return "\n".join(texts)
 
 
 def _about(cause: dict[str, Any]) -> str:

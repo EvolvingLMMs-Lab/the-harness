@@ -21,7 +21,9 @@ from harness_agent.agent.adjacent import LISTED
 from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
+from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
+from harness_agent.world.programs import shortened
 
 START = "start"
 RENEW = "renew"
@@ -91,8 +93,11 @@ def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Measure, and write all of it to the blackboard: all that
     `came` and led to the tick, the clock, the remaining quota, the strongest signal at the current location, and the `signals` that are asked
     for by the paths of their objects, those of them that are received there. Gives what is on the blackboard. The calls that each of the `wakes`
-    in progress has made so far are kept beside it, for what is written to a context."""
-    me.change(context.of_tick(me.content(), only_in(me, me.id(), TICK), wakes=arguments.get("wakes", {})))
+    in progress has made so far, and the participant that the cause is of, are kept beside it, for what is written to a context and to the records."""
+    number, caused = only_in(me, me.id(), TICK), situation.caused(arguments["came"])
+    event = me.content().get(TICKS, {}).get(str(number), {}).get("event") or {}
+    of = event.get("participant") or _participant(me, arguments["came"][caused]["object"])
+    me.change(context.of_tick(me.content(), number, wakes=arguments.get("wakes", {}), participant=of))
     items = [*arguments["came"], situation.item(situation.CLOCK, me.time())]
     if (left := me.remaining()) is not None:
         items.append(situation.item(situation.QUOTA, left))
@@ -102,9 +107,14 @@ def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     for path in arguments["signals"]:
         if me.path(path) is not None and (strength := me.received(path, here)) > 0:
             items.append(situation.item(situation.RECEIVED, strength, path))
-    found = {"items": items, "cause": situation.caused(arguments["came"])}
+    found = {"items": items, "cause": caused}
     me.call(blackboard.NAME, "write", found)
     return found
+
+
+def _participant(me: Any, path: str | None) -> dict[str, str] | None:
+    """The participant that an object is of. Only what is in the App is of one."""
+    return participant_of(me, path) if path is not None and path.startswith(memory.APP) else None
 
 
 def _strongest(me: Any) -> dict[str, Any] | None:
@@ -121,7 +131,8 @@ def _strongest(me: Any) -> dict[str, Any] | None:
 def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """A `node` is triggered: it is recorded, and its thresholds change. Gives the path of the `record`, and the `condition` as it was."""
     tick = only_in(me, me.id(), TICK)
-    record = me.call(memory.NAME, "record", {"node": arguments["node"], "tick": tick, "situation": me.call(blackboard.NAME, "read")})
+    record = me.call(memory.NAME, "record", {"node": arguments["node"], "tick": tick, "situation": me.call(blackboard.NAME, "read"),
+                                             "participant": me.content().get(TICKS, {}).get(str(tick), {}).get("participant")})
     return {"record": record, "condition": me.call(arguments["node"], "trigger", {"record": record})}
 
 
@@ -130,8 +141,14 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     (`behavior_tree`), or if it names a node as `again`, that one has the given `condition` from now on; with `settled` it is judged whether
     the model was due to be woken, and the thresholds of the `node` that woke it change; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
-    All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None."""
+    All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None.
+
+    Without a `result` nothing is over: a wake is about to begin, and what the node read for its context of what came goes into the record."""
     number = only_in(me, me.id(), TICK, WAKE)
+    if "result" not in arguments:
+        if came := me.content().get(TICKS, {}).get(str(number), {}).get("came"):
+            me.call(arguments["record"], "complete", {"came": shortened(came)})
+        return None
     result, grown = arguments["result"], None
     if arguments.get("grown") is not None:
         grown = _again(me, **arguments["grown"]) if "again" in arguments["grown"] else me.call(behavior_tree.NAME, "grow", arguments["grown"])
@@ -141,6 +158,10 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         due = arguments["changed"] or grown is not None
         me.call(arguments["node"], "settle", {"due": due})
         result = result | {"due": due}
+    changed = dict.fromkeys(path for one in result.get("changed_by", ()) for how in memory.CHANGES for path in one.get(how, ()))
+    participants = [of for path in changed if (of := _participant(me, path)) is not None]
+    if participants:
+        result = result | {"participants": [one for place, one in enumerate(participants) if one not in participants[:place]]}
     me.call(arguments["record"], "complete", {"result": result})
     me.call(memory.NAME, "record", {"completed": arguments["record"]})
     if str(number) in me.content()[CONTEXTS] and me.execution()["cause"]["program"] == WAKE:

@@ -20,6 +20,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, InitialAgent, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
+from harness_agent.app.participants import ONLY
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, Refused, WorldError, open_world
 from test_world_objects import WorldCase, everything, execute
@@ -89,7 +90,8 @@ class AppCase(WorldCase):
         return [name for name, _ in self.w.components(path and self.w.resolve(path))]
 
     def steps(self, after=0):
-        return [(record.path, record.program) for record in self.w.executions(after)]
+        """What was executed, without what only asked of which participant an object is (`participants`)."""
+        return [(record.path, record.program) for record in self.w.executions(after) if record.arguments != {ONLY: True}]
 
     def last(self):
         return max((record.number for record in self.w.executions()), default=0)

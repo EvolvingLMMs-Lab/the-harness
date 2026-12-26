@@ -241,6 +241,7 @@ class AgentExecutions:
         """Begin a wake for a node. Gives its number once the model has begun."""
         for call in node.action["before"]:
             self._call_once(tick, call)
+        tick.execution.call(".", CONCLUDE, {"record": trigger["record"]})  # before the model begins: it is there however the wake ends
         wake = self._beginning = Wake(tick, node.path, trigger["record"], trigger["condition"])
         try:
             tick.execution.call(".", WAKE, {"node": node.path, "record": wake.record, "condition": wake.condition})
