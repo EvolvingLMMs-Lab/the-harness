@@ -172,17 +172,21 @@ def main(arguments=None) -> int:
               f"uv tool upgrade {PACKAGE}).", file=sys.stderr)
         return 1
     before = current()
+    from .interpreter import python_launch
+
     command = [sys.executable, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", PACKAGE]
     print("+ " + " ".join(command[2:]), flush=True)
-    if subprocess.run(command).returncode != 0:
+    command, env = python_launch(command)
+    if subprocess.run(command, env=env).returncode != 0:
         return 1
     # The new version's own process: it knows which package versions work with it.
     from .core.procs import hidden_window_kwargs
 
-    after = subprocess.run([sys.executable, "-c", "import harness; print(harness.__version__)"], capture_output=True,
-                           text=True, **hidden_window_kwargs()).stdout.strip() or before
+    command, env = python_launch([sys.executable, "-c", "import harness; print(harness.__version__)"])
+    after = subprocess.run(command, env=env, capture_output=True, text=True, **hidden_window_kwargs()).stdout.strip() or before
     print("+ the-harness install --update", flush=True)
-    packages = subprocess.run([sys.executable, "-m", "harness", "install", "--update"]).returncode
+    command, env = python_launch([sys.executable, "-m", "harness", "install", "--update"])
+    packages = subprocess.run(command, env=env).returncode
     try:
         _cache_path().unlink()
     except OSError:

@@ -29,6 +29,11 @@ class WorkspaceTests(unittest.TestCase):
         self.addCleanup(self.worker.close)
         self.observation = self.worker.reset("free", 0)
 
+    def end(self, server, app):
+        for conversation in server.conversations.values():
+            conversation.close()
+        app.close()  # it waits for those that were told to end
+
     def operate(self, **command):
         return self.worker._call_tick(self.observation.episode_id, self.worker._cursor.step, command)["result"]
 
@@ -252,9 +257,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIsNotNone(result["exit_code"])
 
             finally:
-                for conversation in server.conversations.values():
-                    conversation.close()
-                app.close()
+                self.end(server, app)
                 server.server_close()
 
     def test_workspace_task_runs_without_reflex_or_purpose_ceremony(self):
@@ -297,9 +300,7 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("set_reflex(", seen_systems[0])
                 self.assertIn("until(", seen_systems[0])
             finally:
-                for conversation in server.conversations.values():
-                    conversation.close()
-                app.close()
+                self.end(server, app)
                 # All of it is over then, not only told to end.
                 self.assertEqual((conversation.status, app.workspaces.of(run)), ("FINISHED", None))
                 self.assertIsNotNone(conversation.kernel.process.poll())

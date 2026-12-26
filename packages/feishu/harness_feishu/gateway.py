@@ -9,6 +9,8 @@ import re
 import sys
 import threading
 
+import harness  # noqa: F401 - first, as in every module that python_launch starts (harness/interpreter.py)
+
 from .transport import DOMAINS
 
 

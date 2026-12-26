@@ -131,12 +131,13 @@ class SpaceEnvironment:
         command = [python or sys.executable, "-m", "harness.space.translate", "--worker", endpoint,
                    "--listen", "ws://127.0.0.1:0", "--startup-from-stdin"]
         from harness.core.procs import ProcessTree
+        from harness.interpreter import python_launch
         from harness.paths import python_path
 
         # The worker's Python imports the core (and its SDK) as a worker does (paths.import_roots).
-        child, child_tree = ProcessTree.start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                              env={**os.environ, "PYTHONIOENCODING": "utf-8",
-                                                   "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))})
+        command, env = python_launch(command, {**os.environ, "PYTHONIOENCODING": "utf-8",
+                                               "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))})
+        child, child_tree = ProcessTree.start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         startup = {"owner": key.identity, "tokens": {kernel_token: "kernel"}, "timeout": timeout,
                    **({"episode": episode} if episode else {}),
                    **({"approval_key": approval_key} if approval_key else {}),

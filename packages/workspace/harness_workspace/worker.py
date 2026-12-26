@@ -8,7 +8,6 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -16,7 +15,7 @@ import uuid
 
 from harness.sdk import (
     BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, Utf8Output, WORKER_METHODS,
-    hidden_window_kwargs, noninteractive_environment, other_encoding, ssh as harness_ssh,
+    hidden_window_kwargs, noninteractive_environment, other_encoding, script_python, ssh as harness_ssh,
 )
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -370,7 +369,7 @@ class Process:
             if shutil.which(argv[0], path=next((v for k, v in environment.items() if k.upper() == "PATH"), None)) is None \
                     and not Path(cwd, argv[0]).is_file():
                 raise FileNotFoundError(f"there is no program {argv[0]!r}")
-            argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("utf8_console.py")), *argv]
+            argv = [script_python(), "-I", "-S", str(Path(__file__).with_name("utf8_console.py")), *argv]
             # Python asks the system for the encoding of a pipe, not the console.
             environment = {"PYTHONIOENCODING": "utf-8", **environment}
         self._text = Utf8Output(other_encoding(environment))

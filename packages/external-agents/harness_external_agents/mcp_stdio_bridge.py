@@ -1,7 +1,7 @@
 """Minimal stdio MCP (2025-11-25) bridge subprocess forwarding `tools/list` and `tools/call`
 to an authenticated loopback `HostToolServer`.
 
-Invoked directly by path (`[sys.executable, ".../mcp_stdio_bridge.py"]`) so it works across
+Invoked directly by path (`[script_python(), ".../mcp_stdio_bridge.py"]`) so it works across
 editable checkouts, installed wheels, and isolated package directories with zero extra
 PYTHONPATH setup. Standard library only.
 """

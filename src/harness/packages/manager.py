@@ -611,15 +611,19 @@ class Packages:
         """Each skill's pip requirements, in its own .deps folder (on the kernel's path)."""
         import subprocess
 
+        from ..interpreter import python_launch
+
         for path in sorted(Path(folder).glob("skills/*/skill.toml")):
             wanted = list(state._toml(path).get("requirements", []))
             if not wanted or (path.parent / ".deps").is_dir():
                 continue
             log(f"{path.parent.name}: installing {', '.join(wanted)}")
             interpreter = python() if callable(python) else python
-            result = subprocess.run([interpreter or sys.executable, "-X", "utf8", "-m", "pip", "install", "--quiet",
-                                     "--disable-pip-version-check", "--target", str(path.parent / ".deps"), *wanted],
-                                    capture_output=True, encoding="utf-8", errors="replace", timeout=1800,
+            command, env = python_launch([
+                interpreter or sys.executable, "-X", "utf8", "-m", "pip", "install", "--quiet",
+                "--disable-pip-version-check", "--target", str(path.parent / ".deps"), *wanted])
+            result = subprocess.run(command, env=env, capture_output=True, encoding="utf-8", errors="replace",
+                                    timeout=1800,
                                     **hidden_window_kwargs())
             if result.returncode:
                 shutil.rmtree(path.parent / ".deps", ignore_errors=True)

@@ -435,9 +435,11 @@ class Commands:
         """/doctor: the-harness doctor, here."""
         async def check():
             from ..core.procs import hidden_window_kwargs
+            from ..interpreter import python_launch
 
+            command, env = python_launch([sys.executable, "-m", "harness", "doctor"])
             done = await self._request(lambda: subprocess.run(
-                [sys.executable, "-m", "harness", "doctor"], capture_output=True, encoding="utf-8", errors="replace",
+                command, env=env, capture_output=True, encoding="utf-8", errors="replace",
                 stdin=subprocess.DEVNULL, timeout=300, **hidden_window_kwargs()))
             text = (done.stdout + done.stderr).strip() or "the-harness doctor said nothing"
             self._print(Text(text), Text("" if done.returncode == 0 else f"(the-harness doctor ended with {done.returncode})",

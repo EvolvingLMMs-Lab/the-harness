@@ -43,7 +43,7 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 import weakref
 
-from harness.sdk import ProcessTree
+from harness.sdk import ProcessTree, python_launch
 
 MAX_SERVICES = 8
 MAX_LOG_LINES = 200
@@ -348,8 +348,9 @@ class ManagedPreviewService:
         self._spawn(env)
 
     def _spawn(self, env: dict[str, str]) -> None:
+        command, env = python_launch(self.resolved_argv, env)
         self._proc, self._tree = ProcessTree.start(
-            self.resolved_argv, cwd=str(self.cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+            command, cwd=str(self.cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
         threading.Thread(target=self._drain_output, name=f"preview-log-{self.id}", daemon=True).start()
 
     def _drain_output(self) -> None:
