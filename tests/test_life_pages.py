@@ -169,7 +169,7 @@ class BeginningTests(AgentCase):
         self.assertNotIn("first_record", self.content(life, "/Agent"))
         context = self.said_to(life)
         self.assertEqual({entry["from"] for entry in context}, {"node"})
-        self.assertEqual(context[0]["text"], f"The record /Agent/memory/1 says:\n{self.TEXT}")
+        self.assertEqual(context[1]["text"], f"The record /Agent/memory/1 says:\n{self.TEXT}")
         written = {one.result for name in ("write_facts", "write_record", *STEPS, "write_cause") for one in self.records(life, program=name)}
         self.assertLessEqual({shortened(entry["text"]) for entry in context}, written)
 
