@@ -8,7 +8,7 @@ from .. import workspaces
 
 TERMINAL = "/App/terminal"
 EXECUTE = "execute"
-ONCE, REFUSE, ALLOW, WITHDRAW, CONSENTING = "allow once", "refuse", "allow", "withdraw", "consenting"
+ONCE, REFUSE, ALLOW, WITHDRAW, CONSENTING, CHOOSE = "allow once", "refuse", "allow", "withdraw", "consenting", "choose"
 ME = {"platform": "harness", "account": "@user"}
 # What an answer of the box is besides one of these.
 ALWAYS, LATER, BACK = "always", "later", "back"
@@ -28,7 +28,7 @@ def key(one: dict) -> tuple:
 
 def unanswered(found: dict) -> list[dict]:
     """The requests that wait, but for those that were answered while the agent is stopped."""
-    held = [(one["object"], one["content"].get("request")) for one in found.get("held") or () if one["kind"] in (ONCE, REFUSE, ALLOW)]
+    held = [(one["object"], one["content"].get("request")) for one in found.get("held") or () if one["kind"] in (ONCE, REFUSE, ALLOW, CHOOSE)]
     return [one for one in found.get("requests") or () if key(one) not in held]
 
 
@@ -73,6 +73,8 @@ def by_text(one: dict, agent: str) -> str:
 
 def command_text(one: dict) -> str:
     """The whole command, its first line after the prompt and the others under it."""
+    if "options" in one:  # the model asks for a permission itself
+        return "\n  ".join(["Permission  " + exact(one["arguments"]["command"]).replace("\n", "\n  "), *map(exact, one["arguments"]["paths"])])
     return "$ " + exact(one["arguments"]["command"]).replace("\n", "\n  ")
 
 
@@ -105,5 +107,5 @@ def reason(text) -> str:
 
 def lines(record: dict) -> list:
     """One that was answered, as (text, style) lines."""
-    refused = record["state"] == "refused"
-    return [(f"{'⊘ refused' if refused else '✓ allowed'}  {command_text(record)}  · {where_text(record.get('where'))}", "yellow" if refused else "green")]
+    refused = record["state"] != "allowed"
+    return [(f"{'⊘ ' + record['state'] if refused else '✓ allowed'}  {command_text(record)}  · {where_text(record.get('where'))}", "yellow" if refused else "green")]

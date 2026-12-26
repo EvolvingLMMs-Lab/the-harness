@@ -15,6 +15,7 @@ workspace. The kinds, each with its content:
   is to be asked first.
 - `ALLOW_ONCE`, `{"request": number}`: the object does once what was asked for, and its permissions stay.
 - `REFUSE`, `{"request": number}`: it is not done.
+- `CHOOSE`, `{"request": number, "option": id}`: of a request that has `options`, one of these is chosen. No other kind answers such a one.
 - `CONSENTING`, `{"add": [participant, ...], "remove": [participant, ...]}`: whose consent counts. One always stays.
 - `ADMIT` and `ADMISSION` are for who may come in by a platform. No object takes them yet.
 
@@ -25,6 +26,12 @@ An object whose program nobody may call can have one, `request`, that every obje
 and returns at once: the `number` of the request, the `program` and the `arguments`, `where` that would be done, `by` whom it was asked and when,
 `time`, and its `state`. One that is `WAITING` stays until a participant answers it, however long that is. Then it has who did, `answered_by`, and
 when, `answered`, and of one that was allowed the `result` of the program. The last `ANSWERED` of those that are answered stay.
+
+A model that does something by tools of its own, as an external agent does, can ask for a permission itself. That is written among the `requests` too, by
+the program `ASK`, which only a wake of the Agent calls and no model: what it is about is in the `arguments`, with the `options` that the model gives, each
+`{"optionId", "name", "kind"}`. The wake waits for the answer, which has the `option` that was chosen, and it is `ALLOWED` or `REFUSED` by the kind of
+that. One that nobody answered in time is `UNANSWERED`, and one whose wake was over before is `CANCELLED` (`ASK_NO_MORE`). The object executes nothing for it, and
+that it was answered is told to nobody: whoever asked has the answer.
 
 CHOICES, REPLACEABLE: which programs a participant can decide on (`Component.open`): those that the components of the App and the workspaces have for
 other objects, and not those of what these contain. So whoever takes from the Agent the program `read` of the chat does not keep it from reading a
@@ -44,10 +51,11 @@ ALLOW = "allow"
 WITHDRAW = "withdraw"
 ALLOW_ONCE = "allow once"
 REFUSE = "refuse"
+CHOOSE = "choose"
 CONSENTING = "consenting"  # the kind of the event, and the field of the content
 ADMIT = "admit"
 ADMISSION = "admission"
-CONSENTS = (ALLOW, WITHDRAW, ALLOW_ONCE, REFUSE, CONSENTING, ADMIT, ADMISSION)
+CONSENTS = (ALLOW, WITHDRAW, ALLOW_ONCE, REFUSE, CHOOSE, CONSENTING, ADMIT, ADMISSION)
 
 # No participant brings this about: an object of a world that began with an earlier version gets what one has now (`renewed`). The content is
 # `{"consenting": [participant, ...]}` with what the component needs besides. With `"told": true` it is told to the others.
@@ -60,11 +68,15 @@ DECIDED = "decided"
 PERMIT = "permit"  # the program that changes the permissions
 CONSENT = "consent"  # the program that answers a request
 REQUEST = "request"  # the program that writes one down
-_TAKES = {PERMIT: (ALLOW, WITHDRAW, CONSENTING, DECIDED), CONSENT: (ALLOW_ONCE, REFUSE)}
+ASK = "model_asks"  # that writes down what a model asks itself
+ASK_NO_MORE = "model_asks_no_more"  # and says that it waits for no answer any more
+_TAKES = {PERMIT: (ALLOW, WITHDRAW, CONSENTING, DECIDED), CONSENT: (ALLOW_ONCE, REFUSE, CHOOSE)}
 
 WAITING = "waiting"
 ALLOWED = "allowed"
 REFUSED = "refused"
+UNANSWERED = "unanswered"
+CANCELLED = "cancelled"
 ANSWERED = 50  # requests that are kept after they were answered
 
 AGENT = f"/{InitialAgent.name}"
@@ -87,10 +99,19 @@ def consented(content: dict[str, Any], name: str, container: str, consenting: It
 
 
 def requested(content: dict[str, Any], name: str, container: str) -> dict[str, Any]:
-    """The same with the two programs for requests."""
+    """The same with the programs for requests. `ASK` and `ASK_NO_MORE` look themselves at who calls (`by_a_wake`): the Agent can have no id yet."""
     return content | {"requests": [], "last_request": 0,
-                      "programs": content["programs"] | {program: native(f"{name}.{program}") for program in (REQUEST, CONSENT)},
-                      "permissions": content["permissions"] | {REQUEST: ANYONE, CONSENT: closed(container)}}
+                      "programs": content["programs"] | {program: native(f"{name}.{program}") for program in (REQUEST, CONSENT, ASK, ASK_NO_MORE)},
+                      "permissions": content["permissions"] | {REQUEST: ANYONE, CONSENT: closed(container), ASK: ANYONE, ASK_NO_MORE: ANYONE}}
+
+
+def by_a_wake(me: Any) -> int:
+    """Refuse whoever calls but a wake of the Agent. Gives the number of its execution. That it was not the model which asked for the call is seen to where
+    the calls of the model are made (`harness_agent.agent.executions`)."""
+    cause = me.execution()["cause"]
+    if cause["kind"] != "call" or cause["object"] != me.id(AGENT) or cause["program"] != "wake":
+        raise ValueError("only a wake of the Agent calls this")
+    return cause["number"]
 
 
 # What `receive` of a component does with these events, before it does what only that component knows.
@@ -108,12 +129,12 @@ def receive_consent(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 def renew(me: Any, fresh: Mapping[str, Any], open: Iterable[str]) -> bool:
     """An object of an earlier version gets what a `fresh` one has now: the programs it lacks, each with who may call it, the fields that go with
-    them, and the permissions of the `open` programs that nobody may call at first. All else of it stays. False if it has that already."""
+    them, and the permissions of the `open` programs that nobody may call at first, if participants could not decide on them yet. All else of it
+    stays. False if it has that already."""
     own = me.content()
-    if PERMIT in own["programs"]:
+    if not (new := [name for name in fresh["programs"] if name not in own["programs"]]):
         return False
-    new = [name for name in fresh["programs"] if name not in own["programs"]]
-    changed = [*new, *(name for name in open if fresh["permissions"][name] != ANYONE)]
+    changed = [*new, *(name for name in open if PERMIT in new and fresh["permissions"][name] != ANYONE)]
     me.change({name: value for name, value in fresh.items() if name in (CONSENTING, "requests", "last_request")} | own
               | {"programs": own["programs"] | {name: fresh["programs"][name] for name in new},
                  "permissions": own["permissions"] | {name: fresh["permissions"][name] for name in changed}})
@@ -171,6 +192,8 @@ def permitting(open: tuple[str, ...]) -> Callable[[Any, dict[str, Any]], dict[st
 
 def _decided(me: Any, own: dict[str, Any], given: dict[str, Any], open: tuple[str, ...]) -> None:
     nobody = closed(me.id(".."))
+    if "requests" in given:  # the wake that waited for an answer was of the other world
+        given = given | {"requests": [one | {"state": CANCELLED, "answered": me.time()} if one["state"] == WAITING and "options" in one else one for one in given["requests"]]}
     may = {"nobody": nobody, "agent": for_the_agent(me.id(".."), me.id(AGENT)), "anyone": ANYONE}
     me.change(own | {name: given[name] for name in (CONSENTING, "requests", "last_request") if name in own}
               | {"permissions": own["permissions"] | {name: may[who] for name, who in given["programs"].items() if name in open}})
@@ -192,9 +215,13 @@ def requesting(program: str, about: Any, check: Callable[[dict[str, Any]], Any],
 
 
 def answer(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
-    """The program `CONSENT`: a request is allowed, and done by the object itself, or it is refused. A request is answered once."""
+    """The program `CONSENT`: a request is allowed, and done by the object itself, or it is refused; or an option of it is chosen. A request is answered once."""
     kind, given, own = arguments["kind"], arguments["content"], me.content()
     _counts(me, own, arguments["participant"])
+    if kind == CHOOSE:
+        _only(given, "request", "option")
+        _choose(me, own, given, arguments["participant"])
+        return None
     _only(given, "request")
     asked = _request(me, own, given["request"], state := ALLOWED if kind == ALLOW_ONCE else REFUSED)
     if asked["state"] == state:
@@ -204,11 +231,52 @@ def answer(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     return {"kind": kind, "object": me.path()} | _of_request(asked) | done
 
 
-def _request(me: Any, own: dict[str, Any], number: Any, state: str) -> dict[str, Any]:
-    """The request with this number, which waits or has this state already."""
+def _choose(me: Any, own: dict[str, Any], given: dict[str, Any], participant: Any) -> None:
+    chosen = next((one for one in _found(me, own, given["request"]).get("options", ()) if one["optionId"] == given.get("option")), None)
+    if chosen is None:
+        raise ValueError(f"the request {given['request']} has no option {given.get('option')!r}")
+    state = ALLOWED if chosen["kind"].startswith("allow") else REFUSED
+    asked = _request(me, own, given["request"], state, options=True)
+    if asked["state"] == WAITING:
+        me.change(_kept(own, asked["number"], {"state": state, "option": chosen["optionId"], "answered_by": participant, "answered": me.time()}))
+    elif asked["option"] != chosen["optionId"]:
+        raise ValueError(f"the request {asked['number']} was answered: {asked['option']!r} was chosen")
+
+
+def asking(where: Callable[[dict[str, Any]], Any]) -> Callable[[Any, dict[str, Any]], int]:
+    """The program `ASK`, given what it is about and the `options`. Gives the number of the request."""
+    def ask(me: Any, arguments: dict[str, Any]) -> int:
+        wake, own = by_a_wake(me), me.content()
+        number, about = own["last_request"] + 1, {name: value for name, value in arguments.items() if name != "options"}
+        asked = {"number": number, "program": ASK, "arguments": about, "options": arguments["options"], "where": where(own), "by": me.caller(), "wake": wake,
+                 "time": me.time(), "state": WAITING}
+        me.change(own | {"last_request": number, "requests": [*own["requests"], asked]})
+        return number
+
+    return ask
+
+
+def ask_no_more(me: Any, arguments: dict[str, Any]) -> None:
+    """The program `ASK_NO_MORE`: a `request` of the wake that calls, or all of them, that waits still has another `state` now."""
+    wake, own = by_a_wake(me), me.content()
+    for one in own["requests"]:
+        if one["state"] == WAITING and one.get("wake") == wake and arguments.get("request") in (None, one["number"]):
+            own = _kept(own, one["number"], {"state": arguments["state"], "answered": me.time()})
+    me.change(own)
+
+
+def _found(me: Any, own: dict[str, Any], number: Any) -> dict[str, Any]:
     asked = next((one for one in own.get("requests", []) if type(number) is int and one["number"] == number), None)
     if asked is None:
         raise ValueError(f"{me.path()!r} has no request {number!r}, or no longer")
+    return asked
+
+
+def _request(me: Any, own: dict[str, Any], number: Any, state: str, *, options: bool = False) -> dict[str, Any]:
+    """The request with this number, which waits or has this state already."""
+    asked = _found(me, own, number)
+    if ("options" in asked) != options:
+        raise ValueError(f"one of the options of the request {number} is to be chosen")
     if asked["state"] not in (WAITING, state):
         raise ValueError(f"the request {number} was answered: it is {asked['state']}")
     return asked
@@ -223,10 +291,13 @@ def _answered(me: Any, asked: dict[str, Any], state: str, participant: Any) -> t
     """Do what was asked for if it is allowed. Gives the content of the object with the answer, and the `result`."""
     done = {"result": me.call(".", asked["program"], asked["arguments"])} if state == ALLOWED else {}
     own = me.content()
-    answer = {"state": state, "answered_by": participant, "answered": me.time()} | done
-    requests = [one | answer if one["number"] == asked["number"] else one for one in own["requests"]]
+    return _kept(own, asked["number"], {"state": state, "answered_by": participant, "answered": me.time()} | done), done
+
+
+def _kept(own: dict[str, Any], number: int, answer: dict[str, Any]) -> dict[str, Any]:
+    requests = [one | answer if one["number"] == number else one for one in own["requests"]]
     over = [one["number"] for one in requests if one["state"] != WAITING][:-ANSWERED]
-    return own | {"requests": [one for one in requests if one["number"] not in over]}, done
+    return own | {"requests": [one for one in requests if one["number"] not in over]}
 
 
 def _counts(me: Any, own: dict[str, Any], participant: Any) -> None:

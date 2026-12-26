@@ -9,23 +9,26 @@ import threading
 import time
 import traceback
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 from test_life_chat import AGENT, PERSON, TalkCase, on_host  # first: it finds the packages
 from test_life_world import LifeWorldCase, until
 
 from earlier_agent import earlier_world, without_consent
-from harness.sdk import Problem
+from harness.sdk import Problem, chat_model
 from harness_agent import host
 from harness_agent.agent import Reply
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime.life_world import NO_MODEL, UNFIT_MODEL
+from harness_agent.runtime import world_ask
+from harness_agent.runtime.life_world import NO_MODEL
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import Model
 from harness_agent.world.programs import shortened
 from test_world_agent_wake import calls_in, cause_in
+from harness_external_agents.acp import AcpError
 from world_entries import add, asked
 
 CHAT = "/App/chat"
@@ -321,7 +324,7 @@ class StoppedTests(AgentCase):
         self.assertEqual(len(self.echo.did), 1)
 
     def test_no_model_that_can_execute(self):
-        for why in (NO_MODEL, UNFIT_MODEL):
+        for why in (NO_MODEL,):
             with self.subTest(why):
                 state = [why]
                 self.ada.given_ask.answer = lambda context, *_: Reply([asked("/Agent", "adjacent_objects")] if not calls_in(context) else [])
@@ -533,6 +536,94 @@ class EarlierWorldTests(LifeWorldCase):
         life = self.opened_now()
         self.assertEqual(life.world.unfinished(), [])
         self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1"])
+
+
+
+class ExternalTests(AgentCase):
+    """The model is an external agent. What it answers is what the test says; the process is not started."""
+
+    def setUp(self):
+        super().setUp()
+        life = self.ada
+        life.given_ask = None
+        life.model_factory = lambda name=None, **_more: chat_model({"backend": "acp", "agent": "acp:claude-acp", "model": name or "default"})
+        self.asked, self.error = [], None
+        for patched in (mock.patch.object(world_ask, "first", lambda _name: self.run_agent),
+                        mock.patch("harness.model_list.select", return_value={"provider": "acp:claude-acp", "model": "default"})):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def run_agent(self, chat, _tools, *, world_model, on_begin, cwd, **_more):
+        execution = world_model.begin(chat)
+        try:
+            on_begin(execution)
+            self.asked.append((chat.model, cwd))
+            if self.error is not None:
+                raise self.error
+            return ""
+        finally:
+            world_model.report(execution, {"cost_usd": 0.0}, finished=True)
+
+    def reached(self, until_when, said="You've hit your limit"):
+        data = {} if until_when is None else {"resetsAt": datetime.fromtimestamp(until_when, timezone.utc).isoformat().replace("+00:00", "Z")}
+        self.error = AcpError(-32003, said, data)
+
+    def comes_to_nothing(self):
+        self.say()
+        self.settled(self.ada)
+
+    def test_it_works_in_the_work_directory(self):
+        self.comes_to_nothing()
+        self.assertEqual(self.asked[0], ("default", str(self.ada.identity.workspace_dir())))
+
+    def test_a_limit_of_the_account_holds_until_it_resets(self):
+        until_when = int(time.time()) + 3600
+        self.ada.world_model.change(limit=30)
+        self.reached(until_when)
+        self.comes_to_nothing()
+        self.assertEqual(len(self.asked), 1)
+        shown, quota = self.ask("life"), self.ada.world_model.change()
+        self.assertEqual((shown["state"], shown["problem"]["code"], shown["problem"]["until"], shown["quota"]["left"]), ("plan limit", "plan_limit", until_when, 100))
+        self.error = None
+        self.comes_to_nothing()
+        self.comes_to_nothing()
+        self.assertEqual((len(self.asked), self.ada.world_model.change()), (1, quota))  # nothing executed, and the quota is as it was
+        last = max((one for one in self.records(self.ada, program="wake")), key=lambda one: one.number)
+        self.assertEqual(last.result["ended"], "not begun")
+        # When it is over it executes again, for what comes then.
+        self.ada._limited = (self.ada._limited[0], time.time() - 1)
+        self.comes_to_nothing()
+        self.assertEqual((len(self.asked), self.ask("life")["state"], self.ask("life")["problem"]), (2, "running", None))
+
+    def test_another_model_is_not_held_by_it(self):
+        self.reached(time.time() + 3600)
+        self.comes_to_nothing()
+        self.assertEqual(self.ask("life")["state"], "plan limit")
+        self.error, chosen = None, ("other", None, {})
+        with mock.patch.object(self.ada, "_chosen_model", lambda: chosen):
+            self.ada._rearm_loop()  # as when a setting of the identity was written
+            self.settled(self.ada)
+            self.assertEqual((self.ask("life")["state"], self.ask("life")["problem"]), ("running", None))
+            self.comes_to_nothing()
+        self.assertEqual([model for model, _ in self.asked], ["default", "other"])
+
+    def test_a_limit_without_a_time_is_tried_again_with_what_comes_next(self):
+        self.reached(None)
+        self.comes_to_nothing()
+        self.comes_to_nothing()
+        self.assertEqual((len(self.asked), self.ask("life")["state"], self.ask("life")["problem"]["code"]), (2, "running", "plan_limit"))
+
+    def test_what_is_no_part_of_the_plan_is_called_so(self):
+        said = "Third-party apps now draw from your extra usage, not your plan limits."
+        self.error = AcpError(-32603, f"API Error: 400 {said}")
+        self.comes_to_nothing()
+        problem = self.ask("life")["problem"]
+        self.assertEqual((problem["code"], said in problem["error"], len(self.asked), self.ask("life")["state"]), ("extra_usage", True, 1, "running"))
+
+    def test_how_many_at_once_is_a_setting(self):
+        self.assertEqual(self.ada._at_once._limit(), 4)
+        self.ada.identity.set_setting("wakes_at_once", 2)
+        self.assertEqual(self.ada._at_once._limit(), 2)
 
 
 del TalkCase

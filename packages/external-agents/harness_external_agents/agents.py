@@ -43,6 +43,12 @@ from harness.sdk import ProcessTree, SpendingLimit, Trace, approval, events, scr
 WAITING = "WAITING_FOR_CONFIRMATION"
 
 
+# What the harness has inherited and a CLI does not get: the keys, with which its user would be charged by the call and not by the plan
+# it is signed in to, and the names of the program that started the harness.
+INHERITED = frozenset({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+                       "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_CLIENT_APP", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"})
+
+
 def _reserved(part: str) -> bool:
     if os.name != "nt":
         return False
@@ -213,9 +219,9 @@ class ExternalAgent:
         """Take one JSON line of the CLI: trace records, usage (self.summary), the result."""
         raise NotImplementedError
 
-    def environment(self) -> dict | None:
-        """The CLI's environment (None: this process's)."""
-        return None
+    def environment(self) -> dict:
+        """The CLI's environment: that of this process without what is `INHERITED`."""
+        return {key: value for key, value in os.environ.items() if key.upper() not in INHERITED}
 
     def opened(self) -> None:
         """The CLI has started."""
@@ -497,7 +503,7 @@ class ClaudeCode(ExternalAgent):
         self._gate.daemon_threads = True
         threading.Thread(target=self._gate.serve_forever, name=f"{self.kind}-gate", daemon=True).start()
         found = str(Path(__file__).resolve().parents[1])
-        environment = {key: value for key, value in os.environ.items()
+        environment = {key: value for key, value in super().environment().items()
                        if key not in ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE")}
         return {**environment, "HARNESS_GATE_URL": f"http://127.0.0.1:{self._gate.server_address[1]}/",
                 "HARNESS_GATE_TOKEN": token,

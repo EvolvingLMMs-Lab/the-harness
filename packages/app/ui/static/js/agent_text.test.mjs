@@ -35,6 +35,7 @@ test('an action is a call, a wake with the calls before it, or nothing', () => {
     assert.deepEqual(actionText({ kind: 'wake', before: [{ path: '/Agent', program: 'write_facts', arguments: {} }] }), { name: 'Wake the model', calls: ['/Agent write_facts'] })
     assert.deepEqual(actionText({ kind: 'nothing' }), { name: 'Nothing', calls: [] })
     assert.equal(callText('cut short'), 'cut short')
+    assert.equal(callText({ own_tool: 'edit', title: 'Edit files', paths: ['/x/a.txt'], result: '' }), 'Own tool · Edit files · /x/a.txt')
 })
 
 const TREE = [

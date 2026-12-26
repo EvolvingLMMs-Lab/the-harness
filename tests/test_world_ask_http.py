@@ -51,7 +51,7 @@ class HttpCase(WakeCase):
         self.transport, self.charged, self.given = Transport(answer), [], []
         self.chat = chat_model(SETTINGS | settings)
         self.chat.transport = self.transport
-        ask = ask_of(self.chat, self.model, lambda *kept: self.charged.append(kept))
+        ask = ask_of(self.chat, self.model, lambda *kept: self.charged.append(kept), folder=self.base, at_once=None)
 
         def noted(context, **functions):
             self.given.append(context)

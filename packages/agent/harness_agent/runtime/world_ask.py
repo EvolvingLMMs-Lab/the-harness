@@ -2,8 +2,8 @@
 external agent.
 
 Either is given the context and the declaration of one tool, by which it calls a program, and nothing else: no system prompt of the
-product, and of an external agent none of the settings, connectors and instructions its user has for it. What the vendor itself puts
-before that is part of the model.
+product. An external agent is as its user has it, with its own tools, settings and instructions, and works in the work directory; what it does with
+these is taken into the world by `own_tools`. What the vendor itself puts before that is part of the model.
 
 `charge(chat, usage)` keeps what an execution cost, as `harness.spending.Account.charge` does with the usage of a reply. It has
 nothing to do with the quota, which `harness_agent.world.model` counts."""
@@ -11,16 +11,24 @@ nothing to do with the quota, which `harness_agent.world.model` counts."""
 from __future__ import annotations
 
 import json
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from harness.sdk import first
 from harness_agent.agent import Ask, Reply
 from harness_agent.agent.context import came_of
-from harness_agent.world import Model
+from harness_agent.agent.executions import Calling
+from harness_agent.runtime.own_tools import OwnTools
+from harness_agent.world import Model, Refused
 
 Charge = Callable[[Any, dict[str, Any]], Any]
+
+LOOK = 0.05  # seconds from one look to the next whether it is the turn of a wake
 
 # The one tool.
 CALL = "call"
@@ -36,10 +44,54 @@ PARAMETERS = {
 }
 
 
-def ask_of(chat: Any, world_model: Model, charge: Charge) -> Ask:
+class AtOnce:
+    """How many external agents execute in a world at the same time: at most as many as `limit()` says. The others wait for their turn, in the order they came, whatever
+    caused them.
+
+    CHOICE, REPLACEABLE: that there is a limit, for each of them is a process of its own, and that a model asked over HTTP has none."""
+
+    def __init__(self, limit: Callable[[], int]) -> None:
+        self._limit, self._lock = limit, threading.Lock()
+        self._going, self._ahead = 0, deque[object]()
+
+    @contextmanager
+    def one(self, call: Calling, check: Callable[[], Any]) -> Iterator[None]:
+        """One of them, once it is its turn. If it had to wait for that `check()` can raise then for it not to execute. Raises if its wake is to stop before."""
+        me = object()
+        with self._lock:
+            self._ahead.append(me)
+        began = False
+
+        def ready() -> bool:
+            nonlocal began
+            with self._lock:
+                if not began and self._ahead[0] is me and self._going < max(1, self._limit()):
+                    self._ahead.popleft()
+                    self._going, began = self._going + 1, True
+                return began
+
+        try:
+            if not ready():
+                call.waits()
+                while not ready():
+                    if why := call.to_stop():
+                        raise Refused(f"the wake is to stop: {why}")
+                    time.sleep(LOOK)
+                check()
+            yield
+        finally:
+            with self._lock:
+                if began:
+                    self._going -= 1
+                else:
+                    self._ahead.remove(me)
+
+
+def ask_of(chat: Any, world_model: Model, charge: Charge, *, folder: Path | str, at_once: AtOnce, check: Callable[[], Any] = lambda: None) -> Ask:
     """The way to ask what is configured. `chat` is what `harness.sdk.chat_model` makes of a configuration: a ChatModel, or an
-    AgentChoice, which names an external agent. `world_model` is the model of the world."""
-    return ask_agent(chat, world_model, charge) if getattr(chat, "provider", None) == "acp" else ask_http(chat, world_model, charge)
+    AgentChoice, which names an external agent. `world_model` is the model of the world. An external agent works in the `folder`, the work directory, is one of
+    so many `at_once`, and if it had to wait for that `check()` is called before it begins, which can raise."""
+    return ask_agent(chat, world_model, charge, folder, at_once, check) if getattr(chat, "provider", None) == "acp" else ask_http(chat, world_model, charge)
 
 
 def told(context: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -87,11 +139,11 @@ def _only_call(given: Mapping[str, Any]) -> dict[str, Any]:
     return {name: given.get(name) for name in PARAMETERS["properties"]}
 
 
-def ask_agent(chat: Any, world_model: Model, charge: Charge) -> Ask:
+def ask_agent(chat: Any, world_model: Model, charge: Charge, folder: Path | str, at_once: AtOnce, check: Callable[[], Any]) -> Ask:
     """An external agent goes on by itself: one execution is all of a wake. It makes its calls meanwhile, and is given for each what is
     written in the context."""
 
-    def ask(context: Sequence[Mapping[str, Any]], *, on_begin: Callable[..., Any], call: Callable[[Any], dict[str, Any]]) -> Reply:
+    def ask(context: Sequence[Mapping[str, Any]], *, on_begin: Callable[..., Any], call: Calling) -> Reply:
         run = first("complete_with_tool")
         if run is None:
             raise ValueError(f"no package that is installed runs {chat.agent} (the-harness install external-agents)")
@@ -104,6 +156,9 @@ def ask_agent(chat: Any, world_model: Model, charge: Charge) -> Ask:
         # comes back is as long as it is in the context.
         tool._mcp_fields = {"annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
                             "_meta": {"anthropic/maxResultSizeChars": 500_000}}
-        return Reply(text=run(chat, {CALL: tool}, prompt=told(context), world_model=world_model, on_begin=on_begin, charge=charge))
+        with at_once.one(call, check):
+            own = OwnTools(call, Path(folder))
+            return Reply(text=run(chat, {CALL: tool}, prompt=told(context), cwd=str(folder), world_model=world_model, on_begin=on_begin, charge=charge,
+                                  on_tool=own.did, permit=own.permit))
 
     return ask

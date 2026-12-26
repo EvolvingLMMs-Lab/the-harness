@@ -416,8 +416,9 @@ class SourceTests(unittest.TestCase):
         "packages/local-models/harness_local_models/serve_vlm.py": 1,  # the server of a model, at the other end
         "src/harness/onboarding.py": 1,                            # a model being set up is tried before anybody has it
     }
+    # The connection sends it, for the session of a task and for that of a wake.
     PROMPT = {"packages/external-agents/harness_external_agents/conversation.py": 1,
-              "packages/external-agents/harness_external_agents/acp.py": 1}
+              "packages/external-agents/harness_external_agents/acp.py": 2}
     DELEGATE = {"src/harness/runtime/task/delegation.py": 1}
 
     @staticmethod
@@ -438,7 +439,8 @@ class SourceTests(unittest.TestCase):
                 on = ast.unparse(node.func.value) if isinstance(node.func, ast.Attribute) else ""
                 if called == "complete" and not on.endswith("world_model") and on != "thought":
                     complete[name] = complete.get(name, 0) + 1
-                if called == "request" and node.args and getattr(node.args[0], "value", None) == "session/prompt":
+                if called == "request" and node.args and getattr(node.args[0], "value", None) == "session/prompt" \
+                        or called == "prompt" and on.endswith("connection"):
                     prompt[name] = prompt.get(name, 0) + 1
                 if called == "external" and any(word.arg is None or word.arg == "budget" for word in node.keywords):
                     delegate[name] = delegate.get(name, 0) + 1

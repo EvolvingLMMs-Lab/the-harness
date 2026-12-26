@@ -18,7 +18,7 @@ from harness.sdk import Problem
 from harness_agent import frontends, host
 from harness_agent.agent import Reply
 from harness_agent.app import COMPONENTS, exchanged, initial_state
-from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WITHDRAW)
+from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CHOOSE, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WITHDRAW)
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.life_consent import LifeConsent
@@ -83,7 +83,7 @@ class EntranceTests(AskFirstCase):
     def test_what_is_meant_for_other_events_takes_no_consent(self):
         self.requested()
         still = self.content(self.ada, T), len(self.records(self.ada))
-        self.assertEqual(set(CONSENTS), {ALLOW, WITHDRAW, ALLOW_ONCE, REFUSE, CONSENTING, ADMIT, ADMISSION})
+        self.assertEqual(set(CONSENTS), {ALLOW, WITHDRAW, ALLOW_ONCE, REFUSE, CHOOSE, CONSENTING, ADMIT, ADMISSION})
         for kind in CONSENTS:
             for content in ({"request": 1}, {"program": "execute"}, {"add": [on_host("bo")]}):
                 with self.subTest(kind, content=content), self.assertRaisesRegex(Problem, "does not come in here"):

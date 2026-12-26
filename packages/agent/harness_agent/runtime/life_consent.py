@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent.initial import CREATE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
-from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, WAITING
+from harness_agent.app.consent import ALLOW, ALLOW_ONCE, ASK, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, WAITING
 from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
 from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.life_terminal import is_here
@@ -41,7 +41,7 @@ class LifeConsent:
         self._known = None
 
     def shown(self) -> dict[str, Any]:
-        """The `requests` that wait, the earliest first; those that were `answered`, in the order they were, each with the `command` that was
+        """The `requests` that wait, the earliest first, each that a model asked itself with its `options`; those that were `answered`, in the order they were, each with the `command` that was
         executed for it, if that is still known; the `objects` on whose programs participants decide, each that executes commands with `where`; and
         what is `held` of what was decided while the world is stopped, `{object, kind, content}`, and what of that did `not_entered` when it went on,
         with the `reason` and the `time`. Nothing if no world is open."""
@@ -58,12 +58,12 @@ class LifeConsent:
                                     "programs": {name: _who(own["permissions"].get(name), agent) for name in open if name in own["programs"]}} | where)
                     commands = {one["number"]: one for one in own.get("commands", [])}
                     for one in own.get("requests", []):
-                        row = {"object": path} | {name: one[name] for name in SHOWN}
+                        row = {"object": path} | {name: one[name] for name in SHOWN} | ({"options": one["options"]} if "options" in one else {})
                         if one["state"] == WAITING:
                             requests.append(row)
                             continue
                         command = commands.get(one.get("result"))
-                        answered.append(row | {name: one[name] for name in ANSWER} | {
+                        answered.append(row | {name: one.get(name) for name in ANSWER} | {
                             "command": command and {name: command.get(name) for name in BECAME}})
         return {"requests": sorted(requests, key=lambda one: one["time"]), "answered": sorted(answered, key=lambda one: one["answered"]),
                 "objects": objects, "held": self._held(), "not_entered": list(self._failures)}
@@ -87,7 +87,7 @@ class LifeConsent:
 
     def unanswered(self) -> list[dict[str, Any]]:
         """The requests that wait and that nobody has answered while the world is stopped."""
-        held = [(one["object"], one["content"].get("request")) for one in self._held() if one["kind"] in (ALLOW, ALLOW_ONCE, REFUSE)]
+        held = [(one["object"], one["content"].get("request")) for one in self._held() if one["kind"] in (ALLOW, ALLOW_ONCE, REFUSE, CHOOSE)]
         return [one for one in self._now()[1] if (one["object"], one["number"]) not in held]
 
     def _now(self) -> tuple[str, list[dict[str, Any]]]:
@@ -157,7 +157,7 @@ class LifeConsent:
         life = self._life
         world = life.world
         lacking = [component.name for component in COMPONENTS
-                   if PERMIT not in world.content(world.resolve(f"/{APP}/{component.name}"))["programs"]]
+                   if (ASK if component.name == TERMINAL else PERMIT) not in world.content(world.resolve(f"/{APP}/{component.name}"))["programs"]]
         told = CREATE not in world.content(world.resolve(f"/{AGENT}"))["programs"]
         if told and TERMINAL not in lacking:
             lacking.append(TERMINAL)  # the process ended before the Agent had been told

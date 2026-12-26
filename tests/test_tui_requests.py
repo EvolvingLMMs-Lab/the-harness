@@ -3,6 +3,7 @@ of the host's entrance, and what became of it is in the conversation. The routes
 from __future__ import annotations
 
 import asyncio
+import threading
 import unittest
 from unittest import mock
 
@@ -14,7 +15,9 @@ from test_life_world import until
 
 from harness.tui import agent as life_view, requests, views
 from prompt_toolkit.document import Document
+from harness_agent.agent import Reply
 from test_tui_recovery import chat as bare_chat
+from test_world_agent_wake import cause_in
 
 HERE, THERE = {"here": True, "folder": None}, {"here": False, "folder": "/srv", "machine": "ada@far", "port": 22}
 
@@ -102,6 +105,31 @@ class RequestTests(ChatCase):
         self.pick("Refuse")
         self.until(lambda: self.printed)
         self.assertEqual((self.printed, self.decided(), self.command()), (["⊘ refused  $ echo hi  · Work directory"], [(T, "refuse", {"request": 1})], None))
+
+    def test_what_the_model_asks_itself_has_the_options_it_gives(self):
+        options = [{"optionId": "o1", "name": "Yes, and don't ask again", "kind": "allow_always"}, {"optionId": "o2", "name": "No", "kind": "reject_once"}]
+        asked, chosen = threading.Event(), []
+
+        def answer(context, call, _stopped):
+            if "external event chat/message" in cause_in(context):
+                number = call.step(T, "model_asks", {"command": "Edit files", "kind": "edit", "paths": ["/x/a.txt"], "options": options})
+                asked.set()
+
+                def over():
+                    chosen.append(next(row for row in self.content(self.ada, T)["requests"] if row["number"] == number))
+                    return chosen[-1]["state"] != "waiting"
+
+                until(over, 60)
+            return Reply()
+
+        self.ada.given_ask.answer = answer
+        self.say("hi")
+        self.assertTrue(asked.wait(60))
+        self.until(lambda: self.chat.ask is not None)
+        self.assertEqual((self.chat.ask["what"], self.options()), ("Permission  Edit files\n  /x/a.txt", ["Yes, and don't ask again", "No", "Later"]))
+        self.pick("Yes, and don't ask again")
+        self.until(lambda: chosen and chosen[-1]["state"] != "waiting")
+        self.assertEqual((chosen[-1]["state"], chosen[-1]["option"], self.decided()), ("allowed", "o1", [(T, "choose", {"request": 1, "option": "o1"})]))
 
     def test_always_allowed_and_withdrawn(self):
         self.requested("echo hi")

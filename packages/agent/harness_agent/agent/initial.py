@@ -17,7 +17,7 @@ from typing import Any
 
 from harness_agent.agent import adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.context import ANSWERED, CONTEXTS, TICKS
+from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
 from harness_agent.app.consent import RENEWED
@@ -250,7 +250,7 @@ _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, W
 
 def _content(_app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
-    return {"startup": START, CONTEXTS: {}, ANSWERED: [], TICKS: {}, BROUGHT: VERSION} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
+    return {"startup": START, CONTEXTS: {}, ANSWERED: [], QUEUED: [], OWN_TOOLS: {}, TICKS: {}, BROUGHT: VERSION} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
 
 
 INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in (_PROGRAMS | {RENEW: _renew}).items()}

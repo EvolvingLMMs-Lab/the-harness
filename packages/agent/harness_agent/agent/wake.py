@@ -34,7 +34,8 @@ class Reply:
 # A model that is given what its calls return while it executes, as an external agent is, asks with `call`: `call({"path", "program",
 # "arguments"})` makes one call and gives the entry that is now in the context, with the `result` or why it `failed`. Any thread can use
 # it, and there is one call at a time. Once the wake is to stop or is over it calls nothing, and says so in `failed`. Such an `ask` gives a
-# `Reply` without calls in the end.
+# `Reply` without calls in the end. What it does by tools of its own it says with `call.did`, and before `on_begin` it can wait for its turn
+# after `call.waits` (`executions.Calling`).
 #
 # The model has executed in a wake once something it put out was received: when `ask` returned, or used `call`. An `ask` that raises after it
 # received something in another way says so by setting the attribute `model_answered` of the exception to True.
@@ -51,7 +52,8 @@ INTERRUPTED = "interrupted"  # the world was closed before the end
 @dataclass(eq=False)
 class Wake:
     """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `made` are
-    the same with their paths from the top level, for the record; `changed` the paths of the objects whose content changed by them, or that
+    the same with their paths from the top level, for the record, and among them what the model did by tools of its own (`own_tool`), with what that `changed`
+    besides objects whose programs it called in `changed_by`; `changed` the paths of the objects whose content changed by them, or that
     were created or removed. `tick` has the situation and the nodes that were triggered. `answered` is whether anything the model put out was
     received. If it was, then when the wake has ended `grown` is the path of the node that grew from it, None if another node handles the
     situation, and `due` whether the model was due to be woken."""
@@ -63,6 +65,7 @@ class Wake:
     execution: UnfinishedExecution | None = None
     model_execution: ModelExecution | None = None  # the present or the last one
     begun: bool = False  # the world let the model execute
+    queued: bool = False  # it has to wait for its turn before that, or had to
     answered: bool = False
     said: bool = False  # the model gave text that is no call
     stopping: str = ""  # why it is to stop (`AgentExecutions.stop`)
@@ -70,6 +73,7 @@ class Wake:
     calling: threading.Lock = field(default_factory=threading.Lock, repr=False)  # held for one call
     calls: list[dict[str, Any]] = field(default_factory=list)
     made: list[dict[str, Any]] = field(default_factory=list)
+    changed_by: list[dict[str, Any]] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
     grown: str | None = None
     due: bool | None = None

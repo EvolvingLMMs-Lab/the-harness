@@ -1,7 +1,6 @@
 """Regression and contract tests for:
 1. Bridging Harness `instructions.max_bytes` -> Codex `project_doc_max_bytes`
-   (unrestricted + restricted isolated home + restricted keyring fallback + host.session_adapter
-   + SharedPeerPool scope key consistency).
+   (a launch + host.session_adapter).
 2. Advertising ACP `clientCapabilities.session.notices = {}` and routing
    `sessionUpdate == "notice"` into structured `external_notice` trace events without
    polluting assistant reply bubbles or transcript output.
@@ -13,7 +12,6 @@ import os
 import sys
 import tempfile
 import threading
-import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -30,10 +28,8 @@ for _p in (
 
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
-from harness_external_agents.acp_runtime import SharedPeerPool
+from harness_external_agents.codex_config import apply_codex_instructions_budget
 from types import SimpleNamespace
-
-from restricted_run import RestrictedRun
 
 from harness.settings import Settings
 
@@ -159,48 +155,20 @@ class TestCodexBudgetAndAcpNotices(unittest.TestCase):
         )
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
-        self.pool = SharedPeerPool()
-        self.addCleanup(self.pool.close_all)
         self.addCleanup(self._tmp.cleanup)
 
-    def _make_run(
-        self,
-        name: str,
-        *,
-        agent: str = "acp:codex-acp",
-        argv: list[str] | None = None,
-        environment: dict[str, str] | None = None,
-        shared_room: bool = False,
-        authority: str = "owner",
-        instructions_cfg: dict | None = None,
-        restore: dict | None = None,
-    ):
-        cfg = SimpleNamespace(main={"backend": "acp", "agent": agent, "model": "default"}, runtime={})
-        cfg.runtime = dict(getattr(cfg, "runtime", None) or {})
-        if shared_room:
-            cfg.runtime["shared_room"] = True
-        if instructions_cfg is not None:
-            cfg.runtime["instructions"] = dict(instructions_cfg)
-        cwd = self.root / f"cwd-{name}"
-        cwd.mkdir(parents=True, exist_ok=True)
-        return RestrictedRun(
-            cfg,
-            self.root / f"run-{name}",
-            list(argv or ["codex-acp"]),
-            cwd=cwd,
-            environment=environment,
-            authority=authority,
-            restore=restore,
-            peer_pool=self.pool,
-        )
+    def _make_run(self, *, argv, environment, instructions_cfg=None):
+        """How a coding session with Codex is launched: `launch()` gives the command and the environment."""
+        config = SimpleNamespace(main={}, runtime={} if instructions_cfg is None else {"instructions": instructions_cfg})
+        return SimpleNamespace(launch=lambda: apply_codex_instructions_budget("acp:codex-acp", argv, environment, config=config))
 
-    def test_01_unrestricted_codex_bridges_instructions_max_bytes_and_respects_user_higher(self):
+    def test_01_codex_bridges_instructions_max_bytes_and_respects_user_higher(self):
         fake_home = self.root / "u-home"
         (fake_home / ".codex").mkdir(parents=True)
         base_env = {"PATH": "/usr/bin", "HOME": str(fake_home), "USERPROFILE": str(fake_home)}
 
         # Default Harness settings.py max_bytes = 65536 bridges into CODEX_CONFIG (and -c for native binary).
-        native = self._make_run("unres-native", argv=["codex-acp"], environment=base_env)
+        native = self._make_run(argv=["codex-acp"], environment=base_env)
         argv, env = native.launch()
         self.assertIn("-c", argv)
         self.assertIn("project_doc_max_bytes=65536", argv)
@@ -208,84 +176,48 @@ class TestCodexBudgetAndAcpNotices(unittest.TestCase):
         self.assertNotIn("CODEX_HOME", env)
 
         # Node wrapper gets CODEX_CONFIG without -c flags.
-        node = self._make_run("unres-node", argv=["node", "/opt/codex-acp/dist/index.js"], environment=base_env)
+        node = self._make_run(argv=["node", "/opt/codex-acp/dist/index.js"], environment=base_env)
         n_argv, n_env = node.launch()
         self.assertEqual(n_argv, ["node", "/opt/codex-acp/dist/index.js"])
         self.assertEqual(json.loads(n_env["CODEX_CONFIG"])["project_doc_max_bytes"], 65536)
 
         # User ~/.codex/config.toml with a HIGHER value (131072) is never downgraded.
         (fake_home / ".codex" / "config.toml").write_text("project_doc_max_bytes = 131072\n", encoding="utf-8")
-        higher = self._make_run("unres-higher", argv=["codex-acp"], environment=base_env)
+        higher = self._make_run(argv=["codex-acp"], environment=base_env)
         h_argv, h_env = higher.launch()
         self.assertEqual(h_argv, ["codex-acp"])
         self.assertNotIn("CODEX_CONFIG", h_env or {})
 
         # User ~/.codex/config.toml with a LOWER value (16384) IS raised to Harness's 65536.
         (fake_home / ".codex" / "config.toml").write_text("project_doc_max_bytes = 16384\n", encoding="utf-8")
-        lower = self._make_run("unres-lower", argv=["codex-acp"], environment=base_env)
+        lower = self._make_run(argv=["codex-acp"], environment=base_env)
         l_argv, l_env = lower.launch()
         self.assertIn("project_doc_max_bytes=65536", l_argv)
         self.assertEqual(json.loads(l_env["CODEX_CONFIG"])["project_doc_max_bytes"], 65536)
 
         # Existing CODEX_CONFIG env with >= target is preserved and not downgraded.
         env_with_higher = {**base_env, "CODEX_CONFIG": json.dumps({"project_doc_max_bytes": 98304, "model": "o3"})}
-        env_hi = self._make_run("unres-env-hi", argv=["codex-acp"], environment=env_with_higher)
+        env_hi = self._make_run(argv=["codex-acp"], environment=env_with_higher)
         eh_argv, eh_env = env_hi.launch()
         self.assertEqual(eh_argv, ["codex-acp"])
         self.assertEqual(json.loads(eh_env["CODEX_CONFIG"]), {"project_doc_max_bytes": 98304, "model": "o3"})
 
         # Explicit config.runtime["instructions"] overrides settings (load="off" or max_bytes=0 skips override).
-        off_run = self._make_run("unres-off", argv=["codex-acp"], environment=base_env, instructions_cfg={"load": "off"})
+        off_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"load": "off"})
         off_argv, off_env = off_run.launch()
         self.assertEqual(off_argv, ["codex-acp"])
         self.assertNotIn("CODEX_CONFIG", off_env or {})
 
-        zero_run = self._make_run("unres-zero", argv=["codex-acp"], environment=base_env, instructions_cfg={"max_bytes": 0})
+        zero_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"max_bytes": 0})
         z_argv, z_env = zero_run.launch()
         self.assertEqual(z_argv, ["codex-acp"])
         self.assertNotIn("CODEX_CONFIG", z_env or {})
 
-        custom_run = self._make_run(
-            "unres-custom", argv=["codex-acp"], environment=base_env, instructions_cfg={"max_bytes": 81920}
+        custom_run = self._make_run(argv=["codex-acp"], environment=base_env, instructions_cfg={"max_bytes": 81920}
         )
         c_argv, c_env = custom_run.launch()
         self.assertIn("project_doc_max_bytes=81920", c_argv)
         self.assertEqual(json.loads(c_env["CODEX_CONFIG"])["project_doc_max_bytes"], 81920)
-
-    def test_02_restricted_codex_bridges_budget_in_isolated_home_and_keyring_fallback(self):
-        # (a) Isolated CODEX_HOME/config.toml path
-        iso_home = self.root / "r-iso-home"
-        (iso_home / ".codex").mkdir(parents=True)
-        (iso_home / ".codex" / "config.toml").write_text('model = "gpt-5.3-codex"\n', encoding="utf-8")
-        (iso_home / ".codex" / "auth.json").write_text('{"tokens": {"access_token": "tok"}}\n', encoding="utf-8")
-        iso_env = {"PATH": "/usr/bin", "HOME": str(iso_home), "USERPROFILE": str(iso_home)}
-
-        run_iso = self._make_run("restr-iso", argv=["codex-acp"], environment=iso_env, shared_room=True)
-        _, launch_env = run_iso.launch()
-        cfg_toml = tomllib.loads((Path(launch_env["CODEX_HOME"]) / "config.toml").read_text(encoding="utf-8"))
-        self.assertEqual(cfg_toml.get("project_doc_max_bytes"), 65536)
-        run_iso.close()
-
-        # User's higher project_doc_max_bytes in config.toml is preserved in isolated home.
-        (iso_home / ".codex" / "config.toml").write_text(
-            'model = "gpt-5.3-codex"\nproject_doc_max_bytes = 131072\n', encoding="utf-8"
-        )
-        run_iso_hi = self._make_run("restr-iso-hi", argv=["codex-acp"], environment=iso_env, shared_room=True)
-        _, launch_env_hi = run_iso_hi.launch()
-        cfg_toml_hi = tomllib.loads((Path(launch_env_hi["CODEX_HOME"]) / "config.toml").read_text(encoding="utf-8"))
-        self.assertEqual(cfg_toml_hi.get("project_doc_max_bytes"), 131072)
-        run_iso_hi.close()
-
-        # (b) Keyring-only fallback path
-        kr_home = self.root / "r-kr-home"
-        (kr_home / ".codex").mkdir(parents=True)
-        (kr_home / ".codex" / "config.toml").write_text('cli_auth_credentials_store = "keyring"\n', encoding="utf-8")
-        kr_env = {"PATH": "/usr/bin", "HOME": str(kr_home), "USERPROFILE": str(kr_home)}
-
-        run_kr = self._make_run("restr-kr", argv=["codex-acp"], environment=kr_env, shared_room=True, authority="other")
-        kr_argv, kr_launch_env = run_kr.launch()
-        self.assertIn("project_doc_max_bytes=65536", kr_argv)
-        self.assertEqual(json.loads(kr_launch_env["CODEX_CONFIG"])["project_doc_max_bytes"], 65536)
 
     def test_03_host_session_adapter_bridges_codex(self):
         fake_home = self.root / "scope-home"

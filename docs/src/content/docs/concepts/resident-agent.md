@@ -79,8 +79,9 @@ To have the agent remember something, or do something differently from now on, t
 | State | Why | What happens |
 |---|---|---|
 | Paused | you paused it | its world is stopped and the model does not execute |
-| No model, model unusable | no model is chosen, or one whose own tools cannot be turned off | the same |
+| No model | no model is chosen | the same |
 | Out of quota | the [24-hour limit](/docs/use/spending/) is used up | the world goes on, and the model is not woken until some of it has come back |
+| Plan limit reached | the account that Claude Code or Codex is signed in to has reached a limit | the world goes on, and the model is not woken until the limit resets or you choose another model |
 
 What you send while it is stopped is kept and received when it goes on.
 

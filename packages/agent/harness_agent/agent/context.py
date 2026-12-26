@@ -6,7 +6,9 @@ what it wrote if it is one of `ORDER`. And
 each call the model asks for is written there with what came of it, `{"from": "call", "path", "program", "arguments", "result"}`, or in
 place of the result `"failed"`, the reason why there is none.
 
-Of a wake in which something the model put out was received the number is also in the field `answered`, until the context is dropped.
+Of a wake in which something the model put out was received the number is also in the field `answered`, until the context is dropped. So is that of one
+whose model has not begun yet in `queued`, until it begins. And what the model has done in it by tools of its own, as an external agent does, is in the field
+`own_tools`, by the number: that is no part of the context, and is there for the record of the wake.
 
 What the nodes of a tick write is kept by the number of the tick until that is over, whichever of them writes it. A wake begins with a copy of
 what was written until then, in the order of `ORDER` (`take`), whichever node wrote it, so that what one node writes is there when another wakes the model, and each wake has a context of its own.
@@ -41,6 +43,8 @@ from harness_agent.app.component import takes
 
 CONTEXTS = "contexts"
 ANSWERED = "answered"
+QUEUED = "queued"
+OWN_TOOLS = "own_tools"
 TICKS = "ticks"
 CHAT = "/App/chat"  # what has the names of the accounts
 
@@ -53,12 +57,12 @@ ORDER = (FACTS_KIND, RECORD_KIND, PROGRAMS_KIND, CONTAINER_KIND, RECORDS_KIND, W
 FACTS = """\
 This is a wake of the object {name}, whose path is {path}, in a world of objects. Its current location is {location}.
 {name} contains the objects {components}.
-What {name} can do is call programs of objects. A call consists of `path`, `program` and `arguments`: the path of an object, the name of \
+{name} calls programs of objects with `call`. A call consists of `path`, `program` and `arguments`: the path of an object, the name of \
 one of its programs, and the values it takes by their names. A path that begins with / goes from the top level of the world, any other \
 from the current location. What a call returns, or why it failed, is part of the next input.
 The program `adjacent_objects` of {path} gives the objects at the current location and what their programs take.
-Text that is no call reaches no object. Objects and participants are reached only by programs that are called with `call`: a message or a \
-question that is given to any other tool reaches no participant. The wake ends with a reply that has no call.
+Participants receive only what programs send them that are called with `call`. Text that is no call reaches no participant, and neither does a message \
+or a question that is given to any other tool. The wake ends with a reply that has no call.
 As this is written the clock of the world shows {clock}."""
 
 CALLED = "Participants call {name} by the name {called}."
@@ -69,6 +73,7 @@ CONTAINER = "What the program `read` of {path} gives, which contains {object}:\n
 RELATED = "The memory contains {count} records. {written} of them are written here, and the program `find` of {path} gives the others.{records}"
 GO_ON = "Other wakes of {path} that are still in progress as this is written:\n{wakes}"
 GOES_ON = "- begun at {clock}, caused by: {what}"
+NOT_YET = "- since {clock}, caused by: {what}. The model has not begun to execute in it yet: it waits for others to end"
 CALLS = "  its calls until now: {calls}"
 CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
 HAPPENED = "What the App gave of this event:\n{event}"
@@ -132,8 +137,8 @@ def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
 
 
 def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
-    return content | {field: {name: kept for name, kept in content.get(field, {}).items() if name != str(number)} for field in (CONTEXTS, TICKS)} | {
-        ANSWERED: [one for one in content[ANSWERED] if one != number]}
+    return content | {field: {name: kept for name, kept in content.get(field, {}).items() if name != str(number)} for field in (CONTEXTS, TICKS, OWN_TOOLS)} | {
+        field: [one for one in content.get(field, []) if one != number] for field in (ANSWERED, QUEUED)}
 
 
 def of_tick(content: dict[str, Any], number: int, **fields: Any) -> dict[str, Any]:
@@ -144,6 +149,16 @@ def of_tick(content: dict[str, Any], number: int, **fields: Any) -> dict[str, An
 
 def answered(content: dict[str, Any], number: int) -> dict[str, Any]:
     return content | {ANSWERED: [*content[ANSWERED], number]}
+
+
+def queued(content: dict[str, Any], number: int, waits: bool) -> dict[str, Any]:
+    """Whether the model still has to begin in a wake."""
+    return content | {QUEUED: [*(one for one in content.get(QUEUED, []) if one != number), *([number] if waits else [])]}
+
+
+def by_own_tool(content: dict[str, Any], number: int, entry: dict[str, Any]) -> dict[str, Any]:
+    kept = content.get(OWN_TOOLS, {})
+    return content | {OWN_TOOLS: kept | {str(number): [*kept.get(str(number), []), entry]}}
 
 
 # Programs of the Agent. A node calls them, and nobody else can. Each gives the text it wrote.
@@ -364,22 +379,22 @@ def _write_wakes(me: Any, _arguments: dict[str, Any]) -> str:
     CHOICE, REPLACEABLE: that this is written, and what of each. It is the same for every wake, and is so when it is written."""
     wakes = []
     for one in _in_progress(me, _about_this(me)):
-        wakes.append(GOES_ON.format(clock=_clock(one["time"]), what="; ".join(f"{came['what']}{_about(came)}" for came in one["came"])))
-        if one["about_this"]:
+        wakes.append((NOT_YET if one["queued"] else GOES_ON).format(clock=_clock(one["time"]), what="; ".join(f"{came['what']}{_about(came)}" for came in one["came"])))
+        if one["about_this"] and not one["queued"]:
             wakes.append(CALLS.format(calls=_json(_cut(one["calls"]))))
     return _write_text(me, WAKES_KIND, GO_ON.format(path=me.path(), wakes="\n".join(wakes))) if wakes else ""
 
 
 def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
-    """The other wakes that go on: when each began, what `came` and caused it, the path of its `record`, the `calls` it has made, and whether it is `about_this`."""
-    found, calls, scope = [], _of_this_tick(me).get("wakes", {}), memory.Scope(tuple(about.get("objects", ())), (), tuple(about.get("cause", ())))
-    for number in sorted(map(int, me.content()[CONTEXTS])):  # there is one of each wake until it has ended, and that of this tick
+    """The other wakes that go on: when each began, whether it is still `queued`, what `came` and caused it, the path of its `record`, the `calls` it has made, and whether it is `about_this`."""
+    own, found, calls, scope = me.content(), [], _of_this_tick(me).get("wakes", {}), memory.Scope(tuple(about.get("objects", ())), (), tuple(about.get("cause", ())))
+    for number in sorted(map(int, own[CONTEXTS])):  # there is one of each wake until it has ended, and that of this tick
         [begun] = me.executions(after=number - 1, limit=1)
         if begun["program"] == WAKE:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
             now = me.call("memory", "read", {"record": record})["situation"]
             about_made = memory.about_of({"tick": 0, "cause": situation.cause(now), "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
-            found.append({"time": begun["time"], "came": situation.came(now), "record": record, "calls": made,
+            found.append({"time": begun["time"], "came": situation.came(now), "record": record, "calls": made, "queued": number in own.get(QUEUED, []),
                           "about_this": memory.is_about(about_made, scope)})
     return found
 

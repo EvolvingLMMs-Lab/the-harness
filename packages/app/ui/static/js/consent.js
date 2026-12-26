@@ -9,7 +9,7 @@ import { isWorkspace, nameOf } from './workspaces.js'
 
 export const TERMINAL = '/App/terminal'
 const EXECUTE = 'execute' // the program that executes a command
-const ONCE = 'allow once', REFUSE = 'refuse', ALLOW = 'allow', WITHDRAW = 'withdraw', CONSENTING = 'consenting'
+const ONCE = 'allow once', REFUSE = 'refuse', ALLOW = 'allow', CHOOSE = 'choose', WITHDRAW = 'withdraw', CONSENTING = 'consenting'
 const NOTHING = { requests: [], answered: [], objects: [], held: [], not_entered: [] }
 
 // ── what the host gave ──
@@ -53,8 +53,8 @@ export function pulse(now) {
 }
 
 export const keyOf = (one) => `${one.object}#${one.number}`
-// What was answered to a request while the agent is stopped: a kind, or nothing.
-const heldFor = (id, one) => of(id).held.filter((h) => h.object === one.object && [ONCE, REFUSE, ALLOW].includes(h.kind) && h.content.request === one.number).pop()?.kind
+// What was answered to a request while the agent is stopped: {kind, content}, or nothing.
+const heldFor = (id, one) => of(id).held.filter((h) => h.object === one.object && [ONCE, REFUSE, ALLOW, CHOOSE].includes(h.kind) && h.content.request === one.number).pop()
 const failureOf = (id, one) => reasonOf(of(id).not_entered.filter((f) => f.object === one.object && f.content.request === one.number).pop()?.reason, '')
 export const waiting = (id, object = null) => of(id).requests.filter((one) => (!object || one.object === object) && !heldFor(id, one))
 export const count = (id) => (known.has(id) ? waiting(id).length : counts.get(id) || 0)
@@ -110,15 +110,18 @@ const byText = (one, name) => (one.by?.path === '/Agent' ? name : one.by?.path |
 
 function card(id, one, name) {
     const { command, seconds } = one.arguments, held = heldFor(id, one), open = rule(id, one.object), why = failureOf(id, one)
-    const kept = held && { [ONCE]: tt('允许这一次', 'Allow once'), [REFUSE]: tt('拒绝', 'Refuse'), [ALLOW]: tt('以后都允许', 'Always allow') }[held]
-    const act = (kind, label, cls = '') => `<button type="button"${cls} data-act="ask-${kind}">${esc(label)}</button>`
+    // The model asks for a permission itself, for a tool of its own: the answers are the options that it gives.
+    const asked = one.options, title = asked ? tt('请求许可', 'Permission request') : tt('执行命令', 'Run command')
+    const kept = held && { [ONCE]: tt('允许这一次', 'Allow once'), [REFUSE]: tt('拒绝', 'Refuse'), [ALLOW]: tt('以后都允许', 'Always allow'), [CHOOSE]: exact(asked?.find((o) => o.optionId === held.content.option)?.name) }[held.kind]
+    const act = (kind, label, cls = '', arg = null) => `<button type="button"${cls} data-act="ask-${kind}"${arg == null ? '' : ` data-arg="${esc(arg)}"`}>${esc(label)}</button>`
     const place = [whereText(one.where), seconds && tt(`${seconds} 秒`, `${seconds} s`)].filter(Boolean).join(' · ')
-    return `<div class="pe card ask" role="group" aria-label="${esc(tt('执行命令', 'Run command'))}" ${attrs(id, one)}>`
-        + `<div class="ah"><b>${icon('terminal')}<span>${esc(tt('执行命令', 'Run command'))}</span></b><span class="ask-by">${esc([byText(one, name), when(one.time)].filter(Boolean).join(' · ')) }</span></div>`
-        + `<pre tabindex="0">${esc(exact(command))}</pre>`
+    return `<div class="pe card ask" role="group" aria-label="${esc(title)}" ${attrs(id, one)}>`
+        + `<div class="ah"><b>${icon('terminal')}<span>${esc(title)}</span></b><span class="ask-by">${esc([byText(one, name), when(one.time)].filter(Boolean).join(' · ')) }</span></div>`
+        + `<pre tabindex="0">${esc([command, ...(asked ? one.arguments.paths : [])].map(exact).join('\n'))}</pre>`
         + `<p class="ask-where">${icon(one.where?.machine ? 'server' : 'folder', 13)}<span>${esc(place)}</span></p>`
         + (why && !held ? `<p class="c-failed">${esc(why)}</p>` : '')
         + (held ? `<p class="ask-held">${icon('clock', 13)}<span>${esc(kept)} · ${esc(tt('恢复运行后生效', 'Takes effect on resume'))}</span></p>`
+            : asked ? `<div class="na">${asked.map((o) => act('choose', exact(o.name), o.kind === 'allow_once' ? ' class="pri"' : '', o.optionId)).join('')}</div>`
             : `<p class="ask-cost">${esc(costOf(one.where))}</p><div class="na">${act('once', tt('允许这一次', 'Allow once'), ' class="pri"')}`
                 + (open?.who === 'nobody' && open.held !== ALLOW ? act('always', tt('以后都允许', 'Always allow')) : '') + `${act('refuse', tt('拒绝', 'Refuse'))}</div>`)
         + `</div>`
@@ -131,7 +134,7 @@ function answered(id, one, name) {
     const by = one.answered_by && participantText(one.answered_by)
     return commandRow({ state: one.state, reason: one.state === 'refused' ? failureOf(id, one) : '', ...one.command, command: exact(one.arguments.command), time: one.answered }, shown, {
         attrs: attrs(id, one), act: 'ask-toggle',
-        name: one.state === 'refused' ? tt('已拒绝', 'Refused') : tt('已允许', 'Allowed'),
+        name: { refused: tt('已拒绝', 'Refused'), unanswered: tt('没有人答', 'Nobody answered'), cancelled: tt('已取消', 'Cancelled') }[one.state] || tt('已允许', 'Allowed'),
         more: [[byText(one, name), by].filter(Boolean).join(' → '), whereText(one.where)].filter(Boolean).join(' · '),
     })
 }
@@ -251,6 +254,7 @@ export function actions(theApp) {
     const answer = (kind) => (node) => { const [id, one] = at(node); return one && decide(id, one.object, kind, { request: one.number }) }
     on('ask-once', answer(ONCE))
     on('ask-refuse', answer(REFUSE))
+    on('ask-choose', (node) => { const [id, one] = at(node); return one && decide(id, one.object, CHOOSE, { request: one.number, option: node.dataset.arg }) })
     on('ask-always', (node) => { const [id, one] = at(node); return one && always(id, one.object, one.where, one.number) })
     on('ask-toggle', (node) => {
         const [id, one] = at(node), key = `${id} ${keyOf(one)}`

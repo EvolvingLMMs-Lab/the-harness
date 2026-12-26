@@ -1441,7 +1441,11 @@ class Chat(Commands):
             text = f"{text[:shown[room - 2][1]]}\n… {len(shown) - room + 1} more lines above"
         options = [(requests.ONCE, "Allow once"), *([(requests.ALWAYS, "Always allow")] if open_ and open_["who"] == "nobody" and not open_["held"] else []),
                    (requests.REFUSE, "Refuse"), (requests.LATER, "Later")]
-        self._asked({"what": text, "why": f"{requests.about(one, self.identity['name'])}\n  {requests.cost(one.get('where'))}", "options": options,
+        why = f"{requests.about(one, self.identity['name'])}\n  {requests.cost(one.get('where'))}"
+        if "options" in one:
+            options = [*(((requests.CHOOSE, row["optionId"]), requests.exact(row["name"])) for row in one["options"]), (requests.LATER, "Later")]
+            why = requests.about(one, self.identity["name"])
+        self._asked({"what": text, "why": why, "options": options,
                      "request": one, "at": len(options) - 1})
 
     def _ask_always(self, one: dict):
@@ -1464,7 +1468,8 @@ class Chat(Commands):
             self._decide(one, kind, {"program": requests.EXECUTE} | ({"request": one["number"]} if "number" in one else {}))
         elif kind != requests.BACK:
             self.answering.add(requests.key(one))
-            self._decide(one, kind, {"request": one["number"]})
+            kind, content = (kind[0], {"option": kind[1]}) if isinstance(kind, tuple) else (kind, {})
+            self._decide(one, kind, {"request": one["number"]} | content)
         self._next_request()
 
     def _decide(self, one: dict, kind: str, content: dict):

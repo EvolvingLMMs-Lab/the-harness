@@ -464,7 +464,7 @@ def _by_time(messages: list, commands: list) -> list:
 def became(command: dict) -> str:
     """What became of a command, in a word."""
     state = command["state"]
-    return "running" if state == "started" else f"exit {command['exit_code']}" if state == "ended" else state
+    return f"by {command['by']}" if command.get("by") else "running" if state == "started" else f"exit {command['exit_code']}" if state == "ended" else state
 
 
 def _command_lines(record, limit=OUTPUT_LINES) -> list:
