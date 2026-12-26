@@ -493,7 +493,7 @@ class RouteTests(LifeWorldCase):
         self.assertEqual((top["path"], top["objects"], top["content"], top["next"]), ("/", [APP, AGENT, "picture"], {}, None))
         app = get(path="/App", limit="3")
         self.assertEqual((app["objects"], app["next"]), ([component.name for component in COMPONENTS][:3], 3))
-        self.assertEqual(app["programs"], ["start", "receive", "read", "install", "disconnect", "remove", "permit", "request", "consent"])
+        self.assertEqual(app["programs"], ["start", "receive", "connections", "install", "disconnect", "remove", "permit", "request", "consent"])
         self.assertIn("receive", app["content"])
         self.assertEqual(get(path="/App", offset="3")["objects"], [component.name for component in COMPONENTS][3:])
         conversation = get(path="/App/chat/test:ada")

@@ -369,7 +369,7 @@ def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     comments, before = _last(me, COMMENT, me.content()["comments"], arguments, "read")
     work = {WORK: me.path()} | _fields(me, "title", "kind", *MORE, "body", "object", "publisher", "time", "changed", "state", "reason", INSTALLS)
     if INSTALLS in work:
-        connections = (me.reads("../..", "read") or {}).get("connections", [])
+        connections = (me.reads("../..", "connections") or {}).get("connections", [])
         work["installed"] = [one["connection"] for one in connections if one.get("what") == work[INSTALLS]["what"] and one.get("state") != "disconnected"]
     if "bytes" in (own := me.content()):
         work["body"] = body_of(own)

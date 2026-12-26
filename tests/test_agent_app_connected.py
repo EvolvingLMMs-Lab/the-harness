@@ -490,7 +490,7 @@ class InstallingTests(ConnectedCase):
             self.consent(WITHDRAW, "/App", self.OWNER, program=program)
             self.denied("/Agent", program, "/App", **({"what": "x"} if program == INSTALL else {"connection": S}))
         number = self.request("/App", program=REMOVE, arguments={"connection": S})
-        self.assertEqual(self.call("/Agent", "read", "/App", request=number)["state"], "waiting")
+        self.assertEqual(self.call("/Agent", "connections", "/App", request=number)["state"], "waiting")
         self.consent(ALLOW_ONCE, "/App", self.OWNER, request=number)
         self.assertNotIn("there", self.names("/App"))
         self.consent(ALLOW, "/App", self.OWNER, program=INSTALL)

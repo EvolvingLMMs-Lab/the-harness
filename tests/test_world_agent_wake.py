@@ -226,7 +226,8 @@ class CallTests(WakeCase):
         chat = app["result"]["objects"][0]
         self.assertEqual((app["result"]["location"], app["result"]["path"], chat["name"], chat["programs"]["receive"]), (self.FAR, "/App", "chat", None))
         self.assertEqual(chat["programs"]["send"].splitlines()[0], "send(participant, content)")
-        self.assertEqual((top["result"]["objects"], top["result"]["next"]), ([{"name": "App", "programs": {"start": None, "receive": None}}], 1))
+        self.assertEqual((top["result"]["objects"], top["result"]["next"]), ([{"name": "App", "programs": top["result"]["objects"][0]["programs"]}], 1))
+        self.assertEqual([name for name, takes in top["result"]["objects"][0]["programs"].items() if takes is not None], ["connections", "install", "disconnect", "remove", "request"])
         self.assertEqual((here["result"]["path"], here["result"]["objects"]), (self.FAR, []))
         self.assertIn("no object", none["failed"])
 

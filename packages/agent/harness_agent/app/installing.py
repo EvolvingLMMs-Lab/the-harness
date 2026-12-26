@@ -52,7 +52,7 @@ def run(me, arguments):
 def content(receive: Mapping[str, str], consenting: Iterable[dict[str, str]], agent: str | None = None) -> dict[str, Any]:
     """The initial content of the App. `agent` is the id of the Agent, None as long as there is none."""
     who = closed(None) if agent is None else for_the_agent(None, agent)
-    own = having(start=(native(f"{APP}.start"), NOBODY), receive=(native(f"{APP}.receive"), NOBODY), read=(native(f"{APP}.read"), ANYONE),
+    own = having(start=(native(f"{APP}.start"), NOBODY), receive=(native(f"{APP}.receive"), NOBODY), connections=(native(f"{APP}.connections"), ANYONE),
                  **{name: (native(f"{APP}.{name}"), who) for name in OPEN})
     return {"startup": "start", "receive": dict(receive)} | requested(consented(own, APP, None, consenting), APP, None, by_models=False)
 
@@ -242,10 +242,11 @@ def _only_connection(arguments: dict[str, Any]) -> None:
 
 
 @takes(optional={"request": "the number of a request, to read what became of it"})
-def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+def _connections(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    """What is connected, and the last requests. It has not the name `read`: that would have it written in every wake for something that an object of the App tells."""
     own = me.content()
     if set(arguments) - {"request"}:
-        raise ValueError("the App is read whole or one of its requests is")
+        raise ValueError("either all is given or one of the requests")
     if "request" in arguments:
         if (one := next((one for one in own.get("requests", []) if one["number"] == arguments["request"]), None)) is None:
             raise ValueError(f"the App has no request {arguments['request']!r}, or no longer")
@@ -276,7 +277,7 @@ def _asker(me: Any, by: Any) -> Any:
 
 
 def natives() -> dict[str, Native]:
-    return {EARLIER_RECEIVE: _receive, f"{APP}.start": _start, f"{APP}.receive": _receive, f"{APP}.read": _read, f"{APP}.{INSTALL}": _install, f"{APP}.{DISCONNECT}": _disconnect,
+    return {EARLIER_RECEIVE: _receive, f"{APP}.start": _start, f"{APP}.receive": _receive, f"{APP}.connections": _connections, f"{APP}.{INSTALL}": _install, f"{APP}.{DISCONNECT}": _disconnect,
             f"{APP}.{REMOVE}": _remove, f"{APP}.{PERMIT}": permitting(Permissions(OPEN)), f"{APP}.{REQUEST}": requesting_any(_check, _asker), f"{APP}.{CONSENT}": answer}
 
 

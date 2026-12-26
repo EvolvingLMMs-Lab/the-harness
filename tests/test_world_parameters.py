@@ -192,7 +192,7 @@ class AppTests(AppCase):
             ("/App", "disconnect", {"connection": S}),
             ("/App", "install", {"connection": S}),
             ("there",), ("everyone",), ("said",), ("news",), ("news there",),
-            ("/App", "read", {}, {"request": 1}),
+            ("/App", "connections", {}, {"request": 1}),
             ("/App/there", "do", *given), (CHAT, "do", *given), (f"{CHAT}/1", "do", *given),
             ("/App/there", "send", {"to": "bob", "content": text}, {"to": CHAT, "content": text}),
             ("/App/there", "begin", {"to": "eve", "content": text}),
