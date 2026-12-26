@@ -177,7 +177,8 @@ class IntroductionTests(TasksCase):
                 self.clock(2, 4)
                 self.listed()
                 self.clock(3, 4)
-                self.assertEqual((self.names(), self.content("/Space")), (["App", "Agent", "other", "Space"], defaults.GIFT[1]))
+                self.assertEqual((self.names(), self.content("/Space")),
+                                 (["App", "Agent", "other", "Space"], defaults.GIFT[1] | {"permissions": {"*": {"*": True}}}))
                 self.assertEqual(self.introduction(), ["completed"] * 8)
             self.doCleanups()
             self.setUp()
@@ -488,7 +489,7 @@ class CommissionTests(TasksCase):
         self.fails("not completed by acceptance", "create", delivers=path)
         self.use("chat")
         self.clock(5)
-        self.assertEqual((self.content("/pen"), self.state(path)), ({"ink": 1}, "completed"))
+        self.assertEqual((self.content("/pen")["ink"], self.state(path)), (1, "completed"))
 
     def test_a_call_after_the_time_to_deliver_is_too_late(self):
         path = self.ask("create", "/other", text="write", done_when={"object": "/App/chat", "program": "send"})
@@ -585,10 +586,10 @@ class AcceptanceTests(TasksCase):
         self.assertNotIn("attached", self.ask("read")["tasks"][-1])
         self.assertNotIn("pen", self.names())
         self.ask("claim", "/other", task=acceptance)
-        self.assertEqual((self.content("/pen"), self.all_of(path)["attached"]["path"]), ({"ink": 1}, "/pen"))
+        self.assertEqual((self.content("/pen")["ink"], self.all_of(path)["attached"]["path"]), (1, "/pen"))
         path, _ = self.delivered(**given)
         self.later(3 * DAY)  # nobody answers, and nobody reads
-        self.assertEqual(self.content("/pen 2"), {"ink": 1})
+        self.assertEqual(self.content("/pen 2")["ink"], 1)
         self.later(3 * DAY)
         self.assertEqual(self.names().count("pen"), 1)
         self.assertNotIn("pen 3", self.names())

@@ -1542,6 +1542,20 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .cmdline p { margin: 0; padding: 0 10px 8px 30px; font-size: var(--fs-12); color: var(--ar-muted); overflow-wrap: anywhere; }
 .cmdline p.c-failed { color: var(--ar-outcome-failed); }
 .cmdline pre { margin: 0; max-height: 360px; overflow: auto; padding: 8px 12px 10px 30px; border-top: 1px solid var(--line-card); font: 400 var(--fs-12)/1.55 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* a command that waits for consent */
+.pe.card.ask { border-color: color-mix(in srgb, var(--ar-accent) 50%, var(--ar-line)); }
+.pe.card.ask .ah { justify-content: space-between; }
+.pe.card.ask .ask-by { min-width: 0; overflow-wrap: anywhere; font: 400 var(--fs-11) var(--ar-mono); color: var(--ar-dim); }
+.pe.card.ask pre { margin: 8px 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--ar-bg); font: 400 var(--fs-12)/1.55 var(--ar-mono); color: var(--ar-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pe.card.ask :is(.ask-where, .ask-held) { display: flex; align-items: center; gap: 6px; font-size: var(--fs-12); }
+.pe.card.ask :is(.ask-where, .ask-held) svg { flex: none; }
+.pe.card.ask .ask-cost { color: var(--ar-fg); }
+.pe.card.ask .na button { border-radius: var(--r-sm); font: 500 var(--fs-12) var(--ar-body); min-height: 28px; }
+.pe.card.ask .na button[aria-busy="true"] { opacity: .5; }
+.dot.ask { background: var(--ar-outcome-refused); }
+.ws-tog .dot.ask { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.ask-add { display: flex; gap: 8px; margin: 10px 0 4px; }
+.ask-add .field { flex: 1; min-width: 0; margin: 0; }
 .pe-user-wrap .pe.say.me > .msg-foot:has(.msg-failed) { opacity: 1; }
 .tk[data-since]:empty { display: none; }
 /* Images and videos in Markdown */

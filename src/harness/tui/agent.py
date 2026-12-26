@@ -6,9 +6,11 @@ the session host), so the terminal shows the same ones as the app, the command l
                      on for it. What came in its other conversations is told in "notice" records.
                      What goes on is told in records of their own: "live_now" (what it does now),
                      "waiting_now" (the messages that wait until it goes on), "agent_state" and
-                     "meta_now" (the model). With `about`, the path of a workspace, it is the
-                     window of that one: the messages of the main conversation about it and, in
-                     "command" records, what was executed there; what is said is about it.
+                     "meta_now" (the model), "requests_now" what the identity requests of the person
+                     (requests.py), and "request" one that was answered. With `about`, the path of a
+                     workspace, it is the window of that one: the messages of the main conversation
+                     about it and, in "command" records, what was executed there; what is said is
+                     about it.
     lines(record)    a record as styled lines
     details(records) the records in full, for the transcript viewer
 
@@ -34,6 +36,7 @@ from urllib.parse import urlencode
 from ..core.http import Preempted, RequestCancellation, open_url, read_sse
 from .. import workspaces
 from ..problems import Problem
+from . import requests
 
 MAIN = "main"
 NOT_SENT = "not sent"
@@ -100,6 +103,10 @@ class AgentChat:
         self.agent = {}
         self.live = None  # what it does now
         self.waiting = []  # the messages that wait until it goes on
+        self.consent = {}  # what the person decides on, as the host gave it last
+        self.answered = None  # of the requests that were answered, what became of the command of each; None before the first look
+        self.told = []  # the requests that the last "requests_now" was about
+        self.look_now = False
         self.wake = threading.Event()
 
     @property
@@ -133,8 +140,10 @@ class AgentChat:
         if cursor[0]:
             self._opened(cursor[0])
         since = rows[0].get("time", 0) if rows and answer.get("has_more") else 0
-        for row in _by_time([self._row(row) for row in rows], [one for one in self._commands() if one["time"] >= since]):
+        between = sorted([*self._commands(), *self._answered_before()], key=lambda one: one["time"])
+        for row in _by_time([self._row(row) for row in rows], [one for one in between if one["time"] >= since]):
             yield {**row, "history": True}
+        yield from self._requested()
         yield from self._goes_on(answer)
         others, looked = {}, 0.0
         events, gone = queue_mod.Queue(), threading.Event()
@@ -144,8 +153,8 @@ class AgentChat:
             threading.Thread(target=self._read_stream, args=(cursor, events, stop, gone, cancellation), daemon=True).start()
         try:
             while not stop.is_set():
-                if time.monotonic() - looked >= LOOK:
-                    looked = time.monotonic()
+                if self.look_now or time.monotonic() - looked >= LOOK:
+                    looked, self.look_now = time.monotonic(), False
                     yield from self._look(others)
                 if streamed:
                     try:
@@ -211,6 +220,7 @@ class AgentChat:
             self.meta["earlier"] = meta.get("earlier")
         before = cursor[0]
         yield from self._over()
+        yield from self._look_at_requests()
         for row in payload.get("records") or ():
             seq = int(row.get("seq") or 0)
             if not seq or seq > cursor[0]:
@@ -271,6 +281,69 @@ class AgentChat:
                 self.commands[one["number"]] = one["state"]
                 yield self._command(one)
 
+    # What the identity requests of the person: in the window of a workspace what is to be executed there, in the main conversation all, and in
+    # one that is only read none.
+
+    def _here(self, one: dict) -> bool:
+        return not self.read_only and (not self.about or one["object"] == self.about)
+
+    def _read_requests(self) -> bool:
+        try:
+            found = self.client.get("consent")
+        except Exception:  # noqa: BLE001 - looked at again
+            return False
+        self.consent = found if isinstance(found, dict) else {}
+        return True
+
+    def _answers(self) -> list[dict]:
+        return [one for one in self.consent.get("answered") or () if self._here(one)]
+
+    def _answer(self, one: dict) -> dict:
+        """A request that was answered, or once it is over the command that was executed for it, as a record."""
+        command, record = one.get("command"), {**one, "event": "request", "time": one["answered"], "agent_chat": self.chat}
+        if command is None or command["state"] == "started":
+            return record
+        try:
+            done = self.client.get("workspaces", workspace=one["object"], number=command["number"])["command"]
+        except Problem:  # it is not known any more
+            return record
+        return {**done, "event": "command", "answer": one["state"], "agent_chat": self.chat}
+
+    def _answered_before(self) -> list[dict]:
+        """The last requests that were answered. The window of a workspace has the commands of those that were allowed already."""
+        if not self._read_requests():
+            return []
+        found = self._answers()
+        self.answered = {requests.key(one): (one.get("command") or {}).get("state") for one in found}
+        return [self._answer(one) for one in found[-COMMANDS:] if not self.about or one.get("command") is None]
+
+    def _look_at_requests(self):
+        if not self._read_requests():
+            return
+        known, self.answered = self.answered, {requests.key(one): (one.get("command") or {}).get("state") for one in self._answers()}
+        for one in self._answers() if known is not None else ():
+            at, state = requests.key(one), self.answered[requests.key(one)]
+            if at not in known:
+                yield {**one, "event": "request", "time": one["answered"], "agent_chat": self.chat}
+            if state not in (None, "started") and known.get(at, "started") == "started" and not self.about:
+                yield self._answer(one)
+        yield from self._requested()
+
+    def _requested(self):
+        waits = requests.unanswered(self.consent)
+        here = [one for one in waits if self._here(one)]
+        if waits == self.told:
+            return
+        self.told = waits
+        yield {"event": "requests_now", "requests": here, "elsewhere": len(waits) - len(here), "agent_chat": self.chat}
+
+    def decide(self, path: str, kind: str, content: dict) -> dict:
+        """The person decides something, one of the kinds of the host's `consent`. What it gives, with `entered`, `waits` and the `reason`."""
+        answer = self.client.post("consent", {"object": path, "kind": kind, "content": content})
+        self.look_now = True
+        self.nudge()
+        return answer
+
     def _opened(self, through: int) -> None:
         """What is on the screen is read, through message `through`. The window of a workspace leaves out those that are about something else."""
         if self.about:
@@ -289,6 +362,7 @@ class AgentChat:
         except Exception:  # noqa: BLE001 - looked at again
             return
         yield from self._over()
+        yield from self._look_at_requests()
         first = not others
         if first:
             new = [f"{row['title']} {row['unread']} new" for row in listed if row.get("unread")]
@@ -307,7 +381,9 @@ class AgentChat:
 
     def transcript_records(self) -> list[dict]:
         """All its records, for the transcript."""
-        return _by_time([self._row(row) for row in self.client.get("chat", **self.at, all=1)["records"]], self._commands())
+        found = [self._answer(one) for one in self._answers() if not self.about or one.get("command") is None] if self._read_requests() else []
+        return _by_time([self._row(row) for row in self.client.get("chat", **self.at, all=1)["records"]],
+                        sorted([*self._commands(), *found], key=lambda one: one["time"]))
 
     # What the person does.
 
@@ -383,7 +459,8 @@ def became(command: dict) -> str:
 def _command_lines(record, limit=OUTPUT_LINES) -> list:
     """A command, what became of it, and its output: the first lines, or with `limit` None all."""
     failed = record["state"] == "failed" or record.get("exit_code") not in (0, None)
-    out = [(f"$ {record['command']}  · {became(record)}", "red" if failed else "dim")]
+    allowed = "allowed · " if record.get("answer") else ""
+    out = [(f"$ {requests.exact(record['command'])}  · {allowed}{became(record)}", "red" if failed else "dim")]
     if record.get("reason"):
         out.append((f"  {record['reason']}", "red"))
     output = str(record.get("output") or "").rstrip().splitlines()
@@ -434,6 +511,8 @@ def lines(record) -> list:
         return [(text if text.startswith("—") else f"— {text}", record.get("style") or "dim")]
     if kind == "command":
         return _command_lines(record)
+    if kind == "request":
+        return requests.lines(record)
     if kind not in ("user", "reply"):
         return []
     text, badges = str(record.get("text") or ""), _file_badges(record.get("files"))
@@ -458,7 +537,7 @@ def details(records, *, live: dict | None = None) -> list:
         out.append((said, [f"{clock}  {head}", *[f"          {line}" for line in rest]]))
 
     for record in records:
-        if record.get("event") not in ("user", "reply", "command"):
+        if record.get("event") not in ("user", "reply", "command", "request"):
             continue
         shown = []
         if record["event"] == "command":

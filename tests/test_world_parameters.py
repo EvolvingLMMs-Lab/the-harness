@@ -18,7 +18,7 @@ from harness_agent.app import AGENT, COMPONENTS
 from harness_agent.world import WorldError
 from harness_agent.world.backends import said_to_take, takes
 from harness_agent.world.programs import allows
-from test_agent_app import AppCase
+from test_agent_app import OWNER, AppCase
 from test_life_world import LifeWorldCase
 from test_world_objects import everything, execute
 from test_world_programs import CALL, ProgramCase, having, source
@@ -117,8 +117,10 @@ class AppTests(AppCase):
             ("/App/browser/1", "describe", {}),
             ("/App/browser/https:%2F%2Fexample.org%2Ffeed", "read", {}, {"before": 2, "limit": 1}),
             ("/App/browser", "unsubscribe", {"url": "https://example.org/feed"}),
+            ("/App/terminal", "request", {"command": "ls"}, {"command": "ls", "seconds": 3}),
+            ("allowed",),
             ("/App/terminal", "execute", {"command": "ls"}, {"command": "ls", "seconds": 3}),
-            ("/App/terminal", "read", {}, {"number": 1}, {"before": 2, "limit": 1}),
+            ("/App/terminal", "read", {}, {"number": 1}, {"before": 2, "limit": 1}, {"request": 1}),
             ("/App/group_chat", "join", {"group": GROUP}),
             ("joined",),
             ("/App/group_chat", "send", {"group": GROUP, "content": text}),
@@ -158,7 +160,8 @@ class AppTests(AppCase):
             ("/App/tasks", "create", {"text": "b", "delivers": "TASK"}),
             ("/App/tasks", "read", {}, {"after": "open 0", "limit": 1}, {"task": "TASK"}),
         ]
-        happens = {"joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
+        happens = {"allowed": {"component": "terminal", "kind": "allow", "participant": OWNER, "content": {"program": "execute"}, "object": None},
+                   "joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
                    "published": {"component": "showcase", "kind": "sent", "participant": None, "content": None, "object": "/App/showcase/1"}}
         known, expected, made = {}, {}, None
         for path, *rest in calls:
@@ -206,7 +209,7 @@ class ToolTests(LifeWorldCase):
         life = self.life()
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
         view = host.world(server, {"identity": ["ada"], "path": ["/App/chat"]})
-        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive"])
+        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "permit"])
         self.assertEqual(set(view["parameters"]), {"send", "read", "accounts"})
         self.assertEqual(view["parameters"]["send"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
         self.assertEqual(host.world(server, {"identity": ["ada"]})["parameters"], {})

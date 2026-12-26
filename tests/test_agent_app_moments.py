@@ -78,7 +78,7 @@ class ReceivingTests(MomentsCase):
         self.begin()
         self.assertIn("moments", self.names("/App"))
         self.assertEqual(self.names(M), [])
-        self.assertEqual(self.w.programs(self.w.resolve(M)), ["send", "comment", "like", "read", "receive"])
+        self.assertEqual(self.w.programs(self.w.resolve(M)), ["send", "comment", "like", "read", "receive", "permit"])
         self.assertEqual(self.ask("read"), {"posts": [], "before": None})
 
     def test_a_post_that_comes_in_is_created_by_moments(self):

@@ -716,6 +716,7 @@ def _pulse(server, found) -> dict:
         + ":" + ",".join(sorted(f"{row['id']}={int(bool(row.get('online')))}" for row in list(space._members.values()))),
         "moments": _stamp(_moments_store(server).store_path),
         "out_of_quota": sorted(life.identity.id for life in lives if not life.world_model.remaining().left),
+        "consent": {life.identity.id: life.consent.stamp() for life in lives},
     }
     token = hashlib.sha256(json.dumps(now, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"token": token, **now}
@@ -725,7 +726,8 @@ def pulse(server, body):
     """GET {identity, seen}: what changed, in one request for every open page of a frontend. The
     answer waits until something differs from `seen` (the `token` of the last answer), at most
     PULSE_HOLD_SEC, and names each part with its own stamp, so a frontend reads again only the
-    parts whose stamp moved: `chats` per identity, `life` of this identity, `commons`, `moments`, and whose model is `out_of_quota`."""
+    parts whose stamp moved: `chats` per identity, `life` of this identity, `commons`, `moments`, whose model is `out_of_quota`,
+    and `consent` per identity: [the stamp of what `consent` gives, how many requests nobody has answered]."""
     found = _life(server, body)
     seen = str(_one(body.get("seen")) or "")
     deadline = time.monotonic() + PULSE_HOLD_SEC
@@ -738,12 +740,15 @@ def pulse(server, body):
 
 
 def notifications(server, body):
-    """GET {after}: what a desktop shell raises as notifications of the system, of every agent: that its model could not go on ("failed").
+    """GET {after}: what a desktop shell raises as notifications of the system, of every agent: that its model could not go on ("failed"),
+    and that it requests a command and waits for consent ("approval").
     `id` is the time, in milliseconds, and `after` the last one that was raised."""
     after, rows = int(_one(body.get("after")) or 0), []
     for life in _service(server).active():
         if (problem := life.problem) and (id := int(problem["time"] * 1000)) > after:
             rows.append({"id": id, "time": problem["time"], "kind": "failed", "title": life.identity.name, "body": problem.get("error") or ""})
+        rows += [{"id": id, "time": one["time"], "kind": "approval", "title": life.identity.name, "body": " ".join(one["arguments"]["command"].split())[:200]}
+                 for one in life.consent.unanswered() if (id := int(one["time"] * 1000)) > after]
     return {"notifications": sorted(rows, key=lambda row: row["id"])}
 
 
@@ -1278,10 +1283,13 @@ def workspaces(server, body):
     {folder} | {ssh: {target, port?, folder}}, title, creator, time, state: "connected" | "disconnected", since, system, shell, running: how many
     commands are being executed, last_command: the time of the last one}.
     GET {identity, workspace, before?, limit?}: {identity, workspace: what its program `read` gives}: the same without the last two, with its
-    `instructions` if there are any and its last `commands` without their output. With `number`: {identity, command}: one of them with its output.
+    `instructions` if there are any and its last `commands` without their output. With `number`: {identity, command}: one of them with its output;
+    `workspace` can then also be /App/terminal, for a command in the work directory.
     POST {identity, action: "connect", place: {folder} | {ssh: {host, user?, port?, folder?}}, title?}: connect a folder or a machine. One that was
     connected before is the same workspace again. POST {identity, action: "disconnect", workspace}: it stays, and is disconnected. Both give
     {identity, workspace: the row, workspaces}; `workspace` is None if the world is stopped, and it is done when that goes on."""
+    from harness_agent.runtime.life_terminal import TERMINAL
+
     found, action = _life(server, body), str(_one(body.get("action")) or "")
     mine, path = found.world_terminal, _one(body.get("workspace"))
     if action:
@@ -1299,7 +1307,9 @@ def workspaces(server, body):
         asked = {name: int(value) for name in ("number", "before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("number, before and limit are numbers", "refresh the page", code="not_read") from None
-    identity, read = _read_there(server, body, mine.row(path)["workspace"], "read", **asked)
+    if path != TERMINAL or "number" not in asked:
+        path = mine.row(path)["workspace"]
+    identity, read = _read_there(server, body, path, "read", **asked)
     return {"identity": identity, "command": read} if "number" in asked else {"identity": identity, "workspace": {"workspace": path} | read}
 
 
@@ -1350,6 +1360,27 @@ def exchange(server, body):
     occurred = _service(server).exchange.event(USER, agent, body.get("component"), body.get("kind"), content=body.get("content"),
                                                object=body.get("object"), id=body.get("id"))
     return {"identity": agent, "entered": occurred.entered, "reason": occurred.reason}
+
+
+def consent(server, body):
+    """GET {identity}: {identity, requests, answered, objects, held}, what participants decide on in the App of the agent. `requests`: those that wait, the earliest first,
+    each {object: the path of whom it was asked of, number, program, arguments, where, by: {id, path}, time}; for a command `arguments` is {command, seconds?}
+    and `where` {here: whether it is executed on this computer, folder: its path or null for the work directory, machine?, port?}. `objects`: each
+    {object, consenting: the participants whose consent counts, programs: {name: "anyone" | "agent" | "nobody"}, where: of the Terminal and the workspaces}.
+    `answered`: the requests that were, the last ones, each also with state: "allowed" | "refused", answered_by, answered: the time, and command: {number,
+    state, exit_code, reason} or null. `held`: what was decided while the world is stopped and enters when it goes on, {object, kind, content}.
+    POST {identity, object, kind, content, id?}: the person at the frontend decides something; `object` is a path such as /App/terminal. The kinds:
+    "allow once" and "refuse", content {request: number}; "allow", {program, anyone?: true}, from now on for the Agent or for all objects; "withdraw", {program};
+    "consenting", {add?: [participant], remove?: [participant]}. Gives {identity, entered, waits: whether it enters when the world goes on, reason} and what GET gives."""
+    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.world_outside import Held
+
+    found = _life(server, body)
+    shown = {"identity": found.identity.id}
+    if body.get("kind") is not None:
+        occurred = _service(server).exchange.consent(USER, found.identity.id, body.get("object"), body["kind"], body.get("content"), id=body.get("id"))
+        shown |= {"entered": occurred.entered, "waits": isinstance(occurred, Held), "reason": occurred.reason}
+    return shown | found.consent.shown()
 
 
 def feeds(server, body):
@@ -1610,7 +1641,7 @@ api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications"
        "stream": stream, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
-       "exchange": exchange, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
+       "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
        "presets": presets, "avatar": avatar, "usage": usage, "recover": recover}
 
 

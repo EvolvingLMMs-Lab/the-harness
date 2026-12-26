@@ -13,6 +13,7 @@ import { renderFeed, fmtDur, isMessageRecord } from './chat.js'
 import { label } from './keys.js'
 import { hydrateLocalMedia } from './place_media.js'
 import { isWorkspace } from './workspaces.js'
+import * as consent from './consent.js'
 
 // Pixels from the bottom within which the chat counts as "at the latest".
 const NEAR = 48
@@ -234,6 +235,7 @@ export function draw(app, { anchorPrepend = false } = {}) {
         waiting,
         ...(own ? { state: app.life.state, problem: app.life.problem } : {}),
         workspaceName: app.workspaceName,
+        asks: own ? consent.rows(app.identity.id, app.identity.name, isWorkspace(chat) ? chat : null) : [],
         ...(isWorkspace(chat) ? { commands: app.commands[chat], opened: app.opened[chat], more: app.hasMore[chat] } : {}),
         handoffUrls: (app.handoff && app.handoff[chat]) || null,
     }
@@ -274,10 +276,12 @@ export function draw(app, { anchorPrepend = false } = {}) {
         follow = false
     }
     const command = document.activeElement?.closest?.('.pg-feed [data-command]')?.dataset.command
+    const keepFocus = consent.keepFocus(feed)
     const { changed, grew } = reconcileFeed(feed, html, { prepend: anchorPrepend && !first })
     if (changed) {
         // the row of a command is drawn anew when something becomes of it, and the keyboard stays on it
         if (command && !feed.contains(document.activeElement)) feed.querySelector(`[data-command="${command}"] button`)?.focus({ preventScroll: true })
+        keepFocus()
         if (!first && !anchorPrepend && !follow && (hasNewMessage || (grew && pending.length > 0))) unseen = true
         if (findOpen()) refind()
     }

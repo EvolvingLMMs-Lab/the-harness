@@ -14,7 +14,7 @@ from unittest import mock
 from test_life_chat import AGENT, PERSON, TalkCase, on_host  # first: it finds the packages
 from test_life_world import LifeWorldCase, until
 
-from earlier_agent import earlier_world
+from earlier_agent import earlier_world, without_consent
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.agent import Reply
@@ -437,6 +437,15 @@ class EarlierWorldTests(LifeWorldCase):
                     ahead.append((here, obj))
         return found | {"at": world.path(world.location(world.resolve("/Agent")))}
 
+    def stayed(self, world, before):
+        """Nothing is another, but for what an object of the App has besides since participants decide who may call its programs, and for who may have a
+        command executed (`test_life_consent`)."""
+        now = self.inside(world)
+        for path in (path for path in now if path != "at" and "permit" in now[path].get("programs", {})):
+            now[path] = without_consent(now[path])
+        now["/App/terminal"]["permissions"]["execute"] = before["/App/terminal"]["permissions"]["execute"]
+        self.assertEqual(now, before)
+
     def opened_now(self):
         """What is sent out is held back, so that nothing answers it."""
         life = self.life(start=False)
@@ -452,7 +461,7 @@ class EarlierWorldTests(LifeWorldCase):
         before, start = self.earlier()
         life = self.opened_now()
         with life._world_lock:
-            self.assertEqual(self.inside(life.world), before)
+            self.stayed(life.world, before)
             self.assertEqual(len(before["/App/tasks"]["lists"]) > 0, True)
         self.assertEqual(before["at"], "/App/calendar")
         self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory"])
@@ -503,7 +512,7 @@ class EarlierWorldTests(LifeWorldCase):
         life.resume()
         self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory"])
         with life._world_lock:
-            self.assertEqual(self.inside(life.world), before)
+            self.stayed(life.world, before)
         self.assertEqual(json.loads((identity.directory / "life-state.json").read_text(encoding="utf-8"))["intentions"], ["kept"])
 
     def test_cut_short_it_is_brought_to_its_end(self):

@@ -40,7 +40,8 @@ class Pulse(unittest.TestCase):
                 identity=SimpleNamespace(id=name, name=name), chats=chats, alive=True, problem=None,
                 state=lambda: "running", entering=list, world_chat=SimpleNamespace(stopping=lambda chat: False),
                 world_model=SimpleNamespace(remaining=lambda name=name: Remaining(self.left[name], 9, 1.0)),
-                busy=[], places={})
+                consent=SimpleNamespace(stamp=lambda name=name: self.consent[name]), busy=[], places={})
+        self.consent = {"nova": ("a:0", 0), "echo": ("a:0", 0)}
         self.left = {"nova": 100, "echo": 100}
         self.space = CommonsSpace(root / "commons")
         self.moments = MomentsStore(root / "moments")
@@ -59,6 +60,7 @@ class Pulse(unittest.TestCase):
         changes = {
             "chats": lambda: self.lives["echo"].chats.notify(),
             "life": lambda: setattr(self.lives["nova"], "busy", ["main"]),
+            "consent": lambda: self.consent.update(echo=("b:0", 1)),
             "moments": lambda: self.moments.publish(actor_id="nova", text="hello"),
             "commons": lambda: self.space.post_message("lounge", "hi", sender_id="nova", sender_name="Nova"),
         }

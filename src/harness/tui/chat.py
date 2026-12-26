@@ -67,7 +67,7 @@ from .. import extensions, spending
 from harness.runtime.learning.active import progress_line
 from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
 from . import agent as life
-from . import editing, keymap as keymaps, keys, terminal_setup, views
+from . import editing, keymap as keymaps, keys, requests, terminal_setup, views
 from .answer import Answer
 from .commands import Commands
 from .history import History
@@ -126,7 +126,9 @@ class Chat(Commands):
     # What a chat built without __init__ (tests) still has.
     ask = search = stash = live = waiting = since = None
     help = interrupted = vim = False
-    seen = answers = skills = unsent = ()
+    seen = answers = skills = unsent = requests = ()
+    elsewhere = 0
+    put_off = answering = frozenset()
     level = "ask_once_session"
     exec_mode = "auto"
 
@@ -143,6 +145,8 @@ class Chat(Commands):
         self.help = False
         # What waits for the user's approval: {what, why, options, at, note, request_id, draft}.
         self.ask = None
+        self.requests, self.elsewhere = [], 0  # what the identity requests here and waits for (requests.py), and how many it does elsewhere
+        self.put_off, self.answering = set(), set()  # of these, those that were put off, and those whose answer is on its way
         self.echoed = []  # FIFO queue of messages printed when sent: their records are not printed again
         self.interrupted = False  # asked to stop, not stopped yet
         self.starting = None  # what starting the first message's conversation says now
@@ -173,6 +177,7 @@ class Chat(Commands):
                                color_system="truecolor" if os.environ.get("WT_SESSION") or os.environ.get("COLORTERM")
                                in ("truecolor", "24bit") else "256")
         self.buffer = Buffer(multiline=True, completer=Completions(self), complete_while_typing=True)
+        self.buffer.on_text_changed += lambda _: self._next_request()
         self.app = self._application(input, output)
         self.bound = self._bindings()
 
@@ -308,7 +313,7 @@ class Chat(Commands):
         state = None
         if status == LOST:
             state = ("class:status.wait", "● not connected")
-        elif status == "WAITING_FOR_CONFIRMATION" or self.ask is not None:
+        elif status == "WAITING_FOR_CONFIRMATION" or self.ask is not None or self.requests or self.elsewhere:
             state = ("class:status.wait", "● waits for you")
         elif status not in (None, "IDLE", "RUNNING", "starting"):
             state = ("class:status.state", "● " + word(status))
@@ -402,7 +407,8 @@ class Chat(Commands):
         """An approval as Claude Code asks a permission: what it is about to do, why it waits
         for you, the answers by number, and a line for a note when Tab opened one."""
         ask = self.ask
-        out = [("class:ask.title", "● Approval needed\n"), ("class:ask", f"  {ask['what']}\n")]
+        what = ask["what"].replace("\n", "\n  ")
+        out = [("class:ask.title", "● Approval needed\n"), ("class:ask", f"  {what}\n")]
         if ask.get("why"):
             out.append(("class:ask.why", f"  {ask['why']}\n"))
         out.append(("", "\n  Do you want to proceed?\n"))
@@ -411,7 +417,9 @@ class Chat(Commands):
             out += [("class:ask.selected" if selected else "", f"  {'❯' if selected else ' '} {number}. {words}"),
                     ("", "\n")]
         tab, no = self.keymap.key("confirm:addNote"), self.keymap.key("confirm:no")
-        if ask["note"]:
+        if ask.get("request"):
+            out.append(("class:status.hint", "  " + " · ".join(part for part in ("Enter to answer", f"{no} for {ask['options'][-1][1].lower()}" if no else "") if part)))
+        elif ask["note"]:
             out.append(("class:status.hint", f"  Type the note below · Enter to answer with it · {tab} to close it"))
         else:
             out.append(("class:status.hint", "  " + " · ".join(part for part in (
@@ -1062,6 +1070,8 @@ class Chat(Commands):
             self.live = record["live"]
         elif kind == "waiting_now":
             self.unsent = record["waiting"]
+        elif kind == "requests_now":
+            self._requests_now(record["requests"], record["elsewhere"])
         elif kind == "meta_now":
             self._sync_agent_meta(record["meta"])
         elif kind == "agent_state":
@@ -1281,6 +1291,7 @@ class Chat(Commands):
         self._asked(None)
         self.learning, self.workspace, self.parked = None, None, False
         self.live, self.unsent, self.since = None, [], None
+        self.requests, self.elsewhere, self.put_off, self.answering = [], 0, set(), set()
         self._transcript_records = None
         self.seen, self.answers, self.interrupted = [], [], False
         if isinstance(conversation, life.AgentChat):
@@ -1393,19 +1404,113 @@ class Chat(Commands):
         if before is None and buffer is not None and buffer.text:
             draft = (buffer.text, buffer.cursor_position)
             buffer.set_document(Document(""))
-        self.ask = {"why": "", **ask, "at": 0, "note": False, "draft": draft}
+        self.ask = {"why": "", "at": 0, **ask, "note": False, "draft": draft}
+
+    # What the identity requests: a command waits for the person's consent.
+
+    def _requests_now(self, waits: list, elsewhere: int):
+        if elsewhere > self.elsewhere:
+            self.note(f"— {elsewhere} request{'s' if elsewhere > 1 else ''} elsewhere · /requests")
+        self.requests, self.elsewhere = waits, elsewhere
+        now = {requests.key(one) for one in waits}
+        self.put_off &= now
+        self.answering &= now
+        asked = (self.ask or {}).get("request") or {}
+        if "number" in asked and requests.key(asked) not in map(requests.key, requests.unanswered(self.conversation.consent)):
+            self._asked(None)  # it was answered somewhere else
+        self._next_request()
+
+    def _rules(self) -> list:
+        return requests.rules(getattr(self.conversation, "consent", None) or {})
+
+    def _next_request(self):
+        """Ask for the earliest that waits. Not while something is typed: the keys that write a message must not answer a request."""
+        if self.ask is not None or self.buffer.text:
+            return
+        one = next((one for one in self.requests if requests.key(one) not in self.put_off | self.answering), None)
+        if one is not None:
+            self._ask_request(one)
+
+    def _ask_request(self, one: dict):
+        """The box for a request. It begins on Later, so that a key pressed for something else answers nothing."""
+        open_ = next((rule for rule in self._rules() if rule["object"] == one["object"]), None)
+        text, size = requests.command_text(one), self.app.output.get_size()
+        shown, room = editing.rows(text, max(10, size.columns - 2)), max(3, size.rows - 16)
+        if len(shown) > room:  # the whole of it is above the box
+            self._print(Text(text))
+            text = f"{text[:shown[room - 2][1]]}\n… {len(shown) - room + 1} more lines above"
+        options = [(requests.ONCE, "Allow once"), *([(requests.ALWAYS, "Always allow")] if open_ and open_["who"] == "nobody" and not open_["held"] else []),
+                   (requests.REFUSE, "Refuse"), (requests.LATER, "Later")]
+        self._asked({"what": text, "why": f"{requests.about(one, self.identity['name'])}\n  {requests.cost(one.get('where'))}", "options": options,
+                     "request": one, "at": len(options) - 1})
+
+    def _ask_always(self, one: dict):
+        """The box that confirms that commands are always allowed; `one` is the request it is from, or only has the `object` and `where`."""
+        self._asked({"what": f"Always allow commands · {requests.name_of(one['object'])}", "why": requests.cost(one.get("where"), True),
+                     "options": [(requests.ALLOW, "Always allow"), (requests.BACK, "Back")], "request": one, "at": 1})
+
+    def _answer_request(self, index: int):
+        one, kind = self.ask["request"], self.ask["options"][index][0]
+        if kind == requests.ALWAYS:
+            return self._ask_always(one)
+        if kind == requests.BACK and "number" in one:
+            return self._ask_request(one)
+        self._asked(None)
+        if kind == requests.LATER:
+            self.put_off.add(requests.key(one))
+        elif kind == requests.ALLOW:
+            self._decide(one, kind, {"program": requests.EXECUTE})
+        elif kind != requests.BACK:
+            self.answering.add(requests.key(one))
+            self._decide(one, kind, {"request": one["number"]})
+        self._next_request()
+
+    def _decide(self, one: dict, kind: str, content: dict):
+        if kind == requests.ALLOW and "number" in one:
+            self.answering.add(requests.key(one))  # asked again once it is known that commands are allowed there
+        conversation, generation = self.conversation, self.generation
+
+        def run():
+            try:
+                answer = conversation.decide(one["object"], kind, content)
+            except Exception:
+                self._later(self._decided, generation, one, kind, None)
+                raise
+            self._later(self._decided, generation, one, kind, answer)
+
+        self._background(run)
+
+    def _decided(self, generation, one: dict, kind: str, answer: dict | None):
+        if generation != self.generation:
+            return
+        if answer is not None:
+            self.conversation.consent = answer
+            self.requests = [row for row in requests.unanswered(answer) if not self.conversation.about or row["object"] == self.conversation.about]
+            if answer["waits"]:
+                self.note(f"— {kind}: {requests.RESUME}")
+            elif not answer["entered"]:
+                self.note(requests.reason(answer.get("reason")), "red")
+            elif kind in (requests.ALLOW, requests.WITHDRAW):
+                self.note(f"— Commands · {requests.name_of(one['object'])}: {requests.RULES['agent' if kind == requests.ALLOW else 'nobody']}")
+        if "number" in one:
+            self.answering.discard(requests.key(one))
+        self._next_request()
 
     def _choose(self, step: int):
         self.ask["at"] = max(0, min(self.ask["at"] + step, len(self.ask["options"]) - 1))
 
     def _note_field(self):
-        """Tab: a line for a note that goes with the answer; again: close it."""
+        """Tab: a line for a note that goes with the answer; again: close it. The answer to a request has none."""
+        if self.ask.get("request"):
+            return
         self.ask["note"] = not self.ask["note"]
         self.buffer.set_document(Document(""))
 
     def _answer(self, index: int, note=None):
         """Answer the approval with its option `index`; a note typed goes with it."""
         ask = self.ask
+        if ask.get("request"):
+            return self._answer_request(index)
         remember = ask["options"][index][0]
         if note is None:
             note = self.buffer.text.strip() if ask["note"] else ""
@@ -1418,8 +1523,10 @@ class Chat(Commands):
                              {"remember": remember, "reason": note, "request_id": ask["request_id"]})
 
     def _decline(self):
-        """Esc on an approval: declined, as "no" without a note."""
+        """Esc on an approval: declined, as "no" without a note; on a request what changes nothing, the last of its answers."""
         ask = self.ask
+        if ask.get("request"):
+            return self._answer_request(len(ask["options"]) - 1)
         self._answer(next(index for index, (value, _) in enumerate(ask["options"]) if value is None), note="")
 
     def _item(self, item, record) -> list:

@@ -28,7 +28,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.places import places
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.world_exchange import USER
-from world_entries import asked
+from world_entries import allow, asked
 
 TERMINAL = "/App/terminal"
 CHAT = "/App/chat"
@@ -50,6 +50,7 @@ class WorkspaceCase(TalkCase):
         super().setUp()
         self.addCleanup(patched.stop)
         self.addCleanup(self.pool.close_all)
+        allow(self.ada)
         for life in (self.ada, self.bo):
             self.settled(life)
             life.given_ask.asked.clear()
@@ -69,7 +70,10 @@ class WorkspaceCase(TalkCase):
 
     def connect(self, folder, far=False, **more):
         place = {"ssh": {"host": "far", "user": "ada", "folder": str(folder)}} if far else {"folder": str(folder)}
-        return self.ask("workspaces", action="connect", place=place, **more)["workspace"]
+        row = self.ask("workspaces", action="connect", place=place, **more)["workspace"]
+        if row is not None:
+            allow(self.ada, row["workspace"])
+        return row
 
     def executed(self, path, command, **more):
         """What is known of a command once it is over."""

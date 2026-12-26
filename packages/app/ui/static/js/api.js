@@ -156,6 +156,9 @@ export const agent = {
     showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
     showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
     tasks: (identity) => get('/api/agent/tasks', { identity }),
+    // What the person decides on: {requests, answered, objects, held}; and deciding one of the host's kinds: the same, and {entered, waits, reason}.
+    consent: (identity) => get('/api/agent/consent', { identity }),
+    decide: (identity, object, kind, content) => post('/api/agent/consent', { identity, object, kind, content }),
     exchange: (identity, component, kind, more = {}) => post('/api/agent/exchange', { identity, component, kind, ...more }),
     // Shared world subscriptions. The list and subscribe/unsubscribe calls do not send an identity;
     // GET asks for scope=shared, which is also the host default.

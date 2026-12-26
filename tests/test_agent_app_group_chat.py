@@ -76,7 +76,7 @@ class GroupTests(GroupCase):
         self.begin()
         self.assertIn("group_chat", self.names("/App"))
         self.assertEqual(self.names(GROUPS), [])
-        self.assertEqual(self.w.programs(self.w.resolve(GROUPS)), ["send", "read", "join", "leave", "receive"])
+        self.assertEqual(self.w.programs(self.w.resolve(GROUPS)), ["send", "read", "join", "leave", "receive", "permit"])
 
     def test_a_group_is_joined_and_left(self):
         self.begin()

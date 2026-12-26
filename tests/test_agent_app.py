@@ -43,6 +43,9 @@ BOARD = Component("board", lambda app: {"n": 1, "startup": "start"} | having(
     missing=(native("board.missing"), ANYONE)), "receive", {"board.receive": note, "board.tell": tell})
 
 
+OWNER = {"platform": "mail", "account": "owner"}  # whose consent counts
+
+
 class AppCase(WorldCase):
     COMPONENTS = COMPONENTS
 
@@ -51,7 +54,7 @@ class AppCase(WorldCase):
         self.sent = []
         self.w = None
         self.open()
-        create_initial_objects(self.w, self.COMPONENTS)
+        create_initial_objects(self.w, self.COMPONENTS, consenting=[OWNER])
 
     def open(self, send=None):
         """Open the world, again if it is open."""
@@ -99,7 +102,7 @@ class InitialStateTests(AppCase):
     def test_the_top_level_holds_the_app_and_the_agent(self):
         self.assertEqual(self.names(), [APP, AGENT])
         self.assertEqual(self.names("/App"), [component.name for component in COMPONENTS])
-        self.assertEqual(self.w.content(self.w.resolve("/Agent")), {})
+        self.assertEqual(self.w.content(self.w.resolve("/Agent")), {"permissions": {"*": {"*": True}}})
         self.assertEqual(self.w._entrance(), self.w.resolve("/App"))
         create_initial_objects(self.w)  # there already
         self.w.begin()
@@ -161,7 +164,7 @@ class OneMoreComponentTests(AppCase):
         self.assertEqual(self.w.programs(self.w.resolve("/App/board")), ["start", "receive", "tell"])
         before = self.last()
         self.external("board", "note", content={"name": "n", "text": "hi"})
-        self.assertEqual(self.content("/App/board/n"), {"text": "hi"})
+        self.assertEqual(self.content("/App/board/n"), {"text": "hi", "permissions": {"*": {"*": True}}})
         self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/board", "receive")])
         execute(self.w, agent, "call", {"path": "/App/board", "program": "tell", "with": {"a": 1}})
         self.assertEqual(self.sent, [{"component": "board", "kind": "told", "participant": None, "content": {"a": 1}, "object": None}])
@@ -285,12 +288,12 @@ class StorageTests(AppCase):
         self.open()
         self.assertEqual((self.names("/App/board"), self.content("/App/board"), self.last()), (["first"], still, 2))
         self.external("board", "note", content={"name": "n", "text": "again"})
-        self.assertEqual(self.content("/App/board/n"), {"text": "again"})
+        self.assertEqual(self.content("/App/board/n")["text"], "again")
 
     def test_a_crash_after_the_world_has_decided_undoes_nothing_of_a_change(self):
         self.die("after")
         self.open()
-        self.assertEqual((self.content("/App/board/n"), self.last()), ({"text": "hi \u2028"}, 4))
+        self.assertEqual((self.content("/App/board/n"), self.last()), ({"text": "hi \u2028", "permissions": {"*": {"*": True}}}, 4))
         self.assertEqual(self.content("/App/board")["last"]["kind"], "note")
         self.assertFalse((self.base / "world" / "undo").exists())
         self.external("board", "note", content={"name": "m", "text": "next"})

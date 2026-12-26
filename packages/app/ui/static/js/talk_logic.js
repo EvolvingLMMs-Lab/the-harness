@@ -122,7 +122,7 @@ export function visibleThreads(threads, search = '') {
     const q = search.trim().toLowerCase()
     return threads.filter(t => q
         ? [t.name, t.id, t.draft, t.preview].some(s => String(s || '').toLowerCase().includes(q))
-        : !t.hidden).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
+        : !t.hidden || t.asks).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
 }
 
 export function unread(t) {
@@ -131,7 +131,18 @@ export function unread(t) {
 }
 
 export function unreadTotal(threads) {
-    return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)), 0)
+    return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)) + (t.asks || 0), 0)
+}
+
+// The rows of a conversation with those of what was requested (`asks`: {time, key, html}) by time. While there are earlier messages (`more`), none
+// stands before the first of those that are here; what waits is at the end.
+export function withAsks(rows, asks, more = false) {
+    const from = more && rows.length ? rows[0].message.time : 0, left = asks.filter(one => one.time >= from), out = []
+    for (const row of rows) {
+        while (left.length && left[0].time < row.message.time) out.push(left.shift())
+        out.push(row)
+    }
+    return [...out, ...left]
 }
 
 // Each seq is another once messages were put before those there were (`earlier`: how many), so what was seen last has another one too. One that

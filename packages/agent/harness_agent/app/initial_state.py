@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Iterable
 from typing import Any
 
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.component import NOBODY, Component, InitialAgent, having
+from harness_agent.app.consent import CONSENTS, PERMIT, RENEWED, consented, permitting, receive_consent, renew
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
 from harness_agent.app.moments import MOMENTS
@@ -59,25 +61,54 @@ def natives(components: Iterable[Component | InitialAgent] = COMPONENTS) -> dict
             if not name.startswith(component.name + "."):
                 raise ValueError(f"the native program {name!r} is one of {component.name!r}, but is not named so")
             found[name] = function
+        if isinstance(component, Component) and component.open:
+            found[f"{component.name}.{PERMIT}"] = permitting(component.open)
+            found[f"{component.name}.{component.receive}"] = _receiving(component)
     return found
 
 
+def _receiving(component: Component) -> Native:
+    """What a component does with an external event: with a consent the same as every other, and with others what it does itself."""
+    own = component.natives[f"{component.name}.{component.receive}"]
+
+    @functools.wraps(own)
+    def receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+        if value["kind"] in CONSENTS:
+            return receive_consent(me, value)
+        if value["kind"] != RENEWED:
+            return own(me, value)
+        content = value["content"]
+        if value["participant"] is not None:
+            raise ValueError(f"no participant brings about what is {RENEWED!r}")
+        if renew(me, _content(component, me.id(".."), content["consenting"]), component.open) and component.renewed is not None:
+            component.renewed(me, content)
+        return {"kind": RENEWED, "object": me.path()} if content.get("told") else None
+
+    return receive
+
+
+def _content(component: Component, app: str, consenting: Iterable[dict[str, str]]) -> dict[str, Any]:
+    content = component.content(app)
+    return consented(content, component.name, app, consenting) if component.open else content
+
+
 def create_initial_objects(world: World, components: Iterable[Component] = COMPONENTS,
-                           agent: InitialAgent | None = None) -> None:
+                           agent: InitialAgent | None = None, consenting: Iterable[dict[str, str]] = ()) -> None:
     """Give a world that has not begun its initial objects: the App, at which external events enter, with its
     components, and the Agent. An `ObjectStore` with the `natives` of the components is attached to the world as
     `STORAGE`. With an `agent` a second one, with `natives([agent])`, is given to the world as `AGENT_STORAGE` in
     `top_level`, and holds the Agent and what is created in it; without, the Agent is an object with no content.
+    The consent of the participants `consenting` counts for the components at first (`consent`).
     A world is opened with the same storages every time. In a world that has these objects already this does nothing."""
     if world.begun() or _has_app(world):
         return
-    components = tuple(components)
+    components, consenting = tuple(components), list(consenting)
     with world.initial_state() as state:
         app = state.create(None, APP, _app_content(components))
         state.attach(app, STORAGE)
         state.external_events_enter_at(app)
         for component in components:
-            state.create(app, component.name, component.content(app.id))
+            state.create(app, component.name, _content(component, app.id, consenting))
         if agent is None:
             state.create(None, AGENT)
         else:

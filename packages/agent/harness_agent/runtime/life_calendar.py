@@ -220,7 +220,7 @@ class LifeCalendar:
                 raise Problem("the world of this agent is not open", "the-harness host restart opens it", code="no_world")
             calendar = world.resolve(CALENDAR)
             events = world.content(calendar)
-            for removal in world.executions(object=calendar, program=REMOVE, latest_first=True, limit=REMOVED):
+            for removal in world.executions(object=calendar, program=REMOVE, latest_first=True, limit=REMOVED, failed=False):
                 removed, id = next(change.path for change in removal.changed if change.how == "removed"), f"restores {removal.number}"
                 known = event_key({"kind": CREATE, "participant": PERSON, "id": id})
                 if path in (None, removed) and created_for(events, known) is None:

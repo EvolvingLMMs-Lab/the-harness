@@ -264,4 +264,4 @@ GROUP_CHAT = Component(NAME, _group_chat, "receive", {
     "group_chat.group.settle": _settle_group,
     "group_chat.message.read": _read_message,
     "group_chat.message.settle": _settle,
-})
+}, open=("send", "read", "join", "leave"))

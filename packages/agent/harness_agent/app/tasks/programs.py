@@ -388,7 +388,7 @@ def _first_call(me: Any, done_when: dict[str, Any], claim: dict[str, Any]) -> di
     if me.id(path) is None or me.id(who) is None:
         return None
     first = [found[0] for program in done_when["programs"]
-             if (found := me.executions(path=path, program=program, since=claim["time"], caller=who, after=claim["after"]))]
+             if (found := me.executions(path=path, program=program, since=claim["time"], caller=who, after=claim["after"], failed=False))]
     if not first:
         return None
     done = min(first, key=lambda record: record["number"])
@@ -685,7 +685,7 @@ def _used(me: Any, path: str, began: float) -> tuple[int, float]:
     if me.id(path) is None or me.id(AGENT) is None:
         return 0, -inf
     days, last, after = set(), -inf, 0
-    while records := me.executions(path=path, caller=AGENT, after=after):
+    while records := me.executions(path=path, caller=AGENT, after=after, failed=False):
         for record in records:
             last = _or(record["time"], began)
             days.add(_date(last))
@@ -746,4 +746,4 @@ TASKS = Component(NAME, _tasks, "receive", {
     "tasks.task.tell": _tell,
     "tasks.task.note": _note,
     "tasks.task.point": _point,
-})
+}, open=("create", "claim", "read"))

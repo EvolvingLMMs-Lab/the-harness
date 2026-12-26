@@ -27,6 +27,8 @@ from typing import Any, Protocol
 
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
+ANY = "*"  # in permissions: every program, or every object, that is not named
+ITSELF = "."  # in permissions: the object they are of, which whoever creates it cannot name by its id
 
 
 class WorldError(ValueError):
@@ -86,6 +88,31 @@ def said_to_take(said: Any) -> dict[str, dict[str, Any]] | None:
     return found
 
 
+# The permissions of an object say who may call its programs: `{program: {id of an object: true or false}}`. `ANY` in place of a program
+# is for every program that is not named, and in place of an id for every object that is not named; `ITSELF` in place of an id is the object
+# itself. What is not allowed there is refused, so
+# `{"read": {id: true}}` lets that one object call `read`, and nobody call anything. An object has permissions from its creation on.
+
+
+def default_permissions() -> dict[str, Any]:
+    """What an object is created with if whoever creates it gives no permissions: every object may call every program of it."""
+    return {ANY: {ANY: True}}
+
+
+def with_permissions(content: Mapping[str, Any]) -> dict[str, Any]:
+    """The content that a new object gets: the one given, and the default permissions if it has none."""
+    return dict(content) if content.get("permissions") is not None else {**content, "permissions": default_permissions()}
+
+
+def earlier_permissions(written: Any) -> Any:
+    """The permissions of an object from before each was created with some. What its content did not say was allowed, and is."""
+    if written is None:
+        return default_permissions()
+    if not isinstance(written, dict):
+        return written
+    return {program: {ANY: True} | who if isinstance(who, dict) else who for program, who in written.items()} | default_permissions()
+
+
 class Backend(Protocol):
     """Storage of a tree of objects.
 
@@ -95,7 +122,8 @@ class Backend(Protocol):
     for.
 
     `create`, `change` and `remove` are called only between `begin` and `commit` or `rollback`. What they
-    do is seen by every later call at once, and `rollback` takes all of it back.
+    do is seen by every later call at once, and `rollback` takes all of it back. `rollback_to` takes back what was done since a
+    `savepoint`; these are inside one another, and each is ended by `rollback_to` or by `release`, the last one first.
 
     `shared` says whether others than the world create and remove objects in this storage too. Then the world looks at what is
     there whenever it has to know, and an object there has no current location but its container and is no link.
@@ -127,7 +155,8 @@ class Backend(Protocol):
         """The content of an object: named fields. A reader ignores the fields it does not know."""
 
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
-        """Create an object in a container and return its key. Raises `Refused`, changing nothing, when the
+        """Create an object in a container and return its key. If the content gives no permissions, the default ones are written into
+        it, where it has a place for them (`with_permissions`). Raises `Refused`, changing nothing, when the
         name is taken, the container is gone, or this storage cannot hold the name or the content."""
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
@@ -144,7 +173,8 @@ class Backend(Protocol):
         """What the content says that its programs take, by the name of the program (`said_to_take`). A `Native` says it itself."""
 
     def permissions(self, key: str) -> Any:
-        """What the content says about who may call its programs (`programs.allows`); None if nothing."""
+        """Who may call the programs of an object (`programs.allows`): what its content says. Of an object whose content has no place for that,
+        and of one from before it was written into each, this storage gives the default. None: nobody may call any."""
 
     def location(self, key: str) -> str | None:
         """What the content says about the object's current location: `World.TOP_LEVEL` or an id; None if nothing."""
@@ -179,6 +209,15 @@ class Backend(Protocol):
         in `folder`. A number found there from before belongs to a change that was cut short: a lower one
         was committed, any other was not and is undone now."""
 
+    def savepoint(self) -> Any:
+        """What is done in the change from now on may be taken back by itself. Gives what `rollback_to` and `release` are to be given."""
+
+    def rollback_to(self, savepoint: Any) -> None:
+        """What was done since the savepoint did not happen. A key that an object was given since is still given to no other."""
+
+    def release(self, savepoint: Any) -> None:
+        """What was done since the savepoint is as what was done before it."""
+
     def prepare(self) -> None:
         """Nothing more is done in the change, and the world is about to decide on it. After this returns it can be committed, also after
         a crash."""
@@ -197,7 +236,9 @@ class WorldStore:
     their own are JSON, which can hold any text.
 
     Content is JSON. The field `programs` holds the object's programs by name, each the text of its source; the field
-    `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them. The field `location` holds the object's current location, only
+    `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them. Each object is created with
+    permissions; those with an id up to the one kept in `earlier` were there before that was so, and `permissions` gives what holds for them. Their
+    contents stay as they are. The field `location` holds the object's current location, only
     while that is not its container; an object with a field `link` is a link to the object with that id. The
     field `startup` names the program to execute when the world begins with the object; `waits` holds the events
     the object waits for (`events`).
@@ -215,8 +256,8 @@ class WorldStore:
 
     top = "0"
     shared = False
-    FORMAT = 9
-    UPGRADED = (7, 8)  # the formats that `add_signals` and `add_times` make the present one of
+    FORMAT = 10
+    UPGRADED = (7, 8, 9)  # the formats that `add_signals`, `add_times` and `add_permissions` make the present one of
     PAGE = 256
     FEW = 32  # the signals that are read at once
 
@@ -290,6 +331,7 @@ class WorldStore:
         """What a new file has besides the objects and what is executed."""
         self.add_signals()
         self.note_storage("")
+        self.add_permissions()
 
     # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
     # are the objects of shared storages whose strength was computed. Those that are `noticed` the world knows to be there: the ones it created,
@@ -322,7 +364,6 @@ class WorldStore:
         # What arrived and has no program executed yet: the id of the object, what it waits for, and the value of the event.
         self._db.execute("CREATE TABLE arrivals (number INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL, wait TEXT NOT NULL, "
                          "value TEXT NOT NULL)")
-        self._db.execute(f"PRAGMA user_version={self.FORMAT}")
 
     def add_times(self) -> None:
         """Add to a file of format 8 when its objects appeared, as far as the records say it. The strengths stay as they are."""
@@ -333,7 +374,23 @@ class WorldStore:
         times = [(time, json.dumps(id)) for id, (time, _) in self.recorded_creations().items()]
         for table in ("signals", "seen"):
             self._db.executemany(f"UPDATE {table} SET time = ? WHERE object = ?", times)
+
+    def add_permissions(self) -> None:
+        """Add to a file of format 9 which objects were created without permissions, and that a record can be of an execution that failed.
+        No earlier version opens the file from then on, so none creates such an object any more."""
+        self._note_earlier()
+        self._db.execute("ALTER TABLE executions ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+
+    def _note_earlier(self) -> None:
+        self._db.execute("CREATE TABLE earlier (last INTEGER NOT NULL)")
+        self._db.execute("INSERT INTO earlier SELECT MAX(id) FROM objects")
+
+    def _last_earlier(self) -> int | None:
+        """The highest id of an object that was there before each was created with permissions; None if all are from before."""
+        if self._row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'earlier'") is None:
+            return None
+        return self._row("SELECT last FROM earlier")[0]
 
     def commit_only(self) -> None:
         """End a transaction that is no change of the world."""
@@ -529,6 +586,25 @@ class WorldStore:
     def rollback(self) -> None:
         pass  # leaving `transaction` does it
 
+    def savepoint(self) -> Any:
+        self._db.execute("SAVEPOINT call")  # those inside one another can have one name: the last is meant
+
+    def rollback_to(self, savepoint: Any) -> None:
+        last = self._last_key()
+        self._db.execute("ROLLBACK TO call")
+        self._db.execute("RELEASE call")
+        if self._last_key() != last:  # the record of what failed can have them
+            self._give_no_key_up_to(last)
+
+    def release(self, savepoint: Any) -> None:
+        self._db.execute("RELEASE call")
+
+    def _last_key(self) -> int:
+        return self._row("SELECT seq FROM sqlite_sequence WHERE name = 'objects'")[0]
+
+    def _give_no_key_up_to(self, last: int) -> None:
+        self._db.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'objects'", (last,))
+
     def begun(self) -> bool:
         return bool(self._row("SELECT begun FROM world")[0])
 
@@ -563,9 +639,10 @@ class WorldStore:
         self._db.execute("INSERT INTO attached VALUES (?, ?)", (json.dumps(id), json.dumps(backend)))
 
     def executions(self, after: int, before: int | None, limit: int, latest_first: bool, *, object: str = NOT_GIVEN,
-                   program: str = NOT_GIVEN, caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN) -> list[tuple[int, str]]:
+                   program: str = NOT_GIVEN, caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN,
+                   failed: bool = NOT_GIVEN) -> list[tuple[int, str]]:
         """The number and record of the first `limit` executions between two numbers, in order or the latest first:
-        those of an object, of a program with a name, called by an object or, with None, by none, and at a time or later."""
+        those of an object, of a program with a name, called by an object or, with None, by none, at a time or later, and that failed or did not."""
         query, values = "SELECT number, record FROM executions WHERE number > ?", [after]
         if before is not None:
             query += " AND number < ?"
@@ -577,16 +654,19 @@ class WorldStore:
         if since is not NOT_GIVEN:
             query += " AND time >= ?"
             values.append(float(since))
+        if failed is not NOT_GIVEN:
+            query += " AND failed = ?"
+            values.append(failed)
         with self._lock:
             return self._db.execute(f"{query} ORDER BY number {'DESC' if latest_first else 'ASC'} LIMIT ?", (*values, limit)).fetchall()
 
     def last_execution(self) -> int:
         return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
 
-    def record(self, number: int, object: str, program: str, caller: str | None, time: float, text: str) -> None:
-        self._db.execute("INSERT INTO executions VALUES (?, ?, ?, ?, ?, ?)", (
+    def record(self, number: int, object: str, program: str, caller: str | None, time: float, text: str, failed: bool = False) -> None:
+        self._db.execute("INSERT INTO executions (number, object, program, caller, time, record, failed) VALUES (?, ?, ?, ?, ?, ?, ?)", (
             number, json.dumps(object), json.dumps(program), None if caller is None else json.dumps(caller),
-            float(time), text))
+            float(time), text, failed))
 
     def record_again(self, number: int, text: str) -> None:
         self._db.execute("UPDATE executions SET record = ? WHERE number = ?", (text, number))
@@ -680,7 +760,8 @@ class WorldStore:
         return found if isinstance(found, dict) else {}
 
     def permissions(self, key: str) -> Any:
-        return self.content(key).get("permissions")
+        written, last = self.content(key).get("permissions"), self._last_earlier()
+        return earlier_permissions(written) if last is None or int(key) <= last else written
 
     def location(self, key: str) -> str | None:
         return self.content(key).get("location")
@@ -742,6 +823,9 @@ class WorldStore:
         return content.get("link") is not None, content.get("waits") is not None
 
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        return self._insert(key, name, with_permissions(content))
+
+    def _insert(self, key: str, name: str, content: Mapping[str, Any]) -> str:
         if not is_text(name):
             raise Refused(f"the name {name!r} is not valid text")
         text = self._text(content)
@@ -925,9 +1009,9 @@ class WorkDirectory:
 
     A file has the programs `read()`, `write(data)` and `remove()`, a directory `create(name, data)`, which
     makes a directory when there is no data, and `remove(name)`, without a name of the directory itself. `read(text=True)`
-    gives text and not bytes, and `text` in place of `data` is written in UTF-8. Files have no place for a word on who may
-    call them, for a current location other than their container, for what a link of the world points to, for a startup, or
-    for events to wait for.
+    gives text and not bytes, and `text` in place of `data` is written in UTF-8. Files have no place for a current location other
+    than their container, for what a link of the world points to, for a startup, or for events to wait for. Nor have they one for who may call
+    them: the permissions of each are the default ones, as a file system gives each file some.
 
     An object here is its place: a file that takes the place of another between two looks of the world is the same object with another
     content, as when an editor saves by putting a new file there. One that is moved to another place is another object there.
@@ -1039,7 +1123,7 @@ class WorkDirectory:
         return {}
 
     def permissions(self, key: str) -> Any:
-        return None
+        return default_permissions()
 
     def location(self, key: str) -> str | None:
         return None
@@ -1170,6 +1254,15 @@ class WorkDirectory:
     def reading(self) -> AbstractContextManager[None]:
         return nullcontext()
 
+    def savepoint(self) -> int:
+        return len(self._changing().notes())
+
+    def rollback_to(self, savepoint: int) -> None:
+        self._take_back(self._changing(), savepoint)
+
+    def release(self, savepoint: int) -> None:
+        pass
+
     def prepare(self) -> None:
         pass  # each step is done already
 
@@ -1183,10 +1276,10 @@ class WorkDirectory:
             self._take_back(undo)
             self._discard(undo)
 
-    def _take_back(self, undo: _UndoLog) -> None:
-        """Undo the noted steps, the last one first. Each is forgotten once undone, so this can be cut short
+    def _take_back(self, undo: _UndoLog, but: int = 0) -> None:
+        """Undo the noted steps `but` for so many of the first, the last one first. Each is forgotten once undone, so this can be cut short
         and done again. What another program changed in the meantime is left as it is."""
-        for did, key, name in reversed(undo.notes()):
+        for did, key, name in reversed(undo.notes()[but:]):
             file, held = self._file(key), os.path.join(self._base, self.HELD, name)
             try:
                 in_place = self._is_directory(key.rpartition("/")[0])

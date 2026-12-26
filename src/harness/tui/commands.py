@@ -28,7 +28,7 @@ from .. import extensions, spending, workspaces
 from harness.runtime.learning.active import progress_line
 from ..terminal import all_commands
 from . import agent as life
-from . import calendar, connectors, keymap as keymaps, settings as tui_settings, terminal_setup, usage, views, world
+from . import calendar, connectors, keymap as keymaps, requests, settings as tui_settings, terminal_setup, usage, views, world
 
 DOCS = "https://harness.lmms-lab.com/docs/use/terminal/"
 ABOUT = ("The Harness is an agent that lives on this computer: it works in your folders and apps with your "
@@ -1493,6 +1493,33 @@ class Commands:
             lines = [f"{str(one['id']).rpartition('/')[2]} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
                      + (f" → {one['claimed_by']}" if one.get("claimed_by") else "") for one in (res or {}).get("tasks") or []] or ["(empty)"]
             await self._view(views.tabs(f"Tasks · {ident}", [("tasks", lines)]))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_requests(self, _):
+        """/requests: the commands that wait for the person's consent, and whether the identity may execute commands without in its work directory
+        and in each workspace. Enter on one answers it, or changes that."""
+        async def run():
+            conversation = self.conversation
+            found = await self._request(life.Client(self._host(), (self.identity or {}).get("id") or "default").get, "consent")
+            waits, rules = requests.unanswered(found), requests.rules(found)
+            lines = [f"{requests.name_of(one['object'])[:24]:<24} {' '.join(requests.command_text(one).split())}" for one in waits]
+            lines += [f"{requests.name_of(one['object'])[:24]:<24} {requests.rule_text(one)}" for one in rules]
+            picked = await self._view(views.choose(f"Requests of {self.identity['name']}", lines, empty="(empty)", hint="↑↓ move · Enter open · type filter · Esc back"))
+            if picked is None or conversation is not self.conversation:
+                return
+            if getattr(conversation, "decide", None) is None:
+                return self.note("No conversation with an identity is open", "yellow")
+            conversation.consent = found
+            if picked < len(waits):
+                return self._ask_request(waits[picked])
+            rule = rules[picked - len(waits)]
+            asks = rule["who"] == "nobody"
+            chosen = await self._view(views.choose(f"Commands · {requests.name_of(rule['object'])}", ["Ask first", "Always allow"], current=0 if asks else 1))
+            if chosen == 0 and (not asks or rule["held"] == requests.ALLOW):
+                self._decide(rule, requests.WITHDRAW, {"program": requests.EXECUTE})
+            elif chosen == 1 and (asks or rule["held"] == requests.WITHDRAW):
+                self._ask_always(rule)
 
         self.app.create_background_task(self._guarded(run))
 

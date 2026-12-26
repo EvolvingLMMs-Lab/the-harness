@@ -59,6 +59,10 @@ Under the input box: a hint at the left, and at the right the identity with what
 
 In the window of a workspace you see the messages about it and the commands that were executed there, each with what became of it and the first lines of its output. What you say there is about the workspace. In the main conversation such a message has the name of the workspace after it.
 
+## Command requests
+
+When the agent requests a command, a box shows the whole command, who requests it and where it is executed. Answer with **Allow once**, **Always allow**, **Refuse** or **Later**; Esc is Later. It opens only while nothing is typed. `/requests` lists the commands that wait, and for the work directory and each workspace whether commands need your consent; Enter on one of those changes it.
+
 ## Approvals
 
 In a session, when a step waits for you, the chat asks above the input box: what it is about to do, why that waits for you, and the answers.
@@ -112,6 +116,7 @@ The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`,
 |---|---|
 | `/help` | what it is, the shortcuts, the commands and the skills |
 | `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]` (`/workspace`) | the workspaces of the agent ([above](#workspaces)) |
+| `/requests` (`/consent`) | the commands that wait for your consent, and where they are allowed ([above](#command-requests)) |
 | `/sessions` | the main conversation and those on connected platforms, which are read here; in a session, the sessions that run |
 | `/resume [conversation]` (`/continue`) | the conversation that is named, or pick one |
 | `/tree` | the agent's behavior tree |
