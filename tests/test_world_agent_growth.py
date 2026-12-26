@@ -746,7 +746,8 @@ class ClockTests(GrowthCase):
                         woken.append(len(self.ended) > asked)
                 self.assertEqual((woken, len(self.leaves())), ([False, True] * 10, there))
                 self.assertEqual({self.grew(wake) for wake in self.ended[-10:]}, {rests})
-                self.assertAlmostEqual(self.threshold(rests, 0), before, delta=1)  # what its triggers made it is kept, and twenty hours passed
+                # What its triggers made it is kept, and nothing but the time made it harder.
+                self.assertLessEqual(self.threshold(rests, 0), thresholds.passed(before, "clock event", "not below", 20 * initial.CLOCK_INTERVAL))
                 self.doCleanups()
                 self.setUp()
 

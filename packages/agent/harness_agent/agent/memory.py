@@ -122,8 +122,8 @@ def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = No
     own = _with_lines(me, me.content())
     try:
         own = _asked_some(me, own)
-    except Missing:
-        own = _asked_some(me, _made_anew(me, own))
+    except Missing:  # they were put away by the present change, which has no record yet, and the next one asks; or they are gone, and `find` makes them anew
+        pass
     number = own["records"] + 1
     name = str(number)
     _keep_lines(me, own | {"records": number, LINES: own[LINES] + _line(number, about)})

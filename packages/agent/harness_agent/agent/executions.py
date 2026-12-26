@@ -376,19 +376,24 @@ class AgentExecutions:
 
     def _wake(self, tick: Tick, node: Node, told: dict[str, Any], result: dict[str, Any]) -> str:
         """A node that wakes the model is triggered, and begins a wake, whose number is in what is `told` once the model has begun. Gives the path of the record."""
-        def prepare(me: Own) -> tuple[dict[str, Any], WorldError | None]:
-            trigger = me.call(".", TRIGGER, {"node": node.path})
+        # Not in the same step: what the memory puts away for a new record is found only when that has taken effect.
+        trigger = tick.execution.call(".", TRIGGER, {"node": node.path})
+        record = trigger["record"]
+        tick.records.append(record)
+
+        def prepare(me: Own) -> WorldError | None:
             try:
                 for call in node.action["before"]:
                     self._call_once(me, call)
             except WorldError as err:
-                return trigger, err
-            me.call(".", CONCLUDE, {"record": trigger["record"]})  # before the model begins: it is there however the wake ends
-            return trigger, None
+                return err
+            me.call(".", CONCLUDE, {"record": record})  # before the model begins: it is there however the wake ends
+            return None
 
-        trigger, failed = _in_one_step(tick.execution, prepare)
-        record = trigger["record"]
-        tick.records.append(record)
+        try:
+            failed = _in_one_step(tick.execution, prepare)
+        except WorldError as err:
+            failed = err
         if failed is None:
             wake = self._beginning = Wake(tick, node.path, record, trigger["condition"])
             try:
