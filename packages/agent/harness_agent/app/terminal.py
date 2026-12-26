@@ -141,7 +141,7 @@ def _asked(arguments: dict[str, Any]) -> tuple[str, float]:
     return command, seconds
 
 
-def _where(own: dict[str, Any]) -> dict[str, Any]:
+def where_of(own: dict[str, Any]) -> dict[str, Any]:
     """Where the commands of an object with this content are executed."""
     place = own.get("place", {"folder": None})
     if (machine := place.get("ssh")) is None:
@@ -150,7 +150,7 @@ def _where(own: dict[str, Any]) -> dict[str, Any]:
         name: machine[name] for name in ("port",) if name in machine}
 
 
-_request = requesting("execute", _execute, _asked, _where)
+_request = requesting("execute", _execute, _asked, where_of)
 
 COMMANDS = {
     "number": "of one command, to read all of it with its output; without it the last commands are listed",

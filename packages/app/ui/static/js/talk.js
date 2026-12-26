@@ -20,7 +20,8 @@ import { nameOf as workspaceName } from './workspaces.js'
 import { roomAccess, roomPeople, newRoomDialog, addMembersDialog, updateRoom, canAdd, removable } from './room_access.js'
 import { historyDialog } from './talk_history.js'
 import { lifeState } from './chat-state.js'
-import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, seenAmong, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey } from './talk_logic.js'
+import { plain, directMessages, directPage, directStream, groupMessages, visibleThreads, unread, unreadTotal, newGroupPosts, seenAmong, mentionAtEnd, dispatch, confirmDelivery, directRoute, threadKey, withAsks } from './talk_logic.js'
+import * as consent from './consent.js'
 
 const btn = (command, glyph, title) => `<button type="button" class="tk-icon" data-tk="${command}" title="${esc(title)}" aria-label="${esc(title)}">${icon(glyph, 16)}</button>`
 const report = r => toast(r.error || r.data?.error || tt('请求失败', 'Request failed'), { error: true, fix: r.fix })
@@ -82,6 +83,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         }
         const t = threads.get(key)
         t.name = name
+        if (!group && chat === 'main') t.asks = consent.count(id)
         return t
     }
     const save = t => {
@@ -136,13 +138,13 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
     }
 
     function threadRow(t) {
-        const n = unread(t)
-        const intro = t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('@你', '@you') : ''
+        const n = unread(t) + (t.asks || 0), ask = t.asks && consent.waiting(t.id)[0]
+        const intro = t.asks ? tt('[等你同意]', '[Needs approval]') : t.draft ? tt('[草稿]', '[Draft]') : t.mentioned && n ? tt('@你', '@you') : ''
         return `<button type="button" class="tk-thread${t.pinned ? ' tk-pin' : ''}" aria-current="${current === t}">
             <span class="tk-pic">${thumb(t)}${n && t.muted ? '<i></i>' : ''}</span>
             <span class="tk-summary">
               <span><b title="${esc(t.name)}">${esc(t.name)}</b><time>${esc(when(t.time, { age: true, brief: true }))}</time></span>
-              <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(t.draft || t.preview)}</small>
+              <span><small>${intro ? `<em>${intro} </em>` : ''}${n && t.muted && !intro ? tt('[' + n + '条] ', '[' + n + '] ') : ''}${esc(ask ? ask.arguments.command : t.draft || t.preview)}</small>
               ${t.muted ? `<span class="tk-muted" role="img" aria-label="${tt('已静音','Muted')}">${icon('mute', 13)}</span>` : n ? `<em class="tk-count">${n > 99 ? '99+' : n}</em>` : ''}</span>
             </span></button>`
     }
@@ -163,7 +165,8 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         return `<div class="tk-bubble${m.mine ? '' : ' md'}">${current.group ? highlightMentionsHtml(html) : html}</div>`
     }
 
-    function messageHtml({ message: m, date, divider, joined, notice, picking, checked }) {
+    function messageHtml({ html, message: m, date, divider, joined, notice, picking, checked }) {
+        if (html) return `<div class="tk-entry tk-ask">${html}</div>`
         const t = current
         const head = (date ? `<time>${esc(date)}</time>` : '') + (divider ? `<div class="tk-divider">${tt('以下为新消息','New messages')}</div>` : '')
         if (notice) return `<div class="tk-entry tk-notice">${head}<p>${tt('你撤回了一条消息','You recalled a message')}${notice.text ? `<button data-tk="reedit">${tt('重新编辑','Edit again')}</button>` : ''}</p></div>`
@@ -220,7 +223,10 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 picking: !!picked && !m.pending && !isWave(m), checked: !!picked?.has(m.id) }
         })
         if (t.recalled) model.push({ key:'recalled', notice:t.recalled, message:{} })
-        reconcile(rows, model, messageHtml)
+        const asks = t.group || t.chat !== 'main' ? [] : consent.rows(t.id, t.name).map(one => ({ ...one, key:'ask:' + one.key }))
+        const keepFocus = consent.keepFocus(rows)
+        reconcile(rows, withAsks(model, asks, t.more), messageHtml)
+        keepFocus()
         rows.dataset.empty = t.ready ? tt('暂无消息', 'No messages') : ''
         if (reset && t.divider) jump(t.divider)
         else if (reset || (!older && follow)) feed.scrollTop = feed.scrollHeight
@@ -413,6 +419,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         hideMentions()
         pick(null)
         current = t
+        if (t && !t.group) consent.want(t.id)
         find('.msg-main-wrap').toggleAttribute('data-open', !!t)
         input.value = t?.draft || ''
         if (t) {
@@ -992,6 +999,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             spent = new Set(ids)
             if (current && !current.group) drawFlow()
         },
+        // What an identity requests, or who may, changed.
+        asks(id) {
+            const t = threads.get(threadKey(id,false))
+            if (!t) return
+            t.asks = consent.count(id)
+            if (t === current) drawFlow()
+            if (poll) drawList()
+        },
         // `hit`: a message the host found ({identity, chat, seq} or {room, id}).
         async reveal(hit) {
             const t = hit.room ? threads.get(threadKey(hit.room,true)) : ensure(hit.identity,false,label(byId(hit.identity) || { id:hit.identity }),hit.chat)
@@ -1003,7 +1018,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         nextUnread() {
             const all = visibleThreads([...threads.values()])
             const start = all.indexOf(current)+1
-            const next = [...all.slice(start), ...all.slice(0,start)].find(t => unread(t) && !t.muted)
+            const next = [...all.slice(start), ...all.slice(0,start)].find(t => t.asks || (unread(t) && !t.muted))
             if (next) { search.value = ''; select(next); showCurrent() }
         },
         markAllRead() {

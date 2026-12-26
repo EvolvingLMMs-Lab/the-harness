@@ -40,6 +40,7 @@ import { exportChatMarkdown } from './export.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
 import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from './workspaces.js'
 import * as plugins from './plugins.js'
+import * as consent from './consent.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
 // list and the life; of usage and the models.
@@ -879,6 +880,7 @@ async function list() {
         if (app.view === 'chat') drawChat()
         return
     }
+    consent.want(id)
     const more = sidebar.query() // a search, beside the list itself
     const reqOpts = { signal: identitySignal() }
     const [life, chats, workspaces, extra] = await Promise.all([get('/api/agent/life', { identity: id }, reqOpts), agent.chats(id, {}, reqOpts),
@@ -929,6 +931,7 @@ async function follow() {
         const id = app.identity.id
         const now = id && !app.identity.moved ? await agent.pulse(id, seen?.token, { signal: identitySignal() }) : null
         if (app.identity.id !== id) continue
+        consent.pulse(now?.consent)
         if (!now) { seen = null; await sleep(LIST_MS); await tick(); continue }
         const before = seen
         seen = now
@@ -1241,6 +1244,13 @@ function actions() {
     on('update-check', () => update.check(app))
     on('host-logs', openLogs)
     sidebar.actions(app)
+    consent.actions(app)
+    consent.onChange((id) => {
+        app.shell?.asks(id)
+        if (id !== app.identity.id) return
+        sidebar.draw(app)
+        if (app.view === 'chat') drawChat()
+    })
 }
 
 function shortcuts() {

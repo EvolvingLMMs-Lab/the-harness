@@ -52,6 +52,12 @@
 .tk-notice { text-align:center; color:var(--ar-dim); font-size:var(--fs-12); }
 .tk-notice p { margin:0; }
 .msg-main-wrap .tk-notice button { margin-left:8px; color:var(--ar-accent); }
+.tk-ask { max-width:760px; margin-left:44px; }
+.msg-main-wrap .tk-ask .cmdline time { margin:0; display:inline; }
+.msg-main-wrap .tk-ask .cmdline>button { padding:6px 10px; color:var(--ar-muted); font-size:var(--fs-12); }
+.msg-main-wrap .tk-ask .na button { padding:4px 10px; border:1px solid var(--line-card); color:var(--ar-muted); font:500 var(--fs-12) var(--ar-body); }
+.msg-main-wrap .tk-ask .na button:hover { color:var(--ar-fg); border-color:var(--ar-accent); }
+.msg-main-wrap .tk-ask .na button.pri { background:var(--ar-accent); color:var(--on-accent); border-color:var(--ar-accent); }
 .tk-pickable { cursor:pointer; border-radius:var(--r-md); }
 .tk-pickable:is(:hover,[aria-checked=true]) { background:color-mix(in srgb,var(--ar-raise) 55%,transparent); }
 .tk-pickable .tk-turn>:not(.tk-check) { pointer-events:none; }

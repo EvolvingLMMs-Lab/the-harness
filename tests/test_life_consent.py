@@ -114,7 +114,9 @@ class EntranceTests(ConsentCase):
         shown = self.ask("consent")
         self.assertEqual([one["object"] for one in shown["objects"]], [f"/App/{component.name}" for component in COMPONENTS])
         terminal = next(one for one in shown["objects"] if one["object"] == T)
-        self.assertEqual(terminal, {"object": T, "consenting": [on_host(USER)], "programs": {"execute": "nobody", "read": "anyone"}})
+        self.assertEqual(terminal, {"object": T, "consenting": [on_host(USER)], "programs": {"execute": "nobody", "read": "anyone"},
+                                    "where": {"here": True, "folder": None}})
+        self.assertEqual({one["object"] for one in shown["objects"] if "where" in one}, {T})
         [waits] = shown["requests"]
         self.assertEqual({name: waits[name] for name in waits if name != "time"},
                          {"object": T, "number": 1, "program": "execute", "arguments": {"command": "ls -l"}, "where": {"here": True, "folder": None},
@@ -127,6 +129,41 @@ class EntranceTests(ConsentCase):
         done = self.decide(ALLOW, program="execute")
         self.assertEqual(next(one for one in done["objects"] if one["object"] == T)["programs"]["execute"], "agent")
         json.dumps(done)
+
+    def test_what_a_frontend_is_shown_of_what_was_answered(self):
+        self.requested("echo hi")
+        self.requested("no")
+        self.decide(REFUSE, request=2)
+        self.decide(ALLOW_ONCE, request=1)
+        self.over()
+        refused, allowed = self.ask("consent")["answered"]
+        self.assertEqual((refused["number"], refused["state"], refused["arguments"], refused["answered_by"], refused["command"]),
+                         (2, "refused", {"command": "no"}, on_host(USER), None))
+        self.assertEqual((allowed["object"], allowed["number"], allowed["state"], allowed["command"]),
+                         (T, 1, "allowed", {"number": 1, "state": "ended", "exit_code": 0, "reason": None}))
+        self.assertEqual(self.ask("workspaces", workspace=T, number=1)["command"]["output"], "hi\n")
+        for given in ({"workspace": T}, {"workspace": "/App/chat", "number": 1}):
+            with self.assertRaises(Problem):
+                self.ask("workspaces", **given)
+
+    def test_a_frontend_is_told_that_a_request_waits(self):
+        told = lambda: (host.api["pulse"](self.server, {"identity": "bo"})["consent"]["ada"],
+                        [row["body"] for row in host.api["notifications"](self.server, {})["notifications"] if row["kind"] == "approval"])
+        (before, none), nothing = told()
+        self.assertEqual((none, nothing), (0, []))
+        self.requested("echo  hi")
+        (stamp, count), rows = told()
+        self.assertNotEqual(stamp, before)
+        self.assertEqual((count, rows), (1, ["echo hi"]))
+        self.ada.pause()
+        self.decide(REFUSE, request=1)
+        (later, count), rows = told()
+        self.assertNotEqual(later, stamp)
+        self.assertEqual((count, rows), (0, []))
+        self.assertEqual(self.ask("consent")["held"], [{"object": T, "kind": REFUSE, "content": {"request": 1}}])
+        self.ada.resume()
+        self.assertTrue(until(lambda: self.ask("consent")["answered"]))
+        self.assertEqual(self.ask("consent")["held"], [])
 
     def test_all_that_is_decided_is_an_external_event(self):
         self.requested()

@@ -102,18 +102,21 @@ function said(r, ctx) {
 }
 
 // A command in the window of its workspace. `opened`: null while it is closed, else all that is known of it, or {} until that is read.
-export function commandRow(command, opened = null) {
-    const { number, state, exit_code: code, reason } = command
+// One that was requested (consent.js) has the `name` of what was answered, and `more` that is shown with it opened; its state is "refused" or
+// "allowed" if there is no command, or it is not known any more.
+export function commandRow(command, opened = null, { attrs = `data-command="${command.number}"`, act = 'command-toggle', name: answer = '', more = '' } = {}) {
+    const { number, state, exit_code: code, reason } = command, executed = state !== 'refused' && state !== 'allowed'
     const failed = state === 'failed' || (state === 'ended' && code !== 0)
-    const name = state === 'started' ? tt('运行中', 'Running') : state === 'failed' ? tt('失败', 'Failed') : tt(`退出码 ${code}`, `Exit ${code}`)
-    const mark = state === 'started' ? '<span class="spin"></span>' : icon(failed ? 'alert' : 'check', 13)
-    const output = !opened || state === 'started' ? '' : opened.problem ? `<p class="c-failed">${esc(opened.problem)}</p>`
+    const became = !executed ? '' : state === 'started' ? tt('运行中', 'Running') : state === 'failed' ? tt('失败', 'Failed') : tt(`退出码 ${code}`, `Exit ${code}`)
+    const mark = state === 'started' ? '<span class="spin"></span>' : icon(failed ? 'alert' : state === 'refused' ? 'close' : 'check', 13)
+    const name = [answer, became].filter(Boolean).join(' · ')
+    const output = !opened || !executed || state === 'started' ? '' : opened.problem ? `<p class="c-failed">${esc(opened.problem)}</p>`
         : opened.output === undefined ? '<p><span class="spin"></span></p>'
             : opened.output ? `<pre tabindex="0">${esc(opened.output)}</pre>` : `<p>${tt('无输出', 'No output')}</p>`
-    return `<div class="pe cmdline${opened ? ' open' : ''}${failed ? ' failed' : ''}" data-command="${number}">`
-        + `<button type="button" data-act="command-toggle" data-arg="${number}" aria-expanded="${!!opened}" title="${esc(command.command)}">`
+    return `<div class="pe cmdline${opened ? ' open' : ''}${failed ? ' failed' : ''}" ${attrs}>`
+        + `<button type="button" data-act="${act}" data-arg="${number ?? ''}" aria-expanded="${!!opened}" title="${esc(command.command)}">`
         + `${icon('right', 12)}<code>${esc(command.command)}</code><span class="cmd-state">${mark}${name}</span><time>${esc(when(command.time))}</time></button>`
-        + (reason ? `<p class="c-failed">${esc(reason)}</p>` : '') + output + `</div>`
+        + (opened && more ? `<p>${esc(more)}</p>` : '') + (reason ? `<p class="c-failed">${esc(reason)}</p>` : '') + output + `</div>`
 }
 
 // Why it takes nothing now, or why its model failed the last time.
@@ -140,19 +143,22 @@ export function liveRow(live, { stopping = false } = {}) {
 
 // The rows of the open conversation, the earliest first. `ctx`: name, identity, chat, handoffUrls, busy, stopping, live, waiting, state, problem,
 // workspaceName (what a path is called); in the window of a workspace its commands, `opened` (by number: what `commandRow` takes) and
-// `more`: there are earlier messages, so the commands before the first of these are left out.
+// `more`: there are earlier messages, so the commands before the first of these are left out. `asks`: the rows of what was requested here (consent.js),
+// which take the place of the commands that were executed for them; what waits for an answer is after all that was said.
 export function renderFeed(records, ctx) {
     const rows = [], shown = records.filter(isMessageRecord)
     const from = ctx.more && shown.length ? shown[0].time : 0
-    const commands = (ctx.commands || []).filter((one) => one.time >= from)
-    const until = (time) => { while (commands.length && commands[0].time < time) { const one = commands.shift(); rows.push(commandRow(one, ctx.opened?.[one.number])) } }
+    const asks = ctx.asks || [], asked = new Set(isWorkspace(ctx.chat) ? asks.map((one) => one.command) : [])
+    const between = [...(ctx.commands || []).filter((one) => !asked.has(one.number)).map((one) => ({ time: one.time, html: commandRow(one, ctx.opened?.[one.number]) })), ...asks]
+        .filter((one) => one.time >= from).sort((a, b) => (a.time === b.time ? 0 : a.time - b.time))
+    const until = (time) => { while (between.length && between[0].time < time) rows.push(between.shift().html) }
     for (const r of shown) {
         until(r.time)
         if (r.event === 'user' && r.from_owner !== false) {
             rows.push(mine(r, ctx, { attrs: r.optimistic ? `data-pending="${esc(r.clientId || '')}"` : `data-seq="${r.seq}"` }))
         } else rows.push(said(r, ctx))
     }
-    until(Infinity)
+    rows.push(...between.map((one) => one.html))
     for (const m of ctx.waiting || []) {
         rows.push(mine({ text: m.text, files: m.files, time: m.queued, about: m.about }, ctx, { attrs: `data-waiting="${esc(m.id || '')}"`, waiting: true }))
     }

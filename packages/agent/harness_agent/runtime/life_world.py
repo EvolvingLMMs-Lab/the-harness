@@ -183,6 +183,7 @@ class _LifeWorldMixin:
         self.showcase.open(folder)
         self.world_tasks.open(folder)
         self.world_terminal.open(folder)
+        self.consent.world_changed()
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
@@ -211,6 +212,7 @@ class _LifeWorldMixin:
         self.calendar.world_changed()
         self.feeds.world_changed()
         self.world_terminal.world_changed()
+        self.consent.world_changed()
         for storage in ([] if world is None else [world]) + storages:
             storage.close()
 
@@ -440,6 +442,7 @@ class _LifeWorldMixin:
         self.calendar.world_changed()
         self.feeds.world_changed()
         self.world_terminal.world_changed()
+        self.consent.world_changed()
         try:
             self.world_tasks.world_changed()
         except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change

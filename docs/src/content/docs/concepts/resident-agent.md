@@ -107,6 +107,7 @@ where that is not enough.
 |---|---|---|---|---|
 | Conversation | Workspace, Messages | `the-harness` | `the-harness agent say` | `Agent.say()` |
 | Workspaces | the left column | `/workspaces` | `the-harness agent workspaces` | |
+| Command requests | in the conversation; under the composer | `/requests` | | |
 | Identities | bottom of the left column | `/agent` | `the-harness agent new`, `use`, `list` | `Agent.new()` |
 | Behavior tree | Customize › Behavior tree | `/tree` | `the-harness agent tree` | `Agent.behavior_tree()` |
 | Memory | Customize › Memory | `/memory` | `the-harness agent memory` | `Agent.memory()` |

@@ -80,6 +80,7 @@ Ghost Bot 做事之前不会先问你。它执行的命令，不管在它的工�
 |---|---|---|---|---|
 | 对话 | 工作区页、消息页 | `the-harness` | `the-harness agent say` | `Agent.say()` |
 | 工作区 | 左栏 | `/workspaces` | `the-harness agent workspaces` | |
+| 命令请求 | 对话里；输入框下面 | `/requests` | | |
 | 身份 | 左栏底部 | `/agent` | `the-harness agent new`、`use`、`list` | `Agent.new()` |
 | 行为树 | 自定义 › 行为树 | `/tree` | `the-harness agent tree` | `Agent.behavior_tree()` |
 | 记忆 | 自定义 › 记忆 | `/memory` | `the-harness agent memory` | `Agent.memory()` |

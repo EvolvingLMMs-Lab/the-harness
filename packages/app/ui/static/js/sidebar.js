@@ -7,6 +7,7 @@ import { $, $$, ic, on, menu, overlayHost, said, toast, loading, empty, problem,
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
+import * as consent from './consent.js'
 import { isRemote, moveBy, reorder, stateText, whereOf } from './workspaces.js'
 
 // Milliseconds after the last key before the host is asked to search.
@@ -131,16 +132,20 @@ function filterMenu(app, anchor) {
     ], { align: 'end', label: tt('筛选与排序', 'Filter & Sort') })
 }
 
+// That something waits for the person's consent there, unless it is on the screen.
+const askMark = (app, chat) => (chat !== activeChatOf(app) && consent.waiting(app.identity.id, chat === 'main' ? null : chat).length
+    ? `<span class="chat-meta"><span class="dot ask" role="img" aria-label="${tt('等你同意', 'Needs approval')}" title="${tt('等你同意', 'Needs approval')}"></span></span>` : '')
+
 function rowHtml(app, c, busy, extraCls = '') {
     const shown = c.chat === activeChatOf(app)
     const name = title(c)
     const isBusy = !!(c.busy || busy.has(c.chat))
     const isUnread = !!(c.unread && !shown)
-    const rightMeta = isBusy
+    const rightMeta = (c.kind === 'main' && askMark(app, 'main')) || (isBusy
         ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>`
         : isUnread
             ? `<span class="chat-meta"><span class="dot" role="img" aria-label="${tt('未读', 'Unread')}"></span></span>`
-            : `<span class="chat-meta">${esc(when(c.updated, { age: true, brief: true }))}</span>`
+            : `<span class="chat-meta">${esc(when(c.updated, { age: true, brief: true }))}</span>`)
     const matchLine = q && c.match && c.match !== name ? `<small class="chat-match">${esc(c.match)}</small>` : ''
     return `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}" data-chat="${esc(c.chat)}">`
         + `<button type="button" class="pg-chat${shown ? ' on' : ''}${isUnread ? ' unread' : ''}${isBusy ? ' busy' : ''}${matchLine ? ' has-match' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}" title="${esc(name)}"${shown ? ' aria-current="page"' : ''}>`
@@ -383,7 +388,7 @@ function workspaceMenu(app, path, anchor, point) {
 
 function workspaceHtml(app, w, draggable) {
     const shown = w.workspace === activeChatOf(app), off = stateText(w)
-    const meta = w.running ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>` : off ? `<span class="chat-meta">${esc(off)}</span>` : ''
+    const meta = askMark(app, w.workspace) || (w.running ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>` : off ? `<span class="chat-meta">${esc(off)}</span>` : '')
     return `<div class="pg-ws${draggable ? ' can-drag' : ''}${off ? ' off' : ''}" data-workspace="${esc(w.workspace)}">`
         + `<div class="ws-head${shown ? ' on' : ''}" title="${esc(`${w.title}\n${whereOf(w)}`)}">`
         + `<button type="button" class="ws-tog" data-act="chat-open" data-arg="${esc(w.workspace)}"${shown ? ' aria-current="page"' : ''}>${icon(isRemote(w) ? 'server' : 'folder', 13)}<span>${esc(w.title)}</span>${meta}</button>`

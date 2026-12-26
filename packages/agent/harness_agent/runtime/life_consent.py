@@ -7,13 +7,15 @@ It is read from the contents of the objects, and nothing is executed for that. W
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent.initial import CREATE
 from harness_agent.app import AGENT, APP, COMPONENTS, exchanged
-from harness_agent.app.consent import CONSENTING, PERMIT, RENEWED, WAITING
-from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE
+from harness_agent.app.consent import ALLOW_ONCE, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WAITING
+from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
 from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.life_terminal import is_here
 from harness_agent.world import EXTERNAL_EVENT, World, WorldObject
@@ -22,27 +24,65 @@ if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 SHOWN = ("number", "program", "arguments", "where", "by", "time")  # of a request that waits
+ANSWER = ("state", "answered_by", "answered")  # besides, of one that was answered
+BECAME = ("number", "state", "exit_code", "reason")  # of the command that was executed for one
 
 
 class LifeConsent:
     def __init__(self, life: Life) -> None:
         self._life = life
         self.renewing = False  # the Agent does not go on yet
+        self._known: tuple[str, list[dict[str, Any]]] | None = None  # until the world changes: a stamp of what is shown, and the requests of it
+
+    def world_changed(self) -> None:
+        self._known = None
 
     def shown(self) -> dict[str, Any]:
-        """The `requests` that wait, the earliest first, and the `objects` on whose programs participants decide; none if no world is open."""
-        requests, objects = [], []
+        """The `requests` that wait, the earliest first; those that were `answered`, in the order they were, each with the `command` that was
+        executed for it, if that is still known; the `objects` on whose programs participants decide, each that executes commands with `where`; and
+        what is `held` of what was decided while the world is stopped, `{object, kind, content}`. Nothing if no world is open."""
+        requests, answered, objects = [], [], []
         with self._life._world_lock:
             if (world := self._life.world) is None:
-                return {"requests": [], "objects": []}
+                return {"requests": [], "answered": [], "objects": [], "held": []}
             with world.reading():
                 agent = world.resolve(f"/{AGENT}").id
                 for obj, open in self._deciding():
                     own, path = world.content(obj), world.path(obj)
+                    where = {"where": where_of(own)} if "requests" in own else {}
                     objects.append({"object": path, "consenting": own.get(CONSENTING, []),
-                                    "programs": {name: _who(own["permissions"].get(name), agent) for name in open if name in own["programs"]}})
-                    requests += [{"object": path} | {name: one[name] for name in SHOWN} for one in own.get("requests", []) if one["state"] == WAITING]
-        return {"requests": sorted(requests, key=lambda one: one["time"]), "objects": objects}
+                                    "programs": {name: _who(own["permissions"].get(name), agent) for name in open if name in own["programs"]}} | where)
+                    commands = {one["number"]: one for one in own.get("commands", [])}
+                    for one in own.get("requests", []):
+                        row = {"object": path} | {name: one[name] for name in SHOWN}
+                        if one["state"] == WAITING:
+                            requests.append(row)
+                            continue
+                        command = commands.get(one.get("result"))
+                        answered.append(row | {name: one[name] for name in ANSWER} | {
+                            "command": command and {name: command.get(name) for name in BECAME}})
+        return {"requests": sorted(requests, key=lambda one: one["time"]), "answered": sorted(answered, key=lambda one: one["answered"]),
+                "objects": objects, "held": self._held()}
+
+    def _held(self) -> list[dict[str, Any]]:
+        values = [one["value"] for one in self._life.entering()]
+        return [{name: value[name] for name in ("object", "kind", "content")} for value in values if value["kind"] in CONSENTS]
+
+    def stamp(self) -> tuple[str, int]:
+        """What is another when what is shown is, and how many requests are `unanswered`."""
+        return f"{self._now()[0]}:{len(self._held())}", len(self.unanswered())
+
+    def unanswered(self) -> list[dict[str, Any]]:
+        """The requests that wait and that nobody has answered while the world is stopped."""
+        held = {(one["object"], one["content"].get("request")) for one in self._held() if one["kind"] in (ALLOW_ONCE, REFUSE)}
+        return [one for one in self._now()[1] if (one["object"], one["number"]) not in held]
+
+    def _now(self) -> tuple[str, list[dict[str, Any]]]:
+        with self._life._world_lock:
+            if self._known is None:
+                shown = self.shown()
+                self._known = hashlib.sha256(json.dumps(shown | {"held": []}).encode()).hexdigest()[:16], shown["requests"]
+            return self._known
 
     def _deciding(self) -> Iterator[tuple[WorldObject, tuple[str, ...]]]:
         """The components and the workspaces, each with the programs that participants decide on."""
