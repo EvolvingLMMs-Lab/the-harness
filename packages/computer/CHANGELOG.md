@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.5
+
+- ### Consolidate `packages/computer` subprocesses onto `harness.sdk.ProcessTree` (#829 Phase 2) - Attach `harness.sdk.ProcessTree` with POSIX `start_new_session=True` to shared `Chrome` and workspace `Worker` subprocesses in `packages/computer/harness_computer/workspaces.py`, ensuring orphan descendants and handles are cleaned up on stop or crash. - Replace the duplicated inline Win32 `_job_for()` ctypes wrapper and `_kill_tree()` `taskkill`/`killpg` teardown in `packages/computer/harness_computer/desktop/vm.py` with `harness.sdk.ProcessTree`, while preserving Linux `PR_SET_PDEATHSIG` and QEMU QMP graceful shutdown timing.
+- On Windows everything that a command, an external agent, a connector or another process of the product started is over when it is over, stopped or out of time, and its files are closed; closing the host waits until the conversations that were told to end have given their workspaces back.
+- On Windows, the session host and every Python process The Harness starts open Python's own files in their real folder. In an environment made by uv they went through a directory link, which on some versions of Windows used up the computer's memory over days.
+
 ## 0.10.4
 
 - Desktop and terminal settings show short hints for ambiguous settings and format examples in empty fields. You can still search the full configuration reference.

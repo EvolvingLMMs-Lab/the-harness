@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4
+
+- A folder, or a machine over SSH, that you connect is a workspace of the Terminal in the agent's world. The agent has commands executed there and reads what became of them, each workspace with its own commands. What you connected before is there once the world is opened. A message can be about a workspace, yours or the agent's, and the conversation can be shown with only those. When such a message wakes the agent, it has the instruction files of the place (AGENTS.md, CLAUDE.md) before it, as they are then; when a command that is over there wakes it, it has them too. A workspace that is disconnected stays, with its commands, and is the same one when it is connected again. A folder that holds the work directory of an agent, or is in one, cannot be connected. For frontends: `/api/agent/workspaces`, and `about` for `say`, `chat`, `stream`, `chats` and `stop`.
+- What a command writes is kept as the text it is, whatever the language of the system: on Windows a command gets a console in UTF-8, and a line in another encoding is read in the encoding of the system, here and on a machine reached over SSH. Commands no longer get variables whose names say private, auth, cookie, session or pass.
+- ### Consolidate remaining managed subprocess call sites onto `ProcessTree` (#829 Phase 2) - Attach `ProcessTree` with POSIX `start_new_session=True` to `harness.host.login.run()` (`src/harness/host/login.py`) and `SpaceEnvironment.for_worker()` (`src/harness/space/environment.py`) so host-login and translation-layer child process trees are reaped cleanly on shutdown, timeout, or parent crash. - Replace ad-hoc `taskkill /F /T` and `os.killpg` teardown in `StdioServer` (`src/harness/services/mcp_stdio.py`), ACP `Peer` (`packages/external-agents/harness_external_agents/acp.py`), and workspace `Process` (`packages/workspace/harness_workspace/worker.py`) with shared `ProcessTree` lifecycle management.
+- Reading the state and changes of a folder, or restoring a file in it, no longer runs the hooks, file system monitor or external diff programs its Git repository names.
+- On Windows everything that a command, an external agent, a connector or another process of the product started is over when it is over, stopped or out of time, and its files are closed; closing the host waits until the conversations that were told to end have given their workspaces back.
+
 ## 0.4.3
 
 - Desktop and terminal settings show short hints for ambiguous settings and format examples in empty fields. You can still search the full configuration reference.

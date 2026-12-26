@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.11
+
+- On Windows, the session host and every Python process The Harness starts open Python's own files in their real folder. In an environment made by uv they went through a directory link, which on some versions of Windows used up the computer's memory over days.
+
 ## 0.3.10
 
 - Update GitPython from 3.1.62 to 3.2.1 in the local-models skill environment.
