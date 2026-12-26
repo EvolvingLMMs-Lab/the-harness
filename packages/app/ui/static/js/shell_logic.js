@@ -8,12 +8,11 @@ export const SHELL_PAGES = [
 // What a partner is made of, each on its own page of Customize. A page with no name of its own is a
 // settings page, named by sectionName. The Settings overlay holds the rest: the pages of this computer.
 export const CUSTOMIZE_TABS = [
-    ['appearance', 'image', '形象装扮', 'Appearance'], ['profile', 'user'], ['learned', 'archive'],
+    ['appearance', 'image', '形象装扮', 'Appearance'], ['profile', 'user'],
     null,
-    ['tree', 'branch', '行为树', 'Behavior tree'], ['rules', 'shield'], ['skills', 'bolt'],
-    ['modules', 'plugins', '模块', 'Modules'], ['mcp', 'server'], ['access', 'sliders'],
+    ['tree', 'branch', '行为树', 'Behavior tree'], ['memory', 'archive', '记忆', 'Memory'],
     null,
-    ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
+    ['modules', 'plugins', '模块', 'Modules'], ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
 ]
 const PARTNER_PAGES = CUSTOMIZE_TABS.filter(t => t && !t[2]).map(t => t[0])
 export const isPartnerPage = id => PARTNER_PAGES.includes(id)
@@ -26,10 +25,10 @@ export function pickerRows(identities, calendar, labels) {
     ] : []
     for (const identity of identities) {
         if (!identity.id || identity.moved) continue
-        const { name, id, model, role, persona, status } = identity
+        const { name, id, model, role, status } = identity
         rows.push({ kind: 'partner', identity, id, label: name || id,
             sub: status || role || labels.subOf?.(identity) || '',
-            keywords: [id, model, role, persona, status] })
+            keywords: [id, model, role, status] })
     }
     // An id tells two partners of one name apart, and is not shown for any other.
     for (const row of rows) if (row.kind === 'partner' && rows.some(r => r !== row && r.kind === 'partner' && r.label === row.label)) {

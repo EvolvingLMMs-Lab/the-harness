@@ -239,7 +239,7 @@ class OwnContentOnlyTests(ProgramCase):
                                      own=source("me.create('n')")), box=having(add=add))
         asked = {"path": "/box", "program": "add", "with": {"name": "n", "text": "hi"}}
         execute(self.w, a, "call", asked)
-        self.assertEqual(self.w.content(self.w.resolve("/box/n")), {"text": "hi"})
+        self.assertEqual(self.w.content(self.w.resolve("/box/n")), {"text": "hi", "permissions": {"*": {"*": True}}})
         self.refused(Refused, a, "force", {"path": "/box"})
         execute(self.w, a, "own")
         self.assertEqual([name for name, _ in self.w.components(box)], ["n"])  # its own object went into itself
@@ -276,7 +276,7 @@ class PermissionTests(ProgramCase):
         return self.begin(a=having(call=CALL), c=having(call=CALL),
                           b=having(permissions, {"x": 1}, get=GET, put=PUT, forbid=source("""
                               content = me.content()
-                              rules = content.setdefault('permissions', {}).setdefault(a['program'], {})
+                              rules = content['permissions'].setdefault(a['program'], dict(content['permissions']['*']))
                               rules[me.id(a['who'])] = False
                               me.change(content)
                           """)))
@@ -309,7 +309,7 @@ class PermissionTests(ProgramCase):
 
     def test_only_its_own_programs_change_what_an_object_allows(self):
         a, c, b = self.three({"get": {"*": False}, "put": {"*": False}, "forbid": {"*": False}})
-        opened = {"field": "permissions", "value": {}}
+        opened = {"field": "permissions", "value": {"*": {"*": True}}}
         for program, arguments in (("put", opened), ("forbid", {"program": "get", "who": "/c"})):
             self.refused(Refused, a, "call", {"path": "/b", "program": program, "with": arguments})
         execute(self.w, b, "put", {"field": "permissions", "value": {"get": {"*": False}, "put": {a.id: True, "*": False}}})
@@ -341,21 +341,9 @@ class PermissionTests(ProgramCase):
                 with self.assertRaises(Refused):
                     execute(world, a, "call", {"path": "/b"} | self.GET_X)
 
-    def test_the_default_is_kept_in_one_place(self):
-        a, _, _ = self.three()
-        note = self.w.resolve("/notes.txt")
-        calls = [{"path": "/b"} | self.GET_X, {"path": "/notes.txt", "program": "read"},
-                 {"path": "/src", "program": "create", "with": {"name": "n"}}, {"path": ".", "program": "call", "with": {
-                     "path": "/b"} | self.GET_X}]
-        with mock.patch.object(programs, "allowed_when_unwritten", lambda caller, called, program: False):
-            for asked in calls:
-                self.refused(Refused, a, "call", asked, "does not let")
-            self.assertEqual(execute(self.w, note, "read"), b"hello")  # no object calls here
-        self.assertEqual([execute(self.w, a, "call", asked) for asked in calls], [1, b"hello", None, 1])
-
 
 class AllOrNothingTests(ProgramCase):
-    def test_a_failure_far_inside_undoes_all_that_was_done(self):
+    def test_a_failure_after_all_that_undoes_it(self):
         step = source("""
             me.change(me.content() | {'x': 2})
             me.create('n')
@@ -372,13 +360,11 @@ class AllOrNothingTests(ProgramCase):
             me.change({'x': 3})
             try:
                 me.call(a['to'][0], 'next', {'to': a['to'][1:]})
-            except Exception:
-                pass
             finally:
-                return 'went on'
+                1 / 0
         """)
         a, *_ = self.begin(a=having(next=caught), b=having(next=step), c=having(next=source("me.remove()\n1 / 0")))
-        self.refused(Failed, a, "next", {"to": ["/b", "/c"]}, "'next' of '/c': ZeroDivisionError")
+        self.refused(Failed, a, "next", {"to": ["/b", "/c"]}, "'next' of '/a': ZeroDivisionError")
         self.assertEqual(self.w.content(self.w.resolve("/a"))["programs"], {"next": caught})
 
     def test_a_large_failed_execution_leaves_the_bytes_as_they_were(self):

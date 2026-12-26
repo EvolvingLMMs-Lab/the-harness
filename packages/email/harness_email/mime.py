@@ -58,7 +58,27 @@ def _body(message: EmailMessage) -> str:
     return _safe_text(text.strip()[:16000])
 
 
-def parse_message(raw: bytes) -> dict:
+def _people(message: EmailMessage, *names: str) -> list[tuple[str, str]] | None:
+    """The address, in lower case, and the name of everybody in these headers; None if not all of them can be read."""
+    try:
+        found = [one for name in names for header in message.get_all(name, ()) for one in header.addresses]
+        if any(not one.username or not one.domain for one in found):
+            return None
+        return [(_safe_text(one.addr_spec).lower(), _safe_text(one.display_name)) for one in found]
+    except _PARSE_ERRORS:
+        return None
+
+
+def _only_other(message: EmailMessage, me: str) -> dict:
+    """`other`: who wrote a message, if that is the only one besides `me` among those who wrote it, whom it is to and who has a copy."""
+    writers, others = _people(message, "From"), _people(message, "To", "Cc")
+    if not writers or others is None:
+        return {}
+    addresses = {address for address, _ in (*writers, *others)} - {me.lower()}
+    return {"other": writers[0][0]} if addresses == {writers[0][0]} else {}
+
+
+def parse_message(raw: bytes, me: str = "") -> dict:
     """Decode a possibly truncated IMAP fetch without following links or opening attachments."""
     try:
         message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -76,7 +96,8 @@ def parse_message(raw: bytes) -> dict:
     except _PARSE_ERRORS:
         body = ""
     return {
-        "message_id": header("Message-ID"), "from": header("From"), "to": header("To"),
+        "message_id": header("Message-ID"), "from": header("From"), "to": header("To"), "cc": header("Cc"),
+        "writer": dict(zip(("address", "name"), (_people(message, "From") or [("", "")])[0])), **_only_other(message, me),
         "subject": header("Subject"), "date": header("Date"),
         "thread_headers": {"in_reply_to": header("In-Reply-To"), "references": header("References")},
         "snippet": " ".join(body.split())[:320], "body": body,
@@ -93,7 +114,17 @@ def _address(value: str) -> Address:
     return address
 
 
-def compose(sender: str, to: str, subject: str, body: str) -> EmailMessage:
+def answering(message: dict) -> dict:
+    """The subject and the headers by which a mail is shown as the answer to a message that was parsed."""
+    subject, id = message["subject"], message["message_id"]
+    earlier = message["thread_headers"]["references"] or message["thread_headers"]["in_reply_to"]
+    # A header that was cut or is odd is left out: a mail without it still arrives.
+    ids = [one for one in f"{earlier} {id}".split() if re.fullmatch(r"<[^<>\s]+>", one) and one.isascii()]
+    return {"subject": subject if re.match(r"(?i)re:", subject) else f"Re: {subject}".strip(),
+            **({"in_reply_to": id, "references": " ".join(ids)} if id in ids else {})}
+
+
+def compose(sender: str, to: str, subject: str, body: str, in_reply_to: str = "", references: str = "") -> EmailMessage:
     """Build the same message for IMAP APPEND and explicit SMTP submission."""
     origin = _address(sender)
     message = EmailMessage(policy=policy.SMTP.clone(cte_type="7bit"))
@@ -105,5 +136,7 @@ def compose(sender: str, to: str, subject: str, body: str) -> EmailMessage:
         raise ValueError("Subject must be a single line of plain text")
     message["Date"] = formatdate()
     message["Message-ID"] = make_msgid(domain=origin.domain)
+    if in_reply_to:
+        message["In-Reply-To"], message["References"] = in_reply_to, references
     message.set_content(body)
     return message

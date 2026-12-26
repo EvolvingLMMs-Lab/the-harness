@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from copy import copy
 from itertools import count, takewhile
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -39,7 +40,7 @@ class Creation(NamedTuple):
 
     name: str  # which creation it is; no other in the world has the name
     containers: tuple[str, ...]  # the ids of the objects around it, from its container outwards
-    time: float | None  # what the clock of the world showed; None if that is not known, or not known any more
+    time: float | None  # when it appeared: what the clock of the world showed, or of what the world did not create, what its storage says; None if unknown
 
 
 class Arrival(NamedTuple):
@@ -66,8 +67,16 @@ class Changes:
         self.moved: dict[WorldObject, tuple[int, Location]] = {}  # with where it was before the first of its moves
         self.moves: list[tuple[int, WorldObject, Location]] = []  # and where each led to
         self.linked: dict[WorldObject, tuple[int, Any]] = {}  # what points elsewhere now, with the id it pointed to before
-        self.links_differ = False  # or what they lead to can be gone
+        self.links_differ = False  # a link that was there points elsewhere, or what one leads to can be gone
         self.began: dict[tuple[WorldObject, str], tuple[int, Location]] = {}  # waits, with where the object was
+
+    def copy(self) -> Changes:
+        """The same as it is now. What is noted from now on in the one is not in the other."""
+        other = copy(self)
+        for name, noted in vars(self).items():
+            if isinstance(noted, (dict, list)):
+                setattr(other, name, noted.copy())
+        return other
 
     def create(self, obj: WorldObject, link: Any = None) -> None:
         self.created[obj] = next(self._number)
@@ -87,7 +96,7 @@ class Changes:
         self.moved[obj] = number, self.moved[obj][1] if obj in self.moved else before
 
     def point(self, obj: WorldObject, before: Any) -> None:
-        self.links_differ = True
+        self.links_differ = self.links_differ or obj not in self.created
         self.linked[obj] = next(self._number), self.linked[obj][1] if obj in self.linked else before
 
     def begin_to_wait(self, obj: WorldObject, wait: dict[str, Any], location: Location) -> None:

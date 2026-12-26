@@ -4,18 +4,22 @@ There is one kind of object. Its content says how it is walked, `kind`: a `LEAF`
 Sequence and a Parallel have `children`, the names of the nodes they contain in the order they are walked, and can have a `condition`.
 Besides its programs there is one more field in it, `computed_until`: the time up to which its thresholds have been computed. What the time
 since then does to them is computed whenever they are needed (`up_to`), and is written when they change for another reason. What changes in a
-leaf is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`).
+leaf is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`). A Parallel can have `succeeds`:
+`ONE` if it succeeds as soon as one of its nodes does; else all have to.
 
 A condition is a list of judgments, and holds if each of them does. A judgment is `{"item": item, "direction": direction, "threshold":
 threshold}`: the item is on the blackboard, and its value is `NOT_BELOW` or `NOT_ABOVE` the threshold (`thresholds`). `item` names it,
 `{"what": what, "object": path}`, without an object for whatever object it is about, or `{"what": what, "in": path}`, for any object that the
-one at the path contains. With `"cause": true` it is that item only if it caused the tick. `CAUSE` in place of all this is whatever caused the
-tick. If the item is not on the blackboard, the judgment does not hold, whatever the threshold.
+one at the path contains. `{"what": what, "any": [item, ...]}` is each of some items that are named so, and `what` says of what these are. `CAUSE` in
+place of all this is whatever caused the tick, each item that came (`situation.arrives`). The judgment holds if it does for one of the items that it
+names. If none is on the blackboard, it does not hold, whatever the threshold.
+
+A condition without an item that came can hold in every tick, and what one change of the world brings can be for several (`executions`).
 
 An action is one of three: `{"kind": "call", "path", "program", "arguments"}` calls a program; `{"kind": "wake", "before": [{"path",
 "program", "arguments"}, ...]}` calls programs one after another and then wakes the model; `{"kind": "nothing"}`. The calls before a wake
-are where a node writes to the context (`context`): CHOICE, REPLACEABLE, a Sequence of several nodes could do the same. What is
-written in an action that then does not wake the model is dropped with the end of that action.
+are where a node writes to the context (`context`): CHOICE, REPLACEABLE, a Sequence of several nodes does the same, as what is written stays until
+the end of the tick and is there for a node that wakes the model later in it. If none does, it is dropped then.
 
 A path in an action that does not begin with `/` goes from the current location of the Agent."""
 
@@ -38,6 +42,14 @@ WAKE_MODEL = "wake"
 NOTHING = "nothing"
 
 CAUSE = "cause"
+ANY = "any"
+
+SUCCEEDS = "succeeds"
+ONE = "one"
+
+AGENT = "/Agent"
+WRITES = "write"  # what the names of the programs of the Agent begin with that write to a context
+TICK = "tick"  # the program of the Agent that is executed for a tick
 
 # Programs of the Agent that are steps of a tick or of a wake. They are called by the code that carries these out, and neither an action
 # nor the model can call them.
@@ -47,9 +59,10 @@ WAKE = "wake"
 CONCLUDE = "conclude"
 DETERMINE = "determine"
 SPLIT = "split"
-STEPS = (MEASURE, TRIGGER, WAKE, CONCLUDE, DETERMINE, SPLIT)
+STEPS = (TICK, MEASURE, TRIGGER, WAKE, CONCLUDE, DETERMINE, SPLIT)
 
 DEPTH = 64  # nodes inside one another
+FIRST = "1"  # the name of the Selector that a tree begins with, in the behavior tree
 
 
 def content(node: dict[str, Any], tree: str, agent: str, time: float) -> dict[str, Any]:
@@ -59,11 +72,16 @@ def content(node: dict[str, Any], tree: str, agent: str, time: float) -> dict[st
 
 
 def fields(content: dict[str, Any]) -> dict[str, Any]:
-    return {name: content[name] for name in ("kind", "condition", "action", "children") if name in content}
+    return {name: content[name] for name in ("kind", "condition", "action", SUCCEEDS, "children") if name in content}
 
 
 def wakes(node: dict[str, Any]) -> bool:
     return node["kind"] == LEAF and node["action"]["kind"] == WAKE_MODEL
+
+
+def only_writes(node: dict[str, Any]) -> bool:
+    """Whether all that a node does is to write to the context (`context`)."""
+    return node["kind"] == LEAF and node["action"]["kind"] == CALL and node["action"]["path"] == AGENT and node["action"]["program"].startswith(WRITES)
 
 
 def in_order(children: Iterable[dict[str, Any]]) -> bool:
@@ -87,19 +105,26 @@ def up_to(condition: list[dict[str, Any]], seconds: float) -> list[dict[str, Any
 
 def holds(condition: list[dict[str, Any]], now: dict[str, Any]) -> bool:
     """Whether a condition holds in a situation."""
-    return all(value_that_holds(judgment, now) is not None for judgment in condition)
+    return all(any(holds_for(judgment, one["value"]) for one in asked(judgment["item"], now)) for judgment in condition)
 
 
-def value_that_holds(judgment: dict[str, Any], now: dict[str, Any]) -> float | None:
-    """The first value in a situation for which a judgment holds, None if it does not hold."""
-    return next((one["value"] for one in asked(judgment["item"], now) if thresholds.holds(judgment["threshold"], *kind_of(judgment), one["value"])), None)
+def holds_for(judgment: dict[str, Any], value: float) -> bool:
+    return thresholds.holds(judgment["threshold"], *kind_of(judgment), value)
 
 
 def asked(item: Any, now: dict[str, Any]) -> list[dict[str, Any]]:
     """The items of a situation that the item of a judgment names."""
     if item == CAUSE:
-        return [situation.cause(now)]
-    return situation.found(now, item["what"], item.get("object"), item.get("in"), item.get("cause", False))
+        return situation.came(now)
+    if ANY in item:
+        return [one for each in item[ANY] for one in asked(each, now)]
+    return situation.found(now, item["what"], item.get("object"), item.get("in"))
+
+
+def any_of(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What names each of some items, for a judgment."""
+    items = list(items)
+    return {"what": situation.together(one["what"] for one in items), ANY: items}
 
 
 # A node that is to be added.
@@ -113,13 +138,17 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Cal
     kind = given.get("kind") if isinstance(given, dict) else None
     if kind != LEAF and kind not in COMPOSITES:
         raise ValueError(f"the kind of a node is {LEAF}, {', '.join(COMPOSITES)}, not {kind!r}")
-    _only(given, {"kind", "condition", "action" if kind == LEAF else "children"}, "a node of this kind")
+    _only(given, {"kind", "condition", "action" if kind == LEAF else "children", *([SUCCEEDS] if kind == PARALLEL else [])}, "a node of this kind")
     condition = given.get("condition", [])
     if not isinstance(condition, list) or kind == LEAF and not condition:
         raise ValueError("a condition is a list of judgments, and that of a leaf has one at least")
     node = {"kind": kind, "condition": [_judgment(one, path, draw) for one in condition]}
     if kind == LEAF:
         return node | {"action": _action(given.get("action"), path, agent)}
+    if SUCCEEDS in given:
+        if given[SUCCEEDS] not in (ONE, "all"):
+            raise ValueError(f"a {PARALLEL} succeeds when {ONE} or all of its nodes do")
+        node[SUCCEEDS] = given[SUCCEEDS]
     children = given.get("children")
     if not isinstance(children, list) or not children:
         raise ValueError(f"a {kind} is added with the nodes it contains, one at least")
@@ -138,24 +167,35 @@ def _judgment(given: Any, path: Callable[[str], str | None], draw: Callable[[], 
     if direction not in thresholds.DIRECTIONS:
         raise ValueError(f"a direction is {' or '.join(map(repr, thresholds.DIRECTIONS))}, not {direction!r}")
     if item != CAUSE:
-        _only(item, {"what", "object", "in", "cause"}, "an item")
-        what, field, caused = item.get("what"), "in" if item.get("in") is not None else "object", item.get("cause", False)
-        object = item.get(field)
-        if field == "in" and item.get("object") is not None or type(caused) is not bool:
-            raise ValueError("an item is about an `object` or about what is `in` one, and `cause` is true or false")
-        if not situation.known(what):
-            raise ValueError(f"nothing on the blackboard is {what!r}")
-        if object is not None:
-            if what in situation.WITHOUT_OBJECT:
-                raise ValueError(f"the {what} is about no object")
-            if not isinstance(object, str) or not object.startswith("/"):
-                raise ValueError("an object is named by its path from the top level")
-            object = path(object) or object
-        if what == situation.RECEIVED and (object is None or field == "in"):
-            raise ValueError("which object the signal is of has to be said")
-        item = {"what": what, field: object} | ({"cause": True} if caused else {})
+        item = _item(item, path)
     threshold = thresholds.initial(None if item == CAUSE else item["what"], direction, draw(), given.get("threshold"))
     return {"item": item, "direction": direction, "threshold": threshold}
+
+
+def _item(item: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
+    if isinstance(item, dict) and ANY in item:
+        _only(item, {"what", ANY}, "an item for several")
+        if not isinstance(item[ANY], list) or not item[ANY]:
+            raise ValueError("the items for several are a list of them, one at least")
+        if any(isinstance(each, dict) and (ANY in each or each.get("what") == situation.CLOCK) for each in item[ANY]):
+            raise ValueError("among the items for several there is neither the clock nor another one for several")
+        return any_of(_item(each, path) for each in item[ANY])
+    _only(item, {"what", "object", "in"}, "an item")
+    what, field = item.get("what"), "in" if item.get("in") is not None else "object"
+    object = item.get(field)
+    if field == "in" and item.get("object") is not None:
+        raise ValueError("an item is about an `object` or about what is `in` one")
+    if not situation.known(what):
+        raise ValueError(f"nothing on the blackboard is {what!r}")
+    if object is not None:
+        if what in situation.WITHOUT_OBJECT:
+            raise ValueError(f"the {what} is about no object")
+        if not isinstance(object, str) or not object.startswith("/"):
+            raise ValueError("an object is named by its path from the top level")
+        object = path(object) or object
+    if what == situation.RECEIVED and (object is None or field == "in"):
+        raise ValueError("which object the signal is of has to be said")
+    return {"what": what, field: object}
 
 
 def _action(given: Any, path: Callable[[str], str | None], agent: str) -> dict[str, Any]:

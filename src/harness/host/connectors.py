@@ -10,7 +10,7 @@ class can be listed, added, removed and tested.
                        one for one word, as the first run does (onboarding.tryout).
 
 The other two classes belong to an agent identity and are the agent package's: chat channels
-(/api/agent/channels) and skill sources (/api/agent/skill_sources).
+(/api/agent/channels).
 
 These functions are the Python API (harness.sdk.connectors), what harness mcp and harness
 agents call, and what the host's routes /api/app/mcp and /api/app/agents answer with.
@@ -515,7 +515,6 @@ def _probe(name: str, directory=None) -> list:
             raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
                           f"login {name}", code="mcp_signin")
         if config.get("command"):
-            import shutil
             import tempfile
 
             from ..core import user_env

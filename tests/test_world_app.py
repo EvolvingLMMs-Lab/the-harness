@@ -3,6 +3,7 @@ the world, the records of executions, external events that enter at one object, 
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import sys
@@ -19,6 +20,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.memory.state import Identity
 from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, Failed, Model, NoSuchObject, Occurred, Refused, Startup, World,
                                  WorldError, WorldObject, open_world, programs)
+from harness_agent.world.backends import with_permissions
 from test_world_events import NOTE, WAITING, EventCase, noting, starting
 from test_world_objects import MESSAGES, Records, everything, execute
 from test_world_programs import CALL, having, source
@@ -74,7 +76,7 @@ class Shelf:
         if any(isinstance(value, bytes) for value in content.values()):
             raise Refused("no bytes here")
         self.last += 1
-        self.rows[str(self.last)] = (key, name, copy.deepcopy(dict(content)))
+        self.rows[str(self.last)] = (key, name, copy.deepcopy(with_permissions(content)))
         return str(self.last)
 
     def change(self, key, content):
@@ -88,8 +90,22 @@ class Shelf:
     def begin(self, folder, number):
         self.before = dict(self.rows)
 
+    reading = contextlib.nullcontext
+
+    def prepare(self):
+        pass
+
     def commit(self):
         self.before = None
+
+    def savepoint(self):
+        return dict(self.rows)
+
+    def rollback_to(self, savepoint):
+        self.rows = savepoint
+
+    def release(self, savepoint):
+        pass
 
     def rollback(self):
         if self.before is not None:
@@ -141,7 +157,7 @@ class FilesAtTheTopLevelTests(EventCase):
                     execute(self.w, agent, "make", {"name": name, "content": content})
         self.assertEqual((self.names(), (self.files / "file").read_bytes()), (["App", "Agent", "file"], b"x"))
         (self.files / "App").write_bytes(b"not the app")
-        self.assertEqual((self.names(), self.w.content(self.w.resolve("/App"))), (["App", "Agent", "file"], {}))
+        self.assertEqual((self.names(), self.w.content(self.w.resolve("/App"))), (["App", "Agent", "file"], {"permissions": {"*": {"*": True}}}))
 
 
 class ThreeLevelsTests(EventCase):
@@ -178,7 +194,7 @@ class ThreeLevelsTests(EventCase):
         eve = self.w.resolve("/app/chats/eve")
         self.assertEqual((eve.id, self.w.container(eve), self.two.rows[eve.key][:2]), (made, chats, ("0", "eve")))
         execute(self.w, ada, "make", {"name": "1", "content": {"text": "hi"}})
-        self.assertEqual(self.w.content(self.w.resolve("/app/chats/ada/1")), {"text": "hi"})
+        self.assertEqual(self.w.content(self.w.resolve("/app/chats/ada/1")), {"text": "hi", "permissions": {"*": {"*": True}}})
 
         for step, at in (("app", "/app"), ("chats", "/app/chats"), ("ada", "/app/chats/ada"), ("1", "/app/chats/ada/1")):
             self.assertEqual(execute(self.w, self.agent, "move", {"step": step}), at)
@@ -279,6 +295,24 @@ class ExecutionTests(EventCase):
         self.assertEqual(execute(self.w, a, "ask"), 100)
         self.w.model.report(self.w.model.begin(None), {"cost_usd": 1.0}, finished=True)
         self.assertEqual(execute(self.w, a, "ask"), 50)
+
+    def test_a_program_knows_the_three_numbers_of_the_quota(self):
+        [a] = self.begun(a=having(ask=source("return me.quota()")))
+        asked = lambda: execute(self.w, a, "ask")
+        self.assertIsNone(asked())
+        self.world_clock.now = 1_000_000.0
+        model = self.w.model = Model(self.base / "world", clock=self.world_clock)
+        self.assertEqual(asked(), {"left": 100, "executions": 999, "per_hour": 999.0})  # without a limit
+        model.change(limit=6)  # $2 are kept at most, and $4 come back in 24 hours; an execution is taken to use $0.10
+        self.assertEqual(asked(), {"left": 100, "executions": 20, "per_hour": 1.7})
+        model.report(model.begin(None), {"cost_usd": 1.95}, finished=True)
+        self.assertEqual(asked(), {"left": 0, "executions": 0, "per_hour": 1.7})
+        self.world_clock.now += 6 * 3600
+        self.assertEqual(asked(), {"left": 52, "executions": 10, "per_hour": 1.7})
+        for _ in range(4):  # with the fifth it is known what one uses
+            model.report(model.begin(None), {"cost_usd": 0.01}, finished=True)
+        model.change(fill=True)
+        self.assertEqual(asked(), {"left": 100, "executions": 200, "per_hour": 16.7})
 
 
 class CallerTests(EventCase):
@@ -383,7 +417,8 @@ class RecordTests(EventCase):
         found = execute(self.w, self.log, "ask", {"path": "/b"})
         self.assertEqual(found[2], {
             "number": 5, "cause": {"kind": "call", "number": 4, "object": self.b.id, "path": "/b", "program": "call"},
-            "object": self.b.id, "path": "/b", "program": "note", "arguments": {"n": b"\0"}, "result": {"n": b"\0"}, "time": 10, "ended": 10})
+            "object": self.b.id, "path": "/b", "program": "note", "arguments": {"n": b"\0"}, "result": {"n": b"\0"}, "time": 10, "ended": 10,
+            "failure": None, "failed_calls": []})
         found = execute(self.w, self.log, "ask", {})
         self.assertEqual(found[0]["cause"], {"kind": EXTERNAL_EVENT})
         self.assertNotIn("s3cret", str(found))

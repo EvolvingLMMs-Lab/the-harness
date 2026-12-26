@@ -177,10 +177,38 @@ class IntroductionTests(TasksCase):
                 self.clock(2, 4)
                 self.listed()
                 self.clock(3, 4)
-                self.assertEqual((self.names(), self.content("/Space")), (["App", "Agent", "other", "Space"], {}))
+                self.assertEqual((self.names(), self.content("/Space")),
+                                 (["App", "Agent", "other", "Space"], defaults.GIFT[1] | {"permissions": {"*": {"*": True}}}))
                 self.assertEqual(self.introduction(), ["completed"] * 8)
             self.doCleanups()
             self.setUp()
+
+    def test_objects_are_created_read_and_removed_there(self):
+        self.begin()
+        for group in (1, 2, 3):
+            self.use_group(group)
+        self.listed()
+        other, space = self.w.resolve("/other"), "/Space"
+
+        def ask(program, path=space, **arguments):
+            return execute(self.w, other, "call", {"path": path, "program": program, "with": arguments})
+
+        self.assertEqual(ask("read"), [])
+        self.assertEqual(ask("create", name="poem", content={"text": "snow"}), "/Space/poem")
+        self.assertEqual(ask("create", name="box"), "/Space/box")
+        record, = [one for one in self.w.executions(object=self.w.resolve(space), program="create") if one.arguments["name"] == "poem"]
+        self.assertEqual([(change.how, change.path) for change in record.changed], [("created", "/Space/poem")])
+        self.assertEqual((ask("read"), ask("read", name="poem"), ask("read", name="box")), (["poem", "box"], {"text": "snow"}, {}))
+        double = "def run(me, arguments):\n    return 2 * arguments['n']"
+        ask("create", name="tool", content={"programs": {"double": double}})
+        self.assertEqual((ask("double", "/Space/tool", n=4), ask("read", name="tool")), (8, {}))
+        ask("remove", name="poem")
+        self.assertEqual(self.names(space), ["box", "tool"])
+        for program in ("read", "remove"):
+            for name in ("poem", "../App", "."):
+                with self.assertRaises(WorldError):
+                    ask(program, name=name)
+        self.assertEqual(self.w.programs(self.w.resolve(space), parameters=True)["remove"], defaults.GIFT[1]["parameters"]["remove"])
 
     def test_no_text_promises_anything(self):
         for text in (text for texts in TEXTS.values() for text in texts):
@@ -461,7 +489,7 @@ class CommissionTests(TasksCase):
         self.fails("not completed by acceptance", "create", delivers=path)
         self.use("chat")
         self.clock(5)
-        self.assertEqual((self.content("/pen"), self.state(path)), ({"ink": 1}, "completed"))
+        self.assertEqual((self.content("/pen")["ink"], self.state(path)), (1, "completed"))
 
     def test_a_call_after_the_time_to_deliver_is_too_late(self):
         path = self.ask("create", "/other", text="write", done_when={"object": "/App/chat", "program": "send"})
@@ -558,10 +586,10 @@ class AcceptanceTests(TasksCase):
         self.assertNotIn("attached", self.ask("read")["tasks"][-1])
         self.assertNotIn("pen", self.names())
         self.ask("claim", "/other", task=acceptance)
-        self.assertEqual((self.content("/pen"), self.all_of(path)["attached"]["path"]), ({"ink": 1}, "/pen"))
+        self.assertEqual((self.content("/pen")["ink"], self.all_of(path)["attached"]["path"]), (1, "/pen"))
         path, _ = self.delivered(**given)
         self.later(3 * DAY)  # nobody answers, and nobody reads
-        self.assertEqual(self.content("/pen 2"), {"ink": 1})
+        self.assertEqual(self.content("/pen 2")["ink"], 1)
         self.later(3 * DAY)
         self.assertEqual(self.names().count("pen"), 1)
         self.assertNotIn("pen 3", self.names())

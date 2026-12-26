@@ -3,7 +3,6 @@ test space, served in this process, restarts, goes away and comes back, or its s
 ends; the place hears every entry after the last one it heard, and an action's outcome reaches
 the model as the space gave it."""
 import asyncio
-import os
 import subprocess
 import sys
 import tempfile
@@ -230,85 +229,13 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(len([e for e in record if e.get("type") == "asp.act"
                               and (e.get("data") or {}).get("verb") == "test.wait"]), 1)
 
-class TheCallers(unittest.TestCase):
-    """The model's act tool (Life.act), a reply's record and an approval sent to a channel
-    take the outcome as the place gives it."""
-
-    def setUp(self):
-        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.folder.cleanup)
-        environment = unittest.mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name,
-                                                            "HARNESS_DATA": self.folder.name})
-        environment.start()
-        self.addCleanup(environment.stop)
-
-    def test_the_models_act_tool_gets_the_outcome_as_the_space_gave_it(self):
-        from harness.runtime.decision.model import ScriptedChat
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        space = TestSpace()
-        self.addCleanup(space.close)
-        life = Life(Identity("default"), model=lambda: ScriptedChat([]), tasks=lambda row: None)
-        life.start()
-        self.addCleanup(life.close)
-        life.connect("space", id="t", title="T", address=space.address)
-        wait_for(lambda: life.places["t"].online)
-        chat = wait_for(lambda: life.chats.find("t"))
-        life.levels[chat] = "owner"
-        refused = life.act(chat, "test.pack", "box:1", {"balls": ["ball:2", "ball:nowhere"]})
-        self.assertEqual(refused["reason"], {"code": "test.no_such_thing", "text": "there is no ball:nowhere"})
-        life.levels[chat] = "own"   # on its own, in a place that lets it only watch
-        self.assertEqual(life.act(chat, "test.toggle", "lamp:1", {})["reason"]["code"], "forbidden")
-        life.pause()
-        self.assertEqual(life.act(chat, "test.toggle", "lamp:1", {})["reason"],
-                         {"code": "harness.paused", "text": "the identity is paused"})
-
-    def test_a_recorded_outcome_keeps_the_chats_numbering_and_shows_its_reason_as_a_line(self):
-        from harness_agent.places.chats import Chats, outcome_fields
-        from harness_agent.memory.state import Identity
-
-        chats = Chats(Identity("default"))
-        chats.ensure("c", kind="new", title="c")
-        first = chats.record("c", "user", text="send it")
-        outcome = {"id": "a.1", "end": "refused", "seq": 999, "reason": {"code": "constraint", "text": "too many",
-                                                                        "data": {"constraint": "test.capacity"}}}
-        row = chats.record("c", "outcome", verb="test.pack", **outcome_fields(outcome))
-        self.assertEqual(row["seq"], first["seq"] + 1)
-        self.assertEqual((row["end"], row["reason"]), ("refused", "too many"))
-        self.assertEqual(row["outcome"], outcome)
-
-    def test_an_approval_the_channel_did_not_take_is_recorded_in_the_main_conversation(self):
-        from types import SimpleNamespace
-
-        from harness_agent.safety.approvals import Approvals
-        from harness_agent.places.chats import MAIN, Chats
-        from harness_agent.memory.state import Identity
-
-        unknown = {"id": "a.1", "end": "unknown", "unconfirmed": ["delivered", "finished"],
-                   "reason": {"code": "harness.no_outcome", "text": "no outcome within 90 s; the action may still "
-                                                                    "finish (its ID is a.1)"}}
-        sent = []
-        channel = SimpleNamespace(id="qq", row={"owner": "555"}, online=True,
-                                  act=lambda verb, args, obj: sent.append((verb, obj)) or unknown)
-        life = SimpleNamespace(places={"qq": channel}, chats=Chats(Identity("default")),
-                               channel_kinds={"qq": {"messages": {"send": "qq.send"}}})
-        Approvals._to_channel(SimpleNamespace(life=life), "A1 — send? Reply \"A1 approve\"")
-        self.assertEqual(sent, [("qq.send", "private:555")])
-        row = [r for r in life.chats.read(MAIN) if r["event"] == "outcome"][-1]
-        self.assertEqual((row["verb"], row["channel"], row["end"]), ("qq.send", "qq", "unknown"))
-        self.assertIn("may still finish", row["reason"])
-
-
 def test_space_process(listen, data):
     """The SDK's test space in a process of its own (`python -m agent_space.testing test-space`):
     its tree, whose terminate() returns when all of it is gone, and its address. sys.executable
     may be a virtual environment's launcher: killing and waiting for that alone leaves the
     interpreter behind it with the record still open."""
-    child = subprocess.Popen([sys.executable, "-m", "agent_space.testing", "test-space", "--listen", listen,
-                              "--data", data], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             start_new_session=os.name != "nt")
-    tree = ProcessTree(child)
+    child, tree = ProcessTree.start([sys.executable, "-m", "agent_space.testing", "test-space", "--listen", listen,
+                                     "--data", data], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     address = child.stdout.readline().decode().strip()
     child.stdout.close()
     return child, tree, address

@@ -1,5 +1,5 @@
 """Identities: a fixed id and a display name, the identity folder and key pair, migration
-from the earlier layout (originals kept, an earlier version still opens them), several
+from the earlier layout, several
 identities and the current one, the life lock, character cards."""
 import base64
 import json
@@ -15,6 +15,7 @@ import zlib
 
 import helpers  # noqa: F401  (source paths)
 sys.path.insert(0, str(helpers.ROOT / "packages" / "agent"))
+from harness.sdk import Problem
 from harness_agent.identity import cards
 from harness_agent.memory import state
 from harness_agent.safety import keys
@@ -49,8 +50,10 @@ class IdentityTests(TestCase):
 
     def test_new_identity_layout_and_key_outside_its_folder(self):
         identity = state.create("work", display="工作助手", root=self.root)
-        for name in ("IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md", "identity.json", "memory", "library", "sessions"):
+        for name in ("IDENTITY.md", "identity.json", "sessions", "workspace"):
             self.assertTrue((identity.directory / name).exists(), name)
+        for name in ("SOUL.md", "USER.md", "MEMORY.md", "memory", "library", "tree", "beginning.json"):
+            self.assertFalse((identity.directory / name).exists(), name)
         config = json.loads((identity.directory / "identity.json").read_text(encoding="utf-8"))
         self.assertEqual((config["schema"], config["format"], config["id"]), (1, 2, "work"))
         self.assertNotIn("seed", json.dumps(config))
@@ -67,66 +70,8 @@ class IdentityTests(TestCase):
         again = Identity("work", root=self.root, create=False)
         self.assertEqual((again.id, again.name), ("work", "小助手 · 二号"))
         self.assertEqual(state.identities(self.root), ["work"])
-        self.assertIn("小助手 · 二号", again.persona())
         with self.assertRaises(ValueError):
             identity.rename("two\nlines")
-
-    def test_identities_do_not_see_each_others_memory(self):
-        one, two = state.create("one", root=self.root), state.create("two", root=self.root)
-        one.remember("PR language", "English", source="s1", expected=0)
-        self.assertEqual(Identity("one", root=self.root).memory()["entries"]["PR language"]["text"], "English")
-        self.assertEqual(two.memory()["entries"], {})
-        index = (one.directory / "MEMORY.md").read_text(encoding="utf-8")
-        self.assertIn("PR language", index)
-        self.assertIn("(private)", index)
-        with self.assertRaisesRegex(ValueError, f"{state.ENTRY_CHARS}"):
-            one.remember("long", "x" * (state.ENTRY_CHARS + 1), source="s1", expected=1)
-        one.remember("PR language", None, source="s1", expected=1)
-        self.assertEqual(one.memory()["entries"], {})
-
-    def test_migration_keeps_originals_and_the_earlier_version_still_opens(self):
-        old = self.root / "default"
-        (old / "sessions" / "s1").mkdir(parents=True)
-        (old / "library").mkdir()
-        original = {"schema": 1, "id": "default", "created": 1.0, "instructions": "Answer briefly."}
-        (old / "identity.json").write_text(json.dumps(original), encoding="utf-8")
-        before = (old / "identity.json").read_bytes()
-        memory = {"schema": 1, "revision": 3, "entries": {"editor": {"text": "vim", "source": "s1", "updated": 2.0},
-                                                          "名字": {"text": "叫我小林", "source": "s1", "updated": 3.0}}}
-        (old / "memory.json").write_text(json.dumps(memory, ensure_ascii=False), encoding="utf-8")
-        (old / "sessions" / "s1" / "state.json").write_text(json.dumps({"schema": 1, "identity": "default",
-                                                                         "messages": []}), encoding="utf-8")
-        identity = Identity("default", root=self.root)
-        self.assertIn("Answer briefly.", (old / "SOUL.md").read_text(encoding="utf-8"))
-        self.assertIn("Answer briefly.", identity.persona())
-        migrated = identity.memory()
-        self.assertEqual(migrated["revision"], 3)
-        self.assertEqual(migrated["entries"]["名字"]["text"], "叫我小林")
-        self.assertEqual(migrated["entries"]["editor"]["scope"], "private")
-        self.assertEqual(json.loads((old / "memory.json").read_text(encoding="utf-8")), memory)
-        config = json.loads((old / "identity.json").read_text(encoding="utf-8"))
-        # What the earlier version checks and reads is unchanged.
-        self.assertEqual((config["schema"], config["id"], config["instructions"]), (1, "default", "Answer briefly."))
-        self.assertEqual((old / "identity.v1.json").read_bytes(), before)
-        self.assertEqual([row["session"] for row in identity.sessions()], ["s1"])
-        # Opening again migrates nothing twice.
-        identity.remember("third", "x", source="s2", expected=3)
-        self.assertEqual(Identity("default", root=self.root).memory()["revision"], 4)
-
-    def test_personal_settings_not_imported_go_to_user_and_soul(self):
-        data = Path(self.temp.name) / "data"
-        data.mkdir()
-        (data / "config.toml").write_text('[personal]\nabout = "I am a teacher"\ninstructions = "Be gentle"\n',
-                                          encoding="utf-8")
-        old = Path(self.temp.name) / "home" / "agents" / "default"
-        old.mkdir(parents=True)
-        (old / "identity.json").write_text(json.dumps({"schema": 1, "id": "default", "created": 1.0,
-                                                       "instructions": "Be gentle"}), encoding="utf-8")
-        with mock.patch.dict(os.environ, {"HARNESS_DATA": str(data), "HARNESS_HOME": str(Path(self.temp.name) / "home")}):
-            identity = Identity("default")
-        self.assertIn("I am a teacher", (old / "USER.md").read_text(encoding="utf-8"))
-        self.assertEqual((old / "SOUL.md").read_text(encoding="utf-8").count("Be gentle"), 1)
-        self.assertIn("I am a teacher", identity.persona())
 
     def test_resolve_never_guesses_between_several(self):
         self.assertEqual(state.resolve(root=self.root), "default")  # none yet: default is made
@@ -165,43 +110,6 @@ class IdentityTests(TestCase):
                 state.delete("lockedbot", root=self.root)
         self.assertTrue((self.root / "lockedbot").is_dir())
 
-    def test_clone_takes_persona_and_skills_not_memory(self):
-        source = state.create("one", root=self.root)
-        (source.directory / "SOUL.md").write_text("# Soul\n\nDry humour.\n", encoding="utf-8")
-        (source.library / "skills").mkdir()
-        (source.library / "skills" / "rerun_failed.py").write_text("def rerun_failed():\n    pass\n", encoding="utf-8")
-        source.remember("secret", "only mine", source="s", expected=0)
-        clone = state.create("two", source="one", root=self.root)
-        self.assertIn("Dry humour.", clone.persona())
-        self.assertTrue((clone.library / "skills" / "rerun_failed.py").exists())
-        self.assertEqual(clone.memory()["entries"], {})
-        self.assertNotEqual(clone.public_key, source.public_key)
-
-    def test_character_card_png_and_json(self):
-        card = {"spec": "chara_card_v3", "spec_version": "3.0",
-                "data": {"name": "小雪", "description": "A snow fox.", "personality": "Curious",
-                         "system_prompt": "Stay in character.", "first_mes": "ignored", "scenario": "ignored"}}
-        png = Path(self.temp.name) / "card.png"
-        png_card(png, card, "ccv3")
-        identity = state.create("fox", card=png, root=self.root)
-        self.assertEqual(identity.name, "小雪")
-        soul = (identity.directory / "SOUL.md").read_text(encoding="utf-8")
-        self.assertIn("A snow fox.", soul)
-        self.assertIn("Stay in character.", soul)
-        self.assertNotIn("ignored", soul)
-        self.assertEqual((identity.directory / "avatar.png").read_bytes(), png.read_bytes())
-        self.assertIn("Avatar: avatar.png", (identity.directory / "IDENTITY.md").read_text(encoding="utf-8"))
-        plain = Path(self.temp.name) / "v2.json"
-        plain.write_text(json.dumps({"spec": "chara_card_v2", "data": {"name": "Ann", "personality": "Calm"}}),
-                         encoding="utf-8")
-        self.assertEqual(state.create("ann", card=plain, root=self.root, display="安").name, "安")
-        empty = Path(self.temp.name) / "empty.png"
-        png_card(empty, {"x": 1}, "other")
-        with self.assertRaisesRegex(ValueError, "without a character card"):
-            state.create("none", card=empty, root=self.root)
-        self.assertNotIn("none", state.identities(self.root))
-
-
 HOLD = """
 import sys, time
 sys.path[:0] = {paths!r}
@@ -210,6 +118,21 @@ Identity("work", root={root!r}).live()
 print("holding", flush=True)
 time.sleep(60)
 """
+
+
+class CardTests(TestCase):
+    def test_a_character_card_png_and_json(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, {"HARNESS_HOME": temp, "HARNESS_DATA": str(Path(temp) / "data")}):
+            from harness_agent import cli
+
+            png_card(Path(temp) / "card.png", {"name": "Yu", "description": "Calm.", "personality": "Brief."})
+            (Path(temp) / "card.json").write_text(json.dumps({"data": {"name": "Yu", "description": "Calm."}}), encoding="utf-8")
+            for file, avatar in (("card.png", True), ("card.json", False)):
+                with self.subTest(file), mock.patch("builtins.print"):
+                    self.assertEqual(cli.main(["new", file[5:], "--card", str(Path(temp) / file)]), 0)
+                    made = Identity(file[5:], create=False)
+                    self.assertEqual((made.name, made.avatar_info()["has_avatar"]), ("Yu", avatar))
+                    self.assertIn("Calm.", made.beginning())
 
 
 class LifeLockTests(TestCase):
@@ -266,7 +189,7 @@ class CommandTests(TestCase):
             self.assertEqual(several.returncode, 2)
             self.assertIn("several identities", several.stderr)
             earlier = self.run_agent(home, "hello there")
-            self.assertIn("harness agent say", earlier.stderr)
+            self.assertIn("ghost say", earlier.stderr)
             self.assertIn("several identities", earlier.stderr)
             self.assertEqual(self.run_agent(home, "use", "work").returncode, 0)
             about = json.loads(self.run_agent(home, "about", "--json").stdout)
@@ -315,15 +238,15 @@ class HostApiTests(TestCase):
             host.identity_change(None, {"action": "new", "id": "work", "name": "工作"})
             host.identity_change(None, {"action": "new", "id": "play"})
             with self.assertRaises(IdentityError):
-                host.memory(None, {})  # several, none chosen: a frontend names one
+                host.worktrees(None, {})  # several, none chosen: a frontend names one
             host.identity_change(None, {"action": "use", "id": "play"})
-            self.assertEqual(host.memory(None, {})["entries"], {})
+            self.assertEqual(host.worktrees(None, {})["identity"], "play")
             rows = host.identity_change(None, {"action": "rename", "id": "work", "name": "小林"})
             self.assertEqual([(row["id"], row["name"], row["current"]) for row in rows],
                              [("play", "play", True), ("work", "小林", False)])
             self.assertEqual([row["id"] for row in host.identity_change(None, {"action": "delete", "id": "play"})],
                              ["work"])
-            with self.assertRaises(ValueError):
+            with self.assertRaises(Problem):
                 host.identity_change(None, {"action": "steal", "id": "work"})
 
 

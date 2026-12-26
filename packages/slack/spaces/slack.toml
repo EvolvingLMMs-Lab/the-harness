@@ -20,3 +20,5 @@ text = { en = "SLACK_APP_TOKEN and SLACK_BOT_TOKEN", zh = "SLACK_APP_TOKEN 和 S
 event = "slack.message"
 send = "slack.send"
 reply = "slack.reply"
+changed = "slack.changed"
+private = "dm:"

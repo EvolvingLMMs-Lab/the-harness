@@ -315,17 +315,15 @@ class VM:
                    "programs": programs(self.system), "user": self.settings.get("vm_user") or "admin",
                    "password": os.environ.get(OVERRIDES["password"]) or "admin",
                    "helper": helper_path() if self.hypervisor == "vz" else None}
-        flags = hidden_window_kwargs(new_process_group=True) if self.system == "win32" else {"start_new_session": True}
         command, env = python_launch([sys.executable, "-m", "harness_computer.desktop.vm"],
                                      {**os.environ, "PYTHONPATH": _python_path()})
         log = open(directory / "guard.log", "ab")
         try:
-            self._guard = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env,
-                                           **flags)
+            self._guard, self._guard_tree = ProcessTree.start(
+                command, new_process_group=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env)
         finally:
             log.close()
         try:
-            self._guard_tree = ProcessTree(self._guard)
             self._answers = _lines(self._guard.stdout)
             self._guard.stdin.write(json.dumps(request).encode("utf-8") + b"\n")
             self._guard.stdin.flush()

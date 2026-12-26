@@ -26,14 +26,17 @@ SAID = ["好", "https://example.com/workspaces/acme/projects/q3-launch/docs/" + 
 
 def fill(server):
     import harness_agent.host as agent
+    from harness_agent.app import exchanged
 
     for name, title in PEOPLE:
-        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "soul": title})
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "text": title})
     lives = server.background["agent"]
+    person, now = {"platform": "harness", "account": "@user"}, time.time()
     for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):
-        chats = lives.life(name).chats
-        for n in range(count):
-            chats.record("main", "user" if n % 2 else "reply", text=SAID[n % len(SAID)])
+        messages = [{"sender": person if n % 2 else {"object": "/Agent"}, "content": {"text": SAID[n % len(SAID)]}, "time": now - (count - n) * 60,
+                     "state": "received" if n % 2 else "sent"} for n in range(count)]
+        for first in range(0, count, 100):
+            lives.life(name).world_event(exchanged("chat", "kept", content={"participant": person, "messages": messages[first:first + 100]}), wait=60)
     soon = (time.time() // 1800 + 1) * 1800
     for account, text, after in (("@user", SAID[0], 0), ("j", SAID[1], 1), ("solid", LONG * 2, 2), ("@user", "J", 26)):
         lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600})
@@ -71,17 +74,14 @@ def main():
         from harness.host.server import HostServer, TaskHost, free_port, mark_data
         from harness.paths import data
         from harness.settings import Settings, change
+        from harness.spending import SpendingLimit
         from harness_agent.runtime.life import Life
 
-        # The partners stay still: a turn would ask a model, and of what their background loops do only
-        # that is left which a page asks for in their worlds. Nothing here has to survive a power cut either.
-        def only_what_comes_in(self):
-            while (item := self.inbox.get()) is not None:
-                if item[0] == "world_event":
-                    self._loop_item(item)
+        # The partners stay still: no model is asked. Nothing here has to survive a power cut either.
+        def no_model(self, context, *, on_begin, call):
+            raise SpendingLimit("no model is asked here")
 
-        Life._run = lambda self, chat, job: {"chat": chat}
-        Life._loop = only_what_comes_in
+        Life._ask = no_model
         os.fsync = lambda fd: None
         data().mkdir(parents=True)
         model = {"provider": "acp:claude-acp", "model": "default"}

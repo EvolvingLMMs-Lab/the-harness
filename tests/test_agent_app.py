@@ -4,6 +4,7 @@ to one component, a component that is only registered, and the storage behind th
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +20,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, InitialAgent, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
+from harness_agent.app.participants import ONLY
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, Refused, WorldError, open_world
 from test_world_objects import WorldCase, everything, execute
@@ -42,6 +44,9 @@ BOARD = Component("board", lambda app: {"n": 1, "startup": "start"} | having(
     missing=(native("board.missing"), ANYONE)), "receive", {"board.receive": note, "board.tell": tell})
 
 
+OWNER = {"platform": "mail", "account": "owner"}  # whose consent counts
+
+
 class AppCase(WorldCase):
     COMPONENTS = COMPONENTS
 
@@ -50,7 +55,7 @@ class AppCase(WorldCase):
         self.sent = []
         self.w = None
         self.open()
-        create_initial_objects(self.w, self.COMPONENTS)
+        create_initial_objects(self.w, self.COMPONENTS, consenting=[OWNER])
 
     def open(self, send=None):
         """Open the world, again if it is open."""
@@ -88,7 +93,8 @@ class AppCase(WorldCase):
         return [name for name, _ in self.w.components(path and self.w.resolve(path))]
 
     def steps(self, after=0):
-        return [(record.path, record.program) for record in self.w.executions(after)]
+        """What was executed, without what only asked of which participant an object is (`participants`)."""
+        return [(record.path, record.program) for record in self.w.executions(after) if record.arguments != {ONLY: True}]
 
     def last(self):
         return max((record.number for record in self.w.executions()), default=0)
@@ -98,7 +104,7 @@ class InitialStateTests(AppCase):
     def test_the_top_level_holds_the_app_and_the_agent(self):
         self.assertEqual(self.names(), [APP, AGENT])
         self.assertEqual(self.names("/App"), [component.name for component in COMPONENTS])
-        self.assertEqual(self.w.content(self.w.resolve("/Agent")), {})
+        self.assertEqual(self.w.content(self.w.resolve("/Agent")), {"permissions": {"*": {"*": True}}})
         self.assertEqual(self.w._entrance(), self.w.resolve("/App"))
         create_initial_objects(self.w)  # there already
         self.w.begin()
@@ -160,7 +166,7 @@ class OneMoreComponentTests(AppCase):
         self.assertEqual(self.w.programs(self.w.resolve("/App/board")), ["start", "receive", "tell"])
         before = self.last()
         self.external("board", "note", content={"name": "n", "text": "hi"})
-        self.assertEqual(self.content("/App/board/n"), {"text": "hi"})
+        self.assertEqual(self.content("/App/board/n"), {"text": "hi", "permissions": {"*": {"*": True}}})
         self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/board", "receive")])
         execute(self.w, agent, "call", {"path": "/App/board", "program": "tell", "with": {"a": 1}})
         self.assertEqual(self.sent, [{"component": "board", "kind": "told", "participant": None, "content": {"a": 1}, "object": None}])
@@ -284,12 +290,12 @@ class StorageTests(AppCase):
         self.open()
         self.assertEqual((self.names("/App/board"), self.content("/App/board"), self.last()), (["first"], still, 2))
         self.external("board", "note", content={"name": "n", "text": "again"})
-        self.assertEqual(self.content("/App/board/n"), {"text": "again"})
+        self.assertEqual(self.content("/App/board/n")["text"], "again")
 
     def test_a_crash_after_the_world_has_decided_undoes_nothing_of_a_change(self):
         self.die("after")
         self.open()
-        self.assertEqual((self.content("/App/board/n"), self.last()), ({"text": "hi \u2028"}, 4))
+        self.assertEqual((self.content("/App/board/n"), self.last()), ({"text": "hi \u2028", "permissions": {"*": {"*": True}}}, 4))
         self.assertEqual(self.content("/App/board")["last"]["kind"], "note")
         self.assertFalse((self.base / "world" / "undo").exists())
         self.external("board", "note", content={"name": "m", "text": "next"})
@@ -311,6 +317,11 @@ class StorageTests(AppCase):
         self.external("board", "note", content={"name": "m", "text": "hi"})
         self.assertEqual(reader.execute("SELECT name FROM objects WHERE container > 0 ORDER BY id").fetchall(),
                          [("first",), ("n",), ("m",)])
+
+    def test_all_steps_of_a_change_are_written_to_the_disk_at_once(self):
+        with mock.patch("harness_agent.app.storage.os.fsync", wraps=os.fsync) as written:
+            self.external("board", "note", content={"name": "n", "text": "hi"})
+        self.assertEqual((written.call_count, self.names("/App/board")), (1, ["first", "n"]))
 
     def test_a_failed_change_leaves_the_files_as_they_were(self):
         with mock.patch.dict(self.store._natives, {"board.receive": lambda me, value: (note(me, value), 1 / 0)}):

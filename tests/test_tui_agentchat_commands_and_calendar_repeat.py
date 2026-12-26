@@ -1,4 +1,4 @@
-"""Regression tests for TUI AgentChat /merge & /steer availability and /calendar repeat contract."""
+"""Which commands the terminal chat has, and the /calendar repeat contract."""
 from __future__ import annotations
 
 import asyncio
@@ -15,27 +15,32 @@ for _p in (str(_ROOT / "tests"), str(_ROOT / "src"), str(_ROOT / "packages" / "a
 
 from harness.tui import agent as tui_agent
 from harness.tui import calendar as tui_calendar
-from harness.tui.chat import SESSION, Chat
+from harness.terminal import ALIASES, COMMANDS
+from harness.tui.chat import OWN, SESSION, Chat
+from harness.tui.keymap import ACTIONS
 from harness_agent.app.calendar import REPEATS
 
 
 class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
-    def test_agent_chat_allows_merge_and_steer_while_blocking_session_only_commands(self):
-        self.assertNotIn("merge", SESSION)
-        self.assertNotIn("steer", SESSION)
-        self.assertEqual(set(SESSION), {"terminal", "answer", "handoff"})
+    def test_what_an_identity_no_longer_has_has_no_command_and_no_key(self):
+        gone = {"rename", "project", "where", "context", "compact", "artifacts", "artifact", "rewind", "undo", "rules", "access",
+                "customizations", "queue", "q", "bg", "background", "fork", "optimize", "personality"}
+        self.assertEqual(gone & (set(COMMANDS) | set(ALIASES)), set())
+        self.assertNotIn("chat:sendNow", ACTIONS)
+        # Every command of the chat's own has its method, and every method is a command's.
+        own = {name.replace("-", "_") for name, found in COMMANDS.items() if not found.method}
+        self.assertEqual({name.removeprefix("do_") for name in dir(Chat) if name.startswith("do_")} - own, {"agent"})
+        self.assertEqual([name for name in own if not hasattr(Chat, f"do_{name}")], [])
 
+    def test_the_commands_of_a_session_are_not_those_of_an_identitys_conversation(self):
         chat = Chat.__new__(Chat)
-        chat.conversation = tui_agent.AgentChat.__new__(tui_agent.AgentChat)
-        chat.host = SimpleNamespace()
-        chat.identity = {"id": "default", "name": "Ghost"}
-        chat._agent_mode = lambda: True
-
-        self.assertIsNone(chat.available("merge"))
-        self.assertIsNone(chat.available("steer"))
-        self.assertIsNotNone(chat.available("terminal"))
-        self.assertIsNotNone(chat.available("answer"))
-        self.assertIsNotNone(chat.available("handoff"))
+        chat.conversation, chat.identity = tui_agent.AgentChat(SimpleNamespace(), {"id": "default"}), {"id": "default", "name": "Ghost"}
+        self.assertTrue(set(SESSION) | set(OWN) <= set(COMMANDS))
+        self.assertEqual([name for name in (*SESSION, *OWN) if chat.available(name) is None], [])
+        self.assertEqual([chat.available(name) for name in ("tree", "memory", "stop", "sessions", "calendar", "model")], [None] * 6)
+        chat.conversation, chat.identity = SimpleNamespace(), None
+        self.assertEqual([name for name in (*SESSION, *OWN) if chat.available(name) is not None], [])
+        self.assertIsNotNone(chat.available("tree"))
 
     def test_tui_calendar_repeats_match_backend_and_clear_sends_none(self):
         # Every TUI repeat option coerced via (opt or None) must be accepted by the calendar.

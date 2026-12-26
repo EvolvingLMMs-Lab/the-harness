@@ -9,6 +9,7 @@ import { mountMoments } from './moments.js'
 import { mountModules } from './modules_workbench.js'
 import { mountAppearance } from './partner_studio.js'
 import { mountRail } from './rail.js'
+import { mountMemory, mountTree } from './agent_pages.js'
 import { CUSTOMIZE_TABS } from './shell_logic.js'
 
 export function mountUnifiedShell(app, first = 'messages') {
@@ -34,14 +35,11 @@ export function mountUnifiedShell(app, first = 'messages') {
         <div class="cust-agent-slot"></div></aside>${sashHtml('side')}
         <main class="us-stage-card cust-stage"><div class="cust-restore">${toggle}</div><div class="cust-content"></div></main>`
     const stage = customize.querySelector('.cust-stage')
-    const tree = body.querySelector('.pg-custom')
-    stage.append(tree)
-    let tab = 'appearance', navigation = 0, switching = false
+    let tab = 'appearance', opened = null, navigation = 0, switching = false
     root.dataset.unifiedPage = first
     const current = () => root.dataset.unifiedPage
     function show(next, sub = tab) {
         closeAgentPicker()
-        rail.close()
         root.dataset.unifiedPage = next
         for (const button of root.querySelectorAll('[data-rail-page]')) {
             const selected = button.dataset.railPage === next
@@ -65,12 +63,15 @@ export function mountUnifiedShell(app, first = 'messages') {
         if (next === 'moments') feed.refresh()
         else feed.pause()
     }
-    function drawTab() {
+    // The pages of a partner that are drawn here; the others are settings pages (settings.js).
+    const PAGES = { appearance: mountAppearance, modules: mountModules, tree: mountTree, memory: mountMemory }
+    function drawTab({ view } = {}) {
         const panel = document.createElement('div')
         panel.className = 'cust-content'
         stage.querySelector('.cust-content').replaceWith(panel)
-        if (tab === 'appearance') return mountAppearance(app, panel)
-        if (tab === 'modules') return mountModules(app, panel)
+        // what is read of a partner waits until there is one
+        opened = PAGES[tab] && (app.identity.id || !['tree', 'memory'].includes(tab)) ? PAGES[tab](app, panel, view) : null
+        return opened
     }
     function go(next) {
         navigation++
@@ -95,9 +96,10 @@ export function mountUnifiedShell(app, first = 'messages') {
     function sync() {
         mountPicker(work, app, { onSelect: id => switchTo(id, 'work') })
         mountPicker(customize.querySelector('.cust-agent-slot'), app, { onSelect: id => switchTo(id, 'customize') })
+        if (current() === 'customize' && !opened && ['tree', 'memory'].includes(tab)) drawTab()
     }
     const openWork = (id, chat = 'main') => switchTo(id, 'work', chat)
-    const rail = mountRail(app, body, go, openWork)
+    const rail = mountRail(app, body, go)
     const talk = mountTalk(app, messages, {
         onUnread: n => rail.badge('messages', n), openWork, openProfile: id => app.openSettingsFor('profile', id),
     })
@@ -124,18 +126,18 @@ export function mountUnifiedShell(app, first = 'messages') {
     }
     app.refreshShell = sync
     app.shell = {
-        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, inbox: rail.inbox,
-        syncApprovals: rail.sync,
+        show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(),
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
-        openWork, screenshot: talk.screenshot,
+        openWork, screenshot: talk.screenshot, asks: talk.asks,
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
         // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
         changed(now, before, all = false) {
-            rail.take(now.approvals)
+            rail.sync()
             talk.outOfQuota(now.out_of_quota || [])
             const chats = before ? Object.keys(now.chats).filter(id => now.chats[id] !== before.chats[id]) : []
             const rooms = !!before && now.commons !== before.commons
+            if (chats.includes(app.identity.id) && current() === 'customize' && ['tree', 'memory'].includes(tab)) opened?.refresh()
             if (all) talk.refresh()
             else if (!before || chats.length || rooms) talk.refresh({ chats, rooms })
             if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
@@ -144,7 +146,6 @@ export function mountUnifiedShell(app, first = 'messages') {
             feed.dispose()
             talk.pause()
             closeAgentPicker()
-            rail.close()
         },
     }
     sync()

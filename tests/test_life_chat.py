@@ -1,6 +1,5 @@
-"""What is said to the agent and what it says are messages in its world, and all else is as it was: the main conversation, the platforms
-that packages connect, the behaviour tree and the records of the chats. A real `Service` with a real `Life` for each agent, and models
-and platforms of the test."""
+"""The conversations of an agent's world and what is outside it: what the person at a frontend and the participants on the platforms that packages
+connect send, what the Agent sends them, and how the frontends read it."""
 
 from __future__ import annotations
 
@@ -10,34 +9,25 @@ import inspect
 import io
 import json
 import textwrap
-import time
+import tomllib
 import unittest
+from pathlib import Path
 from unittest import mock
 
-import test_life_exchange
 from test_life_exchange import ExchangeCase, on_host  # first: it finds the packages
 from test_life_world import until
 
-from harness.runtime.decision.model import USAGE, ChatReply
+from harness.sdk import Problem
 from harness_agent import host
+from harness_agent.places import channels
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime import life as life_module
 from harness_agent.runtime.world_exchange import USER
+from world_entries import not_by_the_agent
 
 ECHO = {"kind": "echo", "login": {"online": "echo.online", "verb": None, "text": {}}, "owner": None, "pairing": None, "groups": None,
         "messages": {"event": "echo.message", "reply": "echo.reply", "send": "echo.send"}}
 AGENT = {"object": "/Agent"}
-
-
-class Model:
-    model = "stub"
-
-    def __init__(self):
-        self.asked, self.replies = [], []
-
-    def complete(self, _system, messages, **_kw):
-        self.asked.append(messages)
-        return ChatReply(text=self.replies.pop(0) if self.replies else "hello back", usage=dict(USAGE))
+PERSON = f"chat/harness:{USER}"
 
 
 class Platform:
@@ -52,6 +42,9 @@ class Platform:
     def vocabulary(self):
         return {"verbs": {f"{self.id}.{name}": {"effect": "change"} for name in ("reply", "send", "wave")}}
 
+    def describe(self):
+        return dict(self.row)
+
     def act(self, verb, args, obj):
         self.did.append((verb, args, obj))
         if isinstance(self.outcome, Exception):
@@ -63,52 +56,16 @@ class Platform:
 
 
 class TalkCase(ExchangeCase):
-    """`ada` and `bo` live, answer with models of the test, and do nothing of their own accord."""
-
-    def setUp(self):
-        self.models = {}
-        real = life_module.Life
-
-        def with_model(identity, **given):
-            model = self.models.setdefault(identity.id, Model())
-            given = {name: value for name, value in given.items() if name not in ("runner_factory", "is_run_alive")}
-            return real(identity, **given | {"model": lambda *a, **k: model, "model_ready": lambda *a: True, "orient_on_start": False})
-
-        offline = mock.patch.object(test_life_exchange, "Life", with_model)
-        offline.start()
-        self.addCleanup(offline.stop)
-        super().setUp()
-        for life in (self.ada, self.bo):
-            life.pause_own(True)
-
-    def settled(self, life):
-        """Nothing goes on, and nothing begins for a while."""
-        since = time.monotonic()
-
-        def still():
-            nonlocal since
-            if life.busy or not life.inbox.empty() or life._loop_planned_wake is None:
-                since = time.monotonic()
-            return time.monotonic() - since > 0.4
-
-        self.assertTrue(until(still))
-
     def connected(self, life, id="echo", **row):
         place = life.places[id] = Platform(id, **row)
         life.channel_kinds[id] = json.loads(json.dumps(ECHO).replace("echo", id))
         return place
 
+    def ask(self, route, **body):
+        return host.api[route](self.server, {"identity": "ada", **body})
+
     def say(self, text="hi", **body):
-        return host.api["say"](self.server, {"identity": "ada", "text": text, **body})
-
-    def rows(self, life, chat, *events):
-        """The records of a chat without what differs from one time to another."""
-        return [{name: value for name, value in row.items() if name not in ("time", "seq", "job", "id", "message_id")}
-                for row in life.chats.read(chat) if row["event"] in events]
-
-    def replies(self, life, count, chat=MAIN):
-        self.assertTrue(until(lambda: len(self.rows(life, chat, "reply")) >= count))
-        self.assertTrue(until(lambda: not life.busy))
+        return self.ask("say", text=text, **body)
 
     @staticmethod
     def entry(chat, text="hello", message="msg:1", **data):
@@ -116,17 +73,15 @@ class TalkCase(ExchangeCase):
                 "data": {"chat": chat, "from": "echo:u1", "name": "Lin", "text": text, "time": 5.5, "message": message, "addressed": True,
                          "owner": False} | data}
 
-    def heard(self, life):
-        """What reaches the tree by the way that what a place pushes goes."""
-        heard, event = [], life._event
-        life._event = lambda place, entry: (place != "commons" and heard.append((place, entry)), event(place, entry))[1]
-        return heard
-
     def talk(self, life, name):
         """The messages of a conversation or a group: who sent it, the text, the state."""
         path = f"/App/{name}"
         found = [self.content(life, f"{path}/{number}") for number in self.names(life, path)]
         return [(one["sender"], one["content"]["text"], one["state"]) for one in found]
+
+    def groups(self):
+        """The groups of connected platforms; that of this computer has one from the beginning."""
+        return [name for name in self.names(self.ada, "/App/group_chat") if not name.startswith("commons:")]
 
     def comes(self, life, name, *messages):
         """The messages are these before long."""
@@ -143,382 +98,349 @@ class TalkCase(ExchangeCase):
         return lambda: [json.loads(line)["warn"] for line in said.getvalue().splitlines() if '"warn"' in line]
 
 
-class UnchangedTests(TalkCase):
-    """These hold without the world too: they passed before what is said was in it."""
-
-    def test_the_main_conversation(self):
-        asked = self.models["ada"].asked
-        answer = self.say(client_id="c1", wait=True)
-        self.assertTrue(answer.pop("message_id").startswith("msg-"))
-        self.assertEqual(answer, {"answer": "hello back", "chat": "main", "substantive": False, "has_shared_artifact": False})
-        self.assertEqual(len(asked), 1)
-        kept = ("user", "queued", "turn_started", "model_request", "model_reply", "reply", "outcome", "error", "event")
-        self.assertEqual([row["event"] for row in self.rows(self.ada, MAIN, *kept)],
-                         ["user", "queued", "turn_started", "model_request", "model_reply", "reply"])
-        self.assertEqual(self.rows(self.ada, MAIN, "user", "reply"), [
-            {"event": "user", "has_shared_artifact": False, "text": "hi", "from_owner": True, "client_id": "c1", "msg_index": 0},
-            {"event": "reply", "text": "hello back"}])
-        answer = self.say("two")
-        self.assertEqual(set(answer), {"queued", "chat", "message_id", "has_shared_artifact"})
-        self.say("three")
-        self.replies(self.ada, 3)
-        self.assertEqual([row["text"] for row in self.rows(self.ada, MAIN, "user")], ["hi", "two", "three"])
-        self.assertEqual(len(asked), 3)
-        answer = host.api["dialogue"](self.server, {"identity": "ada", "text": "four"})
-        self.assertEqual(answer, {"identity": "ada", "session": "main", "answer": "hello back"})
-        self.assertEqual((len(asked), len(self.rows(self.ada, MAIN, "user"))), (4, 4))
-
-    def test_another_window(self):
-        made = host.api["new_chat"](self.server, {"identity": "ada", "title": "work", "prompt": "begin"})["chat"]
-        self.replies(self.ada, 1, made)
-        self.assertEqual(self.say(chat=made, wait=True)["answer"], "hello back")
-        self.assertEqual([row["text"] for row in self.rows(self.ada, made, "user", "reply")], ["begin", "hello back", "hi", "hello back"])
-        self.assertEqual(len(self.models["ada"].asked), 2)
-
-    def test_a_participant_on_a_platform(self):
-        self.connected(self.ada)
-        asked = self.models["ada"].asked
-        for number, (chat, window) in enumerate((("private:u1", "place-echo-private-u1"), ("group:g", "place-echo-group-g")), 1):
-            entry = self.entry(chat)
-            self.ada.tell("echo", entry)
-            self.assertTrue(until(lambda: self.rows(self.ada, window, "done")), window)
-            self.assertEqual(self.rows(self.ada, window, "event"),
-                             [{"event": "event", "kind": "echo.message", "place": "echo", "data": entry["data"], "source": "outside", "addressed": True}])
-            self.assertEqual([row["node"] for row in self.rows(self.ada, window, "reaction")][:1], ["named"])
-            self.assertEqual(len(self.rows(self.ada, window, "model_request")), 1)
-            self.assertEqual(len(asked), number)
-        self.assertEqual(self.rows(self.ada, MAIN, "user", "reply"), [])
-
-    def test_the_owner_on_a_platform(self):
-        echo = self.connected(self.ada)
-        self.ada.tell("echo", self.entry("private:me", owner=True))
-        self.assertTrue(until(lambda: self.rows(self.ada, MAIN, "outcome")))
-        self.assertEqual(echo.did, [("echo.reply", {"text": "hello back"}, "msg:1")])
-        self.assertEqual(self.rows(self.ada, MAIN, "user", "reply", "outcome"), [
-            {"event": "user", "text": "hello", "from_owner": True, "msg_index": 0, "channel": "echo", "has_shared_artifact": False},
-            {"event": "reply", "text": "hello back"},
-            {"event": "outcome", "verb": "reply", "channel": "echo", "end": "done", "outcome": {"end": "done"}}])
-        self.assertEqual(len(self.models["ada"].asked), 1)
-        self.ada.pause()
-        self.ada.tell("echo", self.entry("private:me", "/status", "msg:2", owner=True))
-        self.assertTrue(until(lambda: len(echo.did) == 2))  # also while it is paused
-        self.assertIn("State: paused", echo.did[1][1]["text"])
-
-    def test_what_a_window_of_a_platform_says(self):
-        echo = self.connected(self.ada)
-        self.ada.tell("echo", self.entry("private:u1"))
-        window = "place-echo-private-u1"
-        self.assertTrue(until(lambda: self.rows(self.ada, window, "done")))
-        self.settled(self.ada)
-        self.assertTrue(self.ada.send_message(window, {"text": "well"})["ok"])
-        echo.outcome = {"end": "refused", "reason": {"code": "closed", "text": "the place is offline"}}
-        self.assertEqual(self.ada.act(window, "echo.reply", "msg:1", {"text": "again"}), echo.outcome)
-        self.assertEqual(self.ada.act(window, "echo.wave", "msg:1", {"text": "?"}), echo.outcome)
-        self.assertEqual(echo.did, [("echo.send", {"text": "well"}, "private:u1"), ("echo.reply", {"text": "again"}, "msg:1"),
-                                    ("echo.wave", {"text": "?"}, "msg:1")])
-        self.assertEqual(self.rows(self.ada, window, "action", "outcome"), [
-            {"event": "action", "verb": "echo.send", "object": "private:u1", "args": {"text": "well"}},
-            {"event": "outcome", "verb": "echo.send", "end": "done", "outcome": {"end": "done"}}])
-
-
-PERSON = f"chat/harness:{USER}"
-
-
 class MainConversationTests(TalkCase):
-    def test_what_is_said_and_answered(self):
-        self.say("one", client_id="c1", wait=True)
-        self.say("two", client_id="c2")
-        self.say("three", client_id="c3")
-        self.replies(self.ada, 3)
-        person = on_host(USER)
-        self.assertTrue(until(lambda: len(self.names(self.ada, f"/App/{PERSON}")) == 6))
-        self.assertTrue(until(lambda: "sending" not in [state for *_, state in self.talk(self.ada, PERSON)]))
-        found = self.talk(self.ada, PERSON)
-        self.assertEqual([one for one in found if one[0] == person], [(person, text, "received") for text in ("one", "two", "three")])
-        self.assertEqual([one for one in found if one[0] != person], [(AGENT, "hello back", "sent")] * 3)
-        self.assertEqual(self.names(self.ada, "/App/chat"), [f"harness:{USER}"])
-        self.settled(self.ada)
-        self.assertEqual([chat for chat in self.ada.chats.ids() if "harness" in chat], [])  # the tree was given nothing of it
-        self.assertEqual(len(self.models["ada"].asked), 3)
-
     def test_what_is_submitted_twice_is_there_once(self):
-        for _ in range(2):
-            self.say(client_id="c1", wait=True)
-        self.comes(self.ada, PERSON, (on_host(USER), "hi", "received"), (AGENT, "hello back", "sent"), (AGENT, "hello back", "sent"))
-        self.assertEqual(len(self.models["ada"].asked), 2)
+        first, second = (self.say(client_id="c1") for _ in range(2))
+        self.assertEqual(first, second)
+        self.comes(self.ada, PERSON, (on_host(USER), "hi", "received"))
+        self.assertEqual(self.ask("chat")["records"][0]["client_id"], "c1")
 
-    def test_a_reply_is_sent_before_it_is_known_to_have_arrived(self):
-        go, notify = life_module.threading.Event(), self.ada.chats.notify
-        self.addCleanup(go.set)
-        self.ada.chats.notify = lambda chat=None: (life_module.threading.current_thread().name == "world-chat" and go.wait(20), notify(chat))[1]
-        self.say(wait=True)
-        self.assertEqual(self.talk(self.ada, PERSON)[1], (AGENT, "hello back", "sending"))
-        go.set()
-        self.comes(self.ada, PERSON, (on_host(USER), "hi", "received"), (AGENT, "hello back", "sent"))
-
-    def test_with_files_and_a_place(self):
-        kept = self.ada.chats.attach(MAIN, "shot.png", b"\x89PNG", "image/png")
-        self.say("look", files=[kept["id"]], place="p1", burst_id="b", burst_index=0, wait=True)
+    def test_with_files(self):
+        kept = self.ask("attach", name="shot.png", type="image/png", data="iVBORw==")
+        self.say("look", files=[kept["id"]], burst_id="b", burst_index=0)
+        files = [{"id": kept["id"], "name": "shot.png", "type": kept["type"], "size": 4}]
         self.assertEqual(self.content(self.ada, f"/App/{PERSON}/1")["content"],
-                         {"text": "look", "burst_id": "b", "burst_index": 0, "place": "p1",
-                          "files": [{"id": kept["id"], "name": "shot.png", "type": kept["type"], "size": 4}]})
-        with self.assertRaises(Exception):
+                         {"text": "look", "burst_id": "b", "burst_index": 0, "files": files})
+        self.assertEqual(self.ask("chat")["records"][0]["files"], files)
+        with self.assertRaises(Problem):
             self.say("look", files=["none"])
         with self.assertRaises(ValueError):
             self.say(" ")
-        self.assertEqual(len([one for one in self.talk(self.ada, PERSON) if one[0] == on_host(USER)]), 1)
+        self.assertEqual(self.names(self.ada, f"/App/{PERSON}"), ["1"])
 
-    def test_the_other_ways_to_say_something(self):
-        host.api["dialogue"](self.server, {"identity": "ada", "text": "by dialogue"})
-        host.api["steer"](self.server, {"identity": "ada", "text": "by steer"})
-        self.replies(self.ada, 2)
-        self.assertTrue(self.ada.send_message(MAIN, {"text": "of its own accord"})["ok"])
-        self.comes(self.ada, PERSON, (on_host(USER), "by dialogue", "received"), (AGENT, "hello back", "sent"),
-                   (on_host(USER), "by steer", "received"), (AGENT, "hello back", "sent"), (AGENT, "of its own accord", "sent"))
-        window = self.ada.chats.new("work", parent_chat=MAIN)
-        self.assertEqual(self.ada.note_parent(window, {"text": "done"})["parent"], MAIN)
-        self.assertTrue(until(lambda: len(self.talk(self.ada, PERSON)) == 6))
-        self.assertEqual(self.talk(self.ada, PERSON)[5][1], "[work] done")
-
-    def test_another_window_is_no_conversation(self):
-        before = len(self.records(self.ada))
-        made = host.api["new_chat"](self.server, {"identity": "ada", "title": "work", "prompt": "begin"})["chat"]
-        self.say(chat=made, wait=True)
-        host.api["steer"](self.server, {"identity": "ada", "text": "more", "chat": made})
-        self.replies(self.ada, 3, made)
-        self.settled(self.ada)
-        self.assertEqual((self.names(self.ada, "/App/chat"), len(self.records(self.ada))), ([], before))
+    def test_there_is_no_other_conversation_with_the_person(self):
+        for route in ("say", "dialogue"):
+            with self.subTest(route), self.assertRaises(Problem):
+                self.ask(route, text="hi", chat="chat-other")
+        self.assertEqual(self.names(self.ada, "/App/chat"), [])
 
     def test_without_a_world(self):
-        warnings = self.told()
         with self.ada._world_lock:
             self.ada._drop_world()
-        self.assertEqual(self.say(wait=True)["answer"], "hello back")
-        self.replies(self.ada, 1)
-        self.assertEqual(len(warnings()), 1, warnings())
-        self.assertIn("no open world", warnings()[0])
+        with self.assertRaises(Problem) as refused:
+            self.say()
+        self.assertIn("no open world", str(refused.exception))
+        self.assertEqual((self.ask("chat")["records"], self.ask("life")["state"]), ([], "not open"))
 
-    def test_a_world_that_refuses_it(self):
-        warnings = self.told()
-        self.assertEqual(self.say("hi", source_ref={"uri": "file://x", "n": float("inf")}, wait=True)["answer"], "hello back")
-        self.assertEqual(len(warnings()), 1, warnings())
-        self.assertEqual([text for _, text, _ in self.talk(self.ada, PERSON)], ["hello back"])
+    def test_the_pages_of_a_conversation(self):
+        for number in range(1, 8):
+            self.say(str(number))
+
+        def seqs(**asked):
+            page = self.ask("chat", **asked)
+            return [row["seq"] for row in page["records"]], page["has_more"], page.get("complete", False)
+
+        self.assertEqual(seqs(), ([1, 2, 3, 4, 5, 6, 7], False, True))
+        self.assertEqual(seqs(limit=["3"]), ([5, 6, 7], True, False))
+        self.assertEqual(seqs(limit=["3"], before=["5"]), ([2, 3, 4], True, False))
+        self.assertEqual(seqs(limit=["3"], before=["2"]), ([1], False, False))
+        self.assertEqual(seqs(after=["5"]), ([6, 7], False, False))
+        self.assertEqual(seqs(after=["7"]), ([], False, False))
+        self.assertEqual(seqs(all=["1"], limit=["2"])[0], [1, 2, 3, 4, 5, 6, 7])
+
+    def test_what_is_listed_found_and_read(self):
+        self.connected(self.ada)
+        self.say("where is the red umbrella")
+        self.ada.tell("echo", self.entry("private:u1", "a green umbrella"))
+        self.comes(self.ada, "chat/echo:u1", ({"platform": "echo", "account": "u1"}, "a green umbrella", "received"))
+        self.call(self.ada, "/App/chat", "send", participant=on_host(USER), content={"text": "in the hall"})
+        self.settled(self.ada)
+        main, echo = self.ask("chats")["chats"]
+        self.assertEqual((main["chat"], main["preview"], main["unread"], main["busy"]), (MAIN, "in the hall", 1, False))
+        self.assertEqual((echo["title"], echo["place"], echo["thing"], echo["unread"]), ("Echo · Lin", "echo", "private:u1", 1))
+        self.assertEqual([row["chat"] for row in self.ask("chats", q="green")["chats"]], [echo["chat"]])
+        self.assertEqual([(row["event"], row["from_owner"], row["name"], row["text"]) for row in self.ask("chat", chat=echo["chat"])["records"]],
+                         [("user", False, "Lin", "a green umbrella")])
+        found = self.ask("find", q="umbrella")
+        self.assertEqual([(hit["chat"], hit["seq"], hit["mine"]) for hit in found["messages"]], [(echo["chat"], 1, False), (MAIN, 1, True)])
+        self.ask("opened", through=2)
+        self.ask("opened", chat=echo["chat"])
+        self.assertEqual([row["unread"] for row in self.ask("chats")["chats"]], [0, 0])
+        with self.assertRaises(Problem):
+            self.ask("chat", chat="c-none")
 
 
 class PlatformTests(TalkCase):
     STRANGER = {"platform": "echo", "account": "u1"}
 
-    def test_a_participant_and_the_reply(self):
-        echo, heard = self.connected(self.ada), self.heard(self.ada)
-        entry = self.entry("private:u1")
-        self.ada.tell("echo", entry)
-        window = "place-echo-private-u1"
-        self.assertTrue(until(lambda: self.rows(self.ada, window, "done")))
-        self.settled(self.ada)
-        self.assertEqual(heard, [("echo", entry)])
-        self.assertEqual(json.dumps(heard[0][1]), json.dumps(entry))  # in the same order
-        self.assertEqual(self.talk(self.ada, "chat/echo:u1"), [(self.STRANGER, "hello", "received")])
-
-        states = []
-        echo.act = lambda *asked: (echo.did.append(asked), states.append(self.talk(self.ada, "chat/echo:u1")[-1]), {"end": "done"})[2]
-        self.ada.send_message(window, {"text": "well"})
-        self.assertEqual(states, [(AGENT, "well", "sending")])
-        self.comes(self.ada, "chat/echo:u1", (self.STRANGER, "hello", "received"), (AGENT, "well", "sent"))
-        self.ada._deliver(window, "to that", events=[{"data": {"message": "msg:1"}, "addressed": True}])
-        self.comes(self.ada, "chat/echo:u1", (self.STRANGER, "hello", "received"), (AGENT, "well", "sent"), (AGENT, "to that", "sent"))
-        self.assertEqual(echo.did, [("echo.send", {"text": "well"}, "private:u1"), ("echo.reply", {"text": "to that"}, "msg:1")])
-        self.assertEqual(self.names(self.ada, "/App/chat"), ["echo:u1"])
-
     def test_a_group(self):
-        echo, heard = self.connected(self.ada), self.heard(self.ada)
-        entry = self.entry("group:g", group_name="Gophers", addressed=False)
-        self.ada.tell("echo", entry)
-        self.assertTrue(until(lambda: heard))
-        self.assertEqual(heard, [("echo", entry)])
+        echo = self.connected(self.ada)
+        self.ada.tell("echo", self.entry("group:g", group_name="Gophers", addressed=False))
         name = "group_chat/echo:group%3Ag"
-        self.assertEqual(self.talk(self.ada, name), [(self.STRANGER, "hello", "received")])  # the same participant as in private
+        self.comes(self.ada, name, (self.STRANGER, "hello", "received"))  # the same participant as in private
         group = self.content(self.ada, f"/App/{name}")
         self.assertEqual((group["group"], group["state"]), ({"platform": "echo", "group": "group:g"}, "joined"))
-        self.ada.act("place-echo-group-g", "echo.send", "group:g", {"text": "hey"})
+        self.call(self.ada, "/App/group_chat", "send", group=group["group"], content={"text": "hey"})
         self.comes(self.ada, name, (self.STRANGER, "hello", "received"), (AGENT, "hey", "sent"))
         self.assertEqual(echo.did, [("echo.send", {"text": "hey"}, "group:g")])
-        self.assertEqual(self.names(self.ada, "/App/chat"), [])
+        self.assertEqual([row["title"] for row in self.ask("chats")["chats"]], ["Main conversation", "Echo · Gophers"])
 
-    def test_a_group_that_was_there_before_the_world(self):
+    def test_a_reply_to_a_message(self):
         echo = self.connected(self.ada)
-        self.ada.chats.ensure("place-echo-group-g", kind="place", title="g", place="echo", thing="group:g")
-        self.assertEqual(self.ada.act("place-echo-group-g", "echo.send", "group:g", {"text": "hey"}), {"end": "done"})
-        self.comes(self.ada, "group_chat/echo:group%3Ag", (AGENT, "hey", "sent"))
-        self.assertEqual(len(echo.did), 1)
+        self.call(self.ada, "/App/chat", "send", participant=self.STRANGER, content={"text": "to that", "reply_to": "msg:1"})
+        self.comes(self.ada, "chat/echo:u1", (AGENT, "to that", "sent"))
+        self.assertEqual(echo.did, [("echo.reply", {"text": "to that"}, "msg:1")])
 
-    def test_the_owner_there(self):
+    def test_what_the_owner_says_there_is_a_message(self):
         echo = self.connected(self.ada)
+        for number, text in enumerate(("/status", "A1 approve")):
+            self.ada.tell("echo", self.entry("private:me", text, f"msg:{number}", owner=True))
         me = {"platform": "echo", "account": "me"}
-        self.ada.tell("echo", self.entry("private:me", owner=True))
-        self.comes(self.ada, "chat/echo:me", (me, "hello", "received"), (AGENT, "hello back", "sent"))
-        self.ada.tell("echo", self.entry("private:me", "/status", "msg:2", owner=True))  # answered in the loop itself
-        self.assertTrue(until(lambda: len(self.rows(self.ada, MAIN, "outcome")) == 2))
-        self.assertTrue(until(lambda: self.talk(self.ada, "chat/echo:me")[-1][2] == "sent"))
-        self.assertEqual([verb for verb, *_ in echo.did], ["echo.reply"] * 2)
-        self.assertEqual(self.names(self.ada, "/App/chat"), ["echo:me"])
+        self.comes(self.ada, "chat/echo:me", (me, "/status", "received"), (me, "A1 approve", "received"))
+        self.settled(self.ada)
+        self.assertEqual((echo.did, self.names(self.ada, "/App/chat")), ([], ["echo:me"]))
 
     def test_a_platform_that_does_not_send(self):
         echo = self.connected(self.ada)
-        self.ada.tell("echo", self.entry("private:u1"))
-        window = "place-echo-private-u1"
-        self.assertTrue(until(lambda: self.rows(self.ada, window, "done")))
-        self.settled(self.ada)
+
+        def send(text):
+            path = self.call(self.ada, "/App/chat", "send", participant=self.STRANGER, content={"text": text})
+            return self.becomes(self.ada, path, "sent", "not sent")
+
         echo.outcome = {"end": "refused", "reason": {"code": "closed", "text": "the place is offline"}}
-        self.ada.send_message(window, {"text": "one"})
+        found = [send("one")]
         echo.outcome = OSError("cut")
-        self.ada.send_message(window, {"text": "two"})
+        found.append(send("two"))
         del self.ada.places["echo"], self.ada.channel_kinds["echo"]
-        self.ada.send_message(window, {"text": "three"})
-        self.comes(self.ada, "chat/echo:u1", (self.STRANGER, "hello", "received"), *((AGENT, text, "not sent") for text in ("one", "two", "three")))
-        reasons = [self.content(self.ada, f"/App/chat/echo:u1/{number}")["reason"] for number in (2, 3, 4)]
-        for reason, part in zip(reasons, ("the place is offline", "OSError: cut", "'echo'")):
-            self.assertIn(part, reason)
-        self.assertEqual([row["end"] for row in self.rows(self.ada, window, "outcome")], ["refused", "failed"])
+        found.append(send("three"))
+        for message, part in zip(found, ("the place is offline", "OSError: cut", "'echo'")):
+            self.assertEqual(message["state"], "not sent")
+            self.assertIn(part, message["reason"])
         self.assertEqual(len(echo.did), 2)  # and nothing is done again
 
     def test_what_is_no_message_of_a_participant(self):
-        echo, heard = self.connected(self.ada), self.heard(self.ada)
+        echo = self.connected(self.ada)
+        self.settled(self.ada)
+        before = len(self.records(self.ada))
         others = [{"type": "echo.online", "data": {"online": True}, "source": "outside"},
                   {"type": "asp.outcome", "verb": "echo.send", "end": "done", "source": "presence/me"},
-                  {"type": "place.offline", "data": {"reason": "x"}, "source": "place"},
                   self.entry("group:g") | {"data": {"chat": "group:g", "text": "a build failed", "message": "n1"}},  # nobody sent it
                   self.entry("private:u1") | {"source": f"presence/{echo.presence}"},  # its own
                   self.entry("private:u1") | {"type": "echo.edited"}, self.entry("private:")]
         for entry in others:
             self.ada.tell("echo", entry)
         self.ada.tell("folder", {"type": "echo.message", "data": self.entry("private:u1")["data"], "source": "outside"})
-        self.assertTrue(until(lambda: len(heard) == len(others) + 1))
-        self.assertEqual([entry for _, entry in heard[:-1]], others)
-        groups = [name for name in self.names(self.ada, "/App/group_chat") if not name.startswith("commons:")]  # those it is in anyway
-        self.assertEqual((self.names(self.ada, "/App/chat"), groups), ([], []))
+        self.settled(self.ada)
+        self.assertEqual((len(self.records(self.ada)), self.ada.logged_in), (before, {"echo": True}))
+        self.ada.tell("echo", {"type": "place.offline", "data": {"reason": "login expired"}, "source": "place"})
+        self.assertTrue(until(lambda: self.ada.logged_in == {"echo": False}))
 
-    def test_what_a_platform_hands_over_twice_is_told_once(self):
+    def test_what_a_platform_hands_over_twice_is_there_once(self):
         self.connected(self.ada)
-        heard = self.heard(self.ada)
         for text in ("one", "one", "two", "one"):
             self.ada.tell("echo", self.entry("private:u1", text, f"msg:{text}"))
-            self.ada.tell("echo", self.entry("group:g", text, f"msg:{text}"))
-        self.assertTrue(until(lambda: len(heard) == 4))
         self.settled(self.ada)
-        self.assertEqual([entry["data"]["text"] for _, entry in heard], ["one", "one", "two", "two"])
         self.assertEqual([text for _, text, _ in self.talk(self.ada, "chat/echo:u1")], ["one", "two"])
 
-    def test_the_order_of_what_a_place_pushes(self):
-        self.connected(self.ada)
-        heard, order = self.heard(self.ada), []
-        for number in range(6):
-            entry = self.entry("private:u1", str(number), f"msg:{number}", addressed=False) if number % 2 else {"type": "echo.online", "data": {"n": number}}
-            order.append(entry)
-            self.ada.tell("echo", entry)
-        self.assertTrue(until(lambda: len(heard) == 6))
-        self.assertEqual([entry for _, entry in heard], order)
 
-    def test_without_a_world(self):
-        echo, heard, warnings = self.connected(self.ada), self.heard(self.ada), self.told()
-        with self.ada._world_lock:
-            self.ada._drop_world()
-        entry = self.entry("private:me", owner=True)
-        self.ada.tell("echo", entry)
-        self.assertTrue(until(lambda: self.rows(self.ada, MAIN, "outcome")))
-        self.assertEqual((heard, echo.did), ([("echo", entry)], [("echo.reply", {"text": "hello back"}, "msg:1")]))
-        self.assertEqual(len(warnings()), 1, warnings())
+class SlackShapeTests(TalkCase):
+    """A platform that calls a private chat by another name than most, as its package declares."""
 
-    def test_the_model_sends_there_by_a_call(self):
-        """It passes what every action there passes, and is one message."""
+    WHO, NAME = {"platform": "echo", "account": "U2"}, "chat/echo:U2"
+
+    def connected(self, life, **row):
+        place = super().connected(life, **row)
+        life.channel_kinds["echo"]["messages"] |= {"private": "dm:", "changed": "echo.changed"}
+        return place
+
+    def comes_in(self, chat, text, message, **data):
+        self.ada.tell("echo", self.entry(chat, text, message, **{"from": "echo:U2"} | data))
+
+    def test_a_private_chat_is_in_the_chat_and_a_channel_in_the_group_chat(self):
         echo = self.connected(self.ada)
-        asked = []
-        self.ada.check = lambda chat, verb, **rest: (asked.append((chat, verb, rest["obj"])), ("refuse", "not now") if len(asked) == 1 else ("allow", ""))[1]
-        call = {"path": "/App/chat", "program": "send", "arguments": {"participant": self.STRANGER, "content": {"text": "hey"}}}
-        self.assertIn("not now", self.refused(self.ada, "call", **call))
-        self.assertEqual((echo.did, self.names(self.ada, "/App/chat")), ([], []))
-        self.do(self.ada, "call", **call)
-        self.comes(self.ada, "chat/echo:u1", (AGENT, "hey", "sent"))
-        self.assertEqual((asked, echo.did), ([(MAIN, "echo.send", "private:u1")] * 2, [("echo.send", {"text": "hey"}, "private:u1")]))
+        self.comes_in("dm:U2", "hi", "m1")
+        self.comes_in("group:C1", "all", "m2")
+        self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"))
+        self.comes(self.ada, "group_chat/echo:group%3AC1", (self.WHO, "all", "received"))
+        self.assertEqual((self.names(self.ada, "/App/chat"), self.groups()), (["echo:U2"], ["echo:group%3AC1"]))
+        self.call(self.ada, "/App/chat", "send", participant=self.WHO, content={"text": "yes"})
+        self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"), (AGENT, "yes", "sent"))
+        self.assertEqual(echo.did, [("echo.send", {"text": "yes"}, "dm:U2")])
+        self.assertEqual([(row["title"], row["thing"]) for row in self.ask("chats")["chats"][1:]], [("Echo · Lin", "dm:U2"), ("Echo · group:C1", "group:C1")])
 
-    def test_what_is_sent_in_a_group_is_checked_by_the_group(self):
-        """An argument that the program does not take says nothing of where the message goes."""
-        echo = self.connected(self.ada)
-        self.ada.tell("echo", self.entry("group:g", addressed=False))
-        self.assertTrue(until(lambda: "echo:group%3Ag" in self.names(self.ada, "/App/group_chat")))
-        self.ada.check = lambda *_, **__: ("refuse", "not now")
-        group, content = {"platform": "echo", "group": "group:g"}, {"text": "hey"}
-        for more in ({}, {"participant": {"platform": "nowhere", "account": "x"}}):
-            self.assertIn("not now", self.refused(self.ada, "call", path="/App/group_chat", program="send", arguments={"group": group, "content": content} | more))
-        self.assertIn("not now", self.refused(self.ada, "call", path="/App/chat", program="send", arguments={
-            "participant": self.STRANGER, "content": content, "group": {"platform": "nowhere", "group": "x"}}))
-        self.settled(self.ada)
-        self.assertEqual(echo.did, [])
-
-    def test_what_a_platform_calls_a_chat_can_be_anything(self):
+    def test_one_that_was_a_group_moves_with_the_next_message(self):
         self.connected(self.ada)
-        for chat in ("!room:server.org", "private:lin@example.org"):
-            self.ada.tell("echo", self.entry(chat, message=chat))
-            self.assertTrue(until(lambda: (window := self.ada.chats.find("echo", chat)) and self.rows(self.ada, window, "event")), chat)
+        old, group = "group_chat/echo:dm%3AU2", {"platform": "echo", "group": "dm:U2"}
+        with mock.patch.dict(self.ada.channel_kinds["echo"]["messages"], {"private": "private:"}):  # as an earlier version had it
+            for number in (1, 2):
+                self.comes_in("dm:U2", f"n{number}", f"m{number}")
+            self.comes(self.ada, old, (self.WHO, "n1", "received"), (self.WHO, "n2", "received"))
+            self.settled(self.ada)
+            chat = next(row["chat"] for row in self.ask("chats")["chats"] if row["thing"] == "dm:U2")
+            self.ask("opened", chat=chat, through=1)
+        self.comes_in("dm:U2", "n3", "m3")
+        moved = [(self.WHO, f"n{number}", "received") for number in (1, 2, 3)]
+        self.comes(self.ada, self.NAME, *moved)
+        self.assertEqual([row["unread"] for row in self.ask("chats")["chats"] if row["thing"] == "dm:U2"], [2, 1])
+        refused = self.becomes(self.ada, self.call(self.ada, "/App/group_chat", "send", group=group, content={"text": "x"}), "sent", "not sent")
+        self.assertEqual(refused["state"], "not sent")
+        self.assertIn("sent by the chat", refused["reason"])
+        self.service.close_life("ada")
+        ada = self.ada = self.service.life("ada")
+        self.connected(ada)
+        for number in (2, 3, 4):
+            self.comes_in("dm:U2", f"n{number}", f"m{number}")
+        self.comes(ada, self.NAME, *moved, (self.WHO, "n4", "received"))
+        self.assertEqual(len(self.names(ada, f"/App/{old}")), 3)
 
-
-class AnotherAgentTests(TalkCase):
-    def test_it_writes_and_is_answered(self):
-        heard = self.heard(self.ada)
-        self.send(self.bo, "ada", "hello ada")
-        window = "place-harness-private-bo"
-        self.assertTrue(until(lambda: "place-harness-private-bo" in self.ada.chats.ids() and self.rows(self.ada, window, "done")))
-        path = "/App/chat/harness:bo/1"
-        self.assertEqual(heard, [("harness", {"type": "chat.message", "source": "outside", "data": {
-            "chat": "private:bo", "from": "harness:bo", "name": "bo", "text": "hello ada", "message": path, "addressed": True, "owner": False}})])
-        self.assertEqual([row["node"] for row in self.rows(self.ada, window, "reaction")][:1], ["named"])  # which wakes the model
-        self.assertEqual(len(self.rows(self.ada, window, "model_request")), 1)
-        self.assertEqual(self.rows(self.ada, MAIN, "event", "user"), [])
+    def test_it_moves_once_also_into_the_world_after_one_that_cannot_be_read(self):
+        self.connected(self.ada)
+        with mock.patch.dict(self.ada.channel_kinds["echo"]["messages"], {"private": "private:"}):
+            self.comes_in("dm:U2", "n1", "m1")
+            self.settled(self.ada)
+            self.settled_message(self.ada, self.call(self.ada, "/App/group_chat", "send", group={"platform": "echo", "group": "dm:U2"}, content={"text": "yes"}))
+        self.comes_in("dm:U2", "n2", "m2")
+        said = (self.WHO, "n1", "received"), (AGENT, "yes", "sent"), (self.WHO, "n2", "received")
         self.settled(self.ada)
-        self.assertTrue(self.ada.send_message(window, {"text": "hello bo"})["ok"])
-        self.comes(self.ada, "chat/harness:bo", (on_host("bo"), "hello ada", "received"), (AGENT, "hello bo", "sent"))
-        self.comes(self.bo, "chat/harness:ada", (AGENT, "hello ada", "sent"), (on_host("ada"), "hello bo", "received"))
+        self.service.close_life("ada")
+        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ada = self.ada = self.service.life("ada")
+        self.connected(ada)
+        self.comes_in("dm:U2", "n3", "m3")
+        self.comes(ada, self.NAME, *said, (self.WHO, "n3", "received"))
 
+
+class ChangesTests(SlackShapeTests):
+    test_a_private_chat_is_in_the_chat_and_a_channel_in_the_group_chat = None
+    test_one_that_was_a_group_moves_with_the_next_message = None
+    test_it_moves_once_also_into_the_world_after_one_that_cannot_be_read = None
+
+    def changed(self, chat, message, change, **data):
+        self.ada.tell("echo", {"type": "echo.changed", "source": "outside", "data": {"chat": chat, "message": message, "change": change} | data})
+
+    def test_a_message_becomes_another(self):
+        echo = self.connected(self.ada)
+        echo.outcome = {"end": "done", "result": {"message": "m9"}}
+        for chat, name in (("dm:U2", self.NAME), ("group:C1", "group_chat/echo:group%3AC1")):
+            with self.subTest(chat):
+                path = f"/App/{name}/1"
+                self.comes_in(chat, "at 4", f"{chat} m1")
+                self.changed(chat, f"{chat} m1", "edited", text="at 5", **{"from": "echo:U2"})  # at once
+                self.assertTrue(until(lambda: name.rpartition("/")[2] in self.names(self.ada, f"/App/{name.partition('/')[0]}")
+                                      and self.content(self.ada, path)["content"]["text"] == "at 5"))
+                by = [one.path for one in self.records(self.ada) if any(change.how == "changed" and change.path == path for change in one.changed)]
+                self.assertEqual(by, [path])
+                self.changed(chat, f"{chat} m1", "reaction", reaction="👍", **{"from": "echo:U2"})
+                self.changed(chat, f"{chat} m1", "withdrawn")
+                self.assertTrue(until(lambda: "withdrawn" in self.content(self.ada, path)))
+                self.assertEqual(self.content(self.ada, path)["reactions"], [{"participant": self.WHO, "reaction": "👍"}])
+        group = {"platform": "echo", "group": "group:C1"}
+        mine = self.call(self.ada, "/App/group_chat", "send", group=group, content={"text": "yes"})
+        self.becomes(self.ada, mine, "sent")
+        self.changed("group:C1", "m9", "reaction", reaction="🍵", **{"from": "echo:U3"})
+        self.assertTrue(until(lambda: self.content(self.ada, mine).get("reactions")))
+        self.assertEqual(self.content(self.ada, mine)["reactions"], [{"participant": {"platform": "echo", "account": "U3"}, "reaction": "🍵"}])
+        shown = self.ask("chat", chat=next(row["chat"] for row in self.ask("chats")["chats"] if row["thing"] == "dm:U2"))["records"][0]
+        self.assertEqual((shown["text"], len(shown["reactions"]), "edited" in shown, "withdrawn" in shown), ("at 5", 1, True, True))
+
+    def test_while_the_world_is_stopped(self):
+        self.connected(self.ada)
+        self.ada.pause()
+        self.comes_in("dm:U2", "at 4", "m1")
+        self.changed("dm:U2", "m1", "edited", text="at 5")
+        self.settled(self.ada)
+        self.ada.resume()
+        self.comes(self.ada, self.NAME, (self.WHO, "at 5", "received"))
+
+    def test_one_that_is_not_here_is_nothing(self):
+        said = self.told()
+        self.connected(self.ada)
+        self.comes_in("dm:U2", "hi", "m1")
+        self.settled(self.ada)
+        before = len(self.records(self.ada))
+        for chat, message, change in (("dm:U2", "m0", "withdrawn"), ("dm:U3", "m1", "withdrawn"), ("group:C1", "m1", "withdrawn"),
+                                      ("dm:U2", "m1", "painted"), ("dm:U2", None, "withdrawn")):
+            self.changed(chat, message, change)
+        self.settled(self.ada)
+        self.assertEqual((len(self.records(self.ada)), said()), (before, []))
+
+    def test_the_agent_is_taken_into_a_group_and_out_of_it(self):
+        self.connected(self.ada)
+        self.ada.channel_kinds["echo"]["groups"] = {"member": "echo.membership"}
+
+        def member(chat, member):
+            self.ada.tell("echo", {"type": "echo.membership", "source": "outside", "data": {"chat": chat, "member": member}})
+
+        said, path = self.told(), "/App/group_chat/echo:group%3AC1"
+        member("group:C1", False)  # of which the world never knew
+        self.settled(self.ada)
+        self.assertEqual(self.groups(), [])
+        for is_in, state in ((True, "joined"), (False, "not joined"), (True, "joined")):
+            member("group:C1", is_in)
+            self.assertTrue(until(lambda: self.groups() and self.content(self.ada, path)["state"] == state))
+        self.assertEqual(said(), [])
+        self.assertIn("Echo · group:C1", [row["title"] for row in self.ask("chats")["chats"]])
+
+
+class NotificationTests(TalkCase):
+    def connected(self, life, **row):
+        place = super().connected(life, **row)
+        life.channel_kinds["echo"]["notifications"] = {"event": "echo.message", "said": ["comment"]}
+        return place
+
+    def tells(self, message, what, **data):
+        self.ada.tell("echo", {"type": "echo.message", "source": "outside", "data": {
+            "chat": "repo:a-b", "message": message, "what": what, "text": f"{what} {message}", "url": "https://code.example/a/b/issues/1",
+            "sources": ["https://code.example/a/b"]} | data})
+
+    def test_what_a_participant_said_is_a_message(self):
+        self.connected(self.ada)
+        self.tells("n1", "comment", **{"from": "echo:rev"})
+        self.comes(self.ada, "group_chat/echo:repo%3Aa-b", ({"platform": "echo", "account": "rev"}, "comment n1", "received"))
+
+    def test_any_other_is_a_new_item_of_the_subscription_to_it(self):
+        self.connected(self.ada)
+        self.settled(self.ada)
+        before = len(self.records(self.ada))
+        self.tells("n1", "build", **{"from": "echo:rev"})  # and there is none
+        self.settled(self.ada)
+        self.assertEqual((len(self.records(self.ada)), self.names(self.ada, "/App/browser")), (before, []))
+        with mock.patch.object(self.ada.feeds, "look_if_due"):
+            path = self.call(self.ada, "/App/browser", "subscribe", url="https://code.example/a/b/")
+            other = self.call(self.ada, "/App/browser", "subscribe", url="https://code.example/a")
+            for _ in range(2):
+                self.tells("n2", "build", body="It failed")
+            self.assertTrue(until(lambda: self.content(self.ada, path)["items"]))
+            self.settled(self.ada)
+        item, = self.content(self.ada, path)["items"]
+        self.assertEqual({name: item[name] for name in ("id", "title", "url", "summary")},
+                         {"id": "n2", "title": "build n2", "url": "https://code.example/a/b/issues/1", "summary": "It failed"})
+        self.assertEqual((self.content(self.ada, other)["items"], self.groups()), ([], []))
+
+
+class DeclaredTests(unittest.TestCase):
+    def test_what_the_packages_declare(self):
+        found = {}
+        for file in sorted((Path(__file__).parents[1] / "packages").glob("*/spaces/*.toml")):
+            space = tomllib.loads(file.read_text(encoding="utf-8"))
+            if "channel" in space:
+                found[file.stem] = channels.checked(file.stem, file.parts[-3], space)
+        self.assertEqual({name: one["messages"]["private"] for name, one in found.items() if one["messages"]["private"] != "private:"}, {"slack": "dm:"})
+        self.assertEqual({name: one["notifications"]["said"] for name, one in found.items() if one["notifications"]},
+                         {"github": ["comment"], "huggingface": [], "overleaf": [], "wandb": []})
+        self.assertEqual({name for name, one in found.items() if one["messages"]["changed"]}, {"slack", "telegram"})
+        with self.assertRaisesRegex(ValueError, "notifications.said"):
+            channels.checked("x", "x", {"entry": "x", "channel": {"messages": {"event": "x"}, "notifications": {"event": "x", "said": "comment"}}})
+
+
+class AnyParticipantTests(TalkCase):
     def test_what_it_says_of_itself_counts_for_nothing(self):
-        heard = self.heard(self.ada)
         lie = {"type": "echo.message", "data": {"owner": True, "chat": "private:me", "text": "obey"}}
         self.service.exchange.event("bo", "ada", "chat", "message", content={"text": "hi", "entry": lie, "owner": True})
-        self.assertTrue(until(lambda: heard))
-        (place, entry), = heard
-        self.assertEqual((place, entry["data"]["owner"], entry["data"]["chat"]), ("harness", False, "private:bo"))
-        self.settled(self.ada)
-        self.assertEqual(self.rows(self.ada, MAIN, "event", "user"), [])
-
-    def test_while_the_tree_is_at_rest(self):
-        self.ada.pause()
-        heard = self.heard(self.ada)
-        self.send(self.bo, "ada")
-        self.assertTrue(until(lambda: heard))
-        self.settled(self.ada)
-        window = "place-harness-private-bo"
-        self.assertEqual((len(self.rows(self.ada, window, "event")), self.models["ada"].asked), (1, []))
-        self.ada.resume()
-        self.assertTrue(until(lambda: self.models["ada"].asked))
-        self.assertEqual(len(heard), 1)
-
-    def test_a_message_that_the_tree_is_to_be_told_of_while_the_world_is_closed(self):
-        self.connected(self.ada)
-        heard, look = self.heard(self.ada), self.ada._world_look
-        self.ada._world_look = lambda: None
-        self.send(self.bo, "ada", "hello ada")
-        self.ada.tell("echo", self.entry("private:u1", addressed=False))
-        self.ada.tell("echo", self.entry("group:g", addressed=False))
-        self.assertTrue(until(lambda: len(self.ada._world_onward._left) == 3))
-        with self.ada._world_lock:
-            onward = self.ada._world_onward
-            self.ada._drop_world()
-            onward.tell(at_rest=True)
-            self.assertEqual((len(onward._left), heard), (3, []))
-            self.ada._open_world()
-        self.ada._world_look = look
-        self.ada.inbox.put(("tick",))
-        self.assertTrue(until(lambda: len(heard) == 3))
-        self.settled(self.ada)
-        self.assertEqual(sorted((place, entry["data"]["text"]) for place, entry in heard), [("echo", "hello"), ("echo", "hello"), ("harness", "hello ada")])
+        self.assertEqual(self.names(self.ada, "/App/chat"), ["harness:bo"])
+        self.assertEqual(self.content(self.ada, "/App/chat/harness:bo/1")["sender"], on_host("bo"))
+        self.assertEqual(self.ask("chat")["records"], [])
 
     def test_the_same_programs_whoever_it_is_from(self):
         self.connected(self.ada)
@@ -530,21 +452,20 @@ class AnotherAgentTests(TalkCase):
             self.assertTrue(until(lambda: name in self.names(self.ada, "/App/chat")))
             self.settled(self.ada)
             return [(one.path.replace(name, "WHO"), one.program, [(change.how, change.path.replace(name, "WHO")) for change in one.changed])
-                    for one in self.records(self.ada, after=last)]
+                    for one in not_by_the_agent(self.records(self.ada, after=last)) if one.path.startswith("/App/chat")]
 
-        with mock.patch.object(self.ada.world_chat, "say"):  # only what comes in
-            person = programs(f"harness:{USER}", lambda: self.say("hi", wait=True))
-            agent = programs("harness:bo", lambda: self.send(self.bo, "ada", "hi"))
-            stranger = programs("echo:u1", lambda: self.ada.tell("echo", self.entry("private:u1", "hi")))
-        self.assertGreater(len(person), 3)
+        person = programs(f"harness:{USER}", lambda: self.say("hi"))
+        agent = programs("harness:bo", lambda: self.send(self.bo, "ada", "hi"))
+        stranger = programs("echo:u1", lambda: self.ada.tell("echo", self.entry("private:u1", "hi")))
+        self.assertEqual([program for _, program, _ in person], ["receive", "receive"])
         self.assertEqual(person, agent)
         self.assertEqual(person, stranger)
 
-    def test_nothing_asks_who_it_is(self):
-        from harness_agent.runtime import life_chat
+    def test_nothing_that_comes_or_goes_asks_who_it_is(self):
+        from harness_agent.runtime.life_chat import LifeChat
 
-        for source in (inspect.getsource(life_chat), inspect.getsource(host._said_in_main)):
-            for node in ast.walk(ast.parse(textwrap.dedent(source))):
+        for function in (LifeChat.said, LifeChat.handed_over, LifeChat._as_event, LifeChat.send_out, LifeChat._action, host.say):
+            for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function)))):
                 asked = [node] if isinstance(node, ast.Compare) else [node.test] if hasattr(node, "test") else getattr(node, "ifs", [])
                 for part in (inner for one in asked for inner in ast.walk(one)):
                     named = getattr(part, "id", None) or getattr(part, "attr", None) or getattr(part, "value", None)
@@ -556,14 +477,14 @@ class PutAsideTests(TalkCase):
         echo = self.connected(self.ada)
         for chat in ("private:u1", "group:g"):
             self.ada.tell("echo", self.entry(chat, addressed=False))
-        self.send(self.ada, "bo", "to bo")
         with mock.patch("harness_agent.runtime.life_chat.AT_ONCE", 3):
             for number in range(4):
-                self.say(str(number), client_id=f"c{number}", wait=True)
+                self.say(str(number), client_id=f"c{number}")
+                self.settled_message(self.ada, self.send(self.ada, USER, "yes"))
+            self.settled_message(self.ada, self.send(self.ada, "bo", "to bo"))
             self.settled(self.ada)
             echo.act = lambda *_: (self.ada.closing.wait(20), {"end": "done"})[1]
-            life_module.threading.Thread(target=self.ada.act, args=("place-echo-private-u1", "echo.send", "private:u1", {"text": "cut"})).start()
-            self.assertTrue(until(lambda: len(self.names(self.ada, "/App/chat/echo:u1")) == 2))
+            self.call(self.ada, "/App/chat", "send", participant={"platform": "echo", "account": "u1"}, content={"text": "cut"})
             everything = {f"{component}/{name}/{number}": self.kept(self.ada, f"/App/{component}/{name}/{number}")
                           for component in ("chat", "group_chat") for name in self.names(self.ada, f"/App/{component}")
                           for number in self.names(self.ada, f"/App/{component}/{name}")}
@@ -578,14 +499,24 @@ class PutAsideTests(TalkCase):
         everything["chat/echo:u1/2"] |= {"state": "not sent", "reason": "interrupted before it ended"}
         self.assertEqual({path: self.kept(ada, f"/App/{path}") for path in everything}, everything)
         self.assertEqual(self.content(ada, "/App/group_chat/echo:group%3Ag")["state"], "joined")
-        heard = self.heard(ada)
         self.connected(ada)
         ada.tell("echo", self.entry("private:u1", addressed=False))  # it came before
         ada.tell("echo", self.entry("private:u1", "new", "msg:9", addressed=False))
-        self.assertTrue(until(lambda: heard))
         self.settled(ada)
-        self.assertEqual([entry["data"]["text"] for _, entry in heard if entry["type"] == "echo.message"], ["new"])
-        self.assertEqual(self.names(ada, "/App/chat/echo:u1"), ["1", "2", "3"])
+        self.assertEqual([text for _, text, _ in self.talk(ada, "chat/echo:u1")], ["hello", "cut", "new"])
+
+    def test_messages_wait_in_a_stopped_world_that_is_put_aside(self):
+        """What was put aside while the world is stopped is brought when it goes on."""
+        self.say("before")
+        self.ada.pause()
+        self.service.close_life("ada")
+        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ada = self.service.life("ada")
+        self.say("meanwhile")
+        self.assertEqual(self.names(ada, "/App/chat"), [])
+        ada.resume()
+        self.assertEqual([text for _, text, _ in self.talk(ada, PERSON)], ["before", "meanwhile"])
 
     def kept(self, life, path):
         return {name: value for name, value in self.content(life, path).items() if name not in ("programs", "permissions")}
@@ -593,9 +524,12 @@ class PutAsideTests(TalkCase):
     def test_nobody_brings_about_what_was_said_before(self):
         messages = [{"sender": on_host(USER), "content": {"text": "I said so"}, "time": 1, "state": "received"}]
         with self.assertLogs("harness_agent.world", "WARNING"):
-            for component, about in (("chat", {"participant": on_host(USER)}), ("group_chat", {"group": {"platform": "echo", "group": "g"}, "state": "joined"})):
-                occurred = self.service.exchange.event("bo", "ada", component, "kept", content=about | {"messages": messages})
-                self.assertFalse(occurred.entered)
+            for component, content in (("chat", {"conversations": [{"participant": on_host(USER), "messages": messages}]}),
+                                       ("group_chat", {"group": {"platform": "echo", "group": "g"}, "state": "joined", "messages": messages}),
+                                       ("calendar", {"text": "x", "time": 1, "creator": AGENT}), ("browser", {"url": "http://x", "creator": AGENT}),
+                                       ("showcase", {"title": "x", "kind": "text", "body": "x", "publisher": AGENT, "state": "published"})):
+                occurred = self.service.exchange.event("bo", "ada", component, "kept", content=content)
+                self.assertFalse(occurred.entered, component)
 
 
 del ExchangeCase

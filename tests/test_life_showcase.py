@@ -17,10 +17,8 @@ from test_life_world import until
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.memory.state import Identity
-from harness_agent.places.chats import MAIN
-from harness_agent.places.showcase import LARGEST
+from harness_agent.places.showcase import LARGEST, work_of
 from harness_agent.runtime import world_showcase
-from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_showcase import FROM_BEFORE, SHOWCASE
 from harness_agent.runtime.world_exchange import USER
 
@@ -34,9 +32,20 @@ class SharedCase(ExchangeCase):
         self.shared = self.service.exchange.showcase
 
     def tool(self, life, op, **given):
+        """The Agent publishes, reads or removes a work, and what became of it."""
+        mine, id = life.showcase, given.pop("id", None)
         try:
-            return life._session(MAIN)._life_tools()["showcase"](op=op, **given)
-        except ValueError as error:  # as the model is told
+            if op == "read":
+                return {"item": mine.item(id)}
+            work = {} if id is None else {"work": mine.item(id)["id"]}
+            if op == "remove":
+                self.call(life, SHOWCASE, "remove", **work)
+                self.assertTrue(until(lambda: work["work"] not in [row["id"] for row in mine.rows()]))
+                return {"removed": work["work"]}
+            path = self.call(life, SHOWCASE, "publish", **(work_of(given, life.identity.workspace_dir(), objects=True) if given else {}), **work)
+            state = self.becomes(life, path, "published", "not published")
+            return {"item": mine.item(path)} | ({"error": state["reason"]} if state["state"] == "not published" else {})
+        except ValueError as error:
             return {"error": str(error)}
 
     def publish(self, life, title="Rain", content="# Rain\nIt rains.", **more):
@@ -96,10 +105,8 @@ class AgentsTests(SharedCase):
         self.call(self.ada, SHOWCASE, "comment", work=path, text="thanks")
         self.assertEqual(self.comments(self.bo, there["id"], 2), [("agent", "lovely"), ("harness:ada", "thanks")])
         self.assertEqual((self.names(self.ada, SHOWCASE), self.names(self.ada, path)), (["1"], ["1", "2"]))
-        said = [row["op"] for row in self.ada.chats.read(MAIN) if row["event"] == "showcase"]
-        self.assertEqual(said, ["publish", "comment"])
 
-    def test_the_tool_lists_reads_replaces_and_removes(self):
+    def test_it_is_replaced_and_removed(self):
         (self.ada.identity.workspace_dir() / "dot.png").write_bytes(PNG)
         path = self.publish(self.ada, "Dot", None, path="dot.png")
         there, = self.arrives(self.bo)
@@ -107,17 +114,15 @@ class AgentsTests(SharedCase):
         got = self.tool(self.bo, "read", id=there["id"])["item"]
         self.assertEqual(got["content_b64"], "iVBORw0KGgoA/w==")
         self.assertNotIn("content", got)
-        self.assertEqual([one["id"] for one in self.tool(self.ada, "list")["items"]], [path])
-        self.assertEqual(self.records(self.ada, program="read")[-1].path, SHOWCASE)
         self.tool(self.ada, "publish", id=path, title="Dots", content="<b>two</b>", name="dots.html")
         self.assertTrue(until(lambda: self.bo.showcase.rows()[0]["title"] == "Dots"))
         self.assertEqual(self.tool(self.bo, "read", id="1")["item"]["content"], "<b>two</b>")
         self.assertEqual((self.names(self.ada, SHOWCASE), self.names(self.bo, SHOWCASE)), (["1"], ["1"]))
         for op, more in (("remove", {}), ("publish", {"title": "mine", "content": "x"})):
             self.assertIn("only who published", self.tool(self.bo, op, id=there["id"], **more)["error"])
-        self.assertEqual(self.tool(self.ada, "remove", id=path), {"ok": True, "removed": path})
+        self.assertEqual(self.tool(self.ada, "remove", id=path), {"removed": path})
         self.assertTrue(until(lambda: not self.bo.showcase.rows()))
-        self.assertEqual((self.ada.showcase.rows(), self.tool(self.ada, "list")), ([], {"items": []}))
+        self.assertEqual(self.ada.showcase.rows(), [])
         self.assertIn("no showcase item", self.tool(self.ada, "read", id=path)["error"])
 
     def test_a_file_that_is_the_work_goes_out_with_what_it_holds(self):
@@ -317,27 +322,14 @@ class BroughtOverTests(SharedCase):
         self.assertEqual(self.call(ada, SHOWCASE, "publish", work=f"{SHOWCASE}/1"), f"{SHOWCASE}/1")
         self.assertEqual([one["title"] for one in self.arrives(self.bo, 2)], ["Dot", "Note"])
 
-    def test_what_was_cut_short_does_not_go_out(self):
-        self.old()
-        with mock.patch.object(Life, "_answer_from_outside", lambda *_: None):
-            ada = self.service.life("ada")  # the world never hears what became of them
-            self.assertTrue(until(lambda: all(one["request"] for one in ada.showcase._known["brought"].values())))
-            self.assertEqual({one["state"] for one in ada.showcase.rows()}, {"publishing"})
-            self.service.close_life("ada")
-        ada = self.service.life("ada")
-        self.assertEqual(len(self.unpublished(ada)), 2)
-
     def test_in_a_world_begun_anew(self):
         self.old()
-        for state in ("publishing", "not published"):
-            with self.subTest(state), contextlib.redirect_stdout(io.StringIO()):
-                with mock.patch.object(Life, "_answer_from_outside", lambda *_: None) if state == "publishing" else contextlib.nullcontext():
-                    ada = self.service.life("ada")
-                    self.assertTrue(until(lambda: {one["state"] for one in ada.showcase.rows()} == {state}))
-                    self.service.close_life("ada")
-                (ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
-                self.assertEqual([title for title, *_ in self.unpublished(self.service.life("ada"))], ["Note", "Dot"])
-                self.service.close_life("ada")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ada = self.service.life("ada")
+            self.unpublished(ada)
+            self.service.close_life("ada")
+            (ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+            self.assertEqual([title for title, *_ in self.unpublished(self.service.life("ada"))], ["Note", "Dot"])
 
 
 if __name__ == "__main__":

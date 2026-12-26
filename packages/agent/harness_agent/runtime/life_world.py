@@ -1,17 +1,24 @@
-"""The world of the agent whose life this is (`harness_agent.world`, `harness_agent.app`).
+"""The world of the agent whose life this is (`harness_agent.world`, `harness_agent.app`, `harness_agent.agent`).
 
-`Life` opens it and closes it, has every event occur in it from the thread of its loop, does what the agent wants to do in it,
-and shows it. An agent has one world, and no world has a way to another. What happens in it is handed on to the behaviour tree by
-`world_onward`.
+`Life` opens it and closes it, has every event occur in it from the thread of its loop, and shows it. An agent has one world, and no world
+has a way to another. What the Agent does there it does by itself: its ticks and its wakes are carried out by `AgentExecutions`, and the
+model is asked by `_ask`.
 
-`_world_lock` is held for each step in the world and each event. So a world is not closed or opened anew in the middle of one,
-and what a step sends out is sent in the thread of that step, which is how it is known which chat asked for it. What takes long is
-done without it: what goes out of the world is done by threads of `world_outside`.
+A world begins with what the agent had in files of an earlier version, or an existing one gets it when its Agent becomes the present one: the
+memory with the Agent (`_beginning`), and what was said right after (`LifeChat.bring_over`).
+
+The world goes on or it is stopped (`why_stopped`): while whoever runs it has paused it, and while there is no model that can execute in it.
+Then no program is executed: no clock event occurs, and an external event does not enter. It is kept outside the world, in the file `ENTERING`
+of the identity, and enters when the world goes on, in the order it came. What has not begun or was opened while it is stopped waits for that
+too (`_go_on`).
+
+`_world_lock` is held for each event and while the world is opened, closed, or goes on. What takes long is done without it: what goes out of
+the world is done by threads of `world_outside`, and a wake has a thread of its own, which never takes this lock: an event that led to it
+can be waiting for it. It tells the loop that something was done by `_world_touched`.
 """
 
 from __future__ import annotations
 
-import base64
 import json
 import math
 import os
@@ -24,30 +31,37 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from harness.sdk import Preempted, SpendingLimit
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
+from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import state
-from harness_agent.places.chats import MAIN
-from harness_agent.runtime import group_platforms
-from harness_agent.runtime.world_agent import INITIAL_AGENT, RECEIVE, START
-from harness_agent.runtime.world_onward import AFTER, BEFORE, Onward, component_of
-from harness_agent.runtime.world_outside import Outside, Performer, Request, execute_command, open_page, search_web
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, Call, NoSuchObject, Occurred, OtherFormat, UnfinishedExecution, World,
-                                 WorldError, WorldObject, open_world)
-from harness_agent.world.programs import shortened
+from harness_agent.memory.state import read, save
+from harness_agent.runtime import earlier_files, group_platforms
+from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.world_ask import ask_of
+from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
+from harness_agent.world.programs import outgoing_text, outgoing_value, shortened
 
 FOLDER = "world"  # in the folder of the identity
+ENTERING = "world-entering.json"  # beside it: external events that came while the world was stopped
+ASIDE = "to-bring.json"  # in the world: the folder of the one that was put aside, until what can be read there is brought
 RETRY = 60.0  # seconds until the clock is looked at again after that failed
+LOOK_FOR_MODEL = 5.0  # seconds from one look to the next whether there is a model, while the world is stopped for want of one
+CLOSING = 10.0  # seconds that closing and pausing wait for the wakes that were stopped
 LISTED = 50  # objects at once, if the asker does not say
 LISTED_AT_MOST = 200
-DESCRIBED = 20_000  # characters at most on what programs take, in one list
-WAIT = 30.0  # seconds, if the agent does not say
-WAIT_AT_MOST = 120.0
-LOOKED_BACK = 1000  # records of executions in which a change by the agent is looked for
-REMEMBERED = 512  # paths, for each chat
 SHOWN_FILE = 1_000_000  # bytes; of a larger file only the size is shown
+
+# Why the world is stopped. The names are what a frontend is given as the state.
+PAUSED = "paused"
+NO_MODEL = "no model"  # none is configured, or what it needs to be asked is missing
+UNFIT_MODEL = "model unusable"  # an external agent whose own tools cannot be turned off
+NOT_OPEN = "not open"
 
 # What SQLite says when it is the computer and not the file that is the reason.
 _NOT_THE_FILE = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
@@ -64,46 +78,6 @@ def _unreadable(err: BaseException | None) -> bool:
             return False
         err = err.__cause__ or err.__context__
     return True
-
-
-def _given(value: Any) -> Any:
-    """A value from the model, which writes JSON: bytes are `{"$bytes": base64}`."""
-    if isinstance(value, list):
-        return [_given(item) for item in value]
-    if isinstance(value, dict):
-        if set(value) == {"$bytes"}:
-            try:
-                return base64.b64decode(value["$bytes"], validate=True)
-            except (TypeError, ValueError):
-                raise WorldError("the bytes are not base64") from None
-        return {name: _given(item) for name, item in value.items()}
-    return value
-
-
-class _Described:
-    """What the programs of the objects of one list take, in words for the model: `send(participant, content)` and a line on each
-    argument, `?` after one that can be left out. A text that was in the list before is there with its first line only, and what goes
-    beyond `DESCRIBED` is left out, first the lines on the arguments and then all but the name of the program."""
-
-    def __init__(self) -> None:
-        self._given: set[str] = set()
-        self._left = DESCRIBED
-
-    def __call__(self, program: str, parameters: dict[str, dict[str, Any]] | None) -> str | None:
-        if parameters is None:
-            return None
-        call = f"{program}({', '.join(name if one['required'] else f'{name}?' for name, one in parameters.items())})"
-        whole = "\n".join([call, *(f"{name}: {one['about']}" for name, one in parameters.items())])
-        for text in (call,) if whole in self._given else (whole, call):
-            if len(text) <= self._left:
-                self._left -= len(text)
-                self._given.add(text)
-                return text
-        return None
-
-
-def _inside(path: str, container: str) -> bool:
-    return path == container or path.startswith(container.rstrip("/") + "/")
 
 
 def _shown(value: Any) -> Any:
@@ -130,21 +104,22 @@ class _LifeWorldMixin:
         self._world_lock = threading.RLock()
         self._world_storages: list[ObjectStore] = []
         self._world_workspace = None
-        self._world_agent: UnfinishedExecution | None = None  # the execution by which the agent does all it does there
+        self._executions: AgentExecutions | None = None
+        self._world_stopped = NOT_OPEN  # why it does not go on; "" while it does
+        self._world_taken_up = False  # since it was opened it has gone on
         self._world_due: float | None = None  # the earliest time an object waits for
-        self._world_asker = threading.local()  # the chat and the authority of the turn whose step this thread is doing
-        self._world_received = threading.Condition()
-        self._world_receipts = 0  # external events the Agent has taken since this life began
-        self._world_known: dict[str, dict[str, int]] = {}  # chat -> path -> up to which execution the chat knows of it
+        self._world_touch_told = threading.Event()  # the loop is told and has not looked yet
         self._world_performers: dict[tuple[str, str], tuple[Performer, bool]] = {}
         self._world_outside: Outside | None = None
-        self._world_onward: Onward | None = None
-        self._when_world_opened: list[Callable[[], Any]] = []
+        self._when_world_goes_on: list[Callable[[], Any]] = []
+        self._entering_file = self.identity.directory / ENTERING
+        self._entering: list[dict[str, Any]] = read(self._entering_file, [], recover=True)
+        self.problem: dict[str, Any] | None = None  # why the model did not execute the last time it was to, or broke off
         self.register_outside(CHAT, MESSAGE, self.world_chat.send_out, repeatable=False)  # until an `Exchange` is connected
         group_platforms.register(self)
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
         self.register_outside(BROWSER, SEARCH, search_web(self.identity))
-        self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity, self._approve_command), repeatable=False)
+        self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity, self._content_there), repeatable=False)
 
     def _open_world(self) -> None:
         """Open the world of this identity, or a new one. A life without a world is alive all the same."""
@@ -154,8 +129,10 @@ class _LifeWorldMixin:
             except (OSError, ValueError) as error:
                 self._world_warning(f"the world is not open, there is no work directory: {error}")
                 return
+            self._world_workspace = workspace
             try:
                 self._build_world()
+                self._change_to(self.why_stopped())
             except Exception as error:
                 self._drop_world()
                 if not _unreadable(error):
@@ -169,45 +146,21 @@ class _LifeWorldMixin:
                 try:
                     os.replace(folder, aside)
                     self._keep_model(aside, folder)
+                    save(folder / ASIDE, aside.name)
                     self._build_world()
+                    self._change_to(self.why_stopped())
                 except Exception as again:
                     self._drop_world()
                     self._world_warning(f"the world is not open: {type(again).__name__}: {again}")
                     return
-                moved: dict[str, str] = {}  # what has another path now
-                try:
-                    moved |= self.calendar.bring_from(aside)
-                except Exception as unread:
-                    self._world_warning(f"entries of the calendar are only in {aside.name}: {type(unread).__name__}: {unread}")
-                try:
-                    self.feeds.bring_from(aside)
-                except Exception as unread:
-                    self._world_warning(f"subscriptions of the browser are only in {aside.name}: {type(unread).__name__}: {unread}")
-                try:
-                    moved |= self.showcase.bring_from(aside)
-                except Exception as unread:
-                    self._world_warning(f"works of the agent are only in {aside.name}: {type(unread).__name__}: {unread}")
-                try:
-                    self.world_chat.bring_from(aside, lambda group: group_platforms.platform_of(group).has_messages)
-                except Exception as unread:
-                    self._world_warning(f"messages are only in {aside.name}: {type(unread).__name__}: {unread}")
-                self.group_chat.catch_up()  # of the groups whose platform has their messages still
-                try:  # the last: what they are about is here, and what the Agent did for that completes none of them
-                    self.world_tasks.bring_from(aside, moved)
-                except Exception as unread:
-                    self._world_warning(f"tasks are only in {aside.name}: {type(unread).__name__}: {unread}")
-            self._world_workspace = workspace
             self._world_changed()
-            for function in self._when_world_opened:
-                function()
         state.add_settings_listener(self._world_settings_changed)
 
     @staticmethod
     def _keep_model(aside: Path, folder: Path) -> None:
         """The quota of the world's model is no object and is not lost with a world that cannot be read: its file stays."""
-        kept = aside / "model.json"
-        if kept.is_file():
-            folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        if (kept := aside / "model.json").is_file():
             os.replace(kept, folder / "model.json")
 
     def _world_warning(self, text: str) -> None:
@@ -222,36 +175,51 @@ class _LifeWorldMixin:
         storages = {"top_level": {AGENT_STORAGE: agent}, "attached": {STORAGE: app}}
         # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
-            create_initial_objects(world, agent=INITIAL_AGENT)
-        self.calendar.open(folder)
+            if not world.begun():
+                create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON])
+        self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
         self.world_tasks.open(folder)
-        self._world_onward = Onward(self, folder / "onward.json")
-        outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside, self._world_asked_by)
+        self.world_terminal.open(folder)
+        self.consent.world_changed()
+        outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
+        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched())
         world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on,
-                                        model=getattr(self, "world_model", None))
+                                        model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
-        world.begin()
-        me = world.resolve(f"/{AGENT}")
-        self._world_agent = next((one for one in world.unfinished() if one.object == me and one.record.program == START), None)
-        if self._world_agent is None:
-            raise WorldError("the Agent has no execution that goes on")
-        outside.resume()
+        world.resolve(f"/{AGENT}")
+        self.world_chat.open(folder)
+        self._world_taken_up = False
+
+    def _beginning(self) -> dict[str, Any]:
+        """What the Agent of this world begins with: the text that the identity has for that, and what it had in its memory before it had this one."""
+        return beginning(self.identity.beginning(), earlier_files.records(self.identity.directory, self._world_warning))
 
     def _drop_world(self) -> None:
+        self._world_stopped = NOT_OPEN
+        if (executions := self._executions) is not None:
+            executions.close()
+            self._wait_for_wakes(executions)
         if self._world_outside is not None:
             self._world_outside.close()
         world, storages = self.world, self._world_storages
-        self.world, self._world_agent, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
-        self._world_onward = None
+        self.world, self._executions, self._world_outside, self._world_storages, self._world_due = None, None, None, [], None
         self.calendar.world_changed()
         self.feeds.world_changed()
+        self.world_terminal.world_changed()
+        self.consent.world_changed()
         for storage in ([] if world is None else [world]) + storages:
             storage.close()
+
+    @staticmethod
+    def _wait_for_wakes(executions: AgentExecutions) -> None:
+        until = time.monotonic() + CLOSING
+        while (left := until - time.monotonic()) > 0 and (wakes := executions.wakes):
+            executions.wait(wakes[0], left)
 
     def _close_world(self) -> None:
         """After this nothing holds a file of the world, or the work directory for it."""
@@ -268,24 +236,161 @@ class _LifeWorldMixin:
         if Path(directory).resolve() != self.identity.directory.resolve() or self.closing.is_set():
             return
         with self._world_lock:
-            if self.world is None or self.identity.workspace_dir(create=False) == self._world_workspace:
+            if self.world is not None and self.identity.workspace_dir(create=False) != self._world_workspace:
+                self._drop_world()
+                self._open_world()
+        self._rearm_loop()  # it can be another model, or another name
+
+    # Going on and stopping.
+
+    def why_stopped(self) -> str:
+        """Why the world is not to go on now, "" if it is."""
+        return PAUSED if self.paused else self.model_state()
+
+    def _go_on_or_stop(self) -> None:
+        """Have the world go on, or stop it, if that is not how it is. After this has stopped it, or another thread has, what the wakes had
+        begun is over."""
+        with self._world_lock:
+            if self.world is None:
                 return
-            self._drop_world()
-            self._open_world()
-        self.showcase.catch_up()
-        self._rearm_loop()
+            why, executions = self.why_stopped(), self._executions
+            if changes := why != self._world_stopped:
+                try:
+                    self._change_to(why)
+                except Exception as error:
+                    self._world_warning(f"the world does not go on: {type(error).__name__}: {error}")
+                    self._drop_world()
+                    self._open_world()
+                    return
+        if why:
+            for wake in executions.wakes:
+                executions.stop(wake)
+            self._wait_for_wakes(executions)
+        if changes:
+            self.chats.notify()
+
+    def _change_to(self, why: str) -> None:
+        self._world_stopped = why
+        if why:
+            return
+        if not self._world_taken_up:
+            if self.world.begun():
+                renewed(self.world, self._beginning)
+                self.consent.renew()  # before the Agent goes on with anything
+                self._executions.resume(self.world)
+            self.world.begin()
+            self._world_outside.resume({one["answers"] for one in self._entering})
+            self._world_taken_up = True
+        try:
+            self._go_on()
+        except Exception:
+            traceback.print_exc()
+
+    def _go_on(self) -> None:
+        """What waited for the world to go on is done."""
+        folder = self.identity.directory / FOLDER
+        if (aside := read(folder / ASIDE, None, recover=True)) is not None:
+            self._bring_from(folder.with_name(aside))
+            (folder / ASIDE).unlink()
+        self.world_chat.bring_over()  # before what comes now, which can be about it
+        self.world_chat.name_account()
+        while self._entering:
+            one = self._entering[0]
+            value = outgoing_value(one["value"])
+            occurred = self._world_event(value)
+            if one["answers"] is not None:
+                self._world_outside.answered(one["answers"], value, occurred.reason)
+            elif value["component"] == CHAT and value["kind"] == MESSAGE and value.get("id"):
+                self.world_chat.entered(value["id"], occurred)
+            if not occurred.entered:
+                self.consent.did_not_enter(value, occurred.reason)
+                self._world_warning(f"what came while the world was stopped did not enter: {occurred.reason}")
+            del self._entering[0]  # only now: one that entered already is known by its `id` if it comes again
+            save(self._entering_file, self._entering)
+        for function in self._when_world_goes_on:
+            function()
+
+    def _bring_from(self, aside: Path) -> None:
+        """What can still be read of a world that was put aside comes into this one."""
+        moved: dict[str, str] = {}  # what has another path now
+        for what, bring in (
+                ("entries of the calendar", lambda: moved.update(self.calendar.bring_from(aside))),
+                ("subscriptions of the browser", lambda: self.feeds.bring_from(aside)),
+                ("works of the agent", lambda: moved.update(self.showcase.bring_from(aside))),
+                ("workspaces of the Terminal", lambda: self.world_terminal.bring_from(aside)),  # before the messages that are about them
+                ("decisions of participants", lambda: self.consent.bring_from(aside)),  # after the workspaces that some are about
+                ("messages", lambda: self.world_chat.bring_from(aside, lambda group: group_platforms.platform_of(group).has_messages)),
+                ("messages of groups", self.group_chat.catch_up),  # of the groups whose platform has their messages still
+                # The last: what they are about is here, and what was done for that completes none of them.
+                ("tasks", lambda: self.world_tasks.bring_from(aside, moved))):
+            try:
+                bring()
+            except Exception as unread:
+                self._world_warning(f"{what} are only in {aside.name}: {type(unread).__name__}: {unread}")
+
+    def when_world_goes_on(self, function: Callable[[], Any]) -> None:
+        """From now on a function is called each time the world goes on, after it was opened or was stopped. It is not to wait for anything."""
+        self._when_world_goes_on.append(function)
+
+    # The Agent.
+
+    def _world_goes_on(self, execution: UnfinishedExecution) -> None:
+        """An execution goes on after what it did took effect (`World`)."""
+        if execution.record.path == f"/{AGENT}" and execution.record.program in (TICK, WAKE):
+            if self.consent.renewing:  # it is taken, and gone on with by `resume`, after what is older
+                return
+            self._executions(execution)
+        else:  # nothing outside goes on with another
+            execution.end()
+
+    def _ask(self, context: Any, *, on_begin: Callable[[Any], Any], call: Callable[[Any], dict[str, Any]]) -> Reply:
+        """Have the model that is configured now execute in a wake (`harness_agent.agent.wake.Ask`)."""
+        begun: list[Any] = []
+
+        def begins(execution: Any) -> None:
+            begun.append(execution)
+            on_begin(execution)
+
+        def made(asked: Any) -> dict[str, Any]:
+            entry = call(asked)
+            self._world_touched()
+            return entry
+
+        self._world_touched()  # it can have made calls just now
+        try:
+            if self._world_stopped:
+                raise SpendingLimit(f"the world is stopped: {self._world_stopped}")
+            ask = self.given_ask or ask_of(self._model(), self.world_model, self.identity.account().charge)
+            reply = ask(context, on_begin=begins, call=made)
+        except (Preempted, SpendingLimit):  # it was stopped, or may not execute: that is no problem of the model
+            raise
+        except BaseException as error:
+            if begun and begun[-1].stopped:
+                raise
+            self.problem = {"state": "failed" if begun else "not begun", "time": self.clock(), **self._explained(error)}
+            raise
+        self.problem = None
+        return reply
+
+    def _world_touched(self) -> None:
+        """Something can have been done in the world by another thread than that of the loop: have the loop look, and the frontends."""
+        if not self._world_touch_told.is_set():
+            self._world_touch_told.set()
+            self.inbox.put(("world_touched",))
+        self.chats.notify()
 
     # Events. All of them occur in the thread of the loop.
 
-    def world_event(self, value: dict[str, Any], *, wait: float | None = None) -> Occurred | None:
+    def world_event(self, value: dict[str, Any], *, wait: float | None = None, hold: bool = True) -> Occurred | None:
         """Have an external event occur, from any thread: `value` is what `harness_agent.app.exchanged` gives. With `wait` this returns
-        what became of it, or None if that is not known after so many seconds."""
+        what became of it, or None if that is not known after so many seconds. If the world is stopped, the event is `Held` until it goes on;
+        without `hold` it does not enter, for a platform that has it still and gives it again then."""
         if wait is not None and threading.get_ident() == self._loop_thread_ident:
-            return self._world_event(value)
+            return self._world_event(value, hold=hold)
         if self.closing.is_set():
             return Occurred(False, "the agent is closed")
         answer: queue.SimpleQueue[Occurred] = queue.SimpleQueue()
-        self.inbox.put(("world_event", value, answer.put))
+        self.inbox.put(("world_event", lambda: self._world_event(value, hold=hold), answer.put))
         if wait is None:
             return None
         try:
@@ -295,31 +400,41 @@ class _LifeWorldMixin:
 
     def in_turn(self, function: Callable[[], Any]) -> None:
         """Have a function called by the thread of the loop, after the external events that came before and before those that come after."""
-        self.inbox.put(("world_event", function, lambda _occurred: None))
+        self.inbox.put(("in_turn", function))
 
-    def when_world_opened(self, function: Callable[[], Any]) -> None:
-        """From now on a function is called each time a world was opened. It is not to wait for anything."""
-        self._when_world_opened.append(function)
-
-    def _world_event(self, value: Any) -> Occurred:
+    def _world_event(self, value: Any, *, hold: bool = True, answers: int | None = None) -> Occurred:
+        """`answers`: it answers what was sent out with this number."""
         with self._world_lock:
             if self.world is None:
                 return Occurred(False, "this agent has no open world")
+            if self._world_stopped:
+                return self._held(value, answers) if hold else Occurred(False, f"the world is stopped: {self._world_stopped}")
             try:
-                return self.world.event_occurred(EXTERNAL_EVENT, value)
+                return self.world.event_occurred(EXTERNAL_EVENT, self.world_chat.located(value))
             except (WorldError, sqlite3.Error) as error:
                 return Occurred(False, str(error))
             finally:
                 self._world_changed()
 
-    def _world_item(self, value: Any, answer: Callable[[Occurred], Any]) -> None:
-        """An external event has come to the loop, or a function (`in_turn`)."""
-        if callable(value):
-            value()
-            return
+    def _held(self, value: Any, answers: int | None) -> Held:
+        try:
+            self._entering.append({"value": outgoing_text(value), "answers": answers, "time": self.clock()})
+        except WorldError as error:
+            return Occurred(False, str(error))
+        save(self._entering_file, self._entering)
+        self.chats.notify()
+        return Held(False, f"the world is stopped ({self._world_stopped}); this enters when it goes on")
+
+    def entering(self) -> list[dict[str, Any]]:
+        """The external events that enter when the world goes on, in their order, each with the `time` it came."""
+        with self._world_lock:
+            return [{"value": outgoing_value(one["value"]), "time": one["time"]} for one in self._entering if one["answers"] is None]
+
+    def _world_item(self, occur: Callable[[], Occurred], answer: Callable[[Occurred], Any]) -> None:
+        """An external event has come to the loop."""
         occurred = Occurred(False, "it could not be told to the world")
         try:
-            occurred = self._world_event(value)
+            occurred = occur()
         finally:
             answer(occurred)
 
@@ -327,6 +442,8 @@ class _LifeWorldMixin:
         """Something was done in the world. The loop sleeps until the earliest time an object waits for."""
         self.calendar.world_changed()
         self.feeds.world_changed()
+        self.world_terminal.world_changed()
+        self.consent.world_changed()
         try:
             self.world_tasks.world_changed()
         except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change
@@ -336,12 +453,15 @@ class _LifeWorldMixin:
         except (WorldError, sqlite3.Error):
             traceback.print_exc()
             due = self.clock() + RETRY
+        self.chats.notify()
         if due != self._world_due:
             self._world_due = due
             self._rearm_loop()
 
     def _next_world_due(self, now: float) -> float | None:
-        """The time at which the clock of the world is to be looked at. One that is past already is still to be."""
+        """The time at which the world is to be looked at. One that is past already is still to be."""
+        if self._world_stopped:
+            return now + LOOK_FOR_MODEL if self._world_stopped in (NO_MODEL, UNFIT_MODEL) else None
         due = self._world_due
         return due if due is None or due > now else math.nextafter(now, math.inf)
 
@@ -352,53 +472,22 @@ class _LifeWorldMixin:
             return next(self.world.executions(first - 1, before=first + 1)).result
 
     def _world_look(self) -> None:
-        """Have a clock event occur if an object waits for a time that is reached, and tell the tree what happened in the world."""
-        self._world_clock()
-        onward = self._world_onward
-        # While it is paused, and between a turn and what the tree makes of its end, the tree takes nothing (`_tick`).
-        if onward is not None:
-            onward.tell(at_rest=bool(self.paused or self._settling or self._pending_turn_settled))
-
-    def world_event_for_tree(self, event: dict[str, Any], chat: Callable[[], str]) -> bool:
-        """Give the behaviour tree an event of its own for something that happened in the world. Whether a node takes it; what
-        the node does is done in `chat()`."""
-        taken = self.tree.judge(self._view(event))
-        if taken is None:
-            return False
-        self._mark_active(event["time"])
-        target = chat()
-        self.waiting.setdefault(target, []).append(event)
-        self._answer(target, taken, event)
-        return True
-
-    def _world_clock(self) -> None:
+        """Have the world go on if it is to, and a clock event occur if an object waits for a time that is reached."""
+        self._go_on_or_stop()
+        self.world_chat.name_account()
         due = self._world_due
-        if due is None or due > self.clock():
+        if self._world_stopped or due is None or due > self.clock():
             return
         with self._world_lock:
-            if self.world is None:
+            if self.world is None or self._world_stopped:
                 return
             try:
-                occurred = self.world.event_occurred(CLOCK_EVENT)
-                if occurred.executions:
-                    first, last = occurred.executions[0], occurred.executions[-1]
-                    self._world_onward.clock_event(list(self.world.executions(first - 1, before=last + 1)))
+                self.world.event_occurred(CLOCK_EVENT)
             except Exception:
                 traceback.print_exc()
                 self._world_due = self.clock() + RETRY
                 return
             self._world_changed()
-
-    def _world_goes_on(self, execution: UnfinishedExecution) -> None:
-        """An execution of the Agent goes on after what it did took effect. That of `start` goes on for good. That of `receive` is
-        here only to tell that the Agent has taken an external event, which is what `record.arguments` hold."""
-        if execution.record.program != RECEIVE:
-            return
-        self._world_onward.happened(execution.record.arguments["value"])
-        execution.end()
-        with self._world_received:
-            self._world_receipts += 1
-            self._world_received.notify_all()
 
     # Out of the world.
 
@@ -410,170 +499,29 @@ class _LifeWorldMixin:
 
     def _answer_from_outside(self, event: dict[str, Any], number: int) -> None:
         def answered(occurred: Occurred) -> None:
-            if self._world_outside is not None:  # which may be another by now, with the same notes
+            if self._world_outside is not None and not isinstance(occurred, Held):  # which may be another by now, with the same notes
                 self._world_outside.answered(number, event, occurred.reason)
 
-        self.inbox.put(("world_event", event, answered))
+        self.inbox.put(("world_event", lambda: self._world_event(event, answers=number), answered))
 
-    def _world_asked_by(self) -> tuple[str | None, str]:
-        return getattr(self._world_asker, "turn", (None, "own"))
-
-    def _approve_command(self, request: Request, asked: dict[str, Any]) -> tuple[bool, str]:
-        """What a command of a conversation has to pass before it is executed in the work directory."""
-        return self._mediate_approval(request.chat or MAIN, self._home_place_row(), asked, level=request.level)
-
-    # The tool of the model. Everything is done by the one execution of the Agent that goes on.
-
-    def world_action(self, chat: str, request: Any) -> dict[str, Any]:
-        """What the model does in the world: op="list" | "move" | "call" | "wait"."""
-        asked = dict(request) if isinstance(request, dict) else {}
-        op = str(asked.pop("op", None) or "list").strip().lower()
-        denied = self._deny_if_worker(chat, "world") or self._deny_if_maintenance(chat, "world", op=op)
-        if denied is not None:
-            return denied
-        if self.levels.get(chat) == "other" or self._is_shared_chat(chat):
-            return {"error": "other participants do nothing in your world"}
-        does = {"list": self._world_list, "move": self._world_move, "call": self._world_call, "wait": self._world_wait}
-        if op not in does:
-            return {"error": f"unknown world op {op!r} (expected {', '.join(does)})"}
+    def _content_there(self, path: str) -> dict[str, Any] | None:
+        """The content of an object as it is now, for a thread that does what the world sent out; None if it is not there. It does not take
+        `_world_lock`: who closes the world holds that while it waits for these threads."""
+        world = self.world
         try:
-            return does[op](chat, **{name: value for name, value in asked.items() if value is not None})
-        except (WorldError, sqlite3.Error) as error:
-            return {"error": str(error)}
-        except TypeError as error:
-            if "argument" not in str(error):
-                raise
-            return {"error": f"world(op={op!r}): {str(error).partition('() ')[2] or error}"}
-
-    def _agent_in_world(self) -> UnfinishedExecution:
-        if self._world_agent is None:
-            raise WorldError("this agent has no open world")
-        return self._world_agent
-
-    def _world_path(self, me: UnfinishedExecution, path: Any) -> str:
-        """The path from the top level. One that does not begin with `/` goes from the current location of the Agent."""
-        if not isinstance(path, str) or not path:
-            raise WorldError("a path is text and is not empty")
-        whole = path if path.startswith("/") else f"{me.location().rstrip('/')}/{path}"
-        if (found := me.path(whole)) is None:
-            raise NoSuchObject(f"there is no object {path!r}")
-        return found
-
-    def _world_list(self, chat: str, *, path: str | None = None, offset: int = 0, limit: int = LISTED) -> dict[str, Any]:
-        with self._world_lock:
-            me = self._agent_in_world()
-            location = me.location()
-            listed = location if path is None else self._world_path(me, path)
-            names, after = _part(me.components(listed), offset, limit)
-            objects, described = [], _Described()
-            for name in names:
-                try:
-                    programs = me.programs(f"{listed.rstrip('/')}/{name}", parameters=True)
-                except NoSuchObject:
-                    continue  # a file that another program removed just now
-                objects.append({"name": name, "programs": {program: described(program, takes) for program, takes in programs.items()}})
-            return {"location": location, "path": listed, "objects": objects, "next": after}
-
-    def _world_move(self, chat: str, *, step: str) -> dict[str, Any]:
-        with self._world_lock:
-            location = self._agent_in_world().move(step)
-        self._world_changed()  # signals arrive where the Agent now is, and some may be left for the loop to have executed
-        return {"location": location}
-
-    def _world_call(self, chat: str, *, path: str, program: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-        arguments = _given({} if arguments is None else arguments)
-        if not isinstance(arguments, dict):
-            raise WorldError("the arguments are named values")
-        with self._world_lock:
-            whole = self._world_path(self._agent_in_world(), path)
-            file = self.world.resolve(whole)
-        if (check := BEFORE.get((component_of(whole), program))) is not None:
-            check(self, chat, whole, arguments)
-        if file is not None and file.backend == "workspace" and program != "read":
-            self._approve_file_change(chat, file, program, arguments)
-        with self._world_lock:
-            me = self._agent_in_world()
-            before = self._last_execution()
-            self._world_asker.turn = chat, self.levels.get(chat, "own")
-            try:
-                result = me.call(whole, program, arguments)
-            finally:
-                del self._world_asker.turn
-                self._world_changed()
-            executions = list(self.world.executions(before))
-            for execution in executions:
-                for change in execution.changed:
-                    self._world_knows(chat, change.path, execution.number)
-        for execution in executions:
-            if execution.caller == me.object and (note := AFTER.get((component_of(execution.path), execution.program))) is not None:
-                note(self, chat, execution)
-        return {"result": _shown(result)}
-
-    def _approve_file_change(self, chat: str, file: WorldObject, program: str, arguments: dict[str, Any]) -> None:
-        """A file of the work directory is an object, and what a conversation has to pass before it changes one holds here too."""
-        place = self.identity.workspace_dir() / file.key
-        if isinstance(name := arguments.get("name"), str):
-            place = place / name
-        removes = program == "remove"
-        content = {"content": arguments[name] for name in ("data", "text") if name in arguments}
-        asked = {"kind": "delete" if removes else "edit", "title": f"{'Delete' if removes else 'Write'} {place.name}",
-                 "input": {"path": str(place)} | content}
-        accepted, reason = self._mediate_approval(chat, self._home_place_row(), asked)
-        if not accepted:
-            raise WorldError(reason or "the change was refused")
-
-    def _world_wait(self, chat: str, *, path: str, seconds: float = WAIT) -> dict[str, Any]:
-        """Until the Agent has taken an external event about the object at a path, or about one inside it: one that came after
-        this chat last changed something there, or was last given one here. If this chat did neither, after the Agent last
-        changed something there, and else from now on."""
-        if type(seconds) not in (int, float) or not 0 <= seconds <= WAIT_AT_MOST:
-            raise WorldError(f"the seconds are a number up to {WAIT_AT_MOST:g}")
-        until = time.monotonic() + seconds
-        with self._world_lock:
-            whole = self._world_path(self._agent_in_world(), path)
-            known = [number for there, number in self._world_known.get(chat, {}).items() if _inside(there, whole)]
-            since = max(known) if known else self._last_change_by_agent(whole)
-        while True:
-            with self._world_received:
-                receipts = self._world_receipts
-            with self._world_lock:
-                me = self._agent_in_world()
-                for execution in self.world.executions(since, object=me.object, program=RECEIVE):
-                    since, happened = execution.number, execution.arguments["value"]
-                    if happened["object"] is not None and _inside(happened["object"], whole):
-                        self._world_knows(chat, whole, since)
-                        return happened
-            if stopped := self.stopping(chat) or (self.closing.is_set() and "the host quit"):
-                raise WorldError(stopped)
-            left = until - time.monotonic()
-            if left <= 0:
-                return {"object": whole, "kind": None, "reason": f"no external event about it in {seconds:g} seconds"}
-            with self._world_received:
-                self._world_received.wait_for(lambda: self._world_receipts != receipts, min(left, 1.0))
-
-    def _world_knows(self, chat: str, path: str, number: int) -> None:
-        known = self._world_known.setdefault(chat, {})
-        known.pop(path, None)  # the one known of last is the last
-        known[path] = number
-        while len(known) > REMEMBERED:
-            del known[next(iter(known))]
+            return None if world is None else world.content(world.resolve(path))
+        except WorldError:
+            return None
 
     def _last_execution(self) -> int:
         return next((last.number for last in self.world.executions(limit=1, latest_first=True)), 0)
 
-    def _last_change_by_agent(self, path: str) -> int:
-        """The last execution that changed something at a path or inside it because the Agent called; else the last of all."""
-        def by_agent(cause: Any) -> bool:
-            while isinstance(cause, Call) and cause.number != self._world_agent.number:
-                cause = next(self.world.executions(cause.number - 1, before=cause.number + 1)).cause
-            return isinstance(cause, Call)
-
-        for execution in self.world.executions(limit=LOOKED_BACK, latest_first=True):
-            if any(_inside(change.path, path) for change in execution.changed) and by_agent(execution.cause):
-                return execution.number
-        return self._last_execution()
-
     # Showing it.
+
+    def world_gives(self, path: str, program: str, **arguments: Any) -> Any:
+        """What a program that only reads gives, for a frontend. Nothing is executed for the world (`World.given_by`). None if no world is open."""
+        with self._world_lock:
+            return None if self.world is None else self.world.given_by(path, program, arguments)
 
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
         """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what

@@ -1,29 +1,28 @@
-// Settings › Profile & Persona (Identity): display name, id, folder & key fingerprint,
-// per-identity model override (instant save), persona Markdown files, and backup/share/delete.
+// Settings › Profile (Identity): portrait, display name, id, folder & key fingerprint, the model of its
+// own (saved at once), the personal space, whether it may use the web, and backup/share/delete.
 import { esc, tt } from '../i18n.js'
-import { post, failed } from '../api.js'
-import { on, flash, lock, row, ic, mark, empty, problem, dialog, closeDialog, press, toast } from '../ui.js'
+import { post } from '../api.js'
+import { flash, lock, row, ic, toggle } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarHtml } from '../avatars.js'
-import { fetchStarStatus } from '../star_prompt.js'
-import { openPersonalityEditor } from '../bot_wizard.js'
 
 export const identity = true
-let c = null
 let modelsList = []
 let globalLlm = {}
-let lastPersona = null
+
+const WEB = [['web_search', '联网搜索', 'Web search'], ['browser', '打开网页', 'Open web pages']]
+
+// The switches by name; a name that is not there is on, and names this page does not know are kept.
+export const allowed = (switches, name) => (switches || {})[name] !== false
+export const switched = (switches, name, on) => ({ ...(switches || {}), [name]: on })
 
 export async function draw(ctx) {
-    c = ctx
-    const [p, about, gotModels, appStatus] = await Promise.all([
-        ctx.get('/api/app/persona', { identity: ctx.id }),
+    const [about, gotModels, appStatus] = await Promise.all([
         ctx.get('/api/app/about', { identity: ctx.id }),
         ctx.get('/api/app/models'),
         ctx.get('/api/app'),
     ])
-    lastPersona = p || {}
     const copy = (text) => (text ? ic('copy', tt('复制', 'Copy'), { act: 'copy-text', attrs: `data-arg="${esc(text)}"` }) : '')
     const fact = (label, value, more = '') => row({ title: esc(label), actions: `<span class="fv">${esc(value || '—')}</span>${more}` })
 
@@ -54,50 +53,26 @@ export async function draw(ctx) {
 
     // Nothing is awaited after the portrait is drawn: it fills its place in the next frame.
     const dataActions = await dataPage.drawIdentityActions(ctx)
-    const face = ctx.app?.identities?.find((item) => item.id === ctx.id) || { ...p, id: ctx.id, name: ctx.name }
+    const face = ctx.app?.identities?.find((item) => item.id === ctx.id) || { id: ctx.id, name: ctx.name }
     const wsSnap = (about && about.workspace) || null
     const wsPathVal = ctx.value('agent.workspace_path') || ''
     const wsSub = wsSnap
-        ? `${wsSnap.path} · ${wsSnap.used_mb} / ${wsSnap.quota_mb > 0 ? `${wsSnap.quota_mb} MB` : '∞'}`
+        ? `${wsSnap.path} · ${wsSnap.used_mb} MB`
         : ''
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
         + `<div class="sr" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Appearance')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象装扮', 'Appearance')}"${dataPage.isIdentityRetired(ctx) ? ' disabled' : ''}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
         + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + `<div class="sr" data-ws-path-row><div><b id="sr-ws-path">${tt('个人空间目录', 'Personal space folder')}</b>${wsSub ? `<small data-ws-sub>${esc(wsSub)}</small>` : ''}</div><div class="ctl bw-path-row"><input type="text" aria-labelledby="sr-ws-path" data-ws-path value="${esc(wsPathVal)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></div>`
-        + ctx.setting('agent.workspace_quota_mb', { step: 128, resettable: true })
-        + ctx.setting('agent.improvement_program')
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
-    const retired = dataPage.isIdentityRetired(ctx)
-    const personaFiles = ((p && p.files) || []).filter((f) => f.name !== 'MEMORY.md')
-    const filesHtml = !p
-        ? problem(failed.get('/api/app/persona'), { title: tt('无法加载人设文件', 'Failed to load persona files'), retry: 'settings' })
-        : `<div class="lg">${tt('人设文件', 'Persona files')}</div>`
-            + (personaFiles.length
-                ? personaFiles.map((f) => {
-                    const raw = (f.text || '').trim()
-                    const lines = raw ? raw.split(/\r?\n/).length : 0
-                    const editAction = retired
-                        ? ''
-                        : `<button type="button" class="lb" data-act="persona-modal-edit" data-arg="${esc(f.name)}">${tt('编辑…', 'Edit…')}</button>`
-                    const wizardAction = !retired && f.name === 'SOUL.md'
-                        ? `<button type="button" class="lb" data-act="persona-wizard">${tt('性格设置…', 'Personality…')}</button>`
-                        : ''
-                    return row({
-                        title: esc(f.name),
-                        marks: raw ? `<span class="fv">${tt(`${lines} 行`, `${lines} line${lines === 1 ? '' : 's'}`)}</span>` : mark(tt('空', 'empty'), 'off'),
-                        actions: wizardAction + editAction,
-                    })
-                }).join('')
-                : empty(tt('暂无人设文件', 'No persona files')))
+    const web = `<div class="lg">${tt('联网', 'Web')}</div>`
+        + WEB.map(([name, zh, en]) => row({ title: tt(zh, en), actions: toggle(allowed(ctx.value('access.capabilities'), name), tt(zh, en), `data-web="${name}"`) })).join('')
 
-    const retiredNotice = dataPage.drawRetiredNotice(ctx)
-    return retiredNotice + overview + filesHtml + dataActions
+    return dataPage.drawRetiredNotice(ctx) + overview + web + dataActions
 }
 
 export function wire(ctx, pane) {
-    const p = lastPersona || {}
     const look = pane.querySelector('[data-face]')
     if (look) look.onclick = () => ctx.app.openCustomizations('appearance')
     const name = pane.querySelector('[data-rename] input')
@@ -111,6 +86,18 @@ export function wire(ctx, pane) {
             flash(name.parentElement, tt('已保存', 'Saved'))
             ctx.app.reloadIdentities()
         }))
+    }
+    let saving = Promise.resolve() // one after another: each saves the whole map
+    for (const button of pane.querySelectorAll('[data-web]')) {
+        button.onclick = () => {
+            const on = button.getAttribute('aria-checked') !== 'true'
+            saving = saving.then(() => ctx.save('access.capabilities', switched(ctx.value('access.capabilities'), button.dataset.web, on))).then((r) => {
+                if (!r.ok) return flash(button.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
+                button.setAttribute('aria-checked', String(on))
+                button.classList.toggle('on', on)
+            })
+            lock(button, saving)
+        }
     }
     const wsPathEl = pane.querySelector('[data-ws-path]')
     if (wsPathEl) {
@@ -246,62 +233,8 @@ export function wire(ctx, pane) {
             })
         }
     }
-    const impLabel = pane.querySelector('#sr-agent-improvement_program')
-    const impRow = impLabel && impLabel.closest('.sr')
-    if (impRow) {
-        fetchStarStatus().then((st) => {
-            if (st && !st.available && document.contains(impRow)) {
-                const sub = impRow.querySelector('small')
-                const note = tt('未登录 gh', 'gh not signed in')
-                if (sub && !sub.textContent.includes(note)) {
-                    sub.textContent = `${sub.textContent} · ${note}`
-                }
-            }
-        }).catch(() => {})
-    }
 }
 
 export function actions(app) {
-    const openPersonaModalEdit = (name) => {
-        const entry = ((lastPersona && lastPersona.files) || []).find((f) => f.name === name)
-        const currentText = (entry && entry.text) || ''
-        const d = dialog(`<h5>${esc(name)} · ${esc((c && c.name) || '')}</h5>`
-            + `<textarea class="field persona-ta" rows="12" spellcheck="false" aria-label="${esc(name)}">${esc(currentText)}</textarea>`
-            + `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('保存', 'Save')}</button></div>`)
-        d.classList.add('wide')
-        const area = d.querySelector('textarea')
-        d.querySelector('[data-no]').onclick = closeDialog
-        press(d.querySelector('[data-default]'), async () => {
-            const r = await post('/api/app/persona', { identity: c.id, file: name, text: area.value })
-            if (!r.ok) {
-                d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('保存失败', 'Failed to save'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`
-                return
-            }
-            closeDialog()
-            toast(tt('已保存', 'Saved'))
-            c.reload()
-        })
-        if (area) area.focus()
-    }
-    on('persona-modal-edit', (n) => openPersonaModalEdit(n.dataset.arg))
-    on('persona-wizard', () => {
-        if (!c) return
-        const isCurrentActive = c.id === (app && app.identity && app.identity.id) && !dataPage.isIdentityRetired(c)
-        return openPersonalityEditor(app, {
-            identityId: c.id,
-            identityName: c.name,
-            onOpenRaw: () => {
-                if (isCurrentActive && app && app.openSettings) {
-                    app.openSettings('rules', { rule: 'persona:SOUL.md' })
-                } else {
-                    openPersonaModalEdit('SOUL.md')
-                }
-            },
-            onSaved: async () => {
-                if (app && app.reloadIdentities) await app.reloadIdentities()
-                c.reload()
-            },
-        })
-    })
     dataPage.actions(app)
 }

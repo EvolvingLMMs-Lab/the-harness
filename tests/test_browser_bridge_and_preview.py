@@ -6,18 +6,11 @@ import base64
 import json
 import os
 import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
 from harness.host.environment_tools import BrowserTools, validate_http_url
-from harness_agent.places.chats import Chats
-from harness_agent.runtime.life import Life
-from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import DEFAULT_MAX_SCHEMA_BYTES, HostToolServer
-from harness.tui.agent import lines as tui_record_lines, preview_lines
 
 
 _TINY_PNG_B64 = base64.b64encode(
@@ -214,54 +207,6 @@ class TestBrowserTools(unittest.TestCase):
             self.assertLess(total_bytes, DEFAULT_MAX_SCHEMA_BYTES // 4)
         finally:
             server.close()
-
-
-class TestLifeOpenPreviewAndTui(unittest.TestCase):
-    def test_life_open_preview_records_event_and_validates_url(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            identity = Identity("neon", root=Path(tmp))
-            life = Life(identity, model=lambda: SimpleNamespace())
-            try:
-                res = life.open_preview("main", {"url": "http://127.0.0.1:5173", "title": "Vite Dev", "new_tab": True})
-                self.assertTrue(res["ok"])
-                self.assertEqual(res["url"], "http://127.0.0.1:5173")
-                self.assertEqual(res["title"], "Vite Dev")
-                self.assertTrue(res["new_tab"])
-
-                records = Chats(identity).read("main")
-                previews = [r for r in records if r.get("event") == "preview"]
-                self.assertEqual(len(previews), 1)
-                self.assertEqual(previews[0]["url"], "http://127.0.0.1:5173")
-                self.assertEqual(previews[0]["title"], "Vite Dev")
-                self.assertTrue(previews[0]["new_tab"])
-
-                with self.assertRaises(ValueError):
-                    life.open_preview("main", {"url": "file:///C:/secret.txt"})
-
-                # TUI rendering parity for preview records.
-                rendered = tui_record_lines(previews[0])
-                self.assertEqual(rendered, preview_lines(previews[0]))
-                self.assertIn("Vite Dev", rendered[0][0])
-                self.assertIn("http://127.0.0.1:5173", rendered[1][0])
-
-                # Authority boundary: owner gets browser + open_preview; other gets neither.
-                sess = life._session("main")
-                fake_run = SimpleNamespace(
-                    native_agent=True,
-                    browser_acquirer=lambda: (_FakeBrowserEnv(), lambda: None),
-                )
-                sess.authority = "owner"
-                owner_tools = sess._host_tools(fake_run)
-                self.assertIn("open_preview", owner_tools["life"])
-                self.assertIn("browser", owner_tools)
-                self.assertIn("look", owner_tools["browser"])
-
-                sess.authority = "other"
-                other_tools = sess._host_tools(fake_run)
-                self.assertNotIn("open_preview", other_tools["life"])
-                self.assertNotIn("browser", other_tools)
-            finally:
-                life.close()
 
 
 if __name__ == "__main__":

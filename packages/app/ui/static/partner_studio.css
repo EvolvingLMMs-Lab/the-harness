@@ -14,21 +14,21 @@
 .ps-card h5 { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-16); margin: 0 0 22px }
 .ps-card .ps-body { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr) }
 .dlg.ps-card label { margin: 0; gap: 14px; font-size: var(--fs-13) }
-.dlg.ps-card label>span:first-child { min-width: 48px; color: var(--ar-muted) }
+.dlg.ps-card label>span:first-child { min-width: 64px; color: var(--ar-muted) }
 .dlg.ps-card label>button { min-width: 0; flex: 1 }
-.dlg.ps-card .ps-soul { align-items: baseline }
 .ps-card .field { flex: 1; min-width: 0; width: auto }
+.dlg.ps-card .ps-text { align-items: baseline }
 .dlg.ps-card textarea.field { font-family: var(--ar-body) }
 .ps-card textarea { min-height: 74px; max-height: 23vh; resize: vertical; line-height: 1.55 }
-.ps-name, .ps-foot, .ps-pop:not([hidden]), .ps-project { display: flex; align-items: center; gap: 8px }
+.ps-name, .ps-foot, .ps-pop:not([hidden]), .ps-workspace { display: flex; align-items: center; gap: 8px }
 .ps-name { position: relative; gap: 14px }
 .ps-name [data-portrait] { position: relative; flex: none; width: 48px; height: 48px; padding: 0; border: 0; border-radius: var(--r-lg); background: var(--ps-subtle); cursor: pointer }
 .ps-name [data-portrait] img { display: block; width: 100%; height: 100%; border-radius: inherit }
 .ps-name [data-portrait] svg { position: absolute; right: -3px; bottom: -3px; color: white; background: #293242; padding: 3px; box-sizing: border-box; border-radius: 50% }
 .ps-pop:not([hidden]) { position: absolute; top: 54px; left: 0;  z-index: 4;  padding: 7px; gap: 4px; max-width: 100%; flex-wrap: wrap }
-.ps-project { font-size: var(--fs-13); gap: 14px }
-.ps-project > span { min-width: 48px; color: var(--ar-muted) }
-.dlg.ps-card .ps-project button.btn { flex: 1; display: block; min-width: 0; text-align: left; font-weight: 400; color: var(--ar-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.ps-workspace { font-size: var(--fs-13); gap: 14px }
+.ps-workspace > span { min-width: 64px; color: var(--ar-muted) }
+.dlg.ps-card .ps-workspace button.btn { flex: 1; display: block; min-width: 0; text-align: left; font-weight: 400; color: var(--ar-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .ps-foot { justify-content: flex-end; padding-top: 18px; border-top: 1px solid var(--ps-line); margin-top: 18px }
 .ps-status { font-size: var(--fs-12); line-height: 1.4; color: var(--ar-muted); overflow-wrap: anywhere }
 .ps-status:not(:empty) { margin-top: 10px }

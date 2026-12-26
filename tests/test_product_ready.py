@@ -24,13 +24,9 @@ for pkg in ("agent", "app"):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from harness import paths as harness_paths, settings  # noqa: E402
-from harness.problems import Problem  # noqa: E402
+from harness import settings  # noqa: E402
 from harness.runtime.safety import permissions  # noqa: E402
-from harness_agent.places import chats as agent_chats, places as agent_places  # noqa: E402
-from harness_agent.safety import approvals as agent_approvals  # noqa: E402
-from harness_agent.tree import reactions  # noqa: E402
-from harness_agent import host as agent_host  # noqa: E402
+from harness.core.ssh import parse_ssh_config  # noqa: E402
 from harness_app import host as app_host, terminal  # noqa: E402
 
 
@@ -60,259 +56,6 @@ class DefaultsAndApprovalsTests(TestCase):
         self.assertEqual(settings.SCHEMA["approvals"]["mode"].default, "auto")
         self.assertEqual(settings.SCHEMA["approvals"]["programs"].default, "allow")
         self.assertEqual(permissions.DEFAULT_LEVEL, "allow")
-
-    def test_four_level_execution_modes_and_hard_safety_floor(self):
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        with mock.patch.dict(os.environ, {"HARNESS_DATA": tmp.name, "HARNESS_HOME": tmp.name}):
-            life = Life(Identity("default"))
-            chat = life.chats.new("Mode test")
-            life.levels[chat] = "owner"
-
-            # 1. Plan mode refuses mutations & sends, allows read
-            life.chat_change(chat, "mode", mode="plan")
-            self.assertEqual(life.check(chat, "files.read", effect="read")[0], "allow")
-            self.assertEqual(life.check(chat, "files.write", effect="change")[0], "refuse")
-            self.assertEqual(life.check(chat, "git.push", effect="send")[0], "refuse")
-
-            # 2. Ask mode requires approval for mutations & sends, allows read
-            life.chat_change(chat, "mode", mode="ask")
-            self.assertEqual(life.check(chat, "files.read", effect="read")[0], "allow")
-            self.assertEqual(life.check(chat, "files.write", effect="change")[0], "approve")
-            self.assertEqual(life.check(chat, "git.push", effect="send")[0], "approve")
-
-            # 3. Auto mode allows workspace mutations, asks on high-risk sends & credentials
-            life.chat_change(chat, "mode", mode="auto")
-            self.assertEqual(life.check(chat, "files.write", effect="change")[0], "allow")
-            self.assertEqual(life.check(chat, "git.push", effect="send")[0], "approve")
-            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "approve")
-
-            # 4. Full Access runs owner turns without prompts (including sends & credentials),
-            #    while NEVER bypassing interactive login, autonomous ('own') credential guards, or non-owner ('other')
-            life.chat_change(chat, "mode", mode="full")
-            self.assertEqual(life.check(chat, "git.push", effect="send")[0], "allow")
-            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "allow")
-            self.assertEqual(life.check(chat, "auth.login", effect="login")[0], "refuse")
-            life.levels[chat] = "own"
-            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "refuse")
-            life.levels[chat] = "other"
-            self.assertEqual(life.check(chat, "git.push", effect="send")[0], "refuse")
-            self.assertEqual(life.check(chat, "files.read", effect="credentials")[0], "refuse")
-
-    def test_default_permission_mode_inherited_in_listing_and_plan_notes(self):
-        from harness.sdk import Settings, data
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        with mock.patch.dict(os.environ, {"HARNESS_DATA": tmp.name, "HARNESS_HOME": tmp.name}):
-            Settings(data()).update({"approvals": {"mode": "full"}})
-            life = Life(Identity("default"))
-            chat = life.chats.new("Inherited full")
-            life.levels[chat] = "owner"
-
-            # Unset chat mode stays None in listing() (like model/effort) so UI falls back to approvals.mode
-            row = next(r for r in life.chats.listing() if r["chat"] == chat)
-            self.assertIsNone(row["mode"])
-            self.assertEqual(life._chat_mode(chat), "full")
-            self.assertEqual(life.check(chat, "git.push", effect="send")[0], "allow")
-
-            # When default approvals.mode is plan, notes() emits Plan mode instructions without per-chat override
-            Settings(data()).update({"approvals": {"mode": "plan"}})
-            self.assertEqual(life._chat_mode(chat), "plan")
-            self.assertIn("Mode: Plan.", life.notes(chat))
-
-            # Explicit per-chat mode overrides default in listing() and notes()
-            life.chat_change(chat, "mode", mode="auto")
-            row = next(r for r in life.chats.listing() if r["chat"] == chat)
-            self.assertEqual(row["mode"], "auto")
-            self.assertNotIn("Mode: Plan.", life.notes(chat))
-
-    def test_checkpoint_snapshot_and_chat_rewind(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        repo = _init_repo(Path(tmp.name) / "repo")
-        # Pre-existing modified tracked file and pre-existing untracked file before turn 2
-        (repo / "app.py").write_text("def greet():\n    return 'v1'\n", encoding="utf-8")
-        (repo / "keep.txt").write_text("keep me\n", encoding="utf-8")
-        cp = agent_places.snapshot_folder(repo)
-        self.assertIsNotNone(cp)
-
-        # Agent mutates tracked file and creates a new untracked file during turn 2
-        (repo / "app.py").write_text("def greet():\n    return 'v2-bad'\n", encoding="utf-8")
-        (repo / "created_later.txt").write_text("temp\n", encoding="utf-8")
-
-        identity = SimpleNamespace(directory=Path(tmp.name) / "id")
-        chats = agent_chats.Chats(identity)
-        chat = chats.new("Rewind test")
-        folder = chats.folder(chat)
-        (folder / "state.json").write_text(
-            '{"schema": 1, "identity": "default", "messages": [{"role":"user","content":"m1"},{"role":"assistant","content":"r1"},{"role":"user","content":"m2"},{"role":"assistant","content":"r2"}], "summary": "", "pending": null}',
-            encoding="utf-8",
-        )
-        chats.record(chat, "user", text="m1", msg_index=0)
-        chats.record(chat, "reply", text="r1")
-        u2 = chats.record(chat, "user", text="m2", msg_index=2, checkpoint=cp)
-        chats.record(chat, "reply", text="r2")
-
-        rw = chats.rewind(chat, u2["seq"])
-        self.assertEqual(rw["text"], "m2")
-        self.assertEqual([r["event"] for r in rw["records"]], ["user", "reply"])
-        self.assertEqual(len(chats.read(chat)), 2)
-        import json as _json
-        state = _json.loads((folder / "state.json").read_text(encoding="utf-8"))
-        # The run the mirror followed is gone after a rewind: the kept conversation is carried
-        # by the summary instead, and what was rewound is in neither.
-        self.assertEqual(state["messages"], [])
-        self.assertIn("[user] m1", state["summary"])
-        self.assertIn("[assistant] r1", state["summary"])
-        self.assertNotIn("m2", state["summary"])
-
-        restored = agent_places.restore_folder(repo, rw["checkpoint"])
-        self.assertTrue(restored)
-        self.assertIn("'v1'", (repo / "app.py").read_text(encoding="utf-8"))
-        self.assertTrue((repo / "keep.txt").is_file())
-        self.assertFalse((repo / "created_later.txt").exists())
-
-    def test_session_turn_emits_user_before_checkpoint_and_preserves_rewind(self):
-        from harness.tui import agent as tui_agent
-        from harness_agent.runtime.session import Session
-        from harness_agent.memory.state import Identity
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        repo = _init_repo(Path(tmp.name) / "repo")
-        (repo / "app.py").write_text("def greet():\n    return 'before-turn'\n", encoding="utf-8")
-        (repo / "keep.txt").write_text("keep me\n", encoding="utf-8")
-
-        with mock.patch.dict(os.environ, {"HARNESS_DATA": tmp.name, "HARNESS_HOME": tmp.name}):
-            identity = Identity("default")
-            chats = agent_chats.Chats(identity)
-            chat = chats.new("Ordering test")
-            order = []
-            seen_at_checkpoint = []
-            seen_at_model = []
-
-            class _FakeChat:
-                model = "fake-model"
-                streams_text = False
-
-                def complete(self, system, messages, **kwargs):
-                    order.append("model")
-                    seen_at_model.extend(r["event"] for r in chats.read(chat))
-                    # Simulate the agent modifying files during the turn
-                    (repo / "app.py").write_text("def greet():\n    return 'mutated'\n", encoding="utf-8")
-                    (repo / "after_turn.txt").write_text("temp\n", encoding="utf-8")
-                    return SimpleNamespace(
-                        text='{"action": "reply", "text": "Done"}',
-                        reasoning="",
-                        usage={"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.0},
-                        seconds=0.01,
-                    )
-
-            tasks = SimpleNamespace(running=lambda: [], status=lambda run: None)
-            session = Session(identity, _FakeChat(), tasks, session=chat, chats=chats)
-
-            def _make_cp():
-                order.append("checkpoint")
-                seen_at_checkpoint.extend(r["event"] for r in chats.read(chat))
-                return agent_places.snapshot_folder(repo)
-
-            session.make_checkpoint = _make_cp
-            reply = session.turn("Fix greet")
-            self.assertEqual(reply, "Done")
-
-            # User event must already be recorded before make_checkpoint() executes,
-            # and make_checkpoint() must complete before the model is called.
-            self.assertEqual(order, ["checkpoint", "model"])
-            self.assertIn("user", seen_at_checkpoint)
-            self.assertNotIn("checkpoint", seen_at_checkpoint)
-            self.assertIn("checkpoint", seen_at_model)
-
-            # Checkpoint record stays quiet (no unread increment, hidden in TUI)
-            self.assertEqual(int(chats.meta(chat).get("unread") or 0), 1)  # only the assistant reply
-            recs = chats.read(chat)
-            user_rec = next(r for r in recs if r["event"] == "user")
-            cp_rec = next(r for r in recs if r["event"] == "checkpoint")
-            self.assertEqual(cp_rec["target_seq"], user_rec["seq"])
-            self.assertEqual(user_rec.get("checkpoint"), cp_rec["checkpoint"])
-            self.assertEqual(tui_agent.lines(cp_rec), [])
-
-            # Rewinding to the user message returns its checkpoint and restores files cleanly
-            rw = chats.rewind(chat, user_rec["seq"])
-            self.assertEqual(rw["text"], "Fix greet")
-            self.assertEqual(rw["checkpoint"], cp_rec["checkpoint"])
-            self.assertEqual(chats.read(chat), [])
-            self.assertTrue(agent_places.restore_folder(repo, rw["checkpoint"]))
-            self.assertIn("'before-turn'", (repo / "app.py").read_text(encoding="utf-8"))
-            self.assertTrue((repo / "keep.txt").is_file())
-            self.assertFalse((repo / "after_turn.txt").exists())
-
-    def test_session_scoped_approval_remembers_normal_verb_but_never_credentials(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        recorded = []
-        chats = SimpleNamespace(record=lambda chat, ev, **k: recorded.append((chat, ev, k)))
-        life = SimpleNamespace(
-            identity=SimpleNamespace(id="default", name="Dev", directory=Path(tmp.name)),
-            chats=chats,
-            clock=time.time,
-            closing=threading.Event(),
-            stopping=lambda _chat: False,
-            tell=lambda *a, **k: None,
-            places={},
-        )
-        mgr = agent_approvals.Approvals(life)
-
-        # 1. First ask blocks until answered with scope="session"
-        result = {}
-        def ask_once():
-            result["first"] = mgr.ask("chat-1", "Push branch", verb="git.push", effect="send", timeout=5)
-        t = threading.Thread(target=ask_once)
-        t.start()
-        deadline = time.time() + 3
-        while not mgr.pending() and time.time() < deadline:
-            time.sleep(0.02)
-        req_id = mgr.pending()[0]["id"]
-        self.assertTrue(req_id.startswith("apr_"))
-        self.assertNotIn("code", mgr.pending()[0])
-        mgr.answer(req_id, True, scope="session")
-        t.join(timeout=3)
-        self.assertEqual(result["first"][0], "approved")
-
-        # 2. Second ask for same (chat, verb, effect) auto-approves immediately without pending
-        state2, reason2 = mgr.ask("chat-1", "Push again", verb="git.push", effect="send", timeout=5)
-        self.assertEqual(state2, "approved")
-        self.assertIn("session", reason2)
-        self.assertEqual(mgr.pending(), [])
-
-        # 3. Credentials effect is NEVER remembered for session
-        cred_result = {}
-        def ask_cred():
-            cred_result["first"] = mgr.ask("chat-1", "Use credentials", verb="auth.login", effect="credentials", timeout=5)
-        t2 = threading.Thread(target=ask_cred)
-        t2.start()
-        deadline = time.time() + 3
-        while not mgr.pending() and time.time() < deadline:
-            time.sleep(0.02)
-        req_id2 = mgr.pending()[0]["id"]
-        mgr.answer(req_id2, True, scope="session")
-        t2.join(timeout=3)
-        self.assertEqual(cred_result["first"][0], "approved")
-        # Ask again for credentials: must NOT auto-approve (it should create a pending item)
-        t3 = threading.Thread(target=lambda: mgr.ask("chat-1", "Use credentials again", verb="auth.login", effect="credentials", timeout=5))
-        t3.start()
-        deadline = time.time() + 3
-        while not mgr.pending() and time.time() < deadline:
-            time.sleep(0.02)
-        self.assertEqual(len(mgr.pending()), 1)
-        mgr.answer(mgr.pending()[0]["id"], False)
-        t3.join(timeout=3)
-
 
 class TerminalContractTests(TestCase):
     def test_pty_session_open_echo_resize_and_close(self):
@@ -353,9 +96,8 @@ class WorkspaceFilesAndWorktreeTests(TestCase):
             app_host, "_agent", lambda name: (lambda server, body: self.rows) if name == "identities" else None
         )
         self.agent_patch.start()
-        metas = {"chat-1": {"kind": "new", "place": "proj"}}
-        places = {"proj": SimpleNamespace(kind="folder", row={"kind": "folder", "folder": str(self.project)})}
-        life = SimpleNamespace(chats=SimpleNamespace(meta=lambda chat: metas.get(chat, {"kind": "main"})), places=places)
+        row = {"workspace": "proj", "place": {"folder": str(self.project)}, "title": "repo", "state": "connected"}
+        life = SimpleNamespace(world_terminal=SimpleNamespace(rows=lambda: [row]))
         self.server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda _id: life)})
 
     def tearDown(self):
@@ -368,207 +110,75 @@ class WorkspaceFilesAndWorktreeTests(TestCase):
         (self.project / "extra.txt").write_text("untracked\n", encoding="utf-8")
         (self.project / "blob.bin").write_bytes(b"\x00\x01\x02\x03")
 
-        tree = app_host.place_tree(self.server, {"identity": "default", "chat": "chat-1", "path": ""})
+        tree = app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": ""})
         names = [e["name"] for e in tree["entries"]]
         self.assertIn("sub", names)
         self.assertIn("app.py", names)
         app_entry = next(e for e in tree["entries"] if e["name"] == "app.py")
         self.assertEqual(app_entry.get("status"), "M")
 
-        sub = app_host.place_tree(self.server, {"identity": "default", "chat": "chat-1", "path": "sub"})
+        sub = app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": "sub"})
         self.assertEqual([e["path"] for e in sub["entries"]], ["sub/util.js"])
 
         # Path traversal rejected
         with self.assertRaises(ValueError):
-            app_host.place_tree(self.server, {"identity": "default", "chat": "chat-1", "path": "../agents"})
+            app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": "../agents"})
         with self.assertRaises(ValueError):
-            app_host.place_file(self.server, {"identity": "default", "chat": "chat-1", "path": "../agents/default"})
+            app_host.place_file(self.server, {"identity": "default", "workspace": "proj", "path": "../agents/default"})
 
         # Text and binary reads
-        py = app_host.place_file(self.server, {"identity": "default", "chat": "chat-1", "path": "app.py"})
+        py = app_host.place_file(self.server, {"identity": "default", "workspace": "proj", "path": "app.py"})
         self.assertEqual(py["language"], "python")
         self.assertFalse(py["binary"])
         self.assertIn("hello", py["text"])
-        binf = app_host.place_file(self.server, {"identity": "default", "chat": "chat-1", "path": "blob.bin"})
+        binf = app_host.place_file(self.server, {"identity": "default", "workspace": "proj", "path": "blob.bin"})
         self.assertTrue(binf["binary"])
 
         # Fuzzy @ search
-        found = app_host.place_search(self.server, {"identity": "default", "chat": "chat-1", "q": "util"})
+        found = app_host.place_search(self.server, {"identity": "default", "workspace": "proj", "q": "util"})
         self.assertEqual([m["path"] for m in found["matches"]], ["sub/util.js"])
 
         # Directory git status propagation: purely untracked dir -> '??', modified dir -> 'M'
         (self.project / "untracked_dir").mkdir(exist_ok=True)
         (self.project / "untracked_dir" / "draft.md").write_text("hi\n", encoding="utf-8")
-        tree_after = app_host.place_tree(self.server, {"identity": "default", "chat": "chat-1", "path": ""})
+        tree_after = app_host.place_tree(self.server, {"identity": "default", "workspace": "proj", "path": ""})
         by_name = {e["name"]: e for e in tree_after["entries"]}
         self.assertEqual(by_name["untracked_dir"].get("status"), "??")
         (self.project / "untracked_dir" / "draft.md").unlink()
         (self.project / "untracked_dir").rmdir()
 
         # Structured git changes + revert tracked & untracked
-        changes = app_host.place_changes(self.server, {"identity": "default", "chat": "chat-1"})
+        changes = app_host.place_changes(self.server, {"identity": "default", "workspace": "proj"})
         paths = {f["path"]: f for f in changes["files"]}
         self.assertIn("app.py", paths)
         self.assertIn("extra.txt", paths)
         self.assertGreaterEqual(paths["app.py"]["added"], 1)
 
-        app_host.place_changes(self.server, {"identity": "default", "chat": "chat-1", "action": "revert", "path": "app.py"})
+        app_host.place_changes(self.server, {"identity": "default", "workspace": "proj", "action": "revert", "path": "app.py"})
         self.assertIn("'hi'", (self.project / "app.py").read_text(encoding="utf-8"))
-        app_host.place_changes(self.server, {"identity": "default", "chat": "chat-1", "action": "revert", "path": "extra.txt"})
+        app_host.place_changes(self.server, {"identity": "default", "workspace": "proj", "action": "revert", "path": "extra.txt"})
         self.assertFalse((self.project / "extra.txt").exists())
 
-    def test_worktree_status_merge_conflict_and_discard(self):
-        identity = SimpleNamespace(directory=self.identity_dir)
-        copy = agent_places.copy(identity, "chat-wt1", self.project)
-        wt_folder = Path(copy["folder"])
-        meta = {"copy": copy}
-        (wt_folder / "feature.py").write_text("x = 42\n", encoding="utf-8")
-        _git(wt_folder, "add", "feature.py")
-        _git(wt_folder, "commit", "-qm", "add feature")
-
-        st = agent_places.worktree_status(meta)
-        self.assertTrue(st["is_worktree"])
-        self.assertEqual(st["ahead"], 1)
-        self.assertEqual(st["dirty"], 0)
-
-        merged = agent_places.merge_copy(meta)
-        self.assertTrue(merged["merged"])
-        self.assertTrue((self.project / "feature.py").is_file())
-
-        # Conflict handling: edit same line on both branches, verify clean abort + discard
-        copy2 = agent_places.copy(identity, "chat-wt2", self.project)
-        wt2 = Path(copy2["folder"])
-        meta2 = {"copy": copy2}
-        (wt2 / "app.py").write_text("def greet():\n    return 'branch'\n", encoding="utf-8")
-        _git(wt2, "add", "app.py")
-        _git(wt2, "commit", "-qm", "branch change")
-        (self.project / "app.py").write_text("def greet():\n    return 'main'\n", encoding="utf-8")
-        _git(self.project, "add", "app.py")
-        _git(self.project, "commit", "-qm", "main change")
-
-        with self.assertRaises(ValueError) as ctx:
-            agent_places.merge_copy(meta2)
-        self.assertIn("conflict", str(ctx.exception).lower())
-        # Origin repo is NOT left in MERGING state
-        self.assertFalse((self.project / ".git" / "MERGE_HEAD").exists())
-
-        disc = agent_places.discard_copy(meta2)
-        self.assertTrue(disc["discarded"])
-        self.assertFalse(wt2.exists())
-
-    def test_rules_read_and_write_global_project_and_persona(self):
+    def test_rules_read_and_write_global_and_workspace(self):
         fake_home = self.root / "home"
-        with mock.patch.object(harness_paths, "home", return_value=fake_home):
-            got = app_host.rules(self.server, {"identity": "default", "chat": "chat-1"})
-            scopes = {(f["scope"], f["name"]) for f in got["files"]}
+        with mock.patch.object(app_host.sdk, "home", lambda: fake_home, create=True):
+            got = app_host.rules(self.server, {"identity": "default", "workspace": "proj"})
+            scopes = {(f["scope"], f["name"]) for f in [*got["files"], *got["workspaces"][0]["files"]]}
             self.assertIn(("global", "AGENTS.md"), scopes)
-            self.assertIn(("project", "AGENTS.md"), scopes)
-            self.assertIn(("project", "CLAUDE.md"), scopes)
-            self.assertIn(("persona", "SOUL.md"), scopes)
+            self.assertIn(("workspace", "AGENTS.md"), scopes)
+            self.assertIn(("workspace", "CLAUDE.md"), scopes)
+            self.assertEqual(len(scopes), 3)
 
-            app_host.rules(self.server, {"identity": "default", "chat": "chat-1", "scope": "global", "file": "AGENTS.md", "text": "Global rule\n"})
-            app_host.rules(self.server, {"identity": "default", "chat": "chat-1", "scope": "project", "file": "AGENTS.md", "text": "Project rule\n"})
+            app_host.rules(self.server, {"identity": "default", "workspace": "proj", "scope": "global", "file": "AGENTS.md", "text": "Global rule\n"})
+            app_host.rules(self.server, {"identity": "default", "workspace": "proj", "scope": "workspace", "file": "AGENTS.md", "text": "Project rule\n"})
             self.assertEqual((fake_home / "AGENTS.md").read_text(encoding="utf-8"), "Global rule\n")
             self.assertEqual((self.project / "AGENTS.md").read_text(encoding="utf-8"), "Project rule\n")
 
             with self.assertRaises(ValueError):
-                app_host.rules(self.server, {"identity": "default", "chat": "chat-1", "scope": "project", "file": "evil.py", "text": "x"})
+                app_host.rules(self.server, {"identity": "default", "workspace": "proj", "scope": "workspace", "file": "evil.py", "text": "x"})
 
 
 class BehaviorTreeAndStreamTests(TestCase):
-    def test_behavior_tree_full_hierarchy_and_edit(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        identity = SimpleNamespace(directory=Path(tmp.name))
-        tree = reactions.Tree(identity)
-        tree.add("low-power", {"fact": "battery", "below": 20}, None, about="Low battery mode")
-        tree.add("warn-owner", {"event": "task.start"}, {"remind": "Plug in"}, under="low-power", about="Warn before heavy task")
-
-        full = tree.full()
-        folder = next(n for n in full["nodes"] if n["name"] == "low-power")
-        self.assertTrue(folder["situation"])
-        self.assertEqual([c["name"] for c in folder["children"]], ["warn-owner"])
-
-        tree.edit("warn-owner", about="Updated warning", do={"remind": "Connect charger"})
-        updated = tree.node("warn-owner")
-        self.assertEqual(updated["about"], "Updated warning")
-        self.assertEqual(updated["do"], {"remind": "Connect charger"})
-
-        # Built-in node condition/action cannot be mutated
-        with self.assertRaises(ValueError):
-            tree.edit("named", when={"event": "x"})
-
-    def test_chat_notifier_and_stream_callable(self):
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        identity = SimpleNamespace(directory=Path(tmp.name))
-        chats = agent_chats.Chats(identity)
-        woke = threading.Event()
-
-        def waiter():
-            v0 = chats._version
-            v1 = chats.wait_change(v0, timeout=3.0)
-            if v1 > v0:
-                woke.set()
-
-        t = threading.Thread(target=waiter)
-        t.start()
-        time.sleep(0.05)
-        chats.record("main", "user", text="hello")
-        t.join(timeout=3.0)
-        self.assertTrue(woke.is_set())
-        self.assertIn("stream", agent_host.api)
-
-    def test_first_run_identity_setup_replaces_untouched_default_and_persists_persona(self):
-        from harness_agent.memory import state as agent_state
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        fake_home = Path(tmp.name) / "home"
-        fake_data = Path(tmp.name) / "data"
-        fake_home.mkdir()
-        fake_data.mkdir()
-        with mock.patch.dict(os.environ, {"HARNESS_HOME": str(fake_home), "HARNESS_DATA": str(fake_data)}):
-            agent_state.first()
-            self.assertEqual(agent_state.identities(), ["default"])
-            srv = SimpleNamespace(background={})
-            listed = agent_host.identity_change(srv, {
-                "action": "setup",
-                "id": "default",
-                "new_id": "jarvis",
-                "name": "Jarvis",
-                "soul": "Concise and rigorous.",
-                "user": "Call me Alex.",
-            })
-            ids = [r["id"] for r in listed]
-            self.assertEqual(ids, ["jarvis"])
-            self.assertTrue(listed[0]["current"])
-            self.assertEqual(listed[0]["name"], "Jarvis")
-            folder = fake_home / "agents" / "jarvis"
-            self.assertIn("Concise and rigorous.", (folder / "SOUL.md").read_text(encoding="utf-8"))
-            self.assertIn("Call me Alex.", (folder / "USER.md").read_text(encoding="utf-8"))
-            self.assertTrue((folder / "named.json").is_file())
-
-            # Rename in-place (e.g. Chinese display name without changing ID)
-            listed2 = agent_host.identity_change(srv, {"action": "setup", "id": "jarvis", "name": "小安"})
-            self.assertEqual(listed2[0]["id"], "jarvis")
-            self.assertEqual(listed2[0]["name"], "小安")
-
-            # When default already has conversation history, setup must NOT delete default
-            fake_home2 = Path(tmp.name) / "home2"
-            fake_home2.mkdir()
-            with mock.patch.dict(os.environ, {"HARNESS_HOME": str(fake_home2), "HARNESS_DATA": str(fake_data)}):
-                agent_state.first()
-                ev = fake_home2 / "agents" / "default" / "sessions" / "main" / "events.jsonl"
-                ev.parent.mkdir(parents=True, exist_ok=True)
-                ev.write_text('{"seq":1,"event":"user","text":"hi"}\n', encoding="utf-8")
-                listed3 = agent_host.identity_change(srv, {
-                    "action": "setup", "id": "default", "new_id": "nova", "name": "Nova",
-                })
-                self.assertEqual({r["id"] for r in listed3}, {"default", "nova"})
-                cur = next(r for r in listed3 if r["current"])
-                self.assertEqual(cur["id"], "nova")
-
     def test_terminal_console_decoder_handles_utf8_and_gbk_cleanly(self):
         from harness_app import terminal as app_terminal
 
@@ -623,7 +233,7 @@ class BehaviorTreeAndStreamTests(TestCase):
         t.join(timeout=2.0)
         self.assertIn("CONPTY_UNIT_PASS", app_terminal._decode_console(bytes(got), app_terminal._oem_encoding()))
 
-    def test_ssh_project_place_and_config_parser(self):
+    def test_ssh_config_parser(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         cfg = Path(tmp.name) / "ssh_config"
@@ -631,314 +241,5 @@ class BehaviorTreeAndStreamTests(TestCase):
             "# comment\nHost prod-gpu\n  HostName 10.2.3.4\n  User ubuntu\n  Port 2222\n\nHost *\n  ServerAliveInterval 60\n",
             encoding="utf-8",
         )
-        hosts = agent_places.ssh_config_hosts(cfg)
-        self.assertEqual(hosts, [{"host": "prod-gpu", "hostname": "10.2.3.4", "user": "ubuntu", "port": 2222}])
-
-        identity = SimpleNamespace(directory=Path(tmp.name))
-        row = agent_places.add(identity, "ssh", id="ssh-prod", host="ubuntu@10.2.3.4", port=2222, folder="/srv/app")
-        self.assertEqual(row["kind"], "ssh")
-        self.assertEqual(row["target"], "ubuntu@10.2.3.4")
-        self.assertEqual(row["port"], 2222)
-        self.assertEqual(row["folder"], "/srv/app")
-        opened = agent_places.open_place(row, lambda *_: None)
-        desc = opened.describe()
-        self.assertTrue(desc["ssh"])
-        self.assertEqual(desc["target"], "ubuntu@10.2.3.4")
-
-    def test_task_live_steps_and_effort_forwarding(self):
-        from harness.host.tasks import TaskHost
-        from harness.runtime.decision.model import ScriptedChat
-        from harness_agent.runtime.life import Life
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        identity = SimpleNamespace(directory=Path(tmp.name), id="default",
-                                   settings_section=lambda *_: {}, settings=lambda: {})
-        chats = agent_chats.Chats(identity)
-        life = object.__new__(Life)
-        life.chats = chats
-        seen = life.task_rows("main")
-        seen({"seq": 1, "event": "state", "status": "RUNNING", "reason": "preparing the workspace"})
-        seen({"seq": 2, "event": "model_request", "call": 1, "model": "gemini-4-neon"})
-        seen({"seq": 3, "event": "cell", "number": 1, "code": "import os\nprint(os.listdir('.'))",
-              "result": {"status": "ok", "seconds": 0.42, "stdout": "README.md\nsrc\n"}})
-        seen({"seq": 4, "event": "execution_event",
-              "execution": {"skill": "run", "event": {"kind": "COMPLETED"}}})
-        seen({"seq": 41, "event": "execution_event",
-              "execution": {"skill": "output", "event": {"kind": "COMPLETED"}}})
-        seen({"seq": 42, "event": "execution_event",
-              "execution": {"skill": "write", "event": {"kind": "SKILL_ERROR"}}})
-        seen({"seq": 5, "event": "execution_event",
-              "execution": {"skill": "click", "ok": False,
-                            "event": {"kind": "SHIELD_REJECTED", "detail": {"reasons": [{"check": "user_input", "reason": "busy"}]}}}})
-        seen({"seq": 6, "event": "error", "message": "transient error"})
-
-        recs = chats.read("main")
-        steps = [r for r in recs if r.get("event") == "task_step"]
-        self.assertEqual([s["kind"] for s in steps], ["status", "think", "cell", "skill", "skill", "error"])
-        self.assertEqual((steps[3]["label"], steps[3]["ok"]), ("run", True))
-        self.assertEqual((steps[4]["label"], steps[4]["ok"]), ("write", False))
-        self.assertEqual(steps[2]["code"], "print(os.listdir('.'))")
-        self.assertAlmostEqual(steps[2]["seconds"], 0.42)
-        outcomes = [r for r in recs if r.get("event") == "outcome" and r.get("end") == "refused"]
-        self.assertEqual(len(outcomes), 1)
-        self.assertTrue(outcomes[0]["owner_input"])
-
-        # TaskHost.build_conversation forwards reasoning_effort and lazy_kernel cleanly into TaskRun config.
-        from harness.host.tasks import TaskServer
-        from harness.runtime.decision.model import ScriptedChat
-        from harness import settings as harness_settings
-        host_dir = Path(tmp.name) / "host"
-        with mock.patch.dict(os.environ, {harness_settings.KEY: "test-no-network", "HARNESS_HOME": tmp.name, "HARNESS_DATA": tmp.name}):
-            app = TaskHost(host_dir, chat=ScriptedChat(["ok"]), verifier=ScriptedChat([]))
-            self.addCleanup(app.close)
-            srv = TaskServer(("127.0.0.1", 0), app, token="test")
-            self.addCleanup(srv.server_close)
-            run_dir = Path(tmp.name) / "conv-effort"
-            conv, _prep, _rel = app.build_conversation(
-                srv, run_dir, workspace="none", reasoning_effort="low", chat=ScriptedChat(["ok"]),
-                runtime={"lazy_kernel": True, "purpose": "optional"},
-            )
-            self.assertEqual(conv.config.main.get("reasoning_effort"), "low")
-            self.assertTrue(conv.config.runtime.get("lazy_kernel"))
-
-    def test_quiet_workspace_events_and_local_markdown_artifacts(self):
-        from harness_agent.runtime.life import Life
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        identity_dir = Path(tmp.name) / "agents" / "default"
-        identity_dir.mkdir(parents=True)
-        identity = SimpleNamespace(directory=identity_dir, id="default")
-        chats = agent_chats.Chats(identity)
-
-        # 1. Quiet folder.changed event must NOT increment unread
-        chats.ensure("place-proj1", kind="place", title="proj1", place="proj1")
-        chats.record("place-proj1", "event", quiet=True, kind="folder.changed", place="proj1", data={})
-        self.assertEqual(chats.meta("place-proj1").get("unread", 0), 0)
-
-        # 2. write_artifact writes .md under sessions/<chat>/artifacts/, rejects traversal, and is readable via app_host
-        life = object.__new__(Life)
-        life.chats = chats
-        res = life.write_artifact("main", {
-            "name": "implementation_plan.md",
-            "title": "UI Upgrade Plan",
-            "summary": "Four-layer minimal plan.",
-            "content": "# UI Upgrade Plan\n\n- Step 1\n- Step 2\n",
-            "request_approval": True,
-        })
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["name"], "implementation_plan.md")
-        art_path = Path(res["path"])
-        self.assertTrue(art_path.is_file())
-        self.assertEqual(art_path.parent, chats.folder("main") / "artifacts")
-
-        with self.assertRaises(ValueError):
-            life.write_artifact("main", {"name": "../escape.md", "content": "nope"})
-
-        recs = [r for r in chats.read("main") if r.get("event") == "artifact"]
-        self.assertEqual(len(recs), 1)
-        self.assertTrue(recs[0]["request_approval"])
-        self.assertEqual(recs[0]["title"], "UI Upgrade Plan")
-
-        # Verify app_host.artifacts & app_host.artifact endpoints
-        srv = SimpleNamespace(background={})
-        with mock.patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(identity_dir)}):
-            listed = app_host.artifacts(srv, {"identity": "default", "chat": "main"})
-            self.assertEqual([a["name"] for a in listed["artifacts"]], ["implementation_plan.md"])
-            got = app_host.artifact(srv, {"identity": "default", "chat": "main", "name": "implementation_plan.md"})
-            self.assertIn("# UI Upgrade Plan", got["text"])
-            with self.assertRaises(ValueError):
-                app_host.artifact(srv, {"identity": "default", "chat": "main", "name": "../escape.md"})
-
-    def test_reboot_recovery_clears_orphaned_pending_task_and_allows_stop(self):
-        from harness.runtime.decision.model import ChatReply
-        from harness_agent.runtime.life import Life
-        from harness_agent.runtime.session import Interrupted, Session
-        from harness_agent.memory.state import Identity, read as state_read, save as state_save
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        identity = Identity("default", root=tmp.name)
-
-        # 1. Simulate a hard reboot mid-task: legacy state.json has a dead pending.run and
-        #    life-state.json has an already-started owner job + an unstarted waiting job.
-        sess_dir = identity.session("main")
-        state_save(sess_dir / "state.json", {
-            "schema": 1, "identity": "default",
-            "messages": [{"role": "user", "content": "open a pr"}],
-            "summary": "", "pending": {"run": "conversations/dead-reboot-run", "after": -1},
-            "usage": {"model_calls": 1, "cost_usd": 0.0},
-        })
-        state_save(identity.directory / "life-state.json", {
-            "paused": False, "paused_own": False, "day": "2026-11-27", "held": [],
-            "queue": [
-                {"id": "job-started", "kind": "owner", "chat": "main", "text": "open a pr", "started": True},
-                {"id": "job-waiting", "kind": "owner", "chat": "main", "text": "next task"},
-            ],
-            "waiting": {},
-        })
-
-        class ReplyModel:
-            def complete(self, system, messages, **kwargs):
-                return ChatReply(text="recovered ok", usage={})
-
-        # Life.start() clears the orphaned pending run and does NOT duplicate the started job.
-        life = Life(identity, model=lambda *a, **kw: ReplyModel(), is_run_alive=lambda run_id: False)
-        life.start()
-        self.addCleanup(life.close)
-        deadline = time.time() + 10.0
-        while time.time() < deadline:
-            if any(r.get("event") == "reply" for r in life.chats.read("main")):
-                break
-            time.sleep(0.05)
-        st_after = state_read(sess_dir / "state.json", {})
-        self.assertIsNone(st_after["pending"])
-        user_texts = [r.get("text") for r in life.chats.read("main") if r.get("event") == "user"]
-        self.assertNotIn("open a pr", user_texts)
-        self.assertIn("next task", user_texts)
-        outcomes = [r for r in life.chats.read("main") if r.get("event") == "outcome" and r.get("run") == "conversations/dead-reboot-run"]
-        self.assertEqual(len(outcomes), 1)
-        self.assertEqual(outcomes[0]["end"], "cancelled")
-
-        # 2. Interrupting a running single-brain Session during a long program stops immediately.
-        flag = Path(tmp.name) / "prog_started.flag"
-
-        class LongProgramModel:
-            def complete(self, system, messages, **kwargs):
-                return ChatReply(
-                    text=f"<python>\nfrom pathlib import Path; import time\nPath({str(flag)!r}).write_text('1')\ntime.sleep(20)\n</python>",
-                    usage={},
-                )
-
-        s2 = Session(identity, LongProgramModel(), session="chat-stop")
-        self.addCleanup(s2.close)
-        err_holder = []
-
-        def run_turn():
-            try:
-                s2.turn("start")
-            except Interrupted as exc:
-                err_holder.append(exc)
-
-        t = threading.Thread(target=run_turn)
-        t.start()
-        deadline = time.time() + 15.0
-        while not flag.exists() and time.time() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(flag.exists(), "kernel program should have started")
-        s2.interrupt("owner clicked stop")
-        t.join(timeout=10.0)
-        self.assertFalse(t.is_alive(), "Session.interrupt() must cancel the running kernel program immediately")
-        self.assertEqual(len(err_holder), 1)
-
-    def test_interrupted_subtask_resumes_directly_on_continue_and_clean_close(self):
-        """Typing '继续' after restart restores the single-brain TaskRun conversation.json directly,
-        and Life.close() during an active turn never emits a false red error card."""
-        from harness.runtime.decision.model import ChatReply
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        identity = Identity("default", root=tmp.name)
-
-        class HistoryModel:
-            def __init__(self, replies):
-                self.replies = list(replies)
-                self.seen = []
-
-            def complete(self, system, messages, **kwargs):
-                self.seen.append(messages)
-                return ChatReply(text=self.replies.pop(0), usage={})
-
-        # 1. Turn 1 persists conversation.json; after restart, typing "继续" restores full history directly.
-        m1 = HistoryModel(["第一步：已修完两个 UI 问题，接下来准备提交 PR。"])
-        life1 = Life(identity, model=lambda *a, **k: m1)
-        life1.start()
-        res1 = life1.say("main", "修一下然后开个pr", wait=True)
-        self.assertIn("第一步", res1["answer"])
-        life1.close()
-
-        m2 = HistoryModel(["已从断点继续并完成 PR #999"])
-        life2 = Life(identity, model=lambda *a, **k: m2)
-        life2.start()
-        try:
-            res2 = life2.say("main", "继续", wait=True)
-            self.assertIn("PR #999", res2["answer"])
-            self.assertTrue(any("修一下然后开个pr" in str(m) for m in m2.seen[0]))
-        finally:
-            life2.close()
-
-        # 2. Clean shutdown test: Life.close() while a turn is mid-execution must not log a red error card.
-        entered = threading.Event()
-        from harness.core.http import Preempted
-
-        class BlockingModel:
-            def complete(self, system, messages, on_text=None, cancellation=None, **kwargs):
-                entered.set()
-                while cancellation is not None and not cancellation.event.wait(0.05):
-                    pass
-                raise Preempted()
-
-        life3 = Life(identity, model=lambda *a, **k: BlockingModel())
-        life3.start()
-        life3.say("main", "do work", wait=False)
-        self.assertTrue(entered.wait(10.0))
-        life3.close()
-        err_rows = [r for r in life3.chats.read("main") if r.get("event") == "error"]
-        self.assertEqual(err_rows, [], "Host shutdown should never record a red network error card")
-
-    def test_memory_index_and_full_memory_entries_crud(self):
-        """MEMORY.md does not cut mid-word at 100 chars, and /api/app/rules exposes full memory/*.md CRUD."""
-        from types import SimpleNamespace
-        from unittest import mock
-        from harness_agent.memory.state import Identity
-        from harness_app.host import rules
-
-        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(tmp.cleanup)
-        agents_dir = Path(tmp.name) / "agents"
-        with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp.name}):
-            identity = Identity("default", root=agents_dir)
-            long_text = (
-                "The local workspace holds local documents and design specifications for the owner; "
-                "always follow project conventions, keep changes minimal, and never truncate important context mid-word."
-            )
-            identity.remember("owner_conventions", long_text, source="main", expected=0)
-            index_md = (identity.directory / "MEMORY.md").read_text(encoding="utf-8")
-            self.assertIn("owner_conventions", index_md)
-            self.assertIn("never truncate important context mid-word.", index_md)
-
-            fake_life = SimpleNamespace(identity=identity, chats=SimpleNamespace(meta=lambda chat: {}), places={})
-            fake_server = SimpleNamespace(background={"agent": SimpleNamespace(lives={"default": fake_life})})
-            got = rules(fake_server, {"identity": "default"})
-            by_scope_name = {(f["scope"], f["name"]): f for f in got["files"]}
-            self.assertTrue(by_scope_name[("persona", "MEMORY.md")].get("readonly"))
-            mem_files = [f for f in got["files"] if f["scope"] == "memory"]
-            self.assertEqual(len(mem_files), 1)
-            self.assertEqual(mem_files[0]["title"], "owner_conventions")
-            self.assertIn(long_text, mem_files[0]["text"])
-
-            # Edit memory entry via /api/app/rules and confirm MEMORY.md rebuilds automatically.
-            updated_body = mem_files[0]["text"].replace("never truncate important context mid-word.", "updated cleanly!")
-            rules(fake_server, {"identity": "default", "scope": "memory", "file": mem_files[0]["name"], "text": updated_body})
-            self.assertIn("updated cleanly!", (identity.directory / "MEMORY.md").read_text(encoding="utf-8"))
-
-            # Delete memory entry via /api/app/rules and confirm it disappears from both memory/ and MEMORY.md.
-            rules(fake_server, {"identity": "default", "scope": "memory", "file": mem_files[0]["name"], "action": "delete"})
-            got_after = rules(fake_server, {"identity": "default"})
-            self.assertEqual([f for f in got_after["files"] if f["scope"] == "memory"], [])
-            self.assertNotIn("owner_conventions", (identity.directory / "MEMORY.md").read_text(encoding="utf-8"))
-
-    def test_composer_autocomplete_css_and_commands(self):
-        """Composer must not clip .pg-ac popups with overflow: hidden, and includes /continue & /memory."""
-        import re
-
-        root = Path(__file__).resolve().parents[1]
-        css = (root / "packages" / "app" / "ui" / "static" / "app.css").read_text(encoding="utf-8")
-        self.assertIsNone(re.search(r"\.pg-compose\s*\{[^}]*overflow:\s*hidden", css))
-        self.assertIsNotNone(re.search(r"\.pg-compose\s*\{[^}]*overflow:\s*visible", css))
-        composer_js = (root / "packages" / "app" / "ui" / "static" / "js" / "composer.js").read_text(encoding="utf-8")
-        self.assertIn("'/continue'", composer_js)
-        self.assertIn("'/memory'", composer_js)
+        hosts = parse_ssh_config(cfg)
+        self.assertEqual(hosts, [{"host": "prod-gpu", "hostname": "10.2.3.4", "user": "ubuntu", "port": 2222, "proxy_jump": "", "identity_file": ""}])

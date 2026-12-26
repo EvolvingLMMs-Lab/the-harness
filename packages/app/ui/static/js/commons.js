@@ -1,4 +1,4 @@
-// Unified Commons (multi-agent local rooms + shared files + permission policy),
+// Unified Commons (multi-agent local rooms + shared files),
 // Showcase (shared works and comments), Tasks, and Feeds (world subscriptions).
 // Consumes the single-source-of-truth host endpoints `/api/agent/commons`, `/api/agent/showcase`,
 // `/api/agent/tasks`, and `/api/agent/feeds` identically to TUI (/commons, /showcase, /tasks, /feeds) and CLI.
@@ -18,12 +18,6 @@ export const TABS = [
     ['showcase', '作品橱窗', 'Showcase', 'model'],
     ['tasks', '任务', 'Tasks', 'plan'],
     ['feeds', '世界订阅', 'Feeds', 'browser'],
-]
-
-const POLICIES = [
-    ['do', () => tt('自由', 'Allow')],
-    ['ask', () => tt('需审批', 'Ask')],
-    ['off', () => tt('禁言', 'Off')],
 ]
 
 const QUICK_REACTIONS = ['👍', '👌', '😂', '✨']
@@ -430,17 +424,6 @@ export function highlightMentionsHtml(html) {
     }).join('')
 }
 
-function renderPolicyControl(policy) {
-    const cur = policy || 'do'
-    const pills = POLICIES.map(([id, labelFn]) =>
-        `<button type="button" class="cu-scope-pill${cur === id ? ' on' : ''}" data-act="commons-policy" data-arg="${id}">${esc(labelFn())}</button>`
-    ).join('')
-    return `<div class="cm-policy-wrap" title="${esc(tt('当前身份在公共空间的发言与写文件权限', 'Permission policy for this identity in Commons'))}">
-      <span class="cm-policy-lbl">${esc(tt('权限', 'Policy'))}</span>
-      <div class="cu-scope-pills">${pills}</div>
-    </div>`
-}
-
 function renderFileViewer(file) {
     const isBinaryImg = file.kind === 'image' && file.content_b64
     let bodyHtml = ''
@@ -757,12 +740,11 @@ function renderMembersHtml(members) {
         : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
 }
 
-function renderRoomBarHtml(curRoom, msgCount, policy) {
+function renderRoomBarHtml(curRoom, msgCount) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
-          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员与工作区', 'Members & workspace'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
-          ${renderPolicyControl(policy)}
+          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员', 'Members'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
           ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
 
@@ -900,7 +882,6 @@ function renderCommonsBody(app) {
     const messages = (commonsData && commonsData.messages) || []
     const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
-    const policy = (commonsData && commonsData.policy) || 'do'
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
 
     const roomListHtml = renderRoomListHtml(rooms, curRoom.id)
@@ -918,7 +899,7 @@ function renderCommonsBody(app) {
         const replyBarHtml = renderReplyBarHtml(curRoom.id)
 
         stageHtml = `<div class="cm-room-bar">
-          ${renderRoomBarHtml(curRoom, messages.length, policy)}
+          ${renderRoomBarHtml(curRoom, messages.length)}
         </div>
         <div class="cm-feed-wrap">
           <div class="cm-feed" data-room="${esc(curRoom.id)}" tabindex="-1">${msgHtml}</div>
@@ -1093,7 +1074,7 @@ function renderFeedsBody() {
     </div>`
 }
 
-function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey) {
+function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, msgKey) {
     const roomsEl = root.querySelector('.cm-rooms')
     if (roomsEl) roomsEl.innerHTML = renderRoomListHtml(rooms, curRoom.id)
     syncFilesSection(root, files, { keepFilterInput: true })
@@ -1102,7 +1083,7 @@ function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members
     const membersEl = root.querySelector('.cm-members')
     if (membersEl) membersEl.innerHTML = renderMembersHtml(members)
     const barEl = root.querySelector('.cm-room-bar')
-    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length, policy)
+    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length)
     syncReplyBar(root, curRoom.id)
 
     const feed = root.querySelector('.cm-feed')
@@ -1372,12 +1353,11 @@ export function draw(app = boundApp, { force = false } = {}) {
     const messages = (commonsData && commonsData.messages) || []
     const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
-    const policy = (commonsData && commonsData.policy) || 'do'
     const msgKey = JSON.stringify([curRoom.id, messages, avatarKey, theme])
 
     const existingFeed = root.querySelector('.cm-feed')
     if (!force && activeTab === 'commons' && !selectedFilePath && existingFeed && existingFeed.dataset.room === String(curRoom.id)) {
-        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey)
+        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, msgKey)
         return
     }
 
@@ -1831,15 +1811,6 @@ export function actions(app) {
         const rid = n && n.dataset && n.dataset.arg
         if (!rid || !app || !app.openCommonsRoomMenu) return
         app.openCommonsRoomMenu(rid, n)
-    })
-    on('commons-policy', async (n) => {
-        const pol = n && n.dataset && n.dataset.arg
-        if (!pol) return
-        const identId = (app.identity && app.identity.id) || 'default'
-        const r = await agent.commonsAct('set_policy', { identity: identId, policy: pol })
-        if (!r.ok) return toast(r.error || tt('设置失败', 'Failed to update policy'))
-        if (commonsData) commonsData = { ...commonsData, policy: (r.data && r.data.policy) || pol }
-        draw(app, { force: true })
     })
     on('commons-mention', (n) => {
         const handle = n && n.dataset && n.dataset.arg

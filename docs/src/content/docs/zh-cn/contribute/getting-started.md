@@ -10,7 +10,7 @@ description: "搭建本地开发环境、运行与 CI 一致的验证套件，�
 先打开置顶的 [Contributor Start Here](https://github.com/EvolvingLMMs-Lab/the-harness/issues/580) 实时队列，直接筛选尚未被认领（`-linked:pr`）的任务：
 
 - **可直接提交 PR**：带有 `good first issue` 或 `ready-for-dev` 标签的任务、附带复现测试的 Bug 修复、桌面端或终端体验优化、中英文文档与翻译、以及独立的频道（Channel）、空间（Space）或技能（Skill）扩展包。
-- **先讨论再写代码（`needs-rfc`）**：涉及核心运行时、安全与审批边界、或生长行为树协议的改动，请先在 Issue 或 [GitHub Discussions](https://github.com/EvolvingLMMs-Lab/the-harness/discussions) 中对齐设计方案，避免返工。
+- **先讨论再写代码（`needs-rfc`）**：涉及核心运行时、安全与审批边界、或行为树的改动，请先在 Issue 或 [GitHub Discussions](https://github.com/EvolvingLMMs-Lab/the-harness/discussions) 中对齐设计方案，避免返工。
 
 ## 搭建本地环境
 

@@ -5,6 +5,7 @@
 // page says it instead of showing that part empty. A host that does not answer at all is told
 // to whoever listens (onReach): the frame then says so and keeps asking.
 import { tt } from './i18n.js'
+import { at } from './workspaces.js'
 
 const KEY = 'harness.token'
 let token = new URLSearchParams(location.search).get('token')
@@ -101,55 +102,39 @@ export async function post(path, body, opts = {}) {
 export const sessionKey = () => token
 
 // ── The chat's own requests, one function each, as the host's API gives them ──
-// (the agent package's /api/agent/<name>; every one takes the identity).
+// (the agent package's /api/agent/<name>; every one takes the identity). Where one takes a `chat`, that is a conversation
+// or the path of a workspace, for the messages of the main conversation about it (workspaces.js).
 export const agent = {
-    // The record after number `after`, and the reply being written:
-    // {chat, meta, records, has_more, oldest_seq, live: null | {job, text, reasoning, since}}.
-    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, chat, after, ...extra }, opts),
+    // The messages after number `after`, and what goes on for the conversation:
+    // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {step, since}, waiting: [{id, text, queued, files, about?}]}.
+    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, ...at(chat), after, ...extra }, opts),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
-    chatStream: (identity, chat, after, extra = {}) => new EventSource(url('/api/agent/stream', { identity, chat, after, slim:1, ...extra, token })),
-    // The owner's words into the chat's queue: {queued: id, chat}. `more`: {place, files}.
-    say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, chat, text, ...more }),
-    // Live mid-turn steering into the active chat brain: {steered: true, chat} or queued fallback.
-    steer: (identity, chat, text, more = {}) => post('/api/agent/steer', { identity, chat, text, ...more }),
-    // What waits in the chat: {chat, held, running: null | {id, text, since}, queued: [{id, text, queued}]}.
-    queue: (identity, chat, opts = {}) => get('/api/agent/queue', { identity, chat }, opts),
-    // action: edit {id, text} | remove {id} | clear | send_now {id} | resume → the queue after it.
-    queueAct: (identity, chat, action, more = {}) => post('/api/agent/queue', { identity, chat, action, ...more }),
-    // Stop the turn at work in the chat; hold keeps what is queued from starting, force escalates:
-    // {stopped, stopping, forced, queued, held}.
-    stop: (identity, chat, hold, force = false) => post('/api/agent/stop', {
-        identity, chat, hold: !!hold, ...(force ? { force: true } : {}),
-    }),
-    // Stop active/queued background maintenance tasks (quiet review / dreaming consolidation):
-    // {stopped, stopping, tasks}.
-    stopBackground: (identity, force = false) => post('/api/agent/background/stop', {
-        identity, force: !!force,
-    }),
-    // The list: [{chat, kind, title, updated, unread, waiting, busy, pinned, archived, model, effort}],
-    // without the archived ones unless asked for; q finds by title and content.
-    chats: (identity, { archived = false, q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, archived: archived ? 1 : 0, q }, opts),
-    // action: rename {title} | pin | unpin | archive | unarchive | delete | model {model, effort}
-    // | place {place, isolation} (where a chat the owner started works) → the list after it.
-    chatsAct: (identity, action, chat, more = {}) => post('/api/agent/chats', { identity, action, chat, ...more }),
-    // `more`: {place, isolation}: the chat is opened on that place (isolation "worktree": in an isolated copy of the project).
-    newChat: (identity, title, more = {}) => post('/api/agent/new_chat', { identity, title, ...more }),
-    // {action: 'project', folder}: the place of that project folder, connected when it was not: {places, place}.
-    places: (identity, body = {}) => post('/api/agent/places', { identity, ...body }),
-    opened: (identity, chat) => post('/api/agent/opened', { identity, chat }),
-    commands: (identity, chat) => get('/api/agent/commands', { identity, chat }),
-    worktree: (identity, chat, more = {}) => get('/api/agent/worktree', { identity, chat, ...more }),
-    worktreeAct: (identity, chat, action, more = {}) => post('/api/agent/worktree', { identity, chat, action, ...more }),
-    approvals: (identity, opts = {}) => get('/api/agent/approvals', { identity }, opts),
-    // The owner's answer to an approval request; the first answer wins. `scope`: 'once' | 'session'.
-    answer: (identity, id, accept, reason = '', scope = 'once') => post('/api/agent/approvals', { identity, id, accept, reason, scope }),
+    chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
+    // The person's words: {message_id}, or {queued: id} while the agent is stopped. `more`: {files, client_id}.
+    say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, ...at(chat), text, ...more }),
+    // Stop what goes on for the conversation: {stopped, stopping}.
+    stop: (identity, chat) => post('/api/agent/stop', { identity, ...at(chat) }),
+    // The conversations: [{chat, kind, title, updated, unread, busy, model, effort}]; q finds by title and content.
+    chats: (identity, { q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, q }, opts),
+    // {model, effort, model_options}: the entry of the model list the agent uses from now on, null for the one of its settings → the list.
+    setModel: (identity, more = {}) => post('/api/agent/chats', { identity, action: 'model', ...more }),
+    // The workspaces: {workspaces: [{workspace: its path, place: {folder} | {ssh}, title, state, running, last_command, …}]}.
+    workspaces: (identity, opts = {}) => get('/api/agent/workspaces', { identity }, opts),
+    // One of them with its last commands, {workspace: {…, commands}}; with `number`, all of one command: {command}.
+    workspace: (identity, workspace, more = {}, opts = {}) => get('/api/agent/workspaces', { identity, workspace, ...more }, opts),
+    // {folder} or {ssh: {host, port?, folder}}: → {workspace: the row, or null while the agent is stopped, workspaces}.
+    connect: (identity, place) => post('/api/agent/workspaces', { identity, action: 'connect', place }),
+    disconnect: (identity, workspace) => post('/api/agent/workspaces', { identity, action: 'disconnect', workspace }),
+    opened: (identity, chat, through) => post('/api/agent/opened', { identity, chat, ...(through == null ? {} : { through }) }),
     // A file for the next message: {identity, chat, name, type, data (base64)} → {id, name, size}.
-    attach: (identity, chat, file) => post('/api/agent/attach', { identity, chat, ...file }),
-    // Full context window usage & per-category breakdown for a chat.
-    context: (identity, chat) => get('/api/agent/context', { identity, chat }),
-    // Self-heal and restart the agent background service in-process; diagnose=true runs a Life-free agent turn.
-    recover: (identity, diagnose = false) => post('/api/agent/recover', { identity, diagnose: !!diagnose }),
+    attach: (identity, chat, file) => post('/api/agent/attach', { identity, chat: at(chat).chat, ...file }),
+    // Quarantines what is corrupt and starts the agent's service anew: {recovered, problems, …}.
+    recover: (identity) => post('/api/agent/recover', { identity }),
+    // What the agent consists of, as it is now: its behavior tree, what the last tick measured, and its records.
+    behaviorTree: (identity, opts = {}) => get('/api/agent/behavior_tree', { identity }, opts),
+    blackboard: (identity, opts = {}) => get('/api/agent/blackboard', { identity }, opts),
+    memory: (identity, page = {}, opts = {}) => get('/api/agent/memory', { identity, ...page }, opts),
     // Local multi-agent Commons rooms (SSOT across GUI, TUI, CLI).
     moments: (identity, page = {}) => get('/api/app/moments', { ...page, identity, viewer: 'owner' }),
     momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, actor_id: 'owner', _write: true }),
@@ -164,13 +149,16 @@ export const agent = {
                 || r.membership_mode === 'explicit' && Array.isArray(r.members) && r.members.includes('owner')))
         return { ...data, rooms }
     },
-    // Every partner's chats, the rooms and the calendars, by the words in them: {messages, chats, events}.
+    // Every partner's conversations, the rooms and the calendars, by the words in them: {messages, chats, events}.
     find: (q, opts = {}) => get('/api/agent/find', { q }, opts),
     commonsAct: (action, body = {}) => post('/api/agent/commons', { action, ...body }),
     // The Showcase that everybody here shares, as it is in the world of an identity; its tasks; and doing something in its App.
     showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
     showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
     tasks: (identity) => get('/api/agent/tasks', { identity }),
+    // What the person decides on: {requests, answered, objects, held, not_entered}; and deciding one of the host's kinds: the same, and {entered, waits, reason}.
+    consent: (identity) => get('/api/agent/consent', { identity }),
+    decide: (identity, object, kind, content) => post('/api/agent/consent', { identity, object, kind, content }),
     exchange: (identity, component, kind, more = {}) => post('/api/agent/exchange', { identity, component, kind, ...more }),
     // Shared world subscriptions. The list and subscribe/unsubscribe calls do not send an identity;
     // GET asks for scope=shared, which is also the host default.

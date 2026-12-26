@@ -13,7 +13,8 @@ or for a search `{"results": [{"title": text, "url": text, "text": text}, ...]}`
 `{"reason": text}`; `SOURCE`, the source of the subscription that `object` names was looked at for the first time, or is of
 another type than before, with the content `{"title": text or None, "type": text or None, "items": [item, ...]}`: the items are those it had
 already, the earliest first, and none of them is new; `NEW_ITEM`, it has another item, which is the content; and `SUBSCRIBE` and
-`UNSUBSCRIBE`, a participant did that, with the content that the program of that name is given.
+`UNSUBSCRIBE`, a participant did that, with the content that the program of that name is given. `KEPT`, which no participant can bring about,
+has a subscription of an earlier world: the content is that of `SUBSCRIBE`, with its `creator`.
 
 An item is `{"title": text, "url": text}`, with `"id"` if the source has a name for it, and `"summary"` and `"published"` if there are
 any. Two items are the same if they have the same `id`, or the same `url` when they have none: a page that is subscribed to
@@ -38,6 +39,7 @@ SOURCE = "source"
 NEW_ITEM = "new item"
 SUBSCRIBE = "subscribe"
 UNSUBSCRIBE = "unsubscribe"
+KEPT = "kept"
 
 # The states of a page, besides `OPENED` and `NOT_OPENED`.
 OPENING = "opening"
@@ -47,7 +49,7 @@ READ = 10_000  # characters at once, if the reader does not say
 READ_AT_MOST = 50_000
 LISTED = 20  # pages or items at once, if the reader does not say
 LISTED_AT_MOST = 100
-KEPT = 300  # items of a subscription, and what those that came are known by
+ITEMS = 300  # that a subscription keeps, and as many that came are known
 
 # What the programs take that several have.
 URL = {"url": "text"}
@@ -161,8 +163,11 @@ def _unsubscribe(me: Any, arguments: dict[str, Any]) -> None:
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the page or the subscription, for a new item with its number as
-    `item`. For an item that came before it gives None."""
+    `item` and what `read` of the subscription takes to give it. For an item that came before it gives None."""
     kind = value["kind"]
+    if kind == KEPT and value["participant"] is None:
+        kept = dict(value["content"])
+        return {"kind": kind, "object": me.call(".", SUBSCRIBE, kept | {"participant": kept.pop("creator")})}
     if kind in (SUBSCRIBE, UNSUBSCRIBE):
         return {"kind": kind, "object": _participant_did(me, value)}
     if kind not in (OPENED, NOT_OPENED, SOURCE, NEW_ITEM):
@@ -174,7 +179,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     number = me.call(path, "receive", {"kind": kind, "content": value["content"]})
     if kind == SOURCE:
         return {"kind": kind, "object": path}
-    return None if number is None else {"kind": kind, "object": path, "item": number}
+    return None if number is None else {"kind": kind, "object": path, "item": number, "read": {"before": number + 1, "limit": 1}}
 
 
 def _participant_did(me: Any, value: dict[str, Any]) -> str | None:
@@ -294,7 +299,7 @@ def _receive_from_source(me: Any, arguments: dict[str, Any]) -> int | None:
         before = [known for known in content.get("seen", ()) if known not in _seen(own)]
         if not all(isinstance(known, str) for known in before):
             raise ValueError("what is seen are ids")
-        own |= {"seen": [*before, *_seen(own)][-KEPT:]}
+        own |= {"seen": [*before, *_seen(own)][-ITEMS:]}
     me.change(own)
     return number
 
@@ -320,8 +325,8 @@ def _noted(own: dict[str, Any], item: dict[str, str], time: float) -> tuple[dict
     if _known_by(item) in seen:
         return own, None
     items = [*own["items"], item | {"time": time}]
-    left_out = max(0, len(items) - KEPT)
-    return own | {"items": items[left_out:], "gone": gone + left_out, "seen": [*seen, _known_by(item)][-KEPT:]}, gone + len(items)
+    left_out = max(0, len(items) - ITEMS)
+    return own | {"items": items[left_out:], "gone": gone + left_out, "seen": [*seen, _known_by(item)][-ITEMS:]}, gone + len(items)
 
 
 # What was asked.
@@ -371,4 +376,4 @@ BROWSER = Component(NAME, _browser, "receive", {
     "browser.page.settle": _settle,
     "browser.subscription.read": _read_subscription,
     "browser.subscription.receive": _receive_from_source,
-})
+}, open=("open", "search", "read", "subscribe", "unsubscribe"))

@@ -12,7 +12,7 @@ the-harness run "Reproduce the parser bug, fix it and run focused checks" --fold
 
 在源码 checkout 中可用 `the-harness install ./packages/workspace --link` 安装本地包。目录必须已经存在。除非显式指定外部 `--agent`，`--folder` 会选择原生项目工作区；也可写 `--agent harness`。CLI 在客户端解析绝对路径，host 必须能够访问它。host API 同样接受 `folder`、`workspace="project"` 与 `agent="harness"`。这不会自动创建 git worktree、安装项目依赖或替你选择测试命令。
 
-在终端和 app 里，对话开始时选择**项目文件夹**并填写文件夹；在仓库目录里启动时会预填当前目录。项目没有屏幕。任务需要看到什么（比如改过的页面渲染成什么样）时，agent 会请求在同一个对话里取用浏览器或你的桌面（[取用另一个环境](/docs/zh-cn/configure/permissions/#取用另一个环境)）；你拒绝的话，它会继续并说明没能确认的部分。
+在终端的会话里，开始时选择**项目文件夹**并填写文件夹；在仓库目录里启动时会预填当前目录。项目没有屏幕。任务需要看到什么（比如改过的页面渲染成什么样）时，agent 会请求在同一个对话里取用浏览器或你的桌面（[取用另一个环境](/docs/zh-cn/configure/permissions/#取用另一个环境)）；你拒绝的话，它会继续并说明没能确认的部分。
 
 ## 读取、修改与验证
 
@@ -26,7 +26,7 @@ check = run_command([".venv/bin/python", "-m", "pytest", "tests/test_parser.py"]
 print(check["exit_code"], check["output"])
 ```
 
-读取返回 UTF-8 字节窗口，默认 12,000、最多 64,000 字节，包含 `next_offset`、`bytes`、`truncated` 和整个文件的 hash。替换大文件前须读全。`write_file` 仅在创建文件时接受 `expected=None`；hash 不符时返回 `error="conflict"`，不替换文件。原子替换与乐观 hash 检查不构成对外部编辑器的事务。文件 API 将路径限制在项目内，命令则拥有当前 OS 用户的权限。
+读取返回 UTF-8 字节窗口，默认 48,000、最多 256,000 字节，包含 `next_offset`、`bytes`、`truncated` 和整个文件的 hash。替换大文件前须读全。`write_file` 仅在创建文件时接受 `expected=None`；hash 不符时返回 `error="conflict"`，不替换文件。原子替换与乐观 hash 检查不构成对外部编辑器的事务。文件 API 将路径限制在项目内，命令则拥有当前 OS 用户的权限。
 
 参数列表直接启动程序；字符串在 POSIX 上用 `/bin/sh -c`，Windows 上用 PowerShell。每次调用都有自己的 `cwd`（相对于根目录）与新环境。文件会保留，shell 的 `cd` 和 `export` 不跨命令保留。应使用项目实际的解释器与依赖；控制程序的 `sys.executable` 和 import 属于 Harness，不一定属于目标项目。
 

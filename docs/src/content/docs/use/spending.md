@@ -42,7 +42,7 @@ the-harness usage --limit none
 the-harness usage --fill
 ```
 
-`--fill` makes all of it available again. In the app it is **Budget & Autonomy**, in the terminal chat
+`--fill` makes all of it available again. In the app it is **Customize › Budget**, in the terminal chat
 `/usage limit 10`, `/usage limit none` and `/usage fill`. The limit is from 1 to 1000 dollars, and a
 change holds at once.
 

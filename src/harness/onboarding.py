@@ -826,10 +826,10 @@ def prepare_agent(provider: str, log) -> None:
     if known is not None and not known.standalone and providers.which_agent(known.executable) is None:
         # its adapter goes through the agent's own command line and sign-in on this computer
         raise Problem(f"{known.name} is not installed on this computer", known.setup, code="agent_missing")
-    if first("conversation_runner") is None:
+    if first("complete_with_tool") is None:
         log("installing the package that connects agents (external-agents)")
     try:
-        require("conversation_runner", "commands", "agents")
+        require("complete_with_tool", "commands", "agents")
         ready = first("agent_ready")
         if ready is None:
             # The package is one from before agents were installed on first use: it would be
@@ -869,7 +869,7 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
     if is_context_overflow(text):
         return Problem(
             f"{name} rejected the request: context window exceeded ({text[:220]})",
-            "run /compact to summarize earlier history, or start a new chat",
+            "start a new session, or choose a model with a larger context window",
             code="context_too_long",
         )
     if "http 401" in low or "http 403" in low or "unauthorized" in low or "invalid api key" in low:

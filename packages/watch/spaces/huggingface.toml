@@ -26,3 +26,7 @@ online = "huggingface.online"
 
 [channel.messages]
 event = "huggingface.notification"
+
+# None of these is what somebody said: they are news of what is at their `url`.
+[channel.notifications]
+event = "huggingface.notification"

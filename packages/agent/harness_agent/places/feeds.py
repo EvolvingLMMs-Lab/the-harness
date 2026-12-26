@@ -1473,18 +1473,6 @@ class FeedWatch:
             self._save()
             return {"unsubscribed": target}
 
-    def has_item(self, feed_id: str, item_id: str) -> bool:
-        """Return True when `(feed_id, item_id)` exists among persisted items in this watch."""
-        fid = str(feed_id or "").strip()
-        iid = str(item_id or "").strip()
-        if not fid or not iid:
-            return False
-        with self._lock:
-            row = next((f for f in (self._data.get("feeds") or []) if f.get("id") == fid), None)
-            if row is None:
-                return False
-            return any(str(it.get("id") or "") == iid for it in _row_items(row))
-
     def _format_article_slice(
         self,
         *,

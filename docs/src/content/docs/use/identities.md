@@ -1,11 +1,10 @@
 ---
 title: "Keep agent identities"
-description: "Give the agent a name and a persona that last, keep several identities apart, and choose which one a command or the terminal chat runs as."
+description: "Give the agent a name that lasts and say who it is, keep several identities apart, and choose which one a command or the terminal chat runs as."
 ---
 
-An **identity** is an agent that lasts: its name, its persona, what it remembers about
-you, its conversations and what it learned. Each identity is a folder you can open and
-edit. Identities come with the optional `agent` package, which `the-harness agent` installs
+An **identity** is an agent that lasts: its name, who it is, what it remembers, its
+conversations and its behavior tree ([Ghost Bot](/docs/concepts/resident-agent/)). Identities come with the optional `agent` package, which `the-harness agent` installs
 the first time you use it.
 
 ## The first identity
@@ -17,8 +16,8 @@ the-harness agent say "Remember that pull requests are written in English"
 the-harness agent
 ```
 
-`the-harness agent say` is one turn; `the-harness agent` alone opens a chat in the terminal. The
-earlier form `the-harness agent "TEXT"` still works for one release and tells you to use
+`the-harness agent say` sends one message and prints what comes back; `the-harness agent` alone reads
+messages from the terminal, one line each. The earlier form `the-harness agent "TEXT"` still works for one release and tells you to use
 `say`.
 
 ## An id and a name
@@ -33,11 +32,10 @@ the-harness agent rename "小林" --identity work
 the-harness agent list
 ```
 
-`the-harness agent new ID --from OTHER` copies another identity's persona, skills and
-custom Growing Behavior Tree branches, never its memory or conversations. `--card FILE` takes a character card
-(Character Card V3, V2 or V1, as `.png` or `.json`): its name goes into `IDENTITY.md`, its
-description, personality and system prompt into `SOUL.md`, and a PNG card becomes the
-avatar. Other fields of the card are ignored.
+A new identity can be given a text that says who it is, with `--text "..."`. It is the first record of its memory, and the
+model is given it each time it wakes. `--style` writes such a text from a base style, and `--card FILE` takes it from a
+character card (Character Card V3, V2 or V1, as `.png` or `.json`): its name, its description, personality and system
+prompt, and for a PNG card the avatar. Other fields of the card are ignored.
 
 ## Which identity a command uses
 
@@ -52,9 +50,8 @@ the-harness agent about
 the-harness --identity work
 ```
 
-`harness` (the terminal chat) runs as an identity too when the `agent` package is
-installed: its status line shows the identity's name, and each conversation it starts is
-recorded as that identity's.
+`the-harness` (the terminal chat) opens the conversation of an identity too when the `agent` package is
+installed: its status line shows the identity's name.
 
 ## The identity folder
 
@@ -62,22 +59,17 @@ Each identity lives in `$HARNESS_HOME/agents/ID/` (`~/.cache/harness/agents/ID/`
 
 | File | What it holds |
 |---|---|
-| `IDENTITY.md` | the display name and the avatar |
-| `SOUL.md` | personality, tone and limits, read at the start of every turn |
-| `USER.md` | what it knows about you, read at the start of every turn |
-| `MEMORY.md`, `memory/`, `memory/.index.json` | its unbounded addressable memory store (`memory/*.md` and `memory/archive/*.md`) and self-healing `O(1)` index |
-| `tree/`, `tree-stats.json` | its Git-backed Growing Behavior Tree (`manifest.json` + `nodes/<name>.json`, Format 8) and runtime counters outside Git |
-| `skills/`, `library/` | its `SKILL.md` behaviors/skills and learning library |
-| `sessions/` | its conversations |
-| `identity.json` | machine data: its public key, model choice and format |
+| `world/` | its world: the conversations, the calendar, the workspaces, the memory, the behavior tree |
+| `workspace/` | its work directory, unless its Profile names another folder |
+| `sessions/` | the files that were attached to messages |
+| `identity.json`, `IDENTITY.md` | its public key and format; its name |
+| `settings.toml` | its own settings |
+| `places.json`, `channels/` | its accounts on chat platforms |
+| `usage/` | what it spent |
 
-Edit `SOUL.md`, `USER.md` and the files in `memory/` with any editor; the next turn
-reads them (and `memory/.index.json` self-heals on external edits). Each memory entry holds
-at most 2,000 characters, with no whole-store size cap: `global` and `chat` entries share a
-4,000-character always-loaded hot register (8,000 characters combined with a bound `project`
-place), while `scoped` entries stay at zero prompt tokens until mounted by a Growing Behavior
-Tree `inject` branch. Identities share nothing by default: one never sees another's memory,
-conversations or library.
+The world is not a file to edit: tell the agent, or use the app, the terminal chat or the command line. The work
+directory is yours to open. Two identities never have the same work directory, nor one inside that of the
+other, and one never sees the memory or the conversations of another.
 
 Each identity also has a key pair, which environments use to recognise it. The private
 key is kept next to the folders, readable only by you, and never goes into a share. You
@@ -92,14 +84,11 @@ hold it. When that process ends, even by a crash, the identity is free again.
 
 ## Identities from an earlier version
 
-The first time this version opens an identity of an earlier one, it moves the
-instructions into `SOUL.md` and each entry of `memory.json` into `memory/`, marked
-private. Settings that the default identity had not imported yet (`personal.about` and
-`personal.instructions`) go into `USER.md` and `SOUL.md`. Nothing is removed:
-`identity.json` keeps what the earlier version reads (its original is copied to
-`identity.v1.json`), `memory.json` and the conversations
-stay as they were, and the earlier version still opens them. What it remembers after you
-go back is what it remembered before the upgrade.
+The first time an identity of an earlier version goes on in this one, what it had comes into its world: what the two of you
+said in the main conversation, with the attachments, what it was told in private chats on connected platforms, its memory, the text of `SOUL.md` and `USER.md`,
+its calendar, its subscriptions, and the folders and machines that were connected, as [workspaces](/docs/concepts/resident-agent/#workspaces).
+
+Other chats with it, groups, tool calls, its earlier behavior tree and its skills are not brought. The files stay as they are.
 
 ## Delete an identity
 
@@ -107,27 +96,34 @@ go back is what it remembered before the upgrade.
 the-harness agent delete work
 ```
 
-It lists the conversations and memory that go and asks you to type the id; a script gives
+It says what goes and asks you to type the id; a script gives
 `--yes`. Deleting removes the folder and the key pair and cannot be undone.
 
-## Its chats from the command line
+## Talk to it from the command line
 
-What the terminal chat and the app do in an identity's chats, the command line does too,
-on the same life in the session host:
+It is the same conversation as in the app and the terminal chat:
 
 ```bash
-the-harness agent say "Tidy the notes folder"       # into the main conversation; prints the answer
-the-harness agent say "and then the photos" --no-wait   # only queue it
-the-harness agent queue                              # what runs, and what waits behind it
-the-harness agent queue edit 1 "and then the videos" # a message that waits, by its number or id
-the-harness agent queue remove 1                     # also: clear, send-now ID, resume
-the-harness agent stop                               # the turn in progress, as Esc does (--hold keeps the queue waiting)
-the-harness agent compact "keep the decisions"       # compact the chat's context into a summary
-the-harness sessions                                 # the chats; rename, pin, archive, delete
+the-harness agent say "Tidy the notes folder"            # prints what it answers
+the-harness agent say "and then the photos" --no-wait    # sends it and returns
+the-harness agent say "What changed?" --workspace papers # about a workspace
+the-harness agent stop                                   # stops what it is doing for the conversation, as Esc does
+the-harness agent chats                                  # the main conversation, and those on connected platforms
+the-harness agent tree                                   # its behavior tree
+the-harness agent memory -q ferry                        # the records of its memory that hold a word
 ```
 
-Stopping cuts the model call off and cancels the running task; what was done stands, and
-the chat's record says `interrupted`. An identity's own settings are read and written with
+Its workspaces:
+
+```bash
+the-harness agent workspaces                             # those there are, with their state
+the-harness agent workspaces connect ~/papers
+the-harness agent workspaces connect ada@build:~/repo    # on a machine reached over SSH
+the-harness agent workspaces show papers                 # the messages about it and its commands
+the-harness agent workspaces disconnect papers
+```
+
+Stopping cuts the model call off; what was done stands. An identity's own settings are read and written with
 `the-harness config ... --identity ID` ([Settings](/docs/reference/settings/#agent)).
 
 ## In Python
@@ -149,17 +145,13 @@ Everything the frontends do goes through the same methods:
 
 ```python
 work = Agent("work")
-work.say("and then the photos", wait=False)       # {"queued": id, "chat": "main"}
-work.chat()["live"]                               # the reply while it is written: {text, reasoning, ...} or None
-work.queue()                                      # {held, running, queued: [{id, text, ...}]}
-work.queue_edit(id, "and then the videos"); work.send_now(id); work.queue_remove(id)
-work.stop(hold=True); work.queue_resume()         # stop the turn; the queue waits until it is resumed
-work.compact(instructions="keep the decisions"); work.context()
-work.chats(q="ferry"); work.rename_chat(chat, "Trip"); work.pin_chat(chat); work.archive_chat(chat)
-work.chat_model(chat, "openrouter/some-model", effort="high")
+work.say("and then the photos", wait=False)       # {"chat": "main", "message_id": path}
+work.chat()["records"], work.chat()["live"]       # the messages, and what it does now
+work.stop()
+work.chats(q="ferry"); work.choose_model("openrouter/some-model", effort="high")
+work.behavior_tree(); work.blackboard(); work.memory("ferry")
 work.usage("week"); work.settings(); work.quota(limit=3)
 work.calendar_add("Call Lin", "2026-12-01T15:00"); work.calendar_update(entry, until="2026-12-01T16:00")
 work.calendar_remove(entry); work.calendar_restore()
 Agent.channel_kinds(); work.channel_add("chat", dm="pairing"); work.channels()
-work.skill_sources(); work.skill_source_add("github:OWNER/REPO")
 ```

@@ -3,15 +3,15 @@ import assert from 'node:assert/strict'
 
 globalThis.location = { search: '' }
 const {
-    roomAccess, roomPeople, roomWorkspaces, createRoom, updateRoom, roomTitle, removable, canAdd,
+    roomAccess, roomPeople, createRoom, updateRoom, roomTitle, removable, canAdd,
 } = await import('./room_access.js')
 
 const lobby = {
-    id: 'lounge', membership_mode: 'open_default', members: [], workspace: null, can_manage: true,
+    id: 'lounge', membership_mode: 'open_default', members: [], can_manage: true,
 }
 const blue = {
     id: 'blue', title: 'Blue', membership_mode: 'explicit', members: ['a', 'b'],
-    workspace: 'repo', can_manage: true,
+    can_manage: true,
 }
 const snapshot = {
     rooms: [lobby, blue], room: { id: 'blue' },
@@ -69,11 +69,7 @@ describe('Room-specific access', () => {
         assert.deepEqual(roomPeople({ room: { ...blue, members: null }, members: snapshot.members }), [])
         assert.deepEqual(roomPeople({ ...snapshot, room: { id: 'old' } }), snapshot.members)
     })
-    it('offers connected project IDs, never local paths or the global space', () => {
-        const places = [{ id: 'commons', kind: 'space' }, { id: 'repo', title: 'Project', kind: 'folder', folder: '/local/path' }, { id: 'ssh', kind: 'ssh' }]
-        assert.deepEqual(roomWorkspaces(places).map(w => w.value), ['', 'repo', 'ssh'])
-    })
-    it('will not send a restricted or workspace-bound create to legacy hosts', async () => {
+    it('will not send a restricted create to legacy hosts', async () => {
         const calls = []
         const old = {
             commons: async () => ({ room: { id:'lounge' }, members: [{ id:'b' }] }),
@@ -82,25 +78,24 @@ describe('Room-specific access', () => {
         for (const members of [['a'], [], undefined]) {
             await assert.rejects(createRoom(old, { title:'Blue', members }))
         }
-        await assert.rejects(createRoom(old, { title:'Blue', members:null, workspace:'repo' }))
         assert.deepEqual(calls, [])
         await createRoom(old, { title:'Blue', members:null })
         assert.deepEqual(calls, [['create_room', { room:'Blue', title:'Blue' }]])
     })
-    it('sends selected IDs and workspace together and rejects conflicting room receipts', async () => {
+    it('sends selected IDs and rejects conflicting room receipts', async () => {
         const calls = []
         let result = blue
         const api = {
             commons: async () => ({ room: lobby, rooms: [lobby] }),
             commonsAct: async (...args) => { calls.push(args); return ack(result) },
         }
-        const intent = { title:' Blue ', members:['a', 'b', 'a'], workspace:' repo ' }
+        const intent = { title:' Blue ', members:['a', 'b', 'a'] }
         assert.deepEqual(await createRoom(api, intent), blue)
-        assert.deepEqual(calls, [['create_room', { room:'Blue', title:'Blue', members:['a','b'], workspace:'repo' }]])
-        for (result of [{ ...blue, members:['a','c'] }, { ...blue, membership_mode:'open_default' }, { ...blue, workspace:null }]) {
+        assert.deepEqual(calls, [['create_room', { room:'Blue', title:'Blue', members:['a','b'] }]])
+        for (result of [{ ...blue, members:['a','c'] }, { ...blue, membership_mode:'open_default' }]) {
             await assert.rejects(createRoom(api, intent))
         }
-        assert.equal(calls.length, 4)
+        assert.equal(calls.length, 3)
     })
     it('reads permissions before mutation, writes only this room and checks authoritative state', async () => {
         const calls = []
@@ -112,26 +107,21 @@ describe('Room-specific access', () => {
                 calls.push([action, args])
                 if (action === 'remove_room_member') state = { ...state, members: ['b'] }
                 if (action === 'add_room_member') state = { ...state, members: ['b','a'] }
-                if (action === 'set_room_workspace') state = { ...state, workspace: args.workspace }
                 return { ok:true, data:{ ok:true, room:{ id:'blue' }, ...state } }
             },
         }
         state = { ...blue, can_manage:false }
         await assert.rejects(updateRoom(api, 'blue', 'remove_room_member', 'a'))
         state = lobby
-        await assert.rejects(updateRoom(api, 'blue', 'set_room_workspace', null))
+        await assert.rejects(updateRoom(api, 'blue', 'remove_room_member', 'a'))
         assert.equal(calls.length, 0)
         state = blue
         await assert.rejects(updateRoom(api,'blue','other','a'))
         assert.deepEqual((await updateRoom(api,'blue','remove_room_member','a')).members, ['b'])
         assert.deepEqual((await updateRoom(api,'blue','add_room_member','a')).members, ['b','a'])
-        assert.equal((await updateRoom(api,'blue','set_room_workspace',null)).workspace, null)
-        assert.equal((await updateRoom(api,'blue','set_room_workspace','other')).workspace, 'other')
         assert.deepEqual(calls, [
             ['remove_room_member',{ room:'blue', member_id:'a' }],
             ['add_room_member',{ room:'blue', member_id:'a' }],
-            ['set_room_workspace',{ room:'blue', workspace:null }],
-            ['set_room_workspace',{ room:'blue', workspace:'other' }],
         ])
     })
     it('does not apply optimistic edits after a rejected or misrouted receipt', async () => {
@@ -145,7 +135,7 @@ describe('Room-specific access', () => {
             commons: async () => ({ room:lobby, rooms:[lobby,blue] }),
             commonsAct: async () => ack(blue),
         }
-        await assert.rejects(createRoom(api, { title:'Blue', members:['a','b'], workspace:'repo' }))
+        await assert.rejects(createRoom(api, { title:'Blue', members:['a','b'] }))
     })
     it('names an unnamed room by who is in it, and never like one that exists', () => {
         const people = ['a','b','c','d'].map(id => ({ id, name:id.toUpperCase() }))

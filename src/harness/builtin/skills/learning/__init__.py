@@ -80,12 +80,6 @@ class LibraryApi:
         return (self._given.get("settings") or {}).get("learn") == "on"
 
     def _frozen_reason(self) -> str:
-        ns = getattr(self._session, "namespace", None)
-        if isinstance(ns, dict) and "life" in ns:
-            return (
-                "this resident agent learns through life__learn_skill(...) / life.learn_skill(...), "
-                "not library.propose(...): call life__learn_skill (or life.learn_skill) instead"
-            )
         return "learning is off in this run: the library is frozen"
 
     def propose(self, kind, name, text, test=None, summary="", attachments=None, max_seconds=TEST_SECONDS,

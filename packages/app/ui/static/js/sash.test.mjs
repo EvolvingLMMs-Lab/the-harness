@@ -173,9 +173,9 @@ test('CSS & JS layout primitives enforce single source of truth across views', (
     assert.ok(appJs.includes("sashHtml('side')"))
     assert.equal(settingsJs.includes('back.style.transform'), false)
 
-    // Split workbenches (Behavior Tree + Settings › Rules, Skills, Memory & Learning) share the 'custom' sash & --w-custom variable.
+    // Split workbenches (Settings › Rules, Skills) share the 'custom' sash & --w-custom variable.
     assert.match(css, /\.cu-left\s*\{[^}]*width:\s*var\(--w-custom,\s*280px\)/)
-    for (const rel of ['./customizations.js', './pages/rules.js', './pages/skills.js', './pages/learned.js']) {
+    for (const rel of ['./pages/rules.js', './pages/skills.js']) {
         const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
         const splitCount = (src.match(/class="cu-split(?:\s|")/g) || []).length
         const sashCount = (src.match(/sashHtml\('custom'\)/g) || []).length

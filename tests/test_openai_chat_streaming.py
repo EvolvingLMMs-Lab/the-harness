@@ -59,14 +59,6 @@ class OpenAIChatStreamingTests(unittest.TestCase):
             reloaded = model_list.models(directory)
             self.assertIs(reloaded[0]["stream"], False)
 
-    def test_one_shot_title_config_stays_non_streaming(self):
-        from harness_agent.identity import titles
-
-        role = providers.model_role({"provider": "custom", "model": "local-qwen", "base_url": "http://127.0.0.1:8000/v1"})
-        built = titles.build_title_model_config(role)
-        self.assertIsNotNone(built)
-        self.assertIs(built["stream"], False)
-
     def test_payload_stream_options_injection_and_overrides(self):
         streaming_openai = ChatModel({
             "backend": "openai_chat",

@@ -102,8 +102,8 @@ The episode ends with your process.
 
 ## Agent identities and what is connected
 
-`harness.sdk.Agent` is an agent identity: its chats (say, queue, stop, compact), its
-calendar, usage, settings, channels and skill sources, one to one with the commands
+`harness.sdk.Agent` is an agent identity: its conversation (say, stop, chat), its behavior tree and memory, its
+calendar, usage, settings and channels, one to one with the commands
 ([Agent identities](/docs/use/identities/#in-python)). `harness.sdk.connectors` manages what
 is connected for every identity: MCP servers (`mcp_servers`, `mcp_add`, `mcp_remove`,
 `mcp_enable`, `mcp_test`) and external agents (`agents`, `agent_add`, `agent_remove`,

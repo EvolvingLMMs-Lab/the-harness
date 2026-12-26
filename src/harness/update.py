@@ -184,7 +184,7 @@ def main(arguments=None) -> int:
 
     command, env = python_launch([sys.executable, "-c", "import harness; print(harness.__version__)"])
     after = subprocess.run(command, env=env, capture_output=True, text=True, **hidden_window_kwargs()).stdout.strip() or before
-    print(f"+ the-harness install --update", flush=True)
+    print("+ the-harness install --update", flush=True)
     command, env = python_launch([sys.executable, "-m", "harness", "install", "--update"])
     packages = subprocess.run(command, env=env).returncode
     try:

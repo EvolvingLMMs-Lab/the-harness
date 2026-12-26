@@ -33,3 +33,7 @@ online = "wandb.online"
 
 [channel.messages]
 event = "wandb.run"
+
+# None of these is what somebody said: they are news of what is at their `url`.
+[channel.notifications]
+event = "wandb.run"

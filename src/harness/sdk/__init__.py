@@ -19,7 +19,7 @@ version. Its names, by what they are for:
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
                    pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
                    git_command (the git a package runs by itself in a user's folder),
-                   ProcessTree,
+                   ProcessTree, Utf8Output, other_encoding (the output of a command, in UTF-8),
                    data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
                    ShieldResult, PASS, REJECTED, finite, in_screen, bounded, reject,
@@ -50,7 +50,6 @@ version. Its names, by what they are for:
                    hosts, chat_commands (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
-                   access (per-identity capability access policy SSOT),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
                    SETTINGS_FILE (the user's configuration file),
@@ -252,7 +251,6 @@ _NAMES = {
     # Settings: the user's configuration.
     "data": "harness.paths:data",
     "Settings": "harness.settings:Settings",
-    "access": "harness.access",
     "read": "harness.settings:read",
     "change": "harness.settings:change",
     "check_setting": "harness.settings:check",
@@ -336,6 +334,10 @@ _NAMES = {
     "hydrate_user_env": "harness.core.user_env:hydrate_user_env",
     "refresh_user_path": "harness.core.user_env:refresh_user_path",
     "ssh": "harness.core.ssh",
+    "Utf8Output": "harness.core.output_text:Utf8Output",
+    "other_encoding": "harness.core.output_text:other_encoding",
+    "instructions": "harness.instructions",
+    "workspaces": "harness.workspaces",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
     "hosts": "harness.extensions:hosts",
@@ -359,7 +361,6 @@ _NAMES = {
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",
     "web_search": "harness.runtime.task.search:web_search",
-    "authority": "harness.runtime.safety.authority",
     "run_name": "harness.core.episodes:new_name",
     # Agents: the trace a sub-agent of another harness writes; any trace, read.
     "Trace": "harness.core.trace:Trace",

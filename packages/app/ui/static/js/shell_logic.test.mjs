@@ -5,7 +5,7 @@ import { calendarSources, readCalendars } from './calendar-sources.js'
 
 const roster = [
     { id: 'skip', moved: true }, { id: 'all', name: 'Blue', role: 'Editor', model: 'Claude' },
-    { id: 'second', name: 'Blue', persona: 'Writer', status: 'Away' },
+    { id: 'second', name: 'Blue', role: 'Writer', status: 'Away' },
 ]
 const labels = { all: 'All', me: 'Me', allSub: 'All calendars', meSub: 'Mine' }
 

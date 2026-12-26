@@ -110,7 +110,8 @@ class WandB:
                     key=f"{path}|{state}", chat=chat_of("wandb", project), group=project,
                     text=f"W&B {project}: run {name} {state}", important=state in FAILED,
                     data={"entity": entity, "project": project, "run": run.get("name"), "name": name, "state": state,
-                          "url": f"https://wandb.ai/{entity}/{project}/runs/{run.get('name')}"}))
+                          "url": f"https://wandb.ai/{entity}/{project}/runs/{run.get('name')}",
+                          "sources": [f"https://wandb.ai/{entity}/{project}", f"https://wandb.ai/{entity}"]}))
             # A run that left the project's latest runs never comes back into them, so only the
             # runs shown now are kept: `seen` stays bounded and nothing still shown is forgotten.
             for path in [path for path in runs_seen if path.startswith(prefix) and path not in shown]:

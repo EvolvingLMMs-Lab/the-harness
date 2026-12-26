@@ -3,12 +3,13 @@
 CHOICE, REPLACEABLE: that every object emits a signal, that its strength is determined when it is created and stays, and
 that the signal gets weaker with the distance are rules of the world. How the numbers are computed is not one of
 them. All of that is in this file and in no other: another way to compute them is another file with the same three
-operations and the same number.
+operations and the same two numbers.
 
-    strengths(creations, seed, noted)  the strengths of objects that are being created together in one place
-    received(strength, distance)       what is left of a strength so many steps away
-    listed(places)                     the signals that are received at a location, the strongest first
-    MOST                               no strength is more than this number
+    strengths(creations, seed, others)  the strengths of some objects in one place
+    received(strength, distance)        what is left of a strength so many steps away
+    listed(places)                      the signals that are received at a location, the strongest first
+    MOST                                no strength is more than this number, and so none is received stronger
+    LEAST_RECEIVED                      no signal that is received is weaker than this number
 
 What the rest of the world can rely on: a strength is a number; more is stronger; 0 or less received is not received; a
 stronger signal is not received weaker than another from the same distance, and none is received stronger from farther away.
@@ -16,9 +17,12 @@ It cannot rely on how much a step takes, or on what a strength was computed from
 
 How it is computed now, on a scale from 0 to 100. A strength is `START`, less `LAYER` for each object that contains the new one, less
 `CROWD` times the binary logarithm of 1 + c / `CROWD_SCALE`, and a drawn number between -`DRAW` and +`DRAW`, kept between `LEAST` and
-`MOST`. c is how many objects were created just before in the same place, each counting half after every `CROWD_HALF_LIFE`; those
-created together count for each other. The number is drawn by the seed of the world from the name of the creation, which nobody
-chooses. Each step takes `STEP`.
+`MOST`. c is how many other objects had appeared in the same place when this one did, each counting half after every `CROWD_HALF_LIFE`
+and none any more after `CROWD_COUNTED`; those that appeared at the same time count for each other. The number is drawn by the seed of the
+world from the name of the creation, which nobody chooses. Each step takes `STEP`.
+
+So a strength is computed from when the objects in a place appeared, and from nothing that was written down on the way: whoever computes it
+later, with others there that appeared since, gets the same.
 
 None of the numbers was measured. They keep three relations:
     LEAST > 4 * STEP                                                    every signal is received four steps away
@@ -32,7 +36,8 @@ import hashlib
 import heapq
 import hmac
 import math
-from collections.abc import Iterable, Iterator, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import count
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -45,30 +50,34 @@ LAYER = 6.0
 CROWD = 6.0
 CROWD_SCALE = 8.0
 CROWD_HALF_LIFE = 1800.0  # seconds
+CROWD_COUNTED = 40 * CROWD_HALF_LIFE  # after which one counts for nothing that could be seen in a strength
 DRAW = 3.0
 LEAST = 45.0
 MOST = 100.0
 STEP = 10.0
+DECIMALS = 1  # of every strength, emitted or received
+
+LEAST_RECEIVED = 10.0 ** -DECIMALS
 
 
-def strengths(creations: Sequence[Creation], seed: bytes, noted: Any) -> tuple[list[float], Any]:
-    """The strength of each of some objects that are created together in the same place. `noted` is what this function
-    returned with the strengths the last time objects were created in that place, None the first time; the world
-    keeps it, as JSON, and does not read it. Of a creation at a time that is not known, nothing is noted."""
-    times = [creation.time for creation in creations if creation.time is not None]
-    crowd = 0.0
+def strengths(creations: Sequence[Creation], seed: bytes, others: Callable[[float, float], Mapping[float, int]]) -> list[float]:
+    """The strength of each of some objects in the same place. `others(after, until)` gives how many other objects have appeared in that place at
+    each time after the one and up to the other. Of a creation at a time that is not known it is not known who was there before, and nothing is
+    assumed."""
+    times = Counter(creation.time for creation in creations if creation.time is not None)
     if times:
-        now = max(times)
-        if noted is not None:
-            before, then = noted
-            crowd = before * 2.0 ** (-max(0.0, now - then) / CROWD_HALF_LIFE)
-        noted, crowd = [crowd + len(times), now], crowd + len(times) - 1
-    return [_strength(creation, seed, 0.0 if creation.time is None else crowd) for creation in creations], noted
+        times.update(others(min(times) - CROWD_COUNTED, max(times)))
+    crowds: dict[float | None, float] = {None: 0.0}
+    crowd = last = 0.0
+    for time, many in sorted(times.items()):
+        crowd, last = crowd * 2.0 ** (-(time - last) / CROWD_HALF_LIFE) + many, time
+        crowds[time] = crowd - 1
+    return [_strength(creation, seed, crowds[creation.time]) for creation in creations]
 
 
 def _strength(creation: Creation, seed: bytes, crowd: float) -> float:
     found = START - LAYER * len(creation.containers) - CROWD * math.log2(1 + crowd / CROWD_SCALE) + _drawn(seed, creation.name)
-    return round(min(MOST, max(LEAST, found)), 1)
+    return round(min(MOST, max(LEAST, found)), DECIMALS)
 
 
 def _drawn(seed: bytes, name: str) -> float:
@@ -79,7 +88,7 @@ def _drawn(seed: bytes, name: str) -> float:
 def received(strength: float, distance: int) -> float:
     """The strength that a signal is received with, so many steps from the current location of the object that emits it. 0: it
     is not received."""
-    return max(0.0, round(strength - STEP * distance, 1))
+    return max(0.0, round(strength - STEP * distance, DECIMALS))
 
 
 class Place(Protocol):

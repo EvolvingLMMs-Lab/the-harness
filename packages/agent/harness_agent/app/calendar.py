@@ -6,11 +6,13 @@ is not given again. The programs `create`, `change`, `remove` and `read` of the 
 are steps of these and of what the App hands in, and only the object that needs a step may call it.
 
 An entry itself waits for the clock to reach its time. The program executed then, `come_due`, writes down that the entry
-came due and, if it repeats, waits for the next time.
+came due and, if it repeats, waits for the next time. It also creates an object in the entry, `/App/calendar/<number>/due`, whose signal
+arrives where it is received; one that is there from the time before is removed first. CHOICE, REPLACEABLE.
 
 External events for the calendar: `CREATE`, `CHANGE` and `REMOVE`, a participant did that with an entry. The content is
-what the program of that name is given, except for the entry, which `object` names. The object of each is the entry. The
-calendar sends nothing out.
+what the program of that name is given, except for the entry, which `object` names. The object of each is the entry. `KEPT`, which no
+participant can bring about, has an entry of an earlier world: the content is that of `CREATE`, with its `creator`. The calendar sends nothing
+out.
 """
 
 from __future__ import annotations
@@ -27,12 +29,15 @@ NAME = "calendar"
 CREATE = "create"
 CHANGE = "change"
 REMOVE = "remove"
+KEPT = "kept"
 
 # The states of an entry. One that repeats stays `DUE` from its first time on.
 PLANNED = "planned"
 DUE = "due"
 
 REPEATS = {"daily": 1, "weekly": 7}  # the days from one time to the next
+
+DUE_NOW = "due"  # the name of what an entry contains once it came due
 
 READ = 50  # entries at once, if the reader does not say
 READ_AT_MOST = 100
@@ -61,6 +66,10 @@ def _entry(fields: dict[str, Any], calendar: str) -> dict[str, Any]:
     return _kept(fields) | {"state": PLANNED, "due": None} | having(
         read=(native("calendar.entry.read"), ANYONE), plan=(native("calendar.entry.plan"), only(calendar)),
         come_due=(native("calendar.entry.come_due"), NOBODY))
+
+
+def _due(time: float) -> dict[str, Any]:
+    return {"due": time} | having(read=(native("calendar.entry.due.read"), ANYONE))
 
 
 def _kept(fields: dict[str, Any]) -> dict[str, Any]:
@@ -180,6 +189,9 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     """Take what an external event brought: it is done by the program that every object calls. Gives its kind and the
     entry, of one that was removed the path it had."""
     kind, participant = value["kind"], value["participant"]
+    if kind == KEPT and participant is None:
+        kept = dict(value["content"])
+        return {"kind": kind, "object": me.call(".", CREATE, kept | {"participant": kept.pop("creator")})}
     if kind not in (CREATE, CHANGE, REMOVE):
         raise ValueError(f"nothing of the kind {kind!r} happens to the calendar")
     participant_name(participant)  # it is one
@@ -288,6 +300,15 @@ def _come_due(me: Any, arguments: dict[str, Any]) -> None:
     me.change(own | {"state": DUE, "due": last})
     if following is not None:
         me.wait(CLOCK_EVENT, "come_due", following)
+    if me.path(DUE_NOW) is not None:
+        me.remove(DUE_NOW)
+    me.create(DUE_NOW, _due(last))
+
+
+@takes()
+def _read_due(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
+    """The path of the `entry` that came due, and the time it was `due` at."""
+    return {"entry": me.path(".."), "due": me.content()["due"]}
 
 
 def _awaited(own: dict[str, Any]) -> float | None:
@@ -304,4 +325,5 @@ CALENDAR = Component(NAME, _calendar, "receive", {
     "calendar.entry.read": _read_entry,
     "calendar.entry.plan": _plan,
     "calendar.entry.come_due": _come_due,
-})
+    "calendar.entry.due.read": _read_due,
+}, open=("create", "change", "remove", "read"))

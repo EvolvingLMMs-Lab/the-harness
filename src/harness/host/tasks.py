@@ -21,7 +21,7 @@ import threading
 import time
 import tomllib
 
-from .. import access as access_mod, providers
+from .. import providers
 from ..core import episodes as runs
 from ..space.environment import SpaceEnvironment
 from ..packages import MissingPackage, Packages, RegistryError, activate, addons, describe
@@ -79,12 +79,11 @@ class TaskHost:
         # Brings the chat's browser window to the front (the app package's focus, set by run()).
         self.focus_chat = None
         self._threads = {}
+        self._going = {}  # run: (its conversation, the thread that is over once its workspace is given back)
         # The workspace kind of each conversation started here.
         self._kinds = {}
         # One reclaim at a time: conversations waiting for a workspace pick together.
         self._reclaiming = threading.Lock()
-        self._resident_runs = {}
-        self._resident_runs_lock = threading.Lock()
         self._external_start_lock = threading.Lock()
         from ..services.mcp import Resources
         self._mcp_resources = Resources()
@@ -352,8 +351,7 @@ class TaskHost:
                 "is_default": is_default, "default_updated": default_updated, **self._named(entry)}
 
     def config(self, model=None, kind=None, profile=None, *, choice=None, effort=None, model_options=None,
-               agents=None, environments: bool = True, resident: bool = False, include_mcp: bool = True,
-               access_policy: dict | None = None):
+               agents=None, environments: bool = True, include_mcp: bool = True):
         """The configuration (TaskConfig) of an assistant conversation with the user's model (or
         `model`, another id of the same provider) and settings, in a workspace of `kind`
         (default: the kind a package preselects), of a package's `profile` (profiles()); its endpoint is
@@ -410,36 +408,20 @@ class TaskHost:
         except (ValueError, OSError):
             pass
         path = providers.model_file(choice, self.directory, advanced)
-        policy = access_mod.normalize_access(access_policy) if isinstance(access_policy, dict) else None
         tree = self.conversation_tree(values, kind)
-        skills = self.skills_on(values, kind, profile, agents=agents, environments=environments,
-                                access_policy=policy)
+        skills = self.skills_on(values, kind, profile, agents=agents, environments=environments)
         embodiment = bench_specs()[tree["bench"]].kind
         embodiment_config = tree.setdefault("overrides", {}).setdefault("agent", {}).setdefault(embodiment, {})
         embodiment_config["skills"] = {**embodiment_config.get("skills", {}), "enable": skills["enable"]}
-        if resident:
-            disabled = list(embodiment_config["skills"].get("disable") or ())
-            for legacy_skill in ("learning", "memory"):
-                if legacy_skill not in disabled:
-                    disabled.append(legacy_skill)
-            embodiment_config["skills"]["disable"] = disabled
-            embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), "resident": True}
         # What waits for the user in this conversation (its lock records it; the conversation's
         # confirmation follows it, confirmation_policy).
         # A conversation a user starts is not isolated: its programs run on the machine as the
         # user, under the user's approvals (runtime/safety/permissions.py).
         search_provider = str((values.get("search") or {}).get("provider") or "auto").strip().lower()
-        if policy is not None and not access_mod.allows_capability(policy, "web_search"):
-            search_provider = "off"
         search_runtime = ({"search": None} if search_provider == "off"
                           else {} if "search" in embodiment_config.get("runtime", {})
                           else {"search": {"provider": search_provider}})
-        extra_policy_rt = {}
-        if policy is not None:
-            extra_policy_rt["access"] = policy
-            if not access_mod.allows_capability(policy, "desktop"):
-                extra_policy_rt["physical"] = {"level": "never"}
-        embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), **search_runtime, **extra_policy_rt,
+        embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}), **search_runtime,
                                         "isolation": False,
                                         "approvals": {key: values["approvals"][key] for key in ("ask", "programs", "rules")}}
         # The skills the user installed: the prompt's installed section (runtime/decision/prompts.py).
@@ -457,11 +439,6 @@ class TaskHost:
         embodiment_config["runtime"] = {**embodiment_config.get("runtime", {}),
                                         "instructions": dict(values["instructions"])}
         servers = self.mcp_servers() if include_mcp else {}
-        if policy is not None and servers:
-            servers = {
-                name: info for name, info in servers.items()
-                if access_mod.allows_item(policy, "mcp", name)
-            }
         if servers:
             # The MCP servers a package connects (the app's connectors, through its gateway).
             embodiment_config["skills"]["enable"] = [*embodiment_config["skills"]["enable"], "mcp"]
@@ -512,8 +489,7 @@ class TaskHost:
                 **conversation._learning_progress()}
 
     def skills_on(self, values: dict | None = None, kind: str | None = None, profile: str | None = None, *,
-                  agents: bool | None = None, environments: bool = True,
-                  access_policy: dict | None = None) -> dict:
+                  agents: bool | None = None, environments: bool = True) -> dict:
         """The skills a new conversation enables: checklist unless the user turned it off, chat
         (stay_on_screen), screens (several monitors), the installed ones that are on;
         instructions when an Agent Skill is on; those the workspace's package names for its
@@ -539,7 +515,6 @@ class TaskHost:
             row for row in all_rows
             if "problem" not in row
             and row["name"] not in off
-            and (access_policy is None or access_mod.allows_item(access_policy, "skills", row["name"]))
         ]
         # The app's agent works on this computer: the packages' skills for it.
         from ..bench import bench_spec
@@ -547,26 +522,15 @@ class TaskHost:
         installed = [row["name"] for row in rows if row["format"] == "harness" and row["name"] in loaded
                      and embodiment in row.get("embodiments", ())]
         agent = [row["name"] for row in rows if row["format"] == "agent"]
-        checklist_on = (
-            not {"checklist", "plan"} & off
-            and (access_policy is None or access_mod.allows_item(access_policy, "skills", "checklist"))
-        )
+        checklist_on = not {"checklist", "plan"} & off
         enable = [*(["checklist"] if checklist_on else []), "entries", *installed,
                   *sorted(mine - set(installed)), *(["instructions"] if agent else [])]
-        extra = list(self.workspaces.provider(kind).extra_skills(kind))
-        if access_policy is not None:
-            if not access_mod.allows_capability(access_policy, "browser"):
-                extra = [s for s in extra if s not in access_mod.BROWSER_EXTRA_SKILLS]
-            if not access_mod.allows_capability(access_policy, "desktop"):
-                extra = [s for s in extra if s not in access_mod.DESKTOP_EXTRA_SKILLS]
-        enable += extra
+        enable += list(self.workspaces.provider(kind).extra_skills(kind))
         if environments:
             enable.append("environments")
         enable.append("web")
         if agents is None:
             agents = values["session"]["agents"] == "on"
-        if access_policy is not None and not access_mod.allows_capability(access_policy, "subagents"):
-            agents = False
         if agents and values["limits"]["agent_depth"] > 0:
             enable.append("agents")
         return {"enable": enable, "installed": installed, "agent": agent}
@@ -856,8 +820,8 @@ class TaskHost:
                     raise ValueError(f"{key} must be a finite positive number")
                 if key == "max_model_calls" and type(limit) is not int:
                     raise ValueError("max_model_calls must be an integer")
-                current = getattr(config, key)
-                setattr(config, key, min(limit, current) if current is not None else limit)
+                current = getattr(config, key)  # None and 0: no limit
+                setattr(config, key, min(limit, current) if current else limit)
         unknown = set(runtime or {}) - set(RUN_KEYS)
         if unknown:
             raise ValueError(f"a conversation's own runtime keys are {', '.join(RUN_KEYS)}, not {sorted(unknown)}")
@@ -1045,7 +1009,9 @@ class TaskHost:
                 # screen.json has the times; the trace has ended.
                 recording.stop()
 
-        threading.Thread(target=begin, name=f"start-{name}", daemon=True).start()
+        thread = threading.Thread(target=begin, name=f"start-{name}", daemon=True)
+        self._going = {other: going for other, going in self._going.items() if going[1].is_alive()} | {run: (conversation, thread)}
+        thread.start()
         return run
 
     @staticmethod
@@ -1071,168 +1037,6 @@ class TaskHost:
         if world_model is None:
             raise ValueError("no installed package keeps agent identities: the-harness install agent")
         return world_model(identity)
-
-    def build_conversation(self, server, directory: Path, *, workspace: str = "none", folder=None, ssh=None,
-                           space=None, model_entry=None, reasoning_effort=None, model_options=None,
-                           runtime: dict | None = None, library: dict | None = None,
-                           restore: dict | None = None, chat=None, account=None,
-                           allow_environments: bool = True, allow_agents: bool = True,
-                           authority: str = "owner", mode: str | None = None):
-        """Construct an interactive conversation runner bound to `directory` and its workspace,
-        returning (conversation, prepare_env, release_env) without starting a thread. Used by
-        resident chats so one brain drives the workspace directly without spawning nested
-        /api/tasks. An agent (ACP) that was chosen runs its own turns: the package's
-        `conversation_runner`, with the workspace as tools (agent_tools)."""
-        from .. import model_list
-        from ..extensions import first, hosts
-        from harness.runtime.task.run import TaskRun
-        from harness.runtime.task.environments import Environments
-
-        directory = Path(directory)
-        choice = None
-        if model_entry:
-            choice = next((row for row in self.models() if row["id"] == model_entry and row["enabled"]), None)
-        clean_options = model_list.validate_model_options(choice, model_options) if (choice and model_options) else {}
-        if space and workspace in (None, "auto", "none"):
-            workspace = "space"
-        if ssh and workspace in (None, "auto", "none"):
-            workspace = "ssh"
-        kind, resolved_folder = self.environment(workspace, folder, model_entry=model_entry)
-        request = {**({"folder": resolved_folder} if resolved_folder is not None else {}),
-                   **({"space": space} if space else {}),
-                   **({"ssh": ssh} if ssh else {})}
-        resident = bool((runtime or {}).get("identity"))
-        extra_rt = dict(runtime or {})
-        raw_access = extra_rt.get("access")
-        access_policy = access_mod.normalize_access(raw_access) if isinstance(raw_access, dict) else None
-        if access_policy is not None:
-            extra_rt["access"] = access_policy
-            if not access_mod.allows_environment_kind(access_policy, kind):
-                kind, resolved_folder, request = "none", None, {}
-            if not access_mod.allows_capability(access_policy, "subagents"):
-                allow_agents = False
-        self.workspaces.require_choices(kind, runtime)
-        if kind != "space" and self.workspaces.environment(kind) is None:
-            self.packages.ensure("benches", self.workspaces.bench(kind), log=lambda message: None)
-        is_shared_room = bool(extra_rt.get("shared_room"))
-        restricted = bool(authority == "other" or is_shared_room)
-        config = self.config(None, kind, None, choice=choice, effort=reasoning_effort,
-                             model_options=clean_options or None,
-                             agents=(None if allow_agents else False),
-                             environments=allow_environments,
-                             resident=resident,
-                             include_mcp=not restricted,
-                             access_policy=access_policy)
-        extra_rt.setdefault("purpose", "optional")
-        extra_rt.setdefault("lazy_kernel", True)
-        extra_rt["chat_mode"] = str(mode or "auto")
-        extra_rt["authority"] = str(authority or "owner")
-        config.runtime = {**config.runtime, **extra_rt}
-        if restricted:
-            config.runtime["isolation"] = "auto"
-            config.runtime.pop("mcp", None)
-        if library is not None:
-            from harness.runtime.learning.learner import settings as library_settings
-            library_settings(library)
-            config.runtime = {**config.runtime, "library": dict(library)}
-        if reasoning_effort and reasoning_effort != "default":
-            config.main = {**config.main, "reasoning_effort": reasoning_effort}
-        elif reasoning_effort in ("", "default"):
-            config.main.pop("reasoning_effort", None)
-        options, metadata = self.workspaces.bind(kind, directory, request)
-        lease_key = f"resident/{directory.parent.name}/{directory.name}-{secrets.token_hex(4)}"
-
-        if config.main.get("backend") == "acp":
-            factory = first("conversation_runner")
-            if factory is None:
-                raise ValueError("no installed package runs this agent: the-harness install external-agents")
-            own_folder = kind == "project" and resolved_folder and authority != "other" and not is_shared_room
-            run = factory(config, directory, cwd=Path(resolved_folder) if own_folder else directory / "workspace",
-                          restore=restore, authority=authority, mode=mode)
-            run.account = account
-            run.chat_mode = str(mode or "auto")
-            run.shared_room = is_shared_room
-            run.workspace_kind = kind
-            run.workspace_options = options
-            run.session_metadata = {"workspace": metadata} if metadata else {}
-            if authority == "other" or is_shared_room:
-                return run, (lambda: None), (lambda: None)
-            run.mcp_servers = dict(config.runtime.get("mcp") or {})
-            run.mcp_resources = self._mcp_resources
-            run.mcp_authorize = self.authorize_mcp
-            run.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
-                                    for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
-            if self._has_browser_provider() and (
-                access_policy is None or access_mod.allows_capability(access_policy, "browser")
-            ):
-                browser_dir = Path(directory) / "environments" / "browser"
-                run.browser_acquirer = lambda: self.acquire_environment(server, lease_key, "browser", browser_dir)
-            tools, run.workspace_note = self.agent_tools(
-                server, lease_key, kind, options, runtime=extra_rt, read_only=mode == "plan",
-                approve=lambda request: run.approval_handler(request) if callable(run.approval_handler)
-                else (False, "nobody is there to ask"))
-            run._workspace_tools_handle = tools
-            run.workspace_tools = {tools.namespace: tools.tools()} if tools is not None else {}
-            return run, (lambda: None), (tools.close if tools is not None else lambda: None)
-
-        models = {**self._models, **({"chat": chat} if chat is not None else {})}
-        conversation = TaskRun(config, 0, directory, interactive=True, confirmation="never",
-                               instruction="",
-                               agents=self.sub_agents(server, kind, assistant=True) if allow_agents else None,
-                               restore=restore, **models)
-
-        conversation.account = account
-        conversation.authority = str(authority or "owner")
-        conversation.shared_room = is_shared_room
-        conversation.allow_native_python = not (is_shared_room or authority == "other")
-        conversation.chat_mode = str(mode or "auto")
-        conversation.workspace_kind = kind
-        conversation.workspace_options = options
-        conversation.secret_lookup = self.credentials.secret
-        conversation.library_admission = self.settings.get()["learning"]["admission"]
-        if allow_environments:
-            place = AttachPlace(self, server, run_name=lease_key)
-            place.kind = kind
-            conversation.environments = Environments(conversation, place)
-        conversation.session_metadata = {"workspace": metadata} if metadata else {}
-        if (authority != "other" and not is_shared_room and kind != "browser"
-                and self._has_browser_provider()
-                and (access_policy is None or access_mod.allows_capability(access_policy, "browser"))):
-            browser_dir = Path(directory) / "environments" / "browser"
-            conversation.browser_acquirer = (
-                lambda srv=server, lk=lease_key, bdir=browser_dir:
-                    self.acquire_environment(srv, lk, "browser", bdir)
-            )
-        if not restricted:
-            conversation.mcp_resources = self._mcp_resources
-            conversation.mcp_authorize = self.authorize_mcp
-            conversation.mcp_prepare = next((lambda *args, module=module: module.prepare_mcp(self, *args)
-                                             for _, module in hosts() if hasattr(module, "prepare_mcp")), None)
-
-        def prepare_env():
-            local = self.workspaces.environment(kind, conversation.workspace_options)
-            if local is not None:
-                conversation.env = local
-                return
-            with self._resident_runs_lock:
-                self._resident_runs[lease_key] = conversation
-            worker = self.workspaces.acquire(lease_key, kind, log=lambda message: None,
-                                             evict=lambda runs: self._evict(server, runs, lease_key),
-                                             cancelled=lambda: conversation._closing,
-                                             options=conversation.workspace_options)
-            conversation.config.environment = {**conversation.config.environment, "endpoint": worker.endpoint}
-            conversation.env = SpaceEnvironment.for_worker(
-                worker.endpoint, timeout=600, approval_key=getattr(worker, "approval_key", None),
-                python=worker.python)
-            if worker.python and worker.python != sys.executable:
-                conversation.config.runtime = {**conversation.config.runtime, "python": worker.python}
-
-        def release_env():
-            with self._resident_runs_lock:
-                self._resident_runs.pop(lease_key, None)
-            self.workspaces.release(lease_key)
-
-        return conversation, prepare_env, release_env
 
     def _has_browser_provider(self) -> bool:
         provider_fn = getattr(self.workspaces, "provider", None)
@@ -1331,11 +1135,10 @@ class TaskHost:
         options, metadata = self.workspaces.bind(kind, adapter.directory, place.get("request") or {})
 
         def approve(request):
-            # The rules of every agent (authority): this one does what its user asked for.
+            # The rules of every agent (authority).
             presented = approval.present(request)
             effect, verb = presented["effect"], presented["verb"]
-            verdict, reason = authority.check(level="owner", effect=effect, verb=verb,
-                                              place_kind={"project": "folder"}.get(kind, kind))
+            verdict, reason = authority.check(effect=effect, verb=verb, place_kind=kind)
             mode = "ask" if place.get("asks") else self.settings.get()["approvals"]["mode"]
             verdict, reason = authority.in_mode(verdict, reason, mode=mode, effect=effect, verb=verb)
             # A step its worker holds for the user is theirs to allow (the real mouse and keyboard).
@@ -1504,9 +1307,6 @@ class TaskHost:
             idle = []
             for other in runs:
                 conversation = server.conversations.get(other)
-                if conversation is None:
-                    with self._resident_runs_lock:
-                        conversation = self._resident_runs.get(other)
                 if other == run or conversation is None or conversation.status != "IDLE" or conversation._closing:
                     continue
                 # IDLE before its first turn too, while its workspace starts: only a turn
@@ -1575,7 +1375,13 @@ class TaskHost:
                 })
         return rows
 
-    def close(self):
+    def close(self, timeout=30.0):
+        """End what the host keeps. A conversation that was told to close ends on its own thread (TaskRun.close): that is waited for,
+        until its kernel is gone and its workspace given back, or the pool would be closed before and the worker left to itself."""
+        until = time.monotonic() + timeout
+        for conversation, thread in list(self._going.values()):
+            if conversation._closing:
+                thread.join(max(0.0, until - time.monotonic()))
         if self._workspaces is not None:
             self._workspaces.close()
         from ..extensions import modules
@@ -1600,9 +1406,6 @@ class AttachPlace(Attaching):
                 if workspaces.environment(row["value"]) is None}
 
     def level(self, kind, runtime):
-        access_pol = runtime.get("access") if isinstance(runtime, dict) else None
-        if isinstance(access_pol, dict) and not access_mod.allows_environment_kind(access_pol, kind):
-            return "never", False
         settings = self.app.settings
         values = settings.get()["environments"]
         rule = next((row for row in values["rules"] if row.get("kind") == kind), None)
@@ -1646,8 +1449,6 @@ class AttachPlace(Attaching):
                 "metadata": metadata, "release": lambda: workspaces.release(key)}
 
     def agents(self):
-        from harness.runtime.decision.prompts import assemble_prompt, features_for
-        from ..bench import bench_spec, declares_channels
 
         values = self.app.settings.get()
         return {"mode": values["session"]["agents"], "depth": values["limits"]["agent_depth"],
@@ -1681,36 +1482,21 @@ class PoolPlace(Place):
         self.app, self.server, self.kinds, self.assistant = app, server, tuple(kinds), assistant
 
     def config(self, parent, kind, model):
-        parent_rt = getattr(getattr(parent, "config", None), "runtime", None) or {}
-        parent_access = parent_rt.get("access") if isinstance(parent_rt.get("access"), dict) else None
-        if parent_access is not None and not access_mod.allows_environment_kind(parent_access, kind):
-            raise ValueError(f"workspace kind {kind!r} is disabled by this identity's access policy")
         # The assistant's configuration of another kind (or model) is the app's to build.
         if self.assistant and (kind != parent.workspace_kind or model):
             parent_restricted = bool(
                 getattr(parent, "shared_room", False)
                 or getattr(parent, "authority", "owner") == "other"
             )
-            config = self.app.config(
-                model,
-                kind,
-                include_mcp=not parent_restricted,
-                access_policy=parent_access,
-            )
+            config = self.app.config(model, kind, include_mcp=not parent_restricted)
             # A sub-agent can propose while working. Its parent reflects on the result.
             library = config.runtime.get("library")
             if library:
                 config.runtime = {**config.runtime, "library": {**library, "reflect": False}}
-            if parent_access is not None:
-                config.runtime = {**config.runtime, "access": access_mod.normalize_access(parent_access)}
             return config
         return None
 
     def begin(self, child, kind, cancelled):
-        child_rt = getattr(getattr(child, "config", None), "runtime", None) or {}
-        child_access = child_rt.get("access") if isinstance(child_rt.get("access"), dict) else None
-        if child_access is not None and not access_mod.allows_environment_kind(child_access, kind):
-            raise ValueError(f"workspace kind {kind!r} is disabled by this identity's access policy")
         app = self.app
         app.workspaces.require_choices(kind, child.config.runtime)
         identity = child.identity or {}

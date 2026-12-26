@@ -1,7 +1,6 @@
 """Shared ACP v1 runtime primitives: peer lifecycle, session configuration, and resume negotiation.
 
-Single source of truth consumed by `AcpConversationRun` (a chat's agent) and `AcpSession`
-(a task's agent).
+Single source of truth consumed by `AcpSession` (a task's agent) and a model execution with one tool.
 Standard library only.
 """
 
@@ -103,64 +102,6 @@ def flat_option_values(option: dict | None) -> list[str]:
     return [row["value"] for row in flat_option_rows(option)]
 
 
-def resume_method(capabilities: dict | None) -> str | None:
-    """Standard ACP v1 session resumption method: prefer lightweight `session/resume`,
-    falling back to `session/load`."""
-    caps = capabilities or {}
-    lifecycle = caps.get("sessionCapabilities") or {}
-    if lifecycle.get("resume") is not None:
-        return "session/resume"
-    if caps.get("loadSession") or lifecycle.get("load") is not None:
-        return "session/load"
-    return None
-
-
-def system_prompt_channel(capabilities: dict | None) -> str | None:
-    """Detect whether an ACP adapter supports protocol-native system prompt append.
-
-    Returns:
-    - ``"standard"`` when the adapter advertises standard ACP
-      ``sessionCapabilities.systemPrompt`` (Claude Code, Codex, and future ACP v1/v2 adapters).
-    - ``"antigravity_meta"`` when the adapter advertises
-      ``_meta.antigravity.systemPrompt.append`` (Antigravity / ``agy acp``).
-    - ``None`` otherwise (adapters without protocol-level system prompt support such as
-      Cursor or Gemini CLI).
-    """
-    caps = capabilities if isinstance(capabilities, dict) else {}
-    lifecycle = caps.get("sessionCapabilities")
-    if isinstance(lifecycle, dict) and isinstance(lifecycle.get("systemPrompt"), dict):
-        return "standard"
-    meta = caps.get("_meta")
-    if isinstance(meta, dict):
-        agy = meta.get("antigravity")
-        if isinstance(agy, dict):
-            sp = agy.get("systemPrompt")
-            if isinstance(sp, dict) and sp.get("append"):
-                return "antigravity_meta"
-    return None
-
-
-def system_prompt_session_fields(channel: str | None, text: str) -> tuple[dict, dict]:
-    """Build ``(extra_params, extra_meta)`` for ``session/new`` / ``session/resume`` / ``session/load``
-    using the negotiated protocol-native system prompt channel."""
-    clean = str(text or "").strip()
-    if not clean or not channel:
-        return {}, {}
-    if channel == "standard":
-        return (
-            {
-                "systemPrompt": {
-                    "mode": "append",
-                    "content": [{"type": "text", "text": clean}],
-                }
-            },
-            {},
-        )
-    if channel == "antigravity_meta":
-        return {}, {"antigravity": {"systemPrompt": {"append": clean}}}
-    return {}, {}
-
-
 def merge_session_meta(base: dict | None, extra: dict | None) -> dict:
     """Recursive dict merge for ACP ``_meta`` dicts without mutating inputs."""
     merged: dict = dict(base) if isinstance(base, dict) else {}
@@ -184,34 +125,6 @@ def extract_context_window(options: list[dict] | None) -> int | None:
         return None
     scale = 1_000_000 if match.group(2) == "m" else 1_000
     return int(float(match.group(1)) * scale)
-
-
-def extract_model_and_effort(options: list[dict] | None) -> tuple[str | None, str | None]:
-    """Extract current `(model, thought_level)` values from standard ACP v1 `configOptions`."""
-    opts = [row for row in (options or ()) if isinstance(row, dict)]
-    model_opt = next((row for row in opts if row.get("category") == "model"), None)
-    raw_model = (model_opt or {}).get("currentValue")
-    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
-
-    tl_candidates = [row for row in opts if row.get("category") == "thought_level"]
-    if len(tl_candidates) > 1:
-        tl_opt = next(
-            (
-                row
-                for row in tl_candidates
-                if row.get("type") != "boolean"
-                and not (
-                    len(flat_option_values(row)) == 2
-                    and set(v.lower() for v in flat_option_values(row)) & {"false", "off", "0"}
-                )
-            ),
-            tl_candidates[0],
-        )
-    else:
-        tl_opt = tl_candidates[0] if tl_candidates else None
-    raw_effort = (tl_opt or {}).get("currentValue")
-    effort = raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else None
-    return model, effort
 
 
 def configure_session(
@@ -382,9 +295,13 @@ def _weak(method):
     return call
 
 
+# What an agent is told that asks its user all the same. What it makes of an answer it gives its model as the word of a person.
+NOBODY_ASKED = {"code": -32601, "message": "Not supported: this question has reached no participant"}
+
+
 class SharedAcpPeer:
-    """One lazily started, multi-session ACP v1 peer shared across conversations of the same
-    agent CLI. Each conversation registers its own `sessionId` handler and releases only its
+    """One lazily started, multi-session ACP v1 peer shared across executions of a model by the same
+    agent CLI. Nobody is there to answer a question, and the agent is told so from the start. Each conversation registers its own `sessionId` handler and releases only its
     own session via `session/close` on hibernate without killing the shared process."""
 
     def __init__(self, argv: list[str], environment: dict[str, str] | None = None, auth_method: str | None = None):
@@ -420,7 +337,7 @@ class SharedAcpPeer:
                     "initialize",
                     {
                         "protocolVersion": 1,
-                        "clientCapabilities": client_capabilities(),
+                        "clientCapabilities": client_capabilities(questions=False),
                         "clientInfo": {"name": "the-harness", "version": "1"},
                     },
                 ).result(30)
@@ -514,12 +431,7 @@ class SharedAcpPeer:
             return
 
         if method == "elicitation/create" and identifier is not None:
-            with self._lock:
-                handler = self._handlers.get(sid)
-            if handler is not None and hasattr(handler, "on_acp_elicitation"):
-                handler.on_acp_elicitation(identifier, params)
-                return
-            self.reply(identifier, result={"action": "decline"})
+            self.reply(identifier, error=NOBODY_ASKED)
             return
 
         if method == "$/cancel_request":

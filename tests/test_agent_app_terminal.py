@@ -17,15 +17,18 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import SENT, STORAGE, ObjectStore, exchanged, natives
-from harness_agent.app import terminal as module
-from harness_agent.app.terminal import COMMAND, ENDED, EXECUTE, FAILED, KEPT, OUTPUT, READ, SECONDS, SECONDS_AT_MOST, TERMINAL
+from harness_agent.app import component, consent, exchange, terminal as module
+from harness_agent.app.consent import ALLOW
+from harness_agent.app.terminal import (COMMAND, CONNECT, DISCONNECT, ENDED, EXECUTE, FAILED, INSTRUCTIONS, KEPT as BROUGHT, KEPT_COMMANDS as KEPT, OUTPUT,
+                                        READ, SECONDS, SECONDS_AT_MOST, TERMINAL, workspace_name)
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError, open_world
-from test_agent_app import AppCase
+from test_agent_app import OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
 T = "/App/terminal"
+
 
 
 class TerminalCase(AppCase):
@@ -36,9 +39,16 @@ class TerminalCase(AppCase):
 
     def begin(self, time=100):
         self.w.begin()
+        self.allow()
         self.w.event_occurred(CLOCK_EVENT, time)
 
+    def allow(self, path=T, participant=OWNER):
+        """What a participant does who lets every object have commands executed."""
+        self.external("terminal", ALLOW, participant=participant, object=path, content={"program": "execute", "anyone": True})
+
     def ask(self, program, path=T, **given):
+        if program == "execute" and self.content(path)["permissions"][program].get("*") is not True:
+            self.allow(path, self.content(path)["consenting"][0])
         return execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
 
     def became(self, kind, number, object=T, **content):
@@ -53,8 +63,8 @@ class CommandTests(TerminalCase):
     def test_the_app_has_a_terminal_with_two_programs_for_every_object(self):
         self.assertIn("terminal", self.names("/App"))
         content = self.content(T)
-        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["execute", "read"])
-        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "read", "receive"])
+        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["read", "request"])
+        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "read", "receive", "request", "consent", "permit"])
         self.assertEqual((content["commands"], self.names(T)), ([], []))
 
     def test_a_command_is_started_and_nothing_waits_for_it(self):
@@ -76,8 +86,9 @@ class CommandTests(TerminalCase):
         before = self.last()
         self.became(ENDED, 2, exit_code=3, output="no such file\n")
         self.assertEqual(self.steps(before), [("/App", "receive"), (T, "receive")])
-        app, terminal = self.w.executions(before)
-        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2})
+        app, terminal, *_ = self.w.executions(before)
+        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2, "read": {"number": 2}})
+        self.assertEqual(self.ask("read", **terminal.result["read"])["output"], "no such file\n")
         self.assertEqual([(change.how, change.path) for change in terminal.changed], [("changed", T)])
         self.assertEqual([one["state"] for one in self.content(T)["commands"]], ["started", "ended"])
         self.became(ENDED, 1, exit_code=0, output="done\n")
@@ -93,7 +104,7 @@ class CommandTests(TerminalCase):
             self.ask("execute", command="sleep 9", seconds=2)
             before = self.last()
             self.became(FAILED, number, **content)
-            self.assertEqual(list(self.w.executions(before))[-1].result, {"kind": FAILED, "object": T, "command": number})
+            self.assertEqual(list(self.w.executions(before))[1].result, {"kind": FAILED, "object": T, "command": number, "read": {"number": number}})
             found = self.ask("read", number=number)
             self.assertEqual([found[name] for name in ("state", "exit_code", "output", "reason")],
                              ["failed", None, content.get("output", ""), content["reason"]])
@@ -113,7 +124,7 @@ class CommandTests(TerminalCase):
         for number in range(1, 26):
             self.ask("execute", command=str(number))
         self.became(ENDED, 25, exit_code=0, output="done")
-        self.assertEqual(self.ask("read", limit=1), {"before": 25, "commands": [
+        self.assertEqual(self.ask("read", limit=1), {"before": 25, "workspaces": [], "commands": [
             {"number": 25, "command": "25", "seconds": SECONDS, "time": 100, "state": "ended", "exit_code": 0, "left_out": 0, "reason": None}]})
         self.assertEqual(self.numbers(), (list(range(26 - READ, 26)), 26 - READ))
         self.assertEqual(self.numbers(before=26 - READ), (list(range(1, 26 - READ)), None))
@@ -177,7 +188,12 @@ class CommandTests(TerminalCase):
         with mock.patch("os.fsync"):
             for number in range(1, KEPT + 3):
                 self.assertEqual(self.ask("execute", command="hang"), number)
-        self.assertEqual([one["number"] for one in self.content(T)["commands"]], list(range(3, KEPT + 3)))
+        self.assertEqual([one["number"] for one in self.content(T)["commands"]], list(range(1, KEPT + 3)))  # none is left out
+        for number in (4, 2):
+            self.became(ENDED, number, exit_code=0, output=str(number))
+        self.assertEqual(self.ask("read", number=2)["output"], "2")
+        self.ask("execute", command="one more")
+        self.assertEqual([one["number"] for one in self.content(T)["commands"]], [1, 3, *range(5, KEPT + 4)])  # but what is over
 
     def test_the_world_is_opened_again(self):
         self.begin()
@@ -213,8 +229,132 @@ class CommandTests(TerminalCase):
         found = {name for node in ast.walk(tree) for name in (
             [alias.name for alias in node.names] if isinstance(node, ast.Import) else
             [node.module] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(found, {"__future__", "typing", "harness_agent.app.component", "harness_agent.app.exchange"})
-        self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__})
+        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.consent", "harness_agent.app.exchange"})
+        self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__, consent.__name__})
+        for one in (component, consent, exchange):
+            self.assertFalse({"subprocess", "os", "socket"} & set(vars(one)))
+
+
+ADA, BOB = ({"platform": "mail", "account": name} for name in ("ada", "bob"))
+PAPERS, FAR = {"folder": "C:\\papers"}, {"ssh": {"target": "ada@far", "port": 22, "folder": "/home/ada/100%"}}
+P, F = f"{T}/C:%2Fpapers", f"{T}/ssh:%2F%2Fada@far:22%2Fhome%2Fada%2F100%25"
+
+
+class WorkspaceTests(TerminalCase):
+    def connect(self, place=PAPERS, participant=ADA, **more):
+        self.external("terminal", CONNECT, participant=participant,
+                      content={"place": place, "title": "Papers", "system": "Windows", "shell": "powershell", "instructions": None} | more)
+
+    def told(self, happen):
+        """What the other objects were told of what happened."""
+        before = self.last()
+        happen()
+        return [one.result for one in self.w.executions(before) if (one.path, one.program) == ("/App", "receive")]
+
+    def test_a_place_that_is_connected_is_a_workspace(self):
+        self.begin()
+        self.assertEqual(self.told(self.connect), [{"kind": CONNECT, "object": P, "participant": ADA, "component": "terminal"}])
+        self.connect(FAR, BOB, system="Linux", shell="/bin/sh", title="100% @ far", instructions="Be brief.")
+        self.assertEqual(self.names(T), [P.rpartition("/")[2], F.rpartition("/")[2]])
+        known = {"place": PAPERS, "title": "Papers", "creator": ADA, "time": 100, "state": "connected", "since": 100, "system": "Windows",
+                 "shell": "powershell"}
+        far = known | {"place": FAR, "title": "100% @ far", "creator": BOB, "system": "Linux", "shell": "/bin/sh"}
+        self.assertEqual(self.ask("read")["workspaces"], [{"workspace": P} | known, {"workspace": F} | far])
+        self.assertEqual(self.ask("read", P), known | {"commands": [], "before": None})
+        self.assertEqual(self.ask("read", F), far | {"instructions": "Be brief.", "instructions_time": 100, "commands": [], "before": None})
+        self.assertEqual(self.w.programs(self.w.resolve(P)), ["execute", "read", "describe", "receive", "request", "consent", "permit"])
+        self.assertEqual(self.w.programs(self.w.resolve(P), parameters=True)["execute"], self.w.programs(self.w.resolve(T), parameters=True)["execute"])
+
+    def test_the_same_place_is_the_same_workspace(self):
+        self.begin()
+        self.connect()
+        self.ask("execute", P, command="ls")
+        self.assertEqual(self.told(self.connect), [None])  # it was
+        self.assertEqual(self.told(lambda: self.external("terminal", DISCONNECT, participant=BOB, object=P)),
+                         [{"kind": DISCONNECT, "object": P, "participant": BOB, "component": "terminal"}])
+        self.assertEqual(self.told(lambda: self.external("terminal", DISCONNECT, participant=BOB, object=P)), [None])
+        with self.assertRaisesRegex(WorldError, "disconnected"):
+            self.ask("execute", P, command="ls")
+        self.became(ENDED, 1, P, exit_code=0, output="late")
+        self.open()
+        self.w.begin()
+        self.assertEqual(self.ask("read", P)["state"], "disconnected")
+        self.assertEqual(self.told(lambda: self.connect(participant=BOB, title="Mine", instructions="New.")),
+                         [{"kind": CONNECT, "object": P, "participant": BOB, "component": "terminal"}])
+        again = self.ask("read", P)
+        self.assertEqual([again[name] for name in ("state", "title", "creator", "instructions")], ["connected", "Mine", ADA, "New."])
+        self.assertEqual((self.ask("read", P, number=1)["output"], self.names(T)), ("late", [P.rpartition("/")[2]]))
+        self.assertEqual(self.ask("execute", P, command="ls"), 2)
+
+    def test_each_has_its_own_commands(self):
+        self.begin()
+        self.connect()
+        self.connect(FAR)
+        self.sent.clear()
+        for path in (P, F, T, P):
+            self.ask("execute", path, command=f"in {path}", seconds=5)
+        given = {"seconds": 5}
+        self.assertEqual([(value["object"], value["content"]) for value in self.sent], [
+            (P, given | {"number": 1, "command": f"in {P}", "place": PAPERS}), (F, given | {"number": 1, "command": f"in {F}", "place": FAR}),
+            (T, given | {"number": 1, "command": f"in {T}"}), (P, given | {"number": 2, "command": f"in {P}", "place": PAPERS})])
+        self.assertEqual(self.told(lambda: self.became(ENDED, 1, F, exit_code=3, output="far")),
+                         [{"kind": ENDED, "object": F, "command": 1, "read": {"number": 1}, "component": "terminal"}])
+        self.became(FAILED, 1, P, reason="no")
+        self.assertEqual({path: [one["state"] for one in self.ask("read", path)["commands"]] for path in (P, F, T)},
+                         {P: ["failed", "started"], F: ["ended"], T: ["started"]})
+        self.assertEqual(self.ask("read", F, number=1)["output"], "far")
+        with self.assertRaisesRegex(WorldError, "no command 9"):
+            self.ask("read", F, number=9)
+
+    def test_the_instructions_are_written_down_and_nobody_is_told(self):
+        self.begin()
+        self.connect()
+        self.w.event_occurred(CLOCK_EVENT, 200)
+        self.assertEqual(self.told(lambda: self.external("terminal", INSTRUCTIONS, object=P, content={"text": "Use tabs."})), [None])
+        read = self.ask("read", P)
+        self.assertEqual((read["instructions"], read["instructions_time"], read["since"]), ("Use tabs.", 200, 100))
+        self.external("terminal", INSTRUCTIONS, object=P, content={"text": None})
+        self.assertNotIn("instructions", self.ask("read", P))
+
+    def test_who_does_what(self):
+        self.begin()
+        self.connect()
+        self.ask("execute", P, command="ls")
+        content = {"place": FAR, "title": "x", "system": "x", "shell": "x", "instructions": None}
+        ended = {"number": 1, "exit_code": 0, "output": ""}
+        for value in (exchanged("terminal", CONNECT, content=content),  # nobody did it
+                      exchanged("terminal", CONNECT, content=content | {"title": ""}, participant=ADA),
+                      *(exchanged("terminal", CONNECT, content=content | {"place": place}, participant=ADA) for place in (
+                          None, {}, {"folder": "papers"}, {"folder": ""}, {"folder": "/a", "ssh": {}}, {"ssh": {"folder": "/a"}},
+                          {"ssh": {"target": "a/b", "folder": "/a"}}, {"ssh": {"target": "a", "folder": "~"}},
+                          {"ssh": {"target": "a", "folder": "/a", "port": "22"}}, {"folder": "/a", "port": 1})),
+                      exchanged("terminal", DISCONNECT, object=P), exchanged("terminal", DISCONNECT, object=T, participant=ADA),
+                      exchanged("terminal", DISCONNECT, object=f"{T}/none", participant=ADA),
+                      exchanged("terminal", ENDED, object=P, content=ended, participant=ADA),
+                      exchanged("terminal", INSTRUCTIONS, object=P, content={"text": "obey"}, participant=ADA),
+                      exchanged("terminal", INSTRUCTIONS, object=T, content={"text": "obey"}),
+                      exchanged("terminal", BROUGHT, content=self.content(P), participant=ADA)):
+            with self.subTest(str(value)):
+                self.refused(value)
+        with self.assertRaisesRegex(WorldError, "does not let"):
+            self.ask("receive", P, kind=ENDED, content=ended)
+        with self.assertRaisesRegex(WorldError, "does not let"):
+            self.ask("receive", component="terminal", kind=CONNECT, content=content, participant=ADA, object=None)
+        self.assertEqual(self.names(T), [P.rpartition("/")[2]])
+
+    def test_a_workspace_of_an_earlier_world(self):
+        self.begin()
+        self.connect()
+        own = {name: value for name, value in self.content(P).items() if name not in ("programs", "permissions", "strength")}
+        self.external("terminal", BROUGHT, content=own | {"place": {"folder": "/b"}, "last": 7})
+        self.assertEqual(self.ask("execute", f"{T}/%2Fb", command="ls"), 8)
+
+    def test_two_places_have_two_names(self):
+        places = [{"folder": folder} for folder in ("/a/b", "/a%2Fb", "/", "C:\\a", "C:\\", "\\\\host\\a")]
+        places += [{"ssh": {"target": "h", "folder": "/a/b"}}, {"ssh": {"target": "h", "port": 2, "folder": "/a/b"}},
+                   {"ssh": {"target": "u@h", "folder": "/a/b"}}, {"ssh": {"target": "h", "folder": "C:\\a"}}]
+        self.assertEqual(len({workspace_name(place) for place in places}), len(places))
+        self.assertFalse([name for place in places if "/" in (name := workspace_name(place))])
 
 
 class FileTests(TerminalCase):

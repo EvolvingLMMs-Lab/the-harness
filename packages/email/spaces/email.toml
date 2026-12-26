@@ -31,6 +31,10 @@ choices = [
 [channel.login]
 online = "email.online"
 
-# Replies stay in the local chat. Only email.send_email can contact a recipient.
+# A mail that has only one other person on it is in the private chat with their address, and what is said there is mailed to
+# them. Any other is in the chat of its folder, to which nothing is sent.
 [channel.messages]
 event = "email.message"
+send = "email.send"
+reply = "email.reply"
+private = "private:"

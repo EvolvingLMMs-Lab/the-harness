@@ -18,7 +18,6 @@ for package in ("agent", "app", "external-agents", "workspace"):
 
 from harness.core import ssh, trace  # noqa: E402
 from harness.sdk import git_command, hidden_window_kwargs  # noqa: E402
-from harness_agent.places import places  # noqa: E402
 from harness_app import host as app_host, overview  # noqa: E402
 from harness_external_agents.project import Project  # noqa: E402
 from harness_workspace.worker import _git_snapshot  # noqa: E402
@@ -73,19 +72,16 @@ class GitRepositoryConfigTests(unittest.TestCase):
 
     def app(self, function, **body):
         with mock.patch.object(app_host, "_identity_row", return_value={"id": "default"}), \
-                mock.patch.object(app_host, "_place_ssh", return_value=None), \
+                mock.patch.object(app_host, "_workspace_ssh", return_value=None), \
                 mock.patch.object(app_host, "_life", return_value=None), \
-                mock.patch.object(app_host, "_place_folder", return_value=self.repo):
+                mock.patch.object(app_host, "_workspace_folder", return_value=self.repo):
             return function(SimpleNamespace(), {"identity": "default", **body})
 
     def readers(self):
         return {
-            "app place": lambda: self.app(app_host.place)["diff"],
             "app changes": lambda: self.app(app_host.place_changes)["files"],
             "app overview": lambda: overview._git_info(self.repo)["dirty_count"],
             "workspace": lambda: _git_snapshot(self.repo, dict(os.environ))["dirty"],
-            "agent checkpoint": lambda: places.snapshot_folder(self.repo),
-            "agent place": lambda: places.FolderPlace._git_snapshot(SimpleNamespace(folder=self.repo))["dirty"],
             "external agent": lambda: Project(self.repo, None, "run").diff()["patch"],
             "ssh": lambda: self.client.call("git_changes", {"root": str(self.repo)})["files"],
             "revision": lambda: trace.git_revision(self.repo)["dirty"],

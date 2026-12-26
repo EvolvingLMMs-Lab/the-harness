@@ -8,7 +8,6 @@ import { get, post } from './api.js'
 import { esc, tt } from './i18n.js'
 import { $, dialog, closeDialog, closeMenu, said } from './ui.js'
 import { icon } from './icons.js'
-import { triggerContributionStarPrompt } from './star_prompt.js'
 
 let st = null // the host's answer
 let asked = false // the owner clicked Restart to update, and it has not happened yet
@@ -18,14 +17,11 @@ const readyVersion = () => (st && st.shell && st.shell.phase === 'ready' ? st.sh
 const windows = () => !!(st && st.shell && st.shell.os === 'windows')
 const closesNote = () => tt('应用将短暂关闭并自动重启', 'The app will briefly close and reopen')
 
-const realChat = (app) => (app.isDraft && app.isDraft() ? 'main' : app.chat)
-
 export async function refresh(app) {
-    const got = await get('/api/app/update', { chat: app.view === 'chat' ? realChat(app) : '' })
+    const got = await get('/api/app/update', { chat: app.view === 'chat' ? app.chat : '' })
     if (got) st = got
     else if (asked) { installing(); return schedule(app) } // the host stopped: the shell is installing
     draw(app)
-    if (st && st.contribution_milestone) void triggerContributionStarPrompt(st.contribution_milestone)
     if (asked && st && st.restart && (st.busy || []).length) waiting(app)
     else if (asked) installing()
     if (app.section === 'about') { const box = $('.pg-settings [data-upd-about]'); if (box) box.innerHTML = aboutState() }
@@ -60,7 +56,7 @@ export function menuItem(app) {
 export async function restart(app, interrupt = false) {
     closeMenu()
     const view = app.view === 'calendar' ? 'calendar' : app.section ? `settings:${app.section}` : ''
-    const r = await post('/api/app/update', { action: 'restart', chat: realChat(app), view, interrupt })
+    const r = await post('/api/app/update', { action: 'restart', chat: app.chat, view, interrupt })
     if (!r.ok) return said(r, tt('没有可安装的更新', 'No update is ready'))
     st = r.data; asked = true
     if ((st.busy || []).length && !interrupt) waiting(app)
@@ -148,8 +144,8 @@ function aboutState() {
         + (s.phase === 'ready' && windows() ? `<p class="note">${esc(closesNote())}</p>` : '')
 }
 export async function about(app, setting) {
-    st = (await get('/api/app/update', { chat: realChat(app) })) || st
+    st = (await get('/api/app/update', { chat: app.chat })) || st
     return `<div class="lg">${tt('更新', 'Updates')}</div>`
-        + (st && st.installer === 'desktop' ? setting('app.update') + setting('app.agent_self_update') : '')
+        + (st && st.installer === 'desktop' ? setting('app.update') : '')
         + `<div data-upd-about>${aboutState()}</div>`
 }

@@ -7,26 +7,20 @@ is created, another git remote, an archive in a folder or on a computer reached 
 
     <name>/
       package.toml            [package] name, version, summary; [provides] identity = ["<name>"]
-      identity/<name>/        IDENTITY.md, SOUL.md, avatar.png, reactions.json (no built-in
-                              nodes, no counts), skills/<skill>/ (SKILL.md, program.py, test.py)
-                              and, with --with-memory, USER.md, MEMORY.md and memory/
+      identity/<name>/        IDENTITY.md (the name), avatar.png, and SOUL.md: the text its world began
+                              with (Identity.beginning), if it began with one
       README.md               what it is and the line that adopts it
 
-The private key and credentials never go (agents/.keys/, channels/, places.json, the model
-keys); nor do conversations, the calendar, spending or the learning library's records.
-Before anything is sent the owner sees every text that becomes public; places of this
-computer become names (the home folder becomes ~) and the groups its reactions name
-become placeholders (<group>). A credential found in what would go stops the share.
---card writes a Character Card V3 (PNG or JSON) with only the name and the persona.
+Nothing else goes. Before anything is sent the owner sees every text that becomes public; the home
+folder in it becomes ~. A credential found in what would go stops the share. --card writes a
+Character Card V3 (PNG or JSON) with the name and that text.
 
 Adopting (harness agent adopt SOURCE: such a package by its link, folder or archive, or a
 character card) makes a new identity: a new id, a new key pair and adopted.json saying where
-it came from. Someone else's skills are unknown programs: each goes back to "proposed" and
-its program waits (program.proposed.py) until its own test passes here (test_adopted,
-harness agent adopt --test). Reactions come disabled; the owner enables them one by one.
+it came from. Its world begins with the text. Nothing else that a package of an earlier version holds
+is taken.
 
-Backup (harness agent backup ID) is the whole identity folder, its private key, its memory
-and its channel credentials (channels/, places.json), and with --with-keys the model keys,
+Backup (harness agent backup ID) is the whole identity folder, its private key and its channel credentials (channels/, places.json), and with --with-keys the model keys,
 encrypted with a passphrase. The core and this package use the standard library only, which
 has no authenticated cipher, so a backup uses a well-known construction from its primitives:
 scrypt (hashlib.scrypt; PBKDF2-HMAC-SHA256 where OpenSSL lacks it) derives 64 bytes from the
@@ -41,9 +35,9 @@ account online in one place, so the old computer's connection drops), then retir
 old one (harness agent retire ID): retired.json in its folder stops its life here, and
 opening it here afterwards says it has moved.
 
-Bringing one over (harness agent import openclaw|hermes): persona, memory and skills of an
-OpenClaw workspace or a Hermes profile, never its channel tokens or keys (so one token is
-never used by two agents at once); afterwards it suggests stopping the original agent."""
+Bringing one over (harness agent import openclaw|hermes): the name of an OpenClaw workspace or a Hermes
+profile and who it is, as the text a new world begins with; never its channel tokens or keys (so one token
+is never used by two agents at once); afterwards it suggests stopping the original agent."""
 import base64
 import hashlib
 import hmac
@@ -65,12 +59,10 @@ from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError, read, save
 
 # What a share leaves out, as the preview says it.
-LEFT_OUT = ("private key", "channel credentials (channels/, places.json)", "model keys", "conversations",
-            "calendar", "spending", "learning records")
-# Fields of a reaction that name a group or a chat of a channel: they become placeholders.
-GROUP_FIELDS = ("group", "group_id", "group_name", "chat", "thing", "channel_group")
-# Fields of a reaction that hold a folder of this computer: shared as its last name.
-FOLDER_FIELDS = ("folder", "directory", "path", "cwd", "run")
+LEFT_OUT = ("private key", "channel credentials (channels/, places.json)", "model keys", "the world: conversations, memory, behavior tree, calendar",
+            "spending")
+
+
 # What of an identity's folder a backup leaves out: what only its running process uses.
 NOT_BACKED_UP = (".life.lock", ".identity.lock", ".memory.lock", "life.json", "__pycache__")
 BACKUP_MAGIC = b"HARNESS-AGENT-BACKUP\n"
@@ -142,235 +134,85 @@ def _secrets(identity) -> list:
     return sorted(set(found), key=len, reverse=True)
 
 
-def _known_groups(identity) -> list:
-    """Names and numbers of the groups and channel chats this identity is in."""
-    found = set()
-    channels = identity.directory / "channels"
-    for path in sorted(channels.rglob("*.json")) if channels.is_dir() else ():
-        try:
-            found |= {str(group) for group in (json.loads(_text(path)).get("groups") or {})}
-        except (ValueError, AttributeError):
-            pass
-    for path in (identity.directory / "sessions").glob("*/meta.json") if (identity.directory / "sessions").is_dir() else ():
-        meta = read(path, {})
-        if meta.get("kind") == "place" and meta.get("thing"):
-            thing = str(meta["thing"])
-            found.add(thing)
-            found.add(thing.split(":", 1)[-1])
-            if meta.get("title"):
-                found.add(str(meta["title"]))
-    return sorted((name for name in found if len(name) >= 2), key=len, reverse=True)
-
-
-def _placeholders(value, names: dict, known: list, key=None):
-    """`value` with every group a reaction names as a placeholder (<group>, <group 2>...)."""
-    def placeholder(text):
-        text = str(text)
-        if text.startswith("<") or text in ("main", "*"):
-            return text
-        kind, _, rest = text.partition(":")
-        if rest and kind in ("group", "private"):
-            return f"{kind}:{placeholder(rest)}" if kind == "group" else "private:<person>"
-        if text not in names:
-            names[text] = "<group>" if not names else f"<group {len(names) + 1}>"
-        return names[text]
-
-    if isinstance(value, dict):
-        return {name: _placeholders(item, names, known, name) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_placeholders(item, names, known, key) for item in value]
-    if key in GROUP_FIELDS and isinstance(value, (str, int)) and not isinstance(value, bool):
-        return placeholder(value)
-    if isinstance(value, str):
-        for name in known:
-            if name in value:
-                value = value.replace(name, placeholder(name))
-    return value
-
-
-def _scrubbed(value, places, key=None):
-    """`value` without this computer's places: a folder field becomes its last name, the
-    home folder inside any text ~ (as harness share does)."""
-    from harness.sdk import scrub_library_value
-
-    if isinstance(value, dict):
-        return {name: _scrubbed(item, places, name) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_scrubbed(item, places, key) for item in value]
-    if isinstance(value, str) and key in FOLDER_FIELDS and (os.path.isabs(value) or re.match(r"^[A-Za-z]:[\\/]", value)):
-        return re.split(r"[\\/]", value.rstrip("\\/"))[-1]
-    return scrub_library_value(value, places, key)
-
-
-def skills_of(identity) -> dict:
-    """Its skills as they travel: {name: {file: bytes}}, the SKILL.md folders (skills/<name>/)
-    with the current program and test of a learned one from its learning library; archived,
-    failed and waiting ones stay."""
-    from harness.sdk import Library
-    from harness_agent.memory.learning import skill_md
-
-    found = {}
-    root = identity.directory / "skills"
-    for folder in sorted(root.iterdir()) if root.is_dir() else ():
-        if not (folder / "SKILL.md").is_file():
-            continue
-        files = {}
-        for path in sorted(folder.rglob("*")):
-            relative = path.relative_to(folder).as_posix()
-            if path.is_file() and relative not in ("origin.json", "program.proposed.py") and "__pycache__" not in relative:
-                files[relative] = path.read_bytes()
-        found[folder.name] = files
-    library = identity.library
-    if (library / "skills").is_dir():
-        index = Library(library).index()
-        for path in sorted((library / "skills").glob("*.py")):
-            row = index.get(f"skills/{path.name}") or {}
-            if row.get("forgotten") or row.get("removed") or row.get("evidence") == "failed":
-                continue
-            files = found.setdefault(path.stem, {})
-            files["program.py"] = path.read_bytes()
-            test = library / "tests" / path.name
-            if test.is_file():
-                files["test.py"] = test.read_bytes()
-            if "SKILL.md" not in files:
-                files["SKILL.md"] = skill_md(path.stem, row.get("summary") or path.stem, "").encode("utf-8")
-    return found
-
-
-def collect(identity, *, with_memory=False) -> dict:
-    """What a share of `identity` holds: {"files": {path in identity/<name>/: bytes},
-    "replaced": {group: placeholder}, "skills", "reactions", "memory": bool}. Local places
-    become names and groups placeholders; a credential among it raises ValueError."""
-    places = _places()
-    files = {}
-
-    def text(relative, value):
-        for place in places:
-            value = value.replace(place, "~")
-        files[relative] = value.encode("utf-8")
-
-    for name in ("IDENTITY.md", "SOUL.md") + (("USER.md", "MEMORY.md") if with_memory else ()):
-        path = identity.directory / name
-        if path.is_file():
-            text(name, _text(path))
+def collect(identity) -> dict[str, bytes]:
+    """What a share of `identity` holds, by its paths in identity/<name>/. A credential among it raises ValueError."""
+    text = identity.beginning() or ""
+    for place in _places():
+        text = text.replace(place, "~")
+    files = {"IDENTITY.md": state.identity_md(identity.name).encode("utf-8")} | ({"SOUL.md": f"{text}\n".encode("utf-8")} if text else {})
     if (identity.directory / "avatar.png").is_file():
         files["avatar.png"] = (identity.directory / "avatar.png").read_bytes()
-    if with_memory and (identity.directory / "memory").is_dir():
-        for path in sorted((identity.directory / "memory").glob("*.md")):
-            text(f"memory/{path.name}", _text(path))
-    skills = skills_of(identity)
-    for name, parts in skills.items():
-        for relative, raw in parts.items():
-            try:
-                text(f"skills/{name}/{relative}", raw.decode("utf-8"))
-            except UnicodeDecodeError:
-                files[f"skills/{name}/{relative}"] = raw
-    from harness_agent.tree.reactions import FORMAT as TREE_FORMAT, Tree
-    from harness_agent.tree.tree_git import SEED_NODE_NAMES
-    live_tree = Tree(identity)
-    nodes = [
-        node for node in live_tree.data.get("nodes", [])
-        if node.get("name") not in SEED_NODE_NAMES and node.get("invariant") != "hard"
-    ]
-    replaced = {}
-    known = _known_groups(identity)
-    shared = [_placeholders(_scrubbed({key: node.get(key) for key in ("name", "about", "kind", "policy", "decorator", "when", "do", "parent", "under", "order")
-                                       if key in node}, places), replaced, known)
-              for node in nodes]
-    if shared:
-        text("reactions.json", json.dumps({"format": TREE_FORMAT, "nodes": shared}, ensure_ascii=False, indent=2) + "\n")
-    secrets = _secrets(identity)
-    for relative, raw in files.items():
-        for secret in secrets:
+    for secret in _secrets(identity):
+        for relative, raw in files.items():
             if secret.encode("utf-8") in raw:
                 raise ValueError(f"{relative} holds a credential of this computer: take it out before sharing")
-    return {"files": files, "replaced": replaced, "skills": sorted(skills), "reactions": [n["name"] for n in shared],
-            "memory": with_memory}
+    return files
 
 
-def preview_of(name, found) -> dict:
-    """Every piece of text that becomes public ({file, text}), the other files by name, and
-    what stays here."""
+def preview_of(name, files) -> dict:
+    """Every piece of text that becomes public ({file, text}), the other files by name, and what stays here."""
     texts, other = [], []
-    for relative, raw in sorted(found["files"].items()):
+    for relative, raw in sorted(files.items()):
         try:
             texts.append({"file": f"identity/{name}/{relative}", "text": raw.decode("utf-8")})
         except UnicodeDecodeError:
             other.append(f"identity/{name}/{relative}")
-    return {"texts": texts, "other_files": other, "skills": found["skills"], "reactions": found["reactions"],
-            "replaced": {placeholder: "a group" for placeholder in found["replaced"].values()},
-            "left_out": (() if found["memory"] else ("memory", "USER.md")) + LEFT_OUT}
+    return {"texts": texts, "other_files": other, "left_out": LEFT_OUT}
 
 
-def write_package(identity, folder, *, name, version, found, source) -> dict:
-    """The package of `found` (collect()) in `folder`: package.toml, identity/<name>/ and a README."""
+def write_package(identity, folder, *, name, version, files, source) -> dict:
+    """The package of `files` (collect()) in `folder`: package.toml, identity/<name>/ and a README."""
     from harness.sdk import load_package_manifest, toml_dumps
 
     folder = Path(folder)
     target = folder / "identity" / name
-    from harness_agent.memory.state import rmtree_force
-    rmtree_force(target, ignore_errors=True)
-    for relative, raw in found["files"].items():
+    state.rmtree_force(target, ignore_errors=True)
+    for relative, raw in files.items():
         path = target / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
-    def count(number, word):
-        return f"{number} {word}" + ("" if number == 1 else "s")
-
-    summary = (f"An agent identity, {identity.name}: persona, {count(len(found['skills']), 'skill')}, "
-               f"{count(len(found['reactions']), 'reaction')}")
-    manifest = {"package": {"name": name, "version": version, "summary": summary},
-                "provides": {"identity": [name]}}
+    summary = f"An agent identity, {identity.name}"
+    manifest = {"package": {"name": name, "version": version, "summary": summary}, "provides": {"identity": [name]}}
     (folder / "package.toml").write_text(toml_dumps(manifest), encoding="utf-8", newline="\n")
     adopt = f"the-harness agent adopt {source}"
     readme = folder / "README.md"
     if not readme.is_file() or "<!-- written by harness agent share -->" in _text(readme):
         readme.write_text("\n".join([
-            "<!-- written by harness agent share -->", f"# {identity.name}", "", summary + ".", "",
+            "<!-- written by harness agent share -->", f"# {identity.name}", "",
             "An identity of a [The Harness](https://harness.lmms-lab.com) agent. Adopting it gives you a new identity "
-            "with its own key: its skills start as proposed and run only after their own tests pass on your "
-            "computer, and its reactions start disabled.", "", "```sh", adopt, "```", ""]), encoding="utf-8",
-            newline="\n")
+            "with its own key.", "", "```sh", adopt, "```", ""]), encoding="utf-8", newline="\n")
     load_package_manifest(folder)
     return {"summary": summary, "install": adopt}
 
 
-def share(identity, where, *, name=None, version=None, with_memory=False, public=False, url="", confirm=None,
-          log=print) -> dict:
+def share_card(identity, path, *, confirm=None) -> dict:
+    """A Character Card V3 at `path` (.png: inside its avatar; .json) with its name and the text its world began with, after
+    `confirm(preview)`."""
+    files = collect(identity)
+    text = files.get("SOUL.md", b"").decode("utf-8")
+    preview = {"identity": identity.id, "destination": str(path),
+               "texts": [{"file": "name", "text": identity.name}, *([{"file": "description", "text": text}] if text else [])],
+               "other_files": ["avatar.png"] if str(path).lower().endswith(".png") else [], "left_out": LEFT_OUT}
+    if confirm is None or not confirm(preview):
+        return {**preview, "needs_consent": True}
+    written = cards.write(path, name=identity.name, soul_text=text, avatar=identity.directory / "avatar.png")
+    return {**preview, "sent": str(Path(written).resolve())}
+
+
+def share(identity, where, *, name=None, version=None, public=False, url="", confirm=None, log=print) -> dict:
     """Send `identity` as a package to `where` (as harness share sends a library), after
     `confirm(preview)` said yes; a GitHub repository it creates is private unless `public`.
     Without confirm, or when it says no, nothing is sent ({"needs_consent": True, ...})."""
     from harness.sdk import library_package_name, send_library
 
     name = library_package_name(name or identity.id)
-    found = collect(identity, with_memory=with_memory)
+    files = collect(identity)
 
     def write(folder, version, source):
-        written = write_package(identity, folder, name=name, version=version, found=found, source=source)
-        return {"identity": identity.id, **preview_of(name, found), **written}
+        written = write_package(identity, folder, name=name, version=version, files=files, source=source)
+        return {"identity": identity.id, **preview_of(name, files), **written}
 
     return send_library(where, name, write, version=version, private=not public, url=url, confirm=confirm, log=log)
-
-
-def share_card(identity, path, *, confirm=None) -> dict:
-    """A Character Card V3 at `path` (.png: inside its avatar; .json) with only its name and
-    persona, after `confirm(preview)`."""
-    soul = _text(identity.directory / "SOUL.md") if (identity.directory / "SOUL.md").is_file() else ""
-    for place in _places():
-        soul = soul.replace(place, "~")
-    persona = cards.persona(soul)
-    preview = {"identity": identity.id, "destination": str(path),
-               "texts": [{"file": "name", "text": identity.name},
-                         *({"file": key, "text": value} for key, value in persona.items() if value)],
-               "other_files": ["avatar.png"] if str(path).lower().endswith(".png") else [],
-               "left_out": ("skills", "reactions", "memory", "USER.md") + LEFT_OUT}
-    for secret in _secrets(identity):
-        if any(secret in row["text"] for row in preview["texts"]):
-            raise ValueError("the persona holds a credential of this computer: take it out before sharing")
-    if confirm is None or not confirm(preview):
-        return {**preview, "needs_consent": True}
-    written = cards.write(path, name=identity.name, soul_text=soul, avatar=identity.directory / "avatar.png")
-    return {**preview, "sent": str(Path(written).resolve())}
 
 
 # -- adopting ----------------------------------------------------------------------------
@@ -400,24 +242,24 @@ def _identity_folder(folder: Path) -> Path:
     return found[0]
 
 
+def _told(identity, note: dict) -> dict:
+    save(identity.directory / "adopted.json", note)
+    return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint, "from": note["from"]}
+
+
 def adopt(source, *, id=None, root=None, log=print) -> dict:
-    """A new identity from someone else's: a package of harness agent share (its link,
-    folder or archive) or a character card. It gets a new id, a new key pair and
-    adopted.json (where it came from); its skills are proposed with their programs waiting
-    for their own tests, its reactions disabled, the other owner's USER.md left behind."""
+    """A new identity from someone else's: a package of harness agent share (its link, folder or archive) or a character card. It gets a new
+    id, a new key pair and adopted.json (where it came from), with the name, the avatar and the text of the other."""
     from harness.sdk import load_package_manifest, package_sources
-    from harness_agent.tree.reactions import Tree
 
     text = str(source).strip()
     local = Path(os.path.expanduser(text))
     note = {"from": text, "time": time.time()}
     if _is_card(local):
         card = cards.read(local)
-        identity = state.create(_free_id(id or card["name"], root), card=local, root=root)
-        note.update(kind="character card", name=card["name"])
-        save(identity.directory / "adopted.json", note)
-        return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint, "skills": [],
-                "reactions": [], "from": text}
+        identity = state.create(_free_id(id or card["name"], root), display=card["name"], text=cards.soul(card), root=root,
+                                avatar_bytes=None if card["avatar"] is None else Path(card["avatar"]).read_bytes())
+        return _told(identity, note | {"kind": "character card", "name": card["name"]})
     github = re.match(r"^github:([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?(?:#(.*))?$", text)
     spec = f"git:github.com/{github.group(1)}/{github.group(2)}" + (f"#{github.group(3)}" if github.group(3) else "") \
         if github else text
@@ -433,142 +275,10 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
                 except ValueError:
                     pass
                 break
-        identity = state.create(_free_id(id or folder.name, root), root=root)
-        for name in ("IDENTITY.md", "SOUL.md", "avatar.png"):
-            if (folder / name).is_file():
-                shutil.copyfile(folder / name, identity.directory / name)
-        memory = 0
-        if (folder / "memory").is_dir():
-            for path in sorted((folder / "memory").glob("*.md")):
-                shutil.copyfile(path, identity.directory / "memory" / path.name)
-                memory += 1
-            identity._index(identity._entries())
-        skills = []
-        for skill in sorted((folder / "skills").iterdir()) if (folder / "skills").is_dir() else ():
-            if not (skill / "SKILL.md").is_file():
-                continue
-            name = re.sub(r"[^a-z0-9_]+", "_", skill.name.lower()).strip("_")[:60] or "skill"
-            target = identity.directory / "skills" / name
-            shutil.copytree(skill, target, dirs_exist_ok=True)
-            (target / "origin.json").unlink(missing_ok=True)
-            waits = (target / "program.py").is_file()
-            if waits:
-                os.replace(target / "program.py", target / "program.proposed.py")
-            save(target / "origin.json", {"source": "adopted", "from": text, "time": time.time(), "evidence": "proposed",
-                                          **({"waits": "its own test here (the-harness agent adopt --test)"} if waits else {})})
-            skills.append(name)
-        tree, reactions, skipped = Tree(identity), [], []
-        nodes = [node for node in (read(folder / "reactions.json", {}) or {}).get("nodes", [])
-                 if isinstance(node, dict) and node.get("source") != "builtin"]
-        for _ in range(len(nodes) + 1):  # a node after the node it hangs under
-            waiting = []
-            for node in nodes:
-                parent_ref = node.get("parent") if node.get("parent") is not None else node.get("under")
-                if parent_ref is not None and tree.node(parent_ref) is None and \
-                        any(other.get("name") == parent_ref for other in nodes):
-                    waiting.append(node)
-                    continue
-                try:
-                    tree.add(str(node.get("name") or ""), node.get("when"), node.get("do"), parent=parent_ref,
-                             about=str(node.get("about") or ""),
-                             kind=node.get("kind"), policy=node.get("policy"), decorator=node.get("decorator"),
-                             authority="owner" if node.get("source") == "owner" else "own", evidence="proposed",
-                             origin={"adopted": text})
-                    tree.enable(node["name"], False)
-                    reactions.append(node["name"])
-                except (ValueError, TypeError, KeyError) as error:
-                    skipped.append({"reaction": node.get("name"), "why": str(error)})
-            if len(waiting) == len(nodes):
-                skipped += [{"reaction": node.get("name"), "why": "the node it hangs under is not there"}
-                            for node in waiting]
-                break
-            nodes = waiting
-            if not nodes:
-                break
-        note.update(kind="package", origin=origin, **package, skills=skills, reactions=reactions,
-                    **({"memory_entries": memory} if memory else {}), **({"skipped": skipped} if skipped else {}))
-        save(identity.directory / "adopted.json", note)
-    return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint, "skills": skills,
-            "reactions": reactions, "skipped": skipped, "from": text}
-
-
-def test_adopted(identity, names=None) -> list:
-    """Run the own test of each adopted skill whose program waits (or of `names`): passed,
-    its program is used and it is "own test passed"; failed or without a test, it stays
-    proposed and its program is not used.
-
-    For global skills (`$HARNESS_DATA/skills/<name>`), approval is recorded per identity by
-    SHA-256 in `<identity>/global-skill-approvals.json` without modifying the shared global
-    folder, so one identity's test never activates executable code for other identities."""
-    from harness.sdk import Learner, Settings, access as access_mod, candidate, data as harness_data
-    from harness_agent.memory.learning import parse_skill_md, run_test
-    from harness_agent.memory.sources import (
-        global_skill_approval,
-        global_skills_root,
-        program_sha256,
-        record_global_skill_approval,
-    )
-
-    results = []
-    seen: set[str] = set()
-    candidates: list[tuple[Path, bool]] = []
-    root = identity.directory / "skills"
-    if root.is_dir():
-        for folder in sorted(root.iterdir()):
-            if folder.is_dir() and not folder.name.startswith("."):
-                seen.add(folder.name)
-                candidates.append((folder, False))
-    g_root = global_skills_root()
-    if g_root.is_dir():
-        try:
-            off = set((Settings(harness_data()).get().get("skills") or {}).get("off") or ())
-        except Exception:
-            off = set()
-        policy = identity.access_policy() if hasattr(identity, "access_policy") else None
-        for folder in sorted(g_root.iterdir()):
-            if not folder.is_dir() or folder.is_symlink() or folder.name.startswith("."):
-                continue
-            if folder.name in seen or folder.name in off:
-                continue
-            if policy is not None and not access_mod.allows_item(policy, "skills", folder.name):
-                continue
-            candidates.append((folder, True))
-
-    for folder, is_global in candidates:
-        program = folder / "program.proposed.py"
-        if not program.is_file() or program.is_symlink() or (names and folder.name not in names):
-            continue
-        if is_global and global_skill_approval(identity, folder.name, folder) is not None:
-            continue
-        origin = read(folder / "origin.json", {}, recover=True)
-        if not (folder / "test.py").is_file():
-            results.append({"skill": folder.name, "ok": False, "evidence": "proposed", "why": "it has no test"})
-            continue
-        code, test = _text(program), _text(folder / "test.py")
-        ran = run_test(code, test)
-        if not ran["ok"]:
-            if not is_global:
-                save(folder / "origin.json", {**origin, "tested": time.time(), "test": "failed"})
-            results.append({"skill": folder.name, "ok": False, "evidence": "proposed", "output": ran["output"][-500:]})
-            continue
-        if is_global:
-            record_global_skill_approval(identity, folder.name, program_sha256(program), evidence="own_test")
-            results.append({"skill": folder.name, "ok": True, "evidence": "own_test",
-                            "scope": "global", "identity": identity.id})
-            continue
-        os.replace(program, folder / "program.py")
-        try:
-            summary = parse_skill_md(_text(folder / "SKILL.md"))["description"]
-            item = candidate("skill", folder.name, code, test, summary=summary[:300], source="passive", origin="hand")
-            Learner(identity.library, {"path": str(identity.library), "learn": "on"}, create=True).admit(
-                item, "provisional", test_run={"ok": True, "method": "own_test", "output": ran["output"][-500:]},
-                why="adopted; its own test passed here")
-        except ValueError:
-            pass  # a program the learning library does not take: used from its folder
-        save(folder / "origin.json", {**{k: v for k, v in origin.items() if k != "waits"}, "evidence": "own_test",
-                                      "tested": time.time(), "test": "passed"})
-        results.append({"skill": folder.name, "ok": True, "evidence": "own_test"})
-    return results
+        soul, avatar = folder / "SOUL.md", folder / "avatar.png"
+        identity = state.create(_free_id(id or folder.name, root), display=state.display_name(folder), root=root,
+                                text=_strip(_text(soul)) if soul.is_file() else None, avatar_bytes=avatar.read_bytes() if avatar.is_file() else None)
+        return _told(identity, note | {"kind": "package", "origin": origin, **package})
 
 
 # -- backup and moving -------------------------------------------------------------------
@@ -650,6 +360,19 @@ def _model_keys() -> dict:
         return {}
 
 
+def _database(file: Path) -> bytes:
+    """The content of a database, with what is only in the files beside it so far."""
+    with tempfile.TemporaryDirectory(prefix="harness-db-backup-") as temporary:
+        copy = Path(temporary) / file.name
+        source, target = sqlite3.connect(f"{file.as_uri()}?mode=ro", uri=True, timeout=30.0), sqlite3.connect(str(copy))
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+        return copy.read_bytes()
+
+
 def _world_files(folder: Path) -> dict[str, bytes]:
     """The files of the world in `folder` as they are between two of its changes, by their paths in it.
 
@@ -659,37 +382,29 @@ def _world_files(folder: Path) -> dict[str, bytes]:
     no backup."""
     databases = [folder / "world.db", *sorted(file for file in folder.glob("*.db") if file.name != "world.db")]
     held, files = [], {}
-    with tempfile.TemporaryDirectory(prefix="harness-db-backup-") as temporary:
-        try:
-            for file in databases:
-                if not file.is_file():
-                    continue
-                holding = sqlite3.connect(str(file), timeout=30.0, isolation_level=None)
-                held.append(holding)
-                try:
-                    holding.execute("BEGIN IMMEDIATE")
-                except sqlite3.OperationalError:  # it is in use for too long
-                    raise
-                except sqlite3.DatabaseError:
-                    files[file.name] = file.read_bytes()
-            for file in databases:
-                if file.name in files or not file.is_file():
-                    continue
-                copy = Path(temporary) / file.name
-                source, target = sqlite3.connect(str(file), timeout=30.0), sqlite3.connect(str(copy))
-                try:
-                    source.backup(target)
-                finally:
-                    target.close()
-                    source.close()
-                files[file.name] = copy.read_bytes()
-            for file in sorted(folder.rglob("*")):
-                name = file.relative_to(folder).as_posix()
-                if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal")):
-                    files[name] = file.read_bytes()
-        finally:
-            for holding in reversed(held):
-                holding.close()  # and with it goes what it holds
+    try:
+        for file in databases:
+            if not file.is_file():
+                continue
+            holding = sqlite3.connect(str(file), timeout=30.0, isolation_level=None)
+            held.append(holding)
+            try:
+                holding.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:  # it is in use for too long
+                raise
+            except sqlite3.DatabaseError:
+                files[file.name] = file.read_bytes()
+        for file in databases:
+            if file.name in files or not file.is_file():
+                continue
+            files[file.name] = _database(file)
+        for file in sorted(folder.rglob("*")):
+            name = file.relative_to(folder).as_posix()
+            if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal")):
+                files[name] = file.read_bytes()
+    finally:
+        for holding in reversed(held):
+            holding.close()  # and with it goes what it holds
     return files
 
 
@@ -723,18 +438,9 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
         for rel, payload in _world_files(identity.directory / "world").items():
             add("identity/world/" + rel, payload)
             count += 1
-        if (sessions_dir / "chats.db").is_file():
-            from harness_agent.places.chats import Chats
-
-            with tempfile.TemporaryDirectory(prefix="harness-db-backup-") as db_tmp:
-                snap = Path(db_tmp) / "chats.db"
-                chats = Chats(identity)
-                try:
-                    if chats.backup_db(snap):
-                        add("identity/sessions/chats.db", snap.read_bytes())
-                        count += 1
-                finally:
-                    chats.close()
+        if (old := sessions_dir / "chats.db").is_file():  # the conversations of earlier versions
+            add("identity/sessions/chats.db", _database(old))
+            count += 1
         key = identity.root / ".keys" / f"{identity.id}.json"
         if key.is_file():
             add("key.json", key.read_bytes())
@@ -897,91 +603,25 @@ def _strip(text: str) -> str:
     return re.sub(r"^\s*# [^\n]*\n", "", text.strip() + "\n", count=1).strip()
 
 
-def _pieces(text: str) -> list:
-    """Memory text as entries: Hermes separates entries with a line of §; otherwise each
-    paragraph or top-level bullet is one; each at most state.ENTRY_CHARS."""
-    text = _strip(text)
-    if re.search(r"(?m)^\s*§\s*$", text):
-        parts = re.split(r"(?m)^\s*§\s*$", text)
-    else:
-        parts = re.split(r"\n\s*\n|\n(?=[-*] )", text)
-    out = []
-    for part in (p.strip() for p in parts):
-        while part:
-            out.append(part[:state.ENTRY_CHARS])
-            part = part[state.ENTRY_CHARS:].strip()
-    return [part for part in out if not re.fullmatch(r"#+ [^\n]*", part)]  # a heading alone is no entry
-
-
 def import_from(kind, folder=None, *, id=None, root=None) -> dict:
-    """A new identity from an OpenClaw workspace or a Hermes profile (`folder`, else where it
-    keeps it): persona (SOUL.md, IDENTITY.md's name; OpenClaw's AGENTS.md as instructions),
-    USER.md, memory (MEMORY.md and OpenClaw's memory/ days, Hermes's memories/) and skills
-    (SKILL.md folders, as proposed). Never its configuration, .env, auth.json, credentials/ or
-    platform state: no channel token or key comes along."""
+    """A new identity from an OpenClaw workspace or a Hermes profile (`folder`, else where it keeps it): its name, and as the text its world
+    begins with SOUL.md and OpenClaw's AGENTS.md. Nothing else is read there but where the name is."""
     folder = Path(folder).expanduser() if folder else home_of(kind)
     if not folder.is_dir():
         raise ValueError(f"no {kind} agent at {folder}")
+    display, texts = None, [_strip(_text(folder / "SOUL.md"))] if (folder / "SOUL.md").is_file() else []
     if kind == "openclaw":
-        soul_path, user_path, memory_path = folder / "SOUL.md", folder / "USER.md", folder / "MEMORY.md"
-        days = sorted((folder / "memory").glob("*.md")) if (folder / "memory").is_dir() else []
-        skills = sorted(path.parent for path in folder.glob("skills/*/SKILL.md"))
-        display = state.display_name(folder) if (folder / "IDENTITY.md").is_file() else None
-        display = None if display == folder.name else display
-        extra = _strip(_text(folder / "AGENTS.md")) if (folder / "AGENTS.md").is_file() else ""
-    elif kind == "hermes":
-        soul_path, user_path = folder / "SOUL.md", folder / "memories" / "USER.md"
-        memory_path, days = folder / "memories" / "MEMORY.md", []
-        skills = sorted(path.parent for path in folder.glob("skills/**/SKILL.md"))
-        display, extra = None, ""
-        if (folder / "profile.yaml").is_file():
-            found = re.search(r"(?m)^display_name:\s*[\"']?(.+?)[\"']?\s*$", _text(folder / "profile.yaml"))
-            display = found.group(1) if found else None
-    else:
-        raise ValueError("bring an agent over from openclaw or hermes")
+        if (folder / "IDENTITY.md").is_file() and (named := state.display_name(folder)) != folder.name:
+            display = named
+        if (folder / "AGENTS.md").is_file():
+            texts.append(_strip(_text(folder / "AGENTS.md")))
+    elif (folder / "profile.yaml").is_file():
+        found = re.search(r"(?m)^display_name:\s*[\"']?(.+?)[\"']?\s*$", _text(folder / "profile.yaml"))
+        display = found.group(1) if found else None
     wanted = id or display or (folder.parent.name if kind == "openclaw" and folder.name == "workspace" else folder.name)
-    identity = state.create(_free_id(wanted.lstrip("."), root), display=display, root=root)
-    soul = _strip(_text(soul_path)) if soul_path.is_file() else ""
-    if extra:
-        soul = (soul + "\n\n" if soul else "") + "## Instructions (from AGENTS.md)\n\n" + extra
-    if soul:
-        atomic_write(identity.directory / "SOUL.md", state.TEMPLATES["SOUL.md"] + "\n" + soul + "\n")
-    if user_path.is_file() and _strip(_text(user_path)):
-        atomic_write(identity.directory / "USER.md", state.TEMPLATES["USER.md"] + "\n" + _strip(_text(user_path)) + "\n")
-    if kind == "openclaw" and (folder / "IDENTITY.md").is_file():
-        name = identity.name
-        atomic_write(identity.directory / "IDENTITY.md", _text(folder / "IDENTITY.md"))
-        if state.display_name(identity.directory) == identity.id and name != identity.id:
-            identity.rename(name)
-    entries, full = [], 0
-    sources = ([(memory_path, "MEMORY.md")] if memory_path.is_file() else []) + [(day, f"memory/{day.name}") for day in days]
-    for path, label in sources:
-        pieces = _pieces(_text(path))
-        for number, piece in enumerate(pieces, 1):
-            key = f"{kind} {label}" + (f" #{number}" if len(pieces) > 1 else "")
-            try:
-                identity.remember(key[:160], piece, source=f"import:{kind}", expected=identity.memory()["revision"])
-                entries.append(key)
-            except ValueError:
-                full += 1
-    brought = []
-    for skill in skills:
-        name = re.sub(r"[^a-z0-9_]+", "_", skill.name.lower()).strip("_")[:60] or "skill"
-        target = identity.directory / "skills" / name
-        if target.exists():
-            continue
-        shutil.copytree(skill, target, ignore=shutil.ignore_patterns(".env", "*.key", "auth.json", "__pycache__"))
-        waits = (target / "program.py").is_file()
-        if waits:
-            os.replace(target / "program.py", target / "program.proposed.py")
-        save(target / "origin.json", {"source": f"import:{kind}", "from": str(skill.relative_to(folder)),
-                                      "time": time.time(), "evidence": "proposed"})
-        brought.append(name)
-    save(identity.directory / "adopted.json", {"kind": kind, "from": str(folder), "time": time.time(),
-                                               "memory_entries": len(entries), "skills": brought})
+    identity = state.create(_free_id(wanted.lstrip("."), root), display=display, root=root, text="\n\n".join(one for one in texts if one) or None)
+    save(identity.directory / "adopted.json", {"kind": kind, "from": str(folder), "time": time.time()})
     stop = {"openclaw": "openclaw gateway stop", "hermes": "hermes gateway stop"}[kind]
-    return {"identity": identity.id, "name": identity.name, "memory_entries": len(entries),
-            **({"memory_not_brought": full} if full else {}), "skills": brought,
-            "not_brought": ["channel tokens", "keys", "configuration"],
+    return {"identity": identity.id, "name": identity.name, "not_brought": ["memory", "skills", "channel tokens", "keys", "configuration"],
             "suggest": f"stop the original agent ({stop}) so one channel token is not used by two agents; then connect "
                        f"its channels to {identity.id} here"}

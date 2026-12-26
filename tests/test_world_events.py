@@ -160,7 +160,7 @@ class WaitTests(EventCase):
             self.assertEqual((record.object, record.program, record.cause, record.arguments),
                              (a, "note", Event(EXTERNAL_EVENT), {"event": EXTERNAL_EVENT, "value": value}))
         self.assertEqual(len(self.records()), 3)
-        self.assertEqual(self.w.content(idle), WAITING)
+        self.assertEqual(self.w.content(idle), WAITING | {"permissions": {"*": {"*": True}}})
         execute(self.w, a, "cancel", {"event": EXTERNAL_EVENT})
         self.w.event_occurred(EXTERNAL_EVENT, "late")
         self.assertEqual(len(self.records()), 4)

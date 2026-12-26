@@ -28,12 +28,11 @@ export const plain = text => String(text || '')
     .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, '')
     .replace(/\s+/g, ' ').trim()
 
-// The public conversation contains only exchanges visible to the owner.
-// Tool traces, background records and reasoning belong to the workspace.
+// The conversation of the person at the frontend and an agent.
 export function directMessages(rows, id, previous = []) {
     const messages = new Map(previous.map(m => [m.id,m]))
     for (const r of rows || []) {
-        const mine = r.event === 'user' && !r.delegated && r.from_owner !== false
+        const mine = r.event === 'user' && r.from_owner !== false
         if (!mine && r.event !== 'reply') continue
         const meta = envelope(r,messages)
         if (!meta.id) continue
@@ -44,21 +43,20 @@ export function directMessages(rows, id, previous = []) {
             ...meta, mine, sender: mine ? 'owner' : id,
             seq:meta.seq ?? old?.seq, time:meta.time ?? old?.time,
             text:r.text ?? old?.text ?? '', client:r.client_id ?? old?.client,
-            task:r.task_ref ?? old?.task, reactions:r.reactions ?? old?.reactions,
-            source_ref:r.source_ref ?? old?.source_ref, target_ids:r.target_ids ?? old?.target_ids,
+            about:r.about ?? old?.about, source_ref:r.source_ref ?? old?.source_ref, target_ids:r.target_ids ?? old?.target_ids,
             media:r.media ?? old?.media, moment_excerpt:r.moment_excerpt ?? old?.moment_excerpt,
             burst_id:r.burst_id ?? old?.burst_id, burst_index:r.burst_index ?? old?.burst_index,
             source_moment_id:r.source_moment_id ?? old?.source_moment_id,
             // The shared viewer builds authenticated URLs only from local attachment ids.
             files: (r.files ?? old?.files ?? []).filter(f => f?.id).map(({ id, name, type, mime, size }) => ({ id, name, type, mime, size })),
         }
-        if (value.text || value.files.length || value.task || previewQuery('message',value)) messages.set(meta.id,value)
+        if (value.text || value.files.length || previewQuery('message',value)) messages.set(meta.id,value)
         else messages.delete(meta.id)
     }
     return ordered(messages)
 }
 
-// A history snapshot replaces the loaded page (including rewinds and reactions).
+// A history snapshot replaces the loaded page.
 // Preserve only the stream tail that arrived while that request was in flight.
 export function directPage(thread, data, requestedAt) {
     const rows = data.records || []
@@ -114,7 +112,7 @@ export function groupMessages(data, room) {
         const meta = envelope(m,messages)
         if (meta.id) messages.set(meta.id, {
             ...m, ...meta, mine: !!m.from_owner, sender: m.from_owner ? 'owner' : m.sender,
-            text: m.text || '', files: [], task: undefined,
+            text: m.text || '', files: [],
         })
     }
     return ordered(messages)
@@ -124,7 +122,7 @@ export function visibleThreads(threads, search = '') {
     const q = search.trim().toLowerCase()
     return threads.filter(t => q
         ? [t.name, t.id, t.draft, t.preview].some(s => String(s || '').toLowerCase().includes(q))
-        : !t.hidden).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
+        : !t.hidden || t.asks).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
 }
 
 export function unread(t) {
@@ -133,7 +131,24 @@ export function unread(t) {
 }
 
 export function unreadTotal(threads) {
-    return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)), 0)
+    return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)) + (t.asks || 0), 0)
+}
+
+// The rows of a conversation with those of what was requested (`asks`: {time, key, html}) by time. While there are earlier messages (`more`), none
+// stands before the first of those that are here; what waits is at the end.
+export function withAsks(rows, asks, more = false) {
+    const from = more && rows.length ? rows[0].message.time : 0, left = asks.filter(one => one.time >= from), out = []
+    for (const row of rows) {
+        while (left.length && left[0].time < row.message.time) out.push(left.shift())
+        out.push(row)
+    }
+    return [...out, ...left]
+}
+
+// Each seq is another once messages were put before those there were (`earlier`: how many), so what was seen last has another one too. One that
+// was kept without that number is of a version that counted otherwise: null, as if nothing was kept.
+export function seenAmong(thread, earlier) {
+    return thread.seen == null || thread.earlier == null ? null : thread.seen + earlier - thread.earlier
 }
 
 export function newGroupPosts(messages, seen) {

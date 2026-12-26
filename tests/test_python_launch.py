@@ -29,7 +29,6 @@ ALLOWED = {
     ("src/harness/host/login.py", "command"): (1, "the login item's own command: the system starts it, and it has to "
                                                   "outlive a replaced patch version of Python"),
     ("src/harness/host/tasks.py", "TaskHost.start.begin"): (1, _COMPARED),
-    ("src/harness/host/tasks.py", "TaskHost.build_conversation.prepare_env"): (1, _COMPARED),
     ("src/harness/host/tasks.py", "PoolPlace.begin"): (1, _COMPARED),
     ("src/harness/host/tasks.py", "TaskServer.workspace"): (1, _COMPARED),
     ("src/harness/host/__init__.py", "_spawn"): (1, _NAMED + "the same function"),
@@ -50,7 +49,6 @@ ALLOWED = {
     ("packages/computer/harness_computer/workspaces.py", "environment_python"): (1, _NAMED + "WorkerPool and Chromes"),
     ("packages/eval/harness_eval/bench.py", "Bench.worker_process"): (1, _NAMED + "suite.start_worker"),
     ("packages/external-agents/harness_external_agents/agents.py", "ClaudeCode.hook"): (1, "not on Windows"),
-    ("packages/external-agents/harness_external_agents/bt_hook.py", "build_hook_command"): (1, "not on Windows"),
     ("packages/external-agents/harness_external_agents/terminal.py", "PosixTerminal.__init__"): (1, "POSIX only"),
     ("packages/local-models/harness_local_models/deploy.py", "Deploy.variables"): (1, _NAMED + "supervisor._spawn"),
     ("packages/local-models/harness_local_models/provision.py", "python"): (1, _NAMED + "supervisor._spawn"),

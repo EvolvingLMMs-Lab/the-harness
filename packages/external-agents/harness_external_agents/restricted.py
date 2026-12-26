@@ -11,18 +11,21 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import subprocess
 import tomllib
 from typing import Any
 
-from harness.sdk import atomic_write
+from harness.sdk import ProcessTree, atomic_write
 
 from .agents import Codex
 from .codex_config import (
+    codex_command,
     effective_codex_project_doc_max_bytes,
     read_codex_config_toml,
     resolve_codex_home,
     resolve_harness_instructions_max_bytes,
 )
+from .folders import SIGN_IN
 
 _DANGEROUS_SKIP_FLAGS = frozenset({
     "--dangerously-skip-permissions",
@@ -264,17 +267,26 @@ class OwnTools:
 
 
 # By the id in the ACP Registry. An agent that is not here, one its user added among them, has no way that is known. What is said of an
-# agent was read in the code named there; NOT CONFIRMED WITH A REAL PROCESS, none of it.
+# agent was read in the code named there; what is CONFIRMED was seen in the record of real sessions of that version, the rest was not. An
+# agent does not tell the product which tools its model has, so one that a later version adds is not noticed here.
 OWN_TOOLS: dict[str, OwnTools] = {
     "claude-acp": OwnTools(
         True, "`_meta.claudeCode.options` of `session/new` (`tool_bridge.session_meta`): tools [], disallowedTools, strictMcpConfig, "
         "settingSources [], plugins []; and ENABLE_CLAUDEAI_MCP_SERVERS=false. Its adapter (claude-agent-acp 0.115.1, "
         "v1/acp-agent.js) hands these options to the Agent SDK, whose types say that tools [] disables all built-in tools"),
     "codex-acp": OwnTools(
-        True, "a CODEX_HOME of its own, whose config.toml turns off web_search, the subagents (agents.enabled) and the features of "
-        "`agents.Codex.DISABLED` and `CODEX_ALSO_DISABLED`, has no MCP server, app or plugin, and a read-only sandbox",
-        "apply_patch (the sandbox lets it write nothing, and what it asks for is refused), update_plan and request_user_input "
-        "(which reach nothing outside the session), and the tools that list and read MCP resources (the only server has none)"),
+        True, "a CODEX_HOME of its own, whose config.toml turns off web_search, the subagents (agents.enabled), request_user_input and "
+        "update_plan ([tools]) and the features of `agents.Codex.DISABLED` and `CODEX_ALSO_DISABLED`, has no MCP server, app or plugin, and "
+        "a read-only sandbox; and a catalog of its models (model_catalog_json) that is the one of Codex but for `CODEX_MODEL_TOOLS`, since "
+        "in codex 0.180.0 (core/src/tools/spec_plan.rs) the entry of a model, over any setting, puts all tools into `exec` and adds "
+        "apply_patch, the clock and the tools that ask and tell the user",
+        "CONFIRMED with codex-acp 2.18.0 and codex 0.180.0: of its own the model has list_mcp_resources, list_mcp_resource_templates and "
+        "read_mcp_resource, which are there as soon as there is an MCP server and have no setting. The only server is the one of the "
+        "product, which has no resources: they give empty lists and an error, and change nothing. The model gets no folder, date or time "
+        "zone. Codex puts `Wall time: N seconds` and `Output:` before what a call returns. Were apply_patch there, the read-only sandbox "
+        "would let it write nothing, its errors would say whether a file is there and has the lines the model gave but nothing else of "
+        "it, and refusing what it asks for would end the wake; were request_user_input_async and send_message_to_user_async there, they "
+        "would answer {\"accepted\":true} though nobody gets it"),
     "antigravity": OwnTools(False, "only _meta.disableBuiltInTools, which nothing shows that it reads; --sandbox leaves the tools there"),
     "gemini": OwnTools(False, "--allowed-mcp-server-names limits the MCP servers, not its own tools"),
     "opencode": OwnTools(False, "OPENCODE_CONFIG_CONTENT turns off the MCP servers of its user, not its own tools"),
@@ -283,9 +295,18 @@ OWN_TOOLS: dict[str, OwnTools] = {
 }
 
 # Features of Codex that give the model a tool, or something else than the prompt to read, besides those `agents.Codex` turns off. The
-# names are in codex 0.177.1; it warns of one it does not know.
-CODEX_ALSO_DISABLED = ("view_image", "js_repl", "code_mode", "sleep_tool", "image_generation", "imagegenext", "apply_patch_freeform",
-                       "goals", "memories", "hooks", "tool_suggest", "request_permissions_tool", "config_tools")
+# names are in codex 0.180.0; it warns of one it does not know.
+CODEX_ALSO_DISABLED = ("view_image", "js_repl", "code_mode", "code_mode_only", "sleep_tool", "current_time_reminder", "image_generation",
+                       "apply_patch_freeform", "goals", "memories", "hooks", "tool_suggest", "request_permissions_tool", "config_tools",
+                       "send_message_to_user_async", "token_budget", "deferred_executor", "agent_message_board")
+# What the entry of a model in the catalog of Codex says of tools, as it is here: they are given to the model itself and not to `exec`,
+# none is held back until it is searched for, and it has none of its own. The names are of codex 0.180.0 (protocol/src/openai_models.rs).
+CODEX_MODEL_TOOLS = {"tool_mode": "direct", "shell_type": "disabled", "apply_patch_tool_type": None, "experimental_supported_tools": [],
+                     "supports_search_tool": False, "multi_agent_version": "disabled", "defer_environment_context": False}
+# What Codex would tell the model besides: the folder, the date and the time zone, and how to ask for permissions that nobody gives here.
+CODEX_NOT_TOLD = ("include_environment_context", "include_permissions_instructions", "include_collaboration_mode_instructions",
+                  "include_apps_instructions")
+CATALOG_SECONDS = 60.0  # for Codex to say which models it has
 # Of the config.toml of its user: how the model is reached, and which it is. Nothing that says what the model reads.
 CODEX_KEPT = ("model", "model_reasoning_effort", "model_provider", "model_providers", "openai_base_url", "chatgpt_base_url",
               "forced_login_method", "forced_chatgpt_workspace_id")
@@ -303,18 +324,18 @@ def check_own_tools(agent: str) -> None:
 
 
 def one_tool_launch(agent: str, argv: list[str], environment: dict[str, str] | None,
-                    codex_home: Path) -> tuple[list[str], dict[str, str], Path | None]:
-    """`(argv, environment, credentials)` to start an agent of `OWN_TOOLS` without its own tools, and without the settings, plugins,
-    connectors and instructions of its user. The credentials are a file in `codex_home` that the caller removes, or None."""
+                    codex_home: Path) -> tuple[list[str], dict[str, str]]:
+    """`(argv, environment)` to start an agent of `OWN_TOOLS` without its own tools, and without the settings, plugins, connectors and
+    instructions of its user. For Codex the sign-in is then in `codex_home`, as `folders.SIGN_IN`: the caller removes it."""
     if str(agent).removeprefix("acp:") == "codex-acp":
         argv = [part for part in argv if str(part).strip().lower() not in _DANGEROUS_SKIP_FLAGS]
         return _one_tool_codex(argv, dict(os.environ if environment is None else environment), codex_home)
     argv, env, _none = restricted_launch(agent, argv, environment, codex_home)
     return argv, env | {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
-                        "MAX_MCP_OUTPUT_TOKENS": str(RESULT_TOKENS)}, None
+                        "MAX_MCP_OUTPUT_TOKENS": str(RESULT_TOKENS)}
 
 
-def _one_tool_codex(argv: list[str], env: dict[str, str], home: Path) -> tuple[list[str], dict[str, str], Path | None]:
+def _one_tool_codex(argv: list[str], env: dict[str, str], home: Path) -> tuple[list[str], dict[str, str]]:
     source = resolve_codex_home(env)
     if not _codex_home_can_be_own(env, source):
         raise ValueError("Codex keeps its sign-in in the keyring of the system, so it cannot be started without the instructions and MCP "
@@ -324,20 +345,45 @@ def _one_tool_codex(argv: list[str], env: dict[str, str], home: Path) -> tuple[l
         "mcp_servers": {}, "web_search": "disabled", "sandbox_mode": "read-only", "approval_policy": "on-request",
         "project_doc_max_bytes": 0, "tool_output_token_limit": RESULT_TOKENS,
         "cli_auth_credentials_store": "file", "history": {"persistence": "none"}, "agents": {"enabled": False}, "skills": {"include_instructions": False},
-        "features": dict.fromkeys((*Codex.DISABLED, *CODEX_ALSO_DISABLED), False)}
+        "tools": {"experimental_request_user_input": {"enabled": False}, "update_plan": {"enabled": False}},
+        "features": dict.fromkeys((*Codex.DISABLED, *CODEX_ALSO_DISABLED), False)} | dict.fromkeys(CODEX_NOT_TOLD, False)
     from harness.sdk import toml_dumps
 
+    def configure() -> None:
+        atomic_write(home / "config.toml", toml_dumps(config, comment="Codex with one tool, of The Harness"), private=True)
+
     home.mkdir(parents=True, exist_ok=True)
-    atomic_write(home / "config.toml", toml_dumps(config, comment="Codex with one tool, of The Harness"), private=True)
+    configure()
     env.pop("CODEX_CONFIG", None)
     env["CODEX_HOME"] = str(home)
-    signed_in = source / "auth.json"
-    if not signed_in.is_file():
-        return argv, env, None
-    credentials = home / "auth.json"
+    signed_in, credentials = source / "auth.json", home / SIGN_IN
+    if signed_in.is_file():
+        try:
+            # The same file, not a copy: Codex may renew the login meanwhile, and the one its user has would then no longer hold.
+            os.link(signed_in, credentials)
+        except OSError:  # another disk
+            atomic_write(credentials, signed_in.read_text(encoding="utf-8"), private=True)
+    catalog = home / "models.json"
+    models = [model | CODEX_MODEL_TOOLS for model in _codex_models(codex_command(argv, env), env)]
+    catalog.write_text(json.dumps({"models": models}, ensure_ascii=False), encoding="utf-8")
+    config = {"model_catalog_json": str(catalog)} | config
+    configure()
+    return argv, env
+
+
+def _codex_models(command: list[str], env: dict[str, str]) -> list[dict[str, Any]]:
+    """The models Codex has for who is signed in, as it says itself. It asks for them once: with a catalog it does not when it starts."""
+    process, tree = ProcessTree.start([*command, "debug", "models"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
     try:
-        # The same file, not a copy: Codex may renew the login meanwhile, and the one its user has would then no longer hold.
-        os.link(signed_in, credentials)
-    except OSError:  # another disk
-        atomic_write(credentials, signed_in.read_text(encoding="utf-8"), private=True)
-    return argv, env, credentials
+        said, wrong = process.communicate(timeout=CATALOG_SECONDS)
+        models = json.loads(said)["models"]
+        if not models:
+            raise ValueError("it has none")
+        return models
+    except (subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
+        told = "" if isinstance(error, subprocess.TimeoutExpired) else wrong.decode("utf-8", "replace").strip()[-300:]
+        raise ValueError(f"Codex does not say which models it has, and so its own tools cannot be turned off: {told or error}") from None
+    finally:
+        tree.terminate()
+        tree.close()

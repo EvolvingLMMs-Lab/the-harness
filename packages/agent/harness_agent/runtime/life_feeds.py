@@ -1,5 +1,4 @@
-"""The subscriptions of an agent as what is outside its world has them: who looks at their sources, the tool, the frontends and the
-behaviour tree.
+"""The subscriptions of an agent as what is outside its world has them: who looks at their sources, and the frontends.
 
 The subscriptions are objects of the world, `/App/browser/<url>` (`harness_agent.app.browser`), and are kept nowhere else. They are
 read here without a program being executed. One is shown as a row: `id` is its path, and `added_by` who created it.
@@ -8,7 +7,11 @@ To look at a source is done outside: `LifeFeeds` reads in the world what there i
 world, and has what is new occur there as external events, one for each item. When a source is looked at again is arranged here and
 is no part of the subscription. It is kept beside the world, with what came of the last time.
 
-The subscriptions that the Commons shares are not here but in `harness_agent.places.feeds.FeedWatch`.
+The subscriptions that the Commons shares are kept and looked at by `harness_agent.places.feeds.FeedWatch`. In the world they are
+subscriptions like all others, created by whoever has the account `SHARED_BY` there: what is new in one comes the same way
+(`shared_items`), and only who looks at the source is another.
+
+A notification of a connected platform is a new item of each subscription to what it is about (`notified`). Without one it does not reach the world.
 """
 
 from __future__ import annotations
@@ -22,23 +25,22 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import AGENT, APP, ObjectStore, exchanged, natives
-from harness_agent.app.browser import (NAME, NEW_ITEM, OPEN, OPENED, SOURCE, SUBSCRIBE, UNSUBSCRIBE, subscription_name)
+from harness_agent.app import APP, ObjectStore, exchanged, natives
+from harness_agent.app.browser import KEPT, NAME, NEW_ITEM, SOURCE, SUBSCRIBE, UNSUBSCRIBE, subscription_name
 from harness_agent.memory.state import read, save
 from harness_agent.places import feeds
-from harness_agent.runtime.life_calendar import PERSON, _creator_name
+from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON, _creator_name
 from harness_agent.runtime.world_exchange import ANSWER
+from harness_agent.runtime.world_outside import Held
 from harness_agent.world import Occurred, WorldError
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 BROWSER = f"/{APP}/{NAME}"
-BY_AGENT = {"object": f"/{AGENT}"}
-SCOPE = "personal"  # what the tool and the routes call them, next to those the Commons shares
+SCOPE = "personal"  # what the routes call them, next to those the Commons shares
+SHARED_BY = {"platform": "commons", "account": "subscriptions"}
 TITLE = 120  # characters
-PAGE = 60.0  # seconds that a page has to be opened
-PAGES = 16  # articles of which it is known on which page they are
 
 # Has a program of the browser done, `SUBSCRIBE` or `UNSUBSCRIBE`, with what it is given, as whoever asks for it. Gives the path of
 # the subscription.
@@ -54,16 +56,13 @@ class LifeFeeds:
         self._lock = threading.RLock()  # for what follows; nothing is done in the world while it is held
         self._looks: dict[str, dict[str, Any]] = {}  # by the path of a subscription: when it was looked at, and how often it is
         self._under_way: set[str] = set()  # the paths of those that are being added, which look at the source themselves
-        self._told: set[tuple[str, str]] = set()  # subscription and item, of those that whoever asked for them is given
         self._looking = False
-        self._pages: dict[tuple[Any, ...], str] = {}  # the page that an article was opened on
 
     def open(self, folder: Path) -> None:
         """A world was opened, in this folder. Its paths are those that `_looks` names."""
         with self._lock:
             self._file = folder / "subscriptions-looked-at.json"
             self._looks, self._rows = read(self._file, {}, recover=True), None
-            self._pages.clear()
 
     def world_changed(self) -> None:
         self._rows = None
@@ -83,7 +82,7 @@ class LifeFeeds:
         return rows
 
     def _row(self, path: str, own: dict[str, Any]) -> dict[str, Any]:
-        gone, creator = own.get("gone", 0), own.get("creator", BY_AGENT)
+        gone, creator = own.get("gone", 0), own.get("creator", AGENT_ITSELF)
         by = _creator_name(creator)
         items = [{"number": gone + place, "id": item.get("id", item["url"]), "title": item["title"], "link": item["url"],
                   "summary": item.get("summary", ""), "published": item.get("published", ""), "seen_at": item["time"]}
@@ -114,7 +113,11 @@ class LifeFeeds:
 
     def list(self) -> list[dict[str, Any]]:
         return [self._shown(row) | {"created": row["created"], "latest": _item(row["items"][0]) if row["items"] else None}
-                for row in self.rows()]
+                for row in self._own_rows()]
+
+    def _own_rows(self) -> list[dict[str, Any]]:
+        """Those that the Commons does not share."""
+        return [row for row in self.rows() if row["creator"] != SHARED_BY]
 
     def read_items(self, feed: str | None = None, *, limit: int = 20) -> list[dict[str, Any]]:
         """The latest items of all subscriptions, or of one."""
@@ -124,15 +127,11 @@ class LifeFeeds:
 
     def _asked_for(self, feed: str | None) -> list[dict[str, Any]]:
         if not feed:
-            return self.rows()
+            return self._own_rows()
         return [row] if (row := self._find(feed)) else []
 
-    def has_item(self, feed: str, item: str) -> bool:
-        row = self._find(feed)
-        return row is not None and any(one["id"] == item for one in row["items"])
-
-    def _event_data(self, path: str, number: int) -> dict[str, Any] | None:
-        """An item as the event `feed.new_item` of the tree has it; None if it is gone."""
+    def _item_data(self, path: str, number: int) -> dict[str, Any] | None:
+        """An item with what it is an item of; None if it is gone."""
         row = self._find(path)
         item = row and next((one for one in row["all_items"] if one["number"] == number), None)
         if not item:
@@ -151,12 +150,12 @@ class LifeFeeds:
 
     def next_due(self) -> list[float]:
         """When each is to be looked at again. One that never was is due at once and has no time."""
-        looks = [self._look_of(row) for row in self.rows()]
+        looks = [self._look_of(row) for row in self._own_rows()]
         return [look["checked"] + look.get("interval", feeds.DEFAULT_INTERVAL_SECONDS) for look in looks if look.get("checked") is not None]
 
     def _due(self, now: float) -> list[dict[str, Any]]:
         found = []
-        for row in self.rows():
+        for row in self._own_rows():
             look = self._look_of(row)
             last = look.get("checked")
             if row["id"] not in self._under_way and (
@@ -188,15 +187,48 @@ class LifeFeeds:
 
         threading.Thread(target=look, name=f"feeds-{self._life.identity.id}", daemon=True).start()
 
-    def look_now(self, feed: str | None = None, *, tell: bool) -> list[dict[str, Any]]:
-        """Look at one source or at all of them, and give the new items. `tell`: the behaviour tree is told of them too."""
-        return [item for row in self._asked_for(feed) for item in self._look(row, tell=tell)]
+    def look_now(self, feed: str | None = None) -> list[dict[str, Any]]:
+        """Look at one source or at all of them, and give the new items."""
+        return [item for row in self._asked_for(feed) for item in self._look(row)]
+
+    def shared_items(self, items: list[dict[str, Any]]) -> None:
+        """The Commons has new items of subscriptions it shares (`FeedWatch.poll`). In the thread of the loop."""
+        for item in items:
+            url, content = item["feed_url"], {name: item.get(of) for name, of in (
+                ("id", "id"), ("title", "title"), ("url", "link"), ("summary", "summary"), ("published", "published"))}
+            if self._find(url) is None:
+                self._life._world_event(exchanged(NAME, SUBSCRIBE, participant=SHARED_BY,
+                                                  content={"url": url} | ({"title": title} if (title := item.get("feed_title")) else {})))
+            occurred = self._life._world_event(exchanged(NAME, NEW_ITEM, object=f"{BROWSER}/{subscription_name(url)}", content=content))
+            if not occurred.entered and not isinstance(occurred, Held):
+                self._life._world_warning(f"an item of {url} is not in the world: {occurred.reason}")
+
+    def notified(self, place: str, data: dict[str, Any]) -> None:
+        """A connected platform tells something that is not what a participant said. What it is about are the URLs in `url` and `sources`. In the
+        thread of the loop."""
+        about = [url for url in (data.get("url"), *(data["sources"] if isinstance(data.get("sources"), list) else ())) if isinstance(url, str) and url]
+        found = {row["id"]: row for url in about for row in self.rows() if row["url"].rstrip("/") == url.rstrip("/")}
+        text = next((" ".join(one.split()) for one in (data.get("text"), data.get("title")) if isinstance(one, str) and one.strip()), None)
+        if text is None or not about:
+            return
+        item = {"id": data.get("message"), "title": text[:TITLE], "url": about[0], "summary": data.get("body")}
+        item = {name: value for name, value in item.items() if isinstance(value, str) and value}
+        for path in found:
+            occurred = self._life._world_event(exchanged(NAME, NEW_ITEM, object=path, content=item))
+            if not occurred.entered and not isinstance(occurred, Held):
+                self._life._world_warning(f"a notification from {place} is not in {path}: {occurred.reason}")
+
+    def shared_are(self, urls: set[str]) -> None:
+        """The Commons shares the subscriptions to these: what it shared before is removed. In the thread of the loop."""
+        for row in self.rows():
+            if row["creator"] == SHARED_BY and row["url"] not in urls:
+                self._life._world_event(exchanged(NAME, UNSUBSCRIBE, participant=SHARED_BY, content={"url": row["url"]}), hold=False)
 
     def _trusted(self, creator: dict[str, str]) -> bool:
         """Whether a URL may be one on this computer or in its network: not if somebody elsewhere chose it."""
-        return creator in (BY_AGENT, PERSON)
+        return creator in (AGENT_ITSELF, PERSON)
 
-    def _look(self, row: dict[str, Any], *, tell: bool = True) -> list[dict[str, Any]]:
+    def _look(self, row: dict[str, Any]) -> list[dict[str, Any]]:
         """Fetch a source and have what is new occur in the world. If it cannot be fetched nothing occurs there."""
         now = self._life.clock()
         try:
@@ -205,7 +237,7 @@ class LifeFeeds:
             self._note(row, checked=now, error=str(error)[:240])
             return []
         try:
-            new = self._occurs(row, got, tell=tell)
+            new = self._occurs(row, got)
         except (WorldError, sqlite3.Error) as error:
             if self._find(row["id"]) is not None:  # else it was removed meanwhile
                 self._note(row, checked=now, error=str(error)[:240])
@@ -213,7 +245,7 @@ class LifeFeeds:
         self._note(row, checked=now, error=None)
         return new
 
-    def _occurs(self, row: dict[str, Any], got: feeds.Source, *, tell: bool = True) -> list[dict[str, Any]]:
+    def _occurs(self, row: dict[str, Any], got: feeds.Source) -> list[dict[str, Any]]:
         """What was got of a source occurs in the world: what it had when it was looked at for the first time in one event, and later
         an event for each new item, the earliest first. Gives the new ones."""
         if not got.raw_bytes.strip():
@@ -225,33 +257,17 @@ class LifeFeeds:
             self._event(SOURCE, row["id"], {"title": got.title[:TITLE] or None, "type": got.source_type, "items": items if first else []})
         new = []
         for item in [] if first else items:
-            told = row["id"], item["id"]
-            if not tell:
-                self._told.add(told)
-            try:
-                happened = self._event(NEW_ITEM, row["id"], item)
-            except WorldError:
-                self._told.discard(told)
-                raise
-            if happened is None:  # it came another way meanwhile
-                self._told.discard(told)
-            elif (data := self._event_data(row["id"], happened["item"])) is not None:
+            happened = self._event(NEW_ITEM, row["id"], item)
+            if happened is not None and (data := self._item_data(row["id"], happened["item"])) is not None:  # None: it came another way meanwhile
                 new.append(data)
         return new
 
     def _event(self, kind: str, path: str, content: dict[str, Any]) -> dict[str, Any] | None:
-        """An external event about a subscription. Gives what the App made of it."""
-        occurred = self._life.world_event(exchanged(NAME, kind, object=path, content=content), wait=ANSWER)
+        """An external event about a subscription. Gives what the App made of it. If the world is stopped the source is looked at again."""
+        occurred = self._life.world_event(exchanged(NAME, kind, object=path, content=content), wait=ANSWER, hold=False)
         if occurred is None or not occurred.entered:
             raise WorldError(f"the world did not take it: {'no answer' if occurred is None else occurred.reason}")
         return self._life.world_happened(occurred)
-
-    def was_told(self, path: str, item: str) -> bool:
-        """Whether whoever asked for the items was given this one, so that nobody is to be told again."""
-        with self._lock:
-            told = (path, item) in self._told
-            self._told.discard((path, item))
-            return told
 
     # Adding and removing.
 
@@ -259,25 +275,15 @@ class LifeFeeds:
         """`Does` for a participant: `event(kind, content=)` has it occur as what that participant did."""
         def does(kind: str, given: dict[str, Any]) -> str:
             occurred = event(kind, content=given)
-            if not occurred.entered:
+            if not occurred.entered:  # nor is it if it is `Held`: then the reason says so
                 raise WorldError(occurred.reason or "it did not enter")
             return self._life.world_happened(occurred)["object"]
 
         return does
 
-    def by_turn(self, chat: str) -> Does:
-        """`Does` for the Agent, in a turn."""
-        def does(kind: str, given: dict[str, Any]) -> str:
-            try:
-                return self._life._world_call(chat, path=BROWSER, program=kind, arguments=given)["result"]
-            except sqlite3.Error as error:
-                raise WorldError(str(error)) from None
-
-        return does
-
     def subscribe(self, does: Does, url: Any, *, title: Any = "", interval_seconds: Any = None, seed_existing: bool = True) -> dict[str, Any]:
         """Subscribe to what is at a URL, or to the feed that the page there names. What it has already is not new, unless
-        `seed_existing` is False: then it is not looked at now."""
+        `seed_existing` is False: then the loop looks at it after this, and all of it is new."""
         url, title = feeds._validate_url(url), str(title or "").strip()[:TITLE]
         interval = max(feeds.MIN_INTERVAL_SECONDS, float(interval_seconds or feeds.DEFAULT_INTERVAL_SECONDS))
         now, got, look = self._life.clock(), None, {"interval": interval}
@@ -303,9 +309,10 @@ class LifeFeeds:
             self._note(row, **({"interval": interval} if already else look | discovered))
             if got is not None and already is None:
                 self._occurs(row, got)
+            answer = {"subscribed": self._shown(self._find(source) or row)} | ({"already": True} if already else {}) | discovered
         finally:
             self._under_way.discard(path)
-        answer = {"subscribed": self._shown(self._find(source) or row)} | ({"already": True} if already else {}) | discovered
+            self._life._rearm_loop()  # it passed over this one meanwhile, and did not know its interval
         if got is not None and got.source_type == "html" and not already:
             answer["warning"] = feeds._HTML_FALLBACK_WARNING
         return answer
@@ -315,48 +322,6 @@ class LifeFeeds:
             raise ValueError(f"no feed {feed!r}")
         does(UNSUBSCRIBE, {"url": row["url"]})
         return {"unsubscribed": str(feed).strip()}
-
-    # Reading an article.
-
-    def read_article(self, chat: str, feed: str, item: str, *, max_chars: Any = None, offset: Any = None) -> dict[str, Any]:
-        """The text of what an item links to, by the browser: it opens the page, and this waits for it and reads it there."""
-        try:
-            limit = feeds.DEFAULT_ARTICLE_CHARS if max_chars is None else max(1, min(feeds.MAX_ARTICLE_CHARS, int(max_chars)))
-            start = 0 if offset is None else max(0, int(offset))
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "invalid_pagination", "detail": "max_chars and offset must be integers"}
-        if (row := self._find(feed)) is None:
-            return {"ok": False, "error": "feed_not_found", "detail": f"no subscribed feed {feed!r}"}
-        if (one := next((one for one in row["items"] if one["id"] == item), None)) is None:
-            return {"ok": False, "error": "item_not_found", "detail": f"no persisted item {item!r} in feed {feed!r}"}
-        life, link = self._life, one["link"]
-
-        def page_read(page: str) -> dict[str, Any]:
-            return life._world_call(chat, path=BROWSER, program="read", arguments={"page": page, "start": start, "limit": limit})["result"]
-
-        article = row["id"], item, link, one["seen_at"]  # a page that is subscribed to is another with each item
-        try:
-            page = self._pages.get(article)
-            got = page_read(page) if page else None
-            if got is None or got["state"] != OPENED or life.clock() - got["time"] >= feeds.ARTICLE_CACHE_TTL_SECONDS:
-                page = life._world_call(chat, path=BROWSER, program=OPEN, arguments={"url": link})["result"]
-                life._world_wait(chat, path=page, seconds=PAGE)
-                got = page_read(page)
-        except (WorldError, sqlite3.Error) as error:
-            return {"ok": False, "error": "fetch_failed", "detail": str(error)}
-        if got["state"] != OPENED:
-            reason = got.get("reason") or f"it is still {got['state']}"
-            error, _, detail = reason.partition(": ")
-            return {"ok": False, "error": error if detail else "fetch_failed", "detail": detail or reason, "page": page}
-        with self._lock:
-            self._pages.pop(article, None)
-            self._pages[article] = page
-            while len(self._pages) > PAGES:
-                del self._pages[next(iter(self._pages))]
-        return {"ok": True, "provenance": "external_feed", "untrusted": True, "trust_notice": feeds.ARTICLE_TRUST_NOTICE, "scope": SCOPE,
-                "feed_id": row["id"], "feed_title": row["title"], "item_id": item, "title": one["title"], "link": link, "page": page,
-                "content": got["text"], "offset": start, "returned_chars": len(got["text"]), "total_chars": got["length"],
-                "truncated": got["next"] is not None, "next_offset": got["next"]}
 
     # What was kept elsewhere.
 
@@ -381,7 +346,7 @@ class LifeFeeds:
                           "published": item.get("published"), "time": item.get("seen_at") or self._life.clock()}
                          for item in reversed(feeds._row_items(row))]
                 # Whoever added it was written as a name, that of the agent if nothing else was said.
-                path = self._bring(row["url"], creator=PERSON if row.get("added_by") == "Owner" else BY_AGENT, title=row.get("title"),
+                path = self._bring(row["url"], creator=PERSON if row.get("added_by") == "Owner" else AGENT_ITSELF, title=row.get("title"),
                                    type=feeds._infer_source_type(row), items=items, seen=row.get("seen_ids") or [],
                                    look={"interval": float(row.get("interval_seconds") or feeds.DEFAULT_INTERVAL_SECONDS),
                                          "checked": row.get("last_checked"), "error": row.get("last_error"),
@@ -409,7 +374,7 @@ class LifeFeeds:
         looks = read(aside / "subscriptions-looked-at.json", {}, recover=True)
         for name, own in found:
             look = looks.get(f"{BROWSER}/{name}", {})
-            self._bring(own["url"], creator=own.get("creator", BY_AGENT), title=own.get("title"), type=own.get("type"), items=own["items"],
+            self._bring(own["url"], creator=own.get("creator", AGENT_ITSELF), title=own.get("title"), type=own.get("type"), items=own["items"],
                         seen=own.get("seen", []), look=look if look.get("created") == own.get("created") else {})
 
     def _bring(self, url: str, *, creator: dict[str, str], title: str | None, type: str | None, items: list[dict[str, Any]],
@@ -418,8 +383,7 @@ class LifeFeeds:
         life, given = self._life, {"url": url} | ({"title": title} if title else {})
         with life._world_lock:
             if "object" in creator:
-                path = life._agent_in_world().call(BROWSER, SUBSCRIBE, given)
-                life._world_changed()
+                path = self._brought(exchanged(NAME, KEPT, content=given | {"creator": creator}))
             else:
                 path = self._brought(exchanged(NAME, SUBSCRIBE, participant=creator, content=given))
             if type or items or seen:
@@ -436,19 +400,3 @@ class LifeFeeds:
 
 def _item(item: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in item.items() if name != "number"}
-
-
-# The line of the browser in the tables of `world_onward`.
-
-
-def new_item(life: Life, happened: dict[str, Any]) -> bool:
-    """A source had a new item: the event `feed.new_item`, for the main conversation. The tree keeps one that no node takes among
-    what waits there; it is not kept while the life is paused or closed."""
-    data = life.feeds._event_data(happened["object"], happened["item"])
-    if data is None:  # it was removed before the tree was told
-        return True
-    if life.paused or life.closing.is_set():
-        return False
-    if not life.feeds.was_told(happened["object"], data["id"]):
-        life._handle_feed_items([data])
-    return True

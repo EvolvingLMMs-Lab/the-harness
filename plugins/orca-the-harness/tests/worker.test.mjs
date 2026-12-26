@@ -440,9 +440,9 @@ test("worker resolves workspace.list path for local vs remote/WSL workspaces, pe
     const clientOptions = {
       dataDir: mockHost.dataDir,
       fsSync: {
-        accessSync() {
-          throw new Error("no host binary probe in unit test");
-        },
+        // It is installed here, which says nothing about the machine of the workspace.
+        accessSync() {},
+        statSync: () => ({ isFile: () => true }),
       },
     };
     await activate(reloadedOrca.orca, { clientOptions, pollIntervalMs: 0 });

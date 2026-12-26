@@ -8,9 +8,9 @@ import os
 import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-from harness_agent.world.backends import Native, WorldError, WorldStore
+from harness_agent.world.backends import Native, WorldError, WorldStore, with_permissions
 
 _LOG = logging.getLogger(__name__)
 
@@ -22,11 +22,13 @@ class ObjectStore(WorldStore):
     storage under that name. A name nothing is registered under is no program.
 
     What a change of the world does here is one SQLite transaction, open until the world has decided. The
-    world commits its own file first, so a crash in between would lose this part. Each step is therefore noted on
-    disk before it returns, in the folder the world gives, and the next change begins with carrying out again what
+    world commits its own file first, so a crash in between would lose this part. Each step is therefore noted in
+    the folder the world gives, all of it is on the disk before the world decides, and the next change begins with carrying out again what
     was committed there and is not in this file. A change that is not committed leaves the file as it was.
 
-    The signals of the objects here are kept in the world's own file, so this one has the format from before there were any.
+    The signals of the objects here are kept in the world's own file, so this one has the format from before there were any. Until the first
+    object is created with permissions, nothing is noted here of which ones were created without: all were. An earlier version cannot come back to
+    this file, as it does not open the world's own.
     """
 
     FORMAT = 7
@@ -39,7 +41,7 @@ class ObjectStore(WorldStore):
         self._natives = dict(natives or {})
         self._number: int | None = None  # of the change under way
         self._notes: Path | None = None  # what it did so far, a line for each step
-        self._noted = False
+        self._out: BinaryIO | None = None  # where that is written, from the first step on
 
     def _begin_format(self) -> None:
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -56,7 +58,7 @@ class ObjectStore(WorldStore):
 
     def begin(self, folder: Path, number: int) -> None:
         self._lock.acquire()
-        self._number, self._notes, self._noted = number, folder / str(number), False
+        self._number, self._notes = number, folder / str(number)
         try:
             if self._db.in_transaction:  # the last commit did not succeed; its notes are there
                 self._db.execute("ROLLBACK")
@@ -73,9 +75,15 @@ class ObjectStore(WorldStore):
                 raise WorldError(f"{os.path.basename(self._file)} cannot be changed now: {err}") from None
             raise
 
+    def prepare(self) -> None:
+        if self._out is not None:
+            self._out.flush()
+            os.fsync(self._out.fileno())
+            self._out.close()
+
     def commit(self) -> None:
         try:
-            if self._noted:
+            if self._out is not None:
                 self._committed(self._number)
                 self._clear_away(self._notes)
             else:
@@ -91,13 +99,28 @@ class ObjectStore(WorldStore):
         try:
             if self._db.in_transaction:
                 self._db.execute("ROLLBACK")
-            if self._noted:
+            if self._out is not None:
+                self._out.close()
                 self._clear_away(self._notes)
         finally:
             self._over()
 
+    def savepoint(self) -> int:
+        super().savepoint()
+        return 0 if self._out is None else self._out.tell()
+
+    def rollback_to(self, savepoint: int) -> None:
+        if self._out is not None:
+            self._out.seek(savepoint)
+            self._out.truncate()
+        super().rollback_to(savepoint)
+
+    def _give_no_key_up_to(self, last: int) -> None:
+        super()._give_no_key_up_to(last)
+        self._note("give no key up to", last)
+
     def _over(self) -> None:
-        self._number = self._notes = None
+        self._number = self._notes = self._out = None
         self._lock.release()
 
     def _committed(self, number: int) -> None:
@@ -109,7 +132,8 @@ class ObjectStore(WorldStore):
         try:
             if self.changes() >= int(notes.name):  # only the notes were left
                 return
-            steps = {"create": super().create, "change": super().change, "remove": super().remove}
+            steps = {"create": self._insert, "change": super().change, "remove": super().remove, "note earlier": self._note_earlier,
+                     "give no key up to": super()._give_no_key_up_to}
             for line in notes.read_text(encoding="utf-8").splitlines():
                 step, *given = json.loads(line)
                 steps[step](*given)  # a new object gets the key it had: the keys are given in order
@@ -121,12 +145,10 @@ class ObjectStore(WorldStore):
     def _note(self, *step: Any) -> None:
         if self._number is None:
             raise RuntimeError("the objects change only as part of a change of the world")
-        self._notes.parent.mkdir(parents=True, exist_ok=True)
-        mode, self._noted = "ab" if self._noted else "wb", True
-        with open(self._notes, mode) as out:
-            out.write(json.dumps(step).encode() + b"\n")
-            out.flush()
-            os.fsync(out.fileno())
+        if self._out is None:
+            self._notes.parent.mkdir(parents=True, exist_ok=True)
+            self._out = open(self._notes, "wb")
+        self._out.write(json.dumps(step).encode() + b"\n")
 
     @staticmethod
     def _clear_away(notes: Path) -> None:
@@ -138,8 +160,12 @@ class ObjectStore(WorldStore):
             pass  # not empty, or still in use: looked at again when the next change begins
 
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
-        made = super().create(key, name, content)
-        self._note("create", key, name, dict(content))
+        if self._last_earlier() is None:
+            self._note_earlier()
+            self._note("note earlier")
+        content = with_permissions(content)
+        made = self._insert(key, name, content)
+        self._note("create", key, name, content)
         return made
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:

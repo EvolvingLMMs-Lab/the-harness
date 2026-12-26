@@ -1,15 +1,14 @@
 """The terminal chat: the conversation printed into the terminal's scrollback (rich), and a
-live region under it (prompt_toolkit) laid out as Claude Code's: what waits its turn, the
+live region under it (prompt_toolkit) laid out as Claude Code's: the messages that wait, the
 reply while it is written, a line that says it works and for how long, an approval's
 choices when one waits, the input box, and under it a hint, the status (identity, model,
-today's spending, context in use) and the approval level.
+today's spending) and, in a session, the approval level.
 
 Using it is using Claude Code (interactive-mode page): Enter sends; Shift+Enter, Ctrl+J,
 Alt+Enter and \\ then Enter start a new line; a paste never sends; the readline keys edit;
 Up and Down move in a draft of several rows, then walk this directory's history; Ctrl+R
 searches it; / lists the commands, @ completes files, ! runs a command here, ? on an empty
-input shows the keys. While it works a message typed is queued (Up takes the queue back),
-Esc stops the turn and keeps what it did, Ctrl+C interrupts, then clears, then leaves,
+input shows the keys. Esc stops what runs and keeps what it did, Ctrl+C interrupts, then clears, then leaves,
 Ctrl+O is the transcript, Ctrl+T the timeline, Shift+Tab the next approval level and Alt+P
 another model. The keys are actions of a keymap the user can change (keymap.py), read by
 keys.py; the editing itself is editing.py, the history history.py, the commands commands.py.
@@ -17,11 +16,10 @@ keys.py; the editing itself is editing.py, the history history.py, the commands 
 Nothing starts until the first message: then `start(text, files, log)` gives the host and a
 conversation of the app's agent.
 
-With an agent identity (the agent package; the-harness --identity) the chat is the identity's: its
-main conversation on the session host (tui/agent.py), the same life the app, the command line
-and Python show; /sessions switches among its chats, and what happens in its other chats is
-told in lines starting with "—", which are not written into the main conversation's record.
-Its queue, stopping a turn and the reply being written are the host's (tui/control.py)."""
+With an agent identity (the agent package; the-harness --identity) the chat is the conversation
+with it on the session host (tui/agent.py), the same one the app, the command line and Python
+show. /sessions shows its conversations on connected platforms, which are read here only, and
+what comes in them is told in lines starting with "—"."""
 
 import asyncio
 import difflib
@@ -67,9 +65,9 @@ from ..paths import data
 from ..problems import Problem, lines as problem_lines
 from .. import extensions, spending
 from harness.runtime.learning.active import progress_line
-from ..terminal import APPROVE_WORDS, COMMANDS, all_commands, command, find, item_lines
+from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
 from . import agent as life
-from . import control, editing, keymap as keymaps, keys, terminal_setup, views
+from . import editing, keymap as keymaps, keys, requests, terminal_setup, views
 from .answer import Answer
 from .commands import Commands
 from .history import History
@@ -104,20 +102,20 @@ TWICE = 0.8
 # The status of a conversation that can no longer be followed (its session host is gone).
 LOST = "LOST"
 FILE = re.compile(r'@"([^"]+)"|@(\S+)')
-STRUCTURED_MENTION = re.compile(r"^(?:rule|memory|chat|artifact|file|skill):", re.IGNORECASE)
 # approvals.programs, in the order Shift+Tab goes through it, as the mode line says each.
 LEVELS = (("ask_each", "ask each time"), ("ask_once_session", "ask once per conversation"), ("allow", "allow"),
           ("never", "never"))
-# 4-level Agent execution modes (aligned with Desktop App & Claude Code Shift+Tab).
-EXEC_MODES = (("plan", "plan"), ("ask", "ask"), ("auto", "auto"), ("full", "full access"))
 # Records of a conversation kept for the transcript (Ctrl+O).
 KEPT = 5000
-# Rows of the queue that the live region shows.
-QUEUE_ROWS = 5
+# Messages that wait, as many as the live region shows.
+WAITING_ROWS = 5
 # The turns the transcript opens on (Ctrl+E there shows them all).
 LAST_TURNS = 3
 # Commands of a session with another agent (a coding agent, a terminal agent).
-SESSION = ("terminal", "answer", "handoff")
+SESSION = ("terminal", "answer", "handoff", "steer")
+# Commands of a session of the app's agent, which the conversation with an identity has not.
+OWN = ("clear", "learn", "init", "agents", "environment", "diff", "merge", "mode", "plan", "ask", "auto", "full", "approve",
+       "deny", "end", "timeline")
 
 
 class Chat(Commands):
@@ -126,13 +124,13 @@ class Chat(Commands):
     # Whether the host parked the conversation shown for its workspace (its next message continues it).
     parked = False
     # What a chat built without __init__ (tests) still has.
-    ask = search = stash = live = waiting = context = since = None
-    help = interrupted = vim = answered = False
-    seen = answers = skills = ()
-    queue = {"held": False, "running": None, "queued": []}
+    ask = search = stash = live = waiting = since = None
+    help = interrupted = vim = False
+    seen = answers = skills = unsent = requests = ()
+    elsewhere = 0
+    put_off = answering = frozenset()
     level = "ask_once_session"
     exec_mode = "auto"
-    last_sent = None
 
     def __init__(self, conversation=None, records=None, *, host=None, start=None, input=None, output=None):
         self.conversation, self.records, self.host, self.start = conversation, records, host, start
@@ -147,10 +145,10 @@ class Chat(Commands):
         self.help = False
         # What waits for the user's approval: {what, why, options, at, note, request_id, draft}.
         self.ask = None
+        self.requests, self.elsewhere = [], 0  # what the identity requests here and waits for (requests.py), and how many it does elsewhere
+        self.put_off, self.answering = set(), set()  # of these, those that were put off, and those whose answer is on its way
         self.echoed = []  # FIFO queue of messages printed when sent: their records are not printed again
         self.interrupted = False  # asked to stop, not stopped yet
-        self.stopping_since = None
-        self.force_stopped = False
         self.starting = None  # what starting the first message's conversation says now
         self.armed = {}  # key: when it was last pressed (twice to leave, Esc Esc)
         self.model, self.workspace = None, None
@@ -165,8 +163,7 @@ class Chat(Commands):
         self.lanes = Lanes()
         self.seen = []  # the conversation's records, for the transcript
         self.answers = []  # what it answered, newest last (/copy)
-        self.skills = []  # the skills and slash commands callable as /name: (name, what it is)
-        self.learned_skills = []  # actual skills for @skill: mentions
+        self.skills = []  # the skills callable as /name: (name, what it is)
         self.since = None  # when the turn that runs began
         self._reset()
         self._refresh_next_model(initial_name=getattr(start, "model_name", None))
@@ -180,6 +177,7 @@ class Chat(Commands):
                                color_system="truecolor" if os.environ.get("WT_SESSION") or os.environ.get("COLORTERM")
                                in ("truecolor", "24bit") else "256")
         self.buffer = Buffer(multiline=True, completer=Completions(self), complete_while_typing=True)
+        self.buffer.on_text_changed += lambda _: self._next_request()
         self.app = self._application(input, output)
         self.bound = self._bindings()
 
@@ -200,19 +198,17 @@ class Chat(Commands):
                            Window(FormattedTextControl(right), height=1, dont_extend_width=True, align=WindowAlign.RIGHT)])
 
         footer = line(self._hint, self._status)
-        context = lambda: [("class:status", (self._context_part() or "") + " ")]  # noqa: E731
-
         def part(text, when, **options):
             return ConditionalContainer(Window(FormattedTextControl(text), **options), Condition(when))
 
-        body = HSplit([part(self._queued, lambda: bool(self.queue["queued"]), dont_extend_height=True),
+        body = HSplit([part(self._waits, lambda: bool(self.unsent), dont_extend_height=True),
                        part(self._writing, lambda: bool(self.live and self.live["text"]), dont_extend_height=True),
                        part(self._thinking_live, self._show_live_thinking, dont_extend_height=True),
                        part(self._working, self._busy, height=1),
                        part(self._asking, lambda: self.ask is not None, dont_extend_height=True),
                        rule, field, rule,
                        part(self._searching, lambda: self.search is not None, height=1),
-                       menu, footer, line(self._mode, context),
+                       menu, footer, part(self._mode, lambda: not self._identity_chat(), height=1),
                        part(self._keys, lambda: self.help, dont_extend_height=True)])
         app = Application(Layout(body, focused_element=field), key_bindings=DynamicKeyBindings(lambda: self.bound),
                           style=STYLE, full_screen=False, refresh_interval=0.25, erase_when_done=True,
@@ -247,54 +243,26 @@ class Chat(Commands):
         if self.status == "starting":
             words, stop = (self.starting or "Starting") + "…", ""
         elif self.interrupted:
-            words = "Stopping…"
-            key = self.keymap.key("chat:cancel")
-            can_force = (
-                not self.force_stopped
-                and self.stopping_since is not None
-                and (time.monotonic() - self.stopping_since) >= 3.0
-            )
-            stop = f" · {key} to force stop" if (key and can_force) else ""
+            words, stop = "Stopping…", ""
         else:
-            step = (self.live or {}).get("step")
-            step_label = ""
-            if isinstance(step, dict):
-                step_label = str(step.get("label") or "").strip()
-            elif isinstance(step, str):
-                step_label = step.strip()
-            task_step = self.__dict__.get("task_step")
-            thinking = self.live and not self.live.get("text")
-            if (self.queue["running"] or {}).get("kind") == "compact":
-                words = "Compacting…"
-            elif step_label:
-                words = formats.clip(step_label, 100)
-            elif task_step and not (self.live or {}).get("text"):
-                words = f"{task_step}…"
-            elif thinking:
-                words = "Thinking…"
-            else:
-                words = "Working…"
+            label = str(((self.live or {}).get("step") or {}).get("label") or "").strip()
+            words = formats.clip(label, 100) if label else "Thinking…" if self.live and not self.live["text"] else "Working…"
             key = self.keymap.key("chat:cancel")
             stop = f" · {key} to interrupt" if key else ""
-        step_obj = (self.live or {}).get("step")
-        step_since = (step_obj.get("since") or step_obj.get("started_at")) if isinstance(step_obj, dict) else None
-        since = step_since or (self.live or {}).get("since") or (self.queue["running"] or {}).get("since") or self.since
+        since = (self.live or {}).get("since") or self.since
         if since is None:
             since = self.since = now
         return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]
 
-    def _queued(self):
-        """Unread messages waiting their turn, each on a line with unread status."""
-        rows = self.queue["queued"]
-        held = bool(self.queue.get("held"))
-        tag = "[paused] " if held else "[unread] "
+    def _waits(self):
+        """The messages that wait until the identity goes on, each on a line."""
+        room = max(self._columns() - 16, 10)
         out = []
-        for row in rows[:QUEUE_ROWS]:
-            first, _, more = row["text"].partition("\n")
-            out += [("class:queued", "› " + tag + formats.clip(first, max(self._columns() - 6 - len(tag), 10)) + (" …" if more else "")),
-                    ("", "\n")]
-        if len(rows) > QUEUE_ROWS:
-            out += [("class:queued", f"  and {len(rows) - QUEUE_ROWS} more"), ("", "\n")]
+        for row in self.unsent[:WAITING_ROWS]:
+            first, _, more = str(row.get("text") or "").partition("\n")
+            out += [("class:queued", f"› [waiting] {formats.clip(first, room)}" + (" …" if more else "")), ("", "\n")]
+        if len(self.unsent) > WAITING_ROWS:
+            out += [("class:queued", f"  and {len(self.unsent) - WAITING_ROWS} more"), ("", "\n")]
         return out[:-1]
 
     def _show_live_thinking(self) -> bool:
@@ -340,26 +308,20 @@ class Chat(Commands):
 
     def _status(self):
         """The right of the line under the input: the conversation's state when it is not
-        simply ready, then the identity with today's spending and the model (the context in
-        use is at the right of the line under it, beside the approval level)."""
+        simply ready, then the identity with today's spending and the model."""
         status = self.status
         state = None
         if status == LOST:
             state = ("class:status.wait", "● not connected")
-        elif status == "WAITING_FOR_CONFIRMATION" or self.ask is not None:
+        elif status == "WAITING_FOR_CONFIRMATION" or self.ask is not None or self.requests or self.elsewhere:
             state = ("class:status.wait", "● waits for you")
         elif status not in (None, "IDLE", "RUNNING", "starting"):
             state = ("class:status.state", "● " + word(status))
-        bg_tag = ""
         if isinstance(self.conversation, life.AgentChat):
-            title = self.conversation.title if self.conversation.chat != "main" else None
+            title = f"{self.conversation.title} (read only)" if self.conversation.read_only else self.conversation.title if self.conversation.about else None
             effort = getattr(self.conversation, "effort", None) or self.model_effort
             opts = getattr(self.conversation, "model_options", None) or self.model_options
             opts_label = ", ".join(f"{k}={v}" for k, v in opts.items()) if isinstance(opts, dict) and opts else None
-            bg_tag = (
-                life.background_tag(getattr(self.conversation, "life", None))
-                or life.background_tag({"background": getattr(self.conversation, "background", None)})
-            )
             parts = [self._identity_part(), self.model, effort, opts_label, title]
         else:
             # Learning the environment first: the line is cut at the terminal's width.
@@ -378,11 +340,6 @@ class Chat(Commands):
             if part and get_cwidth(part) + between <= room:
                 out.append(("class:status", (" · " if out else "") + part))
                 room -= get_cwidth(part) + between
-        if bg_tag:
-            between = 3 if out else 0
-            if get_cwidth(bg_tag) + between <= room:
-                out.append(("class:status.hint", (" · " if out else "") + bg_tag))
-                room -= get_cwidth(bg_tag) + between
         return out + [("", " ")]
 
     def _identity_part(self):
@@ -393,24 +350,15 @@ class Chat(Commands):
         name = identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         if isinstance(getattr(self, "conversation", None), life.AgentChat):
             parts = [name]
-            pres = life.presence_text(self.conversation.life)
-            if pres:
-                parts.append(pres)
+            for shown in (life.state_text(self.conversation.life), life.presence_text(self.conversation.life)):
+                if shown:
+                    parts.append(shown)
             spent = life.spend(self.conversation.life)
             if spent:
                 parts.append(spent)
             return " · ".join(parts)
         spent = self._spent()
         return f"{name} · {spending.line(spent)}" if spent else name
-
-    def _context_part(self):
-        """The context in use, from the model's last call: a share of its window, or tokens."""
-        context = self.context
-        if not context or not context.get("tokens"):
-            return None
-        if context.get("window"):
-            return f"{min(100, round(100 * context['tokens'] / context['window']))}% context"
-        return f"{_count(context['tokens'])} tokens of context"
 
     def _spent(self):
         """Today's spending of the identity's account, read at most every two seconds."""
@@ -441,21 +389,15 @@ class Chat(Commands):
             mode = "INSERT" if self.app.vi_state.input_mode in (InputMode.INSERT, InputMode.INSERT_MULTIPLE) else \
                 "REPLACE" if self.app.vi_state.input_mode in (InputMode.REPLACE, InputMode.REPLACE_SINGLE) else "NORMAL"
             return [("class:status.hint", f"  -- {mode} --")]
-        if self.queue["queued"]:
-            return [("class:status.hint", "  Press up to edit queued messages")]
         if self.stash is not None:
             return [("class:status.hint", "  Stashed (comes back after you send)")]
         return [("class:status.hint", "" if self.buffer.text else "  ? for shortcuts")]
 
     def _mode(self):
-        """The execution mode (in Agent mode) or approval level, and the key that changes it."""
+        """The approval level, and the key that changes it."""
         key = self.keymap.key("chat:cycleMode")
-        if isinstance(self.conversation, life.AgentChat) or self._agent_mode():
-            cur = getattr(self.conversation, "mode", None) or self.exec_mode or "auto"
-            label = dict(EXEC_MODES).get(cur, cur)
-            return [("class:mode", f"  ⏵⏵ mode: {label}"), ("class:status.hint", f" ({key} to cycle)" if key else "")]
-        label = dict(LEVELS).get(self.level, self.level)
-        return [("class:mode", f"  ⏵⏵ approvals: {label}"), ("class:status.hint", f" ({key} to cycle)" if key else "")]
+        return [("class:mode", f"  ⏵⏵ approvals: {dict(LEVELS).get(self.level, self.level)}"),
+                ("class:status.hint", f" ({key} to cycle)" if key else "")]
 
     def _searching(self):
         search = self.search
@@ -465,7 +407,8 @@ class Chat(Commands):
         """An approval as Claude Code asks a permission: what it is about to do, why it waits
         for you, the answers by number, and a line for a note when Tab opened one."""
         ask = self.ask
-        out = [("class:ask.title", "● Approval needed\n"), ("class:ask", f"  {ask['what']}\n")]
+        what = ask["what"].replace("\n", "\n  ")
+        out = [("class:ask.title", "● Approval needed\n"), ("class:ask", f"  {what}\n")]
         if ask.get("why"):
             out.append(("class:ask.why", f"  {ask['why']}\n"))
         out.append(("", "\n  Do you want to proceed?\n"))
@@ -474,7 +417,9 @@ class Chat(Commands):
             out += [("class:ask.selected" if selected else "", f"  {'❯' if selected else ' '} {number}. {words}"),
                     ("", "\n")]
         tab, no = self.keymap.key("confirm:addNote"), self.keymap.key("confirm:no")
-        if ask["note"]:
+        if ask.get("request"):
+            out.append(("class:status.hint", "  " + " · ".join(part for part in ("Enter to answer", f"{no} for {ask['options'][-1][1].lower()}" if no else "") if part)))
+        elif ask["note"]:
             out.append(("class:status.hint", f"  Type the note below · Enter to answer with it · {tab} to close it"))
         else:
             out.append(("class:status.hint", "  " + " · ".join(part for part in (
@@ -488,6 +433,7 @@ class Chat(Commands):
             key = self.keymap.key(action)
             return f"{key} to {words}" if key else None
 
+        session = not self._identity_chat()
         newline = [key for key in self.keymap.of("chat:newline")]
         reported = terminal_setup.shift_enter()
         if reported != "native":
@@ -495,15 +441,16 @@ class Chat(Commands):
         first = ["! for shell mode", "!! to run without sending", "/ for commands", "@ for file paths",
                  "\\⏎ for newline"]
         second = ["esc esc to clear input" if self.keymap.key("chat:cancel") == "esc" else None,
-                  row("chat:cycleMode", "cycle execution mode"), row("app:toggleTranscript", "see the transcript"),
-                  row("app:toggleTimeline", "see the timeline"),
+                  row("chat:cycleMode", "cycle approval level") if session else None,
+                  row("app:toggleTranscript", "see the transcript"),
+                  row("app:toggleTimeline", "see the timeline") if session else None,
                   (" or ".join(newline[:2]) + " for newline") if newline else None,
                   "shift+enter: /terminal-setup" if reported == "setup" else None,
                   row("history:search", "search history")]
         third = [row("chat:undo", "undo"), "ctrl+z to suspend" if sys.platform != "win32" else None,
                  row("chat:imagePaste", "paste images"), row("chat:modelPicker", "switch model"),
                  row("chat:stash", "stash prompt"), row("chat:externalEditor", "edit in $EDITOR"),
-                 row("chat:sendNow", "send queued now"), "/keybindings to customize"]
+                 "/keybindings to customize"]
         return [[text for text in column if text] for column in (first, second, third)]
 
     def _keys(self):
@@ -634,14 +581,13 @@ class Chat(Commands):
             "app:exit": lambda event: self._exit_key(event),
             "app:redraw": lambda event: self._redraw(),
             "app:toggleTranscript": lambda event: self.do_transcript(""),
-            "app:toggleTimeline": lambda event: self.do_timeline("")})
+            "app:toggleTimeline": lambda event: self.run_command("timeline")})
         keymap.bind(bound, "Chat", {
             "chat:cancel": lambda event: self._cancel(event),
             "chat:clearInput": lambda event: self._redraw(),
             "chat:cycleMode": lambda event: self._cycle_level(),
             "chat:modelPicker": lambda event: self.do_model(""),
             "chat:submit": lambda event: self._enter(event),
-            "chat:sendNow": lambda event: self._send_now(),
             "chat:newline": lambda event: buffer.newline(copy_margin=False),
             "chat:undo": lambda event: self._undo(),
             "chat:externalEditor": lambda event: event.app.create_background_task(self._guarded(self._edit_draft)),
@@ -720,12 +666,8 @@ class Chat(Commands):
         self.buffer.set_document(Document(text, len(text)))
 
     def _up(self):
-        """Up: a row up in the draft; from its first row, take back what is queued, else the
-        message before in the history."""
+        """Up: a row up in the draft; from its first row, the message before in the history."""
         if editing.vertical(self.buffer, self._columns() - 2, -1):
-            return
-        if self.queue["queued"] and isinstance(self.conversation, life.AgentChat):
-            self._take_back()
             return
         entry = self.history.previous(self.buffer.text)
         if entry is not None:
@@ -907,45 +849,13 @@ class Chat(Commands):
         self.vim = (values.get("terminal") or {}).get("editor_mode") == "vim"
         thinking = (values.get("general") or {}).get("thinking")
         self.thinking_mode = thinking if thinking in ("collapsed", "expanded", "hidden") else "collapsed"
-        bg_activity = (values.get("general") or {}).get("background_activity")
-        self.background_activity_mode = bg_activity if bg_activity in ("hidden", "collapsed") else "hidden"
-        if isinstance(self.conversation, life.AgentChat):
-            self.conversation.background_activity_mode = self.background_activity_mode
         app = self.__dict__.get("app")
         if app is not None:
             app.editing_mode = EditingMode.VI if self.vim else EditingMode.EMACS
 
     def _cycle_level(self):
-        """Shift+Tab: in Agent mode cycles 4-level execution mode (plan -> ask -> auto -> full)
-        synced with the host; otherwise cycles approvals.programs."""
-        if isinstance(self.conversation, life.AgentChat):
-            conversation = self.conversation
-            order = [name for name, _ in EXEC_MODES]
-            cur = conversation.mode or self.exec_mode or "auto"
-            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else order[0]
-            conversation.mode = nxt
-            self.exec_mode = nxt
-            self.app.invalidate()
-
-            def persist():
-                conversation.client.post("chats", {"action": "mode", "chat": conversation.chat, "mode": nxt})
-                conversation.nudge()
-
-            self._background(persist)
-            return
-        from ..settings import Settings
-
-        if self._agent_mode():
-            order = [name for name, _ in EXEC_MODES]
-            nxt = order[(order.index(self.exec_mode) + 1) % len(order)] if self.exec_mode in order else order[0]
-            try:
-                self._update_settings({"approvals": {"mode": nxt}})
-            except Exception as error:  # noqa: BLE001
-                self.problem(error)
-                return
-            self.exec_mode = nxt
-            self.stamps = (self.stamps[0], _stamp(data() / "config.toml"))
-            self.app.invalidate()
+        """Shift+Tab: the next approval level (approvals.programs)."""
+        if self._identity_chat():
             return
         names = [name for name, _ in LEVELS]
         level = names[(names.index(self.level) + 1) % len(names)] if self.level in names else names[0]
@@ -1093,6 +1003,10 @@ class Chat(Commands):
         return (bool(getattr(self, "identity", None)) and not getattr(getattr(self, "start", None), "named", False)
                 and not getattr(self, "identity_chat_error", None))
 
+    def _identity_chat(self) -> bool:
+        """Whether what is open is a conversation of the identity, or will be: no session."""
+        return isinstance(self.conversation, life.AgentChat) or self.conversation is None and self._agent_mode()
+
     def _open(self):
         if not self._agent_mode():
             self._open_environment()
@@ -1107,11 +1021,10 @@ class Chat(Commands):
 
                 host = self.host or Host.connect(log=lambda message: self._later(self._starting, message, generation))
                 self._later(self._left_out, host)
-                # The chat harness was started on (harness -r CHAT), else the main conversation.
-                chat = life.AgentChat(host, self.identity, getattr(self.start, "chat", None) or "main")
+                # The conversation harness was started on (harness -r CHAT), else the main one.
+                chat = life.AgentChat(host, self.identity, getattr(self.start, "chat", None) or life.MAIN)
                 chat.describe()
             except Exception as error:
-                # No resident life in the host (an agent package without it): as before.
                 self._later(self._agent_unavailable, generation, error)
                 return
             self._later(self._agent_opened, generation, host, chat)
@@ -1132,7 +1045,6 @@ class Chat(Commands):
             return
         self.host, self.starting = host, None
         self._follow(chat)
-        self._background(self._load_skills, self.generation)
         self._first_message()
 
     def _first_message(self):
@@ -1147,157 +1059,36 @@ class Chat(Commands):
             return
         self.status, self.starting = None, None
         self.identity_chat_error = str(error)
-        # A host that did not start, or one that left the agent package out, is said; a host
-        # whose agent package has no resident life (an older one) is not a failure.
-        if not control.missing(error):
-            self.problem(error, "the identity's conversation is not available: ")
+        self.problem(error, "the identity's conversation is not available: ")
         if isinstance(error, RemoteError):
             self._open_environment()  # the host answers: ask it where the conversation works
 
     def _agent_show(self, record):
-        """A record of the identity's chat (or a notice about another chat of it)."""
+        """A record of the identity's conversation (or a notice about another one of it)."""
         kind = record.get("event")
-        conversation = self.conversation
-        live = not record.get("history")
         if kind == "live_now":
-            self.live = record.get("live")
-            self.app.invalidate()
-            return
-        if kind == "queue_now":
-            self.queue = record["queue"]
-            self.app.invalidate()
-            return
-        if kind == "context_now":
-            self.context = record["context"]
-            self.app.invalidate()
-            return
-        if kind == "meta_now":
-            self._sync_agent_meta(record.get("meta") or record)
-            self._background(self._load_skills, self.generation)
-            self.app.invalidate()
-            return
-        if kind not in ("agent_state", "notice"):
-            self._keep(record)
-            self.lanes.add(record)
-        if kind == "agent_state":
-            still_busy = bool(record.get("busy")) or bool(self.queue.get("running"))
-            if self.status != "starting" and (record["status"] != "RUNNING" or not self.answered or still_busy):
-                self._state(record["status"])
-            if record["status"] != "RUNNING" or still_busy:
-                self.answered = False
-            if record.get("stopping") and still_busy:
-                if not self.interrupted:
-                    self.interrupted = True
-                    self.stopping_since = time.monotonic()
-            if record.get("status") != "RUNNING":
-                self.interrupted = False
-                self.stopping_since = None
-                self.force_stopped = False
-                self.task_step = None
-                self._last_task_step = None
-                flushed = self._flush_artifacts()
-                if flushed:
-                    self._print(*flushed)
-        elif kind == "turn_started" and live:
-            self._state("RUNNING")
-            self.interrupted = False
-            self.stopping_since = None
-            self.force_stopped = False
-            self.answered = False
-            self.task_step = None
-            self._last_task_step = None
-        elif kind == "reply" and live:
-            self._state("IDLE")
-            self.interrupted = False
-            self.stopping_since = None
-            self.force_stopped = False
-            self.task_step = None
-            self._last_task_step = None
-        elif kind in ("done", "error", "asleep", "spending_limit", "deferred", "interrupted") and live:
-            self._state("IDLE")
-            self.interrupted, self.answered = False, True
-            self.stopping_since = None
-            self.force_stopped = False
-            self.task_step = None
-            self._last_task_step = None
-        if kind == "artifact":
-            name = str(record.get("name") or "implementation_plan.md")
-            self._pending_artifacts()[name] = record
-            self.app.invalidate()
-            return
-        if kind == "model_reply" and record.get("role") in (None, "dialogue") and getattr(conversation, "context", None) is None:
-            # A host that does not say the context in use: prefer reported context_tokens;
-            # never substitute multi-step cumulative input_tokens for window occupancy.
-            usage = record.get("usage") or {}
-            if usage.get("context_tokens") is not None:
-                tokens = int(usage["context_tokens"])
-            elif not usage.get("multi_step"):
-                tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
-            else:
-                tokens = 0
-            if tokens:
-                self.context = {"tokens": tokens, "window": usage.get("context_window")}
-        out = []
-        if kind == "user":
-            out.extend(self._flush_artifacts(awaiting_approval=False))
-            if live and self._pop_echo(record.get("text")):
-                if out:
-                    self._print(*out)
-                    self.app.invalidate()
-                return
-        if kind == "approval":
-            code = record.get("id") or record.get("code")
-            if record.get("state") == "waiting" and code in getattr(conversation, "pending", {}):
-                self._asked(life.approval_ask(record))
-            elif self.ask is not None and self.ask.get("request_id") == code:
-                self._asked(None)
-        if kind == "reply":
-            self.answers.append(str(record.get("text") or ""))
-        if kind == "error" and live:
-            self._give_back()
-        thinking_mode = getattr(self, "thinking_mode", "collapsed")
-        bg_mode = getattr(self, "background_activity_mode", "hidden")
-        rendered_lines = None
-        if kind == "task_step":
-            step_kind = record.get("kind") or "status"
-            rendered_lines = life.lines(record, thinking=thinking_mode, background_activity=bg_mode)
-            if live and rendered_lines:
-                label = rendered_lines[0][0].lstrip(" ·✓✗").strip()
-                self.task_step = formats.clip(label, 60)
-            if (live and step_kind == "think") or not rendered_lines:
-                self.app.invalidate()
-                return
-            if rendered_lines == self.__dict__.get("_last_task_step"):
-                self.app.invalidate()
-                return
-            self._last_task_step = rendered_lines
-        for line in (rendered_lines if rendered_lines is not None else life.lines(record, thinking=thinking_mode, background_activity=bg_mode)):
-            if line[0] == "answer":
-                out += [Answer(line[1]), Text("")]
-            else:
-                out.append(Text(line[0], style=line[1]))
-        if kind in ("reply", "done", "error", "asleep", "spending_limit", "deferred", "interrupted"):
-            out.extend(self._flush_artifacts())
-        self._print(*out)
+            self.live = record["live"]
+        elif kind == "waiting_now":
+            self.unsent = record["waiting"]
+        elif kind == "requests_now":
+            self._requests_now(record["requests"], record["elsewhere"])
+        elif kind == "meta_now":
+            self._sync_agent_meta(record["meta"])
+        elif kind == "agent_state":
+            running = record["status"] == "RUNNING"
+            if self.interrupted and not running:
+                self._print(Text("⎿  Interrupted", style="dim"))
+            self.interrupted = running and (self.interrupted or bool(record.get("stopping")))
+            self._state(record["status"])
+        else:
+            if kind != "notice":
+                self._keep(record)
+            if kind == "reply":
+                self.answers.append(str(record.get("text") or ""))
+            if kind != "user" or record.get("history") or not self._pop_echo(record.get("text")):
+                self._print(*[part for text, style in life.lines(record)
+                              for part in ((Answer(style), Text("")) if text == "answer" else (Text(text, style=style),))])
         self.app.invalidate()
-
-    def _pending_artifacts(self) -> dict:
-        buf = self.__dict__.get("pending_artifacts")
-        if not isinstance(buf, dict):
-            buf = {}
-            self.pending_artifacts = buf
-        return buf
-
-    def _flush_artifacts(self, *, awaiting_approval: bool | None = None) -> list:
-        buf = self._pending_artifacts()
-        if not buf:
-            return []
-        out = []
-        for rec in buf.values():
-            for text, style in life.artifact_lines(rec, awaiting_approval=awaiting_approval):
-                out.append(Text(text, style=style))
-        buf.clear()
-        return out
 
     def _echo_queue(self) -> list:
         cur = getattr(self, "echoed", None)
@@ -1338,11 +1129,9 @@ class Chat(Commands):
             del self.seen[:len(self.seen) - KEPT]
 
     def _sync_agent_meta(self, meta) -> None:
-        """Reflect AgentChat metadata (mode, model, effort, model_options) in chat status state."""
+        """Reflect AgentChat metadata (model, effort, model_options) in chat status state."""
         if not isinstance(meta, dict):
             return
-        if meta.get("mode"):
-            self.exec_mode = meta["mode"]
         if "model" in meta:
             model_id = meta.get("model")
             self.model_entry = model_id
@@ -1387,17 +1176,6 @@ class Chat(Commands):
         else:
             self._put(text, kept)
         self.note("  Your message is back in the input box.")
-
-    def _give_back(self):
-        """After a failed turn: the message it was about back in the input box, to change and send again."""
-        saved, self.last_sent = self.last_sent, None
-        if not saved or self.queue["queued"]:
-            return
-        if isinstance(saved, tuple):
-            text, kept = saved
-        else:
-            text, kept = saved, None
-        self._restore_draft(text, kept)
 
     def _client(self):
         """The identity's /api/agent routes on the host; None (and a note) without an identity."""
@@ -1501,9 +1279,6 @@ class Chat(Commands):
 
     def _reset(self):
         self.names, self.program, self.last_program, self.programs, self.said = {}, None, None, 0, None
-        self.pending_artifacts = {}
-        self.task_step = None
-        self._last_task_step = None
 
     def _follow(self, conversation, records=None):
         """Show `conversation` from its first record (or `records`, a local one's), in place of
@@ -1515,10 +1290,12 @@ class Chat(Commands):
         self.conversation, self.lanes = conversation, Lanes()
         self._asked(None)
         self.learning, self.workspace, self.parked = None, None, False
-        self.live, self.queue, self.context, self.since = None, {"held": False, "running": None, "queued": []}, None, None
+        self.live, self.unsent, self.since = None, [], None
+        self.requests, self.elsewhere, self.put_off, self.answering = [], 0, set(), set()
         self._transcript_records = None
-        self.seen, self.answers, self.interrupted, self.last_sent = [], [], False, None
-        self.stopping_since, self.force_stopped = None, False
+        self.seen, self.answers, self.interrupted = [], [], False
+        if isinstance(conversation, life.AgentChat):
+            self.skills = []
         self.instruction_files = []  # (label, path) of each instruction file the conversation read
         self.status = getattr(conversation, "status", None)
         self._reset()
@@ -1556,7 +1333,6 @@ class Chat(Commands):
         self.problem(error, lead)
         if self.status not in ENDED:
             self.status, self.interrupted, self.live = LOST, False, None
-            self.stopping_since, self.force_stopped = None, False
             self._asked(None)
 
     def show(self, record: dict, generation=None):
@@ -1573,7 +1349,6 @@ class Chat(Commands):
         if kind == "state":
             self._state(record["status"])
             self.interrupted = False
-            self.stopping_since, self.force_stopped = None, False
             if self.status in ("IDLE", "PAUSED", *ENDED):
                 self._asked(None)
         if kind in ("physical_answer", "confirmation"):
@@ -1629,19 +1404,113 @@ class Chat(Commands):
         if before is None and buffer is not None and buffer.text:
             draft = (buffer.text, buffer.cursor_position)
             buffer.set_document(Document(""))
-        self.ask = {"why": "", **ask, "at": 0, "note": False, "draft": draft}
+        self.ask = {"why": "", "at": 0, **ask, "note": False, "draft": draft}
+
+    # What the identity requests: a command waits for the person's consent.
+
+    def _requests_now(self, waits: list, elsewhere: int):
+        if elsewhere > self.elsewhere:
+            self.note(f"— {elsewhere} request{'s' if elsewhere > 1 else ''} elsewhere · /requests")
+        self.requests, self.elsewhere = waits, elsewhere
+        now = {requests.key(one) for one in waits}
+        self.put_off &= now
+        self.answering &= now
+        asked = (self.ask or {}).get("request") or {}
+        if "number" in asked and requests.key(asked) not in map(requests.key, requests.unanswered(self.conversation.consent)):
+            self._asked(None)  # it was answered somewhere else
+        self._next_request()
+
+    def _rules(self) -> list:
+        return requests.rules(getattr(self.conversation, "consent", None) or {})
+
+    def _next_request(self):
+        """Ask for the earliest that waits. Not while something is typed: the keys that write a message must not answer a request."""
+        if self.ask is not None or self.buffer.text:
+            return
+        one = next((one for one in self.requests if requests.key(one) not in self.put_off | self.answering), None)
+        if one is not None:
+            self._ask_request(one)
+
+    def _ask_request(self, one: dict):
+        """The box for a request. It begins on Later, so that a key pressed for something else answers nothing."""
+        open_ = next((rule for rule in self._rules() if rule["object"] == one["object"]), None)
+        text, size = requests.command_text(one), self.app.output.get_size()
+        shown, room = editing.rows(text, max(10, size.columns - 2)), max(3, size.rows - 16)
+        if len(shown) > room:  # the whole of it is above the box
+            self._print(Text(text))
+            text = f"{text[:shown[room - 2][1]]}\n… {len(shown) - room + 1} more lines above"
+        options = [(requests.ONCE, "Allow once"), *([(requests.ALWAYS, "Always allow")] if open_ and open_["who"] == "nobody" and not open_["held"] else []),
+                   (requests.REFUSE, "Refuse"), (requests.LATER, "Later")]
+        self._asked({"what": text, "why": f"{requests.about(one, self.identity['name'])}\n  {requests.cost(one.get('where'))}", "options": options,
+                     "request": one, "at": len(options) - 1})
+
+    def _ask_always(self, one: dict):
+        """The box that confirms that commands are always allowed; `one` is the request it is from, or only has the `object` and `where`."""
+        self._asked({"what": f"Always allow commands · {requests.name_of(one['object'])}", "why": requests.cost(one.get("where"), True),
+                     "options": [(requests.ALLOW, "Always allow"), (requests.BACK, "Back")], "request": one, "at": 1})
+
+    def _answer_request(self, index: int):
+        one, kind = self.ask["request"], self.ask["options"][index][0]
+        if kind == requests.ALWAYS:
+            return self._ask_always(one)
+        if kind == requests.BACK and "number" in one:
+            return self._ask_request(one)
+        self._asked(None)
+        if kind == requests.LATER:
+            self.put_off.add(requests.key(one))
+        elif kind == requests.ALLOW:
+            if "number" in one:  # it is allowed with it
+                self.answering.add(requests.key(one))
+            self._decide(one, kind, {"program": requests.EXECUTE} | ({"request": one["number"]} if "number" in one else {}))
+        elif kind != requests.BACK:
+            self.answering.add(requests.key(one))
+            self._decide(one, kind, {"request": one["number"]})
+        self._next_request()
+
+    def _decide(self, one: dict, kind: str, content: dict):
+        conversation, generation = self.conversation, self.generation
+
+        def run():
+            try:
+                answer = conversation.decide(one["object"], kind, content)
+            except Exception:
+                self._later(self._decided, generation, one, kind, None)
+                raise
+            self._later(self._decided, generation, one, kind, answer)
+
+        self._background(run)
+
+    def _decided(self, generation, one: dict, kind: str, answer: dict | None):
+        if generation != self.generation:
+            return
+        if answer is not None:
+            self.conversation.consent = answer
+            self.requests = [row for row in requests.unanswered(answer) if not self.conversation.about or row["object"] == self.conversation.about]
+            if answer["waits"]:
+                self.note(f"— {kind}: {requests.RESUME}")
+            elif not answer["entered"]:
+                self.note(requests.reason(answer.get("reason")), "red")
+            elif kind in (requests.ALLOW, requests.WITHDRAW):
+                self.note(f"— Commands · {requests.name_of(one['object'])}: {requests.RULES['agent' if kind == requests.ALLOW else 'nobody']}")
+        if "number" in one:
+            self.answering.discard(requests.key(one))
+        self._next_request()
 
     def _choose(self, step: int):
         self.ask["at"] = max(0, min(self.ask["at"] + step, len(self.ask["options"]) - 1))
 
     def _note_field(self):
-        """Tab: a line for a note that goes with the answer; again: close it."""
+        """Tab: a line for a note that goes with the answer; again: close it. The answer to a request has none."""
+        if self.ask.get("request"):
+            return
         self.ask["note"] = not self.ask["note"]
         self.buffer.set_document(Document(""))
 
     def _answer(self, index: int, note=None):
         """Answer the approval with its option `index`; a note typed goes with it."""
         ask = self.ask
+        if ask.get("request"):
+            return self._answer_request(index)
         remember = ask["options"][index][0]
         if note is None:
             note = self.buffer.text.strip() if ask["note"] else ""
@@ -1654,8 +1523,10 @@ class Chat(Commands):
                              {"remember": remember, "reason": note, "request_id": ask["request_id"]})
 
     def _decline(self):
-        """Esc on an approval: declined, as "no" without a note."""
+        """Esc on an approval: declined, as "no" without a note; on a request what changes nothing, the last of its answers."""
         ask = self.ask
+        if ask.get("request"):
+            return self._answer_request(len(ask["options"]) - 1)
         self._answer(next(index for index, (value, _) in enumerate(ask["options"]) if value is None), note="")
 
     def _item(self, item, record) -> list:
@@ -1734,8 +1605,9 @@ class Chat(Commands):
         program's code and whole output, a call's model, tokens and time), the last turns
         unless `everything`."""
         if isinstance(self.conversation, life.AgentChat):
-            hydrated = self.__dict__.get("_transcript_records")
-            rows = life.details(hydrated if hydrated else self.seen, live=self.live)
+            before = self.__dict__.get("_transcript_records") or []
+            last = max((int(row.get("seq") or 0) for row in before), default=0)
+            rows = life.details([*before, *(row for row in self.seen if int(row.get("seq") or 0) > last)], live=self.live)
         else:
             rows, names, programs = [], {}, 0
             for record in self.seen:
@@ -1780,7 +1652,7 @@ class Chat(Commands):
             return
         full, images = self.attachments.expand(line)
         files = [str(Path(quoted or bare).expanduser().resolve()) for quoted, bare in FILE.findall(line)
-                 if not STRUCTURED_MENTION.match(quoted or bare) and Path(quoted or bare).expanduser().exists()]
+                 if Path(quoted or bare).expanduser().exists()]
         self.send(full, [*files, *[path for path in images if path not in files]], shown=line)
 
     def run_command(self, name: str, rest: str = "") -> bool:
@@ -1790,10 +1662,7 @@ class Chat(Commands):
             skill = next((row for row in self.skills if row[0] == name), None)
             if skill is None:
                 return False
-            if name in getattr(self, "_agent_slash", ()) and isinstance(self.conversation, life.AgentChat):
-                self.send(f"/{skill[0]}" + (f" {rest}" if rest else ""))
-            else:
-                self.send(f"Use your skill {skill[0]}." + (f" {rest}" if rest else ""))
+            self.send(f"Use your skill {skill[0]}." + (f" {rest}" if rest else ""))
             return True
         name, found = found
         why = self.available(name)
@@ -1836,14 +1705,15 @@ class Chat(Commands):
 
     def available(self, name: str):
         """Why the command /name is not offered in this conversation (None: it is). The
-        commands of a session with another agent are for such a session, an identity's chat
-        does not end, and /experiment comes with the eval package."""
-        conversation = self.conversation
-        identity = isinstance(conversation, life.AgentChat) or conversation is None and self._agent_mode()
-        if name in SESSION and (conversation is None or identity):
+        commands of a session are for a session, /tree for an identity, and /experiment comes
+        with the eval package."""
+        identity = self._identity_chat()
+        if name in SESSION and (self.conversation is None or identity):
             return "it is a command of a session with another agent, and none is open here"
-        if name == "end" and identity:
-            return "an identity's chat does not end (/clear starts another one, /exit leaves)"
+        if name in OWN and identity:
+            return "it is a command of a session, and none is open here"
+        if name == "tree" and not getattr(self, "identity", None):
+            return "it is a command of an agent identity (the-harness --identity ID)"
         if name == "experiment":
             if "_eval" not in self.__dict__:
                 from ..extensions import first
@@ -1855,8 +1725,8 @@ class Chat(Commands):
     def _unknown(self, name: str) -> str:
         """Claude Code's answer to a command that is none, with the nearest one when there is one."""
         catalog = all_commands()
-        names = [*[known for known, row in catalog.items() if not row.hidden],
-                 *[alias for row in catalog.values() for alias in row.aliases], *[row[0] for row in self.skills]]
+        here = {known: row for known, row in catalog.items() if not row.hidden and self.available(known) is None}
+        names = [*here, *[alias for row in here.values() for alias in row.aliases], *[row[0] for row in self.skills]]
         near = difflib.get_close_matches(name, names, n=1, cutoff=0.6)
         return f"Unknown command: /{name}" + (f". Did you mean /{near[0]}?" if near else "")
 
@@ -1876,18 +1746,20 @@ class Chat(Commands):
     def send(self, text, files=(), learn=None, shown=None):
         """A message: to the conversation, or the first of a new one (`learn`: one that learns
         its environment for that many minutes, True: the settings'). `shown`: the message as
-        the input box had it (its long pastes as chips). While an identity works, the host
-        queues it and it is listed over the input until its turn."""
+        the input box had it (its long pastes as chips). What an identity does not take now
+        waits at the host, and is listed over the input until then."""
         shown = shown or text
         if isinstance(self.conversation, life.AgentChat):
             conversation = self.conversation
             generation = self.generation
             kept = self.attachments.kept(shown)
-            draft = (shown, kept)
-            if self.status != "RUNNING" and not self.queue["queued"]:
+            if conversation.read_only:
+                self.note("This conversation is read only: /sessions opens the main one", "yellow")
+                self._put(shown, kept)
+                return
+            if not self.unsent:
                 self._print(Text("› " + shown, style="bold"))
                 self._push_echo(text)
-            self.last_sent = draft
 
             def tell():
                 try:
@@ -1896,8 +1768,6 @@ class Chat(Commands):
                     def failed(err=error):
                         if generation != self.generation:
                             return
-                        if self.last_sent == draft:
-                            self.last_sent = None
                         self._drop_echo(text)
                         self.problem(err)
                         self._restore_draft(shown, kept)
@@ -1970,108 +1840,27 @@ class Chat(Commands):
 
             threading.Thread(target=begin, daemon=True).start()
 
-    def _take_back(self):
-        """Up with messages queued: out of the host's queue and into the input box, one per
-        line, ahead of what was typed (Claude Code's "Take back what you queued")."""
-        conversation, rows, generation = self.conversation, list(self.queue["queued"]), self.generation
-
-        def take():
-            taken = []
-            for row in rows:
-                try:
-                    control.change(conversation.client, conversation.chat, "remove", id=row["id"])
-                    taken.append(row["text"])
-                except Problem as error:
-                    if control.missing(error):
-                        raise
-                    # Its turn began meanwhile: it is no longer the owner's to take back.
-            conversation.nudge()
-            self._later(self._taken, conversation, taken, generation)
-
-        self._background(take)
-
-    def _taken(self, conversation, texts, generation=None):
-        if conversation is self.conversation and texts and (generation is None or generation == self.generation):
-            self.queue = {**self.queue, "queued": [row for row in self.queue["queued"] if row["text"] not in texts]}
-            self._put("\n".join([*texts, *([self.buffer.text] if self.buffer.text else [])]))
-
-    def _send_now(self):
-        """Ctrl+Enter: the turn that runs stops and what is queued goes now, the draft after it."""
-        conversation = self.conversation
-        text = self.buffer.text
-        if not isinstance(conversation, life.AgentChat) or self.status != "RUNNING":
-            if text.strip():
-                self._send_draft()
-            return
-        waiting = [row["id"] for row in self.queue["queued"]]
-        if text.strip():
-            self._send_draft()
-        if not waiting and not text.strip():
-            return
-
-        def now():
-            found = waiting or [row["id"] for row in control.queue(conversation.client, conversation.chat)["queued"]]
-            if found:
-                control.change(conversation.client, conversation.chat, "send_now", id=found[0])
-            conversation.nudge()
-
-        self._background(self._controlled, now, self.generation)
-
-    def _controlled(self, call, generation=None):
-        """`call()`, a call of the host's conversation control; a host without it is said."""
-        try:
-            call()
-        except Problem as error:
-            if not control.missing(error):
-                raise
-            if generation is None or generation == self.generation:
-                self.note("This session host is from an earlier version and cannot do that: the-harness update", "yellow")
-
     def interrupt(self):
-        """Esc or Ctrl+C while it works: the turn stops, what it did is kept, and what is
-        queued goes next (Claude Code's Esc). A second Esc after 3s escalates to force-stop."""
+        """Esc or Ctrl+C while it works: what runs stops, and what it did is kept."""
         conversation = self.conversation
-        if conversation is None:
+        if conversation is None or self.interrupted:
             return
         if isinstance(conversation, life.AgentChat):
-            force = False
-            if self.interrupted:
-                if (
-                    self.force_stopped
-                    or self.stopping_since is None
-                    or (time.monotonic() - self.stopping_since) < 3.0
-                ):
-                    return
-                force = True
-                self.force_stopped = True
-            else:
-                self.interrupted = True
-                self.stopping_since = time.monotonic()
-                self.force_stopped = False
+            self.interrupted = True
             generation = self.generation
             self.app.invalidate()
 
             def stop():
-                res = None
+                stopped = False
                 try:
-                    res = self._controlled(
-                        lambda: control.stop(conversation.client, conversation.chat, force=force),
-                        generation,
-                    )
+                    stopped = conversation.stop()
                 finally:
-                    if res is not None and res.get("stopped") is False:
-                        def _clear():
-                            if generation == self.generation:
-                                self.interrupted = False
-                                self.stopping_since = None
-                                self.force_stopped = False
-                        self._later(_clear)
-                    conversation.nudge()
+                    if not stopped:  # it was over already, or goes on
+                        self._later(lambda: generation == self.generation and setattr(self, "interrupted", False))
 
             self._background(stop)
-        elif self.status == "RUNNING" and not self.interrupted:
+        elif self.status == "RUNNING":
             self.interrupted = True
-            self.stopping_since = time.monotonic()
             self._background(conversation.pause)
             self.note("⎿  Interrupted: it stops at its next step. What should it do instead?")
 
@@ -2273,8 +2062,7 @@ class Chat(Commands):
         self.pending, self.starting = [], None
         self.conversation, self.status, self.lanes = None, None, Lanes()
         self._asked(None)
-        self.learning, self.live, self.context = None, None, None
-        self.queue = {"held": False, "running": None, "queued": []}
+        self.learning, self.live, self.unsent = None, None, []
         self.seen, self.answers = [], []
         self._reset()
         self._refresh_next_model()
@@ -2343,11 +2131,10 @@ class Chat(Commands):
             self.host = Host.connect(start=start)
         return self.host
 
-    def _switch(self, host, chat, title):
+    def _switch(self, host, chat, title, about=None):
         self.echoed = []
         self._print(Text(f"── {title} " + "─" * 40, style="dim"))
-        self._follow(life.AgentChat(host, self.identity, chat, title))
-        self._background(self._load_skills, self.generation)
+        self._follow(life.AgentChat(host, self.identity, chat, title, about))
 
     async def _edit(self, path, say=True):
         """`path` in the user's editor ($VISUAL, $EDITOR; notepad on Windows, vi elsewhere), until it closes."""
@@ -2401,10 +2188,6 @@ class Completions(Completer):
     def __init__(self, chat=None):
         self.chat = chat
         self.paths = PathCompleter(expanduser=True)
-        self._mention_lock = threading.Lock()
-        self._mention_cache = {}
-        self._mention_inflight = set()
-        self._mention_seq = 0
 
     def commands(self, typed: str):
         """(name, words, note) of each command or skill that `typed` names, best first."""
@@ -2453,178 +2236,15 @@ class Completions(Completer):
         if found:
             quote, raw = found.group(1), found.group(2)
             replace_len = len(quote) + len(raw)
-            scoped = re.match(r"^(rule|memory|chat|artifact|file|skill):(.*)$", raw, re.IGNORECASE)
-            if scoped and not quote:
-                scope, q = scoped.group(1).lower(), scoped.group(2)
-                yield from self._scoped_mentions(scope, q, replace_len, event)
-                return
-            if not quote:
-                ql = raw.lower()
-                prefixes = (
-                    ("rule:", "Browse global, project, and persona rules"),
-                    ("memory:", "Browse long-term memory entries"),
-                    ("chat:", "Reference another conversation"),
-                    ("artifact:", "Reference a plan or Markdown artifact"),
-                    ("file:", "Reference a project file"),
-                    ("skill:", "Reference an installed or learned skill"),
-                )
-                for pref, meta in prefixes:
-                    if not ql or pref.startswith(ql) or ql in pref:
-                        yield Completion(pref, -replace_len, display=f"@{pref}", display_meta=meta)
             for completion in self.paths.get_completions(Document(raw), event):
                 path = raw[:len(raw) + completion.start_position] + completion.text
                 quoted = f'"{path}"' if " " in path else path
                 yield Completion(quoted, -replace_len, display=completion.display,
                                  display_meta="folder" if Path(path).is_dir() else "")
 
-    def _mention_state(self):
-        lock = self.__dict__.get("_mention_lock")
-        if lock is None:
-            lock = threading.Lock()
-            self._mention_lock = lock
-        cache = self.__dict__.setdefault("_mention_cache", {})
-        inflight = self.__dict__.setdefault("_mention_inflight", set())
-        if "_mention_seq" not in self.__dict__:
-            self._mention_seq = 0
-        return lock, cache, inflight
-
-    def _fetch_mention_rows(self, scope: str, conv, query: str) -> list:
-        from urllib.parse import urlencode
-
-        identity_id = conv.identity["id"]
-        if scope == "file":
-            params = urlencode({"identity": identity_id, "chat": conv.chat, "q": query})
-            got = conv.host.get(f"/api/app/place_search?{params}") or {}
-            folder = str(got.get("folder") or "file")
-            rows = []
-            for item in got.get("matches") or ():
-                path = str(item.get("path") or "")
-                if not path:
-                    continue
-                is_dir = bool(item.get("dir"))
-                rows.append((f"file:{path}", "" if is_dir else " ", "folder" if is_dir else folder))
-            return rows
-        q_id = urlencode({"identity": identity_id, "chat": conv.chat})
-        if scope in ("rule", "memory"):
-            files = (conv.host.get(f"/api/app/rules?{q_id}") or {}).get("files") or []
-            if scope == "rule":
-                return [(f"rule:{f['scope']}/{f['name']}", " ", str(f.get("scope") or "rule"))
-                        for f in files if f.get("scope") != "memory" and f.get("name") != "MEMORY.md"]
-            return [(f"memory:{f['name']}", " ", str(f.get("title") or f.get("name") or "memory"))
-                    for f in files if (f.get("scope") == "memory" or f.get("name") == "MEMORY.md") and f.get("exists")]
-        if scope == "chat":
-            chats = (conv.client.get("chats") or {}).get("chats") or []
-            return [(f"chat:{c['chat']}", " ", str(c.get("title") or c["chat"])) for c in chats if not c.get("archived")]
-        if scope == "artifact":
-            arts = (conv.host.get(f"/api/app/artifacts?{q_id}") or {}).get("artifacts") or []
-            return [(f"artifact:{a['name']}", " ", str(a.get("title") or a["name"])) for a in arts]
-        return []
-
-    def _refresh_mention_async(self, scope: str, conv, query: str, key, expected_gen, seq: int) -> None:
-        lock, cache, inflight = self._mention_state()
-        with lock:
-            if key in inflight:
-                return
-            inflight.add(key)
-        chat = self.chat
-
-        def load():
-            try:
-                rows = self._fetch_mention_rows(scope, conv, query)
-            except Exception:
-                rows = []
-            with lock:
-                cache[key] = (time.monotonic(), rows)
-                inflight.discard(key)
-                still_latest = self._mention_seq == seq
-            if chat is None or not still_latest:
-                return
-            if expected_gen is not None and getattr(chat, "generation", None) != expected_gen:
-                return
-
-            def notify():
-                if expected_gen is not None and getattr(chat, "generation", None) != expected_gen:
-                    return
-                app = getattr(chat, "app", None)
-                buf = getattr(chat, "buffer", None)
-                if buf is not None and getattr(app, "is_running", False):
-                    before = getattr(getattr(buf, "document", None), "text_before_cursor", "")
-                    if re.search(rf'(?:^|[^A-Za-z0-9._%+-])@{re.escape(scope)}:[^\s@"]*$', before, re.IGNORECASE):
-                        try:
-                            buf.start_completion(select_first=False)
-                        except Exception:
-                            pass
-                if app is not None and hasattr(app, "invalidate"):
-                    try:
-                        app.invalidate()
-                    except Exception:
-                        pass
-
-            later = getattr(chat, "_later", None)
-            if callable(later):
-                try:
-                    later(notify)
-                except Exception:
-                    pass
-            else:
-                notify()
-
-        threading.Thread(target=load, daemon=True).start()
-
-    def _scoped_mentions(self, scope: str, query: str, replace_len: int, event):
-        """Structured @scope: completions matching Desktop App's Life.resolve_mentions()."""
-        ql = query.lower()
-        chat = self.chat
-        if scope == "skill":
-            rows = chat.learned_skills if hasattr(chat, "learned_skills") else getattr(chat, "skills", ())
-            for name, about in rows or ():
-                if not ql or ql in name.lower() or ql in str(about or "").lower():
-                    yield Completion(f"skill:{name} ", -replace_len, display=f"@skill:{name}", display_meta=str(about or "skill")[:60])
-            return
-        conv = getattr(chat, "conversation", None)
-        if scope == "file" and not isinstance(conv, life.AgentChat):
-            for completion in self.paths.get_completions(Document(query), event):
-                path = query[:len(query) + completion.start_position] + completion.text
-                yield Completion(f"file:{path}" + ("" if Path(path).is_dir() else " "), -replace_len,
-                                 display=f"@file:{path}", display_meta="folder" if Path(path).is_dir() else "file")
-            return
-        if not isinstance(conv, life.AgentChat):
-            return
-        lock, cache, _ = self._mention_state()
-        identity_id = conv.identity["id"]
-        ttl = 3.0 if scope == "file" else 5.0
-        key = (scope, identity_id, conv.chat, ql) if scope == "file" else (scope, identity_id, conv.chat)
-        now = time.monotonic()
-        with lock:
-            self._mention_seq += 1
-            seq = self._mention_seq
-            cached = cache.get(key)
-            rows = list(cached[1]) if cached else None
-            fresh = cached is not None and (now - cached[0]) < ttl
-            if rows is None and scope == "file":
-                best_len, best_rows = -1, []
-                for ckey, (_, crows) in cache.items():
-                    if len(ckey) == 4 and ckey[:3] == ("file", identity_id, conv.chat):
-                        prefix = ckey[3]
-                        if ql.startswith(prefix) and len(prefix) > best_len:
-                            best_len, best_rows = len(prefix), list(crows)
-                rows = best_rows
-        if not fresh:
-            self._refresh_mention_async(scope, conv, query, key, getattr(chat, "generation", None), seq)
-        for entry in rows or ():
-            if len(entry) == 3:
-                token, suffix, meta = entry
-            else:
-                token, meta = entry
-                suffix = " "
-            if not ql or ql in token.lower() or ql in meta.lower():
-                yield Completion(f"{token}{suffix}", -replace_len, display=f"@{token}", display_meta=meta[:60])
-
     def words(self, name: str) -> list:
         """The words the command /name takes that can be listed."""
         if name == "approve":
-            if isinstance(getattr(self.chat, "conversation", None), life.AgentChat):
-                return ["once", "session", "place"]
             return list(APPROVE_WORDS)
         if name == "mode":
             return ["plan", "ask", "auto", "full"]
@@ -2649,8 +2269,6 @@ class Completions(Completer):
                 return [row["model"] for row in models(data()) if row["enabled"]]
             except (OSError, ValueError):
                 return []
-        if name == "queue":
-            return ["list", "edit", "rm", "clear"]
         for row in extensions.chat_commands(surface="tui"):
             if row["name"] == name and callable(row.get("completions")):
                 try:
@@ -2726,7 +2344,3 @@ def _elapsed(seconds: float) -> str:
     if seconds < 3600:
         return f"{seconds // 60}m {seconds % 60:02d}s"
     return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
-
-
-def _count(number: int) -> str:
-    return f"{number / 1000:.1f}k" if number >= 1000 else str(number)

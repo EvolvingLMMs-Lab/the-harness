@@ -21,7 +21,7 @@ const {
     providerDisplay, bySource, sourceLabel, filterCatalogModels, resolveDefaultEntry, resolveChatModel,
     resolveEffectiveEffort, resolveEffectiveModelOptions, modelSummaryHtml,
 } = await import('./models.js')
-const { settingRow, wireSettings } = await import('./fields.js')
+const { settingRow } = await import('./fields.js')
 const { usd, formatDuration, setLanguage } = await import('./i18n.js')
 setLanguage('en')
 
@@ -35,61 +35,21 @@ test('settings show optional localized hints without falling back to the config 
             setLanguage(lang)
             assert.ok(render().includes(`<small>${spec.hint[lang]}</small>`))
             assert.doesNotMatch(render(), /the-harness|reference/)
-            const { draw } = await import('./pages/learned.js')
-            const html = await draw({ get: async () => ({}), spec: () => spec, setting: () => '', value: () => '' })
-            assert.ok(html.includes(`<small>${spec.hint[lang]}</small>`))
-            assert.doesNotMatch(html, /the-harness|reference/)
         }
     } finally {
         setLanguage('en')
     }
 })
 
-test('Profile renders the shared quota field and localized format placeholders', async (t) => {
-    const profile = await import('./pages/profile.js')
-    t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({}) }))
+test('a format placeholder of a setting is in its field, not beside it', (t) => {
     t.after(() => setLanguage('en'))
-    const name = 'agent.workspace_quota_mb'
-    const spec = { type: 'int', title: { en: 'Storage', zh: '存储' }, bounds: [0, 4096],
-        placeholder: { en: '0 means no limit', zh: '0 表示不限' } }
+    const placeholder = { en: '0 means no limit', zh: '0 表示不限' }
     for (const lang of ['en', 'zh']) {
         setLanguage(lang)
-        const html = await profile.draw({
-            id: 'default', name: 'default', app: { identity: { id: 'default' } },
-            get: async () => ({}), value: () => '',
-            setting: (key, options) => key === name ? settingRow({ name, spec, value: 0, ...options }) : '',
-        })
-        assert.ok(html.includes(`>${spec.title[lang]}</b>`))
-        assert.ok(html.includes(`placeholder="${spec.placeholder[lang]}"`))
-        assert.ok(!html.includes(`<small>${spec.placeholder[lang]}</small>`))
-        assert.match(html, /<input type="number"[^>]*step="128"[^>]*min="0" max="4096"[^>]*value="0"/)
-        const row = settingRow({ name: 'instructions.files', spec: { type: 'text', placeholder: spec.placeholder }, value: '' })
-        assert.ok(row.includes(`placeholder="${spec.placeholder[lang]}"`))
+        const row = settingRow({ name: 'instructions.files', spec: { type: 'text', placeholder }, value: '' })
+        assert.ok(row.includes(`placeholder="${placeholder[lang]}"`))
         assert.doesNotMatch(row, /<small>/)
     }
-})
-
-test('Clearing a resettable quota restores the inherited limit and zero remains explicit', async () => {
-    const name = 'agent.workspace_quota_mb', saved = []
-    const input = {
-        value: '1024', dataset: {}, validity: {}, hasAttribute: (key) => key === 'data-resettable',
-        setAttribute() {}, removeAttribute() {},
-    }
-    const row = { dataset: { name, type: 'int' }, querySelector: (s) => s.includes('input') ? input : null }
-    wireSettings({ querySelectorAll: () => [row] }, async (key, value) => {
-        saved.push([key, value])
-        return { ok: value !== 9999, data: { values: { [name]: value ?? 1024 } } }
-    })
-    const change = async (v) => { input.value = v; input.onchange(); await Promise.resolve() }
-    await change('0')
-    assert.equal(input.value, '0')
-    await change('')
-    assert.equal(String(input.value), '1024')
-    await change('9999')
-    assert.equal(String(input.value), '1024')
-    input.validity.badInput = true
-    await change('')
-    assert.deepEqual(saved, [[name, 0], [name, null], [name, 9999]])
 })
 
 test('providerDisplay never duplicates identical vendor and via (e.g. Cursor · Cursor)', () => {
@@ -132,7 +92,6 @@ test('all GUI model pickers use unified openModelPicker/openModelConfigPopover w
         'js/bot_wizard.js',
         'js/pages/model.js',
         'js/pages/profile.js',
-        'js/pages/learned.js',
     ]
     for (const rel of modelFiles) {
         const src = read(rel)
@@ -152,7 +111,7 @@ test('the partner in use is picked in one place, and Settings has no switcher of
 })
 
 test('popovers mount through overlayHost() instead of raw document.body.append*', () => {
-    for (const rel of ['js/composer.js', 'js/statusbar.js', 'js/sidebar.js']) {
+    for (const rel of ['js/sidebar.js']) {
         const src = read(rel)
         assert.match(src, /overlayHost/, `${rel} must import and use overlayHost()`)
         assert.doesNotMatch(src, /(?<!overlayHost\(\)\s*\|\|\s*)document\.body\.append(?:Child)?\(/, `${rel} must mount popovers through overlayHost()`)
@@ -319,15 +278,12 @@ test('useIdentity avoids serial waterfall and redundant identity list fetches', 
     assert.match(useFn, /const listTask = refreshList\(\)[\s\S]*const chatTask = openChat\(/, 'useIdentity must start refreshList and openChat in parallel')
 })
 
-test('native browser occlusion and approval focus share ui.js overlay catalog and avoid recreating ResizeObserver', () => {
+test('native browser occlusion uses the ui.js overlay catalog and avoids recreating ResizeObserver', () => {
     const panelJs = read('js/panel.js')
     assert.match(panelJs, /hasOverlayOccluding\(stageRect\)/, 'panel.js must delegate occlusion check with stageRect to ui.js hasOverlayOccluding')
     assert.doesNotMatch(panelJs, /\.pg-menu|\.cmd-pop|\.cp-back|\.dlg-back|\.pg-modal/, 'panel.js must not retain dead legacy overlay selectors')
     assert.match(panelJs, /nativeStageEl !== stage/, 'panel.js must reuse nativeStageRo unless stage element changes')
 
-    const threadJs = read('js/thread.js')
-    assert.match(threadJs, /!hasOpenOverlay\(\)/, 'thread.js must use shared ui.js hasOpenOverlay() for approval focus guard')
-    assert.doesNotMatch(threadJs, /querySelector\(['"]\.pg-layer\.open/, 'thread.js must not duplicate overlay selector list')
 })
 
 test('chat cursor pagination, scroll anchoring, and AbortController on identity switch', () => {
@@ -337,7 +293,7 @@ test('chat cursor pagination, scroll anchoring, and AbortController on identity 
     const appJs = read('js/app.js')
     assert.match(appJs, /const INITIAL_CHAT_LIMIT = 200/, 'app.js must bound initial chat load instead of fetching all=1')
     assert.match(appJs, /identityAbort\.abort\(\)/, 'resetIdentitySessionState must abort stale identity fetches')
-    assert.match(appJs, /limit:\s*INITIAL_CHAT_LIMIT,\s*slim:\s*1/, 'initial read() must use cursor page limit')
+    assert.match(appJs, /limit: after === 0 \? INITIAL_CHAT_LIMIT : 0/, 'initial read() must use cursor page limit')
     assert.match(appJs, /app\.loadOlder\s*=/, 'app.js must expose cursor-based loadOlder() pagination')
     assert.match(appJs, /before,\s*limit:\s*INITIAL_CHAT_LIMIT/, 'loadOlder must paginate using standard before cursor')
     assert.match(appJs, /composer\.hasSources\(\)/, 'background slow() on identity switch must skip redundant model source refetch when already loaded')
@@ -348,27 +304,10 @@ test('chat cursor pagination, scroll anchoring, and AbortController on identity 
     assert.match(threadJs, /prevScrollTop \+ \(feed\.scrollHeight - prevScrollHeight\)/, 'thread.draw must preserve scroll position on prepend')
 })
 
-test('sidebar project groups and sub-chat lists share one SSOT for collapse and preview slicing', () => {
-    const sidebarJs = read('js/sidebar.js')
-    assert.match(sidebarJs, /export const CHAT_GROUP_PREVIEW_LIMIT = 5/, 'sidebar.js must declare shared CHAT_GROUP_PREVIEW_LIMIT')
-    assert.match(sidebarJs, /export function sliceChatGroup\(/, 'sidebar.js must declare shared sliceChatGroup()')
-    assert.match(sidebarJs, /function groupMoreHtml\(/, 'sidebar.js must declare shared groupMoreHtml()')
-    assert.match(sidebarJs, /on\('group-more'/, 'sidebar.js must handle project and sub-chat Show more/less via one group-more action')
-    assert.doesNotMatch(sidebarJs, /&&\s*!hasChildAttention/, 'sidebar.js must never block user collapse of sub-chat lists')
-
-    const appCss = read('app.css')
-    assert.match(appCss, /\.pg-group-more\b/, 'app.css must define shared .pg-group-more base styling')
-    assert.doesNotMatch(
-        appCss,
-        /\.pg-row\.has-subs:not\(\.main-row\):hover\s+\.sub-tog[\s\S]{0,120}pointer-events:\s*none/,
-        'app.css must never hide or disable .sub-tog on hover/focus of non-main parent rows',
-    )
-})
-
-test('every js/pages/*.js module is reachable from settings.js or customizations.js and app.css has zero dead component select rules', () => {
+test('every js/pages/*.js module is reachable from settings.js and app.css has zero dead component select rules', () => {
     const reachable = new Set()
     const queue = []
-    for (const rootRel of ['js/settings.js', 'js/customizations.js']) {
+    for (const rootRel of ['js/settings.js']) {
         const src = read(rootRel)
         for (const m of src.matchAll(/from\s+['"]\.\/pages\/([A-Za-z0-9_-]+\.js)['"]/g)) {
             if (!reachable.has(m[1])) {
@@ -508,26 +447,6 @@ test('3-tier SSOT effort and model_options resolution matches backend precedence
     const appJs = read('js/app.js')
     assert.match(appJs, /effort:\s*current\.effort \|\| ''/)
     assert.match(appJs, /model_options:\s*current\.model_options \|\| null/)
-})
-
-test('Ghost Bot Optimize modal uses shared SSOT endpoint, accessible icon-first controls, and semantic CSS tokens', () => {
-    const optJs = read('js/optimize.js')
-    assert.match(optJs, /\/api\/agent\/optimize/, 'optimize.js must consume shared /api/agent/optimize SSOT endpoint')
-    assert.match(optJs, /ic\('check',/, 'optimize.js accept button must use ic(check) with aria-label and tooltip')
-    assert.match(optJs, /ic\('close',/, 'optimize.js dismiss/close buttons must use ic(close) with aria-label and tooltip')
-    assert.match(optJs, /ic\('rewind',/, 'optimize.js undo button must use ic(rewind) with aria-label and tooltip')
-    assert.match(optJs, /ic\('folderPlus',/, 'optimize.js project folder connect button must use ic(folderPlus)')
-    assert.match(optJs, /class="opt-move"/, 'optimize.js workspace migration must use an explicit Move button rather than a checkmark')
-    assert.match(optJs, /\{\s*move:\s*true\s*\}/, 'optimize.js workspace migration and undo must pass move: true for physical folder moves')
-    assert.match(optJs, /data-opt-restore[\s\S]{0,120}aria-label=/, 'optimize.js restore button must include aria-label')
-    assert.doesNotMatch(optJs, /<div class="row">/, 'optimize.js must omit redundant bottom footer button bar')
-    assert.doesNotMatch(optJs, /buildOptimizeRecommendations/, 'optimize.js must stay a thin renderer over Python SSOT')
-
-    const appCss = read('app.css')
-    const optStart = appCss.indexOf('/* Ghost Bot Optimize modal')
-    assert.ok(optStart > 0, 'app.css must define Ghost Bot Optimize modal styles')
-    const optCss = appCss.slice(optStart)
-    assert.doesNotMatch(optCss, /#[0-9a-fA-F]{3,8}\b/, 'Optimize modal CSS must use semantic tokens with zero hardcoded hex colors')
 })
 
 test('unavailable global fallback is not an effective model, even if catalogued', () => {

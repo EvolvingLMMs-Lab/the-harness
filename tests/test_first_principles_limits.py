@@ -24,9 +24,6 @@ from harness.runtime.decision.thoughts import Thought, ThoughtQueue
 from harness.runtime.learning import active as active_learning, fixtures
 from harness.runtime.task import delegation
 from harness.runtime.task.run import TaskRun
-from harness_agent.places import chats
-from harness_agent.runtime import session
-from harness_agent.safety import approvals as agent_approvals
 from harness_app import terminal as app_terminal
 
 
@@ -147,41 +144,6 @@ class FirstPrinciplesLimitsTests(unittest.TestCase):
         self.assertGreater(budget.remaining(), 0.0)
         self.assertLessEqual(budget.remaining(), 45.0)
 
-    def test_approvals_zero_timeout_never_auto_expires(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clock = [1000.0]
-            life = SimpleNamespace(
-                identity=SimpleNamespace(id="test", directory=Path(tmp), name="test"),
-                clock=lambda: clock[0],
-                chats=SimpleNamespace(record=lambda *a, **kw: None),
-                stopping=lambda chat: None,
-                closing=threading.Event(),
-                tell=lambda *a, **kw: None,
-                channels=None,
-                places={},
-            )
-            approvals = agent_approvals.Approvals(life)
-            result = {}
-
-            def worker():
-                result["ans"] = approvals.ask("main", "Run build", verb="run", timeout=0)
-
-            t = threading.Thread(target=worker)
-            t.start()
-            # Wait until request is registered, advance clock by 5 hours: must stay waiting!
-            deadline = time.time() + 3.0
-            while not approvals.pending() and time.time() < deadline:
-                time.sleep(0.02)
-            pending = approvals.pending()
-            self.assertEqual(len(pending), 1)
-            self.assertIsNone(pending[0]["expires"])
-            clock[0] += 18000.0
-            time.sleep(0.15)
-            self.assertEqual(len(approvals.pending()), 1)
-            approvals.answer(pending[0]["id"], True)
-            t.join(timeout=3.0)
-            self.assertEqual(result["ans"][0], "approved")
-
     def test_terminal_prune_keeps_live_idle_sessions_and_reaps_exited(self):
         class FakeTerm:
             def __init__(self, sid, alive, touched):
@@ -209,10 +171,6 @@ class FirstPrinciplesLimitsTests(unittest.TestCase):
             finally:
                 app_terminal._SESSIONS.clear()
                 app_terminal._SESSIONS.update(saved)
-
-    def test_attachment_and_image_size_cap_share_ssot(self):
-        self.assertEqual(session.IMAGE_BYTES, chats.ATTACHMENT_BYTES)
-
 
 if __name__ == "__main__":
     unittest.main()

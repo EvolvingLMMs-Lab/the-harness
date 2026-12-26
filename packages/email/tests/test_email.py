@@ -41,6 +41,7 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
         self.imap.response.side_effect = lambda key: (key, [self.validity if key == "UIDVALIDITY" else b"4"])
         self.validity = b"44"
         self.uids = b"3"
+        self.raw = RAW
         self.imap.uid.side_effect = self.command
 
     def command(self, verb, *args):
@@ -48,7 +49,7 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
             return "OK", [self.uids]
         if verb == "FETCH":
             self.assertIn("BODY.PEEK[]<0.", args[1])
-            return "OK", [(b"1 (BODY[]<0> {150}", RAW), b")"]
+            return "OK", [(b"1 (BODY[]<0> {150}", self.raw), b")"]
         if verb in ("MOVE", "STORE"):
             return "OK", []
         self.fail(f"Unexpected IMAP command {verb}")
@@ -177,12 +178,13 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(OutcomeError):
                 await stranger.join("owner")
         declaration = tomllib.loads((PACKAGE / "spaces/email.toml").read_text(encoding="utf-8"))
-        self.assertEqual(declaration["channel"]["messages"], {"event": "email.message"})
+        self.assertEqual(declaration["channel"]["messages"], {
+            "event": "email.message", "send": "email.send", "reply": "email.reply", "private": "private:"})
         vocab = await owner.vocabulary()
         self.assertEqual({key: value["effect"] for key, value in vocab["verbs"].items()}, {
             "email.read_message": "read", "email.list_folders": "read", "email.search_mailbox": "read",
             "email.mark_read": "change", "email.create_draft": "change", "email.move_folder": "change",
-            "email.send_email": "send",
+            "email.send_email": "send", "email.send": "send", "email.reply": "send",
         })
         self.assertNotIn(ENV["EMAIL_PASSWORD"], str(vocab))
 
@@ -247,6 +249,61 @@ class EmailTests(unittest.IsolatedAsyncioTestCase):
             "from_addr": ENV["EMAIL_USERNAME"], "to_addrs": [LETTER["to"]],
         })
         smtp.close.assert_called_once()
+
+    async def came(self, channel, uid, **headers):
+        """A mail with these headers arrives. Gives what is told of it."""
+        lines = {"From": "Ada <Ada@example.net>", "To": "user@example.org", "Subject": "Tea", "Message-ID": f"<{uid}@example.net>"} | headers
+        self.raw = "".join(f"{name}: {value}\r\n" for name, value in lines.items()).encode() + b"\r\nShall we?"
+        self.uids = str(uid).encode()
+        await channel.poll_once()
+        return [row for row in channel.space.store.read() if row["type"] == "email.message"][-1]["data"]
+
+    async def test_a_mail_with_one_other_person_is_in_a_private_chat(self):
+        channel = self.channel()
+        await channel.poll_once()
+        alone = await self.came(channel, 4)
+        self.assertEqual((alone["chat"], alone["from"], alone["name"]), ("private:ada@example.net", "ada@example.net", "Ada"))
+        self.assertIn("Shall we?", alone["text"])
+        self.assertTrue(alone["message"].startswith("mail:"))  # by which it is read
+        for uid, headers in enumerate((
+                {"Cc": "bob@example.net"}, {"To": "user@example.org, bob@example.net"}, {"From": "User <user@example.org>", "To": "ada@example.net"},
+                {"Cc": "broken"}, {"From": "nobody"}), 5):
+            with self.subTest(headers):
+                told = await self.came(channel, uid, **headers)
+                self.assertTrue(told["chat"].startswith("mail:"))
+        for uid, headers in enumerate(({"To": "USER@example.org", "Cc": "ada@example.net"}, {"To": "undisclosed-recipients:;"}), 10):
+            with self.subTest(headers):
+                self.assertEqual((await self.came(channel, uid, **headers))["chat"], "private:ada@example.net")
+
+    async def test_what_is_said_in_a_private_chat_is_mailed_as_an_answer(self):
+        channel = self.channel()
+        await channel.poll_once()
+        alone = await self.came(channel, 4, **{"References": "<first@example.net>"})
+        folder = await self.came(channel, 5, Cc="bob@example.net")
+        await channel.space.close()
+        channel = self.channel()  # and it is known after a restart
+        owner = await self.owner(channel)
+        sent = await owner.act("email.send", "private:ada@example.net", {"text": "Yes"})
+        self.assertEqual(sent.end, End.DONE, sent)
+        smtp = self.smtp_ssl.return_value
+        mail, = smtp.send_message.call_args.args
+        self.assertEqual(smtp.send_message.call_args.kwargs["to_addrs"], ["ada@example.net"])
+        self.assertEqual([str(mail[name]) for name in ("To", "Subject", "In-Reply-To", "References")],
+                         ["ada@example.net", "Re: Tea", "<4@example.net>", "<first@example.net> <4@example.net>"])
+        self.assertEqual(mail.get_content().strip(), "Yes")
+        await owner.act("email.send", "private:ada@example.net", {"text": "By the way", "subject": "Cake"})
+        self.assertEqual([smtp.send_message.call_args.args[0][name] for name in ("Subject", "In-Reply-To")], ["Cake", None])
+        self.raw = self.raw.replace(b"Cc: bob@example.net\r\n", b"")
+        reply = await owner.act("email.reply", alone["message"], {"text": "Yes"})
+        self.assertEqual((reply.end, reply.result["chat"]), (End.DONE, "private:ada@example.net"))
+        count = smtp.send_message.call_count
+        self.raw = self.raw.replace(b"To: ", b"Cc: bob@example.net\r\nTo: ")
+        for verb, target in (("email.reply", folder["message"]), ("email.send", folder["chat"]), ("email.send", "private:"),
+                             ("email.send", "private:not an address")):
+            refused = await owner.act(verb, target, {"text": "Yes"})
+            self.assertEqual(refused.end, End.REFUSED, refused)
+            self.assertTrue(refused.reason.text)
+        self.assertEqual(smtp.send_message.call_count, count)
 
     async def test_lost_send_is_unknown_and_provider_errors_are_redacted(self):
         owner = await self.owner(self.channel())

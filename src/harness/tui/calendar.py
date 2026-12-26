@@ -1,10 +1,8 @@
-"""/calendar: the identity's calendar in the terminal. What it holds is The Harness's own
-(who did each thing: you, it on its own, its tree of reactions; how it ended; what the
-safety layer refused; when it was asleep); the way it is used follows Google Calendar's
+"""/calendar: the identity's calendar in the terminal: what is planned and by whom, what was
+done and how it ended, when it was paused. The way it is used follows Google Calendar's
 keyboard where a terminal can: d, w and m for the day, the week and the month, t for today,
 n or j for the next stretch and p or k for the one before, c to create, Enter to open an
-entry (and e to edit it), Delete or x to remove it, z to undo, / to search. o pauses and
-resumes what it does on its own. An entry put at a time already past is "missed": it was
+entry (and e to edit it), Delete or x to remove it, z to undo, / to search. An entry put at a time already past is "missed": it was
 never due, so it is told apart from what was done, refused or failed.
 
 Everything goes through the host's calendar route (add, update, remove, restore), the same
@@ -15,14 +13,15 @@ import time
 
 from ..core import format as formats
 from . import views
-from .agent import MARKS
 
 DAY = 86400
 KINDS = ("task", "goal", "reminder", "plan")
 REPEATS = ("", "daily", "weekly")
-KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "o", "/"]
-HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · o its own work · esc"
+KEYS = ["d", "w", "m", "t", "n", "j", "p", "k", "left", "right", "c", "a", "e", "x", "delete", "z", "/"]
+HINT = "d w m view · t today · n p next/before · c create · Enter open · e edit · x remove · z undo · / search · esc"
 MISSED = "◌"
+# The mark of how something ended.
+MARKS = {"done": "✓", "refused": "⊘", "failed": "✗", "unknown": "?", "cancelled": "–", "waiting": "●", "pending": "●"}
 
 
 def midnight(seconds: float) -> float:
@@ -76,7 +75,7 @@ def entry_row(entry: dict) -> str:
         tail = " · ".join(part for part in ("missed: put at a time already past" if missed else "",
                                            kind if kind not in ("task", None) else "", entry.get("repeat") or "") if part)
     else:
-        mark = MARKS["refused"][0] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", ("·",))[0]
+        mark = MARKS["refused"] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", "·")
         label = "learning" if entry.get("learning") else {"owner": "yours", "own": "its own"}.get(who, who or "")
         outcome = "in progress" if entry.get("live") or entry.get("outcome") == "pending" else entry.get("outcome")
         tail = " · ".join(part for part in (outcome if outcome not in (None, "done", "refused") else "",
@@ -143,7 +142,7 @@ def details(entry: dict) -> str:
     )
     return "\n".join(f"{name:<9} {value}" for name, value in (
         ("when", f"{formats.timestamp(entry['start'])} – {end_text}"), ("kind", entry.get("kind")),
-        ("who", {"owner": "you", "tree": "its tree of reactions", "own": "it, on its own"}.get(
+        ("who", {"owner": "you", "own": "it", "agent": "it"}.get(
             entry.get("who") or entry.get("by"), entry.get("who") or entry.get("by"))),
         ("outcome", outcome_text),
         ("refused", "by the safety layer" if entry.get("refused") else "no"),
@@ -195,12 +194,7 @@ async def calendar_view(client, note) -> None:
             at = next((index for index, item in enumerate(items) if item == today_ or isinstance(item, dict)
                        and midnight(item["start"]) == today_[1]), 0)
         budget_ok = usage_resp.get("budget_available") is not False and today.get("budget_available") is not False
-        if not budget_ok:
-            top = "its own work is paused (o resumes it)" if found.get("paused_own") else ""
-        else:
-            top = f"on its own ${float(today.get('own_usd') or 0):.2f}"
-            if found.get("paused_own"):
-                top += " · its own work is paused (o resumes it)"
+        top = f"on its own ${float(today.get('own_usd') or 0):.2f}" if budget_ok else ""
         title = {"day": day_name(start), "week": f"{day_name(start)[:9]} – {day_name(end - DAY)[:9]}",
                  "month": time.strftime("%B %Y", time.localtime(start))}[mode]
         picked = await views.browse(f"Calendar · {mode} · {title}", listed, top=top, headers=headers, keys=KEYS,
@@ -224,8 +218,6 @@ async def calendar_view(client, note) -> None:
             anchor, at = moved(mode, anchor, 1), 0
         elif key in ("p", "k", "left"):
             anchor, at = moved(mode, anchor, -1), 0
-        elif key == "o":
-            await post({"action": "resume_own" if found.get("paused_own") else "pause_own"})
         elif key == "/":
             hit = await _search(client)
             if hit is not None:

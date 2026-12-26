@@ -10,14 +10,13 @@ import unittest
 from unittest import mock
 
 from test_life_exchange import ExchangeCase, on_host
-from test_life_world import LifeWorldCase, _Model, until
+from test_life_world import LifeWorldCase, until
 
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.app import exchanged
 from harness_agent.app.browser import subscription_name
 from harness_agent.memory.state import Identity
-from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_feeds import BROWSER
 from harness_agent.runtime.world_exchange import USER
@@ -51,12 +50,10 @@ class Web:
 
 
 def told(life):
-    """The events `feed.new_item` that the tree of a life is given."""
-    return [row for row in life.chats.read(MAIN, limit=None) if row.get("kind") == "feed.new_item"]
-
-
-def databases(case, life):
-    return {name: value for name, value in case.disk(life).items() if name.endswith(".db")}
+    """The new items of which the Agent was told: the ids, in this order."""
+    with life._world_lock:
+        came = [one.arguments["events"][0]["value"] for one in life.world.executions(program="tick") if one.arguments["events"][0]["event"] == "external event"]
+        return [life.feeds._item_data(one["object"], one["item"])["id"] for one in came if one["kind"] == "new item"]
 
 
 class FeedsCase(LifeWorldCase):
@@ -66,54 +63,48 @@ class FeedsCase(LifeWorldCase):
         self.addCleanup(self.web.go.set)
 
     def life(self, name="ada"):
-        life = Life(Identity(name), model=lambda *a, **k: _Model(), clock=lambda: self.now, orient_on_start=False, feed_fetcher=self.web)
-        self.lives.append(life)
+        life = self.made(Identity(name), clock=lambda: self.now, feed_fetcher=self.web)
         life.start()
         return life
 
-    def ask(self, life, op, **given):
-        return life.feeds_action(MAIN, {"op": op, **given})
+    def subscribe(self, life, url, **given):
+        """The person at a frontend does it."""
+        event = lambda kind, **more: life.world_event(exchanged("browser", kind, participant=on_host(USER), **more), wait=20)  # noqa: E731
+        return life.feeds.subscribe(life.feeds.by_events(event), url, **given)
 
     def later(self, life, seconds=901):
         """So much later, and the loop has looked at the time and the sources, and has nothing to do."""
+        asked = len(self.web.asked)  # before the time is another: the loop can look at any moment after that
         self.now += seconds
-        asked = len(self.web.asked)
-        life.inbox.put(("tick",))
+        life._rearm_loop()
         self.assertTrue(until(lambda: len(self.web.asked) > asked))
         self.quiet(life)
 
     def quiet(self, life):
-        calm = 0
-        for _ in range(400):
-            calm = calm + 1 if life.inbox.empty() and not life.busy and not life.feeds._looking and not life._settling else 0
-            if calm == 6:
-                return
-            time.sleep(0.05)
-        self.fail("it does not settle")
+        """It is settled, and nobody looks at a source."""
+        def still():
+            self.settled(life)
+            return not life.feeds._looking
+
+        self.assertTrue(until(still, 60))
 
 
-class ToolTests(FeedsCase):
-    def test_the_agent_subscribes_in_its_world(self):
+class SubscribingTests(FeedsCase):
+    def test_a_subscription_is_made_in_the_world(self):
         life = self.life()
-        made = self.ask(life, "subscribe", url=NEWS)
+        made = self.subscribe(life, NEWS)
         self.assertEqual(made["subscribed"] | {"last_checked": 0}, {
-            "id": PATH, "url": NEWS, "title": "News", "source_type": "rss", "added_by": life.identity.name, "scope": "personal",
+            "id": PATH, "url": NEWS, "title": "News", "source_type": "rss", "added_by": "Owner", "scope": "personal",
             "interval_seconds": 900.0, "last_checked": 0, "last_error": None, "item_count": 1})
         own = self.content(life, PATH)
-        self.assertEqual((own["creator"], own["url"], [item["id"] for item in own["items"]]), (AGENT, NEWS, ["a"]))
-        self.assertEqual(self.records(life, program="subscribe")[-1].cause.path, "/Agent")
-        again = self.ask(life, "subscribe", url=NEWS, title="mine", interval_seconds=60)
+        self.assertEqual((own["creator"], own["url"], [item["id"] for item in own["items"]]), (on_host(USER), NEWS, ["a"]))
+        again = self.subscribe(life, NEWS, title="mine", interval_seconds=60)
         self.assertEqual((again["already"], again["subscribed"]["title"], again["subscribed"]["interval_seconds"]), (True, "mine", 60))
-        listed = self.ask(life, "list")
-        self.assertEqual((listed["counts"], listed["scope_counts"]), ({PATH: 1}, {"shared": 0, "personal": 1}))
-        item, = self.ask(life, "read", id=PATH)["items"]
+        item, = life.feeds.read_items(PATH)
         self.assertEqual(item, {"id": "a", "title": "Item a", "link": "https://news.example/a", "summary": "About a", "published": "today",
                                 "seen_at": START, "feed_id": PATH, "feed_title": "mine", "source_type": "rss", "scope": "personal"})
         self.quiet(life)
         self.assertEqual((told(life), self.web.asked), ([], [NEWS]))
-        self.assertEqual(self.ask(life, "unsubscribe", id=PATH), {"unsubscribed": PATH, "scope": "personal"})
-        self.assertIn("error", self.ask(life, "unsubscribe", id=PATH))
-        self.assertEqual(self.names(life, BROWSER), [])
         self.assertEqual(list(life.identity.directory.glob("feeds*")), [])
 
     def test_what_is_looked_at_before_it_enters(self):
@@ -121,104 +112,114 @@ class ToolTests(FeedsCase):
                         "https://gone.example/": OSError("the line is dead"), "https://page.example/": "<title>Page</title><p>one</p>"}
         life = self.life()
         for wrong in ("", "ftp://x.example/", "x.example"):
-            self.assertIn("http", self.ask(life, "subscribe", url=wrong)["error"])
-        found = self.ask(life, "subscribe", url=SITE)
+            with self.assertRaisesRegex(ValueError, "http"):
+                self.subscribe(life, wrong)
+        found = self.subscribe(life, SITE)
         self.assertEqual((found["discovered_from"], found["subscribed"]["id"], found["subscribed"]["discovered_from"]), (SITE, PATH, SITE))
-        gone = self.ask(life, "subscribe", url="https://gone.example/")["subscribed"]
+        gone = self.subscribe(life, "https://gone.example/")["subscribed"]
         self.assertEqual((gone["last_error"], gone["title"], gone["source_type"]), ("the line is dead", "gone.example", None))
-        self.assertIn("warning", self.ask(life, "subscribe", url="https://page.example/"))
+        self.assertIn("warning", self.subscribe(life, "https://page.example/"))
         self.assertEqual(len(self.names(life, BROWSER)), 3)
-
-    def test_an_article_is_read_in_the_browser(self):
-        life = self.life()
-        self.ask(life, "subscribe", url=NEWS)
-        got = {"ok": True, "raw_bytes": b"<title>A</title><p>one</p><p>two</p>", "content_type": "text/html", "charset": "utf-8"}
-        with mock.patch("harness_agent.places.feeds.FeedWatch._default_fetch_article", return_value=got) as fetch:
-            article = self.ask(life, "read_article", id=PATH, item_id="a", max_chars=5)
-            self.assertEqual({name: article[name] for name in ("ok", "content", "total_chars", "next_offset", "truncated", "link", "page")},
-                             {"ok": True, "content": "one\n\n", "total_chars": 8, "next_offset": 5, "truncated": True,
-                              "link": "https://news.example/a", "page": f"{BROWSER}/1"})
-            rest = self.ask(life, "read_article", id=PATH, item_id="a", offset=5)
-            self.assertEqual((rest["content"], rest["next_offset"], fetch.call_count), ("two", None, 1))
-            self.now += 1000
-            self.assertEqual(self.ask(life, "read_article", id=PATH, item_id="a")["page"], f"{BROWSER}/2")
-            fetch.return_value = {"ok": False, "error": "http_error", "detail": "HTTP 404"}
-            self.now += 1000
-            failed = self.ask(life, "read_article", id=PATH, item_id="a")
-        self.assertEqual((failed["ok"], failed["error"], failed["detail"]), (False, "http_error", "HTTP 404"))
-        self.assertEqual(self.content(life, f"{BROWSER}/1")["text"], "one\n\ntwo")
-        self.assertEqual(self.ask(life, "read_article", id=PATH, item_id="z")["error"], "item_not_found")
 
     def test_looking_now(self):
         life = self.life()
-        self.ask(life, "subscribe", url=NEWS)
+        self.subscribe(life, NEWS)
         self.web.at[NEWS] = ["b", "a"]
-        new = self.ask(life, "poll", id=PATH)
-        self.assertEqual((new["count"], new["new_items"][0]["title"]), (1, "Item b"))
+        self.assertEqual([one["title"] for one in life.feeds.look_now(PATH)], ["Item b"])
+        self.assertEqual((told(life), len(self.content(life, PATH)["items"])), (["b"], 2))
+        self.assertEqual(life.feeds.look_now(), [])
+
+    def test_a_stopped_world_looks_later(self):
+        life = self.life()
+        self.subscribe(life, NEWS)
+        life.pause()
+        self.web.at[NEWS] = ["b", "a"]
+        self.assertEqual(life.feeds.look_now(PATH), [])
+        self.assertEqual((life.entering(), self.now - START), ([], 0))
+        life.resume()
+        self.later(life)
+        self.assertEqual(told(life), ["b"])
+
+    def test_what_the_commons_shares_comes_by_the_same_way(self):
+        life = self.life()
+        item = {"feed_url": NEWS, "feed_title": "News", "id": "x", "title": "Item x", "link": "https://news.example/x", "summary": "", "published": ""}
+        life._on_shared_feed_items([item])
+        self.assertTrue(until(lambda: self.names(life, BROWSER) and told(life) == ["x"]))
+        self.assertEqual(self.content(life, PATH)["creator"], {"platform": "commons", "account": "subscriptions"})
+        life._on_shared_feed_items([item])
+        self.later_not(life)
+        self.assertEqual((told(life), life.feeds.list(), self.web.asked), (["x"], [], []))  # the Commons looks at it, and lists it
+        life.pause()
+        life._on_shared_feed_items([item | {"id": "y", "link": "https://news.example/y"}])
+        self.assertTrue(until(lambda: life.entering()))
+        life.resume()
+        self.assertEqual(told(life), ["x", "y"])
+        life.feeds.shared_are(set())
+        self.assertEqual(self.names(life, BROWSER), [])
+
+    def later_not(self, life):
+        self.now += 5000
+        life._rearm_loop()
         self.quiet(life)
-        self.assertEqual((told(life), len(self.content(life, PATH)["items"])), ([], 2))  # whoever asked has it
-        self.web.at[NEWS] = ["c", "b", "a"]
-        self.assertEqual(self.ask(life, "poll", emit=True)["count"], 1)
-        self.assertTrue(until(lambda: [row["data"]["id"] for row in told(life)] == ["c"]))
-        self.assertEqual(self.ask(life, "poll")["count"], 0)
 
 
 class SourceTests(FeedsCase):
     def test_what_is_new_is_noted_and_told_once(self):
         life = self.life()
-        self.ask(life, "subscribe", url=NEWS)
+        self.subscribe(life, NEWS)
         self.quiet(life)
-        self.assertEqual(life._loop_wake_clocks(self.now)["feeds"], START + 900)
-        given, route = [], life._route
-        life._route = lambda chat, event: (given.append((chat, event)) if event["kind"] == "feed.new_item" else None, route(chat, event))[1]
+        self.assertEqual((life.feeds.next_due(), life._next_due()), ([START + 900], START + 900))
         self.web.at[NEWS] = ["c", "b", "a"]
         self.later(life)
         self.assertEqual([(item["id"], item["time"]) for item in self.content(life, PATH)["items"]], [("a", START), ("b", self.now), ("c", self.now)])
-        rows = told(life)
-        first = {event["seq"]: (chat, event) for chat, event in reversed(given)}  # one that waits is given again after a turn
-        self.assertEqual([first[seq] for seq in sorted(first)], [(MAIN, {
-            "seq": row["seq"], "time": row["time"], "kind": "feed.new_item", "scope": "world", "place": None,
-            "data": {"feed_id": PATH, "feed_title": "News", "feed_url": NEWS, "source_type": "rss", "scope": "personal", "id": one,
-                     "title": f"Item {one}", "link": f"https://news.example/{one}", "summary": f"About {one}", "published": "today",
-                     "seen_at": self.now},
-            "addressed": False, "own": False, "others": False}) for row, one in zip(rows, "bc", strict=True)])
-        self.assertEqual(life._loop_planned_wake, min(self.now + 900, life._loop_planned_wake))
+        self.assertEqual(told(life), ["b", "c"])
         self.later(life)
         self.assertEqual((len(self.content(life, PATH)["items"]), len(told(life))), (3, 2))
-        before = databases(self, life)
+        before = self.content(life, PATH)
         self.web.at[NEWS] = OSError("the line is dead")
         self.later(life)
-        self.assertEqual((databases(self, life), len(told(life))), (before, 2))
+        self.assertEqual((self.content(life, PATH), len(told(life))), (before, 2))
         self.assertEqual(life.feeds.list()[0]["last_error"], "the line is dead")
 
     def test_a_page_is_new_each_time_it_is_another(self):
         self.web.at[SITE] = "<title>Site</title><p>one</p>"
         life = self.life()
-        path = self.ask(life, "subscribe", url=SITE)["subscribed"]["id"]
+        path = self.subscribe(life, SITE)["subscribed"]["id"]
         self.web.at[SITE] = "<title>Site</title><p>two</p>"
         self.later(life)
-        self.assertEqual([(row["data"]["link"], row["data"]["summary"]) for row in told(life)], [(SITE, "two")])
-        self.assertEqual([item["summary"] for item in self.ask(life, "read", id=path)["items"]], ["two"])
+        self.assertEqual(len(told(life)), 1)
+        self.assertEqual([(item["link"], item["summary"]) for item in life.feeds.read_items(path)], [(SITE, "two")])
 
     def test_one_that_was_subscribed_to_in_the_world_is_looked_at(self):
+        self.web.at[SITE] = ["x"]
         life = self.life()
         self.assertEqual(self.call(life, BROWSER, "subscribe", url=NEWS), PATH)
-        self.later(life, 1)
+        life._rearm_loop()  # as after each call in a wake
+        self.assertTrue(until(lambda: life.feeds.list()[0]["last_checked"]))
         self.assertEqual((self.content(life, PATH)["type"], told(life)), ("rss", []))
-        self.assertEqual(self.ask(life, "subscribe", url=SITE, seed_existing=False)["subscribed"]["last_checked"], None)
-        self.web.at[SITE] = ["x"]
-        self.later(life, 1)
-        self.assertEqual([row["data"]["id"] for row in told(life)], ["x"])
+        self.assertEqual(self.subscribe(life, SITE, seed_existing=False)["subscribed"]["last_checked"], None)
+        self.assertTrue(until(lambda: told(life)))  # the loop looks at it by itself
+        self.assertEqual(told(life), ["x"])
+
+    def test_another_interval_holds_at_once(self):
+        life = self.life()
+        self.subscribe(life, NEWS)
+        self.quiet(life)
+        due = []
+        real = life._next_due
+        life._next_due = lambda: due.append(real()) or due[-1]
+        self.subscribe(life, NEWS, interval_seconds=60)
+        self.assertTrue(until(lambda: due and due[-1] == START + 60), due)
 
     def test_the_world_is_not_held_meanwhile(self):
         life = self.life()
-        self.ask(life, "subscribe", url=NEWS)
+        self.subscribe(life, NEWS)
         self.quiet(life)
         self.web.at[NEWS] = ["b", "a"]
         self.web.go.clear()
         self.web.waiting.clear()
         self.now += 901
-        life.inbox.put(("tick",))
+        life._rearm_loop()
         self.assertTrue(self.web.waiting.wait(20))
         occurred = life.world_event(exchanged("chat", "message", participant=on_host(USER), content={"text": "hi"}), wait=10)
         self.assertTrue(occurred.entered)
@@ -226,19 +227,6 @@ class SourceTests(FeedsCase):
         self.assertEqual(len(self.content(life, PATH)["items"]), 1)
         self.web.go.set()
         self.assertTrue(until(lambda: told(life)))
-
-    def test_nothing_is_lost_while_it_is_paused(self):
-        life = self.life()
-        self.ask(life, "subscribe", url=NEWS)
-        life.pause()
-        self.web.at[NEWS] = ["b", "a"]
-        self.ask(life, "poll", emit=True)
-        self.quiet(life)
-        self.assertEqual((told(life), len(self.content(life, PATH)["items"])), ([], 2))
-        life.close()
-        life = self.life()
-        life.resume()
-        self.assertTrue(until(lambda: [row["data"]["id"] for row in told(life)] == ["b"]))
 
     def test_a_url_that_another_agent_chose_is_not_one_of_this_computer(self):
         life = self.life()
@@ -267,16 +255,17 @@ class RouteTests(ExchangeCase):
 
     def test_the_person_does_it_by_the_same_programs(self):
         def programs(does):
+            self.settled(self.ada)
             last = self.ada._last_execution()
             does("subscribe", url=NEWS)
             creator = self.content(self.ada, PATH)["creator"]
             does("unsubscribe", id=PATH)
             return creator, [(one.path, one.program, [(change.how, change.path) for change in one.changed]) for one in self.records(self.ada, after=last)
-                             if one.path not in ("/App", "/Agent") and one.program != "receive"]
+                             if one.path == BROWSER and one.program not in ("receive", "read")]  # a wake has what it holds read
 
         made = []
         by_person = programs(lambda action, **given: made.append(self.ask(action=action, **given)))
-        by_agent = programs(lambda op, **given: self.ada.feeds_action(MAIN, {"op": op, "scope": "personal", **given}))
+        by_agent = programs(lambda program, **_: self.call(self.ada, BROWSER, program, url=NEWS))
         self.assertEqual((by_person[0], by_agent[0]), (on_host(USER), AGENT))
         self.assertEqual([program for _, program, _ in by_agent[1]], ["subscribe", "unsubscribe"])
         self.assertEqual(by_person[1], by_agent[1])
@@ -327,6 +316,9 @@ class BroughtOverTests(FeedsCase):
         text = (directory / "feeds.json").read_text(encoding="utf-8")
         life = self.life()
         self.check(life)
+        with life._world_lock:
+            events = [one.arguments["kind"] for one in life.world.executions(object=life.world.resolve(BROWSER), program="receive")]
+        self.assertEqual(events, ["kept", "source", "subscribe", "source"])
         self.assertEqual(life.feeds.read_items(PATH)[0]["seen_at"], START - 5000)
         self.assertFalse((directory / "feeds.json").exists())
         self.assertEqual((directory / "feeds.json.moved").read_text(encoding="utf-8"), text)
@@ -338,17 +330,17 @@ class BroughtOverTests(FeedsCase):
         self.check(life)
         self.web.at |= {NEWS: ["c", "b", "a", "old"], SITE: OSError("off")}
         self.later(life, 1800)
-        self.assertEqual([row["data"]["id"] for row in told(life)], ["c"])
+        self.assertEqual(told(life), ["c"])
 
     def test_cut_short(self):
         self.old()
         real, calls = Life._world_event, []
 
-        def cut(life, value):
+        def cut(life, value, **more):
             calls.append(value)
             if len(calls) == 2:
                 raise KeyboardInterrupt
-            return real(life, value)
+            return real(life, value, **more)
 
         with mock.patch.object(Life, "_world_event", cut), self.assertRaises(KeyboardInterrupt):
             self.life()

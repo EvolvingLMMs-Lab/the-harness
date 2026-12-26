@@ -10,8 +10,6 @@ import unittest
 
 import helpers  # noqa: F401
 from harness.core import ssh as core_ssh
-from harness.runtime.events import sanitize_skill_args, summarize_skill_result
-from harness.tui.agent import _skill_label
 from harness_workspace.session import WorkspaceSkills
 from harness_workspace.worker import (
     DEFAULT_OUTPUT_LIMIT,
@@ -48,7 +46,7 @@ class WorkspaceReadWindowTests(unittest.TestCase):
     def test_default_48kb_window_and_limit_bounds(self):
         self.assertEqual(DEFAULT_READ_LIMIT, 48000)
         self.assertEqual(DEFAULT_OUTPUT_LIMIT, 32000)
-        self.assertEqual(MAX_READ_LIMIT, 64000)
+        self.assertEqual(MAX_READ_LIMIT, 256000)
         self.assertEqual(inspect.signature(WorkspaceSkills.read_file).parameters["limit"].default, 48000)
         self.assertEqual(inspect.signature(WorkspaceSkills.read_output).parameters["limit"].default, 32000)
 
@@ -191,6 +189,8 @@ class WorkspaceReadWindowTests(unittest.TestCase):
 
     def test_local_and_ssh_remote_window_parity(self):
         remote_window = _load_remote_window()
+        # The same call is not to be refused in one kind of workspace only.
+        self.assertEqual(remote_window.__globals__["_MAX_READ_LIMIT"], MAX_READ_LIMIT)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sample = root / "parity.txt"
@@ -250,48 +250,6 @@ class WorkspaceReadWindowTests(unittest.TestCase):
                 calls[2],
                 ("proc_output", {"process_id": "p1", "offset": 0, "limit": 32000}),
             )
-
-    def test_real_large_file_call_count_and_step_formatting(self):
-        real_file = REPO_ROOT / "src" / "harness" / "tui" / "chat.py"
-        self.assertTrue(real_file.is_file())
-        raw_lines = real_file.read_bytes().decode("utf-8").splitlines(keepends=True)
-        self.assertGreater(len(raw_lines), 1500)
-
-        # Before: legacy 12KB byte paging to reach lines 1400..1500
-        target_end_byte = len("".join(raw_lines[:1500]).encode("utf-8"))
-        offset = 0
-        legacy_calls = 0
-        while offset < target_end_byte:
-            chunk = window(real_file, offset=offset, limit=12000, include_lines=True)
-            legacy_calls += 1
-            offset = chunk["next_offset"]
-            if not chunk["truncated"]:
-                break
-
-        # After: single line-range call
-        sliced = window(real_file, start_line=1400, end_line=1500, include_lines=True)
-        self.assertEqual(sliced["text"], "".join(raw_lines[1399:1500]))
-        self.assertFalse(sliced["truncated"])
-        self.assertEqual(sliced["start_line"], 1400)
-        self.assertEqual(sliced["end_line"], 1500)
-        self.assertEqual(sliced["total_lines"], len(raw_lines))
-        self.assertGreaterEqual(legacy_calls, 5)
-
-        # Downstream runtime events + TUI step label consume start_line/end_line directly
-        rel = "src/harness/tui/chat.py"
-        args = sanitize_skill_args("read", {"path": rel, "start_line": 1400, "end_line": 1500, "limit": 48000})
-        summary = summarize_skill_result("read", {**sliced, "sha256": digest(real_file)})
-        self.assertEqual(args["start_line"], 1400)
-        self.assertEqual(args["end_line"], 1500)
-        self.assertNotIn("text", summary)
-        self.assertEqual(summary["start_line"], 1400)
-        self.assertEqual(summary["end_line"], 1500)
-        self.assertEqual(summary["total_lines"], len(raw_lines))
-        self.assertEqual(
-            _skill_label({"skill": "read", "args": args, "result": summary}),
-            f"Read {rel}#L1400-1500",
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

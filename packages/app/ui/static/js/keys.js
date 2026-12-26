@@ -1,8 +1,8 @@
 // The keyboard. One table holds every shortcut of the app: the key handler acts on it and the
 // shortcut panel (Ctrl+/) prints it, so the panel cannot list a key that does nothing. The
 // keys and what they do follow Hermes Desktop's "Keyboard & navigation" and "Windows, tabs &
-// panes": Ctrl+K or Ctrl+P the command palette, Ctrl+/ the shortcuts, Ctrl+, Settings, Ctrl+N
-// a new chat, Ctrl+B the left sidebar, Ctrl+J the right one, Ctrl+F find in the chat,
+// panes": Ctrl+K or Ctrl+P the command palette, Ctrl+/ the shortcuts, Ctrl+, Settings,
+// Ctrl+B the left sidebar, Ctrl+J the right one, Ctrl+F find in the chat,
 // Ctrl+Shift+F search the chats; Cmd on macOS. The calendar's keys are those of "Use keyboard
 // shortcuts in Google Calendar" (single letters, while the calendar is in view).
 //
@@ -20,25 +20,19 @@ export const SHORTCUTS = [
     { id: 'palette', keys: ['mod+k', 'mod+p'], where: 'app', group: 'general', zh: '搜索与命令', en: 'Search and commands' },
     { id: 'shortcuts', keys: ['mod+/'], where: 'app', group: 'general', zh: '快捷键', en: 'Keyboard shortcuts' },
     { id: 'settings', keys: ['mod+,'], where: 'app', group: 'general', zh: '设置', en: 'Settings' },
-    { id: 'new-chat', keys: ['mod+n'], where: 'app', group: 'general', zh: '新对话', en: 'New chat' },
     { id: 'sidebar', keys: ['mod+b'], where: 'app', group: 'general', zh: '收起或展开左栏', en: 'Hide or show the sidebar' },
     { id: 'tools', keys: ['mod+j', 'mod+alt+o'], where: 'app', group: 'general', zh: '打开或收起概览面板', en: 'Toggle Overview panel' },
     { id: 'terminal', keys: ['mod+`'], where: 'app', group: 'chat', zh: '打开或收起底部终端', en: 'Toggle bottom terminal' },
     { id: 'nav-back', keys: ['alt+left'], where: 'app', group: 'general', zh: '返回上一个对话', en: 'Previous conversation' },
     { id: 'nav-forward', keys: ['alt+right'], where: 'app', group: 'general', zh: '前进到下一个对话', en: 'Next conversation' },
     { id: 'search-chats', keys: ['mod+shift+f'], where: 'app', group: 'general', zh: '搜索对话', en: 'Search chats' },
-    { id: 'inbox', keys: ['mod+shift+i'], where: 'app', group: 'general', zh: '收件箱（优先事项）', en: 'Inbox (Priority)' },
     { id: 'capture', keys: [mac ? 'ctrl+mod+a' : 'alt+a'], where: 'app', group: 'general', zh: '截图', en: 'Screenshot' },
     { id: 'escape', keys: ['escape'], where: 'app', group: 'general', zh: '关闭弹窗或取消；无弹窗时停止生成', en: 'Close or cancel; stop generation if idle' },
-    { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送（运行中时加入队列）', en: 'Send (queues while busy)' },
+    { id: 'send', keys: ['enter'], where: 'composer', group: 'chat', zh: '发送', en: 'Send' },
     { id: 'newline', keys: ['shift+enter'], where: 'composer', group: 'chat', zh: '换行', en: 'New line' },
     { id: 'history', keys: ['up', 'down'], where: 'composer', group: 'chat', zh: '空输入框时浏览历史发送记录', en: 'Recall sent messages when input is empty' },
     { id: 'find', keys: ['mod+f'], where: 'app', group: 'chat', zh: '在当前对话中查找', en: 'Find in conversation' },
     { id: 'find-next', keys: ['enter', 'shift+enter'], where: 'find', group: 'chat', zh: '查找时：下一个、上一个', en: 'While finding: next, previous match' },
-    { id: 'approve', keys: ['1', '2', '3'], where: 'approval', group: 'chat', zh: '审批卡片：选择对应选项', en: 'Approval card: select option' },
-    { id: 'chat-menu', keys: ['shift+f10'], where: 'list', group: 'list', zh: '对话菜单：置顶、重命名、归档、删除', en: 'Conversation menu: pin, rename, archive, delete' },
-    { id: 'chat-rename', keys: ['f2'], where: 'list', group: 'list', zh: '重命名选中对话', en: 'Rename conversation' },
-    { id: 'chat-delete', keys: ['delete'], where: 'list', group: 'list', zh: '删除选中的对话（先确认）', en: 'Delete the chat (asks first)' },
     { id: 'cal-day', keys: ['d', '1'], where: 'calendar', group: 'calendar', zh: '日视图', en: 'Day view' },
     { id: 'cal-week', keys: ['w', '2'], where: 'calendar', group: 'calendar', zh: '周视图', en: 'Week view' },
     { id: 'cal-month', keys: ['m', '3'], where: 'calendar', group: 'calendar', zh: '月视图', en: 'Month view' },
@@ -56,7 +50,7 @@ export const SHORTCUTS = [
     { id: 'cal-search', keys: ['/'], where: 'calendar', group: 'calendar', zh: '搜索日历', en: 'Search the calendar' },
     { id: 'cal-refresh', keys: ['r'], where: 'calendar', group: 'calendar', zh: '刷新', en: 'Refresh' },
 ]
-export const GROUPS = [['general', '全局', 'Everywhere'], ['chat', '对话', 'Chat'], ['list', '对话列表', 'Chat list'], ['calendar', '日历', 'Calendar']]
+export const GROUPS = [['general', '全局', 'Everywhere'], ['chat', '对话', 'Chat'], ['calendar', '日历', 'Calendar']]
 
 const NAMES = { enter: ['Enter', '↩'], escape: ['Esc', 'Esc'], up: ['↑', '↑'], down: ['↓', '↓'], left: ['←', '←'], right: ['→', '→'], delete: ['Delete', '⌦'], backspace: ['Backspace', '⌫'], '`': ['`', '`'] }
 

@@ -15,23 +15,25 @@ from __future__ import annotations
 import importlib
 import logging
 import threading
+import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from harness.sdk import ssh
 from harness_agent.app import NOT_SENT, exchanged
 from harness_agent.app.browser import NAME as BROWSER, NOT_OPENED, OPENED
 from harness_agent.app.chat import NAME as CHAT
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.moments import NAME as MOMENTS
 from harness_agent.app.showcase import NAME as SHOWCASE
-from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL
+from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL, STARTED
 from harness_agent.memory.state import read, save
+from harness_agent.world import Occurred
 from harness_agent.world.programs import outgoing_text, outgoing_value
 
 _LOG = logging.getLogger(__name__)
@@ -51,17 +53,18 @@ class NotDone(Exception):
         self.content = content
 
 
+class Held(Occurred):
+    """What became of an external event that came while the world is stopped: it enters when the world goes on (`life_world`)."""
+
+
 @dataclass
 class Request:
     """One value to be sent out, as a performer is given it. `id` is the same when it is given again, and no other value of any
-    world has it, also after a world was begun anew and counts from 1 again. `chat` is where the turn runs whose call caused
-    it, None if none did, and `level` the authority that turn had."""
+    world has it, also after a world was begun anew and counts from 1 again."""
 
     number: int
     id: str
     value: dict[str, Any]
-    chat: str | None
-    level: str
     closing: threading.Event  # the agent is being closed: stop
     begin: Callable[[], None]  # called just before what may not be done twice
 
@@ -87,9 +90,8 @@ class Outside:
     """`send` is the handler of that name of a world. `answer(event, number)` is to have the world take an external event, and
     then to call `answered`. `file` is where what is under way is noted."""
 
-    def __init__(self, file: Path, answer: Callable[[dict[str, Any], int], None],
-                 asked_by: Callable[[], tuple[str | None, str]]) -> None:
-        self._file, self._answer, self._asked_by = file, answer, asked_by
+    def __init__(self, file: Path, answer: Callable[[dict[str, Any], int], None]) -> None:
+        self._file, self._answer = file, answer
         self._performers: dict[tuple[str, str], tuple[Performer, bool]] = {}
         self._lock = threading.RLock()
         self._waiting: dict[str, deque[tuple[int, dict[str, Any]]]] = {}
@@ -113,8 +115,7 @@ class Outside:
         with self._lock:
             if number <= self._last:
                 return
-            chat, level = self._asked_by()
-            row = {"id": uuid.uuid4().hex, "value": outgoing_text(value), "chat": chat, "level": level, "begun": False}
+            row = {"id": uuid.uuid4().hex, "value": outgoing_text(value), "begun": False}
             self._last, self._unanswered[number] = number, row
             try:
                 self._save()
@@ -124,10 +125,12 @@ class Outside:
                 raise
         self._start(number, row)
 
-    def resume(self) -> None:
-        """Go on with what an earlier process had taken and not answered."""
+    def resume(self, known: Container[int] = ()) -> None:
+        """Go on with what an earlier process had taken and not answered, but for the numbers of which it is `known` what became."""
         left, self._left = self._left, []
         for number in left:
+            if number in known:
+                continue
             row = self._unanswered[number]
             value = outgoing_value(row["value"])
             if row["begun"]:
@@ -201,7 +204,7 @@ class Outside:
                     self._save()
 
         try:
-            kind, content = performer(Request(number, row["id"], value, row["chat"], row["level"], self._closing, begin))
+            kind, content = performer(Request(number, row["id"], value, self._closing, begin))
             return exchanged(value["component"], kind, object=value["object"], content=content)
         except NotDone as err:
             return not_done(value, str(err), **err.content)
@@ -223,9 +226,7 @@ class Outside:
 
 
 def _allowed(identity: Any, capability: str, name: str) -> None:
-    from harness.sdk import access
-
-    if not access.allows_capability(identity.access_policy(), capability):
+    if not identity.allows(capability):
         raise NotDone(f"{name} is turned off for this agent")
 
 
@@ -262,56 +263,88 @@ def search_web(identity: Any) -> Performer:
     return perform
 
 
-def execute_command(identity: Any, approve: Callable[[Request, dict[str, Any]], tuple[bool, str]]) -> Performer:
-    """Execute a command in the work directory with the environment that commands of a conversation have there
-    (`harness_workspace`): the same process tree, time limit, limit of the output and variables. `approve` is asked before,
-    with the same request as a conversation makes."""
+def execute_command(identity: Any, holding: Callable[[str], dict[str, Any] | None]) -> Performer:
+    """Execute a command at the `place` that the value names, a folder here or on another machine, or else in the work directory, with the environment
+    that commands of a coding session have there (`harness_workspace`): the same process tree, time limit, limit of the output and variables.
+
+    Before that the value is compared with what the object that sent it has of the command: `holding(path)` gives its content. What is not there is
+    not executed. That is so too for one that was taken by an earlier process. It is not asked who may have a command executed: the world did
+    that when the object sent it. Nor does this help against whoever changes the files of the world as well as the note of what was taken."""
 
     def perform(request: Request) -> tuple[str, dict[str, Any]]:
         try:
             worker = importlib.import_module("harness_workspace.worker")
         except ImportError:
             raise NotDone("the package workspace, which executes commands, is not installed") from None
-        folder, content = identity.workspace_dir(), request.content
-        command, seconds = content["command"], content["seconds"]
-        asked = {"kind": "execute", "title": "Run shell command", "input": {"command": command, "cwd": str(folder)}}
-        line = " ".join(command.split()).lower()
-        if any(fnmatchcase(line, pattern.lower()) for pattern in _sending(worker)):
-            asked["effect"] = "send"
-        accepted, reason = approve(request, asked)
-        if not accepted:
-            raise NotDone(reason or "the command was refused")
+        content = request.content
+        place = content.get("place") or {"folder": str(identity.workspace_dir())}
         if request.closing.is_set():
             raise NotDone(INTERRUPTED)
-        with TemporaryDirectory(prefix="harness-world-", ignore_cleanup_errors=True) as artifacts:
-            environment = worker.create_environment(folder=folder, artifacts=artifacts)
-            try:
-                episode = environment.reset("free", 0).episode_id
-                request.begin()
-                started = environment.call("tick", {"episode_id": episode, "step": 0, "command": {
-                    "type": "run", "command": command, "timeout": seconds}})["result"]
-                if "process_id" not in started:
-                    raise NotDone(started.get("message") or "the command was not started")
-                process = environment.processes[started["process_id"]]
-                while not process.done.wait(0.2) and not request.closing.is_set():
-                    pass
-                if not process.done.is_set():
-                    raise NotDone(INTERRUPTED)
-                result = process.result()
-                output = Path(result["output_file"]).read_text(encoding="utf-8", errors="replace")
-            finally:
-                environment.close()
+        if (why := _not_started(holding(request.value["object"]), content)) is not None:
+            raise NotDone(f"not executed: {why}")
+        try:
+            where = {"ssh": place["ssh"], "ssh_client": ssh.POOL.get(place["ssh"])} if "ssh" in place else {"folder": place["folder"]}
+            with TemporaryDirectory(prefix="harness-world-", ignore_cleanup_errors=True) as artifacts:
+                try:
+                    environment = worker.create_environment(artifacts=artifacts, project=False, **where)
+                except (OSError, ValueError) as error:  # the folder is gone
+                    raise NotDone(str(error)) from None
+                try:
+                    result, output = _executed(environment, request)
+                finally:
+                    environment.close()
+        except ssh.SshError as error:
+            raise NotDone(". ".join(part for part in (str(error), error.fix) if part)) from None
         if result["status"] == "exited":
             return ENDED, {"number": content["number"], "exit_code": result["exit_code"], "output": output}
-        reasons = {"timeout": f"stopped: it was not over after {seconds} seconds", "output_limit": "stopped: its output was too long"}
+        reasons = {"timeout": f"stopped: it was not over after {content['seconds']} seconds", "output_limit": "stopped: its output was too long"}
         raise NotDone(reasons.get(result["status"], f"it is {result['status']}"), output=output)
 
     return perform
 
 
-def _sending(worker: Any) -> list[str]:
-    """The commands that the package says send something to other people."""
-    import tomllib
+def _not_started(own: dict[str, Any] | None, asked: dict[str, Any]) -> str | None:
+    """Why the object with this content did not start such a command, None if it did and does not know of its end."""
+    one = next((one for one in (own or {}).get("commands", []) if one["number"] == asked["number"]), None)
+    if one is None:
+        return "it is not known where it was to be executed for"
+    if one["state"] != STARTED:
+        return f"it is {one['state']} there"
+    if (one["command"], one["seconds"], own.get("place")) != (asked["command"], asked["seconds"], asked.get("place")):
+        return "it is not the command that was started, or not the place"
+    return None
 
-    declared = Path(worker.__file__).parents[1] / "spaces" / "workspace.toml"
-    return tomllib.loads(declared.read_text(encoding="utf-8"))["sending"]["commands"]
+
+WINDOW = 64_000  # bytes of an output at once: what a machine gives at most
+UNANSWERED = 60.0  # seconds that a machine may not answer after the command must be over
+
+
+def _executed(environment: Any, request: Request) -> tuple[dict[str, Any], str]:
+    """What became of a command in an environment of `harness_workspace`, and its whole output. It is asked from time to time."""
+    seconds, episode = request.content["seconds"], environment.reset("free", 0).episode_id
+
+    def do(step: int, **command: Any) -> dict[str, Any]:
+        return environment.call("tick", {"episode_id": episode, "step": step, "command": command})["result"]
+
+    request.begin()
+    started = do(0, type="run", command=request.content["command"], timeout=seconds)
+    if "process_id" not in started:
+        raise NotDone(started.get("message") or "the command was not started")
+    process, until, pause, result = started["process_id"], time.monotonic() + seconds + UNANSWERED, 0.02, {}
+    while not result.get("ready"):
+        if request.closing.wait(pause):
+            raise NotDone(INTERRUPTED)
+        pause = min(pause * 1.5, 0.5)
+        try:
+            result = environment.call("process", {"episode_id": episode, "process_id": process})
+        except ssh.SshError as error:
+            if error.code != "timeout" or time.monotonic() > until:
+                raise NotDone(f"the connection was lost before the command was over, and it is not known what became of it: {error}") from None
+    parts: list[str] = []
+    window: dict[str, Any] = {"next_offset": 0, "truncated": True}
+    while window["truncated"]:
+        window = do(len(parts) + 1, type="output", process_id=process, offset=window["next_offset"], limit=WINDOW)
+        if "text" not in window:
+            raise NotDone(f"its output was not read: {window.get('message')}")
+        parts.append(window["text"])
+    return result, "".join(parts).replace("\r\n", "\n")

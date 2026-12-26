@@ -1,4 +1,4 @@
-"""Contract tests for multi-project /api/app/rules enumeration and explicit-place writes."""
+"""/api/app/rules lists the instruction files of the connected folders and writes one of them."""
 
 from __future__ import annotations
 
@@ -9,15 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-class _FakeChats:
-    def __init__(self, metas: dict[str, dict]):
-        self._metas = metas
-
-    def meta(self, chat_id: str) -> dict:
-        return dict(self._metas.get(chat_id) or {})
-
-
-class MultiProjectRulesTests(unittest.TestCase):
+class WorkspaceRulesTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -40,32 +32,14 @@ class MultiProjectRulesTests(unittest.TestCase):
                 os.environ[k] = v
         self._tmp.cleanup()
 
-    def _make_server(self, *, proj_a: Path, proj_b: Path, active_chat: str | None = "chat-a", chat_metas=None):
+    def _make_server(self, *, proj_a: Path, proj_b: Path):
         from harness_agent.memory.state import Identity
 
         ident = Identity("default", root=self.data_dir / "agents", create=True)
-        places = {
-            "place-a": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-a", "kind": "folder", "folder": str(proj_a), "title": "folder · Alpha"},
-            ),
-            "place-b": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-b", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta"},
-            ),
-            "place-dup": SimpleNamespace(
-                kind="folder",
-                row={"id": "place-dup", "kind": "folder", "folder": str(proj_b), "title": "folder · Beta Dup"},
-            ),
-            "place-channel": SimpleNamespace(
-                kind="telegram",
-                row={"id": "place-channel", "kind": "telegram", "title": "Telegram"},
-            ),
-        }
-        metas = {"chat-a": {"place": "place-a"}} if active_chat else {}
-        if chat_metas:
-            metas.update(chat_metas)
-        life = SimpleNamespace(identity=ident, places=places, chats=_FakeChats(metas))
+        rows = [{"workspace": name, "place": place, "title": title, "state": state} for name, place, title, state in (
+            ("a", {"folder": str(proj_a)}, "Alpha", "connected"), ("b", {"folder": str(proj_b)}, "Beta", "connected"),
+            ("gone", {"folder": str(self.root)}, "Gone", "disconnected"), ("far", {"ssh": {"target": "ada@far", "folder": "/srv"}}, "Far", "connected"))]
+        life = SimpleNamespace(identity=ident, world_terminal=SimpleNamespace(rows=lambda: rows))
         agent_svc = SimpleNamespace(
             life=lambda _id=None: life if (_id in (None, "default")) else None,
             list=lambda: [{"id": "default", "folder": str(ident.directory), "name": "Ghost", "current": True}],
@@ -75,7 +49,7 @@ class MultiProjectRulesTests(unittest.TestCase):
             app=SimpleNamespace(directory=self.data_dir),
         )
 
-    def test_lists_all_registered_projects_active_first_and_writes_by_place(self):
+    def test_lists_the_connected_folders_the_open_one_first_and_writes_each(self):
         from harness_app import host as app_host
 
         proj_a = self.root / "alpha"
@@ -86,104 +60,59 @@ class MultiProjectRulesTests(unittest.TestCase):
         (proj_b / "CLAUDE.md").write_text("# Beta claude\n", encoding="utf-8")
 
         srv = self._make_server(proj_a=proj_a, proj_b=proj_b)
-        res = app_host.rules(srv, {"identity": "default", "chat": "chat-a"})
-        projects = res.get("projects") or []
-        self.assertEqual([p["place"] for p in projects], ["place-a", "place-b"])
-        self.assertTrue(projects[0]["active"])
-        self.assertFalse(projects[1]["active"])
-        self.assertEqual(projects[0]["title"], "Alpha")
-        self.assertEqual(projects[1]["title"], "Beta")
+        res = app_host.rules(srv, {"identity": "default", "workspace": "b"})
+        self.assertEqual([(one["workspace"], one["title"], one["active"]) for one in res["workspaces"]], [("b", "Beta", True), ("a", "Alpha", False)])
+        self.assertEqual([(one["name"], one["exists"]) for one in res["workspaces"][0]["files"]], [("AGENTS.md", False), ("CLAUDE.md", True)])
 
-        # Save AGENTS.md into the non-active project (place-b) while chat-a (place-a) is open
+        # One is written, the other stays
         app_host.rules(srv, {
             "identity": "default",
-            "chat": "chat-a",
-            "place": "place-b",
-            "scope": "project",
+            "workspace": "b",
+            "scope": "workspace",
             "file": "AGENTS.md",
             "text": "# Updated Beta\n",
         })
         self.assertEqual((proj_b / "AGENTS.md").read_text(encoding="utf-8"), "# Updated Beta\n")
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha rules\n")
 
-    def test_rejects_unknown_place_and_symlink_escape_on_write(self):
+    def test_rejects_what_is_not_connected(self):
         from harness_app import host as app_host
 
-        proj_a = self.root / "alpha"
-        proj_b = self.root / "beta"
-        outside = self.root / "outside.md"
+        proj_a, proj_b = self.root / "alpha", self.root / "beta"
         proj_a.mkdir()
         proj_b.mkdir()
-        outside.write_text("original\n", encoding="utf-8")
         (proj_a / "AGENTS.md").write_text("# Alpha\n", encoding="utf-8")
-        (proj_b / "AGENTS.md").symlink_to(outside)
-
         srv = self._make_server(proj_a=proj_a, proj_b=proj_b)
-
-        with self.assertRaisesRegex(ValueError, "unknown project place"):
+        with self.assertRaisesRegex(ValueError, "no connected folder"):
             app_host.rules(srv, {
                 "identity": "default",
-                "chat": "chat-a",
-                "place": "place-does-not-exist",
-                "scope": "project",
+                "workspace": "gone",
+                "scope": "workspace",
                 "file": "AGENTS.md",
                 "text": "# Should not overwrite Alpha\n",
             })
         self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "# Alpha\n")
 
-        with self.assertRaisesRegex(ValueError, "outside project folder"):
+    def test_rejects_a_symlink_out_of_the_folder(self):
+        from harness_app import host as app_host
+
+        folder, outside = self.root / "beta", self.root / "outside.md"
+        folder.mkdir()
+        outside.write_text("original\n", encoding="utf-8")
+        try:
+            (folder / "AGENTS.md").symlink_to(outside)
+        except OSError:
+            self.skipTest("this user may not create symlinks")
+        srv = self._make_server(proj_a=self.root, proj_b=folder)
+        with self.assertRaisesRegex(ValueError, "outside the folder"):
             app_host.rules(srv, {
                 "identity": "default",
-                "place": "place-b",
-                "scope": "project",
+                "workspace": "b",
+                "scope": "workspace",
                 "file": "AGENTS.md",
                 "text": "# Symlink escape\n",
             })
         self.assertEqual(outside.read_text(encoding="utf-8"), "original\n")
-
-    def test_isolated_worktree_preserves_distinct_rule_keys_and_write_targets(self):
-        from harness_app import host as app_host
-
-        proj_a = self.root / "orig_repo"
-        proj_b = self.root / "beta"
-        wt_dir = self.root / "wt-copy"
-        for folder in (proj_a, proj_b, wt_dir):
-            folder.mkdir()
-        (proj_a / "AGENTS.md").write_text("ORIGINAL\n", encoding="utf-8")
-        (wt_dir / "AGENTS.md").write_text("COPY\n", encoding="utf-8")
-
-        srv = self._make_server(
-            proj_a=proj_a,
-            proj_b=proj_b,
-            active_chat=None,
-            chat_metas={
-                "wt-chat": {
-                    "place": "place-a",
-                    "isolation": "worktree",
-                    "copy": {"folder": str(wt_dir)},
-                }
-            },
-        )
-        got = app_host.rules(srv, {"identity": "default", "chat": "wt-chat"})
-        places = [p["place"] for p in got["projects"]]
-        self.assertEqual(len(places), len(set(places)), f"duplicate project place keys: {places}")
-        active_proj = next(p for p in got["projects"] if p["active"])
-        self.assertEqual(Path(active_proj["folder"]).resolve(), wt_dir.resolve())
-        self.assertEqual(active_proj["place"], "place-a@worktree:wt-chat")
-        self.assertEqual(active_proj["title"], "Alpha (worktree)")
-
-        # Saving via the active worktree's explicit place key writes ONLY to the worktree
-        app_host.rules(srv, {
-            "identity": "default",
-            "chat": "wt-chat",
-            "scope": "project",
-            "place": active_proj["place"],
-            "file": "AGENTS.md",
-            "text": "EDITED",
-        })
-        self.assertEqual((proj_a / "AGENTS.md").read_text(encoding="utf-8"), "ORIGINAL\n")
-        self.assertEqual((wt_dir / "AGENTS.md").read_text(encoding="utf-8"), "EDITED")
-
 
 if __name__ == "__main__":
     unittest.main()

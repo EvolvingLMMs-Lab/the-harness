@@ -10,9 +10,9 @@ import { count } from './rules.js'
 
 // name: "section.key"; spec: the host's description of it; `only`: the values a page offers
 // of a choice; `tag`: a word beside the title (whom the setting is for); `long`: a text of
-// several lines. A resettable number inherits the host's value when cleared.
+// several lines.
 // `choices`: [{value, label}] where the page knows what can be chosen (the models of a list).
-export function settingRow({ name, spec = {}, value, title, only, choices, tag = '', long = false, step, resettable = false }) {
+export function settingRow({ name, spec = {}, value, title, only, choices, tag = '', long = false, step }) {
     const type = spec.type || spec.kind || (typeof value === 'boolean' ? 'bool' : typeof value === 'number' ? 'float' : value === undefined ? '' : 'text')
     if (!type) return '' // a setting this host does not have
     const label = settingTitle(name, spec, title)
@@ -34,7 +34,7 @@ export function settingRow({ name, spec = {}, value, title, only, choices, tag =
             attrs: `aria-labelledby="${id}" data-select data-choices="${esc(payload)}"`,
         })
     } else if (type === 'int' || type === 'float') {
-        control = `<input type="number" aria-labelledby="${id}" step="${esc(step ?? (type === 'int' ? 1 : 'any'))}"${limit('min', range[0])}${limit('max', range[1])}${resettable ? ' data-resettable' : ''}${placeholder} value="${esc(value ?? '')}">`
+        control = `<input type="number" aria-labelledby="${id}" step="${esc(step ?? (type === 'int' ? 1 : 'any'))}"${limit('min', range[0])}${limit('max', range[1])}${placeholder} value="${esc(value ?? '')}">`
     } else if (type === 'rules') control = `<span class="ro" data-count>${esc(count((value || []).length))}</span><button type="button" class="b" data-rules aria-describedby="${id}">${tt('编辑…', 'Edit…')}</button>`
     else if (type === 'map') {
         const entries = (value && typeof value === 'object' && !Array.isArray(value))
@@ -92,13 +92,11 @@ export function wireSettings(pane, save, rules) {
         i.onchange = () => {
             let v = i.value
             if (type === 'int' || type === 'float') {
-                const reset = !v && i.hasAttribute('data-resettable') && !i.validity.badInput
-                v = reset ? null : type === 'int' ? parseInt(i.value, 10) : parseFloat(i.value)
+                v = type === 'int' ? parseInt(i.value, 10) : parseFloat(i.value)
                 if (Number.isNaN(v)) { i.value = i.dataset.was; done({ ok: false, error: tt('请输入数字。', 'Enter a number.') }); return }
             }
             lock(i, save(name, v).then((r) => {
                 if (!done(r)) { i.value = i.dataset.was; return }
-                if (v === null) i.value = r.data?.values?.[name] ?? ''
                 i.dataset.was = i.value
             }))
         }

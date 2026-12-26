@@ -8,7 +8,6 @@ and changed through the host's /api/agent routes, never through the files the li
     harness calendar move ID --at TIME [--until TIME]
     harness calendar remove ID
     harness calendar restore [ID]                       put back what was removed (default: the last)
-    harness calendar pause [--off]                      pause (or resume) what it does on its own
     harness channels [list]                             the channel accounts and pairing requests
     harness channels kinds                              the kinds the installed packages provide
     harness channels add KIND [--FIELD VALUE ...] [--group ID ...] [--mode MODE]
@@ -18,10 +17,7 @@ and changed through the host's /api/agent routes, never through the files the li
     harness channels remove ACCOUNT
     harness channels pair [approve ACCOUNT CODE | revoke ACCOUNT USER]
     harness channels test ACCOUNT                       whether the account works now
-    harness skills [list]                               its skills: evidence, uses, where from
-    harness skills sources                              where its skills are taken from
-    harness skills add SOURCE | test SOURCE | update [ID] | remove ID [--keep]
-    harness library skills | tree [PATH] | memory | undo NAME   (the core's harness library)
+    harness library tree | memory                       (the core's harness library)
 
 Each acts on --identity, else the current identity, else the only one; a terminal is asked
 when several are left, a script fails. The same calls are harness.sdk.Agent's methods
@@ -39,10 +35,7 @@ from harness_agent.memory import state
 from harness_agent.places.channels import channels  # noqa: F401  (the host route /api/agent/channels)
 from harness_agent.memory.state import IdentityError
 
-# What an evidence level is called wherever it is shown.
-EVIDENCE = {"builtin": "built in", "owner": "added by owner", "proposed": "proposed", "own_test": "own test",
-            "replayed": "replayed", "effective": "effective", "archived": "archived", "undone": "undone",
-            "failed own test": "failed own test"}
+
 # The mark of an outcome, as the terminal chat draws it.
 MARKS = {"done": "✓", "refused": "⊘", "failed": "✗", "unknown": "?", "cancelled": "–", "waiting": "●"}
 
@@ -72,15 +65,14 @@ class Client:
 
     # One to one with the commands (and harness.sdk.Agent).
 
-    def chats(self, archived=False, q=None) -> list:
-        return self.get("chats", archived=1 if archived else None, q=q)["chats"]
+    def chats(self, q=None) -> list:
+        return self.get("chats", q=q)["chats"]
 
-    def chat_change(self, action, chat, title=None, **more) -> list:
-        return self.post("chats", {"action": action, "chat": chat, **({"title": title} if title is not None else {}),
-                                   **more})["chats"]
+    def choose_model(self, model=None, effort=None, model_options=None) -> list:
+        return self.post("chats", {"action": "model", "model": model, "effort": effort, "model_options": model_options})["chats"]
 
-    def chat(self, chat="main", after=0) -> dict:
-        return self.get("chat", chat=chat, after=after or None)
+    def chat(self, chat="main", after=0, about=None, limit=None) -> dict:
+        return self.get("chat", chat=chat, after=after or None, about=about, limit=limit)
 
     def attach(self, path, chat="main") -> dict:
         import base64
@@ -91,66 +83,46 @@ class Client:
                                     "type": mimetypes.guess_type(file.name)[0] or "application/octet-stream",
                                     "data": base64.b64encode(file.read_bytes()).decode("ascii")}, timeout=120)
 
-    def say(self, text, chat="main", wait=False, timeout=None, files=()) -> dict:
+    # `about`: the path of an object, such as a workspace, that the message is about, or that only the messages about are asked for.
+
+    def say(self, text, chat="main", wait=False, timeout=None, files=(), about=None) -> dict:
+        said = {"chat": chat, "text": text, **({"about": about} if about else {})}
         if files:
             # Files of this computer go with the message: attached first, then named by their ids.
             ids = [self.attach(path, chat)["id"] for path in files]
-            sent = self.post("say", {"chat": chat, "text": text, "files": ids})
+            sent = self.post("say", {**said, "files": ids})
             if not wait:
                 return sent
             raise ValueError("a message with files is sent without waiting (wait=False); its answer is in the chat")
         if not wait:
-            return self.post("say", {"chat": chat, "text": text})
+            return self.post("say", said)
         seconds = float(timeout or 900)
-        return self.post("dialogue", {"chat": chat, "text": text, "timeout": seconds}, timeout=seconds + 30)
+        return self.post("dialogue", {**said, "timeout": seconds}, timeout=seconds + 30)
 
-    def steer(self, text, chat="main", files=()) -> dict:
-        ids = [self.attach(path, chat)["id"] for path in files] if files else []
-        body = {"chat": chat, "text": text, **({"files": ids} if ids else {})}
-        return self.post("steer", body)
+    def stop(self, chat="main", about=None) -> dict:
+        return self.post("stop", {"chat": chat, **({"about": about} if about else {})})
 
-    def new_chat(self, title=None, place=None, isolation=None, *, parent_chat=None, fork=False, fork_from_seq=None, prompt=None) -> str:
-        return self.post("new_chat", {
-            **({"title": title} if title else {}),
-            **({"place": place} if place else {}),
-            **({"isolation": isolation} if isolation else {}),
-            **({"parent_chat": parent_chat} if parent_chat else {}),
-            **({"fork": True} if fork else {}),
-            **({"fork_from_seq": int(fork_from_seq)} if fork_from_seq is not None else {}),
-            **({"prompt": prompt} if prompt else {}),
-        })["chat"]
+    def workspaces(self) -> list:
+        return self.get("workspaces")["workspaces"]
 
-    def project(self, folder) -> str:
-        """The id of the place of the project `folder`, connected now when it was not."""
-        return self.post("places", {"action": "project", "folder": str(folder)})["place"]
+    def workspace(self, path, limit=None) -> dict:
+        return self.get("workspaces", workspace=path, limit=limit)["workspace"]
 
-    def queue(self, chat="main") -> dict:
-        return self.get("queue", chat=chat)
+    def connect_workspace(self, place, title=None) -> dict | None:
+        """Its row; None while the world is stopped: it is connected when that goes on."""
+        return self.post("workspaces", {"action": "connect", "place": place, "title": title}, timeout=90)["workspace"]
 
-    def compact(self, chat="main", instructions="") -> dict:
-        return self.post("compact", {"chat": chat, "instructions": instructions}, timeout=660)
+    def disconnect_workspace(self, path) -> dict | None:
+        return self.post("workspaces", {"action": "disconnect", "workspace": path})["workspace"]
 
-    def queue_change(self, action, chat="main", id=None, text=None) -> dict:
-        return self.post("queue", {"chat": chat, "action": action, **({"id": id} if id is not None else {}),
-                                   **({"text": text} if text is not None else {})})
+    def behavior_tree(self) -> list:
+        return self.get("behavior_tree")["nodes"]
 
-    def stop(self, chat="main", hold=False, force=False) -> dict:
-        body = {"chat": chat, "hold": bool(hold)}
-        if force:
-            body["force"] = True
-        return self.post("stop", body)
+    def blackboard(self) -> dict:
+        return self.get("blackboard")
 
-    def memory(self) -> dict:
-        return self.get("memory")
-
-    def reactions(self, path="") -> dict:
-        return self.get("tree", path="/".join(path) if isinstance(path, (list, tuple)) else path)
-
-    def learned(self) -> dict:
-        return self.get("learned")
-
-    def undo(self, name) -> dict:
-        return self.post("learned", {"action": "undo", "name": name})
+    def memory(self, text=None, node=None, before=None, limit=None) -> dict:
+        return self.get("memory", text=text, node=node, before=before, limit=limit)
 
     def usage(self, week=False, range=None, start=None, end=None) -> dict:
         return self.get("usage", week=1 if week else None, range=range, **{"from": start, "to": end})
@@ -183,19 +155,6 @@ class Client:
 
     def channel(self, action, **fields) -> dict:
         return self.post("channels", {"action": action, **{k: v for k, v in fields.items() if v is not None}})
-
-    def skill_sources(self) -> dict:
-        return self.get("skill_sources")
-
-    def skill_source(self, action, **fields) -> dict:
-        given = {key: value for key, value in fields.items() if value is not None}
-        if given.get("from"):
-            # A folder or file named from here is the host's by its whole path.
-            local = Path(str(given["from"])).expanduser()
-            if local.exists():
-                given["from"] = str(local.resolve())
-        # Reading a repository can take a while.
-        return self.post("skill_sources", {"action": action, **given}, timeout=330)
 
 
 def _iso(value):
@@ -319,8 +278,6 @@ def calendar_lines(week, usage=None, name="") -> list:
         lines += [_calendar_line(row, with_day=True) for row in upcoming]
     if not rows:
         lines.append("nothing this week yet")
-    lines.append("")
-    lines.append("on its own: paused" if week.get("paused_own") else "on its own: on")
     return lines
 
 
@@ -374,9 +331,6 @@ def calendar_main(arguments=None):
     remove.add_argument("id")
     restore = commands.add_parser("restore", parents=[common], help="put back an entry that was removed")
     restore.add_argument("id", nargs="?", help="its id (default: the one removed last)")
-    pause = commands.add_parser("pause", parents=[common], help="pause what it does on its own (it still answers "
-                                                                "you and mentions)")
-    pause.add_argument("--off", action="store_true", help="resume what it does on its own")
     args = parser.parse_args(arguments)
 
     def run():
@@ -412,12 +366,6 @@ def calendar_main(arguments=None):
             week = client.calendar_change("restore", id=args.id)
             entry = week.get("result") or {}
             _print(args, week, [f"✓ back on the calendar: {entry.get('title')} [{_number(entry.get('id'))}]"])
-            return 0
-        if args.command == "pause":
-            week = client.calendar_change("resume_own" if args.off else "pause_own")
-            _print(args, week, ["✓ " + ("it does things on its own again" if args.off else
-                                        "paused on its own: it still answers you and mentions") +
-                                f" ({client.identity})"])
             return 0
         week = client.calendar(args.start, args.end, args.query)
         usage = client.usage()
@@ -730,174 +678,78 @@ def _channel_add(args, client, values):
     return 0
 
 
-def source_lines(found) -> list:
-    """The skill sources as the terminal lists them (harness skills sources)."""
+def _item(item) -> str:
+    """What a judgment is about, or what caused a tick, in one line."""
+    if item == "cause":
+        return item
+    where = f" {item['object']}" if item.get("object") else f" in {item['in']}" if item.get("in") else ""
+    return f"{item['what']}{where}" + (" (cause)" if item.get("cause") else "")
+
+
+def _action(action) -> str:
+    return f"{action['path']} {action['program']}" if action["kind"] == "call" else action["kind"]
+
+
+def tree_lines(nodes) -> list:
+    """The nodes in the order they are walked, each under the one that contains it."""
     lines = []
-    for row in found.get("sources") or ():
-        there = [skill for skill in row["skills"] if skill.get("there")]
-        lines.append(f"  {row['id']:<24} {str(row.get('kind') or ''):<5} {len(there)} skill{'' if len(there) == 1 else 's'}"
-                     f"  {row['from']}")
-        for skill in there:
-            lines.append(f"  {'':<24}   {skill['name']} · {EVIDENCE.get(skill.get('evidence'), skill.get('evidence') or '')}")
-    if not lines:
-        lines.append("no skill sources yet: the-harness skills add SOURCE (a folder or a SKILL.md here, "
-                     "github:OWNER/REPO[#FOLDER], or the address of an archive or of a SKILL.md)")
-    for row in found.get("shared") or ():
-        lines.append(f"  shared library {row['name']} · {row.get('entries')} entries · read only"
-                     + (f" · package {row['package']}" if row.get("package") else ""))
+    for node in nodes:
+        judgments = [f"{_item(one['item'])} {one['direction']} "
+                     f"{clock(one['threshold']['at']) if isinstance(one['threshold'], dict) else format(one['threshold'], '.1f')}"
+                     for one in node["condition"]]
+        does = f"  ->  {_action(node['action'])}" if "action" in node else ""
+        depth = node["node"].count("/") - nodes[0]["node"].count("/")
+        lines.append(f"{'  ' * depth}{node['node'].rpartition('/')[2]}. {node['kind']}" + (f"  {' and '.join(judgments)}" if judgments else "") + does)
     return lines
 
 
-def skills_main(arguments=None):
-    """harness skills: the identity's skills and where they are taken from (as Settings ›
-    Connectors' skill sources and /skills)."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness skills", parents=[common],
-                                     description="The identity's skills, and the sources they are taken from: a "
-                                                 "folder or a SKILL.md on this computer, a repository, an archive")
-    commands = parser.add_subparsers(dest="command")
-    commands.add_parser("list", parents=[common], help="its skills: evidence, uses, where each came from")
-    commands.add_parser("sources", parents=[common], help="the sources its skills are taken from")
-    for name in ("add", "install"):
-        add = commands.add_parser(name, parents=[common], help="add a source and take its skills in (each as proposed)")
-        add.add_argument("source", help="a folder or SKILL.md here, github:OWNER/REPO[#FOLDER], git:URL[#FOLDER], or "
-                                        "the address of an archive or of a SKILL.md")
-    for name in ("test", "inspect"):
-        test = commands.add_parser(name, parents=[common], help="read a source without taking anything: the skills it holds")
-        test.add_argument("source", help="where it is, or the id of a source that was added")
-    update = commands.add_parser("update", parents=[common], help="read the sources again and take in the new skills")
-    update.add_argument("id", nargs="?", help="one source (default: all)")
-    for name in ("remove", "uninstall"):
-        remove = commands.add_parser(name, parents=[common], help="forget a source, and the skills it brought")
-        remove.add_argument("id")
-        remove.add_argument("--keep", action="store_true", help="keep the skills it brought")
-    args = parser.parse_args(arguments)
-
-    def run():
-        client = _client(args)
-        command = {"install": "add", "inspect": "test", "uninstall": "remove"}.get(args.command, args.command) or "list"
-        if command == "list":
-            found = client.learned()
-            _print(args, found["skills"], [f"skills of {client.identity}"] + skill_lines(found["skills"]))
-        elif command == "sources":
-            found = client.skill_sources()
-            _print(args, found, [f"skill sources of {client.identity}"] + source_lines(found))
-        elif command == "add":
-            result = client.skill_source("add", **{"from": args.source})["result"]
-            _print(args, result, [f"✓ {result['id']} · {len(result['added'])} skill(s) taken in as proposed: "
-                                  + (", ".join(result["added"]) or "none")]
-                   + ([f"  left as they are (already there): {', '.join(result['skipped'])}"] if result["skipped"] else []))
-        elif command == "test":
-            result = client.skill_source("test", **{"from": args.source})["result"]
-            _print(args, result, [f"✓ {result['from']} ({result['kind']}) holds {len(result['skills'])} skill(s), "
-                                  f"read in {result['seconds']} s"]
-                   + [f"  {skill['name']:<28} {str(skill.get('description') or '')[:80]}"
-                      + ("  (with a program)" if skill.get("program") else "") for skill in result["skills"]])
-        elif command == "update":
-            result = client.skill_source("update", id=args.id)["result"]
-            _print(args, result, [f"  {name}: " + (", ".join(new) + " taken in" if new else "nothing new")
-                                  for name, new in result["updated"].items()] or ["no skill sources"])
+def memory_lines(records) -> list:
+    lines = []
+    for one in records:
+        if "text" in one:
+            said = " ".join(one["text"].split())
         else:
-            result = client.skill_source("remove", id=args.id, keep=args.keep)["result"]
-            _print(args, result, [f"✓ removed {result['removed']}"
-                                  + (f" and its skills: {', '.join(result['skills_removed'])}" if result["skills_removed"]
-                                     else "")])
-        return 0
-
-    return _guard("skills", run)
+            result = one["result"] or {}
+            said = f"{one['node']}  {_item(one['cause'])}  {result.get('ended') or result.get('returned') or 'running'}"
+        lines.append(f"  {day_name(one['time'])} {clock(one['time'])}  {said}"[:160])
+    return lines or ["  empty"]
 
 
-def tree_lines(level, labels=None, lit_mark="•") -> list:
-    """One level of the tree: the path on top (`labels`: what each node on it is about), the
-    nodes in order; one with nodes under it is shown like a folder, with how many it holds."""
-    path = labels or level.get("path") or []
-    lines = ["tree › " + " › ".join(["root", *path]), "─" * 76]
-    for number, node in enumerate(level.get("nodes") or (), 1):
-        text = node.get("about") or node["name"]
-        if node.get("children"):
-            right = f"{node['children']} nodes"
-            text = "▸ " + text
-        else:
-            right = EVIDENCE.get(node.get("evidence") or node.get("source"), node.get("evidence") or node.get("source") or "")
-            right += f" · {node.get('uses') or 0} uses"
-            text = "  " + text
-        mark = lit_mark if node.get("lit") else " "
-        off = "" if node.get("enabled", True) else " (disabled)"
-        lines.append(f"{mark} {number:>2}. {text[:58]:<60} {right}{off}  [{node['name']}]")
-    if not level.get("nodes"):
-        lines.append("  (no nodes here)")
-    return lines
+def workspace_lines(rows) -> list:
+    from harness.sdk import workspaces
+
+    return [f"  {row['title'][:28]:<28} {workspaces.state_of(row) or 'connected':<12} {workspaces.where(row)}" for row in rows]
 
 
-def skill_lines(skills) -> list:
-    lines = [f"  {'skill':<40} {'evidence':<16} {'uses':<6} source"]
-    for row in skills:
-        source = row.get("source") or {}
-        where = " · ".join(str(part) for part in (source.get("chat"), _when(source.get("time"))) if part) \
-            or str(source.get("source") or "")
-        lines.append(f"  {row['name'][:40]:<40} {EVIDENCE.get(row.get('evidence'), row.get('evidence') or ''):<16} "
-                     f"{str(row.get('uses') or 0):<6} {where}")
-    return lines if skills else ["  no skills yet"]
-
-
-def _when(value) -> str:
-    if value in (None, ""):
-        return ""
-    try:
-        return time.strftime("%m-%d %H:%M", time.localtime(float(value)))
-    except (TypeError, ValueError):
-        return str(value)[:16]
-
-
-def memory_lines(entries: dict) -> list:
-    lines = [f"  {'memory':<44} {'scope':<10} source"]
-    for key, entry in sorted(entries.items(), key=lambda item: str(item[1].get("updated") or "")):
-        text = (entry.get("text") or "").strip().splitlines()
-        scope = "this chat" if entry.get("scope") == "chat" else "private"
-        where = " · ".join(part for part in (str(entry.get("chat") or entry.get("source") or ""),
-                                             _when(entry.get("updated"))) if part)
-        lines.append(f"  {(text[0] if text else key)[:44]:<44} {scope:<10} {where}")
-    return lines if entries else ["  nothing remembered yet"]
+def window_lines(messages, commands) -> list:
+    """What was said about a workspace and what was executed there, by time."""
+    rows = [(row["time"], f"{'you' if row['event'] == 'user' and row.get('from_owner', True) else row.get('name') or 'it'}: {row['text']}") for row in messages]
+    for one in commands:
+        state = "running" if one["state"] == "started" else f"exit {one['exit_code']}" if one["state"] == "ended" else f"{one['state']}: {one['reason']}"
+        rows.append((one["time"], f"$ {one['command']}  · {state}"))
+    return [f"  {day_name(when)} {clock(when)}  {text}" for when, text in sorted(rows, key=lambda row: row[0])]
 
 
 def library_main(words) -> int:
-    """harness library skills | tree [PATH] | memory | undo NAME: the identity's skills, its
-    tree of reactions one level at a time, and its memory (the core's harness library calls this)."""
+    """harness library tree | memory: the behavior tree of the Agent and the records of its memory (the core's harness library calls this)."""
     common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness library", parents=[common],
-                                     description="What the identity learned: skills, the tree of reactions, memory")
+    parser = argparse.ArgumentParser(prog="the-harness library", parents=[common], description="The behavior tree and the memory of an agent")
     commands = parser.add_subparsers(dest="what", required=True)
-    commands.add_parser("skills", parents=[common], help="its skills: evidence, uses, where each came from")
-    tree = commands.add_parser("tree", parents=[common], help="the tree of reactions, one level like a folder")
-    tree.add_argument("path", nargs="?", default="", help="node names from the root, joined by / (default: the root)")
-    commands.add_parser("memory", parents=[common], help="its memory: scope and source of each entry")
-    undo = commands.add_parser("undo", parents=[common], help="undo a skill it learned (it is no longer loaded)")
-    undo.add_argument("name")
+    commands.add_parser("tree", parents=[common], help="its behavior tree")
+    records = commands.add_parser("memory", parents=[common], help="the records of its memory, the latest first")
+    records.add_argument("-q", "--query", help="those that hold this text")
+    records.add_argument("--before", type=int, help="those with a lower number")
+    records.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(words)
 
     def run():
         client = _client(args)
         if args.what == "tree":
-            level = client.reactions(args.path)
-            names, labels = level.get("path") or [], []
-            for index, name in enumerate(names):  # the path in the words of its nodes
-                above = client.reactions("/".join(names[:index]))["nodes"]
-                labels.append(next((n.get("about") or name for n in above if n["name"] == name), name))
-            _print(args, level, tree_lines(level, labels))
-        elif args.what == "skills":
-            found = client.learned()
-            lines = skill_lines(found["skills"])
-            shared = found.get("shared_libraries") or []
-            if shared:
-                lines += ["", "shared libraries (read only): " + ", ".join(str(row.get("name")) for row in shared)]
-            _print(args, found["skills"], [f"skills of {client.identity}"] + lines)
-        elif args.what == "memory":
-            found = client.memory()
-            _print(args, found, [f"memory of {client.identity}"] + memory_lines(found.get("entries") or {})
-                   + ["  private: your own places only · this chat: where it was written"])
+            nodes = client.behavior_tree()
+            _print(args, nodes, tree_lines(nodes))
         else:
-            answer = client.undo(args.name)
-            _print(args, answer, [f"undone {args.name}: no longer loaded; the revision stays in history"])
+            found = client.memory(args.query, before=args.before, limit=args.limit)
+            _print(args, found, memory_lines(found["records"]) + ([f"  --before {found['before']}"] if found["before"] else []))
         return 0
 
     return _guard("library", run)
@@ -928,8 +780,6 @@ def commons_main(arguments=None) -> int:
     wf = sub.add_parser("write-file", parents=[common], help="write a shared Commons file")
     wf.add_argument("path")
     wf.add_argument("content", nargs="+")
-    pl = sub.add_parser("policy", parents=[common], help="show or set Commons permission policy (do|ask|off)")
-    pl.add_argument("value", nargs="?", choices=("do", "ask", "off"), default=None)
     args = parser.parse_args(arguments)
 
     def run():
@@ -964,13 +814,6 @@ def commons_main(arguments=None) -> int:
         elif what == "write-file":
             res = client.post("commons", {"action": "write_file", "path": args.path, "content": " ".join(args.content)})
             _print(args, res, [f"wrote {res['file']['path']} ({res['file']['size']} B)"])
-        elif what == "policy":
-            if args.value:
-                res = client.post("commons", {"action": "set_policy", "policy": args.value})
-                _print(args, res, [f"commons policy: {res['policy']}"])
-            else:
-                res = client.get("commons")
-                _print(args, res, [f"commons policy: {res.get('policy', 'do')}"])
         return 0
 
     return _guard("commons", run)

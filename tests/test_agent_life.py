@@ -1,6 +1,5 @@
-"""The resident life of an identity: a QQ group through the OneBot simulator, the owner's
-words from several frontends in one queue, pausing, a restart carrying on from the record,
-and old events reaching the model as one summary."""
+"""The life of an agent with the space of the qq package on a OneBot simulator: what is said in a group and in private is
+answered there, and what comes during a pause afterwards. And how the service starts the lives."""
 import asyncio
 import json
 import os
@@ -13,7 +12,6 @@ from unittest import TestCase, mock
 
 import helpers  # noqa: F401  (source paths)
 
-from harness.runtime.decision.model import ScriptedChat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "qq"))
 
@@ -46,28 +44,6 @@ def wait_for(check, seconds=20.0):
     raise AssertionError("timed out")
 
 
-class Recorder(ScriptedChat):
-    """Scripted replies; what each call was shown is kept."""
-
-    def __init__(self, replies):
-        super().__init__([json.dumps(r) if not isinstance(r, str) else r for r in replies])
-        self.seen = []
-        self.lock = threading.Lock()
-
-    def complete(self, system, messages, **options):
-        with self.lock:
-            self.seen.append(messages)
-            return super().complete(system, messages, **options)
-
-
-class NoTasks:
-    def submit(self, goal, *, library=None):
-        raise AssertionError("no task expected")
-
-    def cancel(self, run):
-        pass
-
-
 class QQ:
     """The OneBot simulator and the qq package's space, on a loop of their own."""
 
@@ -76,7 +52,7 @@ class QQ:
         from harness_qq.simulator import Simulator
 
         config = Path(folder) / "qq.json"
-        config.write_text(json.dumps({"identity": "default", "groups": {"123": "mention"}, "owner": "555"}),
+        config.write_text(json.dumps({"identity": "default", "dm": "open", "groups": {"123": "mention"}, "owner": "555"}),
                           encoding="utf-8")
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
@@ -110,155 +86,58 @@ class QQ:
         finish_loop(self.loop, self.thread, self.space.space.close, self.raw.close)
 
 
-class LifeTests(TestCase):
+class QQTests(TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.env = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
-        self.env.start()
+        self.addCleanup(self.folder.cleanup)
+        patched = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
+        patched.start()
+        self.addCleanup(patched.stop)
         self.qq = QQ(self.folder.name)
+        self.addCleanup(self.qq.close)
 
-    def tearDown(self):
-        self.qq.close()
-        self.env.stop()
-        self.folder.cleanup()
-
-    def life(self, chat, connect=True):
+    def test_it_answers_in_the_group_and_in_private(self):
+        from harness_agent.agent import Reply
+        from harness_agent.memory.state import Identity
         from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
+        from world_entries import StandIn, asked
 
-        identity = Identity("default")
-        life = Life(identity, model=lambda: chat, tasks=lambda row: NoTasks())
+        def answer(context, _call, _stopped):
+            """To the message that is what the wake is about, once."""
+            if any(entry["from"] == "call" for entry in context):
+                return Reply()
+            about = "\n".join(entry["text"] for entry in context if entry["text"].startswith("What caused this wake"))
+            for path, component, who in (("/App/group_chat/qq:group%3A123/", "group_chat", {"group": {"platform": "qq", "group": "group:123"}}),
+                                         ("/App/chat/qq:777/", "chat", {"participant": {"platform": "qq", "account": "777"}})):
+                if "chat/message, " in about and path in about:
+                    return Reply([asked(f"/App/{component}", "send", **who, content={"text": f"about {about.split(path)[1].split(',')[0]}"})])
+            return Reply()
+
+        life = Life(Identity("default"))
+        life.given_ask = StandIn(life)
+        life.given_ask.answer = answer
         life.start()
-        if connect and not any(p.get("kind") == "space" for p in __import__("harness_agent.places.places", fromlist=["load"]).load(identity)):
-            life.connect("space", id="qq", title="QQ", address=self.qq.address, channel="qq")
+        self.addCleanup(life.close)
+        life.connect("space", id="qq", title="QQ", address=self.qq.address, channel="qq")
         wait_for(lambda: life.places["qq"].online)
-        return life
 
-    def records(self, life, chat, event=None):
-        return [r for r in life.chats.read(chat) if event is None or r["event"] == event]
+        def sent():
+            return [(one.get("group_id") or one.get("user_id"), json.dumps(one["message"])) for one in list(self.qq.raw.sent)]
 
-    def test_a_mention_in_the_group_wakes_it_and_it_answers_there(self):
-        chat = Recorder(['<python>\nlife.send("7:30 at the south gate")\n</python>', "<done>replied</done>"])
-        life = self.life(chat)
-        self.qq.sim.group_message(123, 42, "anyone around?", name="Ming")
         self.qq.sim.group_message(123, 42, "what time tomorrow?", at_self=True, name="Ming")
-        group = wait_for(lambda: life.chats.find("qq", "group:123"))
-        done = wait_for(lambda: [r for r in self.records(life, group, "outcome") if r.get("verb") == "qq.reply"])
-        self.assertEqual(done[0]["end"], "done")
-        # One wake for the mention; the unmentioned message only went into the record.
-        self.assertGreaterEqual(len(chat.seen), 1)
-        events = [r for r in self.records(life, group, "event") if r["kind"] == "qq.message"]
-        self.assertEqual([r["addressed"] for r in events], [False, True])
-        # The list marks the group's chat; the main conversation stays the owner's private chat.
-        row = next(r for r in life.chats.listing() if r["chat"] == group)
-        self.assertGreater(row["unread"], 0)
-        life.close()
-
-    def test_paused_it_records_and_answers_after_resuming(self):
-        chat = Recorder(['<python>\nlife.send("here now")\n</python>', "<done>replied</done>"])
-        life = self.life(chat)
+        wait_for(lambda: len(sent()) == 1)
+        self.qq.sim.private_message(777, "hello?")  # who it does not know
+        wait_for(lambda: len(sent()) == 2)
         life.pause()
-        self.qq.sim.group_message(123, 42, "hello?", at_self=True)
-        group = wait_for(lambda: life.chats.find("qq", "group:123"))
-        wait_for(lambda: self.records(life, group, "event"))
+        self.qq.sim.group_message(123, 42, "and where?", name="Ming")
+        wait_for(lambda: life.entering())
         time.sleep(0.5)
-        self.assertEqual(chat.seen, [])
+        self.assertEqual(len(sent()), 2)
         life.resume()
-        wait_for(lambda: [r for r in self.records(life, group, "outcome") if r.get("verb") == "qq.reply"])
-        self.assertGreaterEqual(len(chat.seen), 1)
-        life.close()
-
-    def test_the_owner_from_two_frontends_is_one_queue_and_qq_joins_the_main_conversation(self):
-        from harness_agent.memory.state import Identity
-
-        Identity("default").set_setting("proactive", "off")
-        chat = Recorder(["one", "two", "three"])
-        life = self.life(chat)
-        first = life.say("main", "from the app")
-        second = life.say("main", "from the terminal")
-        wait_for(lambda: len(self.records(life, "main", "reply")) == 2)
-        self.qq.sim.private_message(555, "from my phone")
-        replies = wait_for(lambda: len(self.records(life, "main", "reply")) == 3 and self.records(life, "main", "reply"))
-        self.assertEqual([r["text"] for r in replies], ["one", "two", "three"])
-        users = self.records(life, "main", "user")
-        self.assertEqual([u["text"] for u in users], ["from the app", "from the terminal", "from my phone"])
-        self.assertEqual(users[2]["channel"], "qq")
-        self.assertNotEqual(first["queued"], second["queued"])
-        wait_for(lambda: [r for r in self.records(life, "main", "outcome") if r.get("verb") == "reply"])
-        life.close()
-
-    def test_after_a_restart_queued_work_is_done_and_old_events_come_as_one_summary(self):
-        from harness_agent.memory.state import Identity
-
-        chat = Recorder(["<done>nothing worth answering now</done>"])
-        life = self.life(chat)
-        # Opt into stale-event folding explicitly (default stale_hours is 0 = preserve all timestamps).
-        life.identity.set_setting("stale_hours", 6.0)
-        life.pause()
-        self.qq.sim.group_message(123, 42, "old question", at_self=True)
-        group = wait_for(lambda: life.chats.find("qq", "group:123"))
-        wait_for(lambda: life.waiting.get(group))
-        # Ten hours pass while it is down.
-        for event in life.waiting[group]:
-            event["time"] -= 10 * 3600
-        life._persist()
-        life.close()
-        state = json.loads((Identity("default").directory / "life-state.json").read_text(encoding="utf-8"))
-        self.assertTrue(state["paused"])
-        again = self.life(chat, connect=False)
-        again.resume()
-        wait_for(lambda: self.records(again, group, "done"))
-        shown = json.dumps(chat.seen[-1], ensure_ascii=False)
-        self.assertIn("earlier events older than 6 hours", shown)
-        self.assertIn("old question", shown)
-        again.close()
-
-    def test_say_and_steer_persist_client_id_and_attachments_on_user_record(self):
-        from harness_agent import host as agent_host
-        from harness_agent.runtime.world_exchange import Exchange
-
-        chat = Recorder(["got it"])
-        life = self.life(chat)
-        try:
-            att = life.chats.attach("main", "shot.png", b"\x89PNG\r\n\x1a\n", "image/png")
-            svc = type("Svc", (), {"life": lambda _self, _id: life, "exchange": Exchange(lambda _id: life)})()
-            server = type("Srv", (), {"background": {"agent": svc}})()
-            res = agent_host.say(server, {
-                "identity": "default",
-                "chat": "main",
-                "text": "check screenshot",
-                "files": [att["id"]],
-                "client_id": "p-client-42",
-            })
-            self.assertIn("queued", res)
-            wait_for(lambda: len(self.records(life, "main", "reply")) == 1)
-            users = self.records(life, "main", "user")
-            self.assertEqual(len(users), 1)
-            self.assertEqual(users[0].get("client_id"), "p-client-42")
-            self.assertEqual(len(users[0].get("files") or []), 1)
-            self.assertEqual(users[0]["files"][0]["id"], att["id"])
-
-            # Verify Session.steer also persists client_id and serialized files on its user record
-            session = life.sessions["main"]
-            sent_msgs = []
-            fake_run = type("Run", (), {
-                "status": "RUNNING",
-                "send_message": lambda _self, msg, files=(): sent_msgs.append((msg, list(files))),
-            })()
-            session._in_turn = True
-            session._task_run = fake_run
-            try:
-                ok = session.steer("follow up", files=[att], client_id="p-steer-7")
-                self.assertTrue(ok)
-            finally:
-                session._in_turn = False
-                session._task_run = None
-            steered_users = [u for u in self.records(life, "main", "user") if u.get("steered")]
-            self.assertEqual(len(steered_users), 1)
-            self.assertEqual(steered_users[0].get("client_id"), "p-steer-7")
-            self.assertEqual(steered_users[0]["files"][0]["id"], att["id"])
-        finally:
-            life.close()
+        wait_for(lambda: len(sent()) == 3)
+        self.assertEqual([str(where) for where, _ in sent()], ["123", "777", "123"])
+        for (_, text), part in zip(sent(), ("about 1", "about 1", "about 3")):
+            self.assertIn(part, text)
 
 
 class ServiceLifecycleConcurrencyTests(TestCase):
@@ -273,63 +152,6 @@ class ServiceLifecycleConcurrencyTests(TestCase):
     def tearDown(self):
         self.env.stop()
         self.folder.cleanup()
-
-    def test_concurrent_service_life_starts_single_instance_without_turn_lock_errors(self):
-        from harness_agent.runtime.life import Life, Service
-        from harness_agent.memory import state as agent_state
-
-        agent_state.create("claude")
-        chat = Recorder(["<done>nothing to do</done>"])
-        created = []
-        created_lock = threading.Lock()
-        server = type("Srv", (), {"server_address": ("127.0.0.1", 0), "token": "t"})()
-        service = Service(server)
-
-        def make_life(identity):
-            time.sleep(0.05)  # widen the startup window so concurrent callers overlap reliably
-            life = Life(identity, model=lambda: chat, tasks=lambda row: NoTasks(), orient_on_start=True)
-            with created_lock:
-                created.append(life)
-            return life
-
-        service.make = make_life
-
-        workers = 4
-        barrier = threading.Barrier(workers)
-        results = [None] * workers
-        errors = []
-
-        def worker(idx):
-            try:
-                barrier.wait(timeout=5)
-                results[idx] = service.life("claude")
-            except BaseException as exc:
-                errors.append(exc)
-
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(workers)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=15)
-
-        try:
-            self.assertEqual(errors, [])
-            self.assertEqual(len(created), 1, f"expected 1 Life instance, got {len(created)}")
-            self.assertEqual(len({id(item) for item in results}), 1)
-
-            life = results[0]
-            wait_for(lambda: any(r.get("event") in ("done", "reply") for r in life.chats.read("main")))
-            rows = life.chats.read("main")
-            started = [r for r in rows if r.get("event") == "life" and r.get("state") == "started"]
-            reactions = [r for r in rows if r.get("event") == "reaction" and r.get("node") == "unhandled_world"]
-            err_rows = [r for r in rows if r.get("event") == "error"]
-            self.assertEqual(len(started), 1)
-            self.assertEqual(len(reactions), 1)
-            self.assertEqual(err_rows, [])
-        finally:
-            for item in created:
-                if item.alive:
-                    item.close()
 
     def test_service_life_locks_per_identity_without_blocking_other_identities(self):
         from harness_agent.runtime.life import Service
@@ -385,4 +207,3 @@ class ServiceLifecycleConcurrencyTests(TestCase):
         service.close()
         self.assertTrue(beta_life.closed)
         self.assertEqual(service.active(), [])
-

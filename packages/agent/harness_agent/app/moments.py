@@ -272,4 +272,4 @@ MOMENTS = Component(NAME, _moments, "receive", {
     "moments.like.send_again": _send_again,
     "moments.read_one": _read_one,
     "moments.settle": _settle_and_name,
-})
+}, open=("send", "comment", "like", "read"))

@@ -18,7 +18,7 @@ The CLI resolves the folder on the client. The host must be able to access that 
 The host API accepts the same `folder` with `workspace="project"` and `agent="harness"`.
 This does not create a git worktree, install project dependencies or choose a test command.
 
-In the terminal and the app, choose **Project folder** when the conversation starts and
+In a session of the terminal, choose **Project folder** when it starts and
 name the folder; inside a repository the current directory is filled in. A project has
 no screen. When a task must see something, such as how a changed page renders, the agent
 asks to take a browser or your desktop into the same conversation
@@ -40,7 +40,7 @@ check = run_command([".venv/bin/python", "-m", "pytest", "tests/test_parser.py"]
 print(check["exit_code"], check["output"])
 ```
 
-Reads are UTF-8 byte windows (default 12,000 bytes, maximum 64,000) with `next_offset`,
+Reads are UTF-8 byte windows (default 48,000 bytes, maximum 256,000) with `next_offset`,
 `bytes`, `truncated` and a whole-file hash. Read all windows before replacing a large
 file. `write_file` accepts `expected=None` only for a new file; a changed hash returns
 `error="conflict"` without replacement. Atomic replacement and an optimistic hash check

@@ -38,7 +38,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from harness.sdk import ProcessTree, SpendingLimit, Trace, approval, events, hidden_window_kwargs, script_python
+from harness.sdk import ProcessTree, SpendingLimit, Trace, approval, events, script_python
 
 WAITING = "WAITING_FOR_CONFIRMATION"
 
@@ -324,14 +324,12 @@ class ExternalAgent:
         except SpendingLimit as error:
             return self._end("error", str(error))
         try:
-            proc = subprocess.Popen(self.argv(executable), cwd=self.workspace, env=self.environment(),
-                                    stdin=subprocess.PIPE if self.talks or self.multi_turn else subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                    encoding="utf-8", errors="replace", **hidden_window_kwargs(),
-                                    **({} if os.name == "nt" else {"start_new_session": True}))
+            proc, tree = ProcessTree.start(self.argv(executable), cwd=self.workspace, env=self.environment(),
+                                           stdin=subprocess.PIPE if self.talks or self.multi_turn else subprocess.DEVNULL,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                           encoding="utf-8", errors="replace")
         except OSError as error:
             return self._end("error", f"{self.program} could not start: {error}")
-        tree = ProcessTree(proc)
         with self._lock:
             self._process = proc
             if self._closing:

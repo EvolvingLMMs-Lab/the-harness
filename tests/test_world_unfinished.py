@@ -40,7 +40,7 @@ def go_on_twice(me, arguments):
 
 
 NATIVES = {"go_on": go_on, "fail_later": fail_later, "go_on_twice": go_on_twice}
-LOG = having({"secret": {"*": False}}, {"n": 0},
+LOG = having({"*": {"*": True}, "secret": {"*": False}}, {"n": 0},
              add=source("n = me.content()['n'] + 1\nme.change(me.content() | {'n': n, 'by': me.caller()})\nreturn n"),
              bad=source("me.change({})\n1 / 0"), secret=source("return 1"),
              slow=source("me.call('/worker', 'go_on', {'value': 'called'})\nreturn 2"))

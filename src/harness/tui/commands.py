@@ -2,9 +2,9 @@
 chat, called with the words after the command. What each does follows the command of that
 name in Claude Code (its commands page), or in Hermes for what Claude Code does not have
 (its slash-commands page): /help, /clear, /resume, /model, /config, /status, /usage,
-/context, /permissions, /memory, /skills, /copy, /export, /rename, /keybindings,
-/terminal-setup, /login, /logout, /doctor, /exit as there; /queue, /bg, /stop, /update,
-/version as in Hermes; /library, /calendar, /channels, /timeline are The Harness's own."""
+/permissions, /memory, /skills, /copy, /export, /keybindings, /terminal-setup, /login, /logout,
+/doctor, /exit as there; /stop, /update, /version as in Hermes; /tree, /library, /calendar,
+/channels, /timeline are The Harness's own."""
 
 import asyncio
 import json
@@ -24,11 +24,11 @@ from ..host.client import HostGone
 from ..host.sessions import ENDED, LIVE, table_rows, word
 from ..paths import data
 from ..problems import Problem
-from .. import extensions, spending
+from .. import extensions, spending, workspaces
 from harness.runtime.learning.active import progress_line
-from ..terminal import COMMANDS, all_commands
+from ..terminal import all_commands
 from . import agent as life
-from . import calendar, connectors, control, keymap as keymaps, library, settings as tui_settings, terminal_setup, usage, views
+from . import calendar, connectors, keymap as keymaps, requests, settings as tui_settings, terminal_setup, usage, views, world
 
 DOCS = "https://harness.lmms-lab.com/docs/use/terminal/"
 ABOUT = ("The Harness is an agent that lives on this computer: it works in your folders and apps with your "
@@ -60,11 +60,11 @@ class Commands:
                                   and self.available(name) is None):
             other = f" (also {', '.join('/' + alias for alias in found.aliases)})" if found.aliases else ""
             listed += entry(f"/{name} {found.words}".strip(), found.note + other)
-        skills = [line for name, about in self.skills for line in entry(f"/{name}", about)] or \
-            wrap("No skills yet. What it learns to do becomes a skill, and each skill is a command: /name", room)
         tabs = [("general", [*wrap(ABOUT, room), "", "Shortcuts", *keys_, "", f"For more help: {DOCS}"]),
-                ("commands", ["Browse the commands:", "", *listed]),
-                ("skills", ["Skills are called by their name:", "", *skills])]
+                ("commands", ["Browse the commands:", "", *listed])]
+        if self.skills:
+            tabs.append(("skills", ["Skills are called by their name:", "",
+                                    *[line for name, about in self.skills for line in entry(f"/{name}", about)]]))
         self.app.create_background_task(self._guarded(lambda: self._view(views.tabs(f"The Harness v{__version__}", tabs))))
 
     def do_answer(self, words):
@@ -86,37 +86,13 @@ class Commands:
         if not words:
             self._settings()
             return
-        from ..settings import SCHEMA, Settings
+        from ..settings import SCHEMA
 
         pairs = [pair.partition("=") for pair in words.split()] if "=" in words else [words.partition(" ")]
         client = life.Client(self.host, self.identity["id"]) if self._agent_mode() and self.host is not None else None
         for name, _, value in pairs:
             section, _, key = name.partition(".")
-            if section == "spaces" and key.endswith(".proactive") and client is not None:
-                try:
-                    client.post("settings", {"key": name, "value": value})
-                except Exception as error:  # noqa: BLE001
-                    self.problem(error)
-                    continue
-                self.note(f"set {name} = {value}")
-            elif section == "access" and client is not None:
-                try:
-                    if key == "mode":
-                        parsed = value
-                    else:
-                        low = value.strip().lower()
-                        if low in ("true", "on", "yes", "1"):
-                            parsed = True
-                        elif low in ("false", "off", "no", "0"):
-                            parsed = False
-                        else:
-                            raise ValueError(f"{name} expects true/false (or on/off/yes/no/1/0), got {value!r}")
-                    client.post("settings", {"key": name, "value": parsed})
-                except Exception as error:  # noqa: BLE001
-                    self.problem(error)
-                    continue
-                self.note(f"set {name} = {value}")
-            elif section in SCHEMA and key in SCHEMA[section]:
+            if section in SCHEMA and key in SCHEMA[section]:
                 spec = SCHEMA[section][key]
                 kind = spec.kind
                 try:
@@ -152,63 +128,33 @@ class Commands:
         self._settings(pages=("safety",), title="Permissions")
 
     def do_tree(self, _):
-        """/tree: browse and manage the active identity's Behavior Tree."""
-        if not self._agent_mode():
-            self.note("/tree is for an identity's chat: the-harness --identity ID", "yellow")
-            return
-
+        """/tree: the nodes of the identity's behavior tree (tui/world.py)."""
         async def show():
-            client = await self._request(self._client)
-            if client is not None:
-                await self._view(library.tree_view(client))
+            await self._view(world.tree_view(await self._request(self._client)))
 
         self.app.create_background_task(self._guarded(show))
 
-    def do_access(self, _):
-        """/access: per-identity Tools & Access (default policy, MCP, global skills, capabilities)."""
-        self._settings(pages=("access",), title="Tools & Access")
-
     def do_mode(self, words):
-        """/mode [plan | ask | auto | full]: show or switch the 4-level execution mode for this chat."""
+        """/mode [plan | ask | auto | full]: show or set the default execution mode (approvals.mode)."""
         modes = {"plan": "plan (read-only)", "ask": "ask (confirm before edits)",
                  "auto": "auto (workspace auto)", "full": "full access (no prompts)"}
         wanted = str(words or "").strip().lower()
-        conversation = self.conversation
         if not wanted:
-            cur = (getattr(conversation, "mode", None) or getattr(self, "exec_mode", "auto") or "auto")
-            self.note(f"Execution mode: {modes.get(cur, cur)} · available: plan, ask, auto, full (Shift+Tab cycles)")
+            self.note(f"Default execution mode: {modes.get(self.exec_mode, self.exec_mode)} · available: {', '.join(modes)}")
             return
         if wanted not in modes:
             self.note("Usage: /mode [plan | ask | auto | full]", "red")
             return
-        if isinstance(conversation, life.AgentChat):
-            conversation.mode = wanted
-            self.exec_mode = wanted
-            self.app.invalidate()
-
-            generation = self.generation
-
-            def apply():
-                conversation.client.post("chats", {"action": "mode", "chat": conversation.chat, "mode": wanted})
-                conversation.nudge()
-                if generation == self.generation:
-                    self.note(f"Mode: {modes[wanted]}")
-
-            self._background(apply)
-            return
         try:
             self._update_settings({"approvals": {"mode": wanted}})
-            self.exec_mode = wanted
-            self.app.invalidate()
-            self.note(f"Default execution mode: {modes[wanted]}")
         except Exception as error:  # noqa: BLE001
             self.problem(error)
+            return
+        self.exec_mode = wanted
+        self.note(f"Default execution mode: {modes[wanted]}")
 
-    def do_plan(self, words):
+    def do_plan(self, _):
         self.do_mode("plan")
-        task = str(words or "").strip()
-        if task and isinstance(self.conversation, life.AgentChat):
-            self.send(f"/plan {task}")
 
     def do_ask(self, _):
         self.do_mode("ask")
@@ -218,151 +164,6 @@ class Commands:
 
     def do_full(self, _):
         self.do_mode("full")
-
-    def _artifact_awaiting_approval(self, name: str, art: dict | None = None, row: dict | None = None) -> bool:
-        """Whether artifact `name` awaits owner approval (from endpoint metadata or chat records)."""
-        if isinstance(art, dict) and "request_approval" in art:
-            return bool(art.get("request_approval"))
-        if isinstance(row, dict) and "request_approval" in row:
-            return bool(row.get("request_approval"))
-        seen = list(getattr(self, "seen", None) or ())
-        last_idx = -1
-        last_rec = None
-        for idx, rec in enumerate(seen):
-            if rec.get("event") == "artifact" and str(rec.get("name") or "implementation_plan.md") == name:
-                last_idx = idx
-                last_rec = rec
-        if last_rec is None or not last_rec.get("request_approval"):
-            return False
-        return not any(rec.get("event") == "user" for rec in seen[last_idx + 1:])
-
-    def do_artifacts(self, words):
-        """/artifacts [name]: browse, read, and approve local Markdown artifacts of this chat."""
-        conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("/artifacts is for an identity's chat: the-harness --identity ID", "yellow")
-            return
-        wanted = str(words or "").strip()
-
-        async def show():
-            from urllib.parse import urlencode
-
-            query = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat})
-            listed = (await self._request(conversation.host.get, f"/api/app/artifacts?{query}")).get("artifacts") or []
-            if not listed:
-                self.note("No artifacts in this conversation yet.")
-                return
-            name = wanted
-            matched_row = None
-            if not name:
-                rows = [
-                    f"{row.get('name', ''):<28} {row.get('title') or ''}"
-                    + ("  ·  awaiting approval" if self._artifact_awaiting_approval(str(row.get("name") or ""), row=row) else "")
-                    for row in listed
-                ]
-                picked = await self._view(views.choose("Artifacts", rows,
-                                                       hint="↑↓ move · Enter read · type filter · Esc back"))
-                if picked is None:
-                    return
-                matched_row = listed[picked]
-                name = matched_row["name"]
-            else:
-                matched_row = next((r for r in listed if r.get("name") == name), None)
-            q2 = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat, "name": name})
-            art = await self._request(conversation.host.get, f"/api/app/artifact?{q2}")
-            text = str(art.get("text") or "")
-            is_html = art.get("mime") == "text/html" or name.lower().endswith((".html", ".htm"))
-            if is_html:
-                art_path = str(art.get("path") or "")
-                options = ["Open in browser", "View HTML source", "Close"]
-                picked_act = await self._view(views.choose(
-                    f"{art.get('title') or name} ({name})",
-                    options,
-                    hint="Interactive HTML widget · ↑↓ move · Enter select · Esc close",
-                ))
-                if picked_act == 0 and art_path:
-                    await self._request(conversation.host.post, "/api/app/open_path", {"path": art_path})
-                    self.note(f"Opened {art_path}")
-                elif picked_act == 1:
-                    await self._view(views.read(name, lambda: text, keymap=self.keymap))
-            else:
-                await self._view(views.read(name, lambda: text, keymap=self.keymap))
-            if self._artifact_awaiting_approval(name, art=art, row=matched_row):
-                choice = await self._view(views.choose(
-                    name,
-                    ["Approve & Proceed", "Close"],
-                    hint="↑↓ move · Enter select · Esc close",
-                ))
-                if choice == 0:
-                    cur_mode = getattr(conversation, "mode", None) or getattr(self, "exec_mode", "auto") or "auto"
-                    if cur_mode == "plan":
-                        await self._request(
-                            conversation.client.post,
-                            "chats",
-                            {"action": "mode", "chat": conversation.chat, "mode": "auto"},
-                        )
-                        conversation.mode = "auto"
-                        self.exec_mode = "auto"
-                        self.app.invalidate()
-                    self.send(f"Approved {name}. Please proceed with implementation.")
-
-        self.app.create_background_task(self._guarded(show))
-
-    def do_rewind(self, words):
-        """/rewind [N]: undo back to an earlier user message (optionally restoring project files)."""
-        conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("/rewind is for an identity's chat: the-harness --identity ID", "yellow")
-            return
-        arg = str(words or "").strip()
-
-        async def run():
-            try:
-                loaded = await self._request(conversation.client.get, "chat", chat=conversation.chat, after=0, all=1)
-                records = (loaded or {}).get("records")
-                if not isinstance(records, list):
-                    records = list(self.seen)
-            except Exception:
-                records = list(self.seen)
-            checkpoints = {r.get("target_seq"): r.get("checkpoint") for r in records
-                           if r.get("event") == "checkpoint" and r.get("target_seq") is not None and r.get("checkpoint")}
-            users = [r for r in records if r.get("event") == "user" and r.get("seq") is not None]
-            if not users:
-                self.note("Nothing to rewind in this conversation yet.", "yellow")
-                return
-            target = None
-            if arg:
-                if not arg.isdigit() or not 1 <= int(arg) <= len(users):
-                    self.note(f"Give a message number from 1 (latest) to {len(users)}", "red")
-                    return
-                target = users[-int(arg)]
-            else:
-                newest = list(reversed(users))
-                rows = [f"{idx}. {formats.clip(' '.join(str(r.get('text') or '').split()), 72)}"
-                        + ("  [checkpoint]" if ((r.get("checkpoint") or checkpoints.get(r.get("seq")) or {}).get("sha")) else "")
-                        for idx, r in enumerate(newest, 1)]
-                picked = await self._view(views.choose("Rewind to before which message?", rows,
-                                                       hint="↑↓ move · Enter rewind · Esc cancel"))
-                if picked is None:
-                    return
-                target = newest[picked]
-            restore_files = False
-            if ((target.get("checkpoint") or checkpoints.get(target.get("seq")) or {}).get("sha")):
-                restore_files = bool(await self._view(views.confirm(
-                    "Also restore project files to the checkpoint before this message?",
-                    yes="Yes, restore files")))
-            res = await self._request(conversation.client.post, "chats", {
-                "action": "rewind", "chat": conversation.chat,
-                "seq": int(target["seq"]), "restore_files": restore_files,
-            })
-            rewound = (res or {}).get("rewound") or {}
-            text = str(rewound.get("text") or "")
-            if text:
-                self._put(text)
-            self.note("Rewound conversation" + (" and restored project files." if rewound.get("files_restored") else "."))
-            self._follow(life.AgentChat(conversation.host, conversation.identity, conversation.chat, conversation.title))
-
-        self.app.create_background_task(self._guarded(run))
 
     def do_ghost(self, _):
         """/ghost (/agent, /profile): Ghost Bots (identities): use, new, rename, delete;
@@ -374,7 +175,6 @@ class Commands:
                 self.identity = picked
                 self._print(Text(f"── {picked['name']} " + "─" * 40, style="dim"))
                 self._follow(life.AgentChat(host, picked))
-                self._background(self._load_skills, self.generation)
 
         self.app.create_background_task(self._guarded(manage))
 
@@ -385,7 +185,6 @@ class Commands:
             host = await self._request(self._host)
             client = life.Client(host, self.identity["id"]) if getattr(self, "identity", None) else None
             await self._view(connectors.connectors_view(host, client, self.note, group))
-            self._background(self._load_skills, self.generation)
 
         self.app.create_background_task(self._guarded(show))
 
@@ -402,80 +201,8 @@ class Commands:
         self._connectors("acp")
 
     def do_diff(self, _):
-        if isinstance(self.conversation, life.AgentChat):
-            conversation, generation = self.conversation, self.generation
-
-            def show_agent_diff():
-                from urllib.parse import urlencode
-
-                query = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat})
-                got = conversation.host.get(f"/api/app/place_changes?{query}")
-                if generation != self.generation:
-                    return
-                if not isinstance(got, dict):
-                    self.note("Could not read changes from host.", "red")
-                    return
-                if got.get("error"):
-                    self.note(str(got["error"]), "red")
-                    return
-                where = got.get("folder") or got.get("root")
-                if not where and not got.get("ssh"):
-                    self.note("No project folder attached to this chat. Use /project to bind one.", "yellow")
-                    return
-                label = str(where or "remote")
-                files = got.get("files") or []
-                if not files:
-                    self._later(lambda: generation == self.generation and self._print(
-                        Text(f"No uncommitted changes in {label} ({got.get('branch') or 'git'})", style="dim")))
-                    return
-                out = [Text(f"Changes in {label}" + (f" ({got['branch']})" if got.get("branch") else "")
-                            + f" · {len(files)} file{'s' if len(files) != 1 else ''}", style="bold")]
-                def _vscode_git_badge(raw: str) -> tuple[str, str]:
-                    code = str(raw or "").strip()
-                    if not code:
-                        return ("M", "yellow")
-                    if code in {"UU", "AA", "DD", "AU", "UA", "DU", "UD", "U"}:
-                        return ("!", "bold red")
-                    if code == "??":
-                        return ("U", "green")
-                    if code == "!!":
-                        return ("I", "dim")
-                    if "D" in code:
-                        return ("D", "red")
-                    if code.startswith("R"):
-                        return ("R", "green")
-                    if code.startswith("C"):
-                        return ("C", "green")
-                    if code.startswith("A"):
-                        return ("A", "green")
-                    if code.startswith("T"):
-                        return ("T", "yellow")
-                    if "M" in code:
-                        return ("M", "yellow")
-                    return (code[0].upper(), "cyan")
-
-                for row in files:
-                    badge, badge_style = _vscode_git_badge(row.get("status", "M"))
-                    stat = f" +{row.get('added', 0)} -{row.get('removed', 0)}"
-                    hdr = Text("  ")
-                    hdr.append(badge, style=badge_style)
-                    hdr.append(f" {row.get('path', '')}{stat}", style="cyan")
-                    out.append(hdr)
-                    for line in str(row.get("diff") or "").splitlines():
-                        if line.startswith("+") and not line.startswith("+++"):
-                            out.append(Text(line, style="green"))
-                        elif line.startswith("-") and not line.startswith("---"):
-                            out.append(Text(line, style="red"))
-                        elif line.startswith("@@"):
-                            out.append(Text(line, style="cyan"))
-                        else:
-                            out.append(Text(line, style="dim"))
-                self._later(lambda: generation == self.generation and self._print(*out))
-
-            self._background(show_agent_diff)
-            return
         if self.conversation is None or not hasattr(self.conversation, "diff"):
-            self.note("/diff shows the changes of a project or coding session: none is open here", "red")
+            self.note("/diff shows the changes of a coding session: none is open here", "red")
             return
         conversation, generation = self.conversation, self.generation
 
@@ -486,61 +213,8 @@ class Commands:
 
         self._background(show)
 
-    def do_merge(self, words=""):
-        """/merge [status | merge | discard]: inspect, merge, or discard a worktree (or merge a coding session)."""
+    def do_merge(self, _):
         conversation = self.conversation
-        if isinstance(conversation, life.AgentChat):
-            arg = str(words or "").strip().lower()
-
-            async def run_worktree():
-                if arg not in ("", "status", "merge", "discard"):
-                    self.note("Usage: /merge [status | merge | discard]", "red")
-                    return
-                st = await self._request(conversation.worktree_status)
-                if not (isinstance(st, dict) and st.get("is_worktree")):
-                    self.note("This chat is not in a git worktree.", "yellow")
-                    return
-                branch = str(st.get("branch") or "worktree")
-                base = str(st.get("base_branch") or "main")
-                ahead = int(st.get("ahead") or 0)
-                dirty = int(st.get("dirty") or 0)
-                managed = st.get("managed", True) is not False
-                summary = f"{branch} → {base} · {ahead} ahead · {dirty} uncommitted"
-                if arg == "status":
-                    self.note(summary)
-                    return
-                action = arg
-                if not action:
-                    choices = [("merge", f"Merge {branch} into {base}")]
-                    if managed:
-                        choices.append(("discard", f"Discard worktree ({branch})"))
-                    picked = await self._view(views.choose(
-                        "Worktree",
-                        [label for _, label in choices],
-                        text=summary,
-                        hint="↑↓ move · Enter select · Esc back",
-                    ))
-                    if picked is None:
-                        return
-                    action = choices[picked][0]
-                if action == "merge":
-                    res = await self._request(conversation.merge_worktree)
-                    merged_ahead = int((res or {}).get("ahead", ahead) or 0)
-                    self.note(f"Merged {(res or {}).get('branch') or branch} into {(res or {}).get('base_branch') or base}"
-                              f" ({merged_ahead} commit{'s' if merged_ahead != 1 else ''})")
-                elif action == "discard":
-                    ok = await self._view(views.confirm(
-                        f"Discard worktree {branch}?",
-                        "Uncommitted changes in this worktree will be removed.",
-                        yes="Discard",
-                    ))
-                    if not ok:
-                        return
-                    res = await self._request(conversation.discard_worktree)
-                    self.note(f"Discarded worktree {(res or {}).get('branch') or branch}")
-
-            self.app.create_background_task(self._guarded(run_worktree))
-            return
         if conversation is None or not hasattr(conversation, "merge"):
             self.note("/merge takes a closed coding session's work: none is open here", "red")
             return
@@ -576,243 +250,12 @@ class Commands:
 
         self._background(load)
 
-    def do_clear(self, words):
-        """/clear [name] (/reset, /new): a new conversation with nothing of this one, which
-        goes on and is called `name` from then on (Claude Code's /clear)."""
-        name = words.strip()
-        if isinstance(self.conversation, life.AgentChat):
-            # "New chat": a chat of the identity for one piece of work, kept in its list.
-            conversation, generation = self.conversation, self.generation
-
-            def new():
-                if name:
-                    self._controlled(lambda: control.chat_change(conversation.client, "rename", conversation.chat, name), generation)
-                chat = conversation.client.post("new_chat", {"title": "New conversation", "title_source": "default"})["chat"]
-                self._later(lambda: generation == self.generation and self._switch(conversation.host, chat, "New conversation"))
-
-            self._background(new)
-            return
-        if name:
-            self.note("A name is kept for an identity's chats; this conversation is found by its first message")
+    def do_clear(self, _):
+        """/clear (/reset, /new): a new conversation with nothing of this one, which goes on
+        (Claude Code's /clear)."""
         self._leave()
         self._print(Text("── new conversation " + "─" * 40, style="dim"))
         self._open_environment()
-
-    def do_fork(self, words):
-        """/fork [title]: branch a nested sub-window from this conversation with its context summary."""
-        if not isinstance(self.conversation, life.AgentChat):
-            self.note("Forking a sub-window requires an identity chat: the-harness --identity ID", "yellow")
-            return
-        conversation, generation = self.conversation, self.generation
-        custom_title = str(words or "").strip()
-
-        async def fork_now():
-            listed = (await self._request(conversation.client.get, "chats"))["chats"]
-            cur = next((r for r in listed if r["chat"] == conversation.chat), {})
-            if cur.get("parent_chat"):
-                self.note("Sub-windows cannot be nested further (max depth 1)", "yellow")
-                return
-            base_title = str(cur.get("title") or conversation.chat)
-            title = custom_title or f"{base_title} · Fork"
-            created = await self._request(
-                conversation.client.post,
-                "new_chat",
-                {
-                    "title": title,
-                    "parent_chat": conversation.chat,
-                    "fork": True,
-                    **({"place": cur["place"]} if cur.get("place") else {}),
-                },
-            )
-            if generation == self.generation and created and created.get("chat"):
-                self._switch(conversation.host, created["chat"], title)
-
-        self.app.create_background_task(self._guarded(fork_now))
-
-    def do_project(self, words):
-        """/project [FOLDER] (/where): where this chat works, as a session of Claude Code is
-        opened on the folder it was started in. With a folder (. is this terminal's): the
-        chat works in that project (connected when it was not). Without one, pick: wherever
-        it decides, a project, a git project's isolated copy (a worktree on the chat's own
-        branch), this terminal's folder, or another folder. A chat you started keeps its
-        place; from the main conversation a new chat is opened on the project."""
-        conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("A place is kept for an identity's chats: the-harness --identity ID", "yellow")
-            return
-        given = str(words or "").strip().strip('"')
-
-        async def choose():
-            client = conversation.client
-            folder, place, isolation = (os.path.abspath(os.path.expanduser(given)) if given else None), None, None
-            base_branch, worktree_path = None, None
-            if folder is None:
-                found = (await self._request(client.get, "places"))["places"]
-                projects = [row for row in found if row["kind"] == "folder"]
-                ssh_places = [row for row in found if row["kind"] == "ssh"]
-                here = os.getcwd()
-                rows, picks = ["It decides"], [(None, None, None)]
-                for row in projects:
-                    rows.append(f"{row.get('title') or row['id']}  ·  {row.get('folder')}")
-                    picks.append((None, row["id"], None))
-                    if row.get("git"):
-                        rows.append(f"{row.get('title') or row['id']} · isolated copy")
-                        picks.append((None, row["id"], "worktree"))
-                for row in ssh_places:
-                    target = row.get("target") or row.get("host") or ""
-                    remote_folder = row.get("folder") or "~"
-                    rows.append(f"{row.get('title') or row['id']}  ·  ssh://{target}:{remote_folder}")
-                    picks.append((None, row["id"], None))
-                for row in found:
-                    if row["kind"] in ("browser", "desktop"):
-                        rows.append(f"{row.get('title') or row['id']}  ·  {row['kind']}")
-                        picks.append((None, row["id"], None))
-                if not any(os.path.normcase(str(row.get("folder"))) == os.path.normcase(here) for row in projects):
-                    rows.append(f"This terminal's folder  ·  {here}")
-                    picks.append((here, None, None))
-                rows.append("Another folder…")
-                picks.append(("", None, None))
-                rows.append("Connect SSH host…")
-                picks.append(("__ssh__", None, None))
-                # the list opens on where the chat works now
-                now = next((row for row in (await self._request(client.get, "chats"))["chats"]
-                            if row["chat"] == conversation.chat), {})
-                at = next((index for index, pick in enumerate(picks)
-                           if pick[1] and pick[1] == now.get("place") and pick[2] == now.get("isolation")), 0)
-                picked = await self._view(views.choose("Where this chat works", rows, current=at,
-                                                       hint="↑↓ move · Enter choose · type filter · Esc back"))
-                if picked is None:
-                    return
-                folder, place, isolation = picks[picked]
-                if folder == "":
-                    typed = await self._view(views.ask("The project's folder", default=here, hint="Enter open it · Esc cancel"))
-                    if not typed or not typed.strip():
-                        return
-                    folder = os.path.abspath(os.path.expanduser(typed.strip().strip('"')))
-                elif folder == "__ssh__":
-                    folder = None
-                    ssh_hosts = []
-                    try:
-                        got_hosts = await self._request(conversation.host.get, "/api/app/ssh_hosts")
-                        ssh_hosts = list((got_hosts or {}).get("hosts") or ())
-                    except Exception:  # noqa: BLE001
-                        ssh_hosts = []
-                    ssh_entry = None
-                    ssh_host = None
-                    if ssh_hosts:
-                        host_rows = [
-                            f"{h.get('host') or ''}"
-                            + (f"  ·  {h.get('user') + '@' if h.get('user') else ''}{h.get('hostname')}"
-                               if h.get("hostname") else "")
-                            for h in ssh_hosts
-                        ] + ["Other SSH host…"]
-                        hp = await self._view(views.choose("SSH host", host_rows,
-                                                           hint="↑↓ move · Enter choose · type filter · Esc back"))
-                        if hp is None:
-                            return
-                        if hp < len(ssh_hosts):
-                            ssh_entry = ssh_hosts[hp]
-                            ssh_host = str(ssh_entry.get("host") or "").strip()
-                    if not ssh_host:
-                        typed_host = await self._view(views.ask("SSH host", hint="user@host or ~/.ssh/config alias · Enter next · Esc cancel"))
-                        if not typed_host or not typed_host.strip():
-                            return
-                        ssh_host = typed_host.strip()
-                    remote_path = await self._view(views.ask("Remote folder", default="~", hint="Enter connect · Esc cancel"))
-                    if remote_path is None:
-                        return
-                    ssh_body = {"action": "ssh", "host": ssh_host, "folder": remote_path.strip() or "~"}
-                    if ssh_entry:
-                        if ssh_entry.get("user") and "@" not in ssh_host:
-                            ssh_body["user"] = ssh_entry["user"]
-                        if ssh_entry.get("port"):
-                            ssh_body["port"] = ssh_entry["port"]
-                    place = (await self._request(client.post, "places", ssh_body))["place"]
-            if folder:
-                place = (await self._request(client.post, "places", {"action": "project", "folder": folder}))["place"]
-            if isolation == "worktree" and place:
-                wt_info = None
-                try:
-                    wt_info = await self._request(conversation.worktree_list, place)
-                except Exception:  # noqa: BLE001
-                    wt_info = None
-                if isinstance(wt_info, dict) and wt_info.get("git"):
-                    cur = str(wt_info.get("current_branch") or "HEAD")
-                    branches = [b for b in (wt_info.get("branches") or ()) if b and b != cur]
-                    existing = [w for w in (wt_info.get("worktrees") or ()) if w.get("path") and not w.get("main")]
-                    if branches or existing:
-                        wt_rows = [f"New worktree from {cur}"]
-                        wt_picks = [(None, None)]
-                        for branch in branches:
-                            wt_rows.append(f"New worktree from {branch}")
-                            wt_picks.append((branch, None))
-                        for wt in existing:
-                            wt_label = wt.get("branch") or wt.get("head") or wt.get("name") or wt["path"]
-                            wt_rows.append(f"Existing worktree · {wt_label}  ·  {wt['path']}")
-                            wt_picks.append((None, wt["path"]))
-                        wp = await self._view(views.choose("Isolated worktree", wt_rows,
-                                                           hint="↑↓ move · Enter select · type filter · Esc back"))
-                        if wp is None:
-                            return
-                        base_branch, worktree_path = wt_picks[wp]
-            rows = (await self._request(client.get, "chats"))["chats"]
-            mine = next((row for row in rows if row["chat"] == conversation.chat), {})
-            if worktree_path:
-                where = f"{place} (worktree {os.path.basename(worktree_path)})"
-            elif base_branch:
-                where = f"{place} (worktree from {base_branch})"
-            elif isolation:
-                where = f"{place} (an isolated copy)"
-            elif place:
-                where = f"{place}"
-            else:
-                where = "nowhere in particular: it decides per task"
-            wt_extra = {
-                **({"base_branch": base_branch} if base_branch else {}),
-                **({"worktree_path": worktree_path} if worktree_path else {}),
-            }
-            if mine.get("kind") == "new" and not mine.get("workspace_locked"):
-                await self._request(client.post, "chats", {"action": "place", "chat": conversation.chat, "place": place,
-                                                           "isolation": isolation, **wt_extra})
-                self.note(f"This chat works in {where}")
-            elif place:
-                # A started conversation stays bound to its workspace; open a new chat on the chosen project.
-                chat = (await self._request(client.post, "new_chat", {"title": "New chat", "title_source": "default",
-                                                                      "place": place,
-                                                                      **({"isolation": isolation} if isolation else {}),
-                                                                      **wt_extra}))["chat"]
-                self._switch(conversation.host, chat, f"New chat · {where}")
-            elif mine.get("workspace_locked"):
-                self.note("This conversation is bound to its workspace; start a new conversation with /new", "yellow")
-            else:
-                self.note("The main conversation is tied to no place already: it decides per task")
-
-        self.app.create_background_task(self._guarded(choose))
-
-    def do_rename(self, words):
-        """/rename [NAME]: what this conversation is called (an identity's chat); without a
-        name, one made from what it began with (Claude Code's /rename)."""
-        name = " ".join(words.split())[:200]
-        conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("A name is kept for an identity's chats: the-harness --identity ID", "yellow")
-            return
-        if not name:
-            first = next((str(record.get("text") or "") for record in self.seen if record.get("event") == "user"), "")
-            name = formats.clip(" ".join(first.split()), 48)
-            if not name:
-                self.note("Nothing was said here yet to name it by: /rename <name>", "yellow")
-                return
-
-        generation = self.generation
-
-        def rename():
-            control.chat_change(conversation.client, "rename", conversation.chat, name)
-            conversation.title = name
-            if generation == self.generation:
-                self.note(f"This conversation is now called {name}")
-
-        self._background(self._controlled, rename, generation)
 
     def do_agents(self, words):
         """/agents: the sub-agents of this conversation: open one, stop one; /agents on lets it
@@ -871,79 +314,10 @@ class Commands:
         if self.status == "RUNNING" and self.conversation is not None:
             self.interrupt()
         else:
-            self.note("Nothing runs: a message starts its next turn")
-
-    def do_queue(self, words):
-        """/queue TEXT: a message for its next turn (Hermes's /queue); /queue lists what waits,
-        /queue edit N TEXT, /queue rm N and /queue clear change it."""
-        conversation = self.conversation
-        first, _, rest = words.strip().partition(" ")
-        if not isinstance(conversation, life.AgentChat):
-            if words.strip() and first not in ("list", "edit", "rm", "clear"):
-                self.send(words.strip())
-            else:
-                self.note("Messages are queued in an identity's chat: the-harness --identity ID", "yellow")
-            return
-        client, chat, generation = conversation.client, conversation.chat, self.generation
-
-        def listed(queue):
-            if generation != self.generation:
-                return
-            rows = queue["queued"]
-            if not rows:
-                self.note("Nothing is queued")
-            for number, row in enumerate(rows, 1):
-                self.note(f"  {number}. {formats.clip(row['text'].splitlines()[0] if row['text'] else '', 100)}")
-
-        def row_of(number):
-            rows = control.queue(client, chat)["queued"]
-            if not number.isdigit() or not 1 <= int(number) <= len(rows):
-                raise Problem(f"no queued message {number}", "/queue lists them with their numbers")
-            return rows[int(number) - 1]
-
-        if first in ("", "list"):
-            call = lambda: listed(control.queue(client, chat))  # noqa: E731
-        elif first == "clear":
-            call = lambda: listed(control.change(client, chat, "clear"))  # noqa: E731
-        elif first == "rm":
-            call = lambda: listed(control.change(client, chat, "remove", id=row_of(rest.strip())["id"]))  # noqa: E731
-        elif first == "edit":
-            number, _, text = rest.strip().partition(" ")
-            call = lambda: listed(control.change(client, chat, "edit", id=row_of(number)["id"], text=text))  # noqa: E731
-        else:
-            call = lambda: conversation.say(words.strip())  # noqa: E731
-
-        def run():
-            call()
-            conversation.nudge()
-
-        self._background(self._controlled, run, generation)
-
-    def do_bg(self, words):
-        """/bg PROMPT: a chat of its own for the prompt (Hermes's /bg); this chat stays free,
-        and what comes of it is told here in a line."""
-        prompt = words.strip()
-        conversation = self.conversation
-        if not prompt:
-            self.note("Usage: /bg <prompt>", "red")
-        elif not isinstance(conversation, life.AgentChat):
-            self.note("/bg starts a chat of an identity: the-harness --identity ID", "yellow")
-        else:
-            generation = self.generation
-
-            def start():
-                title = formats.clip(prompt.splitlines()[0], 40)
-                chat = conversation.client.post("new_chat", {"title": title, "title_source": "default"})["chat"]
-                conversation.client.post("say", {"chat": chat, "text": prompt})
-                if generation == self.generation:
-                    self.note(f"— {title}: started in the background · /sessions opens it")
-
-            self._background(start)
+            self.note("Nothing runs")
 
     def do_learn(self, rest):
-        """/learn [minutes] [for what]: in an identity chat without a numeric minute budget,
-        persist lessons/workflows via the unified /learn command; with minutes or in a non-agent
-        session, start an environment-learning run."""
+        """/learn [minutes] [for what]: a conversation that learns its environment."""
         if self.learning and self.status not in ENDED:
             self.note(progress_line(self.learning) + ("\n  open: " + " | ".join(self.learning["open"][:8])
                                                       if self.learning["open"] else ""))
@@ -951,13 +325,8 @@ class Commands:
         first, _, words = rest.partition(" ")
         try:
             minutes = float(first)
-            is_timed = True
         except ValueError:
             minutes, words = True, rest
-            is_timed = False
-        if not is_timed and isinstance(self.conversation, life.AgentChat):
-            self.send(f"/learn {rest.strip()}".strip())
-            return
         if self.start is None:
             self.note("This chat follows one conversation: /learn starts one in the-harness", "red")
             return
@@ -976,67 +345,13 @@ class Commands:
         if self.__dict__.get("transcript_open"):
             return
         self.transcript_open = True
-        self._transcript_records = None
         state = {"all": False}
 
         async def show():
-            conv = self.conversation
-            ready = asyncio.Event()
-            can_hydrate = (
-                isinstance(conv, life.AgentChat)
-                and callable(getattr(conv, "transcript_records", None))
-            )
-
-            async def hydrate():
-                rows: list[dict] = []
-                cursor = 0
-                initialized = False
-                try:
-                    while self.__dict__.get("transcript_open") and self.conversation is conv:
-                        latest_seen = max(
-                            (int(r.get("seq") or 0) for r in self.seen if isinstance(r, dict)),
-                            default=0,
-                        )
-                        if not initialized or latest_seen > cursor or self.status == "RUNNING":
-                            try:
-                                batch = await asyncio.to_thread(
-                                    conv.transcript_records,
-                                    cursor if initialized else 0,
-                                )
-                            except Exception:
-                                ready.set()
-                                return
-                            if not self.__dict__.get("transcript_open") or self.conversation is not conv:
-                                return
-                            initialized = True
-                            changed = False
-                            for row in batch:
-                                seq = int(row.get("seq") or 0)
-                                if seq and seq <= cursor:
-                                    continue
-                                if seq:
-                                    cursor = seq
-                                rows.append(row)
-                                changed = True
-                            if len(rows) > 5000:
-                                del rows[: len(rows) - 5000]
-                            if changed or self._transcript_records is None:
-                                self._transcript_records = list(rows)
-                                app = self.__dict__.get("app")
-                                if app is not None:
-                                    app.invalidate()
-                            ready.set()
-                        await asyncio.sleep(0.25)
-                finally:
-                    ready.set()
-
-            hydrator = asyncio.create_task(hydrate()) if can_hydrate else None
+            conversation = self.conversation
             try:
-                if hydrator is not None:
-                    try:
-                        await asyncio.wait_for(ready.wait(), timeout=0.2)
-                    except asyncio.TimeoutError:
-                        pass
+                if isinstance(conversation, life.AgentChat):  # what was before the records shown here too
+                    self._transcript_records = await self._request(conversation.transcript_records)
                 await self._view(views.read("Transcript", lambda: self.transcript_text(state["all"]),
                                             keymap=self.keymap, live=True, end=True,
                                             toggle=lambda: state.update(all=not state["all"]),
@@ -1044,12 +359,6 @@ class Commands:
             finally:
                 self.transcript_open = False
                 self._transcript_records = None
-                if hydrator is not None:
-                    hydrator.cancel()
-                    try:
-                        await hydrator
-                    except asyncio.CancelledError:
-                        pass
 
         self.app.create_background_task(self._guarded(show))
 
@@ -1071,22 +380,18 @@ class Commands:
         from ..cli import host_lines
         from ..providers import PROVIDERS, load, reach
         from ..settings import Credentials
-        from .chat import EXEC_MODES, LEVELS
+        from .chat import LEVELS
 
         identity = getattr(self, "identity", None)
         who = "none" if not identity else \
             identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         opts = getattr(self.conversation, "model_options", None) or getattr(self, "model_options", None)
         opts_line = ("  Model options " + ", ".join(f"{k}={v}" for k, v in opts.items())) if isinstance(opts, dict) and opts else None
-        if isinstance(self.conversation, life.AgentChat) or self._agent_mode():
-            cur_mode = getattr(self.conversation, "mode", None) or getattr(self, "exec_mode", None) or "auto"
-            mode_line = f"  Mode          {dict(EXEC_MODES).get(cur_mode, cur_mode)} (/mode)"
-        else:
-            mode_line = f"  Approvals     {dict(LEVELS).get(self.level, self.level)} (/permissions)"
         lines = [f"The Harness {__version__}", f"  Identity      {who}", f"  Model         {self.model or 'none: /login'}",
                  *([opts_line] if opts_line else []),
                  f"  Directory     {os.getcwd()}",
-                 mode_line]
+                 *([] if self._identity_chat() else
+                   [f"  Approvals     {dict(LEVELS).get(self.level, self.level)} (/permissions)"])]
         try:
             chosen = load(data())
             provider = PROVIDERS.get(chosen["provider"])
@@ -1361,36 +666,17 @@ class Commands:
 
             async def chats():
                 listed = (await self._request(conversation.client.get, "chats"))["chats"]
-                def _chat_state(row):
-                    if row.get("waiting") == "approval":
-                        cnt = int(row.get("approval_count") or 0)
-                        return f"waiting for approval ({cnt})" if cnt > 1 else "waiting for approval"
-                    if row.get("needs_plan_approval"):
-                        return "plan awaiting approval"
-                    if row.get("waiting"):
-                        return f"waiting for {row['waiting']}"
-                    if row.get("busy"):
-                        return "working"
-                    if row.get("unread"):
-                        return f"{row['unread']} new"
-                    return "idle"
 
-                ordered = life.order_chat_tree(listed)
-                ordered_chats = [row for row, _ in ordered]
+                def state(row):
+                    return "working" if row.get("busy") else f"{row['unread']} new" if row.get("unread") else "idle"
 
-                def _fmt_title(row, depth):
-                    prefix = "  └ " if depth else ""
-                    branch = f" [{row['branch']}]" if row.get("branch") else ""
-                    raw = f"{prefix}{row['title']}{branch}"
-                    return f"{raw[:34]:<34}"
-
-                rows = [f"{_fmt_title(row, depth)} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} "
-                        + _chat_state(row) for row, depth in ordered]
-                current = next((index for index, row in enumerate(ordered_chats) if row["chat"] == conversation.chat), 0)
-                picked = await self._view(views.choose(f"Chats of {self.identity['name']}", rows, current=current,
+                rows = [f"{str(row['title'])[:34]:<34} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} {state(row)}"
+                        for row in listed]
+                current = next((index for index, row in enumerate(listed) if row["chat"] == conversation.chat), 0)
+                picked = await self._view(views.choose(f"Conversations of {self.identity['name']}", rows, current=current,
                                                        hint="↑↓ move · Enter switch · type filter · Esc back"))
-                if picked is not None and ordered_chats[picked]["chat"] != conversation.chat:
-                    self._switch(conversation.host, ordered_chats[picked]["chat"], ordered_chats[picked]["title"])
+                if picked is not None and {"chat": listed[picked]["chat"]} != conversation.at:
+                    self._switch(conversation.host, listed[picked]["chat"], listed[picked]["title"])
 
             self.app.create_background_task(self._guarded(chats))
             return
@@ -1668,7 +954,6 @@ class Commands:
         a provider's are its catalog): the one picked is kept in the model list as its source
         describes it, with its effort levels, and used. `keep`: the entry to stay with when
         the list is left (after a source was just added)."""
-        from ..model_list import models
         from ..onboarding import source_name
         from urllib.parse import quote
 
@@ -1832,8 +1117,14 @@ class Commands:
             self.note(f"Model for new conversations: {named}")
 
     def do_memory(self, words):
-        """/memory [N] (/instructions): the instruction files, each opened in your editor, and
-        what it remembers (the library's memory)."""
+        """/memory [N] (/instructions): the records of the identity's memory (tui/world.py); in a
+        session, the instruction files, each opened in your editor, and the libraries."""
+        if self._identity_chat():
+            async def show():
+                await self._view(world.memory_view(await self._request(self._client)))
+
+            self.app.create_background_task(self._guarded(show))
+            return
         files = list(getattr(self, "instruction_files", None) or [])
         for label, path in (("yours", data() / "AGENTS.md"), ("this folder", Path.cwd() / "AGENTS.md")):
             if str(path) not in [found for _, found in files]:
@@ -1844,77 +1135,36 @@ class Commands:
             return
 
         async def pick():
-            rows = [f"{label:<28} {path}" for label, path in files] + ["What it remembers (the library's memory)"]
+            rows = [f"{label:<28} {path}" for label, path in files] + ["Library"]
             picked = await self._view(views.choose(
                 "Memory", rows,
                 hint="↑↓ move · Enter open in your editor · Esc close"))
             if picked is None:
                 return
             if picked == len(files):
-                self._library("memory")
+                self.do_library("")
             else:
                 await self._edit(files[picked][1])
                 self.note("A new conversation reads the instruction files again.")
 
         self.app.create_background_task(self._guarded(pick))
 
-    def do_skills(self, words):
-        """/skills: the skills it has (the library's skills); each is a command, /name.
-        /skills sources: where skills come from besides what it learned."""
-        if words.strip() == "sources":
-            self._connectors("skills")
-            return
-        if self._agent_mode():
-            self._library("skills")
-            return
-
+    def do_skills(self, _):
+        """/skills: the skills on this computer; in a session each is a command, /name."""
         async def show():
-            await self._request(self._load_skills)
-            rows = [f"/{name:<24} {about}" for name, about in self.skills]
-            await self._view(views.choose("Skills", rows, empty="No skills yet.",
-                                          hint="type to filter · Esc close · each skill is a command: /name"))
+            found = await self._request(self._skills_here)
+            if not self._identity_chat():
+                self.skills = found
+            await self._view(views.choose("Skills", [f"{name:<25} {about}" for name, about in found], empty="No skills.",
+                                          hint="type to filter · Esc close"))
 
         self.app.create_background_task(self._guarded(show))
 
-    def _load_skills(self, generation=None):
-        """The skills and unified slash commands callable as /name."""
-        expected = self.generation if generation is None else generation
-        workflow_names = set()
-        learned = []
-        try:
-            if self._agent_mode():
-                client = self.conversation.client if isinstance(self.conversation, life.AgentChat) else life.Client(self._host(), self.identity["id"])
-                chat = getattr(self.conversation, "chat", None) or "main"
-                found = []
-                try:
-                    cmd_rows = (client.get("commands", chat=chat) or {}).get("commands") or ()
-                except Exception:  # noqa: BLE001 - older host fallback
-                    cmd_rows = ()
-                for row in cmd_rows:
-                    kind = row.get("kind")
-                    name = str(row.get("name") or "").strip()
-                    desc = str(row.get("description_en") or row.get("description") or "").strip()
-                    if kind == "skill" and name:
-                        learned.append((name, formats.clip(desc or "a skill it learned", 80)))
-                    if kind in ("workflow", "skill", "custom", "acp") and name and name not in COMMANDS:
-                        found.append((name, formats.clip(desc or f"{kind} command", 80)))
-                        workflow_names.add(name)
-                if not cmd_rows and not found:
-                    found = [(row["name"], formats.clip(str(row.get("description") or "a skill it learned"), 80))
-                             for row in client.get("learned").get("skills") or () if row.get("evidence") != "undone"]
-                    learned = list(found)
-            else:
-                host = self._host(start=False)
-                rows = host.get("/api/app/skills").get("skills") or () if host is not None else ()
-                found = [(row["name"], formats.clip(str(row.get("summary") or ""), 80)) for row in rows if row.get("on")]
-                learned = list(found)
-        except Exception:  # noqa: BLE001 - the list of commands goes on without them
-            return
-        if expected != self.generation:
-            return
-        self.skills = [(name, about) for name, about in found if re.fullmatch(r"[\w][\w.:-]*", name)]
-        self.learned_skills = [(name, about) for name, about in learned if re.fullmatch(r"[\w][\w.:-]*", name)]
-        self._agent_slash = workflow_names
+    def _skills_here(self) -> list:
+        """The skills on this computer that are on: (name, what it is)."""
+        rows = self._host().get("/api/app/skills").get("skills") or ()
+        return [(row["name"], formats.clip(str(row.get("summary") or ""), 80)) for row in rows
+                if row.get("on") and re.fullmatch(r"[\w][\w.:-]*", row["name"])]
 
     def do_packages(self, _):
         async def edit():
@@ -1952,51 +1202,6 @@ class Commands:
                  *(f"{name}: {value}" for name, value in spending.quota_rows(quota))]
         self._print(*[Text(line, style="bold" if index == 0 else "") for index, line in enumerate(lines)])
 
-    def do_compact(self, words):
-        """/compact [instructions]: make the earlier part of the conversation a summary now, to
-        free context; the instructions say what the summary must keep (Claude Code's /compact)."""
-        conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("/compact is for an identity's chat: a conversation of the app's agent summarizes itself "
-                      "when it grows long", "yellow")
-            return
-
-        generation = self.generation
-
-        def compact():
-            done = control.compact(conversation.client, conversation.chat, words.strip())
-            conversation.nudge()
-            if generation == self.generation and not done["compacted"]:
-                self.note("Nothing to compact yet: the conversation is short")
-
-        self.note("Compacting the conversation…")
-        self._background(self._controlled, compact, generation)
-
-    def do_context(self, _):
-        """/context: how much of the model's context the conversation used at its last call,
-        and whether its earlier part is a summary."""
-        context = self.context
-        if not context:
-            self.note("Context use is known once the model has answered in an identity's chat")
-            return
-        compacted = sum(1 for record in self.seen if record.get("event") == "compacted")
-        tokens, window = context["tokens"], context.get("window")
-        lines = [Text(f"Context · {self.model or 'model'}", style="bold")]
-        if window:
-            share = min(1.0, tokens / window)
-            filled = round(30 * share)
-            lines.append(Text(f"  {'█' * filled}{'░' * (30 - filled)}  {tokens:,} of {window:,} tokens ({share:.0%})"))
-        else:
-            lines.append(Text(f"  {tokens:,} tokens at the model's last call (its window is not reported)"))
-        if context.get("messages") is not None:
-            lines.append(Text(f"  {context['messages']} messages carried" + (", the earlier part as a summary"
-                                                                              if context.get("summarized") else "")
-                              + " · /compact makes room", style="dim"))
-        elif compacted:
-            lines.append(Text(f"  the earlier part of the conversation was summarized {compacted} "
-                              f"time{'' if compacted == 1 else 's'} to make room", style="dim"))
-        self._print(*lines)
-
     def do_copy(self, words):
         """/copy [N]: the last response (the Nth latest) to the clipboard; when it has code
         blocks, pick the whole response or one block (Claude Code's /copy)."""
@@ -2032,7 +1237,7 @@ class Commands:
         """The conversation as plain text (/export)."""
         conversation = self.conversation
         if isinstance(conversation, life.AgentChat):
-            ans = conversation.client.get("chat", chat=conversation.chat, after=0, all=1)
+            ans = conversation.client.get("chat", **conversation.at, after=0, all=1)
             if not isinstance(ans, dict) or not isinstance(ans.get("records"), list) or ans.get("complete") is not True:
                 raise Problem("Could not load complete conversation history",
                               "Update and restart the host, then try again.", code="incomplete_history")
@@ -2089,84 +1294,9 @@ class Commands:
 
         self.app.create_background_task(self._guarded(export))
 
-    def do_rules(self, words):
-        """/rules [name]: view global, project, and persona rules via /api/app/rules."""
-        conversation = self.conversation
-        if not isinstance(conversation, life.AgentChat):
-            self.note("/rules is for an identity's chat: the-harness --identity ID", "yellow")
-            return
-        wanted = str(words or "").strip()
-
-        async def show():
-            from urllib.parse import urlencode
-
-            query = urlencode({"identity": conversation.identity["id"], "chat": conversation.chat})
-            got = await self._request(conversation.host.get, f"/api/app/rules?{query}")
-            files = [row for row in (got or {}).get("files") or ()
-                     if row.get("scope") not in ("memory", "memory_archive") and row.get("name") != "MEMORY.md"]
-            if not files:
-                self.note("No rules.")
-                return
-            chosen = None
-            if wanted:
-                wl = wanted.lower()
-                chosen = next(
-                    (row for row in files
-                     if f"{row.get('scope')}/{row.get('name')}".lower() == wl
-                     or str(row.get("name") or "").lower() == wl),
-                    None,
-                )
-                if chosen is None:
-                    self.note(f"Rule not found: {wanted}", "red")
-                    return
-            else:
-                rows = [
-                    f"{str(row.get('scope') or ''):<10} {str(row.get('name') or ''):<18} "
-                    + ("" if row.get("exists") else "not created  ")
-                    + str(row.get("path") or "")
-                    for row in files
-                ]
-                picked = await self._view(views.choose(
-                    "Rules", rows, empty="No rules.",
-                    hint="↑↓ move · Enter open · type filter · Esc back",
-                ))
-                if picked is None:
-                    return
-                chosen = files[picked]
-            title = f"{chosen.get('scope')}/{chosen.get('name')}"
-            text = str(chosen.get("text") or "") if chosen.get("exists") else "(not created)"
-            await self._view(views.read(title, lambda: text, keymap=self.keymap))
-
-        self.app.create_background_task(self._guarded(show))
-
-    def do_customizations(self, _):
-        """/customizations: menu for Behavior Tree, skills, memory, rules, MCP, and Tools & Access."""
-        items = (
-            ("Behavior tree", lambda: self.do_tree("")),
-            ("Skills", lambda: self.do_skills("")),
-            ("Memory", lambda: self.do_memory("")),
-            ("Rules", lambda: self.do_rules("")),
-            ("MCP / Connectors", lambda: self.do_mcp("")),
-            ("Tools & Access", lambda: self.do_access("")),
-        )
-
-        async def pick():
-            picked = await self._view(views.choose(
-                "Customizations",
-                [label for label, _ in items],
-                hint="↑↓ move · Enter open · Esc close",
-            ))
-            if picked is not None:
-                items[picked][1]()
-
-        self.app.create_background_task(self._guarded(pick))
-
     def do_init(self, words):
-        """/init [guidance]: forward to backend /init workflow in AgentChat, else legacy prompt."""
+        """/init [guidance]: have it write or refine the AGENTS.md of the project."""
         arg = str(words or "").strip()
-        if isinstance(self.conversation, life.AgentChat):
-            self.send(f"/init {arg}".strip())
-            return
         self.send("Write an AGENTS.md at the root of this project for the agents that work in it: how to set it "
                   "up, build, test and lint it, how the code is laid out, its conventions, and what to check "
                   "before a change is done. Read the project first, and keep it short and specific to it. If an "
@@ -2203,27 +1333,13 @@ class Commands:
         self.app.create_background_task(self._guarded(show))
 
     def do_library(self, _):
-        self._library()
-
-    def _library(self, group=None):
-        """/library, and /skills and /memory on their group of it."""
+        """/library: what this conversation remembers, and the libraries."""
         from harness.core.memory import rows
 
         conversation = self.conversation
         # A session's conversation says (RemoteConversation.memory); one in this process, its trace.
         memory = getattr(conversation, "memory", None) or (
             (lambda: rows(run=conversation.directory)) if getattr(conversation, "directory", None) else None)
-        if self._agent_mode():
-            # The identity's three groups (skills, the tree of reactions, memory), then the libraries.
-            async def show():
-                client = await self._request(self._client)
-                chat_name = getattr(conversation, "chat", "main") if isinstance(conversation, life.AgentChat) else "main"
-                await self._view(library.library_view(client, self.note, libraries=lambda: views.library_view(memory),
-                                                      group=group, chat=chat_name))
-                self._background(self._load_skills, self.generation)
-
-            self.app.create_background_task(self._guarded(show))
-            return
         self.app.create_background_task(self._guarded(lambda: self._view(views.library_view(memory))))
 
     def do_environment(self, _):
@@ -2244,7 +1360,7 @@ class Commands:
         self.app.create_background_task(self._guarded(pick))
 
     def do_commons(self, words):
-        """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path> | policy [do|ask|off]]:
+        """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path>]:
         inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
         parts = str(words or "").strip().split()
         ident = (self.identity or {}).get("id") or "default"
@@ -2304,23 +1420,14 @@ class Commands:
                 lines = [f"{f.get('path', fpath)} ({f.get('size', 0)} B)", ""] + str(f.get("content") or "").splitlines()
                 await self._view(views.tabs(f"Commons · {f.get('path', fpath)}", [("file", lines)]))
                 return
-            if parts and parts[0] == "policy":
-                if len(parts) >= 2:
-                    res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"identity": ident, "action": "set_policy", "policy": parts[1]}))
-                    self.note(f"Commons policy: {(res or {}).get('policy', parts[1])}")
-                else:
-                    res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?identity={ident}"))
-                    self.note(f"Commons policy: {(res or {}).get('policy', 'do')}")
-                return
             room = parts[0] if parts else "lounge"
             data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}&identity={ident}"))
             rooms = (data_res or {}).get("rooms") or []
             msgs = (data_res or {}).get("messages") or []
             members = (data_res or {}).get("members") or []
             files = (data_res or {}).get("files") or []
-            pol = (data_res or {}).get("policy") or "do"
             room_summary = ", ".join(f"#{r['id']} ({r.get('message_count', 0)})" for r in rooms)
-            lines = [f"Rooms: {room_summary}  ·  Policy: {pol}  ·  Shared files: {len(files)}"]
+            lines = [f"Rooms: {room_summary}  ·  Shared files: {len(files)}"]
             if members:
                 mlines = [f"{m.get('name') or m.get('id')}" + (f" [{m['presence']}]" if m.get("presence") else "") for m in members]
                 lines.append("Members: " + " · ".join(mlines))
@@ -2388,6 +1495,114 @@ class Commands:
             lines = [f"{str(one['id']).rpartition('/')[2]} · {' '.join(one['text'].split())} [{one['state']}] · {one['by']}"
                      + (f" → {one['claimed_by']}" if one.get("claimed_by") else "") for one in (res or {}).get("tasks") or []] or ["(empty)"]
             await self._view(views.tabs(f"Tasks · {ident}", [("tasks", lines)]))
+
+        self.app.create_background_task(self._guarded(run))
+
+    def do_requests(self, _):
+        """/requests: the commands that wait for the person's consent, and whether the identity may execute commands without in its work directory
+        and in each workspace, and whose consent counts there. Enter on one answers it, or changes that."""
+        async def run():
+            conversation = self.conversation
+            found = await self._request(life.Client(self._host(), (self.identity or {}).get("id") or "default").get, "consent")
+            waits, rules = requests.unanswered(found), requests.rules(found)
+            lines = [f"{requests.name_of(one['object'])[:24]:<24} {' '.join(requests.command_text(one).split())}" for one in waits]
+            lines += [f"{requests.name_of(one['object'])[:24]:<24} {requests.rule_text(one)}" for one in rules]
+            picked = await self._view(views.choose(f"Requests of {self.identity['name']}", lines, empty="(empty)", hint="↑↓ move · Enter open · type filter · Esc back"))
+            if picked is None or conversation is not self.conversation:
+                return
+            if getattr(conversation, "decide", None) is None:
+                return self.note("No conversation with an identity is open", "yellow")
+            conversation.consent = found
+            if picked < len(waits):
+                return self._ask_request(waits[picked])
+            rule = rules[picked - len(waits)]
+            asks = rule["who"] == "nobody"
+            chosen = await self._view(views.choose(f"Commands · {requests.name_of(rule['object'])}", ["Ask first", "Always allow", "Who can approve…"], current=0 if asks else 1))
+            if chosen == 2:
+                await self._who_approves(conversation, rule["object"])
+            if chosen == 0 and (not asks or rule["held"] == requests.ALLOW):
+                self._decide(rule, requests.WITHDRAW, {"program": requests.EXECUTE})
+            elif chosen == 1 and (asks or rule["held"] == requests.WITHDRAW):
+                self._ask_always(rule)
+
+        self.app.create_background_task(self._guarded(run))
+
+    async def _who_approves(self, conversation, path: str):
+        """Whose consent counts for an object: Enter on one takes them off, and the last row adds somebody."""
+        host, title, said = self._host(), f"Who can approve · {requests.name_of(path)}", ""
+        identities = await self._request(host.get, "/api/agent/identities") or []
+
+        async def sure(question):
+            return await self._view(views.choose(question, ["Remove", "Cancel"], current=1)) == 0
+
+        found = conversation.consent
+        while True:
+            people = next(rule["consenting"] for rule in requests.rules(found) if rule["object"] == path)
+            names = [requests.participant_text(one, identities) for one in people]
+            picked = await self._view(views.choose(title, [*names, "Add…"], text=said))
+            if picked is None:
+                return
+            said = ""
+            if picked == len(people):
+                typed = await self._view(views.ask(title, placeholder="Name, or platform:account"))
+                if not typed:
+                    continue
+                if (one := requests.participant_of(typed, identities)) is None:
+                    said = "No such name; write people on a platform as platform:account"
+                    continue
+                content = {"add": [one]}
+            else:
+                if not await sure(f"Remove {names[picked]}?"):
+                    continue
+                if people[picked] == requests.ME and len(people) > 1 and not await sure("Remove yourself?"):  # nobody can put themselves back
+                    continue
+                content = {"remove": [people[picked]]}
+            found = await self._request(conversation.decide, path, requests.CONSENTING, content)
+            if found["waits"]:
+                said = requests.RESUME
+            elif not found["entered"]:
+                said = requests.reason(found.get("reason"))
+
+    def do_workspaces(self, words):
+        """/workspaces [open <name> | connect <folder | host:folder> | disconnect <name> | main]: the workspaces of the active identity; one that is
+        opened has the messages about it and its commands, and what is said there is about it. `main`: the main conversation again."""
+        what, _, rest = str(words or "").strip().partition(" ")
+        rest = rest.strip().strip('"')
+
+        async def run():
+            host = self._host()
+            client = life.Client(host, (self.identity or {}).get("id") or "default")
+            here = getattr(self.conversation, "about", None)
+
+            def opened(row):
+                if row["workspace"] != here:
+                    self._switch(host, life.MAIN, row["title"], row["workspace"])
+
+            def main():
+                if here or getattr(self.conversation, "read_only", True):
+                    self._switch(host, life.MAIN, "Main conversation")
+
+            if what == "main":
+                return main()
+            if what == "connect":
+                title = rest
+                answer = await self._request(client.post, "workspaces", {"action": "connect", "place": workspaces.place_of(rest)})
+                if answer["workspace"] is None:
+                    return self.note(f"{title} connects on resume")
+                return opened(answer["workspace"])
+            rows = (await self._request(client.get, "workspaces"))["workspaces"]
+            if what == "disconnect":
+                row = workspaces.find(rows, rest)
+                answer = await self._request(client.post, "workspaces", {"action": "disconnect", "workspace": row["workspace"]})
+                return self.note(f"{row['title']} disconnected" if answer["workspace"] else f"{row['title']} disconnects on resume")
+            if what in ("open", "") and rest or what not in ("open", "", "list"):
+                return opened(workspaces.find(rows, rest if what == "open" else str(words).strip()))
+            lines = ["Main conversation", *(f"{row['title'][:30]:<30} {workspaces.state_of(row):<12} {workspaces.where(row)}" for row in rows)]
+            current = next((index for index, row in enumerate(rows, 1) if row["workspace"] == here), 0)
+            picked = await self._view(views.choose(f"Workspaces of {self.identity['name']}", lines, current=current,
+                                                   hint="↑↓ move · Enter open · type filter · Esc back"))
+            if picked is not None:
+                main() if picked == 0 else opened(rows[picked - 1])
 
         self.app.create_background_task(self._guarded(run))
 

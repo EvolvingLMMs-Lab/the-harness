@@ -124,7 +124,7 @@ class SourcesTests(Fresh):
             return {"signed_in": True, "method": method} if method else [
                 {"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]
 
-        hooks = {"conversation_runner": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
+        hooks = {"complete_with_tool": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
                  "agent_sign_in": sign_in}
         with mock.patch("shutil.which", return_value=None), mock.patch("harness.extensions.require"), \
                 mock.patch("harness.extensions.first", side_effect=hooks.get):
@@ -303,36 +303,6 @@ class PlanTests(unittest.TestCase):
         agent = SimpleNamespace(plan=True, prices=None, base_url=None, model="default")
         self.assertEqual(spending.cost(agent, {"cost_usd": 0.05}),
                          {"cost_usd": 0.0, "priced": False, "basis": "plan", "plan_usd": 0.05})
-
-
-class FirstRunPreferencesTests(Fresh):
-    def test_preferences_step_saves_explicit_user_choices(self):
-        from harness.tui import first
-
-        if "agent" not in settings.SCHEMA:
-            self.skipTest("agent package not active")
-        answers = iter(["30"])
-        with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
-                mock.patch.object(first, "select", return_value=1), \
-                mock.patch.object(first, "say"):
-            first.preferences_step(self.directory)
-        got = settings.Settings(self.directory).get()["agent"]
-        self.assertEqual(got["proactive"], "learn_only")
-        self.assertEqual(got["keep_days"], 30)
-
-    def test_preferences_step_leaves_everything_when_skipped(self):
-        from harness.tui import first
-
-        if "agent" not in settings.SCHEMA:
-            self.skipTest("agent package not active")
-        answers = iter([""])
-        with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
-                mock.patch.object(first, "select", return_value=0), \
-                mock.patch.object(first, "say"):
-            first.preferences_step(self.directory)
-        got = settings.Settings(self.directory).get()["agent"]
-        self.assertEqual(got["proactive"], "off")
-        self.assertEqual(got["keep_days"], 0)
 
 
 class CatalogTransientCredentialsTests(unittest.TestCase):

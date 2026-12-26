@@ -13,7 +13,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from test_life_world import LifeWorldCase, _Model, until  # first: it finds the packages
+from test_life_world import LifeWorldCase, until  # first: it finds the packages
 
 from harness.sdk import Problem
 from harness_agent import host
@@ -21,7 +21,7 @@ from harness_agent.app import AGENT, participant_name
 from harness_agent.app.chat import RECEIVED, SENDING
 from harness_agent.memory.state import Identity, identifier
 from harness_agent.runtime import life as life_module, world_exchange, world_outside
-from harness_agent.runtime.life import Life, Service
+from harness_agent.runtime.life import Service
 from harness_agent.runtime.world_exchange import PLATFORM, USER
 from harness_agent.world import NoSuchObject
 
@@ -37,8 +37,7 @@ def conversation(account):
 class ExchangeCase(LifeWorldCase):
     def setUp(self):
         super().setUp()
-        offline = mock.patch.object(life_module, "Life", lambda identity, **given: Life(
-            identity, **given | {"model": lambda *a, **k: _Model(), "orient_on_start": False}))
+        offline = mock.patch.object(life_module, "Life", lambda identity, **given: self.made(identity, **given | {"model": None, "model_state": None}))
         offline.start()
         self.addCleanup(offline.stop)
         self.server = SimpleNamespace(server_address=("127.0.0.1", 0), token="t")
@@ -93,8 +92,8 @@ class InTests(ExchangeCase):
             occurred = self.service.exchange.event(account, "ada", "chat", "message", content={"text": "hi"}, id="1")
             self.assertTrue(occurred.entered)
             found = [(one.path, one.program, one.arguments, one.result, [(change.how, change.path) for change in one.changed])
-                     for one in self.records(self.ada) if one.number in occurred.executions]
-            self.assertGreater(len(found), 3)
+                     for one in self.records(self.ada) if one.number in occurred.executions and one.path.startswith("/App")]
+            self.assertGreater(len(found), 2)
             shown = json.dumps(found, sort_keys=True)
             self.assertIn(account, shown)
             event = json.dumps([arguments["event"] for _, _, arguments, _, _ in found if "content" in arguments and "event" in arguments][0])
@@ -121,8 +120,7 @@ class OutTests(ExchangeCase):
         self.assertEqual(sent, f"{conversation('bo')}/1")
         self.assertEqual(self.content(self.ada, sent)["state"], SENDING)
         go.set()
-        self.assertEqual(self.do(self.ada, "wait", path=sent, seconds=20)["kind"], "sent")
-        self.assertEqual(self.content(self.ada, sent)["state"], "sent")
+        self.becomes(self.ada, sent, "sent")
         got = self.content(self.bo, f"{conversation('ada')}/1")
         self.assertEqual((got["sender"], got["content"], got["state"]), (on_host("ada"), {"text": "hello bo"}, RECEIVED))
 
@@ -172,13 +170,11 @@ class OutTests(ExchangeCase):
 
     def test_a_message_to_the_person_at_a_frontend(self):
         self.settled(self.ada)
-        told, notify = [], self.ada.chats.notify
-        self.ada.chats.notify = lambda chat=None: (told.append(chat), notify(chat))[1]
         version = self.ada.chats.version
         sent = self.send(self.ada, USER, "look")
         self.assertEqual(self.settled_message(self.ada, sent)["state"], "sent")
         self.settled(self.ada)
-        self.assertEqual((told, self.ada.chats.version), ([None], version + 1))
+        self.assertGreater(self.ada.chats.version, version)
         shown = host.api["world"](self.server, {"identity": ["ada"], "path": [conversation(USER)]})
         self.assertEqual(shown["objects"], ["1"])
         shown = host.api["world"](self.server, {"identity": ["ada"], "path": [sent]})

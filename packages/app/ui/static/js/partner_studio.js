@@ -1,6 +1,6 @@
 import { Face } from './partner_face.js'
 import { birthFace, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
-import { esc, tt, language } from './i18n.js'
+import { esc, tt } from './i18n.js'
 import { post, agent } from './api.js'
 import { closeDialog, ic, menu, refocus, toast } from './ui.js'
 import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
@@ -225,14 +225,14 @@ export async function mountAppearance(app, host) {
 
 
 export function mountNewPartner(app, d, {
-    initial, allModels, llm, defaultModelLabel, onAddProvider, proactive, reopen,
+    initial, allModels, llm, defaultModelLabel, onAddProvider, reopen,
 }) {
     const $ = selector => d.querySelector(selector)
     const model = () => draft.modelId
         ? allModels.find(m => m.id === draft.modelId) || { id: draft.modelId }
         : models.resolveDefaultEntry(allModels, { llm })
     const draft = {
-        name: initial.name || '', modelId: initial.modelId || '', soul: initial.soul || '',
+        name: initial.name || '', modelId: initial.modelId || '', text: initial.text || '',
         folder: initial.folder || '',
     }
     let state = initial.appearance || fresh(initialFace(modelName(model())))
@@ -264,16 +264,15 @@ export function mountNewPartner(app, d, {
                 const response = await post('/api/agent/identity', {
                     action: 'new', id: targetId, name: draft.name.trim(),
                     ...avatarPayload({ upload: state.upload, recipe: png }),
-                    lang: language(), proactive, improvement_program: false,
                     ...(draft.modelId ? { model: draft.modelId } : {}),
-                    ...(draft.soul.trim() ? { soul: draft.soul.trim() } : {}),
+                    ...(draft.text.trim() ? { text: draft.text.trim() } : {}),
                 })
                 if (!response.ok) throw new Error([response.error, response.fix].filter(Boolean).join(' '))
                 created = targetId
             }
             if (draft.folder) {
-                const linked = await agent.places(created, { action: 'project', folder: draft.folder })
-                if (!linked.ok) throw new Error(linked.error || tt('未能关联项目', 'Could not link project'))
+                const linked = await agent.connect(created, { folder: draft.folder })
+                if (!linked.ok) throw new Error([linked.error, linked.fix].filter(Boolean).join(' '))
             }
             if (d.isConnected) await finish()
             else await app.reloadIdentities?.()
@@ -281,9 +280,9 @@ export function mountNewPartner(app, d, {
             if (!d.isConnected) return toast(err.message)
             if (created) {
                 $('.ps-body').inert = true
-                result.textContent = tt('伙伴已创建，项目关联失败。', 'Partner created. Project not linked. ') + err.message
-                $('[data-create]').textContent = tt('重试关联','Retry link')
-                $('[data-cancel]').textContent = tt('暂不关联','Skip')
+                result.textContent = tt('伙伴已创建，工作区未连接。', 'Partner created. Workspace not connected. ') + err.message
+                $('[data-create]').textContent = tt('重试连接','Retry')
+                $('[data-cancel]').textContent = tt('跳过','Skip')
             } else result.textContent = err.message || tt('创建失败，请重试','Could not create. Try again')
         } finally {
             busy = false
@@ -322,10 +321,10 @@ export function mountNewPartner(app, d, {
                 label: draft.modelId ? (models.modelLabel(m) || draft.modelId) : tt(`跟随默认 · ${defaultModelLabel}`, `Default · ${defaultModelLabel}`),
                 attrs: `data-model data-value="${esc(draft.modelId)}"`,
             })}</label>
-            <label class="ps-soul"><span>${tt('性格','Personality')}</span>
-              <textarea class="field" rows="3" data-soul placeholder="${tt('可选，描述一下 TA 的个性和工作习惯','Optional personality and habits')}">${esc(draft.soul)}</textarea></label>
-            <div class="ps-project"><span>${tt('项目','Project')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
-              ${draft.folder ? ic('close', tt('取消关联','Unlink'), { attrs: 'data-ps="unlink"' }) : ''}
+            <label class="ps-text"><span>${tt('人设','Persona')}</span>
+              <textarea class="field" rows="3" data-text placeholder="${tt('可选','Optional')}">${esc(draft.text)}</textarea></label>
+            <div class="ps-workspace"><span>${tt('工作区','Workspace')}</span>${label('folder', esc(draft.folder || tt('选择文件夹…','Choose folder…')))}
+              ${draft.folder ? ic('close', tt('清除','Clear'), { attrs: 'data-ps="unlink"' }) : ''}
             </div>
           </div>
           <div class="ps-status" role="status"></div>
@@ -361,7 +360,7 @@ export function mountNewPartner(app, d, {
             targetId = ''
             $('[data-create]').disabled = !draft.name.trim()
         }
-        $('[data-soul]').oninput = e => { draft.soul = e.target.value }
+        $('[data-text]').oninput = e => { draft.text = e.target.value }
         $('[data-ps-upload]').onchange = async e => {
             const file = e.target.files[0]
             if (!file) return
@@ -461,7 +460,6 @@ export function mountNewPartner(app, d, {
                 render()
             }
             if (action === 'more') menu($('[data-ps=more]'), [
-                ...(app.identities?.length ? [{ label: tt('从伙伴复制', 'Clone partner'), icon: 'copy', run: () => reopen({ startFrom: 'clone' }) }] : []),
                 { label: tt('导入', 'Import'), icon: 'download', run: () => reopen({ startFrom: 'import' }) },
             ], { align: 'end', label: tt('更多', 'More') })
         }

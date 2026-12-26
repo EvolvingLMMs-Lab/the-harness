@@ -244,7 +244,10 @@ class QQSpace:
 
     async def _send(self, ctx):
         chat = ctx.object or ""
-        if chat not in {c["id"] for c in self._chats()}:
+        known = {c["id"] for c in self._chats()}
+        if self.settings.dm == "open":  # who wrote to it is answered as whoever is paired
+            known |= {m["chat"] for m in self.messages.values() if m["chat"].startswith("private:")}
+        if chat not in known:
             raise Refused("qq.unknown_chat", f"{chat} is not a chat the account is in")
         return await self._deliver(ctx, chat, [{"type": "text", "data": {"text": ctx.args["text"]}}], ctx.args["text"])
 

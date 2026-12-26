@@ -7,7 +7,6 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):
@@ -19,7 +18,7 @@ from harness_agent.app import AGENT, COMPONENTS
 from harness_agent.world import WorldError
 from harness_agent.world.backends import said_to_take, takes
 from harness_agent.world.programs import allows
-from test_agent_app import AppCase
+from test_agent_app import OWNER, AppCase
 from test_life_world import LifeWorldCase
 from test_world_objects import everything, execute
 from test_world_programs import CALL, ProgramCase, having, source
@@ -107,6 +106,7 @@ class AppTests(AppCase):
         calls = [
             ("/App/chat", "send", {"participant": ADA, "content": text}),
             ("/App/chat", "read", {"participant": ADA}, {"participant": ADA, "before": 9} | back),
+            ("/App/chat", "accounts", {}),
             ("/App/chat/mail:ada", "read", {}, {"before": 9} | back),
             ("/App/chat/mail:ada/1", "read", {}),
             ("/App/browser", "open", {"url": "https://example.org"}),
@@ -117,8 +117,10 @@ class AppTests(AppCase):
             ("/App/browser/1", "describe", {}),
             ("/App/browser/https:%2F%2Fexample.org%2Ffeed", "read", {}, {"before": 2, "limit": 1}),
             ("/App/browser", "unsubscribe", {"url": "https://example.org/feed"}),
+            ("/App/terminal", "request", {"command": "ls"}, {"command": "ls", "seconds": 3}),
+            ("allowed",),
             ("/App/terminal", "execute", {"command": "ls"}, {"command": "ls", "seconds": 3}),
-            ("/App/terminal", "read", {}, {"number": 1}, {"before": 2, "limit": 1}),
+            ("/App/terminal", "read", {}, {"number": 1}, {"before": 2, "limit": 1}, {"request": 1}),
             ("/App/group_chat", "join", {"group": GROUP}),
             ("joined",),
             ("/App/group_chat", "send", {"group": GROUP, "content": text}),
@@ -158,7 +160,8 @@ class AppTests(AppCase):
             ("/App/tasks", "create", {"text": "b", "delivers": "TASK"}),
             ("/App/tasks", "read", {}, {"after": "open 0", "limit": 1}, {"task": "TASK"}),
         ]
-        happens = {"joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
+        happens = {"allowed": {"component": "terminal", "kind": "allow", "participant": OWNER, "content": {"program": "execute"}, "object": None},
+                   "joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
                    "published": {"component": "showcase", "kind": "sent", "participant": None, "content": None, "object": "/App/showcase/1"}}
         known, expected, made = {}, {}, None
         for path, *rest in calls:
@@ -202,39 +205,12 @@ class AppTests(AppCase):
 
 
 class ToolTests(LifeWorldCase):
-    def test_a_list_has_what_the_programs_take(self):
-        life = self.life()
-        self.call(life, "/App/chat", "send", participant=ADA, content={"text": "hi"})
-        listed = self.do(life, "list", path="/App")["objects"]
-        chat = next(one["programs"] for one in listed if one["name"] == "chat")
-        self.assertEqual(chat["send"].splitlines(), [
-            "send(participant, content)", 'participant: {"platform": text, "account": text}',
-            'content: {"text": text}, and other named fields'])
-        self.assertEqual(chat["read"].splitlines()[0], "read(participant, since?, before?, limit?)")
-        self.assertIsNone(chat["receive"])
-        self.assertTrue(all(one["programs"]["read"] for one in listed))  # the limit is not reached
-        self.assertEqual(self.do(life, "list", path="/App/chat/mail:ada")["objects"], [{"name": "1", "programs": {"read": "read()", "settle": None}}])
-
-    def test_what_is_the_same_is_there_once_and_there_is_a_limit(self):
-        life = self.life()
-        folder = life.identity.workspace_dir()
-        for number in range(60):
-            (folder / f"{number:02}.txt").write_bytes(b"")
-        files = [one["programs"] for one in self.do(life, "list", limit=200)["objects"] if one["name"].endswith(".txt")]
-        self.assertEqual(len(files), 60)
-        self.assertGreater(len(files[0]["write"].splitlines()), 1)
-        self.assertEqual({one["write"] for one in files[1:]}, {files[0]["write"].splitlines()[0]})
-        with mock.patch("harness_agent.runtime.life_world.DESCRIBED", 100):
-            programs = [text for one in self.do(life, "list", path="/App")["objects"] for text in one["programs"].values()]
-        self.assertLessEqual(sum(len(text or "") for text in programs), 100)
-        self.assertIn(None, programs)
-
     def test_the_route_has_them_too(self):
         life = self.life()
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
         view = host.world(server, {"identity": ["ada"], "path": ["/App/chat"]})
-        self.assertEqual(view["programs"], ["send", "read", "receive"])
-        self.assertEqual(set(view["parameters"]), {"send", "read"})
+        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "permit"])
+        self.assertEqual(set(view["parameters"]), {"send", "read", "accounts"})
         self.assertEqual(view["parameters"]["send"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
         self.assertEqual(host.world(server, {"identity": ["ada"]})["parameters"], {})
 

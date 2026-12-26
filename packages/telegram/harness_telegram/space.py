@@ -125,6 +125,8 @@ VOCABULARY = {
     },
     "events": {
         "telegram.message": {"line": "A message arrived in a chat the account is in (not its own).", "perceived": "all"},
+        "telegram.changed": {"line": "A message in a chat the account is in was edited (`change`: edited, `text`).", "perceived": "all"},
+        "telegram.membership": {"line": "The bot was added to a group on Telegram, or removed from it (`member`).", "perceived": "all"},
         "telegram.sent": {"line": "The account sent a message.", "perceived": "all"},
         "telegram.pairing_requested": {
             "line": "A stranger asked to talk to the account: `user`, `code`, `expires`.",
@@ -215,6 +217,14 @@ class Settings:
         t = time.time()
         self.pending = {c: p for c, p in self.pending.items() if p["expires"] > t}
         self.owner_codes = {c: e for c, e in self.owner_codes.items() if e > t}
+
+
+def _is_in(member: Any) -> bool | None:
+    """Whether what Telegram says of a member of a group (`ChatMember`) is that it is in it; None if it says nothing."""
+    status = member.get("status") if isinstance(member, dict) else None
+    if status is None:
+        return None
+    return bool(member.get("is_member")) if status == "restricted" else status not in ("left", "kicked")
 
 
 def _sender_name(sender: dict[str, Any], fallback: str) -> str:
@@ -441,7 +451,7 @@ class TelegramSpace:
         self.sent_ids.append(f"{target}:{mid}")
         self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
         ctx.emit("telegram.sent", {"chat": chat, "message_id": mid, "text": text}, things=[chat])
-        return {"result": {"message_id": mid, "chat": chat}}
+        return {"result": {"message_id": mid, "message": f"msg:{target}:{mid}", "chat": chat}}
 
     def _owner_code(self, ctx: Any) -> dict[str, Any]:
         code = f"{secrets.randbelow(10 ** 6):06d}"
@@ -547,18 +557,47 @@ class TelegramSpace:
         if isinstance(member, dict):
             chat = member.get("chat") or {}
             if isinstance(chat, dict) and chat.get("type") in ("group", "supergroup") and chat.get("id") is not None:
-                status = (member.get("new_chat_member") or {}).get("status")
                 gid = str(chat["id"])
-                if status in ("left", "kicked"):
+                was, is_in = (_is_in(member.get(which)) for which in ("old_chat_member", "new_chat_member"))
+                if is_in is False:
                     if gid in self.settings.known_groups:
                         del self.settings.known_groups[gid]
                         self.settings.save()
                 else:
                     self._remember_group(chat)
+                if is_in is not None and was != is_in:  # else it only may do other things there now
+                    self.space.emit("telegram.membership",
+                                    {"chat": f"group:{gid}", "member": is_in, "group_name": chat.get("title") or gid},
+                                    things=[f"group:{gid}"], source="outside")
+
+        edited = update.get("edited_message")
+        if isinstance(edited, dict):
+            self._on_edited(edited)
 
         message = update.get("message")
         if isinstance(message, dict):
             self._on_message(message)
+
+    def _on_edited(self, message: dict[str, Any]) -> None:
+        """A message is another now. It is told of the chats whose messages are."""
+        sender, chat, mid = message.get("from"), message.get("chat"), message.get("message_id")
+        if not isinstance(sender, dict) or not isinstance(chat, dict) or None in (mid, sender.get("id"), chat.get("id")):
+            return
+        user, chat_id = str(sender["id"]), str(chat["id"])
+        if chat.get("type") in ("group", "supergroup"):
+            name = f"group:{chat_id}"
+            allowed = chat_id in self.settings.groups
+        else:
+            name = f"private:{user}"
+            allowed = chat.get("type") == "private" and (self._allowed(name) or self.settings.dm == "open")
+        text, _ = _extract_text_and_mention(message, self_id=self.self_id, username=self.username)
+        if not allowed or user == self.self_id or text is None:
+            return
+        id = f"msg:{chat_id}:{mid}"
+        if id in self.messages:
+            self.messages[id]["text"] = text
+        self.space.emit("telegram.changed", {"chat": name, "message": id, "change": "edited", "text": text, "from": f"telegram:{user}"},
+                        things=[id, name], source="outside")
 
     def _on_message(self, message: dict[str, Any]) -> None:
         sender = message.get("from")
@@ -705,7 +744,7 @@ class TelegramSpace:
         updates = await self.api.get_updates(
             offset=self.settings.offset,
             timeout=self.poll_timeout,
-            allowed_updates=["message", "my_chat_member"],
+            allowed_updates=["message", "edited_message", "my_chat_member"],
         )
         max_uid = None
         for update in updates:

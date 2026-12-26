@@ -76,7 +76,7 @@ class GroupTests(GroupCase):
         self.begin()
         self.assertIn("group_chat", self.names("/App"))
         self.assertEqual(self.names(GROUPS), [])
-        self.assertEqual(self.w.programs(self.w.resolve(GROUPS)), ["send", "read", "join", "leave", "receive"])
+        self.assertEqual(self.w.programs(self.w.resolve(GROUPS)), ["send", "read", "join", "leave", "receive", "permit"])
 
     def test_a_group_is_joined_and_left(self):
         self.begin()
@@ -142,7 +142,7 @@ class GroupTests(GroupCase):
         # What the agent asked for itself is written down by the same program of a group.
         before = self.last()
         self.became(SENT, self.ask("join", group=THERE))
-        answered = list(self.w.executions(before))[-1]
+        answered = [one for one in self.w.executions(before) if one.program != "read"][-1]
         self.assertEqual((answered.path, answered.program, answered.caller), (GROUPS + "/discord:g%2F1", brought[-1].program, brought[-1].caller))
         self.assertEqual([(change.how, change.path) for change in answered.changed], [("changed", answered.path)])
         fields = [{name: value for name, value in self.content(path).items() if name not in ("group", "messages")} for path in (G, answered.path)]

@@ -1,7 +1,7 @@
 // Settings › Connectors. The list is the connectors page of Claude and ChatGPT: what is
-// connected, each with its state and what can be done with it, and a way to add one. Four
-// kinds are listed the same way, each with add, remove and test: chat channels, MCP servers,
-// external agents (ACP) and sources of skills.
+// connected, each with its state and what can be done with it, and a way to add one. Three
+// kinds are listed the same way, each with add, remove and test: chat channels, MCP servers
+// and external agents (ACP).
 //
 // Channels are Hermes Desktop's Messaging set-up, with one difference that is the plan's: the
 // page knows no chat service. The kinds are whatever the installed channel packages declare
@@ -10,25 +10,22 @@
 // gives. With no channel package installed, the page says where channels come from.
 import { esc, tt, when } from '../i18n.js'
 import { get, post, failed } from '../api.js'
-import { $, $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
+import { $$, on, dialog, closeDialog, refocus, press, confirm, said, toast, steps, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
 import { clearOfferedCache } from '../models.js'
 import { said as words } from '../names.js'
-import { botAccessPillHtml, openBotAccessMenu } from '../bot_access.js'
 
 export const identity = false
 let c = null
 let kinds = [] // the channel kinds the installed packages declare
-let accessIdentities = [] // per-bot access snapshots from /api/agent/access
 const openTools = new Set() // MCP servers whose tools are shown
-// The MCP page of Customizations: which half it shows, what is searched, the directory as
+// The MCP page: which half it shows, what is searched, the directory as
 // last loaded, and the registry's answer to the last search.
 let mcpView = 'installed'
 let mcpQuery = ''
 let dir = null
 let found = { q: '', registry: [], problem: '' }
 let searching = null
-const looked = new Map() // skill source → what its last look found
 
 const fail = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
 const busy = (d, text) => { d.querySelector('.res').innerHTML = `<span class="spin"></span>${esc(text)}` }
@@ -39,9 +36,6 @@ const pairs = (text, cut) => Object.fromEntries(String(text).split(/\r?\n/).map(
 
 const STATE = { logged_in: ['已连接', 'connected', 'eff'], waiting_login: ['等待登录', 'waiting for login', 'prop'], starting: ['正在启动', 'starting', 'prop'], unavailable: ['用不了', 'unavailable', 'failed'] }
 const kindOf = (name) => kinds.find((k) => k.kind === name)
-
-export function setConnectorsCtx(ctx) { c = ctx }
-export function openSourceAddDialog() { return sourceAdd() }
 
 function renderChannelsHtml(ctx, ch, { retired = false } = {}) {
     kinds = (ch && ch.kinds) || []
@@ -104,46 +98,11 @@ export async function drawChannelsPage(ctx) {
     return `<div class="lg">${tt('渠道', 'Channels')}</div>${renderChannelsHtml(ctx, ch, { retired })}`
 }
 
-export async function draw(ctx, { only = 'mcp', mcp: withMcp = true } = {}) {
+export async function draw(ctx) {
     c = ctx
-    const wantIdentity = only === 'all' || only === 'identity'
-    const wantGlobal = only === 'all' || only === 'global'
-    const wantMcp = (only === 'mcp' || wantGlobal) && withMcp
-    const [ch, mcp, acp, sources, listed, accessSnap] = await Promise.all([
-        wantIdentity ? ctx.get('/api/agent/channels', { identity: ctx.id }) : null,
-        wantMcp ? ctx.get('/api/app/mcp') : null,
-        wantGlobal ? ctx.get('/api/app/acp') : null,
-        wantIdentity ? ctx.get('/api/agent/skill_sources') : null,
-        wantMcp ? ctx.get('/api/app/mcp_directory') : null,
-        wantMcp ? ctx.get('/api/agent/access') : null,
-    ])
+    const [mcp, listed] = await Promise.all([ctx.get('/api/app/mcp'), ctx.get('/api/app/mcp_directory')])
     if (listed) dir = listed
-    if (accessSnap && Array.isArray(accessSnap.identities)) accessIdentities = accessSnap.identities
-    if (only === 'mcp') {
-        return `<div data-mcp-page>${mcpBlock(mcp)}</div>`
-    }
-    const channels = wantIdentity ? renderChannelsHtml(ctx, ch) : ''
-    const mcpHtml = wantMcp ? `<div data-mcp-page>${mcpBlock(mcp)}</div>` : ''
-    const acpHtml = wantGlobal ? renderAcpHtml(acp) : ''
-    const list = (sources && sources.sources) || []
-    const srcHtml = !sources ? problem(failed.get('/api/agent/skill_sources'), { title: tt('无法加载技能来源', 'Failed to load skill sources'), retry: 'settings' })
-        : (list.length ? list.map((s) => row({ title: esc(s.from), sub: esc([{ path: tt('这台电脑上的文件夹', 'a folder on this computer'), git: tt('一个仓库', 'a repository'), url: tt('一个地址', 'an address') }[s.kind] || s.kind,
-            tt(`${(s.skills || []).length} 个技能：`, `${(s.skills || []).length} skill${(s.skills || []).length === 1 ? '' : 's'}: `) + (s.skills || []).map((k) => k.name + (k.there === false ? tt('（已删）', ' (removed)') : '')).join(tt('、', ', ')),
-            s.checked ? tt(`上次同步 ${when(s.checked)}`, `last synced ${when(s.checked)}`) : ''].filter(Boolean).join(' · ')),
-            actions: act(tt('测试', 'Test'), 'source-test', s.id) + act(tt('更新', 'Update'), 'source-update', s.id) + act(tt('移除…', 'Remove…'), 'source-remove', s.id, { danger: true }),
-            more: looked.get(s.id) ? `<div class="ld"><p>${tt('当前包含：', 'Contains:')}</p><ul class="tools">${looked.get(s.id).map((k) => `<li><code>${esc(k.name)}</code> ${esc(k.description || '')}</li>`).join('')}</ul></div>` : '' })).join('')
-            : empty(tt('暂无技能来源', 'No skill sources'), ''))
-        + `<div class="btns"><button type="button" class="b" data-act="source-add">${icon('plus', 14)}${tt('添加技能来源…', 'Add a skill source…')}</button></div>`
-    let out = ''
-    if (wantGlobal) {
-        if (withMcp) out += mcpHtml
-        out += `<div class="lg">${tt('外部 agent（ACP）', 'External agents (ACP)')}</div>${acpHtml}`
-    }
-    if (wantIdentity) {
-        out += `<div class="lg">${tt('渠道', 'Channels')}</div>${channels}`
-        out += `<div class="lg">${tt('技能来源', 'Skill sources')}</div>${srcHtml}`
-    }
-    return out
+    return `<div data-mcp-page>${mcpBlock(mcp)}</div>`
 }
 
 // ── channels: every step drawn from the kind's declaration ──
@@ -363,9 +322,8 @@ function mcpRow(s) {
     const more = ch && !ch.ok && !(s.auth && !s.auth.signed_in) ? `<div class="ld"><p class="c-failed">${esc(ch.error)}</p>${ch.fix ? `<small class="fix">${esc(ch.fix)}</small>` : ''}</div>`
         : listed && listed.length ? `<details class="ld mcp-tools" data-tools-of="${esc(s.name)}"${openTools.has(s.name) ? ' open' : ''}><summary>${tt('工具', 'Tools')}</summary><ul>${listed.map((t) => `<li>${toggle(!off.has(t.name), t.name, `data-act="mcp-tool" data-arg="${esc(s.name)}" data-tool="${esc(t.name)}"`)}<span><code>${esc(t.name)}</code>${t.description ? ` <small>${esc(t.description)}</small>` : ''}</span></li>`).join('')}</ul></details>` : ''
     const signIn = s.auth && !s.auth.signed_in && s.enabled !== false ? act(tt('登录…', 'Sign in…'), 'mcp-signin', s.name) : ''
-    const botPill = accessIdentities.length ? botAccessPillHtml(accessIdentities, 'mcp', s.name, { disabled: s.enabled === false }) : ''
     return `<div class="li mcp-li" data-mcp="${esc(s.name)}"${s.auth ? ` data-auth="oauth" data-signed-in="${s.auth.signed_in ? 1 : 0}"` : ''}>${mcpIcon(e && e.icon, s.title || s.name)}<div class="lm"><b>${esc(s.title || s.name)}</b><small title="${esc(s.target)}">${esc(where(s))}</small></div>`
-        + `<div class="lk">${mark(state, kind)}</div><div class="la">${signIn}${botPill}${toggle(s.enabled !== false, tt('启用', 'Enabled'), `data-act="mcp-enable" data-arg="${esc(s.name)}"`)}${ic('more', tt('更多', 'More'), { act: 'mcp-more', attrs: `data-arg="${esc(s.name)}"` })}</div>${more}</div>`
+        + `<div class="lk">${mark(state, kind)}</div><div class="la">${signIn}${toggle(s.enabled !== false, tt('启用', 'Enabled'), `data-act="mcp-enable" data-arg="${esc(s.name)}"`)}${ic('more', tt('更多', 'More'), { act: 'mcp-more', attrs: `data-arg="${esc(s.name)}"` })}</div>${more}</div>`
 }
 // What a directory entry asks to be added: a sign-in, a key, nothing, or a program here.
 function asks(e) {
@@ -406,7 +364,7 @@ function dirHtml() {
     if (!chosen.length && found.q === words.join(' ') && !found.registry.length) out = empty(tt('没有找到', 'Nothing found'), '') + out
     return out
 }
-// The MCP servers as Customizations and Settings both show them: heading, search bar,
+// The MCP servers: heading, search bar,
 // installed list or directory grid, and adding by hand. The directory opens in place.
 function mcpBlock(mcp) {
     const servers = (mcp && mcp.servers) || []
@@ -423,13 +381,7 @@ function mcpBlock(mcp) {
                 : empty(tt('暂无已安装的 MCP 服务', 'No MCP servers installed'), '', `<div class="st-acts"><button type="button" class="b" data-act="mcp-browse">${tt('浏览目录', 'Browse the directory')}</button></div>`)
     return `${head}${bar}<div data-mcp-list>${list}</div>`
 }
-// Global MCP settings entry point.
-export async function drawPage(ctx) {
-    return draw(ctx, { only: 'mcp' })
-}
 // Search as it is typed: the list below the field is drawn again, the field keeps its focus.
-// Settings and Customizations can both hold the block (Settings over Customizations): what is
-// looked up is looked up in this one, `pane`, which stays as the page is drawn again.
 function wirePage(pane) {
     const q = pane.querySelector('[data-mcp-q]'), box = pane.querySelector('[data-mcp-list]')
     if (!q || !box) return
@@ -750,48 +702,6 @@ async function acpAdd() {
     }
 }
 
-// ── skill sources ──
-function sourceAdd() {
-    const d = dialog(`<h5>${tt('添加技能来源', 'Add a skill source')}</h5>
-<label><span>${tt('来源', 'Source')}</span><input class="field" data-from spellcheck="false" placeholder="github:OWNER/REPO"></label>
-<p class="note">${tt('文件夹、SKILL.md、github:OWNER/REPO[#文件夹]、git 地址，或压缩包的地址', 'A folder, a SKILL.md, github:OWNER/REPO[#folder], a git address, or the address of an archive')}</p>
-<div data-found></div>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn quiet" data-look>${tt('预览', 'Preview')}</button><button type="button" class="btn" data-default>${tt('添加', 'Add')}</button></div>`)
-    const from = () => d.querySelector('[data-from]').value.trim()
-    const need = () => { if (from()) return false; fail(d, { error: tt('先填来源。', 'Give the source first.') }); return true }
-    d.querySelector('[data-no]').onclick = closeDialog
-    press(d.querySelector('[data-look]'), async () => {
-        if (need()) return
-        busy(d, tt('正在读取（拉取仓库可能需要片刻）…', 'Loading (fetching a repository may take a moment)…'))
-        const r = await post('/api/agent/skill_sources', { action: 'test', from: from() })
-        if (!r.ok) return fail(d, r)
-        const found = (r.data.result || {}).skills || []
-        d.querySelector('.res').innerHTML = `<span class="c-done">✓ ${tt(`发现 ${found.length} 个技能`, `${found.length} skill${found.length === 1 ? '' : 's'} found`)}</span>`
-        d.querySelector('[data-found]').innerHTML = `<ul class="tools">${found.map((k) => `<li><code>${esc(k.name)}</code> ${esc(k.description || '')}${k.program ? ` · ${tt('带程序', 'has a program')}` : ''}</li>`).join('')}</ul>`
-    })
-    press(d.querySelector('[data-default]'), async () => {
-        if (need()) return
-        busy(d, tt('正在导入…', 'Importing…'))
-        const r = await post('/api/agent/skill_sources', { action: 'add', from: from() })
-        if (!r.ok) return fail(d, r)
-        const result = r.data.result || {}
-        closeDialog()
-        toast(tt(`已导入 ${(result.added || []).length} 个技能${(result.skipped || []).length ? `，跳过 ${result.skipped.length} 个同名技能` : ''}`, `Imported ${(result.added || []).length} skill${(result.added || []).length === 1 ? '' : 's'}${(result.skipped || []).length ? `, skipped ${result.skipped.length} existing` : ''}`))
-        c.reload()
-    })
-}
-function sourceRemove(id) {
-    const d = dialog(`<h5>${tt('移除这个技能来源？', 'Remove this skill source?')}</h5><p class="say">${tt('之后不再从此来源同步技能。', 'Skills will no longer be synced from this source.')}</p>
-<label class="check"><input type="checkbox" data-keep><span>${tt('保留已导入的技能', 'Keep already imported skills')}</span></label>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no autofocus>${tt('取消', 'Cancel')}</button><button type="button" class="btn danger" data-default>${tt('移除', 'Remove')}</button></div>`)
-    d.querySelector('[data-no]').onclick = closeDialog
-    press(d.querySelector('[data-default]'), async () => {
-        const r = await post('/api/agent/skill_sources', { action: 'remove', id, keep: d.querySelector('[data-keep]').checked })
-        if (!r.ok) return fail(d, r)
-        closeDialog(); looked.delete(id); c.reload()
-    })
-}
-
 function browse() {
     mcpView = 'browse'
     return c.reload()
@@ -801,25 +711,10 @@ function browse() {
 export function wire(ctx, pane) {
     c = ctx
     $$('details[data-tools-of]', pane).forEach((d) => d.addEventListener('toggle', () => { if (d.open) openTools.add(d.dataset.toolsOf); else openTools.delete(d.dataset.toolsOf) }))
-    if (pane && !pane._baWired) {
-        pane._baWired = true
-        pane.addEventListener?.('click', (e) => {
-            const baBtn = e.target && e.target.closest ? e.target.closest('[data-bot-access="mcp"]') : null
-            if (!baBtn || baBtn.disabled) return
-            openBotAccessMenu(baBtn, {
-                identities: accessIdentities,
-                currentId: c && c.app && c.app.identity && c.app.identity.id,
-                domain: 'mcp',
-                name: baBtn.dataset.item,
-                onUpdated: () => c && c.reload && c.reload(),
-            })
-        })
-    }
     wirePage(pane)
 }
 
 export function actions() {
-    on('connectors-packages', () => (c && c.app && c.app.openSettings ? c.app.openSettings('packages') : null))
     on('channel-add', () => connect(kinds.length === 1 ? { kind: kinds[0].kind } : {}))
     on('channel-step', async (n) => {
         const got = await get('/api/agent/channels', { identity: c.id })
@@ -899,20 +794,4 @@ export function actions() {
         clearOfferedCache(n.dataset.arg)
         return c.reload()
     })
-    on('source-add', sourceAdd)
-    on('source-test', async (n) => {
-        const r = await post('/api/agent/skill_sources', { action: 'test', id: n.dataset.arg })
-        if (!r.ok) return said(r, tt('读取失败', 'Failed to load'))
-        looked.set(n.dataset.arg, (r.data.result || {}).skills || [])
-        toast(tt(`发现 ${looked.get(n.dataset.arg).length} 个技能`, `Found ${looked.get(n.dataset.arg).length} skill${looked.get(n.dataset.arg).length === 1 ? '' : 's'}`))
-        return c.reload()
-    })
-    on('source-update', async (n) => {
-        const r = await post('/api/agent/skill_sources', { action: 'update', id: n.dataset.arg })
-        if (!r.ok) return said(r, tt('更新失败', 'Update failed'))
-        const fresh = Object.values(((r.data.result || {}).updated) || {}).flat()
-        toast(fresh.length ? tt(`新增技能：${fresh.join('、')}`, `Added: ${fresh.join(', ')}`) : tt('暂无新技能', 'No new skills'))
-        return c.reload()
-    })
-    on('source-remove', (n) => sourceRemove(n.dataset.arg))
 }

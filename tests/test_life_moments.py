@@ -20,6 +20,7 @@ from harness_agent.places.moments import MomentsStore
 from harness_agent.runtime import world_moments
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.runtime.world_moments import MOMENTS
+from world_entries import not_by_the_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -185,8 +186,8 @@ class InTests(MomentsCase):
             self.came(self.ada, id)
             self.all_taken(self.ada)
             found = [(one.path, one.program, one.arguments, one.result, [(change.how, change.path) for change in one.changed])
-                     for one in self.records(self.ada) if one.number > before]
-            self.assertGreaterEqual(len(found), 3)
+                     for one in not_by_the_agent(self.records(self.ada)) if one.number > before and one.path.startswith("/App")]
+            self.assertGreaterEqual(len(found), 2)
             shown = json.dumps(found, sort_keys=True)
             self.assertIn(author, shown)
             created = json.dumps(self.page()[0]["created_at"])
@@ -277,7 +278,7 @@ class CatchingUpTests(MomentsCase):
         with mock.patch.object(world_moments.Moments, "_enter", enter_and_send):
             bo = self.service.life("bo")
             self.assertTrue(until(lambda: len(self.names(bo, MOMENTS)) == 6))
-        came = [one.arguments["kind"] for one in self.records(bo) if (one.path, one.program) in ((MOMENTS, "receive"), ("/App/chat", "receive"))]
+        came = [one.arguments["kind"] for one in self.records(bo) if (one.path, one.program) in ((MOMENTS, "receive"), ("/App/chat", "receive")) and one.arguments["kind"] != "named"]
         self.assertEqual(came, ["post", "message"] + ["post"] * 5)
 
     def test_a_world_begun_anew_gets_it_from_the_platform(self):

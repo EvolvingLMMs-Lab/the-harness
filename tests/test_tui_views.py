@@ -1,7 +1,7 @@
 """The full-screen views of the terminal chat on what the host's routes answer: the calendar by
 day, week and month with who did what; the usage with plan calls as calls and an empty
-stretch said; the connectors in four classes, a channel drawn from its package's declaration
-alone; the library's groups; the settings by their titles, pages and choice names; what
+stretch said; the connectors in three classes, a channel drawn from its package's declaration
+alone; the behavior tree and the memory; the settings by their titles, pages and choice names; what
 deleting an identity takes with it. No channel is named anywhere in the terminal's code."""
 import asyncio
 from pathlib import Path
@@ -12,8 +12,7 @@ from unittest import mock
 
 import helpers  # noqa: F401
 
-from harness.tui import agent as life_view
-from harness.tui import calendar, connectors, library, settings as tui_settings, usage, views
+from harness.tui import agent as life_view, calendar, connectors, settings as tui_settings, usage, views, world
 
 
 class Client:
@@ -123,10 +122,10 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         now = time.time()
         entry = {"id": "c1", "title": "weekly report", "start": now + 600, "end": now + 2400, "kind": "task", "planned": True,
                  "by": "owner", "has_end": True}
-        client = Client({"calendar": {"entries": [entry], "paused_own": False}, "usage": {"today": {}},
+        client = Client({"calendar": {"entries": [entry], "paused": False}, "usage": {"today": {}},
                          "post:calendar": lambda body: {"result": {"id": "c2"}} if body["action"] == "add" else {"result": {}}})
         notes = []
-        keys = iter([("c", 1), ("e", 1), ("x", 1), ("z", 1), ("o", 1), ("/", 1), None, None])
+        keys = iter([("c", 1), ("e", 1), ("x", 1), ("z", 1), ("/", 1), None, None])
 
         async def browse(title, rows, **options):
             return next(keys)
@@ -140,7 +139,6 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bodies[1], {"action": "update", "id": "c1", "title": "new title"})
         self.assertEqual(bodies[2], {"action": "remove", "id": "c1"})
         self.assertEqual(bodies[3], {"action": "restore", "id": "c1"})   # z puts back what was removed last
-        self.assertEqual(bodies[4], {"action": "pause_own"})
         self.assertTrue(any("z in /calendar puts it back" in note for note in notes))
         self.assertIn({"q": "report"}, client.asked)   # / asks the host for the entries with the text
 
@@ -223,7 +221,7 @@ class Host:
 
 
 class ConnectorTests(unittest.IsolatedAsyncioTestCase):
-    def test_the_four_classes_each_with_its_rows_and_a_way_to_add(self):
+    def test_the_three_classes_each_with_its_rows_and_a_way_to_add(self):
         rows, headers, items = connectors.listing({
             "channels": CHANNELS, "mcp": {"servers": [{"name": "files", "transport": "stdio", "target": "node server.js",
                                                        "enabled": True, "state": "ready", "tools_on": 2, "tools_all": 3},
@@ -231,10 +229,8 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                                                        "target": "https://mcp.linear.app/mcp", "enabled": True,
                                                        "state": "sign_in"}]},
             "acp": {"agents": [{"id": "acp:one", "name": "One", "source": "found", "state": "connected", "signed_in": False,
-                                "sign_in": "run one login"}]},
-            "skills": {"sources": [{"id": "s1", "from": "github:someone/skills", "kind": "git", "skills": [{"name": "tidy"}]}],
-                       "shared": [{"name": "common", "entries": 4}]}})
-        self.assertEqual([rows[index] for index in headers], ["Channels", "MCP servers", "External agents", "Skill sources"])
+                                "sign_in": "run one login"}]}})
+        self.assertEqual([rows[index] for index in headers], ["Channels", "MCP servers", "External agents"])
         text = "\n".join(rows)
         self.assertRegex(text, r"My account +Example Chat +waits for its login +no owner bound · dm pairing")
         self.assertIn("asks to pair: Sam · code K7", text)
@@ -242,18 +238,15 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(text, r"Linear +sign-in needed +https://mcp.linear.app/mcp")
         self.assertIn(("directory", "mcp"), items)
         self.assertRegex(text, r"One +found +connected +not signed in: run one login")
-        self.assertRegex(text, r"github:someone/skills +git +1 skills: tidy")
-        self.assertRegex(text, r"common +shared library · 4 entries · read only")
         self.assertEqual([item for item in items if item[0] == "add"],
-                         [("add", "channels"), ("add", "mcp"), ("add", "acp"), ("add", "skills")])
+                         [("add", "channels"), ("add", "mcp"), ("add", "acp")])
 
     def test_nothing_connected_and_a_route_that_fails_still_read(self):
         rows, headers, items = connectors.listing({"channels": {**CHANNELS, "kinds": [], "channels": []},
-                                                   "mcp": {"servers": []}, "acp": ValueError("no registry"), "skills": None})
+                                                   "mcp": {"servers": []}, "acp": ValueError("no registry")})
         text = "\n".join(rows)
         self.assertIn("＋ Add a channel (no channel package is installed yet)", text)
         self.assertIn("could not be read: no registry", text)
-        self.assertIn("Skill sources · of an agent identity", text)
 
     async def test_adding_a_channel_asks_what_its_package_declares(self):
         client = Client({"post:channels": {"account": "example-2", "result": {"code": "Q4", "text": {"en": "Send the code to it."}}}})
@@ -413,142 +406,47 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(found, [])
 
 
-class LibraryTests(unittest.TestCase):
-    def test_skills_with_evidence_uses_and_origin_then_the_tree_and_memory(self):
-        learned = {"skills": [{"name": "tidy-notes", "evidence": "own_test", "uses": 3,
-                               "source": {"chat": "main", "time": 0, "expired": True}},
-                              {"name": "old-way", "evidence": "effective", "uses": 9, "archived": True, "source": {}}],
-                   "memory": {"prs": {"text": "pull requests in English", "scope": "private", "updated": "1"}}}
-        rows, headers, items = library.listing(learned, {"nodes": [{"name": "safety", "children": 2}, {"name": "ping"}]})
-        self.assertEqual([rows[index] for index in headers], ["skills", "tree of reactions", "memory",
-                                                              "rules", "shared libraries (read only)"])
-        text = "\n".join(rows)
-        self.assertRegex(text, r"tidy-notes +own test +3 uses +main · .*\(record expired\)")
-        self.assertRegex(text, r"old-way +archived +9 uses")
-        self.assertRegex(text, r"▸ root +4 nodes")
-        self.assertRegex(text, r"pull requests in English +private")
+class WorldTests(unittest.IsolatedAsyncioTestCase):
+    NODES = [{"node": "/Agent/behavior_tree/1", "kind": "Selector", "condition": [], "children": ["1", "2"]},
+             {"node": "/Agent/behavior_tree/1/1", "kind": "leaf", "condition": [
+                 {"item": "cause", "direction": "not below", "threshold": 40.25},
+                 {"item": {"what": "clock"}, "direction": "not below", "threshold": {"at": 0, "given": 0}}], "action": {"wake": "all"}},
+             {"node": "/Agent/behavior_tree/1/2", "kind": "leaf", "action": "wake", "condition": [
+                 {"item": {"what": "message", "in": "/App/chat", "cause": True}, "direction": "above", "threshold": 3}]}]
 
-    def test_a_new_identity_reads_sensibly(self):
-        rows, headers, items = library.listing({"skills": [], "memory": {}}, {"nodes": []})
-        text = "\n".join(rows)
-        self.assertIn("none yet: what it learns to do becomes a skill", text)
-        self.assertIn('nothing yet: tell it "remember …"', text)
+    def test_the_nodes_are_in_the_order_they_are_walked_under_the_one_that_contains_them(self):
+        clock = time.strftime("%m-%d %H:%M", time.localtime(0))
+        self.assertEqual(world.tree_rows(self.NODES), [
+            "1  ·  Selector", f"  1  ·  leaf  ·  cause not below 40.2  ·  clock not below {clock}",
+            "  2  ·  leaf  ·  message /App/chat (cause) above 3.0"])
+        self.assertIn('"wake": "all"', world.node_text(self.NODES[1]))
+        self.assertIn("children   1, 2", world.node_text(self.NODES[0]))
+        self.assertEqual(world.tree_rows([]), [])
 
-    def test_the_tree_level_shows_branches_as_folders_and_the_lit_path(self):
-        rows = library.tree_rows({"nodes": [{"name": "safety", "about": "safety", "children": 2, "lit": True},
-                                            {"name": "ping", "about": "ping -> pong", "evidence": "owner", "enabled": False}]})
-        self.assertRegex(rows[0], r"^• 1\. ▸ safety +2 nodes$")
-        self.assertRegex(rows[1], r"^  2\.   ping -> pong +added by owner \(disabled\)$")
+    async def test_the_memory_is_read_from_the_last_record_on(self):
+        pages = {None: {"records": [{"record": "/Agent/memory/3", "time": 0, "text": "The report\nis on Fridays"}], "before": 3},
+                 3: {"records": [{"record": "/Agent/memory/2", "time": 0, "node": "/Agent/behavior_tree/1/2", "result": None,
+                                  "cause": {"what": "message", "object": "/App/chat/a/1", "value": 9}}], "before": None}}
+        client = Client({"memory": lambda query: pages[query["before"]]})
+        shown, read = [], []
+        picks = iter([("enter", 0), ("enter", 1), None])   # the record, then what follows it
 
-    def test_empty_extension_slots_and_gates_render_as_folders_and_multi_level_count_matches_builtin(self):
-        import tempfile
-        from pathlib import Path
-        from types import SimpleNamespace
-        from harness_agent.tree.reactions import Tree
+        async def browse(title, rows, **options):
+            shown.append(rows)
+            return next(picks)
 
-        # Empty extension slot and empty gate both render as folders, never as leaf rules
-        rows = library.tree_rows({"nodes": [
-            {"name": "learned_reactive", "about": "Learned reactive", "do": None, "slot": True, "children": 0},
-            {"name": "empty_gate", "about": "Empty gate", "do": None, "slot": False, "children": 0},
-            {"name": "leaf", "about": "Leaf rule", "do": {"reply": "ok"}, "slot": False, "children": 0, "evidence": "builtin"},
-        ]})
-        self.assertRegex(rows[0], r"^  1\. ▸ Learned reactive +extension slot$")
-        self.assertRegex(rows[1], r"^  2\. ▸ Empty gate +0 nodes$")
-        self.assertRegex(rows[2], r"^  3\.   Leaf rule +built in$")
+        with mock.patch.object(views, "browse", side_effect=browse), \
+                mock.patch.object(views, "read", new=mock.AsyncMock(side_effect=lambda *given: read.append(given))):
+            await world.memory_view(client)
+        when = time.strftime("%m-%d %H:%M", time.localtime(0))
+        self.assertEqual(shown[0], [f"{when}  The report is on Fridays", "More…"])
+        self.assertEqual(shown[-1][1:], [f"{when}  2 · message /App/chat/a/1"])
+        self.assertIn("The report\nis on Fridays", read[0][1])
 
-        # Multi-level nested tree count (depth 0 -> 1 -> 2 -> 3) AND real builtin T_0 tree (21 nodes)
-        nested = {"nodes": [
-            {"name": "root_gate", "do": None, "children": [
-                {"name": "mid_gate", "do": None, "children": [
-                    {"name": "deep_leaf_1", "do": {"x": 1}, "children": []},
-                    {"name": "deep_leaf_2", "do": {"x": 2}, "children": []},
-                ]},
-            ]},
-            {"name": "top_leaf", "do": {"y": 1}, "children": []},
-        ]}
-        listed, _, _ = library.listing({"skills": [], "memory": {}}, nested)
-        self.assertRegex("\n".join(listed), r"▸ root +5 nodes")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            tree = Tree(SimpleNamespace(directory=Path(tmp)))
-            rows_full, _, _ = library.listing({"skills": [], "memory": {}}, tree.full())
-            rows_lvl, _, _ = library.listing({"skills": [], "memory": {}}, tree.level())
-            expected = len(tree.data["nodes"])
-        self.assertRegex("\n".join(rows_full), rf"▸ root +{expected} nodes")
-        self.assertRegex("\n".join(rows_lvl), rf"▸ root +{expected} nodes")
-
-    def test_tree_view_opens_empty_slot_and_gate_folders_on_enter(self):
-        visited = []
-        levels = {
-            "": {"path": [], "nodes": [
-                {"name": "learned_reactive", "about": "Learned reactive", "do": None, "slot": True, "children": 0},
-                {"name": "empty_gate", "about": "Empty gate", "do": None, "slot": False, "children": 0},
-            ]},
-            "learned_reactive": {"path": ["learned_reactive"], "nodes": []},
-            "empty_gate": {"path": ["empty_gate"], "nodes": []},
-        }
-
-        class TreeClient:
-            def get(self, name, **query):
-                visited.append(query.get("path"))
-                return levels[query.get("path", "")]
-
-        picks = iter([("enter", 0), ("left", None), ("enter", 1), None])
-        with mock.patch.object(views, "browse", side_effect=picks),                 mock.patch.object(views, "read", new=mock.AsyncMock()) as read_leaf:
-            asyncio.run(library.tree_view(TreeClient()))
-        self.assertEqual(visited, ["", "learned_reactive", "", "empty_gate"])
-        read_leaf.assert_not_awaited()
-
-    def test_what_a_stopped_reply_had_written_stays_and_a_failure_says_its_fix(self):
-        stopped = life_view.lines({"event": "interrupted", "reason": "stopped", "text": "Half an answer"})
-        self.assertEqual(stopped[0], ("answer", "Half an answer"))
-        self.assertIn("Interrupted", stopped[1][0])
-        failed = life_view.lines({"event": "error", "error": "the provider refused the key", "fix": "/login adds one",
-                                  "code": "key_refused", "kind": "HTTPError"})
-        self.assertEqual([text for text, _ in failed], ["the provider refused the key", "  /login adds one"])
-        self.assertEqual(life_view.lines({"event": "spending_limit", "reason": "The model's quota is used up"})[0][0],
-                         "— The model's quota is used up")
-
+class StatusTests(unittest.TestCase):
     def test_spending_in_the_status_line(self):
         self.assertEqual(life_view.spend({"spent_today": 0.4567}), "$0.46 today")
-
-    def test_background_status_tag_in_chat_status_line(self):
-        from types import SimpleNamespace
-        from harness.tui.chat import Chat
-
-        ac = life_view.AgentChat(SimpleNamespace(), {"id": "neon", "name": "Neon"}, "main")
-        chat = Chat.__new__(Chat)
-        chat.status = "IDLE"
-        chat.ask = None
-        chat.identity = {"id": "neon", "name": "Neon"}
-        chat.model = "gpt-5"
-        chat.model_effort = None
-        chat.model_options = None
-        chat.conversation = ac
-        chat._columns = lambda: 160
-        chat._hint = lambda: [("class:status.hint", " /help ")]
-
-        # Idle -> completely hidden.
-        ac.life = {"background": {"busy": False, "stopping": False, "tasks": []}}
-        ac.background = ac.life["background"]
-        joined_idle = "".join(text for _, text in chat._status())
-        self.assertNotIn("learning", joined_idle)
-        self.assertNotIn("consolidating", joined_idle)
-        self.assertNotIn("stopping", joined_idle)
-
-        # Active review -> dim learning tag; dream -> consolidating; stopping -> stopping.
-        for bg, expected in (
-            ({"busy": True, "stopping": False, "tasks": [{"id": "r1", "kind": "review"}]}, "learning"),
-            ({"busy": True, "stopping": False, "tasks": [{"id": "d1", "kind": "dream"}]}, "consolidating"),
-            ({"busy": True, "stopping": True, "tasks": [{"id": "r1", "kind": "review"}]}, "stopping"),
-        ):
-            ac.life = {"background": bg}
-            ac.background = bg
-            parts = chat._status()
-            self.assertTrue(
-                any(style == "class:status.hint" and expected in text for style, text in parts),
-                f"expected dim {expected!r} tag in {parts}",
-            )
 
 
 class SettingsTests(unittest.IsolatedAsyncioTestCase):
@@ -557,29 +455,28 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                                          "choices": ["ask_each", "allow"],
                                          "labels": {"ask_each": {"en": "Ask each time"}, "allow": {"en": "Allow"}},
                                          "scope": "global", "default": "ask_each"}},
-              "agent": {"stale_hours": {"name": "agent.stale_hours", "title": {"en": "Hours"}, "about": {"en": "hours"},
+              "agent": {"hours": {"name": "agent.hours", "title": {"en": "Hours"}, "about": {"en": "hours"},
                                          "type": "float", "scope": "identity", "default": 2.0},
-                        "proactive": {"name": "agent.proactive", "title": {"en": "Acting on its own"}, "about": {"en": ""},
+                        "cautious": {"name": "agent.cautious", "title": {"en": "Cautious"}, "about": {"en": ""},
                                       "type": "bool", "scope": "identity", "default": True}},
               "general": {"theme": {"name": "general.theme", "title": {"en": "Theme"}, "about": {"en": ""}, "type": "choice",
                                     "choices": ["system"], "scope": "global", "default": "system"}}}
 
     def test_rows_have_titles_pages_and_values_in_words(self):
-        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.stale_hours": 5.0}, lang="en")
+        rows = tui_settings.settings_rows(self.SCHEMA, {"approvals": {"programs": "allow"}}, {"agent.hours": 5.0}, lang="en")
         self.assertEqual([(row["page"], row["title"], tui_settings.shown(row["description"], row["value"]), row["scope"])
                           for row in rows],
                          [("Safety & Defaults", "What programs may do", "Allow", "global"),
-                          ("Budget & Autonomy", "Acting on its own", "on", "identity"),
-                          ("Budget & Autonomy", "Hours", "5.0", "identity")])   # the page's looks are left out
+                          ("Profile", "Cautious", "on", "identity"),
+                          ("Profile", "Hours", "5.0", "identity")])   # the page's looks are left out
         only = tui_settings.settings_rows(self.SCHEMA, {}, None, pages=("General",), lang="en")
         self.assertEqual(only, [])
 
     def test_a_setting_sits_on_the_page_the_app_has_it_on(self):
-        for name, page in (("agent.autostart", "general"), ("agent.auto_resume", "general"), ("agent.proactive", "budget"),
-                           ("agent.stale_hours", "budget"), ("limits.max_steps", "safety"),
+        for name, page in (("agent.autostart", "general"), ("access.capabilities", "profile"), ("limits.max_steps", "safety"),
                            ("physical.level", "safety"), ("privacy.level", "safety"), ("agent.model", "profile"),
-                           ("model.reasoning_effort", "model"), ("learning.mode", "learned"),
-                           ("packages.registry", "packages"), ("agent.keep_days", "learned"), ("data.keep_days", "about"),
+                           ("model.reasoning_effort", "model"), ("learning.mode", "skills"),
+                           ("packages.registry", "packages"), ("data.keep_days", "about"),
                            ("workspace.workers", "safety")):
             self.assertEqual(tui_settings.page_of(name), page, name)
 
@@ -640,7 +537,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, 1)
 
     async def test_an_identitys_setting_is_written_for_the_identity_and_a_choice_by_its_name(self):
-        client = Client({"settings": {"values": {"agent.stale_hours": 2.0, "agent.proactive": True},
+        client = Client({"settings": {"values": {"agent.hours": 2.0, "agent.cautious": True},
                                       "schema": {name: description for section in ("agent",)
                                                  for name, description in ((f"{section}.{key}", value)
                                                                            for key, value in self.SCHEMA[section].items())}}})
@@ -650,7 +547,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         async def choose(title, rows, **options):
             chosen.append((title, rows))
-            # index 0 is [Scope], index 1 is approvals.programs, index 3 is agent.stale_hours
+            # index 0 is [Scope], index 1 is approvals.programs, index 3 is agent.hours
             return {0: 3, 1: None}.get(len(chosen) - 1) if title == "Settings" else 1
 
         with mock.patch("harness.settings.Settings", return_value=store), \
@@ -659,9 +556,9 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             changed = await tui_settings.config_view("unused", client)
         self.assertIn("Safety & Defaults › What programs may do", chosen[0][1][1])
         self.assertTrue(chosen[0][1][1].rstrip().endswith("Ask each time"))
-        self.assertEqual(client.posted, [("settings", {"key": "agent.stale_hours", "value": 3.5})])
+        self.assertEqual(client.posted, [("settings", {"key": "agent.hours", "value": 3.5})])
         store.update.assert_not_called()
-        self.assertEqual(changed, ["Hours (agent.stale_hours) = 3.5"])
+        self.assertEqual(changed, ["Hours (agent.hours) = 3.5"])
 
     def test_deleting_an_identity_lists_what_goes_with_it(self):
         host = mock.Mock()
@@ -673,54 +570,21 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("spent           $1.25 in the last 30 days, 40 calls", text)
         self.assertTrue(all("identity=work" in call.args[0] for call in host.get.call_args_list))
 
-    async def test_agent_view_renders_ssot_runtime_state(self):
-        agent_state = {
-            "health": {"wake_value_ratio": 0.8, "zero_llm_ratio": 0.75},
-            "maintenance": {
-                "valuable_wakes": 4,
-                "wasted_wakes": 1,
-                "context_gap_wakes": 0,
-                "blank_maintenance_runs": 5,
-                "oneshot_solidified": 2,
-                "counterexample_splits": 1,
-            },
-            "body": {"mood": "calm", "activity": "idle"},
-        }
-        en_line = tui_settings.format_agent_state_summary(agent_state, lang="en")
-        self.assertIn("Valuable wakes 80% (4/5)", en_line)
-        self.assertIn("0-LLM 75%", en_line)
-        self.assertIn("Blank 5 · Solidified 2 · Splits 1", en_line)
-        self.assertIn("Body calm · idle", en_line)
-
-        zh_line = tui_settings.format_agent_state_summary(agent_state, lang="zh")
-        self.assertIn("有效唤醒 80% (4/5)", zh_line)
-        self.assertIn("免模型 75%", zh_line)
-        self.assertIn("白模 5 · 固化 2 · 拆细 1", zh_line)
-
-        # Verify /agent identities_view consumes /api/agent/state into its top status strip
-        captured_top = []
-
-        async def fake_browse(title, rows, **opts):
-            captured_top.append(opts.get("top", ""))
-            return None
-
+    async def test_a_new_identity_is_asked_who_it_is_and_nothing_else_of_what_it_does(self):
         host = mock.Mock()
+        host.get.side_effect = lambda path: [{"id": "neon", "name": "Neon", "current": True}] if path.endswith("/identities") else {}
+        picks, options = iter([("n", 0), None]), []
 
-        def host_get(path):
-            if path == "/api/app/settings":
-                return {"values": {"ui.language": "en"}}
-            if path == "/api/agent/identities":
-                return {"identities": [{"id": "neon", "name": "Neon", "current": True}]}
-            if path.startswith("/api/agent/state"):
-                return agent_state
-            return {}
+        async def browse(title, rows, **given):
+            options.append(given)
+            return next(picks)
 
-        host.get.side_effect = host_get
-        with mock.patch.object(views, "browse", side_effect=fake_browse):
+        with mock.patch.object(views, "browse", side_effect=browse), \
+                mock.patch.object(views, "ask", side_effect=answered("ada", "Ada", "", "2", "A careful editor.")):
             await tui_settings.identities_view(host, "neon")
-        self.assertEqual(len(captured_top), 1)
-        self.assertIn("Valuable wakes 80% (4/5)", captured_top[0])
-        self.assertIn("Body calm · idle", captured_top[0])
+        host.post.assert_called_once_with("/api/agent/identity", {"action": "new", "id": "ada", "name": "Ada", "limit": 2.0,
+                                                                  "text": "A careful editor."})
+        self.assertEqual(options[0]["keys"], ["n", "r", "x"])
 
 
 class BrowseTests(unittest.IsolatedAsyncioTestCase):

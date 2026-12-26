@@ -141,7 +141,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 | Package | What it does |
 |---|---|
 | [acp](https://harness.lmms-lab.com/packages/acp/) | The Harness as an Agent Client Protocol agent for editors such as Zed |
-| [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot: persistent identity, multi-turn dialogue and private memory over the Harness task engine |
+| [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot: a persistent agent with its own world, behavior tree and memory |
 | [app](https://harness.lmms-lab.com/packages/app/) | The Harness app: the chats, the calendar and the settings of every identity, in a page of the session host |
 | [avatar](https://harness.lmms-lab.com/packages/avatar/) | Character & embodiment protocol, .charpack asset bundle schema, and cross-target body-language runtime |
 | [browser](https://harness.lmms-lab.com/packages/browser/) | Search and browse the web in a background browser |

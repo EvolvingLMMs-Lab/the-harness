@@ -14,6 +14,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from harness.sdk import user_env
 
 _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 _LOCAL_CODEX_VERSION_CACHE: dict[tuple[str, int, int], tuple[str | None, tuple | None]] = {}
@@ -55,26 +56,36 @@ def _is_codex_acp_launch(argv: list[str] | tuple[str, ...] | None) -> bool:
 
 def _bundled_codex_version(argv: list[str] | tuple[str, ...] | None) -> tuple[str | None, tuple | None]:
     """Read the version of `@openai/codex` bundled beside a `codex-acp` Node entrypoint."""
+    return _bundled_codex(argv)[1:]
+
+
+def _bundled_codex(argv: list[str] | tuple[str, ...] | None) -> tuple[Path | None, str | None, tuple | None]:
+    """The folder of that package, and its version."""
     for part in argv or ():
         text = str(part or "")
         if "codex-acp" not in text.lower():
             continue
         cur = Path(text).parent
         for _ in range(6):
-            cand = cur / "node_modules" / "@openai" / "codex" / "package.json"
-            ver, parsed = _read_codex_pkg_version(cand)
+            inside = cur if cur.name == "node_modules" else cur / "node_modules"
+            ver, parsed = _read_codex_pkg_version(inside / "@openai" / "codex" / "package.json")
             if parsed is not None:
-                return ver, parsed
-            if cur.name == "node_modules":
-                ver, parsed = _read_codex_pkg_version(cur / "@openai" / "codex" / "package.json")
-                if parsed is not None:
-                    return ver, parsed
-                break
+                return inside / "@openai" / "codex", ver, parsed
             parent = cur.parent
-            if parent == cur:
+            if inside is cur or parent == cur:
                 break
             cur = parent
-    return None, None
+    return None, None, None
+
+
+def codex_command(argv: list[str] | tuple[str, ...], env: dict[str, str]) -> list[str]:
+    """The command of the `codex` that a `codex-acp` started with these starts itself. ValueError if it is not found."""
+    if env.get("CODEX_PATH"):
+        return [env["CODEX_PATH"]]
+    folder, node = _bundled_codex(argv)[0], user_env.which("node")
+    if folder is None or node is None:
+        raise ValueError("the codex that codex-acp starts was not found: set CODEX_PATH to it")
+    return [node, str(folder / "bin" / "codex.js")]
 
 
 def _local_codex_version(codex_exe: str) -> tuple[str | None, tuple | None]:

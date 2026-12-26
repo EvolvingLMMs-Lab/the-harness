@@ -1,7 +1,7 @@
 """Aggregate Overview snapshot endpoint (`GET /api/app/overview`).
 
 Combines real existing backend state for a chat into a single collapsible Overview panel:
-- workspace (project, folder, git branch/dirty count; zero errors in non-git workspaces)
+- workspace (title, folder, git branch/dirty count; zero errors in non-git workspaces)
 - tools (Review/Changes, Files, Terminal, Plugins/Customizations, plus Browser when active)
 - background_tasks (running/queued turns, active session pending task, and active host sessions)
 - goals (pending intentions from `life.intentions` (`what`), and plan artifact checklist items)
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import threading
@@ -31,7 +30,8 @@ _GIT_CACHE: dict[str, tuple[float, dict]] = {}
 _GIT_INFLIGHT: set[str] = set()
 _GIT_LOCK = threading.Lock()
 _EMPTY_GIT = {"is_git": False, "branch": "", "dirty_count": 0, "diff_added": 0, "diff_removed": 0}
-_CHECKLIST_RE = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$")
+
+
 _ENDED_STATUSES = {"ENDED", "DONE", "CLOSED", "FAILED", "CANCELLED", "STOPPED"}
 
 
@@ -228,56 +228,13 @@ def _cached_prs(folder: Path | None, *, is_git: bool, fetcher=None) -> list[dict
     return rows
 
 
-def _collect_background_tasks(server, life, chat_id: str) -> list[dict]:
+def _collect_background_tasks(server, life) -> list[dict]:
     tasks: list[dict] = []
     seen: set[str] = set()
-    if life is not None:
-        # 1. Running/queued jobs in this chat
-        if callable(getattr(life, "queue", None)):
-            try:
-                q = life.queue(chat_id)
-            except ValueError:
-                q = None
-            if isinstance(q, dict):
-                running = q.get("running")
-                if isinstance(running, dict):
-                    tid = str(running.get("id") or f"run-{chat_id}")
-                    seen.add(tid)
-                    tasks.append({
-                        "id": tid,
-                        "title": str(running.get("text") or "Running turn")[:100],
-                        "status": "running",
-                        "kind": "turn",
-                    })
-                for item in q.get("queued") or ():
-                    if isinstance(item, dict):
-                        tid = str(item.get("id") or "")
-                        if tid and tid not in seen:
-                            seen.add(tid)
-                            tasks.append({
-                                "id": tid,
-                                "title": str(item.get("text") or "Queued message")[:100],
-                                "status": "queued",
-                                "kind": "queue",
-                            })
-        # 2. Active task in this chat's real session pending state (`life.sessions[chat_id].state["pending"]`)
-        sessions_map = getattr(life, "sessions", None)
-        if isinstance(sessions_map, dict):
-            session = sessions_map.get(chat_id)
-            state = getattr(session, "state", None) if session is not None else None
-            pending = state.get("pending") if isinstance(state, dict) else None
-            if isinstance(pending, dict) and pending.get("run"):
-                tid = str(pending["run"])
-                if tid not in seen:
-                    seen.add(tid)
-                    title = str(pending.get("goal") or pending.get("send") or pending.get("title") or tid)[:100]
-                    tasks.append({
-                        "id": tid,
-                        "title": title,
-                        "status": "running",
-                        "kind": "task",
-                    })
-    # 3. Active host conversations/sessions (`server.conversations.sessions()`)
+    if life is not None and (live := life.world_chat.live("main")) is not None:
+        seen.add(live["job"])
+        tasks.append({"id": live["job"], "title": str((live.get("step") or {}).get("label") or live["job"])[:100], "status": "running", "kind": "wake"})
+    # Active host conversations/sessions (`server.conversations.sessions()`)
     convs = getattr(server, "conversations", None)
     if convs is not None and callable(getattr(convs, "sessions", None)):
         for sess in convs.sessions() or ():
@@ -296,69 +253,6 @@ def _collect_background_tasks(server, life, chat_id: str) -> list[dict]:
                     "kind": "session",
                 })
     return tasks
-
-
-def _collect_goals(life, chat_id: str, artifacts_dir: Path | None) -> list[dict]:
-    goals: list[dict] = []
-    if life is not None:
-        for item in getattr(life, "intentions", None) or ():
-            if not isinstance(item, dict):
-                continue
-            if item.get("chat") not in (None, chat_id):
-                continue
-            if item.get("done") or item.get("cancelled"):
-                continue
-            text = str(item.get("what") or "").strip()
-            if text:
-                goals.append({"text": text[:140], "done": False, "source": "intention"})
-    # Parse markdown checklists from plan artifacts if present
-    if artifacts_dir is not None and artifacts_dir.is_dir():
-        for name in ("task.md", "implementation_plan.md"):
-            art = artifacts_dir / name
-            if not art.is_file() or art.is_symlink():
-                continue
-            try:
-                for line in art.read_text(encoding="utf-8", errors="replace").splitlines()[:200]:
-                    m = _CHECKLIST_RE.match(line)
-                    if m:
-                        goals.append({
-                            "text": m.group(2).strip()[:140],
-                            "done": m.group(1).lower() == "x",
-                            "source": name,
-                        })
-            except OSError:
-                continue
-            if any(g["source"] == name for g in goals):
-                break
-    return goals[:20]
-
-
-def _browser_is_active(life, chat_id: str, meta: dict) -> bool:
-    if life is None:
-        return False
-    place_id = meta.get("place")
-    places = getattr(life, "places", None) or {}
-    if place_id and place_id in places:
-        if getattr(places[place_id], "kind", None) == "browser":
-            return True
-    if any(getattr(pl, "kind", None) == "browser" for pl in places.values()):
-        return True
-    chats = getattr(life, "chats", None)
-    if chats is not None:
-        if callable(getattr(chats, "has_browser_activity", None)):
-            try:
-                if chats.has_browser_activity(chat_id, limit=50):
-                    return True
-            except (OSError, ValueError):
-                pass
-        elif callable(getattr(chats, "read", None)):
-            try:
-                recent = chats.read(chat_id, after=0, limit=50, slim=True)
-            except (OSError, ValueError):
-                recent = ()
-            if any(str(r.get("verb") or "").startswith("browser.") for r in recent):
-                return True
-    return False
 
 
 def _cached_ssh_prs_with_state(ssh_row: dict, *, is_git: bool, force: bool = False) -> tuple[list[dict], bool]:
@@ -434,52 +328,19 @@ def _cached_ssh_git_info(ssh_row: dict, *, force: bool = False) -> tuple[dict, b
         return dict(_EMPTY_GIT), True
 
 
-def _read_context_summary(life, chat_id: str) -> dict:
-    if life is None:
-        return {}
-    if callable(getattr(life, "context_summary", None)):
-        try:
-            return life.context_summary(chat_id) or {}
-        except ValueError:
-            return {}
-    sessions = getattr(life, "sessions", None)
-    if isinstance(sessions, dict):
-        sess = sessions.get(chat_id)
-        state = getattr(sess, "state", None) if sess is not None else None
-        last = state.get("context") if isinstance(state, dict) else None
-        if isinstance(last, dict):
-            ctx_tokens = last.get("context_tokens") if "context_tokens" in last else last.get("input_tokens")
-            return {
-                "context_tokens": ctx_tokens,
-                "input_tokens": ctx_tokens,
-                "window": last.get("window"),
-                "model": last.get("model"),
-                "source": last.get("source"),
-                "external": bool(last.get("external")),
-            }
-    return {}
-
-
 def overview(server, body):
-    """GET /api/app/overview?identity=<id>&chat=<chat>."""
+    """GET {identity, workspace?}: the folder of a workspace, or else the work directory of the agent, and what goes on."""
     from . import host as app_host
 
     identity_arg = _one(body, "identity")
-    chat_id = str(_one(body, "chat") or "main").strip() or "main"
+    workspace = _one(body, "workspace") or None
     force_refresh = _truthy(_one(body, "refresh")) or _truthy(_one(body, "force"))
     row = app_host._identity_row(server, identity_arg)
     identity_id = row["id"]
     life = app_host._life(server, identity_id)
 
-    meta = {}
-    if life is not None:
-        try:
-            meta = life.chats.meta(chat_id)
-        except (OSError, ValueError):
-            meta = {}
-
-    ssh_row = app_host._place_ssh(server, identity_id, chat_id)
-    folder = None if ssh_row is not None else app_host._place_folder(server, identity_id, chat_id)
+    ssh_row = app_host._workspace_ssh(server, identity_id, workspace)
+    folder = None if ssh_row is not None else app_host._workspace_folder(server, identity_id, None if workspace else "main", workspace=workspace)
     git_pending = False
     if ssh_row is not None:
         if _ssh_git_info is _ORIGINAL_SSH_GIT_INFO:
@@ -490,48 +351,19 @@ def overview(server, body):
         git, git_pending = _cached_git_info(folder, force=force_refresh)
     else:
         git = _git_info(folder)
-    place = (getattr(life, "places", None) or {}).get(meta.get("place")) if life is not None and meta.get("place") else None
-    project_name = ""
-    if place is not None:
-        prow = getattr(place, "row", None) or {}
-        project_name = str(prow.get("title") or prow.get("id") or "")
-        for prefix in ("folder · ", "ssh · "):
-            project_name = project_name.removeprefix(prefix)
-        project_name = project_name.strip()
-    if not project_name and ssh_row is not None:
-        project_name = str(ssh_row.get("title") or "").removeprefix("ssh · ").strip() or (
-            f"{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
-        )
-    if not project_name and folder is not None:
-        project_name = folder.name
+    title = app_host._workspace(server, identity_id, workspace).get("title") or (folder.name if folder is not None else "")
     folder_display = (
         f"ssh://{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
         if ssh_row is not None
         else (str(folder) if folder else "")
     )
 
-    try:
-        artifacts_dir = app_host._artifacts_dir_from_row(row, chat_id)
-    except ValueError:
-        artifacts_dir = None
-
-    try:
-        artifacts_list = app_host._list_artifacts(artifacts_dir) if artifacts_dir is not None else []
-    except (OSError, ValueError):
-        artifacts_list = []
-
-    browser_active = _browser_is_active(life, chat_id, meta)
     tools = [
         {"id": "changes", "label": "Review / Changes", "available": bool((folder or ssh_row) and git["is_git"]), "badge": git["dirty_count"]},
         {"id": "files", "label": "Files", "available": bool(folder or ssh_row)},
         {"id": "terminal", "label": "Terminal", "available": True},
         {"id": "plugins", "label": "Plugins", "available": True},
     ]
-    if browser_active:
-        tools.append({"id": "browser", "label": "Browser", "available": True, "active": True})
-
-    ctx = _read_context_summary(life, chat_id)
-
     # Preserve `_cached_prs` patch point for tests while exposing cold-cache/stale-refresh pending state
     if ssh_row is not None:
         if _cached_prs is _ORIGINAL_CACHED_PRS:
@@ -550,15 +382,12 @@ def overview(server, body):
     except Exception:
         preview_services = []
 
-    branch = (meta.get("copy") or {}).get("branch") or git["branch"]
     return {
         "identity": identity_id,
-        "chat": chat_id,
         "workspace": {
-            "project": project_name,
+            "title": title,
             "folder": folder_display,
-            "branch": branch,
-            "isolation": meta.get("isolation"),
+            "branch": git["branch"],
             "is_git": git["is_git"],
             "dirty_count": git["dirty_count"],
             "diff_added": git["diff_added"],
@@ -567,19 +396,11 @@ def overview(server, body):
             "ssh_target": str(ssh_row.get("target") or "") if ssh_row is not None else "",
         },
         "tools": tools,
-        "background_tasks": _collect_background_tasks(server, life, chat_id),
+        "background_tasks": _collect_background_tasks(server, life),
         "previews": preview_services,
-        "goals": _collect_goals(life, chat_id, artifacts_dir),
-        "artifacts": artifacts_list,
         "pull_requests": prs,
         "pull_requests_pending": prs_pending,
         "git_pending": git_pending,
-        "context": {
-            "used": int((ctx.get("context_tokens") if "context_tokens" in ctx else ctx.get("input_tokens")) or 0),
-            "limit": int(ctx.get("window") or 0),
-            "mode": meta.get("mode"),
-            "model": ctx.get("model") or meta.get("model"),
-        },
     }
 
 

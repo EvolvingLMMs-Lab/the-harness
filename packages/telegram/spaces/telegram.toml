@@ -42,6 +42,7 @@ online = "telegram.online"
 list = "telegram.groups"
 enter = "telegram.enter_group"
 leave = "telegram.leave_group"
+member = "telegram.membership"
 modes = [
     { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
     { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
@@ -61,3 +62,4 @@ revoke = "telegram.unpair"
 event = "telegram.message"
 reply = "telegram.reply"
 send = "telegram.send"
+changed = "telegram.changed"

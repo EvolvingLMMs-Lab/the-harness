@@ -18,24 +18,13 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from harness_agent.runtime.life import Life
-from harness_agent.memory.state import Identity
 from harness_external_agents.tool_bridge import (
-    DEFAULT_MAX_SCHEMA_BYTES,
-    DEFAULT_MAX_TOOL_SCHEMA_BYTES,
     HostToolServer,
 )
 
 
 def _byte_len(obj) -> int:
     return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
-
-
-class _DummyChat:
-    model = "fake-model"
-
-    def complete(self, messages, **kwargs):
-        return {"text": "ok"}
 
 
 class TestMcpToolSchemaCap(unittest.TestCase):
@@ -101,59 +90,6 @@ class TestMcpToolSchemaCap(unittest.TestCase):
             self.assertIs(schema["additionalProperties"], False)
         finally:
             srv.close()
-
-    def test_all_resident_life_and_browser_tools_fit_under_1800_bytes(self):
-        life = Life(Identity("default"), model=lambda *a, **k: _DummyChat(), orient_on_start=False)
-        life.start()
-        try:
-            sess = life._session("main")
-            fake_run = type("FakeRun", (), {"browser_acquirer": lambda: None, "native_agent": False})()
-            host_tools = sess._host_tools(fake_run)
-
-            # Check BOTH with default per-tool cap AND uncapped (proving base metadata is naturally compact).
-            srv_capped = HostToolServer(host_tools)
-            srv_raw = HostToolServer(host_tools, max_tool_schema_bytes=None)
-            try:
-                capped = srv_capped.list_descriptors()
-                raw = srv_raw.list_descriptors()
-            finally:
-                srv_capped.close()
-                srv_raw.close()
-
-            self.assertLessEqual(_byte_len({"tools": capped}), DEFAULT_MAX_SCHEMA_BYTES)
-            by_name = {d["name"]: d for d in capped}
-            for must_have in ("life__chat", "life__tree_evolve", "life__commons", "browser__open", "browser__act"):
-                self.assertIn(must_have, by_name)
-
-            for d in capped:
-                sz = _byte_len(d)
-                self.assertLessEqual(
-                    sz,
-                    DEFAULT_MAX_TOOL_SCHEMA_BYTES,
-                    f"capped descriptor {d['name']!r} is {sz} B > {DEFAULT_MAX_TOOL_SCHEMA_BYTES} B",
-                )
-            for d in raw:
-                sz = _byte_len(d)
-                self.assertLessEqual(
-                    sz,
-                    DEFAULT_MAX_TOOL_SCHEMA_BYTES,
-                    f"raw metadata for {d['name']!r} is {sz} B > {DEFAULT_MAX_TOOL_SCHEMA_BYTES} B",
-                )
-
-            # Structural integrity check on formerly >2 KB tools.
-            chat_props = by_name["life__chat"]["inputSchema"]["properties"]
-            self.assertEqual(chat_props["op"]["enum"], ["open", "send", "read", "list", "stop", "archive"])
-            self.assertIn("isolation", chat_props)
-            self.assertIn("notify_parent", chat_props)
-
-            tree_props = by_name["life__tree_evolve"]["inputSchema"]["properties"]
-            self.assertIn("batch", tree_props["op"]["enum"])
-            self.assertIn("ops", tree_props)
-            self.assertIn("when", tree_props)
-            self.assertIn("do", tree_props)
-        finally:
-            life.close()
-
 
 if __name__ == "__main__":
     unittest.main()

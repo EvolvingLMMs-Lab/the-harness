@@ -47,7 +47,8 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(package["harness"], r"^>=\d+\.\d+(?:\.\d+)?,<2$")
         channel = tomllib.loads((ROOT / "spaces/slack.toml").read_text(encoding="utf-8"))["channel"]
         self.assertEqual([f["id"] for f in channel["fields"]], ["allow"])
-        self.assertIn(channel["messages"]["event"], VOCABULARY["events"])
+        self.assertLessEqual({channel["messages"]["event"], channel["messages"]["changed"]}, set(VOCABULARY["events"]))
+        self.assertEqual(channel["messages"]["private"], "dm:")
         self.assertEqual({v: d["effect"] for v, d in VOCABULARY["verbs"].items()}, {
             "slack.send": "send", "slack.reply": "send", "slack.react": "send", "slack.read_history": "read",
         })
@@ -94,6 +95,32 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         narrower = self.create(("C2",))
         self.assertFalse(narrower.recent)
 
+    def told(self, kind="slack.changed"):
+        return [entry["data"] for entry in self.channel.space.store.read() if entry["type"] == kind]
+
+    async def test_a_message_that_is_edited_or_deleted_is_told(self):
+        self.channel.receive(callback(type="message", channel="D2", channel_type="im", text="tea at 4"))
+        self.channel.receive(callback(ts="101.00"))
+
+        def changes(channel="D2", ts="100.00", **message):
+            self.channel.receive(callback(type="message", subtype="message_changed", hidden=True, channel=channel, ts="200.00", user=None, text=None,
+                                          message={"type": "message", "user": "U2", "ts": ts} | message))
+
+        changes(text="tea at 4", attachments=[{}])  # it only looks otherwise
+        changes(text="who knows", ts="99.00")  # one that was not handed on
+        changes(text="who knows", channel="C1")
+        self.assertEqual(self.told(), [])
+        changes(text="tea at 5")
+        changes(text="tea at 5")
+        edited = {"chat": "dm:U2", "message": "slack:D2:100.00", "change": "edited", "text": "tea at 5", "from": "U2"}
+        self.assertEqual(self.told(), [edited])
+        for _ in range(2):
+            self.channel.receive(callback(type="message", subtype="message_deleted", hidden=True, channel="D2", ts="201.00", deleted_ts="100.00"))
+        changes(channel="C1", ts="101.00", subtype="tombstone", text="This message was deleted.")
+        self.assertEqual(self.told()[1:], [{"chat": "dm:U2", "message": "slack:D2:100.00", "change": "withdrawn"},
+                                           {"chat": "group:C1", "message": "slack:C1:101.00", "change": "withdrawn"}])
+        self.assertEqual(self.told("slack.message")[0]["text"], "tea at 4")  # the record is what it was
+
     async def participant(self):
         listener = await self.channel.space.listen("ws://127.0.0.1:0")
         async with await Participant.connect(listener.address, key=generate_key()) as outsider:
@@ -133,6 +160,7 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.api.call.assert_awaited_with("reactions.add", channel="C1", timestamp="100.00", name="eyes")
         sent = await owner.act("slack.send", "group:C1", {"text": "new"})
         self.assertEqual(sent.end, End.DONE, sent)
+        self.assertEqual(sent.result["message"], "slack:C1:110.00")
         self.assertNotIn("thread_ts", self.api.call.await_args.kwargs)
         self.channel.receive(callback(type="message", text="follow up", ts="111.00", thread_ts="110.00"))
         self.assertEqual(self.channel.recent[-1]["ts"], "111.00")

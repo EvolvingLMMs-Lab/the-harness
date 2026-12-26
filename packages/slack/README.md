@@ -25,7 +25,7 @@ the-harness install ./packages/slack --link --yes
 the-harness channels add slack --allow C123ABC,U456DEF
 ```
 
-Replace the example IDs with channel IDs (`C` or `G`) and member IDs allowed to DM the bot (`U` or `W`). You can also enter them in the Slack channel settings. A DM becomes available after the member messages the bot. A channel delivers mentions and replies to recent threads the bot started or was mentioned in. The bot ignores other traffic, including edits, bot messages and group DMs.
+Replace the example IDs with channel IDs (`C` or `G`) and member IDs allowed to DM the bot (`U` or `W`). You can also enter them in the Slack channel settings. A DM becomes available after the member messages the bot. A channel delivers mentions and replies to recent threads the bot started or was mentioned in. When a message that was delivered is edited or deleted, the agent has it as changed, as long as it is among the last 256. The bot ignores other traffic, including bot messages and group DMs.
 
 Only the owning ASP identity can enter. Slack senders, including people on the DM list, are external participants. The host applies its `send` policy to posts, replies and reactions. A Slack sender alone cannot authorize a reply or reaction. Use an owner turn or an authorized autonomous action for outbound messages.
 

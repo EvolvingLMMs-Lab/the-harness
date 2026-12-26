@@ -1,9 +1,9 @@
-"""Taking an identity with you: a shared package holds no key or credential and its preview
-lists every public text; adopting gives a new identity whose skills are proposed and whose
-reactions are off; a backup restored into another data directory carries on, a wrong
-passphrase is refused; a retired identity says it moved; OpenClaw and Hermes agents come
-over with persona, memory and skills and without tokens; earlier core chats are listed."""
+"""Taking an identity with you: a shared package holds its name, its avatar and the text its world began with, no key or credential, and its
+preview lists every public text; adopting gives a new identity that begins with that text; a backup restored into another data directory
+carries on, a wrong passphrase is refused; a retired identity says it moved; OpenClaw and Hermes agents come over without tokens."""
 import base64
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,8 +18,7 @@ import helpers  # noqa: F401  (source paths)
 MODEL_KEY = "sk-or-v1-modelkey-0123456789abcdef"
 CHANNEL_TOKEN = "qq-access-token-5f3e2a1b9c"
 GROUP = "98765432"
-SKILL_CODE = "def add_one(value):\n    return value + 1\n"
-SKILL_TEST = "assert add_one(1) == 2\n"
+OLD = "an earlier version kept this"
 
 
 def png() -> bytes:
@@ -51,28 +50,16 @@ class Take(TestCase):
         self.folder.cleanup()
 
     def identity(self):
-        """`yu`: persona, avatar, a skill with its test, a reaction naming a QQ group, a memory,
-        a channel account with its token, and a model key on this computer."""
+        """`yu`: a text, an avatar, what an earlier version left, a channel account with its token, and a model key on this computer."""
         from harness.sdk import Credentials
         from harness_agent.memory import state
-        from harness_agent.tree.reactions import Tree
 
         Credentials(self.here).keep("OPENROUTER_API_KEY", MODEL_KEY)
-        identity = state.create("yu", display="小鱼")
-        (identity.directory / "SOUL.md").write_text(
-            f"# Soul\n\nCalm and brief. Works in {identity.directory / 'work'}.\n", encoding="utf-8")
+        identity = state.create("yu", display="小鱼", text=f"Calm and brief. Works in {Path.home() / 'work'}.")
         (identity.directory / "avatar.png").write_bytes(png())
-        skill = identity.directory / "skills" / "add_one"
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: add_one\ndescription: adds one\n---\n\nAdd one.\n", encoding="utf-8")
-        (skill / "program.py").write_text(SKILL_CODE, encoding="utf-8")
-        (skill / "test.py").write_text(SKILL_TEST, encoding="utf-8")
-        (skill / "origin.json").write_text(json.dumps({"chat": "main", "source": "learned"}), encoding="utf-8")
-        tree = Tree(identity)
-        tree.add("study group quiet", {"event": "qq.message", "match": {"group": GROUP}}, {"remind": f"{GROUP} is busy"},
-                 about=f"a message in {GROUP} → remind the owner")
-        identity.remember("pr language", "Pull requests are in English", source="main",
-                          expected=identity.memory()["revision"])
+        for name in ("SOUL.md", "skills/add_one/program.py", "memory/one.md"):  # of an earlier version
+            (identity.directory / name).parent.mkdir(parents=True, exist_ok=True)
+            (identity.directory / name).write_text(OLD, encoding="utf-8")
         (identity.directory / "channels").mkdir()
         (identity.directory / "channels" / "qq-10001.json").write_text(json.dumps(
             {"identity": "yu", "dm": "pairing", "groups": {GROUP: "mention"}, "owner": "10001",
@@ -98,17 +85,15 @@ class Take(TestCase):
         identity, seed = self.identity()
         result, preview, package = self.shared(identity)
         raw = everything(package)
-        for secret in (seed, base64.b64decode(seed).hex(), MODEL_KEY, CHANNEL_TOKEN, GROUP, "Pull requests are in English"):
+        for secret in (seed, base64.b64decode(seed).hex(), MODEL_KEY, CHANNEL_TOKEN, GROUP, OLD):
             self.assertNotIn(secret.encode(), raw, secret)
         # Places of this computer become names (the README's adopt line names where it was sent).
         self.assertNotIn(str(Path.home()).encode(), everything(package / "identity"))
         self.assertNotIn(b"places.json", b"\n".join(p.name.encode() for p in package.rglob("*")))
         self.assertIn('identity = [ "yu" ]'.replace(" ", ""), (package / "package.toml").read_text(encoding="utf-8")
                       .replace(" ", ""))
-        nodes = json.loads((package / "identity" / "yu" / "reactions.json").read_text(encoding="utf-8"))["nodes"]
-        self.assertEqual(nodes[0]["when"]["match"]["group"], "<group>")
-        self.assertIn("<group>", nodes[0]["about"])
-        self.assertTrue((package / "identity" / "yu" / "skills" / "add_one" / "test.py").is_file())
+        self.assertEqual({path.name for path in (package / "identity" / "yu").iterdir()}, {"IDENTITY.md", "SOUL.md", "avatar.png"})
+        self.assertIn("Calm and brief", (package / "identity" / "yu" / "SOUL.md").read_text(encoding="utf-8"))
         # Every text in the package was in the preview, as it is there.
         texts = {row["file"]: row["text"] for row in preview["texts"]}
         for path in (package / "identity" / "yu").rglob("*"):
@@ -116,7 +101,6 @@ class Take(TestCase):
                 relative = path.relative_to(package).as_posix()
                 self.assertEqual(texts.get(relative), path.read_bytes().decode("utf-8"), relative)
         self.assertEqual(preview["other_files"], ["identity/yu/avatar.png"])
-        self.assertIn("memory", preview["left_out"])
         self.assertIn("private key", preview["left_out"])
         self.assertTrue(result["install"].startswith("the-harness agent adopt "))
 
@@ -127,7 +111,7 @@ class Take(TestCase):
         refused = take.share(identity, str(self.root / "out"), confirm=lambda preview: False, log=lambda text: None)
         self.assertTrue(refused["needs_consent"])
         self.assertFalse((self.root / "out").exists())
-        (identity.directory / "SOUL.md").write_text(f"my key is {MODEL_KEY}\n", encoding="utf-8")
+        identity.begin_with(f"my key is {MODEL_KEY}")
         with self.assertRaisesRegex(ValueError, "credential"):
             take.share(identity, str(self.root / "out"), confirm=lambda preview: True, log=lambda text: None)
 
@@ -141,32 +125,28 @@ class Take(TestCase):
             self.assertEqual(card["name"], "小鱼")
             self.assertIn("Calm and brief", card["description"])
             raw = (self.root / name).read_bytes()
-            for secret in (seed, MODEL_KEY, CHANNEL_TOKEN, GROUP, "add_one"):
+            for secret in (seed, MODEL_KEY, CHANNEL_TOKEN, GROUP, OLD):
                 self.assertNotIn(secret.encode(), raw)
 
-    def test_adopted_identity_is_new_with_skills_proposed_and_reactions_off(self):
+    def test_an_adopted_identity_is_new_and_begins_with_the_text(self):
         from harness_agent.identity import take
-        from harness_agent.tree.reactions import Tree
         from harness_agent.memory.state import Identity
 
         identity, _ = self.identity()
-        result, _, _ = self.shared(identity)
-        adopted = take.adopt(result["sent"], id="buddy", log=lambda text: None)
-        new = Identity("buddy", create=False)
-        self.assertNotEqual(new.fingerprint, identity.fingerprint)
-        self.assertEqual(new.name, "小鱼")
-        self.assertEqual(json.loads((new.directory / "adopted.json").read_text(encoding="utf-8"))["from"], result["sent"])
-        skill = new.directory / "skills" / "add_one"
-        self.assertEqual(json.loads((skill / "origin.json").read_text(encoding="utf-8"))["evidence"], "proposed")
-        self.assertFalse((skill / "program.py").exists())  # waits for its own test here
-        self.assertEqual(adopted["reactions"], ["study group quiet"])
-        node = Tree(new).node("study group quiet")
-        self.assertFalse(node["enabled"])
-        self.assertEqual(node["evidence"], "proposed")
-        self.assertFalse((new.directory / "memory").exists() and any((new.directory / "memory").glob("*.md")))
-        tested = take.test_adopted(new)
-        self.assertEqual(tested, [{"skill": "add_one", "ok": True, "evidence": "own_test"}])
-        self.assertEqual((skill / "program.py").read_text(encoding="utf-8"), SKILL_CODE)
+        result, _, package = self.shared(identity)
+        for name in ("reactions.json", "memory/two.md", "skills/fetch/SKILL.md"):  # as a package of an earlier version has them
+            file = package / "identity" / "yu" / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(OLD, encoding="utf-8")
+        for source, id in ((result["sent"], "buddy"), (str(package), "pal")):
+            with self.subTest(id):
+                take.adopt(source, id=id, log=lambda text: None)
+                new = Identity(id, create=False)
+                self.assertNotEqual(new.fingerprint, identity.fingerprint)
+                self.assertEqual((new.name, new.avatar_info()["has_avatar"]), ("小鱼", True))
+                self.assertTrue(new.beginning().startswith("Calm and brief. Works in ~"))
+                self.assertEqual(json.loads((new.directory / "adopted.json").read_text(encoding="utf-8"))["from"], source)
+                self.assertNotIn(OLD.encode(), everything(new.directory))
 
     def test_backup_restored_elsewhere_carries_on_and_wrong_passphrase_fails(self):
         from harness_agent.identity import take
@@ -176,7 +156,7 @@ class Take(TestCase):
         identity, seed = self.identity()
         made = take.backup(identity, self.root / "yu.harness-backup", "correct horse", with_keys=True)
         blob = (self.root / "yu.harness-backup").read_bytes()
-        for secret in (seed, MODEL_KEY, CHANNEL_TOKEN, "Pull requests"):
+        for secret in (seed, MODEL_KEY, CHANNEL_TOKEN, OLD):
             self.assertNotIn(secret.encode(), blob)
         self.assertEqual(made["channels"], ["QQ 10001"])
         there = self.root / "there"
@@ -190,7 +170,8 @@ class Take(TestCase):
             agent = Agent("yu")
             self.assertEqual(agent.name, "小鱼")
             self.assertEqual(agent.fingerprint, identity.fingerprint)
-            self.assertEqual(agent._identity.memory()["entries"]["pr language"]["text"], "Pull requests are in English")
+            self.assertEqual((agent.folder / "memory" / "one.md").read_text(encoding="utf-8"), OLD)
+            self.assertEqual(agent._identity.beginning(), identity.beginning())
             signature = agent._identity.sign(b"hello")
             self.assertTrue(keys.verify(identity.public_key, b"hello", signature))
             self.assertEqual(json.loads((there / "agents" / ".keys" / "yu.json").read_text(encoding="utf-8"))["seed"], seed)
@@ -250,7 +231,9 @@ class Take(TestCase):
 
         identity, _ = self.identity()
         take.retire(identity, notify_host=False)
-        self.assertEqual(cli.main(["unretire", "yu"]), 0)
+        console = io.TextIOWrapper(io.BytesIO(), encoding="gbk")  # its code page lacks ✓
+        with contextlib.redirect_stdout(console):
+            self.assertEqual(cli.main(["unretire", "yu"]), 0)
         self.assertEqual(Agent("yu").id, "yu")
 
         take.retire(identity, notify_host=False)
@@ -302,7 +285,7 @@ class Take(TestCase):
         self.assertEqual(got["identity"], "yu")
         self.assertIn("values", got)
         with self.assertRaises(IdentityError):
-            host.settings(server, {"identity": "yu", "key": "agent.proactive", "value": "on"})
+            host.settings(server, {"identity": "yu", "key": "agent.model", "value": "any"})
 
         re_enabled = host.take(server, {"identity": "yu", "action": "unretire"})
         self.assertEqual(re_enabled["unretired"], "yu")
@@ -333,13 +316,9 @@ class Take(TestCase):
         result = take.import_from("openclaw", workspace)
         identity = Identity(result["identity"], create=False)
         self.assertEqual(identity.name, "Claw")
-        self.assertIn("Dry humour", (identity.directory / "SOUL.md").read_text(encoding="utf-8"))
-        self.assertIn("Toronto", (identity.directory / "USER.md").read_text(encoding="utf-8"))
-        texts = [entry["text"] for entry in identity.memory()["entries"].values()]
-        self.assertEqual(sorted(texts), ["- Prefers tea.", "- Uses Linux.", "Fixed the CI together."])
-        self.assertEqual(result["skills"], ["weather"])
-        self.assertEqual(json.loads((identity.directory / "skills" / "weather" / "origin.json")
-                                    .read_text(encoding="utf-8"))["evidence"], "proposed")
+        self.assertEqual(identity.beginning(), "Dry humour, short answers.")
+        for left in ("Toronto", "Prefers tea", "the forecast"):
+            self.assertNotIn(left.encode(), everything(self.here))
         self.assertNotIn(CHANNEL_TOKEN.encode(), everything(self.here))
         self.assertIn("openclaw gateway stop", result["suggest"])
 
@@ -364,35 +343,8 @@ class Take(TestCase):
         result = take.import_from("hermes", profile)
         identity = Identity(result["identity"], create=False)
         self.assertEqual(identity.name, "Hermes Coder")
-        self.assertIn("careful coding assistant", (identity.directory / "SOUL.md").read_text(encoding="utf-8"))
-        self.assertIn("Sam", (identity.directory / "USER.md").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(e["text"] for e in identity.memory()["entries"].values()),
-                         ["Project uses uv.", "Tests run with pytest -q."])
-        self.assertEqual(result["skills"], ["deploy"])
+        self.assertEqual(identity.beginning(), "You are a careful coding assistant.")
         raw = everything(self.here)
         self.assertNotIn(CHANNEL_TOKEN.encode(), raw)
         self.assertNotIn(MODEL_KEY.encode(), raw)
-
-    def test_earlier_core_chats_are_listed_under_default(self):
-        from harness_agent.places.chats import Chats
-        from harness_agent.memory.state import Identity
-
-        run = self.here / "runs" / "old"
-        run.mkdir(parents=True)
-        records = [{"seq": 0, "time": 1.0, "event": "user_message", "text": "hello from before"},
-                   {"seq": 1, "time": 2.0, "event": "model_request"},
-                   {"seq": 2, "time": 3.0, "event": "finish", "text": "hi, earlier me"}]
-        (run / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
-        (run / "meta.json").write_text(json.dumps({"title": "hello"}), encoding="utf-8")
-        before = (run / "events.jsonl").read_bytes()
-        (self.here / "host").mkdir()
-        (self.here / "host" / "sessions.jsonl").write_text(json.dumps(
-            {"id": "a1b2c3", "agent": "main", "title": "hello", "frontend": "terminal", "created": 1.0,
-             "directory": str(run), "run": "old"}) + "\n", encoding="utf-8")
-        identity = Identity("default")
-        chats = Chats(identity)
-        row = next(row for row in chats.listing() if row["chat"] == "core-a1b2c3")
-        self.assertEqual(row["kind"], "earlier")
-        self.assertEqual([(r["event"], r["text"]) for r in chats.read("core-a1b2c3")],
-                         [("user", "hello from before"), ("reply", "hi, earlier me")])
-        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+        self.assertNotIn(b"Name is Sam", raw)

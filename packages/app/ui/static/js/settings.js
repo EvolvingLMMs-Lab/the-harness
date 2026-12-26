@@ -1,8 +1,6 @@
 // Settings shell (SSOT aligned with src/harness/settings.py CATALOG_PAGES):
 //   - Two places for a page: the Settings overlay (this computer) and the Customize stage (a partner).
 //   - Top search bar filters all shown settings live and renders interactive rows inline.
-//   - Legacy section aliases (permissions, computer, packages, connectors, personalization, data)
-//     resolve cleanly so every in-app entry point keeps working.
 import { esc, tt, language, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
 import { $, $$, on, loading, problem, dialogOpen, menuOpen, empty, confirm } from './ui.js'
@@ -14,7 +12,6 @@ import { prefs } from './prefs.js'
 import { closeModelConfigPopover, modelConfigPopoverOpen } from './models.js'
 import { resolveSection, isIdentityPage, searchSettings } from './settings_logic.js'
 import { isPartnerPage } from './shell_logic.js'
-import { openOptimizeModal, syncOptimizeSlot } from './optimize.js'
 import * as plugins from './plugins.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
@@ -25,15 +22,13 @@ import * as connectors from './pages/connectors.js'
 import * as packages from './pages/packages.js'
 import * as about from './pages/about.js'
 import * as profile from './pages/profile.js'
-import * as access from './pages/access.js'
-import * as learned from './pages/learned.js'
 import * as channels from './pages/channels.js'
 import * as budget from './pages/budget.js'
 import * as usage from './pages/usage.js'
 
 const PAGES = {
     general, model, safety, rules, skills, mcp: connectors, packages, about,
-    profile, access, learned, channels, budget, usage,
+    profile, channels, budget, usage,
 }
 
 // What the pages read, by request; kept while the window is open.
@@ -93,16 +88,6 @@ function mergePageTail(id, c, html) {
     return (html || '') + tail
 }
 
-const PLACE = {
-    type: 'choice',
-    scope: 'identity',
-    choices: [
-        { value: 'off', en: 'Not on its own', zh: '不主动' },
-        { value: 'learn', en: 'Learning only', zh: '只学习' },
-        { value: 'do', en: 'Learning and doing', zh: '学习也做事' },
-    ],
-}
-
 function activeIdentity(app) {
     return app.identities.find((i) => i.id === (target || app.identity.id))
         || { id: app.identity.id, name: app.identity.name }
@@ -113,7 +98,6 @@ function context(app, id) {
     const split = (name) => { const at = name.indexOf('.'); return [name.slice(0, at), name.slice(at + 1)] }
     const spec = (name) => {
         const [section, key] = split(name)
-        if (section === 'spaces') return PLACE
         return (own && own.schema && own.schema[name]) || (core.schema[section] || {})[key] || {}
     }
     const mine = (name) => spec(name).scope === 'identity'
@@ -121,7 +105,6 @@ function context(app, id) {
     const value = (name) => {
         seenKeys.add(name)
         const [section, key] = split(name)
-        if (section === 'spaces') return ((own || {}).spaces || {})[key.replace(/\.proactive$/, '')]
         if (mine(name) && own && own.values && name in own.values) return own.values[name]
         const v = (core.values[section] || {})[key]
         return v !== undefined ? v : spec(name).default
@@ -156,52 +139,24 @@ function context(app, id) {
                 }
             }
         },
-        async save(name, v, extra = null) {
+        async save(name, v) {
             const [section, key] = split(name)
             const r = mine(name)
-                ? await post('/api/agent/settings', { identity: who.id, key: name, value: v, ...(extra && typeof extra === 'object' ? extra : {}) })
+                ? await post('/api/agent/settings', { identity: who.id, key: name, value: v })
                 : await post('/api/app/settings', { [section]: { [key]: v } })
             if (!r.ok) return r
             if (mine(name)) {
                 if (r.data && r.data.values) { own = r.data; seen.set('/api/agent/settings' + JSON.stringify({ identity: who.id }), own) }
-                if (name === 'agent.workspace_path' || name === 'agent.workspace_quota_mb') {
+                if (name === 'agent.workspace_path') {
                     c.invalidateCache('/api/app/about')
                     app.kick?.()
                 }
                 if ((name === 'agent.model' || name === 'agent.reasoning_effort' || name === 'agent.model_options') && app.reloadIdentities) app.reloadIdentities()
-                if (isIdentityPage(id) && !dialogOpen()) syncOptimizeSlot(c)
             } else {
                 if (r.data && r.data.values) { core = { ...core, values: r.data.values }; seen.set('/api/app/settings{}', core) }
                 if (app.applied) app.applied(section, key, v)
             }
             return r
-        },
-        async refreshBackgroundPane() {
-            const pane = $('.pg-settings .pane')
-            const page = PAGES[id]
-            if (!pane || !page || app.section !== id) return
-            const nextCtx = context(app, id)
-            ctx = nextCtx
-            let html
-            try {
-                html = mergePageTail(id, nextCtx, await page.draw(nextCtx))
-            } catch {
-                return
-            }
-            if (app.section !== id || nextCtx.id !== activeIdentity(app).id) return
-            const top = pane.scrollTop
-            const headEl = pane.querySelector(':scope > .lt')
-            if (headEl) {
-                while (headEl.nextSibling) headEl.nextSibling.remove()
-                headEl.insertAdjacentHTML('afterend', html)
-            } else {
-                pane.innerHTML = html
-            }
-            pane.scrollTop = top
-            wireSettings(pane, (name, v) => nextCtx.save(name, v), (name, told) => rulesDialog(nextCtx, name, told))
-            const more = pane.querySelector('details.adv')
-            if (more) more.ontoggle = () => prefs.set(`settings.advanced.${id}`, more.open)
-            if (page.wire && !pane.querySelector(':scope > .st-problem')) page.wire(nextCtx, pane)
         },
         reload() { seen.clear(); return open(app, id) },
     }
@@ -304,7 +259,6 @@ export function renderUnclaimedPackageSettings(pageId, c, schemaOverride = null,
         const dot = full.indexOf('.')
         if (dot <= 0) continue
         const section = full.slice(0, dot)
-        if (section === 'spaces') continue
         collect(section, full.slice(dot + 1), spec)
     }
     let out = ''
@@ -344,8 +298,7 @@ export async function open(app, rawId, again = false, opts = null) {
     const scopePill = page.identity && target
         ? `<span class="id-pill"><span class="id-av">${renderAvatarHtml(who, { size: 18 })}</span><span class="id-pill-name">${esc(who.name || who.id)}</span></span>`
         : ''
-    const optSlot = page.identity ? `<span class="lt-opt" data-opt-slot></span>` : ''
-    const head = () => `<div class="lt"><h2>${esc(sectionName(id))}</h2>${scopePill}${optSlot}</div>`
+    const head = () => `<div class="lt"><h2>${esc(sectionName(id))}</h2>${scopePill}</div>`
     const markKey = `${id}/${who.id}`
     if (!s.classList.contains('open') || pane.dataset.page !== markKey) {
         if (!navSearch.trim()) { pane.innerHTML = head() + loading(); pane.scrollTop = 0 }
@@ -396,7 +349,6 @@ export async function open(app, rawId, again = false, opts = null) {
     const more = pane.querySelector('details.adv')
     if (more) more.ontoggle = () => prefs.set(`settings.advanced.${id}`, more.open)
     if (page.wire && !pane.querySelector(':scope > .st-problem')) page.wire(ctx, pane)
-    if (page.identity && !pane.querySelector(':scope > .st-problem')) syncOptimizeSlot(ctx)
     if (sign) {
         const back = $$('[data-act], .sr[data-name] .ctl > *, [id]', pane).find((n) => (sign[0] && n.dataset.act === sign[0] && n.dataset.arg === sign[1])
             || (sign[2] && n.closest('[data-name]') && n.closest('[data-name]').dataset.name === sign[2]) || (sign[3] && n.id === sign[3]))
@@ -455,8 +407,5 @@ export function actions(app) {
         return open(app, n.dataset.arg || 'general')
     })
     on('settings-close', () => closeSettings(app))
-    on('settings-optimize', () => {
-        if (ctx) return openOptimizeModal(ctx)
-    })
     for (const page of Object.values(PAGES)) if (page.actions) page.actions(app)
 }

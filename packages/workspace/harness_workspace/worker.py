@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,8 +14,8 @@ import time
 import uuid
 
 from harness.sdk import (
-    BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, WORKER_METHODS,
-    git_command, hidden_window_kwargs, noninteractive_environment, ssh as harness_ssh,
+    BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, Utf8Output, WORKER_METHODS,
+    git_command, hidden_window_kwargs, noninteractive_environment, other_encoding, script_python, ssh as harness_ssh,
 )
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -22,19 +23,35 @@ ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTE
 # Env policy aligned with Codex shell_environment.rs: inherit the user's real toolchain/network
 # environment (SSH_AUTH_SOCK, GIT_SSH, HTTP_PROXY, VIRTUAL_ENV, etc.) while scrubbing secrets
 # and controller-launch isolation variables.
-_ENV_SECRET_TOKENS = ("KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL")
+#
+# What holds a secret is told by its name alone (`names_a_secret`): what is in it, and what it ends with. "PASS" is in PASSWORD, PASSWD
+# and PASSPHRASE as well.
+_ENV_SECRET_TOKENS = ("KEY", "SECRET", "TOKEN", "PASS", "CREDENTIAL", "PRIVATE", "AUTH", "COOKIE", "SESSION")
+_ENV_SECRET_ENDINGS = ("_PWD", "_PAT")
+# These have such a word in their name and say something else: who writes a commit, where the agent of SSH, the display and the bus of the
+# desktop are, which kind of session it is.
+_ENV_NO_SECRET = frozenset({
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "SSH_AUTH_SOCK", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+    "DESKTOP_SESSION", "SESSIONNAME", "XDG_SESSION_CLASS", "XDG_SESSION_DESKTOP", "XDG_SESSION_ID", "XDG_SESSION_TYPE",
+})
 _ENV_CONTROLLER_EXACT = frozenset({"PYTHONPATH", "PYTHONHOME"})
 _ENV_CONTROLLER_PREFIXES = ("HARNESS_",)
 _GIT_SNAPSHOT_TIMEOUT = 2.0
 _GIT_DIRTY_PREVIEW = 8
 
 
+def names_a_secret(name: str) -> bool:
+    """Whether a variable of this name is kept from the commands."""
+    name = name.upper()
+    return name not in _ENV_NO_SECRET and (any(token in name for token in _ENV_SECRET_TOKENS) or name.endswith(_ENV_SECRET_ENDINGS))
+
+
 def target_environment(source=None, overrides=None) -> dict[str, str]:
     """Build the default child-process environment for a trusted-local workspace.
 
     Inherits the user's environment so developer tools (SSH, Git, proxies, virtualenvs)
-    work as in their terminal, while stripping secret-bearing variables (*KEY*, *SECRET*,
-    *TOKEN*, *PASSWORD*, *CREDENTIAL*) and controller Python/Harness launch variables.
+    work as in their terminal, while stripping secret-bearing variables (`names_a_secret`)
+    and controller Python/Harness launch variables.
     """
     raw = os.environ if source is None else source
     env = {}
@@ -44,7 +61,7 @@ def target_environment(source=None, overrides=None) -> dict[str, str]:
         up = k.upper()
         if up in _ENV_CONTROLLER_EXACT or up.startswith(_ENV_CONTROLLER_PREFIXES):
             continue
-        if any(tok in up for tok in _ENV_SECRET_TOKENS):
+        if names_a_secret(up):
             continue
         env[k] = v
     if os.name == "nt" and not any(k.upper() == "PATHEXT" for k in env):
@@ -348,11 +365,16 @@ class Process:
             argv = command
         else:
             raise ValueError("command must be a nonempty argv list or shell string")
-        options = (hidden_window_kwargs(new_process_group=True)
-                   if os.name == "nt" else {"start_new_session": True})
-        self.process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
-        self._process_tree = ProcessTree(self.process)
+        if os.name == "nt":
+            if shutil.which(argv[0], path=next((v for k, v in environment.items() if k.upper() == "PATH"), None)) is None \
+                    and not Path(cwd, argv[0]).is_file():
+                raise FileNotFoundError(f"there is no program {argv[0]!r}")
+            argv = [script_python(), "-I", "-S", str(Path(__file__).with_name("utf8_console.py")), *argv]
+            # Python asks the system for the encoding of a pipe, not the console.
+            environment = {"PYTHONIOENCODING": "utf-8", **environment}
+        self._text = Utf8Output(other_encoding(environment))
+        self.process, self._process_tree = ProcessTree.start(
+            argv, new_process_group=True, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.reader = threading.Thread(target=self._read, name="target-output", daemon=True)
         self.reader.start()
         threading.Thread(target=self._watch, name="target-lifetime", daemon=True).start()
@@ -361,7 +383,11 @@ class Process:
         try:
             with self.output.open("ab", buffering=0) as output:
                 total = 0
-                while chunk := self.process.stdout.read1(8192):
+                over = False
+                while not over:
+                    chunk = self.process.stdout.read1(8192)
+                    over = not chunk
+                    chunk = self._text.write(chunk, last=over)
                     remaining = max(0, OUTPUT_LIMIT - total)
                     self.evidence.reserve(min(len(chunk), remaining))
                     output.write(chunk[:remaining])
@@ -438,7 +464,10 @@ class WorkspaceEnvironment(BenchWorker):
     program_control_calls = frozenset({"tick", "cancel"})
     VIEWS = ()
 
-    def __init__(self, folder=None, artifacts=None, environment=None, ssh=None, ssh_client=None):
+    def __init__(self, folder=None, artifacts=None, environment=None, ssh=None, ssh_client=None, project=True):
+        """`project` false: the folder is only where commands are executed. Then no state of a repository is told, and the
+        records may be in it, as they are when it is the home folder or a whole disk."""
+        self.project = project
         self.ssh_spec = dict(ssh) if isinstance(ssh, dict) else None
         self.ssh_client = None
         self._owns_ssh_client = ssh_client is None
@@ -473,7 +502,7 @@ class WorkspaceEnvironment(BenchWorker):
             if not self.root.is_dir():
                 raise ValueError("folder must be an existing directory")
             self.artifacts = Path(artifacts or tempfile.mkdtemp(prefix="harness-artifacts-")).resolve()
-            if self.artifacts.is_relative_to(self.root):
+            if project and self.artifacts.is_relative_to(self.root):
                 raise ValueError("run evidence must be outside the target project")
             self.artifacts.mkdir(parents=True, exist_ok=True)
             self.evidence = Evidence(self.artifacts / "evidence")
@@ -493,7 +522,7 @@ class WorkspaceEnvironment(BenchWorker):
         self._cursor = EpisodeCursor()
         self._cursor.start(uuid.uuid4().hex)
         self.new_outcome()
-        self._git_info = None if self.ssh_spec else _git_snapshot(self.root, self.environment)
+        self._git_info = None if self.ssh_spec or not self.project else _git_snapshot(self.root, self.environment)
         msg = (f"Work in the remote SSH target {self.ssh_spec['target']}:{self.remote_root}."
                if self.ssh_spec else "Work in the bound target.")
         return Observation(self._cursor.episode_id, 0, msg, self._state(), {})

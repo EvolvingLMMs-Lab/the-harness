@@ -22,42 +22,27 @@ function control(row, checked) {
 // The state of the first switch after a row's marker.
 const switchIn = (html, row) => new RegExp(`${row}[^>]*>[\\s\\S]*?aria-checked="(\\w+)"`).exec(html)?.[1]
 
-test('autonomous mode and identity pause show their own values', async () => {
-    for (const [paused, pausedOwn] of [[true, false], [false, true], [false, false], [true, true]]) {
-        globalThis.fetch = async () => new Response(JSON.stringify({ paused, paused_own: pausedOwn }))
+test('the pause shows its own value', async () => {
+    for (const paused of [true, false]) {
+        globalThis.fetch = async () => new Response(JSON.stringify({ paused }))
         const html = await draw(ctx)
-        assert.equal(switchIn(html, 'data-own-mode'), String(pausedOwn))
         assert.equal(switchIn(html, 'data-life'), String(paused))
+        assert.doesNotMatch(html, /data-own-mode/)
     }
 })
-test('the pause switch has its own label in both languages', async () => {
-    const { setLanguage } = await import('./i18n.js')
-    globalThis.fetch = async () => Response.json({ paused: false, paused_own: false })
-    try {
-        for (const [lang, label] of [['en', 'Pause autonomous work'], ['zh', '暂停自主运行']]) {
-            setLanguage(lang)
-            assert.ok((await draw(ctx)).includes(`aria-label="${label}"`))
-        }
-    } finally {
-        setLanguage('system')
-    }
-})
-test('each switch writes its own state and shows the answer', async () => {
+test('the switch writes its state and shows the answer', async () => {
     const writes = []
     globalThis.fetch = async (url, init) => {
         writes.push([url, JSON.parse(init.body)])
-        return new Response(JSON.stringify({ paused: false, paused_own: true }))
+        return new Response(JSON.stringify({ paused: false }))
     }
     let refreshed = 0
-    const own = control('data-own-mode', false), life = control('data-life', true)
-    wire({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: () => null, querySelectorAll: () => [own, life] })
-    await own.onclick()
-    assert.deepEqual(writes, [['/api/agent/own', { identity: 'default', on: false }]])
-    assert.equal(own.getAttribute('aria-checked'), 'true')
+    const life = control('data-life', true)
+    wire({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: () => null, querySelectorAll: () => [life] })
     await life.onclick()
-    assert.deepEqual(writes[1], ['/api/agent/resume', { identity: 'default' }])
+    assert.deepEqual(writes, [['/api/agent/resume', { identity: 'default' }]])
     assert.equal(life.getAttribute('aria-checked'), 'false')
-    assert.equal(refreshed, 2)
+    assert.equal(refreshed, 1)
 })
 test('an unavailable life state offers retry instead of an actionable switch', async () => {
     globalThis.fetch = async () => new Response('{}', { status: 503 })
@@ -70,7 +55,7 @@ test('the quota has one field, a button that fills it up, and what is left', asy
     const { setLanguage } = await import('./i18n.js')
     setLanguage('en')
     const quota = { limit: 10, left: 62, next: null }
-    globalThis.fetch = async (url) => Response.json(String(url).includes('usage') ? { quota } : { paused: false, paused_own: false })
+    globalThis.fetch = async (url) => Response.json(String(url).includes('usage') ? { quota } : { paused: false })
     let html = await draw(ctx)
     assert.match(html, /data-quota-limit value="10"/)
     assert.match(html, /Left<\/b>[\s\S]*?>62%</)

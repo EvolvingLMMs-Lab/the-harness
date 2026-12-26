@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import SENT, exchanged
 from harness_agent.app import browser as module
-from harness_agent.app.browser import (BROWSER, KEPT, NEW_ITEM, NOT_OPENED, OPEN, OPENED, READ_AT_MOST, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, _page,
+from harness_agent.app.browser import (BROWSER, ITEMS, KEPT, NEW_ITEM, NOT_OPENED, OPEN, OPENED, READ_AT_MOST, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, _page,
                                        subscription_name)
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError
 from test_agent_app import AppCase
@@ -71,7 +71,7 @@ class PageTests(BrowserCase):
         self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}],
                          ["open", "search", "read", "subscribe", "unsubscribe"])
         self.assertEqual(self.w.programs(self.w.resolve("/App/browser")),
-                         ["open", "search", "read", "subscribe", "unsubscribe", "receive"])
+                         ["open", "search", "read", "subscribe", "unsubscribe", "receive", "permit"])
 
     def test_a_page_is_asked_for_and_nothing_waits_for_it(self):
         self.begin()
@@ -87,7 +87,7 @@ class PageTests(BrowserCase):
         before = self.last()
         self.got(path, title="A title", text=TEXT)
         self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/browser", "receive"), (path, "settle")])
-        self.assertEqual([[(change.how, change.path) for change in record.changed] for record in self.w.executions(before)],
+        self.assertEqual([[(change.how, change.path) for change in record.changed] for record in self.w.executions(before)][:3],
                          [[], [], [("changed", path)]])
         self.assertEqual(self.result(before), {"kind": OPENED, "object": path})
         kept = self.content(path)
@@ -223,7 +223,7 @@ class SubscriptionTests(BrowserCase):
         before = self.last()
         self.comes(path, "https://example.com/1", "one")
         self.assertEqual(self.steps(before), [("/App", "receive"), ("/App/browser", "receive"), (path, "receive")])
-        self.assertEqual(self.result(before), {"kind": NEW_ITEM, "object": path, "item": 1})
+        self.assertEqual(self.result(before), {"kind": NEW_ITEM, "object": path, "item": 1, "read": {"before": 2, "limit": 1}})
         first = {"title": "one", "url": "https://example.com/1", "time": 100}
         self.assertEqual(self.content(path)["items"], [first])
         self.w.event_occurred(CLOCK_EVENT, 200)
@@ -242,14 +242,14 @@ class SubscriptionTests(BrowserCase):
         ada = {"platform": "mail", "account": "ada"}
         path, before = f"/App/browser/{subscription_name(FEED)}", self.last()
         self.external("browser", SUBSCRIBE, participant=ada, content={"url": FEED, "title": "news", "participant": {"object": "/Agent"}}, id="1")
-        self.assertEqual((self.result(before), self.content(path)["creator"]), ({"kind": SUBSCRIBE, "object": path}, ada))
+        self.assertEqual((self.result(before), self.content(path)["creator"]), ({"kind": SUBSCRIBE, "object": path, "participant": ada}, ada))
         self.assertIn(("/App/browser", "subscribe"), self.steps(before))
         self.assertEqual(self.ask("subscribe", url=FEED, title="other"), path)
         self.assertEqual((self.content(path)["title"], self.content(path)["creator"]), ("other", ada))
         self.fails("subscribe", url=SITE, participant=ada)
         before = self.last()
         self.external("browser", UNSUBSCRIBE, participant=ada, content={"url": FEED})
-        self.assertEqual((self.result(before), self.names("/App/browser")), ({"kind": UNSUBSCRIBE, "object": path}, []))
+        self.assertEqual((self.result(before), self.names("/App/browser")), ({"kind": UNSUBSCRIBE, "object": path, "participant": ada}, []))
         self.external("browser", SUBSCRIBE, participant=ada, content={"url": FEED}, id="1")  # the same event again
         self.assertEqual(self.names("/App/browser"), [])
         self.refused(exchanged("browser", UNSUBSCRIBE, participant=ada, content={"url": FEED}))
@@ -266,10 +266,10 @@ class SubscriptionTests(BrowserCase):
             self.external("browser", NEW_ITEM, object=path, content=item(id, summary="s"))
             self.assertEqual((self.result(before) or {}).get("item"), number)
         self.assertEqual([self.ask("read", path)[name] for name in ("title", "type")], ["Site", "html"])
-        many = [item(str(number)) for number in range(KEPT)]
+        many = [item(str(number)) for number in range(ITEMS)]
         self.external("browser", SOURCE, object=path, content={"title": "Other", "type": "rss", "items": many})
         own = self.content(path)
-        self.assertEqual((len(own["items"]), own["gone"], len(own["seen"]), own["title"], own["type"]), (KEPT, 3, KEPT, "Site", "rss"))
+        self.assertEqual((len(own["items"]), own["gone"], len(own["seen"]), own["title"], own["type"]), (ITEMS, 3, ITEMS, "Site", "rss"))
         self.assertEqual([(one["number"], one["id"]) for one in self.ask("read", path, limit=2)["items"]], [(302, "298"), (303, "299")])
         last = self.ask("read", path, before=5)
         self.assertEqual(([one["number"] for one in last["items"]], last["before"]), ([4], None))
