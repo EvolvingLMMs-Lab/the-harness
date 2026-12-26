@@ -16,6 +16,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from agent_space.space import Failed, Refused, Uncertain
+from harness.sdk import python_launch
 
 DOMAINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
 TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
@@ -272,10 +273,10 @@ class WebSocketEvents:
         # Installed Harness packages are activated on sys.path, not necessarily
         # PYTHONPATH. Carry that activation into the SDK child process.
         env["PYTHONPATH"] = os.pathsep.join(str(p) for p in sys.path if p)
+        command, env = python_launch([sys.executable, "-m", "harness_feishu.gateway", "--app-id", self.app_id,
+                                      "--domain", self.domain, "--watch-stdin"], env)
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "harness_feishu.gateway", "--app-id", self.app_id,
-            "--domain", self.domain, "--watch-stdin",
-            env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=4 * 1024 * 1024)
+            *command, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, limit=4 * 1024 * 1024)
         self.process = process
         self._register_atexit()
         try:

@@ -17,9 +17,10 @@ import os
 from pathlib import Path
 import re
 import secrets
-import sys
 import threading
 from typing import Any, Callable
+
+from harness.sdk import script_python
 
 # Conservative serialized schema ceiling for `tools/list` (well below agy acp's ~40 KB limit),
 # plus a strict per-tool ceiling (well below ACP clients' 2 KB single-tool drop threshold even
@@ -586,7 +587,7 @@ class HostToolServer:
             env.append({"name": "HARNESS_BRIDGE_TIMEOUT", "value": f"{timeout:g}"})
         return {
             "name": name,
-            "command": sys.executable,
+            "command": script_python(),
             "args": [bridge_script],
             "env": env,
         }
@@ -870,7 +871,7 @@ class ConnectorBridgeServer:
                 ]
             specs.append({
                 "name": exposed_name,
-                "command": sys.executable,
+                "command": script_python(),
                 "args": [bridge_script],
                 "env": [
                     *endpoint_env,

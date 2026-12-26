@@ -797,7 +797,7 @@ class SpacePlace(Place):
         if self.key is not None and "--owner" not in args:
             # The identity this account belongs to may take the owner role there.
             args += ["--owner", self.key.identity]
-        from harness.sdk import ProcessTree, hidden_window_kwargs, python_path
+        from harness.sdk import ProcessTree, hidden_window_kwargs, python_launch, python_path
 
         log = Path(self.folder or ".") / "logs" / f"place-{self.id}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -815,6 +815,7 @@ class SpacePlace(Place):
             "PYTHONPATH": python_path(os.environ.get("PYTHONPATH")),
             "HARNESS_SPACE_WATCH_STDIN": "1",
         }
+        args, env = python_launch(args, env)
         with log.open("ab") as stderr_log:
             child = subprocess.Popen(
                 args,

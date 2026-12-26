@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from harness.sdk import ROOT, hidden_window_kwargs, pid_alive, python_path, service_environment
+from harness.sdk import ROOT, hidden_window_kwargs, pid_alive, python_launch, python_path, service_environment
 from harness_local_models import deploy as deploys
 
 
@@ -100,7 +100,8 @@ def _spawn(deploy, name: str, log=print, *, allow_on_demand: bool = False):
         base = service_environment(log=lambda line: handle.write(f"=== {line}\n".encode()))
         handle.flush()
         detached = hidden_window_kwargs(new_process_group=True) if os.name == "nt" else {"start_new_session": True}
-        process = subprocess.Popen(argv, cwd=cwd, env={**base, **environment}, stdout=handle,
+        command, env = python_launch(argv, {**base, **environment})
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=handle,
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **detached)
     _record_path(deploy, name).write_text(json.dumps({
         "pid": process.pid, "port": port, "gpu": placement.gpu, "argv": argv, "cwd": cwd,
@@ -196,10 +197,11 @@ def start_broker(deploy, log=print):
         base = service_environment(log=lambda line: handle.write(f"=== {line}\n".encode()))
         handle.flush()
         detached = hidden_window_kwargs(new_process_group=True) if os.name == "nt" else {"start_new_session": True}
-        process = subprocess.Popen([sys.executable, "-u", "-m", "harness_local_models.broker", "--deploy",
-                                    str(deploy.path)], cwd=str(ROOT), stdout=handle,
-                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                   env={**base, "PYTHONPATH": python_path(base.get("PYTHONPATH"))}, **detached)
+        command, env = python_launch([sys.executable, "-u", "-m", "harness_local_models.broker", "--deploy",
+                                      str(deploy.path)],
+                                     {**base, "PYTHONPATH": python_path(base.get("PYTHONPATH"))})
+        process = subprocess.Popen(command, cwd=str(ROOT), stdout=handle, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, env=env, **detached)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and not listening(port):
         if process.poll() is not None:

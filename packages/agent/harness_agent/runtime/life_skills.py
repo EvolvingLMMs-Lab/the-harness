@@ -2293,10 +2293,12 @@ class _LifeSkillsMixin:
             started = time.monotonic()
             executed = True
             try:
-                from harness.sdk import hidden_window_kwargs
+                from harness.sdk import hidden_window_kwargs, python_launch
 
+                command, env = python_launch([_sys.executable, "-c", runner, str(program_path), name])
                 done = subprocess.run(
-                    [_sys.executable, "-c", runner, str(program_path), name],
+                    command,
+                    env=env,
                     input=json.dumps(
                         {
                             "event": event or {},

@@ -44,6 +44,7 @@ import time
 import traceback
 from types import SimpleNamespace
 
+from harness.interpreter import python_launch
 from harness.paths import PACKAGE, ROOT, import_roots, package_roots
 from harness.core import spans
 from harness.runtime.execution import control
@@ -333,6 +334,7 @@ class Kernel:
                                                 **hidden_window_kwargs(), **session_kwargs)
                 self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
         else:
+            command, env = python_launch(command, env)
             self.process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
                 cwd=cwd, env=env, bufsize=0, **hidden_window_kwargs(), **session_kwargs,

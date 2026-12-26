@@ -131,12 +131,13 @@ class SpaceEnvironment:
         command = [python or sys.executable, "-m", "harness.space.translate", "--worker", endpoint,
                    "--listen", "ws://127.0.0.1:0", "--startup-from-stdin"]
         from harness.core.procs import ProcessTree, hidden_window_kwargs
+        from harness.interpreter import python_launch
         from harness.paths import python_path
 
         # The worker's Python imports the core (and its SDK) as a worker does (paths.import_roots).
-        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 env={**os.environ, "PYTHONIOENCODING": "utf-8",
-                                      "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))},
+        command, env = python_launch(command, {**os.environ, "PYTHONIOENCODING": "utf-8",
+                                               "PYTHONPATH": python_path(os.environ.get("PYTHONPATH"))})
+        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                  start_new_session=os.name != "nt", **hidden_window_kwargs())
         child_tree = None
         startup = {"owner": key.identity, "tokens": {kernel_token: "kernel"}, "timeout": timeout,
