@@ -53,6 +53,8 @@ class ChatReply:
     tool_calls: list[dict] = field(default_factory=list)
     # What the provider attached to the reply (the pages a web search cited: url_citation).
     annotations: list = field(default_factory=list)
+    # What it gave that is neither text nor a call, by its type, such as "image".
+    other: list[str] = field(default_factory=list)
 
 
 # The keys of a model role (configs/models/<name>.toml: [main], [vlm], [pointer],
@@ -80,7 +82,8 @@ MODEL_KEYS = {
     "retries": "retries of a failed request (default 4)",
     "retry_seconds": "keep retrying transient failures until this long after the request started",
     "extra_body": "extra request fields for OpenAI-compatible servers (e.g. max_image_side)",
-    "images": "false for a model that reads no images: none is sent to it (default: it reads them)",
+    "images": "whether the model reads images, as the model list says it: with false none is sent to it (default: nothing says it, and it is taken to read them; "
+              "an agent's world sends it some only with true)",
     "prices": "{input, output}: US dollars per million tokens, for a provider that reports no cost; a spending "
               "account estimates a call's cost from them (spending.py)",
     "context_window": "maximum context window in tokens (from the provider catalog or model config), used for "
@@ -213,6 +216,8 @@ def chat_part(part):
         return {"type": "text", "text": part["text"]}
     if part["type"] == "input_image":
         return {"type": "image_url", "image_url": {"url": part["image_url"]}}
+    if part["type"] == "input_file":
+        return {"type": "file", "file": {"filename": part["filename"], "file_data": part["file_data"]}}
     raise ValueError(f"Unsupported content part: {part['type']}")
 
 
@@ -394,6 +399,7 @@ class ChatModel:
             if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and int(raw_win) > 0
             else None
         )
+        self.images = config.get("images")  # None: nothing says it
         self.url = endpoint_url(self.provider, self.base_url)
         hostname = (urlsplit(self.url).hostname or "").lower()
         # Separate provider identity / endpoint characteristics from wire protocol internally.
@@ -447,6 +453,11 @@ class ChatModel:
         self._api_key = os.environ.get(key_env) if key_env else None
         if self.provider == "openrouter" and not self._api_key:
             raise ValueError(f"Set {key_env} before selecting the openrouter backend")
+
+    @property
+    def takes_files(self) -> bool:
+        """Whether the interface that is asked has a part for a file (`input_file`): that of OpenAI has, and of those that are like it it is not known."""
+        return self._is_official_openai
 
     @property
     def uses_native_tools(self) -> bool:
@@ -869,6 +880,9 @@ class ChatModel:
                 reasoning_details=reasoning_details,
                 tool_calls=structured_calls,
                 annotations=list(message.get("annotations") or ()),
+                other=[*("image" for _ in message.get("images") or ()), *(["audio"] if message.get("audio") else []),
+                       *(str(part.get("type")) for part in (raw_content if isinstance(raw_content, list) else ())
+                         if isinstance(part, dict) and part.get("type") not in ("text", "output_text", None))],
                 usage={"input_tokens": usage.get("prompt_tokens", 0),
                        "output_tokens": usage.get("completion_tokens", 0),
                        "cost_usd": usage.get("cost"),
@@ -980,6 +994,8 @@ def _responses_user_parts(content):
             if part.get("detail"):
                 img["detail"] = part["detail"]
             parts.append(img)
+        elif ptype == "input_file":
+            parts.append({name: part[name] for name in ("type", "filename", "file_data")})
         elif ptype == "image_url":
             raw_img = part.get("image_url")
             url = raw_img.get("url") if isinstance(raw_img, dict) else raw_img
@@ -1063,6 +1079,7 @@ def _normalize_responses_reply(
     reasoning_items: list[dict] = []
     raw_function_calls: list[dict] = []
     annotations: list[dict] = []
+    other: list[str] = []
 
     for item in body.get("output") or ():
         if not isinstance(item, dict):
@@ -1102,6 +1119,8 @@ def _normalize_responses_reply(
                     text_parts.append(part)
         elif itype == "function_call":
             raw_function_calls.append(item)
+        elif itype:
+            other.append(str(itype))
 
     if not text_parts and isinstance(body.get("output_text"), str) and body["output_text"]:
         text_parts.append(body["output_text"])
@@ -1164,6 +1183,7 @@ def _normalize_responses_reply(
         reasoning_details=reasoning_items or None,
         tool_calls=structured_calls,
         annotations=annotations,
+        other=other,
         usage=usage_dict,
         response_id=body.get("id"),
         seconds=time.perf_counter() - started,
@@ -1326,6 +1346,7 @@ def _read_sse(lines, on_text=None):
     content, reasoning = [], []
     reasoning_details: list[dict] = []
     annotations: list = []
+    images, audio = [], False
     finish = None
     # Native tool calls, by slot index: id, type, name and streamed argument fragments.
     tools: dict[int, dict] = {}
@@ -1403,6 +1424,8 @@ def _read_sse(lines, on_text=None):
             content.append(text_piece)
             reasoning.append(reason_piece)
             _merge_reasoning_details(reasoning_details, delta.get("reasoning_details"))
+            images.extend(delta.get("images") or ())
+            audio = audio or bool(delta.get("audio"))
             for ann_source in (delta.get("annotations"), choice.get("annotations")):
                 if isinstance(ann_source, list):
                     annotations.extend(ann_source)
@@ -1447,6 +1470,7 @@ def _read_sse(lines, on_text=None):
                                      **({"reasoning": "".join(reasoning)} if any(reasoning) else {}),
                                      **({"reasoning_details": reasoning_details} if reasoning_details else {}),
                                      **({"annotations": annotations} if annotations else {}),
+                                     **({"images": images} if images else {}), **({"audio": True} if audio else {}),
                                      **({"tool_calls": [tools[index] for index in sorted(tools)]}
                                         if tools else {})},
                          "finish_reason": finish}]}

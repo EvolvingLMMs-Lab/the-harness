@@ -418,8 +418,9 @@ class AgentChat:
             except Exception as error:
                 raise Problem(f"failed to upload attachment {path.name}: {error}",
                               "try sending again", code="attachment_upload") from None
-            uploaded.append(kept["id"])
-        answer = self.client.post("say", {**self.at, "text": text, **({"files": uploaded} if uploaded else {})})
+            uploaded.append({"type": "resource_link", "uri": kept["uri"], "name": kept["name"]})
+        said = [{"type": "text", "text": text}] if text.strip() else []
+        answer = self.client.post("say", {**self.at, "content": [*said, *uploaded]})
         self.nudge()
         return answer
 

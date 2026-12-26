@@ -396,7 +396,7 @@ class MessageTests(WorkspaceCase):
         path = self.connect(self.folder())["workspace"]
         self.call(self.ada, CHAT, "send", participant=on_host("bo"), content={"text": "hi", "about": path})
         self.assertTrue(until(lambda: self.names(self.bo, f"{CHAT}")))
-        self.assertEqual(self.content(self.bo, f"{CHAT}/harness:ada/1")["content"], {"text": "hi"})
+        self.assertEqual(self.content(self.bo, f"{CHAT}/harness:ada/1")["content"], {"blocks": [{"type": "text", "text": "hi"}]})
         self.assertEqual(self.content(self.ada, f"{CHAT}/harness:bo/1")["content"]["about"], path)
 
     def test_a_linked_object_that_cannot_be_read_keeps_nobody_from_being_woken(self):

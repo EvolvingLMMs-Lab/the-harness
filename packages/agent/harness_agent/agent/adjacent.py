@@ -10,11 +10,13 @@ LISTED = 50  # objects at once, if the caller does not say
 LISTED_AT_MOST = 200
 
 
-def programs_of(me: Any, path: str, said: set[str]) -> dict[str, str | None]:
+def programs_of(me: Any, path: str, said: set[str], only: tuple[str, ...] = ()) -> dict[str, str | None]:
     """The programs of the object at a path, each as `name(argument, argument?)`, `?` after one that can be left out, and a line on each
-    argument; None if nothing says what it takes. What is in `said` was said of a program before and is not said again."""
+    argument; None if nothing says what it takes. What is in `said` was said of a program before and is not said again. `only`: those with these names."""
     programs: dict[str, str | None] = {}
     for program, given in me.programs(path, parameters=True).items():
+        if only and program not in only:
+            continue
         if given is None:
             programs[program] = None
             continue

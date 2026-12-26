@@ -22,6 +22,7 @@ from harness_agent.agent.records import did
 from harness_agent.agent.wake import DONE
 from harness_agent.app import COMPONENTS, exchanged
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldStore
+from said import said, words
 from test_world_agent_tick import ADA, FIRST, PROBE, happens, leaf
 from test_world_agent_wake import BOB, WakeCase, call, calls_in, cause_in, one_after_another, part
 
@@ -115,7 +116,7 @@ class ContextCase(WakeCase):
 class EventTests(ContextCase):
     def test_a_message_is_there_with_all_that_the_app_gave(self):
         given = self.says("the red umbrella")
-        self.assertEqual(read_in(given)["content"], {"text": "the red umbrella"})
+        self.assertEqual(read_in(given)["content"], said("the red umbrella"))
         self.assertIn('What the App gave of this event:\n{"kind": "message", "object": "/App/chat/test:ada/1", "participant": {"platform": "test", "account": "ada"}, "component": "chat"}', cause_in(given))
         self.assertIn("Its current location is " + self.AT, given[0]["text"])
 
@@ -143,7 +144,7 @@ class EventTests(ContextCase):
     def test_a_message_that_was_sent_is_there_with_its_state(self):
         self.clock_event(call("/App/chat", "send", participant=ADA, content={"text": "from the Agent"}))
         found = read_in(self.enters("chat", "sent", object=f"{CHAT}/1"))
-        self.assertEqual((found["content"]["text"], found["state"]), ("from the Agent", "sent"))
+        self.assertEqual((words(found["content"]), found["state"]), ("from the Agent", "sent"))
 
     def test_an_object_that_does_not_give_anything_keeps_nobody_from_waking(self):
         programs = {"fails": "def run(me, a):\n    raise ValueError('no')", "changes": "def run(me, a):\n    me.change({})\n    return 'it'",
@@ -224,7 +225,7 @@ class ProgramTests(ContextCase):
 class ContainerTests(ContextCase):
     def conversation(self, given):
         text = part(given, f"What the program `read` of {CHAT} gives")
-        return [one["content"]["text"] for one in json.loads(text.split("\n", 1)[1])["messages"]] if text else None
+        return [words(one["content"]) for one in json.loads(text.split("\n", 1)[1])["messages"]] if text else None
 
     def test_the_messages_before(self):
         for number in (1, 2):
@@ -394,7 +395,7 @@ class RelatedTests(ContextCase):
                             self.w._remove(self.w.resolve(f"{at}/{name}"))
                 given = self.in_group("which door is it", who)
                 [found] = [one for one in records_in(given) if one["record"] == record]
-                self.assertEqual(found["came"][0]["read"]["content"], {"text": "the blue door is mine"})
+                self.assertEqual(found["came"][0]["read"]["content"], said("the blue door is mine"))
                 self.assertEqual((found["participant"], found["result"]["participants"]), (who, [who]))
                 self.assertNotIn("blue door", part(given, "What the program `read`"))
 
@@ -493,7 +494,7 @@ class RelatedTests(ContextCase):
         release.set()
         self.assertTrue(before.wait(wake, 20))
         kept = self.content(wake.record)
-        self.assertEqual((kept["result"]["ended"], kept["came"][0]["read"]["content"]["text"]), ("interrupted", "the blue door is mine"))
+        self.assertEqual((kept["result"]["ended"], words(kept["came"][0]["read"]["content"])), ("interrupted", "the blue door is mine"))
         self.assertEqual((kept["came"][0]["event"]["kind"], len(kept["came"])), ("message", 1))
         self.assertNotIn("blue door", str(self.content("/Agent/blackboard")))
 
@@ -508,7 +509,7 @@ class RelatedTests(ContextCase):
             self.says("x" * 1500)
         came = self.content(self.ended[-1].record)["came"]
         self.assertEqual([one["object"] for one in came], [f"{CHAT}/1", CHAT])
-        self.assertEqual((came[0]["read"]["content"]["text"], came[1]["read"]["messages"][0]["content"]["text"]), ("x" * 1500,) * 2)
+        self.assertEqual((words(came[0]["read"]["content"]), words(came[1]["read"]["messages"][0]["content"])), ("x" * 1500,) * 2)
 
     def test_the_records_of_an_earlier_world(self):
         self.says("one", ADA, call("/App/chat", "send", participant=BOB, content={"text": "to Bob"}), call("/Agent/memory", "create", text="a note"))

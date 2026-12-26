@@ -6,6 +6,11 @@ what it wrote if it is one of `ORDER`. And
 each call the model asks for is written there with what came of it, `{"from": "call", "path", "program", "arguments", "result"}`, or in
 place of the result `"failed"`, the reason why there is none.
 
+What the model is given for an entry are content blocks (`blocks_of`, `harness_agent.world.blocks`): `text`, `result` and `failed` are one block of text each, and in the field
+`content` is a list of blocks. So what a node read or a call returned that is an image, a document or other bytes is in the context itself, as it was then: whoever gives
+the context to the model reads no object. A result that is nothing but such blocks has no `result`; in another one there is in the place of each which one it is.
+A content that the model does not take is replaced by one that it does before it is given to it (`fitting`).
+
 Of a wake in which something the model put out was received the number is also in the field `answered`, until the context is dropped. So is that of one
 whose model has not begun yet in `queued`, until it begins. And what the model has done in it by tools of its own, as an external agent does, is in the field
 `own_tools`, by the number: that is no part of the context, and is there for the record of the wake.
@@ -35,10 +40,11 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
+from harness_agent.world import blocks
 from harness_agent.agent import adjacent, behavior_tree, blackboard, memory, situation
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.nodes import PARALLEL, TICK, WAKE, only_writes, way_to_the_rest
-from harness_agent.agent.wake import shown
+from harness_agent.app import attachments
 from harness_agent.app.component import takes
 
 CONTEXTS = "contexts"
@@ -86,9 +92,43 @@ def written_by_node(text: str, kind: str | None = None) -> dict[str, Any]:
     return {"from": "node", "text": text} | ({} if kind is None else {"kind": kind})
 
 
+def contents_by_node(content: list[dict[str, Any]]) -> dict[str, Any]:
+    """The entry for contents that a node read."""
+    return {"from": "node", "content": [_shortened(block) for block in content], "kind": CAME_KIND}
+
+
 def of_call(call: dict[str, Any], **outcome: Any) -> dict[str, Any]:
     """The entry for a call with its `result` or why it `failed`. If that is too long as text, it is the beginning of that text."""
     return {"from": "call"} | call | {name: _cut(value) for name, value in outcome.items()}
+
+
+def of_result(call: dict[str, Any], result: Any, path: str) -> dict[str, Any]:
+    """The entry for a call of a program of the object at a path, with what it returned."""
+    value, content = blocks.taken_apart(result, path)
+    entry = {"from": "call"} | call if content and value is None else of_call(call, result=value)
+    return entry | {"content": [_shortened(block) for block in content]} if content else entry
+
+
+def blocks_of(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the model is given for an entry, but which call it was."""
+    if entry["from"] == "node":
+        said = [blocks.text(entry["text"])] if "text" in entry else []
+    else:
+        said = [blocks.text(came_of(entry))] if "result" in entry or "failed" in entry else []
+    return said + entry.get("content", [])
+
+
+def for_record(entry: dict[str, Any]) -> dict[str, Any]:
+    """An entry as it is recorded: of a content that is no text only where it is, and its digest."""
+    return entry | {"content": [blocks.in_short(block, str(entry.get("path") or "")) for block in entry["content"]]} if "content" in entry else entry
+
+
+def _shortened(block: dict[str, Any]) -> dict[str, Any]:
+    """A text that is too long is cut as that of a call is."""
+    if (said := blocks.said_in(block)) is None or len(said) <= LONGEST:
+        return block
+    cut = said[:LONGEST - 40] + f"... [{len(said)} characters]"
+    return block | ({"text": cut} if block["type"] == "text" else {"resource": block["resource"] | {"text": cut}})
 
 
 # Characters of what one call came to, as the text of `came_of`. CHOICE, REPLACEABLE: it is as much as the bridge to the external agents
@@ -168,7 +208,7 @@ class _Page:
     """What one call of a program writes, and what is kept of that for the rest of the tick (`TICKS`). All of it is written at the end, by one change of the content."""
 
     def __init__(self, me: Any) -> None:
-        self.me, self.number, self.texts = me, only_in(me, me.id(), TICK), []
+        self.me, self.number, self.texts, self.contents = me, only_in(me, me.id(), TICK), [], []
         self.kept = dict(me.content().get(TICKS, {}).get(str(self.number), {}))
 
     def write(self, kind: str | None, text: str) -> None:
@@ -179,6 +219,8 @@ class _Page:
         content = of_tick(self.me.content(), self.number, **self.kept)
         for kind, text in self.texts:
             content = add(content, self.number, written_by_node(text, kind))
+        if self.contents:  # of what the last text is about
+            content = add(content, self.number, contents_by_node(self.contents))
         self.me.change(content)
         return "\n".join(text for _, text in self.texts)
 
@@ -242,9 +284,17 @@ def _write_programs(me: Any, arguments: dict[str, Any]) -> str:
     own = me.path()
     around, _ = adjacent.there(me, me.location())
     around = [f"{me.location().rstrip('/')}/{name}" for name in around]
-    _programs(page, [*about, *(f"{own}/{name}" for name in (behavior_tree.NAME, blackboard.NAME, memory.NAME)), *around,
+    _programs(page, [*about, *_to_put_away(me, [one["object"] for one in _came(me)] if about else []), *(f"{own}/{name}" for name in (behavior_tree.NAME, blackboard.NAME, memory.NAME)), *around,
                      *(f"{path}/{name}" for path in around for name in adjacent.there(me, path)[0])])
     return page.written()
+
+
+CREATE = "create"  # the program of the Agent by which it makes a file in its work directory
+
+
+def _to_put_away(me: Any, objects: Iterable[str | None]) -> list[str]:
+    """The Agent, with its program `CREATE` alone, if one of these objects has attachments: with that it can have the content of one in a file."""
+    return [f"{me.path()} {CREATE}"] if any(one is not None and me.path(one) is not None and attachments.there(me, one) for one in objects) else []
 
 
 def _outwards(path: str | None) -> list[str]:
@@ -257,8 +307,12 @@ def _outwards(path: str | None) -> list[str]:
 
 
 def _programs(page: _Page, paths: Iterable[str]) -> None:
-    before, said = page.kept.get("programs", []), _Said(page.kept.get("said", ()))
-    programs = {path: adjacent.programs_of(page.me, path, said) for path in dict.fromkeys(paths) if path not in before and page.me.path(path) is not None}
+    before, said, own, paths = page.kept.get("programs", []), _Said(page.kept.get("said", ())), page.me.path(), list(dict.fromkeys(paths))
+    programs = {}
+    for path in paths:
+        path, _, only = path.partition(" ") if path == f"{own} {CREATE}" else (path, "", "")
+        if path not in before and page.me.path(path) is not None and not (only and own in paths):  # else all of its programs are written
+            programs[path] = adjacent.programs_of(page.me, path, said, (only,) if only else ())
     if programs:
         page.write(PROGRAMS_KIND, PROGRAMS_THERE.format(programs=_cut("\n".join(f"{_json(path)}: {_json(has)}" for path, has in programs.items()))))
         page.kept |= {"programs": [*before, *programs], "said": sorted(said)}
@@ -303,7 +357,9 @@ def _is_written(page: _Page, path: str) -> bool:
 
 def _read(page: _Page, path: str, found: Any, whole: bool = True) -> str:
     """What the program `read` of an object gave, as text. That it was written is kept for the rest of the tick."""
-    kept, before = _cut(shown(found)), page.kept.get("read", {})
+    value, content = blocks.taken_apart(found, path)
+    page.contents += content
+    kept, before = _cut(value), page.kept.get("read", {})
     instructed, all_of_it = before.get(path, (False, False))
     page.kept["read"] = before | {path: [instructed or isinstance(kept, dict) and bool(kept.get("instructions")), all_of_it or whole]}
     return _json(kept)
@@ -416,7 +472,7 @@ def _write_came(me: Any, arguments: dict[str, Any]) -> str:
         raise ValueError("what came is named by `what` and `object` or `in`")
     page = _Page(me)
     came = situation.found({"items": _came(me)}, arguments["what"], arguments.get("object"), arguments.get("in"))
-    _programs(page, [path for one in came for path in _outwards(one["object"])])
+    _programs(page, [*(path for one in came for path in _outwards(one["object"])), *_to_put_away(me, [one["object"] for one in came])])
     page.write(CONTAINER_KIND, "\n".join(_containers(page, came)))
     page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, came)))
     return page.written()
@@ -441,15 +497,33 @@ def _what_came(page: _Page, item: dict[str, Any]) -> str:
     if object is not None and (path := me.path(object)) is not None:
         asked = event.get("read", {})
         if (found := me.reads(path, "read", asked)) is not None:
-            came["read"] = shown(found)
+            value, content = blocks.taken_apart(found, path)
+            came |= ({} if value is None and content else {"read": value}) | ({"content": [blocks.in_short(one, path) for one in content]} if content else {})
             if asked or not _is_written(page, path):
                 texts.append(READ.format(path=path, asked=f" with {_json(asked)}" if asked else "", found=_read(page, path, found, whole=not asked)))
+                if inside := _contained(page, path, found):
+                    came["content"] = [*came.get("content", ()), *(blocks.in_short(one) for one in inside)]
         texts += _instructions(page, object)
     if len(came) > 1:
         each = {one["object"]: one for one in page.kept.get("came", [])}
         each[object] = each.get(object, {}) | came
         page.kept["came"] = list(each.values())
     return "\n".join(texts)
+
+
+def _contained(page: _Page, path: str, found: Any) -> list[dict[str, Any]]:
+    """Read each object to which what an object gave has a `resource_link`, and which that object itself contains, once and in the order of these, as a message contains its
+    attachments. What they give is written after that. One that gives nothing leaves only the link. Gives the contents."""
+    contents = []
+    for link in blocks.links_in(found):
+        there, before = page.me.path(link["uri"]) if link["uri"].startswith("/") else None, page.kept.get("read", {})
+        if there is None or situation.container(there) != path or there in before or (given := page.me.reads(there, "read")) is None:
+            continue
+        value, content = blocks.taken_apart(given, there)
+        page.contents += [blocks.text(READ.format(path=there, asked="", found="" if value is None else _json(_cut(value))).rstrip()), *content]
+        page.kept["read"] = before | {there: [False, True]}
+        contents += content
+    return contents
 
 
 def _about(cause: dict[str, Any]) -> str:

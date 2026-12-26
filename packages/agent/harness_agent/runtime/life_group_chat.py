@@ -23,6 +23,7 @@ from harness_agent.app import APP, SENT, exchanged
 from harness_agent.app.chat import MESSAGE
 from harness_agent.app.group_chat import EARLIER, JOINED, LEAVING, NAME, NOT_JOINED, group_name
 from harness_agent.places.commons import DEFAULT_ROOM
+from harness_agent.runtime import contents
 from harness_agent.runtime.world_exchange import PLATFORM, USER
 from harness_agent.runtime.world_outside import Held, NotDone, Request
 from harness_agent.world import WorldError
@@ -195,7 +196,7 @@ class LifeGroupChat:
 
     def _post(self, request: Request) -> dict[str, Any]:
         space, slug = self._platform(request)
-        me, message = self._life.identity, request.content["message"]
+        me, message = self._life.identity, contents.only_text(self._life, request.content["message"], "a group here")
         presence = getattr(self._life.places.get(COMMONS), "presence", None)
         return space.post_message(slug, message["text"], sender_id=me.id, sender_name=me.name, source=f"presence/{presence}" if presence else None,
                                   reply_to=message.get("reply_to"), idempotency_key=_key(request.id, request.value),

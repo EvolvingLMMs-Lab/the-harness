@@ -37,6 +37,7 @@ class ObjectStore(WorldStore):
     def __init__(self, file: Path | str, natives: Mapping[str, Native] | None = None) -> None:
         Path(file).parent.mkdir(parents=True, exist_ok=True)
         super().__init__(file)
+        self._add_place_apart()  # an earlier version made the file without
         self._file = str(file)
         self._natives = dict(natives or {})
         self._number: int | None = None  # of the change under way
@@ -132,7 +133,8 @@ class ObjectStore(WorldStore):
         try:
             if self.changes() >= int(notes.name):  # only the notes were left
                 return
-            steps = {"create": self._insert, "change": super().change, "remove": super().remove, "note earlier": self._note_earlier,
+            # "create" and "change" with a whole content are of an earlier version.
+            steps = {"create": self._insert, "change": super().change, "create stored": self._insert_stored, "change stored": self._change_stored, "remove": super().remove, "note earlier": self._note_earlier,
                      "give no key up to": super()._give_no_key_up_to}
             for line in notes.read_text(encoding="utf-8").splitlines():
                 step, *given = json.loads(line)
@@ -163,14 +165,14 @@ class ObjectStore(WorldStore):
         if self._last_earlier() is None:
             self._note_earlier()
             self._note("note earlier")
-        content = with_permissions(content)
-        made = self._insert(key, name, content)
-        self._note("create", key, name, content)
+        content, texts = self._as_stored(with_permissions(content))
+        made = self._insert_stored(key, name, content, texts)
+        self._note("create stored", key, name, content, texts)
         return made
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
-        super().change(key, content)
-        self._note("change", key, dict(content))
+        content, texts = self._as_stored(content)
+        self._note("change stored", key, content, self._change_stored(key, content, texts))
 
     def remove(self, key: str) -> None:
         super().remove(key)

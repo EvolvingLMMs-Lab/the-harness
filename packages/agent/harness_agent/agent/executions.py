@@ -40,13 +40,13 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.agent import behavior_tree, blackboard, context, growth, memory, nodes, situation
+from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.initial import BROUGHT, VERSION
 from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
 from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, Tree, handled_in, handler, read_tree, signals_asked_for, walk
-from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given, shown
+from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given
 from harness_agent.app.consent import ASK, ASK_NO_MORE, CANCELLED, WAITING
 from harness_agent.app.terminal import NOTE, OF_A_WAKE, PATH as TERMINAL
 from harness_agent.world import Call, Event, ModelExecution, NoSuchObject, Refused, UnfinishedExecution, World, WorldError
@@ -575,7 +575,8 @@ class AgentExecutions:
                 if why := wake.to_stop():
                     return (STOPPED if wake.begun else NOT_BEGUN), why
                 try:
-                    reply = self._ask(wake.execution.content()[CONTEXTS][str(wake.execution.number)], on_begin=on_begin, call=call)
+                    entries = wake.execution.content()[CONTEXTS][str(wake.execution.number)]
+                    reply = self._ask(fitting.Given(entries, functools.partial(self._fitted, wake)), on_begin=on_begin, call=call)
                 except BaseException as err:  # an execution that is stopped raises what is no `Exception`
                     if getattr(err, "model_answered", False):
                         self._answered(wake)
@@ -584,7 +585,7 @@ class AgentExecutions:
                     return (FAILED if wake.begun else NOT_BEGUN), f"{type(err).__name__}: {err}"
                 if begun:
                     self._answered(wake)
-                    wake.said = wake.said or bool(reply.text.strip())
+                    wake.said = wake.said or bool(reply.text.strip()) or reply.other
                 if self._closed:
                     return INTERRUPTED, None
                 if not begun:
@@ -598,6 +599,27 @@ class AgentExecutions:
         finally:
             with wake.calling:  # one that is being made is brought to its end
                 wake.over = True
+
+    def _to_give_up(self, wake: Wake) -> Any:
+        return self._closed or wake.to_stop()
+
+    def _fitted(self, wake: Wake, takes: fitting.Takes, results: fitting.Takes | None = None) -> list[dict[str, Any]]:
+        """Have each content in the context of a wake be one that the model takes, and give the context. What its calls return is fitted when it is written there."""
+        number = str(wake.execution.number)
+        entries = wake.execution.content()[CONTEXTS][number]
+        wake.takes = results or fitting.Takes(takes.block, None, takes.file)
+        takes, read = fitting.room_for_contents(takes, [context.blocks_of(entry) for entry in entries]), {}
+        fitted = []
+        for entry in entries:
+            if "content" in entry:
+                content, found = fitting.fit(entry["content"], takes, str(entry.get("path") or ""), context.LONGEST, lambda: self._to_give_up(wake))
+                entry, read = entry | {"content": content}, read | found
+            fitted.append(entry)
+        if fitted != entries:
+            wake.execution.revise(lambda content: content | {CONTEXTS: content[CONTEXTS] | {number: fitted}})
+        if read:
+            wake.execution.call(".", CONCLUDE, {"record": wake.record, "read": read})
+        return fitted
 
     @staticmethod
     def _answered(wake: Wake) -> None:
@@ -620,28 +642,31 @@ class AgentExecutions:
             path = _whole_path(wake.execution, asked["path"])  # before the call: it can move the Agent
             entry = context.of_call(asked, failed=str(call["failed"])) if "failed" in call else self._call_for_model(wake, asked)
             number = wake.execution.number
+            if "content" in entry and wake.takes is not None:
+                room = fitting.room_for_contents(wake.takes, [context.blocks_of(entry)])
+                entry |= {"content": fitting.fit(entry["content"], room, path or "", context.LONGEST, lambda: self._to_give_up(wake))[0]}
             try:
                 wake.execution.revise(lambda content: context.add(content, number, entry))
             except WorldError as err:  # it is more than a content can hold
                 entry = context.of_call({name: asked[name] for name in ("path", "program")} | {"arguments": {}}, failed=f"it was called, but: {err}")
                 wake.execution.revise(lambda content: context.add(content, number, entry))
             wake.calls.append(entry)
-            wake.made.append({name: value for name, value in entry.items() if name != "from"} | {"path": path})
+            wake.made.append({name: value for name, value in context.for_record(entry).items() if name != "from"} | {"path": path})
             return entry
 
-    @staticmethod
-    def _call_for_model(wake: Wake, asked: dict[str, Any]) -> dict[str, Any]:
-        """Call what the model asks for. Gives the entry of the context."""
+    def _call_for_model(self, wake: Wake, asked: dict[str, Any]) -> dict[str, Any]:
+        """Call what the model asks for. If the execution of that goes on it is waited for, so that the model has what it comes to. Gives the entry of the context."""
         try:
             path = _from_here(wake.execution, asked["path"])
             if asked["program"] in nodes.STEPS and wake.execution.id(path) == wake.execution.object.id:
                 raise Refused(f"{asked['program']!r} of the Agent is called by no model")
             if asked["program"] in OF_A_WAKE and _is_terminal(wake.execution, path):
                 raise Refused(f"{asked['program']!r} of {path!r} is called by no model")
-            result = wake.execution.call(path, asked["program"], given(asked["arguments"]))
+            whole = _whole_path(wake.execution, path)  # before the call: it can remove the object
+            result = wake.execution.call_to_its_end(path, asked["program"], given(asked["arguments"]), stopped=lambda: self._to_give_up(wake))
         except WorldError as err:
             return context.of_call(asked, failed=str(err))
-        return context.of_call(asked, result=shown(result))
+        return context.of_result(asked, result, whole)
 
     @staticmethod
     def _calls(execution: UnfinishedExecution, after: int | None = None) -> list[dict[str, Any]]:
@@ -837,11 +862,11 @@ def _left_wake(execution: UnfinishedExecution) -> Wake:
     made = [one for one in world.executions(execution.number) if isinstance(one.cause, Call) and one.cause.number == execution.number]
     for entry in wake.calls:
         path = entry["path"]
-        if "result" in entry:
+        if "failed" not in entry:
             while made and made[0].program != entry["program"]:
                 made.pop(0)
             path = made.pop(0).path if made else path
-        wake.made.append({name: value for name, value in entry.items() if name != "from"} | {"path": path})
+        wake.made.append({name: value for name, value in context.for_record(entry).items() if name != "from"} | {"path": path})
     for entry in own.get(OWN_TOOLS, {}).get(str(execution.number), []):
         _made_by_own_tool(wake, entry)
     return wake

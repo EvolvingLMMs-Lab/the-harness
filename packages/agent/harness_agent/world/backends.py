@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -24,6 +25,8 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
+
+from harness_agent.world import blocks
 
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
@@ -59,6 +62,9 @@ class OtherFormat(WorldError):
 # A program that comes with the storage of an object: called with what a program can do (`programs.Own`)
 # and the arguments. The other form is text: Python source that defines `run(me, arguments)`.
 Native = Callable[[Any, dict[str, Any]], Any]
+
+
+READ_AS_TEXT = "read_as_text"  # the name of the program `read_as_text` of every object whose content is a file
 
 
 # What a program takes: for each of its arguments by name, `{"required": true or false, "about": text}`. A native program
@@ -246,6 +252,10 @@ class WorldStore:
     A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
     that is rolled back: hence a rollback journal, not a write-ahead log.
 
+    A text in a content that is longer than `APART` is kept by itself, in `apart`, with the object it is of, and in the content its digest is in its
+    place. Whoever reads the content or writes it finds no difference. A change that leaves such a text in the content does not write it again, and one
+    that leaves it out removes it.
+
     A container is a foreign key given at creation to an object that already exists and never changed
     after, so an object cannot contain itself through others or lack its container.
 
@@ -256,14 +266,17 @@ class WorldStore:
 
     top = "0"
     shared = False
-    FORMAT = 10
-    UPGRADED = (7, 8, 9)  # the formats that `add_signals`, `add_times` and `add_permissions` make the present one of
+    FORMAT = 11
+    UPGRADED = (7, 8, 9, 10)  # the formats that `add_signals`, `add_times`, `add_permissions` and `add_apart` make the present one of
     PAGE = 256
+    APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
+    PLACE = "$apart"  # the field that is in place of a text, with its digest
     FEW = 32  # the signals that are read at once
 
     def __init__(self, file: Path | str) -> None:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(file), timeout=10.0, check_same_thread=False, isolation_level=None)
+        self._texts: dict[tuple[int, str], str] = {}  # those that are kept apart and were read or written since the file was opened
         try:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=DELETE")
@@ -332,6 +345,7 @@ class WorldStore:
         self.add_signals()
         self.note_storage("")
         self.add_permissions()
+        self.add_apart()
 
     # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
     # are the objects of shared storages whose strength was computed. Those that are `noticed` the world knows to be there: the ones it created,
@@ -380,7 +394,16 @@ class WorldStore:
         No earlier version opens the file from then on, so none creates such an object any more."""
         self._note_earlier()
         self._db.execute("ALTER TABLE executions ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
+
+    def add_apart(self) -> None:
+        """Add to a file of format 10 the place for long texts. An earlier version would take a digest for what the content is, and does not open the file."""
+        self._add_place_apart()
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+
+    def _add_place_apart(self) -> None:
+        """`value` is JSON, as all text here that can be any."""
+        self._db.execute("CREATE TABLE IF NOT EXISTS apart (object INTEGER NOT NULL REFERENCES objects (id) ON DELETE CASCADE, digest TEXT NOT NULL, "
+                         "value TEXT NOT NULL, PRIMARY KEY (object, digest))")
 
     def _note_earlier(self) -> None:
         self._db.execute("CREATE TABLE earlier (last INTEGER NOT NULL)")
@@ -590,6 +613,7 @@ class WorldStore:
         self._db.execute("SAVEPOINT call")  # those inside one another can have one name: the last is meant
 
     def rollback_to(self, savepoint: Any) -> None:
+        self._texts.clear()
         last = self._last_key()
         self._db.execute("ROLLBACK TO call")
         self._db.execute("RELEASE call")
@@ -745,11 +769,75 @@ class WorldStore:
                 return
             last = page[-1][0]
 
-    def content(self, key: str) -> dict[str, Any]:
+    def _kept(self, key: str) -> tuple[dict[str, Any], bool]:
+        """A content as it is stored, and whether a text of it is kept apart."""
         row = self._row("SELECT content FROM objects WHERE id = ?", int(key))
         if row is None:
             raise NoSuchObject("the object is gone")
-        return json.loads(row[0])
+        return json.loads(row[0]), self.PLACE in row[0]
+
+    def content(self, key: str) -> dict[str, Any]:
+        with self._lock:
+            kept, apart = self._kept(key)
+            return self._whole(int(key), kept) if apart else kept
+
+    def _whole(self, key: int, value: Any) -> Any:
+        """A value of a content with the texts that are kept apart."""
+        if isinstance(value, list):
+            return [self._whole(key, item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if set(value) == {self.PLACE}:
+            name = key, value[self.PLACE]
+            if name not in self._texts:
+                self._texts[name] = json.loads(self._row("SELECT value FROM apart WHERE object = ? AND digest = ?", *name)[0])
+            return self._texts[name]
+        return {name.replace("$$", "$", 1) if name.lstrip("$") == "apart" else name: self._whole(key, item) for name, item in value.items()}
+
+    def _parted(self, value: Any, apart: dict[str, str]) -> Any:
+        """A value of a content as it is stored. The long texts of it are added to `apart`, by their digests."""
+        if isinstance(value, str):
+            if len(value) <= self.APART:
+                return value
+            digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+            apart[digest] = value
+            return {self.PLACE: digest}
+        if isinstance(value, list):
+            return [self._parted(item, apart) for item in value]
+        if isinstance(value, dict):
+            return {f"${name}" if isinstance(name, str) and name.startswith("$") and name.lstrip("$") == "apart" else name: self._parted(item, apart)
+                    for name, item in value.items()}
+        return value
+
+    def _as_stored(self, content: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        """A content as it is stored, and the texts of it that are kept apart, by their digests."""
+        apart: dict[str, str] = {}
+        try:
+            return self._parted(dict(content), apart), apart
+        except RecursionError as err:
+            raise Refused(f"the content is not JSON: {err}") from None
+
+    def _keep_apart(self, key: int, kept: Any, texts: Mapping[str, str]) -> dict[str, str]:
+        """An object has this content as it is stored from now on, so the long texts whose digests are in it and no other. `texts` has those that it did not have
+        before. Gives these, which are all that is written of them."""
+        wanted: set[str] = set()
+
+        def look(value: Any) -> None:
+            if isinstance(value, dict) and set(value) == {self.PLACE}:
+                wanted.add(value[self.PLACE])
+            elif isinstance(value, (dict, list)):
+                for item in value.values() if isinstance(value, dict) else value:
+                    look(item)
+
+        look(kept)
+        there = {digest for digest, in self._db.execute("SELECT digest FROM apart WHERE object = ?", (key,))}
+        for digest in there - wanted:
+            self._db.execute("DELETE FROM apart WHERE object = ? AND digest = ?", (key, digest))
+            self._texts.pop((key, digest), None)
+        new = {digest: texts[digest] for digest in wanted - there}
+        self._db.executemany("INSERT INTO apart VALUES (?, ?, ?)", [(key, digest, json.dumps(value)) for digest, value in new.items()])
+        self._texts |= {(key, digest): value for digest, value in new.items()}
+        return new
 
     def programs(self, key: str) -> Mapping[str, Any]:
         found = self.content(key).get("programs")
@@ -760,14 +848,14 @@ class WorldStore:
         return found if isinstance(found, dict) else {}
 
     def permissions(self, key: str) -> Any:
-        written, last = self.content(key).get("permissions"), self._last_earlier()
+        written, last = self._kept(key)[0].get("permissions"), self._last_earlier()
         return earlier_permissions(written) if last is None or int(key) <= last else written
 
     def location(self, key: str) -> str | None:
-        return self.content(key).get("location")
+        return self._kept(key)[0].get("location")
 
     def link(self, key: str) -> Any:
-        return self.content(key).get("link")
+        return self._kept(key)[0].get("link")
 
     def links(self) -> Iterator[str]:
         for id, in self._pages("SELECT id FROM objects WHERE link = 1 AND id > ? ORDER BY id LIMIT ?"):
@@ -785,7 +873,7 @@ class WorldStore:
         return [(name, json.loads(content)["link"]) for name, content in found]
 
     def waits(self, key: str) -> list[dict[str, Any]] | None:
-        return self.content(key).get("waits")
+        return self._kept(key)[0].get("waits")
 
     def waiting(self) -> Iterator[str]:
         for id, in self._pages("SELECT id FROM objects WHERE waits = 1 AND id > ? ORDER BY id LIMIT ?"):
@@ -826,6 +914,9 @@ class WorldStore:
         return self._insert(key, name, with_permissions(content))
 
     def _insert(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        return self._insert_stored(key, name, *self._as_stored(content))
+
+    def _insert_stored(self, key: str, name: str, content: Mapping[str, Any], texts: Mapping[str, str]) -> str:
         if not is_text(name):
             raise Refused(f"the name {name!r} is not valid text")
         text = self._text(content)
@@ -836,13 +927,21 @@ class WorldStore:
             if err.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                 raise Refused(f"the name {name!r} is taken") from None
             raise Refused("the container is gone") from None
+        if texts:
+            self._keep_apart(made, content, texts)
         return str(made)
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
+        self._change_stored(key, *self._as_stored(content))
+
+    def _change_stored(self, key: str, content: Mapping[str, Any], texts: Mapping[str, str]) -> dict[str, str]:
+        """The content as it is stored, and the texts it has apart, at least those that are new. Gives these."""
         self._db.execute("UPDATE objects SET content = ?, link = ?, waits = ? WHERE id = ?",
                          (self._text(content), *self._flags(content), int(key)))
+        return self._keep_apart(int(key), content, texts)
 
     def remove(self, key: str) -> None:
+        self._texts.clear()
         self._db.execute(
             """WITH RECURSIVE inside(id) AS (
                 VALUES (?) UNION ALL SELECT objects.id FROM objects JOIN inside ON objects.container = inside.id
@@ -921,11 +1020,32 @@ def _write_file(me: Any, arguments: dict[str, Any]) -> None:
 
 @takes({"name": "the name of the new file or directory"},
        {"text": "what the new file is to hold, as text, which is written in UTF-8",
-        "data": "the same as bytes; without either it is a directory"})
+        "data": "the same as bytes",
+        "object": "the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
+                  "or `object` it is a directory"})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     if unknown := arguments.keys() - _create_in_directory.parameters.keys():
         raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
-    me.create(arguments["name"], _file_content(arguments))
+    if "object" in arguments and {"text", "data"} & set(arguments):
+        raise ValueError("what a file is to hold is given as `text`, as `data` or as `object`, not as several")
+    me.create(arguments["name"], held_by(me, arguments["object"]) if "object" in arguments else _file_content(arguments))
+
+
+def held_by(me: Any, object: Any) -> dict[str, Any]:
+    """The content of a file that is to hold what the object at a path gives by its program `read`. Whoever called this has to be allowed to read that itself."""
+    path = me.path(object) if isinstance(object, str) and object else None
+    if path in (None, "/"):
+        raise ValueError(f"there is no object {object!r}")
+    if not me.lets(path, "read"):
+        raise ValueError(f"{path!r} does not let {me.caller()['path']!r} call 'read'")
+    return {"data": blocks.data_of(me.call(path, "read"))}
+
+
+@takes()
+def read_as_text(me: Any, _arguments: dict[str, Any]) -> None:
+    """Give the text that a program reads out of the file that this object is, as content blocks: what it is and what is missing, the text, and for the pages of a PDF
+    that have none their images. It takes longer than a change of the world may, so the execution goes on, and what it gives is the result it ends with."""
+    me.go_on(me.call(".", "read"))
 
 
 def _file_content(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1022,7 +1142,7 @@ class WorkDirectory:
     top = ""
     shared = True
     HELD = ".harness-removed"
-    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file}
+    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file, READ_AS_TEXT: read_as_text}
     DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_directory}
 
     def __init__(self, directory: Path | str) -> None:

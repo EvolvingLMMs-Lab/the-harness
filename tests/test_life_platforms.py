@@ -14,6 +14,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from said import words
 from test_life_chat import TalkCase  # first: it finds the packages
 from test_life_world import _ROOT, until
 
@@ -167,7 +168,7 @@ class EmailTests(PlatformCase):
         self.assertEqual(self.talk(self.ada, name)[:2], old)
         self.assertEqual(self.talk(self.ada, name)[2][0], self.who("ada@example.net"))  # the same participant in both
         read = self.call(self.ada, "/App/group_chat", "read", group={"platform": "email", "group": folder})
-        self.assertEqual([part in one["content"]["text"] for one, part in zip(read["messages"], ("from Ada", "from Bob", "for both"))], [True] * 3)
+        self.assertEqual([part in words(one["content"]) for one, part in zip(read["messages"], ("from Ada", "from Bob", "for both"))], [True] * 3)
 
         self.assertEqual(self.send("ada@example.net", "Thanks")["state"], "sent")
         letter, = self.smtp.send_message.call_args.args

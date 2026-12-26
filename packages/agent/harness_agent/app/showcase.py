@@ -24,8 +24,10 @@ import base64
 import binascii
 from typing import Any
 
+from harness_agent.world import blocks
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
+from harness_agent.world.backends import READ_AS_TEXT
 
 NAME = "showcase"
 WORK = "work"
@@ -70,7 +72,7 @@ def _showcase(app: str) -> dict[str, Any]:
 
 def _work(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
     return fields | {"comments": 0} | having(
-        read=(native("showcase.work.read"), ANYONE), summary=(native("showcase.work.summary"), ANYONE),
+        read=(native("showcase.work.read"), ANYONE), **{READ_AS_TEXT: (native(f"showcase.work.{READ_AS_TEXT}"), ANYONE)}, summary=(native("showcase.work.summary"), ANYONE),
         point=(native("showcase.work.point"), only(showcase)), comment=(native("showcase.work.comment"), only(showcase)),
         change=(native("showcase.work.change"), only(showcase)), receive=(native("showcase.work.receive"), only(showcase)), settle=(native("showcase.settle"), only(showcase)))
 
@@ -325,6 +327,15 @@ def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return {"work": work, "comments": comments, "before": before}
 
 
+@takes()
+def _read_work_as_text(me: Any, _arguments: dict[str, Any]) -> None:
+    """The same for the body of a work as for a file (`world.backends.read_as_text`)."""
+    own = me.content()
+    if (body := body_of(own)) is None:
+        raise ValueError(f"the work is the object {own['object']!r}, which is read itself")
+    me.go_on(blocks.of_bytes(body if isinstance(body, bytes) else body.encode("utf-8", "surrogatepass"), own.get("name") or own["title"], me.path()))
+
+
 # Programs of a comment, and of both.
 
 
@@ -391,6 +402,7 @@ SHOWCASE = Component(NAME, _showcase, "receive", {
     "showcase.receive": _receive,
     "showcase.settle": _settle,
     "showcase.work.read": _read_work,
+    f"showcase.work.{READ_AS_TEXT}": _read_work_as_text,
     "showcase.work.summary": _summary,
     "showcase.work.point": _point,
     "showcase.work.change": _change_work,

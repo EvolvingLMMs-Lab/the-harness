@@ -66,7 +66,9 @@ def _role_from_chosen(directory, chosen: dict, *, effort=None, model_options=Non
         advanced["model_options"] = filtered_opts
     else:
         advanced.pop("model_options", None)
-    return providers.model_role(chosen, advanced)
+    role = providers.model_role(chosen, advanced)
+    # What the model list says of it, so that nothing is taken for known that is not.
+    return role | ({"images": chosen["images"]} if type(chosen.get("images")) is bool else {})
 
 
 def model_config(identifier=None, *, effort=None, model_options=None) -> dict:

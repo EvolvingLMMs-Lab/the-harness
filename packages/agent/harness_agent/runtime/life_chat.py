@@ -38,17 +38,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem
+from harness_agent.world import blocks
 from harness_agent.agent.nodes import TICK
 from harness_agent.agent.situation import came
 from harness_agent.agent.wake import FAILED, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, SENT, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.chat import (ABOUT as OBJECT, CHANGED, EDITED, KEPT, MESSAGE, NAME as CHAT, NAMED, REACTION, READABLE, SENDING, WITHDRAWN, number_at,
                                     place_of)
+from harness_agent.app.attachments import STORED, stored
 from harness_agent.app.group_chat import JOINED, NAME as GROUP_CHAT, NOT_JOINED, group_name
 from harness_agent.memory.state import read, save
 from harness_agent.places.channels import PRIVATE
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime import earlier_files
+from harness_agent.runtime import contents, earlier_files
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_exchange import PLATFORM
 from harness_agent.runtime.world_outside import INTERRUPTED, Held, NotDone, Request
@@ -66,7 +68,7 @@ SEARCHED = 2000  # messages of a conversation at most that are looked through, f
 WITH_THE_PERSON = f"/{APP}/{CHAT}/{participant_name(PERSON)}"
 CHANGES = ("edited", "withdrawn", "reactions")  # what became of a message where it was said, as it holds it
 # Fields of the content of a message that a frontend draws.
-DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", "files", OBJECT)
+DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", OBJECT)
 
 
 def _reason(outcome: dict[str, Any]) -> str:
@@ -96,7 +98,8 @@ def _parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]
         head = max(signal, size_of(one | {"messages": []}))
         messages = None
         for message in one["messages"] or [None]:
-            more = 0 if message is None else max(signal * (1 + (OBJECT in message["content"])), size_of(message))  # a link is one more object
+            more = 0 if message is None else max(signal * (1 + (OBJECT in message["content"]) + len(message["content"].get("files") or blocks.others_in(message["content"]))),
+                                                    size_of(message))  # a link is one more object, and so is each attachment
             if part and size + more + (head if messages is None else 0) > most:
                 yield part
                 part, size, messages = [], 0, None
@@ -155,6 +158,11 @@ class LifeChat:
     def checked(self, content: Any) -> Any:
         """The content of a message that somebody sends, before it enters. What it is about has to be there, and if that is a workspace its
         instructions are read again, so that a wake which the message causes has them as they are."""
+        if isinstance(content, (str, list)):  # as it is kept, also while the world is stopped
+            try:
+                content = blocks.content_of(content)
+            except ValueError:  # the chat says what is wrong with it
+                return content
         if not isinstance(content, dict) or OBJECT not in content:
             return content
         path = self.object(content[OBJECT])
@@ -186,14 +194,21 @@ class LifeChat:
 
     # In.
 
-    def said(self, event: Callable[..., Occurred], text: str, *, files: tuple | list = (), id: str | None = None, **more: Any) -> tuple[Occurred, str]:
-        """The person at a frontend sends a message. `event(component, kind, content=, id=)` has it occur as what the person did. `files` are
-        ids of attachments: a message holds what they are and their ids, by which `Chats.attachments` of the main conversation has them;
-        the files stay where they are. Gives what became of it and the id it has. A Problem if it neither entered nor will."""
-        content = {"text": text, **more}
-        if files:
-            content["files"] = [{name: row.get(name) for name in ("id", "name", "type", "size")}
-                                for row in self._life.chats.attachments(list(files))]
+    def said(self, event: Callable[..., Occurred], content: Any, *, id: str | None = None, **more: Any) -> tuple[Occurred, str]:
+        """The person at a frontend sends a message. `event(component, kind, content=, id=)` has it occur as what the person did. The `content` is a text or a
+        list of content blocks, in the order they were said. An attachment is in it as a `resource_link` whose `uri` is `STORED` and the id that `Chats.attach` gave
+        it; the file stays where it is. Gives what became of it and the id it has. A Problem if it neither entered nor will."""
+        def known(block: dict[str, Any]) -> list[dict[str, Any]]:
+            if not contents.is_stored(block):
+                return [block]
+            [row] = self._life.chats.attachments([block["uri"].removeprefix(STORED)])
+            return [stored(row["id"], row["name"], row["type"], row["size"])]
+
+        try:
+            content = blocks.content_of(content)
+        except ValueError as error:
+            raise Problem(str(error), "send a text or a list of content blocks", code="bad_request") from None
+        content = more | content | {blocks.BLOCKS: blocks.replaced(content[blocks.BLOCKS], known)}
         id = id or uuid.uuid4().hex
         occurred = event(CHAT, MESSAGE, content=content, id=id)
         if not occurred.entered and not isinstance(occurred, Held):
@@ -279,7 +294,7 @@ class LifeChat:
         elif type != messages["event"]:
             return None
         text = data.get("text") if isinstance(data.get("text"), str) else ""
-        content = {"text": text, "entry": entry | {"data": data | ({"text": None} if text else {})}}  # it is there once
+        content = blocks.content_of(text) | {"entry": entry | {"data": data | ({"text": None} if text else {})}}  # it is there once
         if component == GROUP_CHAT:
             if not by:
                 return None
@@ -318,6 +333,7 @@ class LifeChat:
         else:
             content, platform = request.content, value["participant"]["platform"]
             thing = self._private(platform) + value["participant"]["account"]
+        content = contents.only_text(life, content, platform)
         place, action = life.places.get(platform), self._action(platform, thing, content)
         if place is None or action is None:
             raise NotDone(f"nothing here sends to the platform {platform!r}")
@@ -406,9 +422,24 @@ class LifeChat:
             {} if sender == PERSON else {"sender": participant_name(sender) if "account" in sender else sender["object"],
                                          "name": _handed_over(content).get("name") or sender.get("account")})
         called = {"client_id": self._called[path]} if path in self._called else {}
-        return {"seq": place, "time": own["time"], "id": path, "message_id": path, "text": content["text"], "state": own["state"],
+        text, files = self._drawn(path, content)
+        return {"seq": place, "time": own["time"], "id": path, "message_id": path, "text": text, "state": own["state"], **({"files": files} if files else {}),
                 **({"reason": own["reason"]} if own.get("reason") else {}), **by, **called,
                 **{name: own[name] for name in CHANGES if own.get(name)}, **{name: content[name] for name in DRAWN if name in content}}
+
+    def _drawn(self, path: str, content: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+        """The words of a message, with its links to what is elsewhere, and its files, each `{"id", "name", "type", "size"}` with the id by which `Chats.attachments`
+        has it."""
+        if blocks.BLOCKS not in content:  # of an earlier version, in a world that does not go on yet
+            return content["text"], content.get("files") or []
+        said, files = [], []
+        for block in content[blocks.BLOCKS]:
+            own = (self._content(block["uri"]) or {}) if block["type"] == "resource_link" and block["uri"].startswith(f"{path}/") else {}
+            if "file" in own:
+                files.append({"id": own["file"], "name": own["name"], "type": own["mimeType"], "size": own["size"]})
+            else:
+                said.append(block["text"] if block["type"] == "text" else contents.link_said(block))
+        return "\n".join(said), files
 
     def page(self, chat: str, *, after: int = 0, before: int | None = None, limit: int | None = None, about: str | None = None) -> dict[str, Any]:
         """The last messages of a conversation, the earliest first: only those after the one that is `after` and before the one that is `before` in the
@@ -518,7 +549,7 @@ class LifeChat:
         for place, _, own in self._messages(path, self._places(path, 1, last, about)[:-SEARCHED - 1:-1]):
             if len(hits) == limit:
                 break
-            text = _on_one_line(own["content"]["text"])
+            text = _on_one_line(blocks.text_of(own["content"]))
             if (at := text.casefold().find(needle)) >= 0:
                 start = max(0, at - 24)
                 hits.append({"seq": place, "time": own["time"], "mine": own["sender"] == PERSON,
@@ -582,7 +613,11 @@ class LifeChat:
     def waiting(self, chat: str, about: str | None = None) -> list[dict[str, Any]]:
         """The messages of a conversation that enter when the world goes on."""
         path = self.path(chat)
-        return [{"id": value.get("id"), "text": value["content"]["text"], "queued": one["time"], "files": value["content"].get("files") or [],
+        def files(content: dict[str, Any]) -> list[dict[str, Any]]:
+            return content.get("files") or [{"id": one["uri"].removeprefix(STORED), "name": one["name"], "type": one.get("mimeType"), "size": one.get("size")}
+                                            for one in blocks.others_in(content) if contents.is_stored(one)]
+
+        return [{"id": value.get("id"), "text": blocks.text_of(value["content"]), "queued": one["time"], "files": files(value["content"]),
                  **({OBJECT: value["content"][OBJECT]} if OBJECT in value["content"] else {})}
                 for one in self._life.entering() if (value := one["value"])["component"] == CHAT and value["kind"] == MESSAGE
                 and f"/{APP}/{CHAT}/{participant_name(value['participant'])}" == path and about in (None, value["content"].get(OBJECT))]
@@ -643,6 +678,14 @@ class LifeChat:
         return ends
 
     # What was said before this world had it.
+
+    def bring_into_blocks(self) -> None:
+        """The messages of a world of an earlier version are as they are now, once."""
+        for component in (CHAT, GROUP_CHAT):
+            try:
+                contents.bring_into_blocks(self._life, component)
+            except Exception as error:
+                self._life._world_warning(f"messages of {component} are as an earlier version kept them: {type(error).__name__}: {error}")
 
     def bring_over(self) -> None:
         """What was said in the files of an earlier version, and is not in this world, comes into it, once: `BROUGHT` says that it was done. If that
@@ -710,7 +753,7 @@ class LifeChat:
             for _, held in [] if key is None else list(store.components(key)):
                 own = store.content(held)
                 events = {name: event for event, name in own.get("events", ())}
-                yield own, [self._as_it_was(store.content(message), events.get(name))
+                yield own, [self._as_it_was(store.content(message), events.get(name), dict(store.components(message)), store)
                             for name, message in sorted(store.components(held), key=lambda one: int(one[0]))]
 
         try:
@@ -730,6 +773,7 @@ class LifeChat:
             store.close()
 
     @staticmethod
-    def _as_it_was(own: dict[str, Any], event: str | None) -> dict[str, Any]:
+    def _as_it_was(own: dict[str, Any], event: str | None, inside: dict[str, str], store: ObjectStore) -> dict[str, Any]:
+        own = own | {"content": contents.without_paths(own["content"], {name: it for name, key in inside.items() if "file" in (it := store.content(key))})}
         message = {name: own[name] for name in READABLE if name in own} | ({} if event is None else {"event": event})
         return message | {"state": NOT_SENT, "reason": INTERRUPTED} if own["state"] == SENDING else message

@@ -295,6 +295,7 @@ class Connection:
         self.cwd, self.handler, self.lock = str(cwd), handler, lock or threading.RLock()
         self.questions = hasattr(handler, "on_question")
         self.capabilities, self.auth_methods = {}, []
+        self.version = None  # of the agent, or its adapter, as it says itself
         self.session_id = None
         self._early = {}  # what came of a session before its id was known here
         self._tools = {}  # what is known of the tool calls that are not over, by their ids
@@ -312,6 +313,7 @@ class Connection:
         if answer.get("protocolVersion") != 1:
             raise ValueError("the agent did not negotiate ACP v1")
         self.capabilities, self.auth_methods = answer.get("agentCapabilities") or {}, answer.get("authMethods") or []
+        self.version = (answer.get("agentInfo") or {}).get("version")
         if auth_method:
             if auth_method not in {row.get("id") for row in self.auth_methods}:
                 raise ValueError("the configured ACP authentication method was not advertised")

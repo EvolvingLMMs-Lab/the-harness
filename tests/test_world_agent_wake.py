@@ -21,6 +21,7 @@ from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.app import exchanged
 from harness_agent.world import CLOCK_EVENT, Call, Event, Refused, WorldError
 from harness_agent.world.programs import shortened
+from said import words
 from test_world_agent_tick import ADA, FIRST, AgentCase, happens, judged, leaf
 from test_world_objects import everything, execute
 
@@ -37,13 +38,13 @@ def calls_in(given):
 
 def cause_in(given):
     """What the nodes wrote of what caused the wake; if none did, the last that was written before the model was woken."""
-    texts = [entry["text"] for entry in given if entry["from"] == "node"]
+    texts = [entry["text"] for entry in given if entry["from"] == "node" and "text" in entry]
     return "\n".join(text for text in texts if text.startswith("What caused this wake: ")) or texts[-1]
 
 
 def part(given, begins):
     """The text of the one entry of a node that begins so; "" if there is none."""
-    return next((entry["text"] for entry in given if entry["from"] == "node" and entry["text"].startswith(begins)), "")
+    return next((entry["text"] for entry in given if entry["from"] == "node" and "text" in entry and entry["text"].startswith(begins)), "")
 
 
 def one_after_another(*calls):
@@ -72,7 +73,7 @@ class WakeCase(AgentCase):
         return self.ended[-1]
 
     def texts(self, path="/App/chat/test:ada"):
-        return [self.content(f"{path}/{name}")["content"]["text"] for name in self.names(path)]
+        return [words(self.content(f"{path}/{name}")["content"]) for name in self.names(path)]
 
 
 class ContextTests(WakeCase):
@@ -98,7 +99,7 @@ class ContextTests(WakeCase):
         *before, read = second
         self.assertEqual(before, first)
         self.assertEqual({name: value for name, value in read.items() if name != "result"}, {"from": "call"} | call("/App/chat", "read", participant=ADA))
-        self.assertEqual([one["content"]["text"] for one in read["result"]["messages"]], ["hi"])
+        self.assertEqual([words(one["content"]) for one in read["result"]["messages"]], ["hi"])
         self.assertEqual((third[:-1], third[-1]["result"]), (second, "/App/chat/test:ada/2"))
         self.assertEqual((self.texts(), self.content("/App/chat/test:ada/2")["sender"]), (["hi", "hello"], {"object": "/Agent"}))
         chain = [next(one for one in self.w.executions(object=self.w.resolve("/App/chat"), program="send"))]
@@ -229,11 +230,15 @@ class CallTests(WakeCase):
         self.assertEqual((here["result"]["path"], here["result"]["objects"]), (self.FAR, []))
         self.assertIn("no object", none["failed"])
 
-    def test_bytes_go_in_as_base64_and_come_back_as_text(self):
+    def test_bytes_go_in_as_base64_and_come_back_as_contents(self):
         with self.w._changing():  # an object that gives back what it is given
             self.w._change(self.w.resolve("/a"), {"permissions": {"*": {"*": True}}, "programs": {"same": "def run(me, a):\n    return [a['data'], b'\\xff']"}})
         wake = self.woken(call("/a", "same", data={"$bytes": "aGk="}), call("/a", "same", data={"$bytes": "?"}))
-        self.assertEqual((wake.calls[0]["result"], "base64" in wake.calls[1]["failed"]), (["hi", "[1 bytes]"], True))
+        same = wake.calls[0]
+        self.assertEqual(same["result"], [{"content": 1, "mimeType": "text/plain", "size": 2}, {"content": 2, "mimeType": "application/octet-stream", "size": 1}])
+        self.assertEqual([one["resource"] for one in same["content"]], [{"uri": "/a", "mimeType": "text/plain", "text": "hi"},
+                                                                        {"uri": "/a", "mimeType": "application/octet-stream", "blob": "/w=="}])
+        self.assertIn("base64", wake.calls[1]["failed"])
 
     def test_the_model_adds_a_node(self):
         node = leaf("ok", "grown", happens("b"))

@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest import mock
 
+from said import words
 from test_life_chat import ECHO, Platform
 from test_life_exchange import ExchangeCase, on_host
 from test_life_world import until
@@ -63,7 +64,7 @@ class GroupCase(ExchangeCase):
         return [content for _, content in sorted(found, key=lambda one: one[0])]
 
     def texts(self, life, group=G):
-        return [message["content"]["text"] for message in self.messages(life, group)]
+        return [words(message["content"]) for message in self.messages(life, group)]
 
     def state(self, life, group=G):
         return self.content(life, group)["state"]
@@ -80,7 +81,7 @@ class InTests(GroupCase):
             self.assertTrue(until(lambda: self.messages(life)))
             message, = self.messages(life)
             self.assertEqual((message["sender"], message["state"]), (on_host(USER), RECEIVED))
-            self.assertEqual({name: message["content"][name] for name in ("text", "id", "seq", "time")},
+            self.assertEqual({name: message["content"][name] for name in ("id", "seq", "time")} | {"text": words(message["content"])},
                              {name: posted[name] for name in ("text", "id", "seq", "time")})
 
     def test_the_same_programs_whoever_it_is_from(self):

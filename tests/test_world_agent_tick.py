@@ -23,6 +23,7 @@ from harness_agent.app.chat import CHAT
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Event, Failed, Model, NoSuchObject
 from harness_agent.world.signals import MOST
+from said import words
 from test_agent_app import AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -473,7 +474,7 @@ class ExampleTests(AgentCase):
             "kind": "call", "path": "/App/chat", "program": "send", "arguments": {"participant": ADA, "content": {"text": "hello"}}}})
         self.add({"kind": "leaf", "condition": judged("signal that arrived"), "action": {"kind": "nothing"}})
         self.message()
-        self.assertEqual([self.content(f"/App/chat/test:ada/{n}")["content"]["text"] for n in (1, 2)], ["hi", "hello"])
+        self.assertEqual([words(self.content(f"/App/chat/test:ada/{n}")["content"]) for n in (1, 2)], ["hi", "hello"])
         self.assertEqual(self.content("/App/chat/test:ada/2")["sender"], {"object": "/Agent"})
         self.assertEqual((self.stand_in.asked, len(self.sent)), ([], 1))
 

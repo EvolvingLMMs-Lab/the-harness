@@ -1,3 +1,4 @@
+import { contentOf } from './content.js'
 import { hasSharedArtifact, previewQuery } from './shared_preview_logic.js'
 
 // SQLite seq is the paging cursor. Only use it as a UI key for pre-ID chats.
@@ -169,7 +170,7 @@ export function dispatch(agent, target, item, name) {
             ...(item.reply_to ? { reply_to: item.reply_to } : {}),
         })
     }
-    return agent.say(target.id, target.chat, item.text, { client_id: item.client, ...(item.source_moment_id ? { source_moment_id:item.source_moment_id } : {}), files: item.files.map(f => f.id) })
+    return agent.say(target.id, target.chat, contentOf(item.text, item.files), { client_id: item.client, ...(item.source_moment_id ? { source_moment_id:item.source_moment_id } : {}) })
 }
 
 // A queued job has no source ID. A confirmed share can be opened while the

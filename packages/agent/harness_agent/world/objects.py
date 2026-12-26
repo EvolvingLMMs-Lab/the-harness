@@ -59,6 +59,7 @@ import hmac
 import logging
 import math
 import os
+import queue
 import sqlite3
 import threading
 from collections import Counter, defaultdict
@@ -180,6 +181,8 @@ class World:
         self.model = model
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
+        # By the number of an execution that goes on and waits for the end of what it calls: what is said of that, `(number, ended, result)`.
+        self._awaited: dict[int, queue.SimpleQueue[tuple[int, bool, Any]]] = {}
         self._changes: Changes | None = None  # of the change under way
         self._arriving, self._arriving_lock = False, threading.RLock()
         # By the id of an object that others created: its strength and when it appeared, computed and not yet kept in the world's own storage.
@@ -482,6 +485,10 @@ class World:
         self._see_others()
         with self._executing(inside=1) as tree:
             result = self._stepped(tree, number, do)
+        if tree.unfinished and (awaited := self._awaited.get(number)) is not None:
+            for called in tree.executions:
+                if called.number in tree.unfinished and isinstance(called.cause, Call) and called.cause.number == number:
+                    awaited.put((called.number, False, None))
         self._send_out()
         executed = self._arrive()
         self._hand_over([*tree.unfinished, *(execution.number for execution in executed if execution.ended is None)])
@@ -500,14 +507,38 @@ class World:
             self._own.record_changed(number, changed.how, changed.object.id, changed.path)
         return result
 
+    def _call_to_its_end(self, number: int, path: str, program: str, arguments: Mapping[str, Any], stopped: Callable[[], Any]) -> Any:
+        said = self._awaited[number] = queue.SimpleQueue()
+        try:
+            result = self._step(number, lambda me: me.call(path, program, arguments), changes=True)
+            goes_on: set[int] = set()
+            while True:
+                try:
+                    one, ended, given = said.get(timeout=0.05) if goes_on else said.get_nowait()
+                except queue.Empty:
+                    if not goes_on:
+                        return result
+                    if stopped():
+                        raise Refused(f"it was not waited for the end of {program!r}") from None
+                    continue
+                if not ended:
+                    goes_on.add(one)
+                elif one in goes_on:
+                    return given
+        finally:
+            del self._awaited[number]
+
     def _end(self, number: int, result: Any) -> None:
         with self._executing():
-            execution = self._going_on(number)
+            execution, whole = self._going_on(number), None
             if result is not NOT_GIVEN:
-                execution.result = shortened(copied(result))
+                whole = copied(result)
+                execution.result = shortened(whole)
             execution.ended = self.time()
             self._own.record_again(number, execution.text())
             self._own.forget_unfinished(number)
+        if isinstance(execution.cause, Call) and (awaited := self._awaited.get(execution.cause.number)) is not None:
+            awaited.put((number, True, whole if result is not NOT_GIVEN else execution.result))
 
     def _hand_over(self, numbers: list[int]) -> None:
         """Give the code outside executions that go on, each once unless it is not taken."""
@@ -902,8 +933,10 @@ class World:
                     if found == 8:
                         self._own.add_times()
                     self._adopt([name for name in kept if name not in self._own.storages()])
-                if found != self._own.FORMAT:
+                if found in (7, 8, 9):
                     self._own.add_permissions()
+                if found != self._own.FORMAT:
+                    self._own.add_apart()
                 self._own.commit_only()
         except Exception as err:
             if isinstance(err, sqlite3.DatabaseError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):

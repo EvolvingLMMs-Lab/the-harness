@@ -26,7 +26,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import AGENT, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, exchanged, natives
-from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, NoSuchObject, OtherFormat, Refused, WorkDirectory, World, WorldError,
+from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, NoSuchObject, OtherFormat, Refused, WorkDirectory, World, WorldError, WorldStore,
                                  backends, objects, signals)
 from harness_agent.world.arrivals import Creation
 from harness_agent.world.programs import Own
@@ -938,6 +938,7 @@ def as_format_9(folder):
     """Take from the file of a world what came after format 9."""
     with contextlib.closing(sqlite3.connect(folder / "world.db", isolation_level=None)) as db:
         db.execute("DROP TABLE earlier")
+        db.execute("DROP TABLE apart")
         db.execute("ALTER TABLE executions DROP COLUMN failed")
         db.execute("PRAGMA user_version=9")
 
@@ -1004,7 +1005,7 @@ class UpgradeTests(EarlierWorldCase):
         found = self.strengths()
         self.assertEqual({path for path in found if path.startswith(("/a", "/app"))},
                          {"/a", "/app", "/app/chat", "/app/chat/later", *(f"/app/chat/{n}" for n in range(5))})
-        self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (10,))
+        self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (WorldStore.FORMAT,))
         self.assertLessEqual({"/a", "/app/chat/later"}, {self.w.path(obj) for obj, _ in self.w.signals(None)})
         names = [self.w.path(self.w._named(json.loads(id))) for id, in self.w._own._db.execute("SELECT object FROM signals ORDER BY number")]
         self.assertEqual([name for name in names if name.startswith("/app/chat/")], [*(f"/app/chat/{n}" for n in range(5)), "/app/chat/later"])
@@ -1041,7 +1042,7 @@ class UpgradeTests(EarlierWorldCase):
         self.assertIn("/app/chat/later", self.strengths())
 
     def test_a_format_this_version_does_not_know_is_left(self):
-        for number in (6, 11):
+        for number in (6, WorldStore.FORMAT + 1):
             with contextlib.closing(sqlite3.connect(self.base / "world" / "world.db", isolation_level=None)) as db:
                 db.execute(f"PRAGMA user_version={number}")
             before = self.disk()
@@ -1065,7 +1066,7 @@ class Format8Tests(SignalCase):
             self.w.close()
             as_format_8(self.base / "world")
             self.w = self.world(top_level={"work": WorkDirectory(self.dir)})
-            self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (10,))
+            self.assertEqual(self.w._own._db.execute("PRAGMA user_version").fetchone(), (WorldStore.FORMAT,))
             self.assertEqual(self.strengths(), before)
             self.do("/box", "make", name="more")
             self.assertLess(self.w.strength(self.w.resolve("/box/more")), before["/box/4"])  # the five before it count

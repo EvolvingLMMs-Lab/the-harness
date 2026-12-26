@@ -56,7 +56,7 @@ class InstalledBundleTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 return done.stdout
 
-            for name in ("avatar", "agent", "app"):
+            for name in ("avatar", "documents", "agent", "app"):
                 shutil.copytree(ROOT / "packages" / name, folder / "bundle" / name, ignore=skip)
                 run("-m", "harness", "install", str(folder / "bundle" / name), "--yes")
             shutil.rmtree(folder / "bundle")

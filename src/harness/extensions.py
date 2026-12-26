@@ -22,7 +22,7 @@ by name and imports no package itself. A host module may define:
     session_adapter(name, directory, *, cwd, isolation, model, effort)
                                       a host-managed external conversation, or None for a name
                                       this package does not provide. Its trace lives in directory.
-    complete_with_tool(chat, tools, *, prompt, cwd, world_model, on_begin, charge, on_tool, permit) -> str
+    complete_with_tool(chat, tools, *, prompt, cwd, world_model, on_begin, charge, on_tool, permit, on_other) -> str
                                       one prompt to the ACP agent that `chat` (an AgentChoice) names, in a session of
                                       its own that has `tools` ({name: function}) besides those of the agent, as one
                                       execution of the model of a world (the agent package's world.Model)

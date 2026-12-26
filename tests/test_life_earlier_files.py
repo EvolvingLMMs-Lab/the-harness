@@ -10,6 +10,7 @@ import sqlite3
 import time
 from unittest import mock
 
+from said import words
 from test_life_agent import AgentCase, answers  # first: it finds the packages
 from test_life_chat import AGENT, PERSON
 from test_life_exchange import on_host
@@ -141,12 +142,13 @@ class BroughtTests(EarlierFilesCase):
         self.assertEqual([one["text"] for one in life.world_gives("/Agent/memory", "find", text="helix")["records"]], ["editor:\nUses Helix."])
         for context in life.given_ask.asked:
             self.assertIn("Dry humour.", context[1]["text"])  # after what always holds
-            self.assertEqual(["Helix" in entry["text"] for entry in context if entry["text"].startswith("The memory contains ")], [True])
+            self.assertEqual(["Helix" in entry["text"] for entry in context if entry.get("text", "").startswith("The memory contains ")], [True])
         for word in ("secret", "salary", "ill.", "tea", "bakery"):
             self.assertEqual(life.world_gives("/Agent/memory", "find", text=word)["records"], [], word)
         [kept] = self.ticks_for(life, "external event chat/kept")
         self.assertEqual(sum("chat/kept" in cause_in(context) for context in life.given_ask.asked), 1)
-        self.assertEqual(len(kept.arguments["came"]) + len(kept.arguments["rest"]), 1 + 2 + 4 + 4)  # with the signals of the conversations and the messages
+        # With the signals of the conversations and the messages; what a message contains comes with it.
+        self.assertEqual(len(kept.arguments["came"]) + len(kept.arguments["rest"]), 1 + 2 + 4 + 4)
 
         life.given_ask.answer = lambda context, *more: answers("new")([context[0], next(one for one in context if "What caused" in one.get("text", "")),
                                                                        *(one for one in context if one["from"] == "call")], *more)
@@ -290,7 +292,7 @@ class OnceTests(EarlierFilesCase):
             life.world.event_occurred("external event", exchanged("chat", "message", participant=on_host("bo"), content={"text": "hi"}))
         self.ask("say", identity="cy", text="now")
         read = life.world_gives("/App/chat", "read", participant=on_host(USER), limit=3)
-        self.assertEqual(([(one["number"], one["content"]["text"]) for one in read["messages"]], read["before"]),
+        self.assertEqual(([(one["number"], words(one["content"])) for one in read["messages"]], read["before"]),
                          ([(2, "any time"), (3, "any time"), (6, "now")], 2))
         read = life.world_gives("/App/chat", "read", participant=on_host(USER), before=read["before"])
         self.assertEqual(([one["number"] for one in read["messages"]], read["before"]), ([4, 5, 1], None))

@@ -30,7 +30,9 @@ MAX_REQUEST_BYTES = 1024 * 1024
 # Codex and Claude Code are set to hand on that much whole (`conversation.RESULT_TOKENS`). CONFIRMED for Codex: codex-acp 2.18.0, codex 0.180.0.
 MAX_RESULT_CHARS = 120_000
 MAX_IMAGE_B64_CHARS = 8_000_000
-_ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+PICTURES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+# The kinds of content that the result of a tool can have, since which version of MCP (its schemas of these dates).
+_KINDS = (("2024-11-05", ("text", "image", "resource")), ("2025-03-26", ("audio",)), ("2025-06-18", ("resource_link",)))
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
@@ -40,8 +42,23 @@ def _cut(text: str) -> str:
     return text[: MAX_RESULT_CHARS - len(rest)] + rest
 
 
-def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
-    """Validate and bound a host-tool `_mcp_content` list into standard MCP content blocks."""
+def kinds_of(protocol: str | None) -> tuple[str, ...]:
+    """The kinds of content that the result of a tool can have in a version of MCP; None: the latest."""
+    return tuple(kind for since, kinds in _KINDS for kind in kinds if protocol is None or since <= protocol)
+
+
+def _described(block: dict[str, Any], kind: str) -> dict[str, Any]:
+    """A text in place of a content that cannot be handed on: what it is and where, as far as the content says it."""
+    there = block.get("resource") if isinstance(block.get("resource"), dict) else block
+    meta = (block.get("_meta") or {}).get("harness") if isinstance(block.get("_meta"), dict) else None
+    named = {**(meta if isinstance(meta, dict) else {}), **{name: there[name] for name in ("name", "uri") if there.get(name)}}
+    said = [str(one) for one in (named.get("name"), named.get("uri"), there.get("mimeType") or there.get("mime_type"), kind) if one]
+    return {"type": "text", "text": f"[content that is not handed on: {', '.join(said)}]"}
+
+
+def _normalize_mcp_content(raw_blocks: Any, protocol: str | None = None) -> list[dict[str, Any]]:
+    """A host-tool `_mcp_content` list as standard MCP content blocks. What the client cannot be given, by the version of the protocol or as it is too large or no
+    picture it knows, is there as a text that says what it is: nothing is left out in silence."""
     if not isinstance(raw_blocks, list):
         return []
     out: list[dict[str, Any]] = []
@@ -49,7 +66,11 @@ def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         kind = str(item.get("type") or "").strip().lower()
-        if kind == "text":
+        if kind not in kinds_of(None):
+            out.append(_described(item, kind or "of no known kind"))
+        elif kind not in kinds_of(protocol):
+            out.append(_described(item, kind))
+        elif kind == "text":
             text = str(item.get("text") or "")
             if len(text) > MAX_RESULT_CHARS:
                 text = _cut(text)
@@ -57,8 +78,12 @@ def _normalize_mcp_content(raw_blocks: Any) -> list[dict[str, Any]]:
         elif kind == "image":
             mime = str(item.get("mimeType") or item.get("mime_type") or "").strip().lower()
             data = item.get("data")
-            if mime in _ALLOWED_IMAGE_MIMES and isinstance(data, str) and 0 < len(data) <= MAX_IMAGE_B64_CHARS:
+            if mime in PICTURES and isinstance(data, str) and 0 < len(data) <= MAX_IMAGE_B64_CHARS:
                 out.append({"type": "image", "data": data, "mimeType": mime})
+            else:
+                out.append(_described(item, "image"))
+        else:
+            out.append(item)
     return out
 
 
@@ -318,6 +343,7 @@ class HostToolServer:
         )
         self._bridge_file: Path | None = Path(bridge_file).resolve() if bridge_file is not None else None
         self.token = secrets.token_urlsafe(32)
+        self.protocol: str | None = None  # the version of MCP that the client and the bridge agreed on, once one of them has asked for something
         self._revoked = threading.Event()
         self._closed = False
         server_ref = self
@@ -358,6 +384,8 @@ class HostToolServer:
                     return
 
                 action = body.get("action")
+                if isinstance(body.get("protocol"), str):
+                    server_ref.protocol = body["protocol"]
                 if action == "list":
                     result = {"tools": server_ref.list_descriptors()}
                     status = 200
@@ -436,7 +464,7 @@ class HostToolServer:
                 pass
         try:
             output = fn(**arguments)
-            blocks = _normalize_mcp_content(output.get("_mcp_content")) if isinstance(output, dict) else []
+            blocks = _normalize_mcp_content(output.get("_mcp_content"), self.protocol) if isinstance(output, dict) else []
             trace_output = (
                 {k: v for k, v in output.items() if k != "_mcp_content"}
                 if isinstance(output, dict) and "_mcp_content" in output
