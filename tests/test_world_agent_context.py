@@ -21,7 +21,7 @@ from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.records import did
 from harness_agent.agent.wake import DONE
 from harness_agent.app import COMPONENTS, exchanged
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldStore
 from test_world_agent_tick import ADA, FIRST, PROBE, happens, leaf
 from test_world_agent_wake import BOB, WakeCase, call, calls_in, cause_in, one_after_another, part
 
@@ -82,7 +82,7 @@ class ContextCase(WakeCase):
             for number in range(own["records"] + 1, own["records"] + count + 1):
                 one = one | {"tick": -number, "time": self.world_clock.now}
                 self.w._create(obj, str(number), one)
-                own["index"] += memory._line(number, memory.about_of(memory.in_brief(one), "/Agent"))
+                own["lines"] += memory._line(number, memory.about_of(memory.in_brief(one), "/Agent"))
             self.w._change(obj, own | {"records": own["records"] + count})
 
     @staticmethod
@@ -100,11 +100,12 @@ class ContextCase(WakeCase):
         self.stand_in.answer = lambda _given, _stopped: Reply()
         return given
 
-    def as_earlier(self):
-        """The memory as it was when it did not have what each record is about."""
+    def as_earlier(self, index=None):
+        """The memory as it was when it did not have what each record is about, or had all of that in one text."""
         with self.w._changing():
             obj = self.w.resolve("/Agent/memory")
-            self.w._change(obj, {name: value for name, value in self.w.content(obj).items() if name != "index"})
+            own = {name: value for name, value in self.w.content(obj).items() if name not in ("lines", "first")}
+            self.w._change(obj, own if index is None else own | {"index": index})
 
     def reads(self, after):
         """How many records were read since an execution."""
@@ -536,10 +537,10 @@ class RelatedTests(ContextCase):
             whole = memory.participant_of
             with mock.patch.object(memory, "participant_of", lambda me, path: asked.append(path) or whole(me, path)):
                 left = []
-                for _ in range(4):
+                for _ in range(5):
                     self.do("/Agent/memory", "create", text="next")
                     left.append("unasked" in self.content("/Agent/memory"))
-        self.assertEqual(left, [True, True, False, False])
+        self.assertEqual(left, [True, True, True, False, False])
         self.assertEqual(sorted(asked), sorted({"/App/probe", CHAT, f"{CHAT}/1"}))
         self.assertEqual(len(self.do("/Agent/memory", "find", participant=ADA, limit=100)["records"]), 100)
 
@@ -550,7 +551,7 @@ class AboutTests(ContextCase):
     def scanned(self, **asked):
         """The records about something, the latest first, found by looking at the content of every one."""
         about, found, creations = set(), [], [one for one in self.w.executions(object=self.w.resolve("/Agent/memory"), program="create")]
-        wakes = {one.result: next(self.w.executions(one.cause.number - 1)).arguments["record"] for one in creations if one.cause.program == "wake"}
+        wakes = {one.result: next(self.w.executions(one.cause.number - 1)).arguments["record"] for one in creations if getattr(one.cause, "program", None) == "wake"}
         for number in range(1, self.content("/Agent/memory")["records"] + 1):
             path, record = f"/Agent/memory/{number}", self.content(f"/Agent/memory/{number}")
             if "text" in record:
@@ -564,6 +565,91 @@ class AboutTests(ContextCase):
                 about.add(path)
                 found.insert(0, path)
         return found
+
+    def lines(self):
+        """The numbers of the records that there are lines for, wherever these are."""
+        put_away = [one for one in self.w.executions(object=self.w.resolve("/Agent/memory"), program="record") if "lines" in one.arguments]
+        text = "".join(piece for one in put_away for piece in one.arguments["lines"]) + self.content("/Agent/memory")["lines"]
+        return {number for number, _ in memory._read_lines(text)} - {0}
+
+    def written(self, do):
+        """How many characters are written into the storages of the world by this."""
+        count, text, record = [0], WorldStore._text, WorldStore.record
+
+        def counted(content):
+            count[0] += len(whole := text(content))
+            return whole
+
+        def recorded(store, *given):
+            count[0] += len(given[-1])
+            return record(store, *given)
+
+        with mock.patch.object(WorldStore, "_text", staticmethod(counted)), mock.patch.object(WorldStore, "record", recorded):
+            do()
+        return count[0]
+
+    def test_as_much_is_written_for_a_record_however_many_there_are(self):
+        counts = []
+        for total in (3000, 13_000):
+            self.many_records(total - self.content("/Agent/memory")["records"] - 1, self.done(f"{CHAT}/1", ADA))
+            self.do("/Agent/memory", "create", text="the last before")  # by which all of these are put away
+            self.assertEqual(self.content("/Agent/memory")["lines"], "")
+            counts.append([self.written(lambda: self.do("/Agent/memory", "create", text="one more")) for _ in range(3)])
+            self.assertEqual(len(self.lines()), total + 3)
+        for few, many in zip(*counts):
+            self.assertLess(abs(many - few), 20)  # a number has a digit more
+        self.assertLess(max(counts[1]), 3000)
+
+    def test_lines_are_put_away_and_found_there(self):
+        """Also when the result of a record comes after its line was put away, and a line is longer than one text of a record can be."""
+        with mock.patch.object(memory, "LOOKED_AT", 3):
+            self.says("hi", ADA, call("/Agent/memory", "create", text="of Ada"))
+            asked, release = threading.Event(), threading.Event()
+            self.addCleanup(release.set)
+
+            def answer(_given, _stopped):
+                asked.set()
+                release.wait(20)
+                if not calls_in(_given):
+                    return Reply([call("/App/probe", "make", name="x" * 200 + str(number)) for number in range(120)])
+                return Reply()
+
+            self.stand_in.answer = answer
+            self.happen("a", "/App/chat")
+            self.assertTrue(asked.wait(20))
+            [wake] = self.go.wakes
+            for number in range(7):
+                self.do("/Agent/memory", "create", text=f"other {number}")
+            self.assertGreater(self.content("/Agent/memory")["first"], int(wake.record.rpartition("/")[2]))
+            release.set()
+            self.settled()
+            made = f"/App/probe/{'x' * 200}119"
+            for asked_for in ({"objects": [made]}, {"objects": [CHAT]}, {"objects": ["/App/chat"]}):
+                self.assertEqual(self.find(**asked_for), self.scanned(**asked_for))
+            self.assertEqual(self.find(objects=[made]), [wake.record])
+            self.assertEqual(self.find(participant=ADA), ["/Agent/memory/2", "/Agent/memory/1"])
+            self.assertEqual(self.find(objects=[CHAT], kind="text", before=9), ["/Agent/memory/2"])
+            self.assertEqual(len(self.lines()), self.content("/Agent/memory")["records"])
+
+    def test_one_text_becomes_lines_that_give_the_same(self):
+        self.says("I like tea", ADA, call("/Agent/memory", "create", text="Ada likes tea"), call("/App/chat", "send", participant=ADA, content={"text": "so do I"}))
+        self.says("hi", BOB, call("/App/probe", "ok", n=1))
+        self.many_records(300, RecordTests.OTHER)
+        self.many_records(300, self.done(f"{CHAT}/1", ADA))
+        self.as_earlier(self.content("/Agent/memory")["lines"])
+        asks = ({"objects": [CHAT]}, {"participant": ADA, "acted": True}, {"kind": "text"}, {"acted": True, "without": {"participant": ADA}}, {"participant": BOB},
+                {"cause": "external event chat/message", "before": 400})
+        before, there = [self.find(**asked) for asked in asks], {number: self.content(f"/Agent/memory/{number}") for number in (1, 2, 3, 500)}
+        self.assertEqual(list(map(len, before)), [100, 100, 1, 1, 1, 99])
+        read = self.last()
+        self.enters("probe", "z")
+        self.assertLess(self.reads(read), 100)
+        self.assertNotIn("index", self.content("/Agent/memory"))
+        self.assertGreater(self.content("/Agent/memory")["first"], 600)
+        last = self.content("/Agent/memory")["records"]
+        after = [[path for path in self.find(**asked) if int(path.rpartition("/")[2]) < last] for asked in asks]
+        self.assertEqual(after, before)
+        self.assertEqual({number: self.content(f"/Agent/memory/{number}") for number in there}, there)
 
     def find(self, **asked):
         return [one["record"] for one in self.do("/Agent/memory", "find", limit=100, **asked)["records"]]
@@ -608,7 +694,7 @@ class AboutTests(ContextCase):
         expected = ["/Agent/memory/2", "/Agent/memory/1"]
         self.as_earlier()
         self.assertEqual(self.w.given_by("/Agent/memory", "find", {"objects": [CHAT]})["records"][0]["record"], expected[0])  # also for one that only reads
-        self.assertNotIn("index", self.content("/Agent/memory"))
+        self.assertNotIn("lines", self.content("/Agent/memory"))
         expected = [self.ended[-1].record, *expected]  # what was said to Bob is not about Ada, but was not long ago
         for looked_at_all in (True, False):
             before = self.last()
@@ -616,7 +702,7 @@ class AboutTests(ContextCase):
             self.assertEqual([one["record"] for one in records_in(given)], expected)
             self.assertEqual(self.reads(before) > 500, looked_at_all)
             expected = [self.ended[-1].record, *expected]
-        self.assertEqual(self.content("/Agent/memory")["index"].count("\n"), self.content("/Agent/memory")["records"])
+        self.assertEqual(len(self.lines()), self.content("/Agent/memory")["records"])
 
     def test_a_result_is_there_at_once(self):
         self.enters("probe", "a", object="/App/probe")
@@ -628,7 +714,7 @@ class AboutTests(ContextCase):
         self.settled()
         self.assertEqual(self.find(objects=[f"{CHAT}/2"]), self.scanned(objects=[f"{CHAT}/2"]))
         self.assertEqual(len(self.find(objects=[f"{CHAT}/2"])), 1)
-        self.assertEqual(self.content("/Agent/memory")["index"].count("\n"), self.content("/Agent/memory")["records"])
+        self.assertEqual(len(self.lines()), self.content("/Agent/memory")["records"])
 
 
 class TogetherTests(ContextCase):
