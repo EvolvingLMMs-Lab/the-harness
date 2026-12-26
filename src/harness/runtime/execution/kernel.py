@@ -333,11 +333,8 @@ class Kernel:
                                                 **hidden_window_kwargs(), **session_kwargs)
                 self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
         else:
-            self.process = subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
-                cwd=cwd, env=env, bufsize=0, **hidden_window_kwargs(), **session_kwargs,
-            )
-            self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
+            self.process, self._tree = ProcessTree.start(
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log, cwd=cwd, env=env, bufsize=0)
             # Startup data can exceed Windows' command-line limit as the library grows.
             try:
                 self._send(options)

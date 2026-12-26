@@ -437,7 +437,7 @@ class SpacePlaceLifecycleTests(unittest.TestCase):
 
             try:
                 with mock.patch.object(subprocess, "Popen", side_effect=redirecting_popen), \
-                     mock.patch.object(sdk, "ProcessTree", side_effect=RuntimeError("job init failed")):
+                     mock.patch.object(ProcessTree, "__init__", side_effect=RuntimeError("job init failed")):
                     with self.assertRaisesRegex(RuntimeError, "job init failed"):
                         place._serve()
                 self.assertEqual(len(spawned), 1)
@@ -552,11 +552,9 @@ class SpacePlaceLifecycleTests(unittest.TestCase):
                 (
                     "import os, subprocess, sys, time\n"
                     "from pathlib import Path\n"
-                    "from harness.sdk import ProcessTree, hidden_window_kwargs\n"
-                    "spawn_kwargs = hidden_window_kwargs() if os.name == 'nt' else {'start_new_session': True}\n"
+                    "from harness.sdk import ProcessTree\n"
                     "env = {**os.environ, 'HARNESS_SPACE_WATCH_STDIN': '1'}\n"
-                    f"child = subprocess.Popen([sys.executable, {str(space_script)!r}], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, **spawn_kwargs)\n"
-                    "tree = ProcessTree(child)\n"
+                    f"child, tree = ProcessTree.start([sys.executable, {str(space_script)!r}], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)\n"
                     "line = child.stdout.readline()\n"
                     "assert line\n"
                     "# Wait until grandchild PID file exists, then crash abruptly.\n"

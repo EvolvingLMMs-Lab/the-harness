@@ -79,6 +79,7 @@ class TaskHost:
         # Brings the chat's browser window to the front (the app package's focus, set by run()).
         self.focus_chat = None
         self._threads = {}
+        self._going = {}  # run: (its conversation, the thread that is over once its workspace is given back)
         # The workspace kind of each conversation started here.
         self._kinds = {}
         # One reclaim at a time: conversations waiting for a workspace pick together.
@@ -1008,7 +1009,9 @@ class TaskHost:
                 # screen.json has the times; the trace has ended.
                 recording.stop()
 
-        threading.Thread(target=begin, name=f"start-{name}", daemon=True).start()
+        thread = threading.Thread(target=begin, name=f"start-{name}", daemon=True)
+        self._going = {other: going for other, going in self._going.items() if going[1].is_alive()} | {run: (conversation, thread)}
+        thread.start()
         return run
 
     @staticmethod
@@ -1372,7 +1375,13 @@ class TaskHost:
                 })
         return rows
 
-    def close(self):
+    def close(self, timeout=30.0):
+        """End what the host keeps. A conversation that was told to close ends on its own thread (TaskRun.close): that is waited for,
+        until its kernel is gone and its workspace given back, or the pool would be closed before and the worker left to itself."""
+        until = time.monotonic() + timeout
+        for conversation, thread in list(self._going.values()):
+            if conversation._closing:
+                thread.join(max(0.0, until - time.monotonic()))
         if self._workspaces is not None:
             self._workspaces.close()
         from ..extensions import modules

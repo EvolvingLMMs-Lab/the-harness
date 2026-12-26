@@ -295,9 +295,13 @@ def _weak(method):
     return call
 
 
+# What an agent is told that asks its user all the same. What it makes of an answer it gives its model as the word of a person.
+NOBODY_ASKED = {"code": -32601, "message": "Not supported: this question has reached no participant"}
+
+
 class SharedAcpPeer:
-    """One lazily started, multi-session ACP v1 peer shared across conversations of the same
-    agent CLI. Each conversation registers its own `sessionId` handler and releases only its
+    """One lazily started, multi-session ACP v1 peer shared across executions of a model by the same
+    agent CLI. Nobody is there to answer a question, and the agent is told so from the start. Each conversation registers its own `sessionId` handler and releases only its
     own session via `session/close` on hibernate without killing the shared process."""
 
     def __init__(self, argv: list[str], environment: dict[str, str] | None = None, auth_method: str | None = None):
@@ -333,7 +337,7 @@ class SharedAcpPeer:
                     "initialize",
                     {
                         "protocolVersion": 1,
-                        "clientCapabilities": client_capabilities(),
+                        "clientCapabilities": client_capabilities(questions=False),
                         "clientInfo": {"name": "the-harness", "version": "1"},
                     },
                 ).result(30)
@@ -427,12 +431,7 @@ class SharedAcpPeer:
             return
 
         if method == "elicitation/create" and identifier is not None:
-            with self._lock:
-                handler = self._handlers.get(sid)
-            if handler is not None and hasattr(handler, "on_acp_elicitation"):
-                handler.on_acp_elicitation(identifier, params)
-                return
-            self.reply(identifier, result={"action": "decline"})
+            self.reply(identifier, error=NOBODY_ASKED)
             return
 
         if method == "$/cancel_request":

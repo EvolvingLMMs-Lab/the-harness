@@ -18,7 +18,7 @@ version. Its names, by what they are for:
     Workers        WORKER_METHODS, create_server, BenchWorker (what a benchmark's worker
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
                    pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
-                   ProcessTree,
+                   ProcessTree, Utf8Output, other_encoding (the output of a command, in UTF-8),
                    data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
                    ShieldResult, PASS, REJECTED, finite, in_screen, bounded, reject,
@@ -330,6 +330,8 @@ _NAMES = {
     "hydrate_user_env": "harness.core.user_env:hydrate_user_env",
     "refresh_user_path": "harness.core.user_env:refresh_user_path",
     "ssh": "harness.core.ssh",
+    "Utf8Output": "harness.core.output_text:Utf8Output",
+    "other_encoding": "harness.core.output_text:other_encoding",
     "instructions": "harness.instructions",
     "workspaces": "harness.workspaces",
     "serve_worker": "harness.core.worker:main",

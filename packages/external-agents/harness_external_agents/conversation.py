@@ -8,9 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from pathlib import Path
 from queue import Empty, Queue
-import tempfile
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +25,7 @@ from .acp_runtime import (
     is_claude_agent,
     merge_session_meta,
 )
+from .folders import HOME, folder_of_one
 from .restricted import check_own_tools, one_tool_launch
 from .tool_bridge import (
     HostToolServer,
@@ -77,12 +76,6 @@ class _BlankAcpCollector:
         # Fail-closed: blank maintenance never grants tool, file, or shell permissions.
         try:
             self._shared.reply(identifier, result={"outcome": {"outcome": "cancelled"}})
-        except Exception:
-            pass
-
-    def on_acp_elicitation(self, identifier, _params: dict) -> None:
-        try:
-            self._shared.reply(identifier, result={"action": "decline"})
         except Exception:
             pass
 
@@ -143,13 +136,11 @@ def complete_acp_with_tool(
     try:
         on_begin(execution)
         with ExitStack() as after:
-            folder = Path(after.enter_context(tempfile.TemporaryDirectory(prefix="harness-one-tool-", ignore_cleanup_errors=True)))
+            folder = after.enter_context(folder_of_one())  # and so it is removed last, the sign-in in it first
             (folder / "cwd").mkdir()
             go_on()
             argv, environment, auth_method = launch()
-            argv, environment, credentials = one_tool_launch(agent, argv, environment, folder / "home")
-            if credentials is not None:
-                after.callback(credentials.unlink, missing_ok=True)
+            argv, environment = one_tool_launch(agent, argv, environment, folder / HOME)
             environment = apply_claude_model_env(agent, environment, model)
             pool = peer_pool if peer_pool is not None else PEERS
             shared = pool.borrow(agent, argv, environment, auth_method, scope_key="one_tool")

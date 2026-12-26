@@ -182,7 +182,6 @@ class TestExternalAgentProcessTree(unittest.TestCase):
 
             with (
                 mock.patch("harness_external_agents.agents.os.name", "posix"),
-                mock.patch("harness_external_agents.agents.hidden_window_kwargs", return_value={}),
                 mock.patch("harness_external_agents.agents.subprocess.Popen", side_effect=fake_popen),
             ):
                 agent._run()

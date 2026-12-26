@@ -44,6 +44,8 @@ _IGNORED_PARTS = frozenset({".venv", "node_modules", "__pycache__", "target", "b
 # Keyed by (posix_relative_path, enclosing_qualname). Every entry MUST stay live
 # (stale entries fail the contract test).
 EXEMPT_SUBPROCESS_CALLS: dict[tuple[str, str], str] = {
+    ("packages/workspace/harness_workspace/utf8_console.py", "<module>"):
+        "Inherits, on purpose, the hidden console it was started in, whose code page it has set.",
     ("src/harness/cli.py", "_config"):
         "Interactive `harness config edit` foreground editor ($VISUAL/$EDITOR/notepad/vi).",
     ("src/harness/update.py", "main"):

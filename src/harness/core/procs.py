@@ -24,11 +24,16 @@ SHARED_LOCK_DIR = os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else temp
 # GetExitCodeProcess's code of a process that has not exited (Windows).
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
+_WIN32_CREATE_SUSPENDED = 0x00000004
 _WIN32_DETACHED_PROCESS = 0x00000008
 _WIN32_CREATE_NEW_CONSOLE = 0x00000010
 _WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_ERROR_MORE_DATA = 234
+_SYNCHRONIZE = 0x00100000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _LIBRARY_INJECTION = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
 
@@ -389,6 +394,14 @@ def _win32_kernel32():
     kernel32.SetInformationJobObject.restype = wintypes.BOOL
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, wintypes.INT, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, wintypes.LPVOID]
+    kernel32.IsProcessInJob.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateJobObject.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -458,8 +471,48 @@ def _attach_windows_job(process: subprocess.Popen) -> int | None:
         return None
 
 
-def _terminate_windows_job(job: int, *, terminate: bool = True) -> None:
-    """Terminate (optional) and close a Win32 Job Object handle safely."""
+def _resume_windows_process(process: subprocess.Popen) -> None:
+    """Let a process run that was created suspended. Popen gives no handle of its thread; this takes the one of the process."""
+    import ctypes
+    from ctypes import wintypes
+
+    resume = ctypes.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes, resume.restype = [wintypes.HANDLE], ctypes.c_long
+    if (status := resume(int(process._handle))) < 0:
+        raise OSError(f"the process was not let run (NTSTATUS {status & 0xFFFFFFFF:#x})")
+
+
+def _windows_job_processes(job) -> list:
+    """Handles to wait for the processes that are in the job now. The caller closes them."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = _win32_kernel32()
+    size = 64
+    while True:
+        class _ProcessIdList(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
+            _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("pids", ctypes.c_size_t * size)]
+
+        found = _ProcessIdList()
+        if kernel32.QueryInformationJobObject(job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(found), ctypes.sizeof(found), None):
+            break
+        if ctypes.get_last_error() != _ERROR_MORE_DATA:
+            return []
+        size *= 4
+    handles = []
+    for pid in found.pids[:found.listed]:
+        handle = kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        inside = wintypes.BOOL()
+        if handle and kernel32.IsProcessInJob(handle, job, ctypes.byref(inside)) and inside.value:
+            handles.append(handle)
+        elif handle:  # that one is over, and its number is of another
+            kernel32.CloseHandle(handle)
+    return handles
+
+
+def _terminate_windows_job(job: int, *, terminate: bool = True, wait: float = 5.0) -> None:
+    """Terminate (optional) and close a Win32 Job Object handle safely. Terminating only begins the end of a process: its files are
+    closed when it is over, which is waited for, at most `wait` seconds for all of them."""
     try:
         from ctypes import wintypes
 
@@ -467,6 +520,15 @@ def _terminate_windows_job(job: int, *, terminate: bool = True) -> None:
         handle = wintypes.HANDLE(job)
         try:
             if terminate:
+                until = time.monotonic() + wait
+                # Once more, if one has started another before it was ended.
+                while processes := _windows_job_processes(handle):
+                    kernel32.TerminateJobObject(handle, 1)
+                    for process in processes:
+                        kernel32.WaitForSingleObject(process, max(0, int((until - time.monotonic()) * 1000)))
+                        kernel32.CloseHandle(process)
+                    if time.monotonic() >= until:
+                        break
                 kernel32.TerminateJobObject(handle, 1)
         finally:
             kernel32.CloseHandle(handle)
@@ -498,6 +560,27 @@ class ProcessTree:
         self._own_process_group = bool(own_process_group)
         self._lock = threading.Lock()
         self._job = _attach_windows_job(process) if os.name == "nt" else None
+
+    @classmethod
+    def start(cls, command, *, new_process_group: bool = False, **options) -> tuple[subprocess.Popen, "ProcessTree"]:
+        """Start `command`, without a window, as the root of a tree: `(process, tree)`. On Windows it does not run before it is in its
+        job: what a process starts before that is in none, and is not ended with it."""
+        own = hidden_window_kwargs(new_process_group=new_process_group) if os.name == "nt" else {"start_new_session": True}
+        if os.name == "nt":
+            own["creationflags"] |= _WIN32_CREATE_SUSPENDED
+        process = subprocess.Popen(command, **own, **options)
+        try:
+            tree = cls(process)
+            if os.name == "nt":
+                _resume_windows_process(process)
+        except BaseException:  # nobody else has it yet
+            process.kill()
+            process.wait()
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+            raise
+        return process, tree
 
     def terminate(self, *, force: bool = True, grace: float = 0.5) -> None:
         """Terminate the tracked process tree.

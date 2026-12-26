@@ -43,7 +43,7 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 import weakref
 
-from harness.sdk import ProcessTree, hidden_window_kwargs
+from harness.sdk import ProcessTree
 
 MAX_SERVICES = 8
 MAX_LOG_LINES = 200
@@ -348,20 +348,8 @@ class ManagedPreviewService:
         self._spawn(env)
 
     def _spawn(self, env: dict[str, str]) -> None:
-        kwargs: dict = {
-            "cwd": str(self.cwd),
-            "env": env,
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "bufsize": 0,
-        }
-        if os.name == "nt":
-            kwargs.update(hidden_window_kwargs())
-        else:
-            kwargs["start_new_session"] = True
-        self._proc = subprocess.Popen(self.resolved_argv, **kwargs)
-        self._tree = ProcessTree(self._proc)
+        self._proc, self._tree = ProcessTree.start(
+            self.resolved_argv, cwd=str(self.cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
         threading.Thread(target=self._drain_output, name=f"preview-log-{self.id}", daemon=True).start()
 
     def _drain_output(self) -> None:
