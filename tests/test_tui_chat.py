@@ -77,14 +77,15 @@ class Host:
         name = urlsplit(path).path.rsplit("/", 1)[1]
         self.calls.append(("POST", name, body))
         if name == "say":
+            text = "\n".join(block["text"] for block in body["content"] if block["type"] == "text")
             if self.state != "running":
-                self.waiting.append({"id": f"w{len(self.waiting)}", "text": body["text"], "queued": time.time(), "files": []})
+                self.waiting.append({"id": f"w{len(self.waiting)}", "text": text, "queued": time.time(), "files": []})
                 return {"chat": "main", "queued": self.waiting[-1]["id"]}
-            self.record("user", text=body["text"], from_owner=True)
+            self.record("user", text=text, from_owner=True)
             self.busy = True
             return {"chat": "main", "message_id": "m"}
         if name == "attach":
-            return {"id": "att1", "name": body.get("name"), "mime": body.get("type")}
+            return {"id": "att1", "uri": "attachment:att1", "name": body.get("name"), "mime": body.get("type")}
         if name == "opened":
             return {"ok": True}
         if name == "stop":

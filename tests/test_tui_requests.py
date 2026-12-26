@@ -300,7 +300,7 @@ class KeyTests(tui_chat.Driven):
         host.request("echo hi")
         await self.until(lambda: chat.requests)
         await self.press(" 1", "\r")
-        self.assertEqual([body["text"] for body in host.posted("say")], ["1 and 1"])
+        self.assertEqual([body["content"] for body in host.posted("say")], [[{"type": "text", "text": "1 and 1"}]])
         await self.until(lambda: chat.ask is not None)
         await self.press("\r")  # one that was pressed twice
         self.assertEqual((chat.ask, host.posted("consent")), (None, []))

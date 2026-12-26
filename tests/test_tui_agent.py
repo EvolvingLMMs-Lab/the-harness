@@ -130,6 +130,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         conversation.send("hi")
         self.assertTrue(until(lambda: client.get("memory")["records"]))
+        self.settled(self.ada)  # a node grows when the wake is over, after there is a record of it
         shown = {}
 
         async def browse(title, rows, **_):

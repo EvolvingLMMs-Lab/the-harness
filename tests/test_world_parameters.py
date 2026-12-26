@@ -111,6 +111,9 @@ class AppTests(AppCase):
             ("/App/chat", "accounts", {}),
             ("/App/chat/mail:ada", "read", {}, {"before": 9} | back),
             ("/App/chat/mail:ada/1", "read", {}),
+            ("attached",),
+            ("/App/chat/mail:ada/2/attachment-1", "read", {}),
+            ("/App/chat/mail:ada/2/attachment-1", "read_as_text", {}),
             ("/App/browser", "open", {"url": "https://example.org"}),
             ("/App/browser", "search", {"query": "rain"}),
             ("/App/browser", "subscribe", {"url": "https://example.org/feed"}, {"url": "https://example.org/feed", "title": "news"}),
@@ -157,6 +160,7 @@ class AppTests(AppCase):
             ("/App/showcase", "read", {}, {"before": 2, "limit": 1}, {"work": "/App/showcase/1"}),
             ("/App/showcase/1", "read", {}, {"before": 2, "limit": 1}),
             ("/App/showcase/1", "summary", {}),
+            ("/App/showcase/1", "read_as_text", {}),
             ("/App/showcase/1/1", "read", {}),
             ("/App/showcase", "remove", {"work": "/App/showcase/1"}),
             ("/App/tasks", "create", {"text": "a"}, task | {"attached": {"name": "b", "content": {}}},
@@ -165,7 +169,9 @@ class AppTests(AppCase):
             ("/App/tasks", "create", {"text": "b", "delivers": "TASK"}),
             ("/App/tasks", "read", {}, {"after": "open 0", "limit": 1}, {"task": "TASK"}),
         ]
-        happens = {"allowed": {"component": "terminal", "kind": "allow", "participant": OWNER, "content": {"program": "execute"}, "object": None},
+        file = {"type": "resource_link", "uri": "attachment:1", "name": "a.pdf"}
+        happens = {"attached": {"component": "chat", "kind": "message", "participant": ADA, "content": {"blocks": [file]}, "object": None},
+                   "allowed": {"component": "terminal", "kind": "allow", "participant": OWNER, "content": {"program": "execute"}, "object": None},
                    "joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
                    "published": {"component": "showcase", "kind": "sent", "participant": None, "content": None, "object": "/App/showcase/1"}}
         known, expected, made = {}, {}, None
