@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -39,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem
 from harness_agent.world import blocks
+from harness_agent.world.blocks import BLOCKS
 from harness_agent.agent.nodes import TICK
 from harness_agent.agent.situation import came
 from harness_agent.agent.wake import FAILED, STOPPED, Wake
@@ -49,7 +51,7 @@ from harness_agent.app.attachments import STORED, stored
 from harness_agent.app.group_chat import JOINED, NAME as GROUP_CHAT, NOT_JOINED, group_name
 from harness_agent.memory.state import read, save
 from harness_agent.places.channels import PRIVATE
-from harness_agent.places.chats import MAIN
+from harness_agent.places.chats import ATTACHMENT_BYTES, MAIN
 from harness_agent.runtime import contents, earlier_files
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_exchange import PLATFORM
@@ -61,6 +63,7 @@ from harness_agent.world.programs import VALUE_SIZE, size_of
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
+_LOG = logging.getLogger(__name__)
 AT_ONCE = 100  # messages of a group of a world that was put aside, in one event
 BROUGHT = "chat-brought.json"  # in the world: that what was said in files of an earlier version is in it
 CALLED = 512  # messages of the frontends of which it is known what they called them
@@ -263,6 +266,48 @@ class LifeChat:
             return CHAT, {"participant": {"platform": platform, "account": thing.removeprefix(private)}}
         return GROUP_CHAT, {"group": {"platform": platform, "group": thing}}
 
+    def _attachments(self, items: Any) -> list[dict[str, Any]]:
+        """Store local attachment files handed over by a connected platform and return `resource_link` blocks for them."""
+        if not isinstance(items, list):
+            return []
+        found: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_path = item.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                continue
+            try:
+                resolved = Path(raw_path.strip()).resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                _LOG.warning("ignoring missing platform attachment: %s", raw_path)
+                continue
+            if not resolved.is_file():
+                continue
+            key = str(resolved)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                with resolved.open("rb") as handle:
+                    raw = handle.read(ATTACHMENT_BYTES + 1)
+            except OSError as error:
+                _LOG.warning("ignoring unreadable platform attachment %s: %s", resolved, error)
+                continue
+            if not raw or len(raw) > ATTACHMENT_BYTES:
+                continue
+            name = str(item.get("name") or resolved.name or "attachment")
+            given_mime = str(item.get("mime") or item.get("type") or "")
+            mime_type = blocks.type_of(raw, name, given_mime)
+            try:
+                kept = self._life.chats.keep(name, mime_type, raw)
+            except (Problem, OSError) as error:
+                _LOG.warning("failed to keep platform attachment %s: %s", resolved, error)
+                continue
+            found.append(stored(kept["id"], kept["name"], mime_type, len(raw)))
+        return found
+
     def _as_event(self, place: str | None, entry: dict[str, Any]) -> dict[str, Any] | None:
         """The external event for what came by a connected platform. None if the entry is something else: not what the platform declares as the
         event of a message, of a change of one or of being in a group, or a message without anybody who sent it, as a notification is, or
@@ -294,7 +339,8 @@ class LifeChat:
         elif type != messages["event"]:
             return None
         text = data.get("text") if isinstance(data.get("text"), str) else ""
-        content = blocks.content_of(text) | {"entry": entry | {"data": data | ({"text": None} if text else {})}}  # it is there once
+        others = self._attachments(data.get("attachments"))
+        content = blocks.content_of({"text": text, BLOCKS: others}) | {"entry": entry | {"data": data | ({"text": None} if text else {})}}  # it is there once
         if component == GROUP_CHAT:
             if not by:
                 return None
