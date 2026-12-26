@@ -45,7 +45,7 @@ Lis https://raw.githubusercontent.com/EvolvingLMMs-Lab/the-harness/main/llms-ins
 **CLI et terminal** *(Python 3.11 ou version ultérieure)* :
 
 ```bash
-npm install -g @lmmslab/harness   # or: pip install the-harness  /  uv tool install the-harness
+npm install -g @lmmslab/harness   # ou : pip install the-harness  /  uv tool install the-harness
 the-harness                       # ouvre le chat dans le terminal (ou : the-harness app)
 ```
 
@@ -138,32 +138,31 @@ Les fonctions qui ne font pas partie du noyau sont livrées sous forme de paquet
 <details>
 <summary><strong>Paquets officiels</strong> (installés au premier usage ou via <code>the-harness install &lt;name&gt;</code>)</summary>
 
-<!-- generated: packages -->
 | Paquet | Rôle |
 |---|---|
 | [acp](https://harness.lmms-lab.com/packages/acp/) | The Harness comme agent ACP pour des éditeurs tels que Zed |
-| [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot : identité persistante, conversations sur plusieurs tours et mémoire privée |
+| [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot : un agent persistant avec son propre monde, son arbre de comportement et sa mémoire |
 | [app](https://harness.lmms-lab.com/packages/app/) | Discussions, calendrier et réglages de chaque identité dans l’interface de session |
 | [avatar](https://harness.lmms-lab.com/packages/avatar/) | Protocole de représentation du personnage, format de paquet `.charpack` et moteur de langage corporel multiplateforme |
 | [browser](https://harness.lmms-lab.com/packages/browser/) | Rechercher et parcourir le Web dans un navigateur en arrière-plan |
 | [computer](https://harness.lmms-lab.com/packages/computer/) | Piloter un bureau, ses applications et ses affichages indépendants |
 | [dingtalk](https://harness.lmms-lab.com/packages/dingtalk/) | Canal de bot DingTalk : messages privés et mentions de groupe en mode Stream |
 | [discord](https://harness.lmms-lab.com/packages/discord/) | Canal Discord : événements WebSocket, association au propriétaire, appairage et règles de canal ou de fil |
-| [email](https://harness.lmms-lab.com/packages/email/) | Espace de messagerie : notifications IMAP, réponses au sein d’un fil, brouillons et envois SMTP explicites |
+| [documents](https://harness.lmms-lab.com/packages/documents/) | Extraire le texte de documents : PDF, Word, PowerPoint, feuilles de calcul, HTML, courriels, EPUB, RTF et texte dans d’autres encodages |
+| [email](https://harness.lmms-lab.com/packages/email/) | Espace de messagerie : notifications IMAP, actions sur la boîte aux lettres, brouillons et envois SMTP explicites |
 | [eval](https://harness.lmms-lab.com/packages/eval/) | Évaluer l’agent : expériences, jeux de tests, verrous, pages d’exécution et amélioration continue |
 | [external-agents](https://harness.lmms-lab.com/packages/external-agents/) | Sessions ACP, terminal et cloud, et délégation encadrée à Claude Code ou Codex |
 | [feishu](https://harness.lmms-lab.com/packages/feishu/) | Canal Feishu (Lark) : événements WebSocket, appairage des messages privés et règles de groupe |
 | [github](https://harness.lmms-lab.com/packages/github/) | Notifications GitHub dans un espace : demandes de revue, mentions et CI, accessibles avec la CLI `gh` |
 | [local-models](https://harness.lmms-lab.com/packages/local-models/) | Modèles sur vos GPU : modes de déploiement, poids, serveurs et Qwen3-VL |
-| [matrix](https://harness.lmms-lab.com/packages/matrix/) | Canal Matrix à accès contrôlé pour les pièces explicitement autorisées et non chiffrées |
+| [matrix](https://harness.lmms-lab.com/packages/matrix/) | Canal Matrix pour les salons explicitement autorisés et non chiffrés |
 | [mcp-server](https://harness.lmms-lab.com/packages/mcp-server/) | The Harness comme serveur MCP pour les applications, éditeurs et agents compatibles |
 | [perception](https://harness.lmms-lab.com/packages/perception/) | Perception : segmentation, pointage, compréhension de scène et modèles de langage visuels spécialisés |
 | [qq](https://harness.lmms-lab.com/packages/qq/) | Canal QQ pour groupes et messages privés via OneBot 11, avec Agent Space Protocol |
-| [slack](https://harness.lmms-lab.com/packages/slack/) | Canal Slack : messages privés et de groupe, mentions et accès restreint aux espaces autorisés |
-| [telegram](https://harness.lmms-lab.com/packages/telegram/) | Canal Telegram : webhook HTTPS ou interrogation longue, association au propriétaire et règles de groupe |
-| [watch](https://harness.lmms-lab.com/packages/watch/) | Commits Overleaf, avis Hugging Face et rapports Weights & Biases, via les connexions de leurs outils |
+| [slack](https://harness.lmms-lab.com/packages/slack/) | Messages privés Slack, mentions et réponses dans les fils en mode Socket pour les conversations sélectionnées |
+| [telegram](https://harness.lmms-lab.com/packages/telegram/) | Canal de bot Telegram : interrogation longue HTTPS, association au propriétaire, appairage et règles de groupe |
+| [watch](https://harness.lmms-lab.com/packages/watch/) | Commits Overleaf, notifications Hugging Face et exécutions Weights & Biases, consultés avec les identifiants conservés par leurs outils |
 | [workspace](https://harness.lmms-lab.com/packages/workspace/) | Gérer les fichiers et processus d’un projet dans un espace de travail associé |
-<!-- /generated: packages -->
 
 </details>
 
