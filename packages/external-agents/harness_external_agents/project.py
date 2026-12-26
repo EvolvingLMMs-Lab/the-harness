@@ -4,12 +4,12 @@ import os
 from pathlib import Path
 import subprocess
 
-from harness.sdk import hidden_window_kwargs, home
+from harness.sdk import git_command, hidden_window_kwargs, home
 
 
 def git(directory, *arguments, codes=(0,)):
     environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    result = subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, "-C", str(directory), *arguments],
+    result = subprocess.run(git_command(*arguments, folder=directory),
                             capture_output=True, encoding="utf-8", errors="replace", env=environment, timeout=30,
                             **hidden_window_kwargs())
     if result.returncode not in codes:
@@ -56,7 +56,7 @@ class Project:
         if directory is None:
             raise ValueError("this project has no Git diff")
         arguments = (self.base,) if self.base else ()
-        patch = git(directory, "diff", "--no-ext-diff", "--no-textconv", *arguments, "--")
+        patch = git(directory, "diff", *arguments, "--")
         untracked = git(directory, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
         paths = [path for path in untracked if path]
         return {"base": self.base, "patch": patch[:1024 * 1024], "untracked": paths[:1000],

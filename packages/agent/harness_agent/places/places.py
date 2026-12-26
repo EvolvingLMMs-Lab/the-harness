@@ -421,9 +421,9 @@ def ssh_config_hosts(config_path: Path | None = None) -> list[dict]:
 
 
 def _git(folder, *words) -> subprocess.CompletedProcess:
-    from harness.sdk import hidden_window_kwargs, noninteractive_environment
+    from harness.sdk import git_command, hidden_window_kwargs, noninteractive_environment
 
-    return subprocess.run(["git", "-C", str(folder), *words], capture_output=True, text=True, encoding="utf-8",
+    return subprocess.run(git_command(*words, folder=folder), capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=120, stdin=subprocess.DEVNULL,
                           env=noninteractive_environment(), **hidden_window_kwargs())
 
@@ -1211,22 +1211,22 @@ class FolderPlace(Place):
         connect and after debounced file changes, never on empty polls."""
         if not (self.folder / ".git").exists():
             return None
-        from harness.sdk import hidden_window_kwargs
+        from harness.sdk import git_command, hidden_window_kwargs
 
         flags = hidden_window_kwargs()
         try:
             br = subprocess.run(
-                ["git", "-C", str(self.folder), "rev-parse", "--abbrev-ref", "HEAD"],
+                git_command("rev-parse", "--abbrev-ref", "HEAD", folder=self.folder),
                 capture_output=True, text=True, timeout=0.5, stdin=subprocess.DEVNULL, **flags,
             )
             if br.returncode != 0:
                 return None
             head = subprocess.run(
-                ["git", "-C", str(self.folder), "rev-parse", "--short", "HEAD"],
+                git_command("rev-parse", "--short", "HEAD", folder=self.folder),
                 capture_output=True, text=True, timeout=0.5, stdin=subprocess.DEVNULL, **flags,
             )
             st = subprocess.run(
-                ["git", "-C", str(self.folder), "status", "--porcelain"],
+                git_command("status", "--porcelain", folder=self.folder),
                 capture_output=True, text=True, timeout=0.5, stdin=subprocess.DEVNULL, **flags,
             )
             dirty_lines = [ln for ln in (st.stdout or "").splitlines() if ln.strip()] if st.returncode == 0 else []

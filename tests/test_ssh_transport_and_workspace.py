@@ -421,8 +421,9 @@ class SshBridgeAndWorkspaceTests(unittest.TestCase):
 
         with mock.patch.object(ssh, "POOL", pool), \
                 mock.patch.dict(os.environ, {settings.KEY: "test-no-network", "HARNESS_HOME": str(home)}):
+            command = [sys.executable, "-c", 'print("ssh-gpu-ok")']
             chat = ScriptedChat([
-                f"<python>\nres = run_command({[sys.executable, '-c', 'print(\"ssh-gpu-ok\")']!r})\n"
+                f"<python>\nres = run_command({command!r})\n"
                 "print(res['output']['text'].strip())\n</python>",
                 "SSH GPU check done: ssh-gpu-ok.",
             ])

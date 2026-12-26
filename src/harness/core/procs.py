@@ -314,6 +314,17 @@ def hidden_window_kwargs(*, new_process_group: bool = False) -> dict[str, int]:
     return {"creationflags": flags}
 
 
+def git_command(*arguments, folder=None):
+    """The command line of a git the harness runs by itself in a user's folder (`folder`, or the
+    process's own): the repository's hooks, file system monitor and external diff programs do not run.
+
+    The remote agent of `ssh.py` carries this function's source, so it uses only `os`."""
+    if arguments[0] == "diff":
+        arguments = ("diff", "--no-ext-diff", "--no-textconv", *arguments[1:])
+    place = () if folder is None else ("-C", str(folder))
+    return ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *place, *arguments]
+
+
 def _apply_hidden_window_flag(flags):
     """OR `CREATE_NO_WINDOW` into `flags` unless an explicit console mode was chosen."""
     create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", _WIN32_CREATE_NO_WINDOW)

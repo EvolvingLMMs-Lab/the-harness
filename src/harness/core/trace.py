@@ -9,7 +9,7 @@ import threading
 from time import time
 
 from . import atomic_write, sha256
-from .procs import hidden_window_kwargs
+from .procs import git_command, hidden_window_kwargs
 
 
 def write_json(path: Path, data) -> None:
@@ -20,7 +20,7 @@ def git_revision(root) -> dict:
     """The commit of the checkout `root` and whether its tree was dirty: {"commit", "dirty"},
     each None where git cannot say (no git, not a checkout)."""
     def git(*args):
-        result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, encoding="utf-8",
+        result = subprocess.run(git_command(*args, folder=root), capture_output=True, encoding="utf-8",
                                 errors="replace", **hidden_window_kwargs())
         return result.stdout.strip() if result.returncode == 0 else None
     try:
