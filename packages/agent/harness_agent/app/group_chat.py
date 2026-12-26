@@ -1,10 +1,11 @@
-"""The group chat: the groups the agent is or was in or asked to join, and a group contains its messages.
+"""The group chat: the groups of this host the agent is or was in or asked to join, and a group contains its messages. The groups of what a participant connected are in the
+object of that (`connected`).
 
 A group is known by its platform and what the platform calls it, `{"platform": text, "group": text}`. It is
 `/App/group_chat/<group>` (`group_name`), a message in it `/App/group_chat/<group>/<number>`, numbered from 1 in the
 order they were created. Whether the agent is in a group is a part of the content of the group, its `state`. The
-programs `send`, `read`, `join` and `leave` of the group chat are for every object. The other programs are steps of
-these and of what the App hands in, and only the object that needs a step may call it.
+programs `send`, `read`, `join` and `leave` of the group chat are for every object. What groups are heard is decided by the group chat itself (`admission`): at
+first it is all that the agent is in. The other programs are steps of these and of what the App hands in, and only the object that needs a step may call it.
 
 The group chat sends out `MESSAGE`, with the content `{"group": group, "message": fields}`, and `JOIN` and `LEAVE`, with
 `{"group": group}`; `object` is the message or the group. External events for it:
@@ -18,7 +19,7 @@ The group chat sends out `MESSAGE`, with the content `{"group": group, "message"
   message now that it is sent, such as what it is called there. A group that was to be joined is so with `SENT`, and
   one that was to be left is left with it; with `NOT_SENT` it is as it was before.
 - `CHANGED` for a message, as in the chat (`harness_agent.app.chat`).
-- `IN_BLOCKS`, as in the chat.
+- `IN_BLOCKS` and `MOVED`, as in the chat.
 - `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
   longer, whoever brought that about.
 - `KEPT`, which no participant can bring about, has messages of a group of an earlier world, each with its fields as they were and the `event` it
@@ -31,13 +32,13 @@ from __future__ import annotations
 
 from typing import Any
 
-# A group is read, and a message in it kept, as in a conversation of the chat.
 from harness_agent.world import blocks
-from harness_agent.app import attachments
-from harness_agent.app.chat import (CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, _read_conversation, _read_message,
-                                    _settle, change_message, contained)
+from harness_agent.app import admission, attachments, conversations
+from harness_agent.app.admission import GROUPS
+from harness_agent.app.chat import MOVED, contain_where, elsewhere, still_here
+from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message, contained
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
-from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
 
 NAME = "group_chat"
 JOIN = "join"
@@ -63,9 +64,9 @@ def group_name(group: Any) -> str:
 
 
 def _group_chat(app: str) -> dict[str, Any]:
-    return having(send=(native("group_chat.send"), ANYONE), read=(native("group_chat.read"), ANYONE),
+    return admission.fields() | having(send=(native("group_chat.send"), ANYONE), read=(native("group_chat.read"), ANYONE),
                   join=(native("group_chat.join"), ANYONE), leave=(native("group_chat.leave"), ANYONE),
-                  receive=(native("group_chat.receive"), only(app)))
+                  receive=(native("group_chat.receive"), only(app)), **admission.programs(NAME, app))
 
 
 def _group(group: dict[str, str], group_chat: str) -> dict[str, Any]:
@@ -76,9 +77,10 @@ def _group(group: dict[str, str], group_chat: str) -> dict[str, Any]:
         settle=(native("group_chat.group.settle"), only(group_chat)))
 
 
-def _message(fields: dict[str, Any], group_chat: str, group: str, given: list[dict[str, Any]]) -> dict[str, Any]:
-    return fields | having(**attachments.containing(given, only(group)), read=(native("group_chat.message.read"), ANYONE),
-                           settle=(native("group_chat.message.settle"), only(group_chat)))
+def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> dict[str, Any]:
+    links = {"point": (native("chat.message.point"), only(me.id()))} if ABOUT in fields["content"] else {}
+    return fields | having(**attachments.containing(given, only(me.id())), read=(native("group_chat.message.read"), ANYONE),
+                           settle=(native("group_chat.message.settle"), only(me.id(".."))), **links)
 
 
 # Programs of the group chat.
@@ -93,7 +95,7 @@ def _send(me: Any, arguments: dict[str, Any]) -> str:
 
 @takes(GROUP, MESSAGES)
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Read messages of a `group`, and the `state` of the group; the rest is as for `_read_conversation`."""
+    """Read messages of a `group`, and the `state` of the group; the rest is as for `read_messages`."""
     asked = dict(arguments)
     name = group_name(asked.pop("group"))
     return {"state": NOT_JOINED, "messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
@@ -120,9 +122,16 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     kind, content, created = value["kind"], value["content"], []
     if kind == attachments.IN_BLOCKS:
         return attachments.all_as_now(me, value)
+    if kind == MOVED and value["participant"] is None:
+        me.call(contained(me, value["object"]), "receive", {"moved": content["to"]})
+        return None
+    if kind in (MESSAGE, EARLIER) and (now := admission.judged(me.content(), GROUPS, group_name(content["group"]))) != admission.IN:
+        _group_of(me, content["group"])
+        held = content["messages"] if kind == EARLIER else [{"participant": value["participant"], "id": value.get("id"), "message": content["message"]}]
+        asked = [_arrive(me, content["group"], one) for one in held] if now == admission.ASKS else []
+        return next((one for one in asked if one is not None), None)
     if kind == MESSAGE:
-        path = me.call(_group_of(me, content["group"]), "receive",
-                       {"content": content["message"], "sender": value["participant"], "event": event_key(value)})
+        path = _said(me, content["group"], {"content": content["message"], "sender": value["participant"], "event": event_key(value)})
         created = attachments.there(me, path)
     elif kind == EARLIER:
         name = _group_of(me, content["group"])
@@ -146,10 +155,25 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     return attachments.happened(kind, path, created)
 
 
+def _said(me: Any, group: Any, held: dict[str, Any]) -> str:
+    return me.call(_group_of(me, group), "receive", {name: held[name] for name in ("content", "sender", "event")})
+
+
+def _arrive(me: Any, group: Any, one: dict[str, Any]) -> dict[str, Any] | None:
+    held = {"sender": one["participant"], "content": blocks.content_of(one["message"]), "event": event_key({"kind": MESSAGE} | one), "group": group}
+    path, new = admission.arrive(me, GROUPS, group_name(group), {"group": group, "title": group["group"], "from": []}, held)
+    return {"kind": admission.ARRIVED, "object": path} if new else None
+
+
+def _becomes(me: Any, held: dict[str, Any]) -> str:
+    return _said(me, held["group"], held).rpartition("/")[0]
+
+
 def _group_of(me: Any, group: Any) -> str:
     """The name of the object of a group, which is created if there is none."""
     name = group_name(group)
     if me.path(name) is None:
+        elsewhere(me, group)
         me.create(name, _group(group, me.id()))
     return name
 
@@ -208,53 +232,41 @@ def _settled(own: dict[str, Any], kind: str) -> dict[str, Any]:
     return own | {"state": {JOINING: NOT_JOINED, LEAVING: JOINED}.get(state, state)}
 
 
-def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
+def _receive_message(me: Any, arguments: dict[str, Any]) -> str | None:
     """A message that a participant sent, which came in because the agent is in the group. One that came before tells
     nothing of now."""
+    if "moved" in arguments:
+        return contain_where(me, arguments["moved"])
     participant_name(arguments["sender"])  # it is one
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
         return me.path(name)
-    return _create_message(me, _settled(own, JOINED), arguments["content"], arguments["sender"], RECEIVED, event)[0]
+    return conversations.create_message(me, _message, arguments["content"], arguments["sender"], RECEIVED, event, _settled(own, JOINED))[0]
 
 
 def _keep(me: Any, arguments: dict[str, Any]) -> list[str]:
-    """Create messages after those there are, as they were in an earlier world. Gives the paths of their attachments. What was asked for there, to join or to leave, is not known to
+    """Create messages as they were in an earlier world. Gives the paths of their attachments. What was asked for there, to join or to leave, is not known to
     have been done."""
-    own, container, created = me.content(), me.id(".."), []
-    for message in arguments["messages"]:
-        number = own["messages"] + 1
-        own = remembering(own | {"messages": number}, message.pop("event", None), str(number))
-        message["content"], given = attachments.laid_out(attachments.as_now(message["content"]), f"{me.path()}/{number}")
-        me.create(str(number), _message(message, container, me.id(), given))
-        created += attachments.create_in(me, str(number), given)
-    me.change(own | {"state": JOINED if arguments["state"] in _IN else NOT_JOINED})
+    created = conversations.keep(me, _message, arguments["messages"])
+    me.change(me.content() | {"state": JOINED if arguments["state"] in _IN else NOT_JOINED})
     return created
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
+    still_here(me)
     own = me.content()
     if own["state"] != JOINED:
         raise ValueError(f"the group is {own['state']}")
-    path, content = _create_message(me, own, arguments["content"], arguments["sender"], SENDING)
+    path, content = conversations.create_message(me, _message, arguments["content"], arguments["sender"], SENDING)
+    content = {name: value for name, value in content.items() if name != ABOUT}
     me.send(exchanged(NAME, MESSAGE, content={"group": own["group"], "message": content}, object=path))
     return path
-
-
-def _create_message(me: Any, own: dict[str, Any], content: Any, sender: dict[str, str], state: str, event: str | None = None) -> tuple[str, dict[str, Any]]:
-    """Create a message, and have the group be what `own` says with one more. Gives its path and the content it has."""
-    number = own["messages"] + 1
-    content, given = attachments.laid_out(blocks.content_of(content), f"{me.path()}/{number}")
-    me.change(remembering(own | {"messages": number}, event, str(number)))
-    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id(".."), me.id(), given))
-    attachments.create_in(me, str(number), given)
-    return me.path(str(number)), content
 
 
 @takes(optional=MESSAGES)
 def _read_group(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     own = me.content()
-    return {name: own[name] for name in ("state", "reason") if name in own} | _read_conversation(me, arguments)
+    return {name: own[name] for name in ("state", "reason") if name in own} | conversations.read_messages(me, arguments)
 
 
 GROUP_CHAT = Component(NAME, _group_chat, "receive", {
@@ -270,6 +282,6 @@ GROUP_CHAT = Component(NAME, _group_chat, "receive", {
     "group_chat.group.receive": _receive_message,
     "group_chat.group.keep": _keep,
     "group_chat.group.settle": _settle_group,
-    "group_chat.message.read": _read_message,
-    "group_chat.message.settle": _settle,
-}, open=("send", "read", "join", "leave"))
+    "group_chat.message.read": conversations.read_message,
+    "group_chat.message.settle": conversations.settle,
+} | admission.natives(NAME, _becomes), open=("send", "read", "join", "leave", *admission.OPEN))

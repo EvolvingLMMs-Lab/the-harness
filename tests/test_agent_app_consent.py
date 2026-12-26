@@ -68,7 +68,7 @@ class ConsentCase(AppCase):
         return first.result
 
     def value(self, kind, path=T, participant=None, **content):
-        return exchanged(path.split("/")[2], kind, participant=participant or self.counting(path), object=path, content=content)
+        return exchanged((path.split("/") + [""])[2] or "App", kind, participant=participant or self.counting(path), object=path, content=content)
 
     def counting(self, path):
         return self.content(path)[CONSENTING][0]
@@ -163,7 +163,10 @@ class PermissionTests(ConsentCase):
         for path, open in (*((f"/App/{component.name}", component.open) for component in COMPONENTS), (P, ("execute", "read", "describe"))):
             for program in open:
                 with self.subTest(path, program=program):
-                    self.assertEqual(self.may(path, program), (True, program != "execute"))
+                    at_first = program not in ("admit", "read_request")  # who comes in is for participants to say until they let the Agent
+                    self.assertEqual(self.may(path, program), (at_first, at_first and program != "execute"))
+                    if not at_first:
+                        self.consent(ALLOW, path, program=program)
                     told = {"kind": ALLOW, "object": path, "program": program, "participant": self.counting(path), "component": path.split("/")[2]}
                     self.assertIsNone(self.consent(ALLOW, path, program=program))  # it may at first
                     self.assertEqual(self.consent(WITHDRAW, path, program=program), told | {"kind": WITHDRAW})
@@ -411,7 +414,7 @@ class RenewedTests(ConsentCase):
             self.call("/Agent", RENEWED)
 
 
-del ConsentCase, AppCase  # not tests
+del AppCase  # no tests
 
 
 if __name__ == "__main__":

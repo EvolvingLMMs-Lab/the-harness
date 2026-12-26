@@ -1188,7 +1188,7 @@ class World:
         if not parameters:
             return list(found)
         said = self._backend(obj.backend).parameters(obj.key)
-        return {name: said_to_take(getattr(program, "parameters", None) if callable(program) else said.get(name))
+        return {name: said_to_take(getattr(program, "parameters", None) or said.get(name) if callable(program) else said.get(name))
                 for name, program in found.items()}
 
     def executions(self, after: int = 0, *, before: int | None = None, object: WorldObject | None = None,
@@ -1271,8 +1271,12 @@ class World:
         return "/".join([".."] * (len(origin) - shared) + steps[shared:]) or "."
 
     def _stretches(self, obj: WorldObject) -> Mapping[str, Any]:
+        """What the content of an object holds to be executed. If a storage gives its components, the functions that come with that one are also there for
+        the object itself."""
         self._entry(obj)
-        return self._backend(obj.backend).programs(obj.key)
+        found, inside = self._backend(obj.backend).programs(obj.key), self._given().get(obj)
+        function = None if inside is None else getattr(self._outside[inside], "function", None)
+        return found if function is None else {name: function(program) for name, program in found.items()}
 
     def _program(self, obj: WorldObject, name: str) -> Any:
         """A program of an object: its source, or a function that comes with its storage."""
