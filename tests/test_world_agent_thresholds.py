@@ -354,7 +354,8 @@ class TriggerTests(ThresholdCase):
                 self.happened("b")  # the same once more, with one wake among them that is due
                 node = self.grew()
                 self.happened = lambda _kind, happened=self.happened: happened("b")
-        # The model changed an object in one of the wakes there, so what grows when it asks for nothing does not rest.
+        # The model changed an object in one of the wakes there, and all of them are at one time, by which nothing is kept
+        # apart, so what grows when it asks for nothing does not rest.
         self.assertEqual((triggered, self.action(self.grew())), (LAST, "wake"))
         self.assertGreater(counts[1], counts[0])
         self.assertEqual(counts[0], expected)

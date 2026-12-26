@@ -17,7 +17,7 @@ CHOICE, REPLACEABLE: a node that comes to be in another Selector, Sequence or Pa
 another place among the same, or becomes what contains it as it was, stays the same.
 
 By `plant` the Agent gives a tree its first nodes, and by `grow` nodes are
-added at the end of a wake, or where one was split (`growth`). That is not to rewrite it. What a node contained that was split stays in it, as the records name it,
+added at the end of a wake, or where one was split (`growth`). That is not to rewrite it. What a node contained that was split, or what was taken out of a node as it came into one that grew, stays in it, as the records name it,
 but is not among its `children` and is not walked any more. A node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
 Agent. How the tree is walked is in `tick`."""
 
@@ -393,12 +393,15 @@ def _insert_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
 
 
 def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
-    """Add `nodes`, each {"node", "position"}, `under` the Selector that they grow in, or the node that was split into them. Gives their paths; or None, and adds none, if the
+    """Add `nodes`, each {"node", "position"}, `under` the Selector that they grow in, or the node that was split into them, after what is `taken` out of others:
+    by the path of a node the names of those that are not among its children any more, as what they are for is in a node that grows. Gives their paths; or None, and adds none, if the
     tree was rewritten since it was read, when that had been done as many times as `rewrites` says."""
     only_in(me, me.id(".."), nodes.CONCLUDE, nodes.DETERMINE, nodes.SPLIT)
     if arguments.get(REWRITES) not in (None, me.content().get(REWRITES, 0)):
         return None
     under = arguments.get("under")
+    for path, names in arguments.get("taken", {}).items():
+        _change_node(me, {"without": names}) if path == me.path() else me.call(path, "change", {"without": names})
     return [_put_in(me, under, one["node"], one["position"]) for one in arguments["nodes"]]
 
 
@@ -441,12 +444,15 @@ def _last_name(me: Any, own: dict[str, Any]) -> int:
 
 
 def _change_node(me: Any, arguments: dict[str, Any]) -> None:
-    """Have these `fields` in place of all there were, with the thresholds as they are at a `time`. Or have it written what was so when the tree was rewritten (`nodes.REWRITTEN`)."""
+    """Have these `fields` in place of all there were, with the thresholds as they are at a `time`. Or have it written what was so when the tree was rewritten (`nodes.REWRITTEN`).
+    Or be `without` some of the nodes among its children, which stay in it, as the records name them."""
     own = me.content()
     if "fields" in arguments:
         own = {name: value for name, value in own.items() if name not in nodes.FIELDS} | arguments["fields"]
         if "computed_until" in own:
             own["computed_until"] = max(arguments["time"], own["computed_until"])
+    if "without" in arguments:
+        own = own | {"children": [name for name in own["children"] if name not in arguments["without"]]}
     me.change(own | {name: arguments[name] for name in (nodes.REWRITTEN,) if name in arguments})
 
 

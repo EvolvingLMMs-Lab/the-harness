@@ -476,6 +476,7 @@ class DeterminationTests(TerminalCase):
         self.assertEqual((self.threshold(rests, 1), self.arrives(60), self.arrives(40)), (50, (acting, False), (rests, False)))
 
     def test_nothing_that_rests_grows_over_what_the_model_acted_on(self):
+        """All is at one time here, so the clock does not keep it apart (`RestsForATimeTests`)."""
         self.acts[60] = self.ACT
         acting = self.of_terminal(50, self.content(LAST)["action"])
         self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, True), (LAST, True)))
@@ -548,10 +549,11 @@ class DeterminationTests(TerminalCase):
                 self.tearDownWorld()
 
 
-class NothingToDoTests(TerminalCase):
-    """The model reads something each time and changes nothing."""
+class NothingToDoCase(TerminalCase):
+    """The model reads something each time and changes nothing. There is a minute between what comes."""
 
     KINDS = (43, "event", "clock")
+    MINUTE = 60.0
 
     def answers(self, kind, asked):
         """The model asks for this once in each wake for a signal of a strength, for the event, or for a clock event."""
@@ -561,9 +563,29 @@ class NothingToDoTests(TerminalCase):
     def comes(self, kind):
         """Gives the node and whether the model was woken."""
         asked = len(self.stand_in.asked)
+        if kind != "clock":
+            self.world_clock.now += self.MINUTE
         node = self.arrives(kind)[0] if type(kind) is int else self.happened("a", "/App/terminal")[0] if kind == "event" else self.clock()[0]
         return node, len(self.stand_in.asked) > asked
 
+    def leaves(self):
+        return [node for node in read_tree(self.w, self.w.resolve("/Agent/behavior_tree")).each() if node.kind == "leaf"]
+
+    def until_it_rests(self, kind):
+        """The same comes until the model is not woken. Gives the node that does nothing then, and how often it was woken."""
+        for count in range(200):
+            node, woken = self.comes(kind)
+            if not woken:
+                self.assertEqual(self.action(node), "nothing")
+                return node, count
+        self.fail("it did not come to rest")
+
+    def clocks(self, node):
+        """The judgments of the clock that a node has, by their direction."""
+        return {one["direction"]: one["threshold"] for one in self.content(node).get("condition", []) if nodes.kind_of(one)[0] == "clock"}
+
+
+class NothingToDoTests(NothingToDoCase):
     def not_due(self, condition, now, seconds):
         """How often a node that wakes the model and has this condition is triggered in one situation if the model is never due, by what `thresholds` says."""
         count = 0
@@ -583,7 +605,7 @@ class NothingToDoTests(TerminalCase):
                 self.assertNotIn("clock", [one["what"] for one in self.items(waking)])
                 own = self.content(self.decides(waking))
                 now = next(one["situation"] for one in self.records() if one["node"] == LAST)
-                expected = self.not_due(own["condition"], now, initial.CLOCK_INTERVAL if kind == "clock" else 0)
+                expected = self.not_due(own["condition"], now, initial.CLOCK_INTERVAL if kind == "clock" else self.MINUTE)
                 self.assertGreater(expected, 3)
                 self.assertEqual([self.comes(kind) for _ in range(expected)], [(waking, True)] * expected)
                 self.assertEqual([one["result"]["due"] for one in self.records() if one["node"] == self.decides(waking)], [False] * expected)
@@ -594,50 +616,6 @@ class NothingToDoTests(TerminalCase):
                 self.assertEqual(self.comes(kind), (rests, False))
                 self.tearDownWorld()
 
-    def test_one_wake_that_changed_something_is_enough_to_wake_it_again(self):
-        self.answers(43, self.READ)
-        self.comes(43)
-        self.comes(43)
-        self.answers(43, self.ACT)
-        self.assertTrue(self.comes(43)[1])
-        self.assertTrue(self.ended[-1].due)
-        self.answers(43, self.READ)
-        self.wakes_on(43)
-
-    def wakes_on(self, kind):
-        """The model is woken still when the last node was triggered twice more."""
-        before = sum(one["node"] == LAST for one in self.records())
-        for _ in range(200):
-            self.assertTrue(self.comes(kind)[1])
-            if sum(one["node"] == LAST for one in self.records()) >= before + 2:
-                break
-        else:
-            self.fail("there was no occasion to come to rest")
-        self.assertNotIn("nothing", [self.action(path) for path in self.children()])
-
-    def test_one_wake_in_which_a_call_failed_is_enough_too(self):
-        self.answers(43, self.READ)
-        self.comes(43)
-        self.answers(43, call("/App/probe", "fail", n=1))
-        self.comes(43)
-        self.answers(43, self.READ)
-        self.wakes_on(43)
-
-    def test_one_wake_that_was_stopped_is_enough_too(self):
-        self.answers(43, self.READ)
-        self.comes(43)
-
-        def stop(_given, _stopped):
-            self.stand_in.call(self.READ)
-            self.go.stop(self.go.wakes[0])
-            return Reply()
-
-        self.stand_in.answer = stop
-        self.comes(43)
-        self.assertIn("stopped", [one["result"].get("ended") for one in self.records()])
-        self.answers(43, self.READ)
-        self.wakes_on(43)
-
     def test_a_wake_without_a_call_is_enough_whatever_failed_before(self):
         for kind in self.KINDS:
             with self.subTest(kind):
@@ -645,8 +623,181 @@ class NothingToDoTests(TerminalCase):
                 self.assertEqual(self.comes(kind)[0], LAST)
                 self.answers(kind, None)
                 self.assertEqual(self.comes(kind), (LAST, True))
+                self.MINUTE = 20.0  # it holds as long again as it was since that
                 self.assertFalse(self.comes(kind)[1])
+                del self.MINUTE
                 self.tearDownWorld()
+
+
+class RestsForATimeTests(NothingToDoCase):
+    """There was something to do in the situation once, or a wake was in vain, and since then there is nothing."""
+
+    def setUp(self):
+        disk = mock.patch("os.fsync")  # so much comes here that waiting for the disk would be most of the time
+        disk.start()
+        self.addCleanup(disk.stop)
+        super().setUp()
+
+    def stop(self):
+        def answer(given, _stopped):
+            if not calls_in(given):
+                self.stand_in.call(self.READ)
+                self.go.stop(self.go.wakes[0])
+            return Reply()
+
+        self.stand_in.answer = answer
+
+    def begins(self, kind, how="changed"):
+        """The first wake there is. Gives the situation it was for."""
+        if how == "stopped":
+            self.stop()
+        else:
+            self.answers(kind, self.ACT if how == "changed" else call("/App/probe", "fail", n=1))
+        self.assertEqual(self.comes(kind), (LAST, True))
+        self.answers(kind, self.READ)
+        return next(one["situation"] for one in reversed(self.records()) if one["node"] == LAST and one["result"]["calls"])
+
+    def test_the_model_is_woken_ever_less_and_no_more_nodes_are_there(self):
+        for kind, most in ((43, 40), ("event", 100)):
+            with self.subTest(kind):
+                self.begins(kind)
+                woken, counts = 0, {}
+                for number in range(1, 201):
+                    woken += self.comes(kind)[1]
+                    counts[number] = woken, len(self.children()), len(self.leaves())
+                self.assertLess(woken, most)
+                self.assertEqual({counts[number][1:] for number in (100, 200)}, {counts[100][1:]})
+                self.assertLessEqual(len(self.children()), 4)  # of the Terminal that goes back there is one too
+                self.tearDownWorld()
+
+    def test_a_wake_in_vain_is_as_one_that_changed_something(self):
+        for how in ("failed", "stopped"):
+            with self.subTest(how):
+                self.begins(43, how)
+                self.assertIn((how == "failed", how), [(one["result"]["failed"] > 0, "failed" if one["result"]["failed"] else one["result"].get("ended")) for one in self.records()
+                                                       if one["result"] and "failed" in one["result"]])
+                rests, _ = self.until_it_rests(43)
+                self.assertEqual(set(self.clocks(rests)), {"not below", "not above"})
+                there = len(self.leaves())
+                self.assertLess(sum(self.comes(43)[1] for _ in range(40)), 5)
+                self.assertEqual(len(self.leaves()), there)
+                self.tearDownWorld()
+
+    def test_when_there_is_something_to_do_again_the_model_does_it_from_then_on(self):
+        for kind in (43, "event"):
+            with self.subTest(kind):
+                self.begins(kind)
+                rests, _ = self.until_it_rests(kind)
+                waking, there = [path for path in self.children() if self.action(path) == "wake"], len(self.leaves())
+                self.answers(kind, self.ACT)
+                for _ in range(100):
+                    node, woken = self.comes(kind)
+                    if woken:
+                        break
+                    self.assertEqual(node, rests)
+                self.assertEqual((node, self.ended[-1].due, self.grew(), len(self.leaves())), (LAST, True, waking[0], there))  # the node that woke it is there again
+                self.assertEqual([self.comes(kind) for _ in range(10)], [(waking[0], True)] * 10)
+                self.assertFalse(nodes.holds(self.content(rests)["condition"], self.records()[-1]["situation"]))
+                self.tearDownWorld()
+
+    def test_the_node_that_rests_does_not_cover_what_the_model_acted_on(self):
+        for kind in (43, "event"):
+            with self.subTest(kind):
+                acted = self.begins(kind)
+                rests, _ = self.until_it_rests(kind)
+                condition = self.content(rests)["condition"]
+                self.assertFalse(nodes.holds(condition, acted))
+                self.assertTrue(nodes.holds([one for one in condition if (one["item"]["what"], one["direction"]) != ("clock", "not below")], acted))
+                own = [one for one in self.records() if one["node"].startswith(self.children()[-2]) and one["result"] and one["result"].get("ended")]
+                self.assertTrue(own and all(nodes.holds(condition, one["situation"]) for one in own))
+                # Nor does it after ever so many triggers.
+                for _ in range(500):
+                    condition = [one | {"threshold": thresholds.triggered(one["threshold"], *nodes.kind_of(one))} for one in condition]
+                self.assertEqual(nodes.holds(condition, acted), self.WITHIN)
+                self.tearDownWorld()
+
+    WITHIN = False
+
+    def test_it_holds_as_long_again_as_nothing_was_to_be_done(self):
+        self.begins(43)
+        first = self.world_clock.now + self.MINUTE
+        rests, _ = self.until_it_rests(43)
+        looked, seen = self.world_clock.now - self.MINUTE, []
+        for _ in range(4):
+            until = self.clocks(rests)["not above"]
+            until = until["at"] if isinstance(until, dict) else until
+            seen.append((until - looked) / (looked - first))
+            self.world_clock.now = until - (until - looked) / 10 - self.MINUTE  # the time makes it a little harder
+            self.assertEqual(self.comes(43), (rests, False))
+            self.world_clock.now = looked = until + (until - looked) / 2  # more than its triggers make it easier
+            self.world_clock.now -= self.MINUTE
+            self.assertEqual(self.comes(43), (LAST, True))
+            self.assertEqual(self.grew(next(wake for wake in reversed(self.ended) if wake.node == LAST)), rests)
+        for one in seen:
+            self.assertAlmostEqual(one, 1, delta=0.15)
+
+    def test_a_wake_in_which_the_model_gave_nothing_is_enough(self):
+        for kind in self.KINDS:
+            with self.subTest(kind):
+                acted = self.begins(kind)
+                self.answers(kind, None)
+                self.stopped(self.waking())
+                self.assertEqual(self.comes(kind), (LAST, True))
+                [rests] = [path for path in self.children() if len(self.clocks(path)) == 2]
+                before = self.content(rests)["condition"]
+                self.assertFalse(nodes.holds(before, acted))
+                self.MINUTE = 20.0  # it comes again soon
+                self.assertEqual(self.comes(kind), (rests, False))
+                changed = [one["threshold"] != two["threshold"] for one, two in zip(before, self.content(rests)["condition"]) if nodes.kind_of(one)[0] == "clock"]
+                self.assertEqual(changed, [True, True])
+                del self.MINUTE
+                self.tearDownWorld()
+
+    def waking(self):
+        """The one node that wakes the model but for the last."""
+        [node] = [path for path in self.children()[:-1] if self.action(path) == "wake"]
+        return node
+
+    def stopped(self, node):
+        """The node that wakes the model is not triggered any more, as after very many wakes for nothing."""
+        path = self.decides(node)
+        with self.w._changing():
+            own = self.content(path)
+            self.w._change(self.w.resolve(path), own | {"condition": [own["condition"][0] | {"threshold": 110}, *own["condition"][1:]]})
+
+    def test_what_comes_at_one_time_is_not_kept_apart(self):
+        self.MINUTE = 0
+        self.begins(43)
+        self.answers(43, None)
+        waking = self.waking()
+        self.stopped(waking)
+        self.assertEqual((self.comes(43), self.action(waking), self.comes(43)), ((LAST, True), "wake", (waking, True)))
+
+    def test_clock_events_with_a_weak_and_a_strong_signal_by_turns(self):
+        self.begins("clock")
+        seen, woken = [], 0
+        for number in range(200):
+            with mock.patch.object(signals, "received", lambda whole, distance, high=number % 2: whole if high else whole / 2):
+                woken += self.comes("clock")[1]
+            seen.append(len(self.leaves()))
+        self.assertEqual(seen[-1], seen[99])
+        self.assertLessEqual(seen[-1], 6)
+        self.assertLess(woken, 150)  # one that rests holds for the next one only
+
+    def test_what_the_model_added_is_left_as_it_is(self):
+        added = self.of_terminal(0, self.content(LAST)["action"])
+        rested = self.add({"kind": "leaf", "condition": [*judged("signal that arrived", "/App/terminal"), *judged("clock", threshold=self.world_clock.now, direction="not above")], "action": NOTHING})
+        self.answers(43, self.ACT)
+        self.assertEqual(self.comes(43), (added, True))
+        self.answers(43, self.READ)
+        while self.comes(43)[0] == added:
+            pass
+        self.assertEqual(self.ended[-1].node, LAST)
+        before = [self.content(path) for path in (added, rested)]
+        for _ in range(30):
+            self.comes(43)
+        self.assertEqual([self.content(path) for path in (added, rested)], before)
+        self.assertIn("nothing", [self.action(path) for path in self.children()[:-1] if path != rested and self.items(path)[0].get("object") == "/App/terminal"])
 
 
 class ClockTests(GrowthCase):
@@ -1298,6 +1449,11 @@ class ReplacedDeterminationTests(Replaced, DeterminationTests):
 
 class ReplacedNothingToDoTests(Replaced, NothingToDoTests):
     pass
+
+
+class ReplacedRestsForATimeTests(Replaced, RestsForATimeTests):
+    WITHIN = True  # steps that are as long however often there is one go beyond any time
+    test_the_model_is_woken_ever_less_and_no_more_nodes_are_there = test_clock_events_with_a_weak_and_a_strong_signal_by_turns = None  # long, and of the numbers there are
 
 
 class ReplacedClockTests(Replaced, ClockTests):

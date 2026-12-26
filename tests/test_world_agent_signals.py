@@ -17,7 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.agent import AgentExecutions, Reply, behavior_tree, context, initial, nodes, situation, thresholds
 from harness_agent.agent.tick import FAILURE, SUCCESS, read_tree, walk
-from harness_agent.app import ANYONE, Component, exchanged, having, native, only
+from harness_agent.app import ANYONE, COMPONENTS, Component, exchanged, having, native, only
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT, KEPT
 from harness_agent.app.tasks import TASKS
@@ -73,6 +73,10 @@ class SignalCase(GrowthCase):
             return Reply([] if calls_in(given) else [self.acts[path] for path in caused(given) if path in self.acts])
 
         self.stand_in.answer = answer
+
+    def of(self, group):
+        """The leaves that write, by the object."""
+        return {self.content(path)["condition"][0]["item"]["object"]: path for path in self.parts(f"{group}/1")}
 
     def came(self, tick):
         return [one["object"] or one["what"] for one in situation.came(tick.result["situation"])]
@@ -386,10 +390,6 @@ class GroupTests(SignalCase):
         [group] = self.ended[-1].grown
         return group
 
-    def of(self, group):
-        """The leaves that write, by the object."""
-        return {self.content(path)["condition"][0]["item"]["object"]: path for path in self.parts(f"{group}/1")}
-
     def test_each_is_there_and_has_a_node_afterwards(self):
         [given], _ = self.woken(self.three)
         for path in self.THREE:
@@ -571,6 +571,180 @@ class GroupTests(SignalCase):
         self.assertIn(f"{ARRIVED}, about {CHATTING}; {ARRIVED}, about {WORKING}", text)
         release.set()
         self.settled()
+
+
+class RegroupedTests(SignalCase):
+    """What wakes the model again is in one node at most, and that is the one that did so before if it is for nothing else."""
+
+    BOTH = (CHATTING, WORKING)
+
+    def groups(self):
+        """The things that each node which wakes the model is for."""
+        return {path: set(self.of(path)) for path in self.children() if self.is_group(path)}
+
+    def setUp(self):
+        super().setUp()
+        self.acts = {path: call(PROBING, "ok", n=path) for path in (*self.BOTH, BROWSING)}
+
+    def begun(self, *paths):
+        """A node that woke the model for these and is not triggered any more."""
+        self.arrive(*paths)
+        [group] = self.ended[-1].grown
+        self.stop(group)
+        return group
+
+    def stop(self, group):
+        with self.w._changing():
+            own = self.content(f"{group}/2")
+            self.w._change(self.w.resolve(f"{group}/2"), own | {"condition": [own["condition"][0] | {"threshold": 110}]})
+
+    def test_one_for_the_same_is_determined_anew(self):
+        group = self.begun(*self.BOTH)
+        writers = [self.content(f"{group}/1/{name}")["condition"] for name in "12"]
+        before = self.last()
+        self.arrive(*self.BOTH)
+        self.assertEqual((self.ended[-1].node, self.ended[-1].grown, self.groups()), (LAST, [group], {group: set(self.BOTH)}))
+        self.assertEqual([one.path for one in self.w.executions(before) if one.program == "determine"], [f"{group}/2"])  # only what does not hold
+        self.assertTrue(all(new[0]["threshold"] < old[0]["threshold"] or new == old for new, old in zip([self.content(f"{group}/1/{name}")["condition"] for name in "12"], writers)))
+        [tick] = self.arrive(*self.BOTH)
+        self.assertEqual(self.triggered(tick), [group])
+
+    def test_a_part_of_what_one_is_for_is_taken_out_of_it(self):
+        group = self.begun(*self.BOTH, BROWSING)
+        self.arrive(BROWSING)
+        [other] = self.ended[-1].grown
+        self.assertEqual(self.groups(), {group: set(self.BOTH), other: {BROWSING}})
+        [judgment] = self.content(f"{group}/2")["condition"]
+        self.assertEqual({one["object"] for one in judgment["item"]["any"]}, set(self.BOTH))
+        self.assertEqual(self.triggered(self.arrive(BROWSING)[0]), [other])
+        self.arrive(*self.BOTH)
+        self.assertEqual((self.ended[-1].grown, self.groups()), ([group], {group: set(self.BOTH), other: {BROWSING}}))
+
+    def test_one_that_is_for_nothing_any_more_is_taken_out(self):
+        first, second = self.begun(CHATTING), self.begun(WORKING)
+        self.arrive(*self.BOTH)
+        [both] = self.ended[-1].grown
+        self.assertEqual(self.groups(), {both: set(self.BOTH)})
+        self.assertNotIn(both, (first, second))
+        self.assertEqual(self.children()[-2:], [both, LAST])
+
+    def test_a_selector_that_contains_nothing_any_more_is_taken_out_too(self):
+        whole = self.begun_and_split()
+        for part in self.parts(whole):
+            self.stop(part)
+        self.arrive(*self.BOTH)
+        self.assertNotIn(whole, self.children())
+        self.assertEqual(len(self.parts(self.ended[-1].grown[0])), 2)  # what is recorded of the two is as different as it was, so this one is split too
+
+    def begun_and_split(self):
+        self.arrive(*self.BOTH)
+        [whole] = self.ended[-1].grown
+        self.acts.pop(CHATTING)
+        for path in (WORKING, CHATTING):
+            self.arrive(path)
+        self.assertEqual((self.content(whole)["kind"], len(self.parts(whole))), ("Selector", 2))
+        return whole
+
+    def test_what_the_model_added_stays_as_it_is(self):
+        self.arrive(CHATTING)
+        [group] = self.ended[-1].grown
+        added = self.add(self.do(TREE, "read", node=group)[0] and self.whole(group), position=0)
+        for one in (group, added):
+            self.stop(one)
+        before = [self.content(path) for path in (added, f"{added}/1", f"{added}/2")]
+        self.arrive(CHATTING)
+        self.assertEqual((self.ended[-1].node, self.ended[-1].grown), (LAST, [group]))
+        self.assertEqual([self.content(path) for path in (added, f"{added}/1", f"{added}/2")], before)
+
+    def test_what_was_rewritten_stays_as_it_is(self):
+        self.arrive(CHATTING)
+        [group] = self.ended[-1].grown
+        [judgment] = self.content(f"{group}/2")["condition"]
+        self.do(TREE, "change", node=f"{group}/2", condition=[judgment | {"threshold": 100}])
+        before = self.content(f"{group}/2"), self.content(TREE).get("rewrites")
+        self.arrive(CHATTING)
+        self.assertEqual(self.ended[-1].node, LAST)
+        self.assertNotIn(group, self.ended[-1].grown)
+        self.assertEqual((self.groups()[group], self.content(f"{group}/2")), ({CHATTING}, before[0]))
+        self.assertEqual(self.content(TREE).get("rewrites"), before[1])  # that a node grows is not to rewrite the tree
+
+    def whole(self, path):
+        """A node as one gives it to be added, with those in it."""
+        own = nodes.fields(self.content(path))
+        return own | ({"children": [self.whole(f"{path}/{name}") for name in own["children"]]} if "children" in own else {})
+
+    def test_two_that_rest_for_a_time_are_each_determined_anew(self):
+        """What came at the same time does not have one node looked at for another."""
+        self.arrive(*self.BOTH)
+        self.acts = {}
+        self.stop(self.ended[-1].grown[0])
+        self.world_clock.now += 60
+        self.arrive(*self.BOTH)
+        resting = self.ended[-1].grown
+        self.assertEqual([self.action(path) for path in resting], ["nothing"] * 2)
+        self.world_clock.now += 200
+        self.arrive(*self.BOTH)
+        self.assertEqual((self.ended[-1].node, sorted(self.ended[-1].grown)), (LAST, sorted(resting)))
+        self.assertEqual(self.woken(self.arrive, *self.BOTH)[0], [])
+        # When there is something to do for one of them again, that wakes the model from then on, and the other does not.
+        self.acts = {WORKING: call(PROBING, "ok", n=1)}
+        self.world_clock.now += 10_000
+        for _ in range(2):
+            self.world_clock.now += 60
+            self.arrive(WORKING)
+            self.assertTrue(self.ended[-1].due)
+        by = {str(things): path for path, things in self.groups().items()}
+        self.assertEqual((set(by), self.ended[-1].node), ({str({WORKING}), str({CHATTING})}, by[str({WORKING})] + "/2"))
+
+    def test_a_part_that_rests_since_there_was_something_to_do_rests_for_a_time(self):
+        self.arrive(*self.BOTH)
+        [whole], joint = self.ended[-1].grown, self.ended[-1].tick.situation
+        self.acts.pop(CHATTING)
+        for path in (CHATTING, CHATTING, WORKING):
+            self.world_clock.now += 60
+            self.arrive(path)
+        waking, rests = self.parts(whole)
+        self.assertEqual((set(self.of(waking)), self.action(rests)), ({WORKING}, "nothing"))
+        condition = self.content(rests)["condition"]
+        self.assertEqual([(one["item"]["what"], one["direction"]) for one in condition], [(ARRIVED, "not below"), ("clock", "not below"), ("clock", "not above")])
+        self.assertFalse(nodes.holds(condition, joint))
+        self.assertEqual(self.triggered(self.arrive(CHATTING)[0]), [rests])
+        self.world_clock.now += 1000
+        self.assertEqual(self.triggered(self.arrive(CHATTING)[0]), [LAST])
+
+
+class WalkTests(GrowthCase):
+    """The Agent goes the same way again and again, past all there is in the App. The model does something
+    in the first wake for all of it, and then only reads."""
+
+    COMPONENTS = COMPONENTS
+    WAY = ("App", "chat", "test:ada", "..", "..", "terminal", "..", "chat", "test:ada", "..", "..", "terminal", "..", "browser", "..", "..")
+
+    def test_in_the_end_it_is_hardly_woken(self):
+        did = []
+
+        def answer(given, _stopped):
+            if calls_in(given):
+                return Reply()
+            many = len(caused(given)) > 5  # all that is received in the App comes at once
+            did.append(many)
+            return Reply([call("/Agent/memory", "create", text="a") if many and did.count(True) == 1 else call(CHATTING, "read", participant=ADA)])
+
+        self.stand_in.answer = answer
+        self.message()
+        self.settled()
+        rounds = [len(self.ended)]
+        for _ in range(3):
+            begun = len(self.ended)
+            for step in self.WAY:
+                self.world_clock.now += 60
+                self.do("/Agent", "move", step=step)
+                self.settled()
+            rounds.append(len(self.ended) - begun)
+        self.assertIn(True, did)
+        self.assertGreater(len(did), 10)
+        self.assertLessEqual(rounds[3], 10)
+        self.assertLess(rounds[3], rounds[2])
 
 
 class TextTests(SignalCase):
