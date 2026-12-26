@@ -6,16 +6,20 @@ reports anything here. Without, it is completed by acceptance: whoever claimed i
 assigned to the creator; claiming that one accepts. The creator who does not accept creates a task whose target is
 that one, assigned to who delivered. When the time to answer is over and neither was done, it is accepted.
 
-The state of a task is not kept. It follows from the content of the task, the time of the world and the records each
+A task is an object from when it appears, and so its signal arrives then, as that of anything new. One that is still to appear is only
+known to the object of the tasks (`coming`): its number is given, and by the path that it will have it can be read, not claimed.
+
+The state of a task that has appeared is not kept. It follows from the content of the task, the time of the world and the records each
 time it is asked for. What has to change at a time, the clock is waited for by the object of the tasks: `day` each
-morning until the App has nothing more to suggest, and `due` when an object that comes with a task may have to be
-created.
+morning until the App has nothing more to suggest, and `due` when a task appears or an object that comes with a task may have to be
+created. A group of the introduction also appears when the one before it is completed, by a call or as it becomes known what became of
+that. Either brings a signal or an external event, so until the introduction is over `appear` is executed for these.
 
 A participant is `{"object": path}` in this world and `{"platform": text, "account": text}` outside. Who creates or
 claims is the object that calls, or for an external event the participant it is from, in no case what an argument says.
 
 External events for the tasks: `CREATE`, whose content is what `create` is given, and `CLAIM` with the task as the
-`object`. The object of each is the task. The tasks send nothing out. `KEPT`, which no participant can bring about, has the
+`object`. The object of each is the task; of one that is still to appear it is that of the tasks, with what to `read` there. The tasks send nothing out. `KEPT`, which no participant can bring about, has the
 tasks of an earlier world, which take the place of those there are: `{"own": the content of the object of the tasks, "waits":
 what it waited for}` first, and then, as often as it takes, `{"tasks": {number: {"content": content, "links": {name: path},
 "nowhere": {name: path}}}}`, the lower numbers first. The records of that world are not in this one, so a claim there has `done`, the
@@ -37,7 +41,8 @@ from harness_agent.app.consent import REQUEST
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, participant_name, remembering
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
-from harness_agent.world.events import CLOCK_EVENT, check_time
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, check_time
+from harness_agent.world.programs import copied
 
 NAME = "tasks"
 CREATE = "create"
@@ -65,11 +70,12 @@ def _tasks(app: str) -> dict[str, Any]:
     group of it, `days` which component each task of the day was about and when, `gift` the path of what was created
     after the introduction, `due` when to look at a task again. `lists` has the tasks that may not have ended, by
     number, for each participant what is assigned to, claimed by and created by it, and what is open: from when, and
-    until when, each belongs there (`_place`). So a few are found without reading the others."""
-    return {"tasks": 0, "began": None, "introduction": [], "days": [], "gift": None, "due": {}, "lists": {}, "startup": "start"} | having(
+    until when, each belongs there (`_place`). So a few are found without reading the others. `coming` has the tasks that
+    are still to appear, by number: the content of each, and its links by name, each with the id or the path it leads to."""
+    return {"tasks": 0, "began": None, "introduction": [], "days": [], "gift": None, "due": {}, "lists": {}, "coming": {}, "startup": "start"} | having(
         create=(native("tasks.create"), ANYONE), claim=(native("tasks.claim"), ANYONE), read=(native("tasks.read"), ANYONE),
         receive=(native("tasks.receive"), only(app)), start=(native("tasks.start"), NOBODY), day=(native("tasks.day"), NOBODY),
-        due=(native("tasks.due"), NOBODY))
+        due=(native("tasks.due"), NOBODY), appear=(native("tasks.appear"), NOBODY))
 
 
 def _task(fields: dict[str, Any], tasks: str) -> dict[str, Any]:
@@ -94,7 +100,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     the call that completes it; `appears` and `open_until`, times; `deliver_within`, seconds after the claim;
     `attached`, `{"name": name, "content": fields}`, an object that is created at the top level when the task is
     completed. A task that `delivers` another, given by its path, has besides only a `text` and a `target`, what was
-    made. Gives the path of the task."""
+    made. Gives the path of the task, where it is from when it appears."""
     who, asked = _participant(me, arguments)
     now = _time(me)
     if "delivers" in asked:
@@ -102,9 +108,14 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     task = _asked_for(me, who, asked, now)
     own = me.content()
     number = _add(me, own, task, {"target": task["target"]})
-    _return(me, own, task, me.path(number), now)
-    _change(me, own)
-    return me.path(number)
+    path = _path(me, number)
+    _return(me, own, task, path, now)
+    if number in own["coming"]:
+        _change(me, own, number, task["appears"])
+        _appear_soon(me, own, now)
+    else:
+        _change(me, own)
+    return path
 
 
 @takes({"task": "the path of a task"})
@@ -115,8 +126,8 @@ def _claim(me: Any, arguments: dict[str, Any]) -> None:
     now = _time(me)
     number = _number(me, asked["task"])
     own = me.content()
-    task = me.call(number, "tell")
-    state, _ = _judged(me, own, task)
+    task = _told(me, own, number)
+    state, _ = _state(me, own, number, task)
     if state != OPEN:
         raise ValueError(f"only a task that is {OPEN} can be claimed, and this one is {state!r}")
     if task["assigned_to"] not in (None, who):
@@ -130,6 +141,7 @@ def _claim(me: Any, arguments: dict[str, Any]) -> None:
     if task["delivers"]:
         _accept(me, own, task["delivers"], me.path(number), now)
     _change(me, own, number, task["claim"]["until"] if task["done_when"] and task["attached"] else None)
+    _appear_soon(me, own, now)
 
 
 @takes(optional={
@@ -143,14 +155,11 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     With a `task`, a path, everything about that one instead."""
     who, asked = _participant(me, arguments)
     own = me.content()
-    groups = _groups(me, own)
-    if _give(me, own, groups):
-        _change(me, own)
     if "task" in asked:
         _only(asked, "task")
         number = _number(me, asked["task"])
-        return _all_of(me, me.path(number), *_looked_at(me, own, number, groups), groups)
-    return _listed(me, own, who, asked, groups)
+        return _all_of(me, own, _path(me, number), *_looked_at(me, own, number))
+    return _listed(me, own, who, asked)
 
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
@@ -165,31 +174,64 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         given, event = value["content"], event_key(value)
         _only(given, *_ASKED, "delivers")
         if name := created_for(me.content(), event):
-            return {"kind": CREATE, "object": me.path(name)}
+            return _happened(me, CREATE, name)
     elif value["kind"] == CLAIM:
         given = {"task": value["object"]}
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the tasks")
     made = me.call(".", value["kind"], given | {"participant": value["participant"]})
+    if made is None:
+        return {"kind": CLAIM, "object": me.path(value["object"])}
+    number = _number(me, made)
     if event is not None:
-        me.change(remembering(me.content(), event, _number(me, made)))
-    return {"kind": value["kind"], "object": me.path(value["object"]) if made is None else made}
+        me.change(remembering(me.content(), event, number))
+    return _happened(me, CREATE, number)
+
+
+def _happened(me: Any, kind: str, number: str) -> dict[str, Any]:
+    """What happened to a task. One that is still to appear is a part of the content of the tasks; one that is gone has no path."""
+    if number in me.content()["coming"]:
+        return {"kind": kind, "object": me.path(), "read": {"task": _path(me, number)}}
+    return {"kind": kind, "object": me.path(number)}
 
 
 def _keep(me: Any, kept: dict[str, Any]) -> None:
     if "own" in kept:
         own = me.content()
-        for wait in own.pop("waits", None) or ():
+        _watch(me, over=True)
+        for wait in me.content().get("waits", ()):
             me.cancel_wait(**wait)
+        own.pop("waits", None)
         for number in me.components():
             me.remove(number)
-        me.change(me.content() | kept["own"])
+        me.change(me.content() | {"coming": {}} | kept["own"])
         for wait in kept["waits"]:
-            me.wait(**wait)
+            if not _is_of_watching(wait):
+                me.wait(**wait)
+        _watch(me)
     for number, task in kept.get("tasks", {}).items():
-        me.create(number, _task(task["content"], me.id()))
-        if links := {name: me.id(path) or path for name, path in task["links"].items()} | task["nowhere"]:
-            me.call(number, "point", links)
+        links = {name: me.id(path) or path for name, path in task["links"].items()} | task["nowhere"]
+        _bring(me, number, task["content"], links)
+
+
+def _renewed(me: Any, _content: dict[str, Any]) -> None:
+    """In an earlier version a task was an object before it appeared. Such a one is still to come."""
+    own = me.content()
+    for number in me.components():
+        task = me.call(number, "tell")
+        if _appears(me, own, task) > _now(me):
+            me.remove(number)
+            _bring(me, number, task, {name: me.id(task[name]) or task[name] for name in ("delivers", "target") if task[name]})
+    _watch(me)
+
+
+def _bring(me: Any, number: str, task: dict[str, Any], links: dict[str, str]) -> None:
+    """Have a task here that was there before, in this world or another: `lists` knows it already."""
+    own = me.content()
+    if _put(me, own, number, task, links):
+        me.change(own)
+    else:
+        _change(me, own, number, None if task["group"] else task["appears"])
 
 
 def _start(me: Any, _arguments: dict[str, Any]) -> None:
@@ -202,6 +244,7 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
         _add(me, own, task, {"target": task["target"]})
     me.change(own)
     me.wait(CLOCK_EVENT, "day", 0)  # the clock shows a time for the first time
+    _watch(me)
 
 
 def _day(me: Any, _arguments: dict[str, Any]) -> None:
@@ -210,20 +253,32 @@ def _day(me: Any, _arguments: dict[str, Any]) -> None:
     if own["began"] is None:
         own["began"] = now
     groups = _groups(me, own)
-    _give(me, own, groups)
+    _go_on(me, own, groups)
     more = _suggest(me, own, groups[-1], now)
     _change(me, own)
+    _watch(me)
     if more or own["gift"] is None:
         me.wait(CLOCK_EVENT, "day", _morning_after(now))
 
 
 def _due(me: Any, _arguments: dict[str, Any]) -> None:
-    """The time to deliver or to answer is over for tasks that something is attached to."""
+    """Tasks appear, or the time to deliver or to answer is over for tasks that something is attached to."""
     own, now = me.content(), me.time()
     for number in [number for number, time in own["due"].items() if time <= now]:
-        _looked_at(me, own, number)
+        if number in own["coming"]:
+            _begin(me, own, number)
+        else:
+            _looked_at(me, own, number)
         del own["due"][number]
     _change(me, own)
+
+
+def _appear(me: Any, _arguments: dict[str, Any]) -> None:
+    """Something happened, by which a part of the introduction can be completed."""
+    own = me.content()
+    if _go_on(me, own, _groups(me, own)):
+        _change(me, own)
+        _watch(me)
 
 
 # Who, and what was asked for.
@@ -258,7 +313,7 @@ def _only(asked: Any, *names: str) -> None:
 
 
 def _number(me: Any, path: Any) -> str:
-    """The name of the task at a path."""
+    """The name of the task at a path, or of the one that will be there."""
     number = _number_or_none(me, path)
     if number is None:
         raise ValueError(f"there is no task {path!r}")
@@ -266,8 +321,16 @@ def _number(me: Any, path: Any) -> str:
 
 
 def _number_or_none(me: Any, path: Any) -> str | None:
-    container, _, name = (me.path(path) or "").rpartition("/")
+    if (there := me.path(path)) is None:
+        number = path.removeprefix(f"{me.path()}/")
+        return number if number in me.content()["coming"] else None
+    container, _, name = there.rpartition("/")
     return name if container == me.path() else None
+
+
+def _path(me: Any, number: str) -> str:
+    """The path of a task, also of one that is still to appear."""
+    return f"{me.path()}/{number}"
 
 
 def _asked_for(me: Any, who: dict[str, str], asked: dict[str, Any], now: float) -> dict[str, Any]:
@@ -336,11 +399,20 @@ def _check_attached(attached: Any) -> None:
 # The state of a task.
 
 
-def _judged(me: Any, own: dict[str, Any], task: dict[str, Any], groups: list[float] | None = None) -> tuple[str, dict[str, Any] | None]:
+def _told(me: Any, own: dict[str, Any], number: str) -> dict[str, Any]:
+    """The content of a task, whether or not it has appeared."""
+    coming = own["coming"].get(number)
+    return copied(coming["task"]) if coming else me.call(number, "tell")
+
+
+def _state(me: Any, own: dict[str, Any], number: str, task: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """The state of a task, and if it is completed, what completed it."""
+    return (NOT_APPEARED, None) if number in own["coming"] else _judged(me, task)
+
+
+def _judged(me: Any, task: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """The same of one that has appeared."""
     now, claim, delivery = _now(me), task["claim"], task["delivery"]
-    if _appears(me, own, task, groups) > now:
-        return NOT_APPEARED, None
     if claim:
         if task["delivers"]:
             return COMPLETED, {"time": claim["time"]}
@@ -449,10 +521,10 @@ def _last_execution(me: Any, now: float) -> int:
 # Reading.
 
 
-def _looked_at(me: Any, own: dict[str, Any], number: str, groups: list[float] | None = None) -> tuple[dict[str, Any], str, Any]:
+def _looked_at(me: Any, own: dict[str, Any], number: str) -> tuple[dict[str, Any], str, Any]:
     """A task, its state and what completed it. If it is completed, what is attached to it is there from now on."""
-    task = me.call(number, "tell")
-    state, done = _judged(me, own, task, groups)
+    task = _told(me, own, number)
+    state, done = _state(me, own, number, task)
     attached = task["attached"]
     if state == COMPLETED and attached and "path" not in attached:
         task["attached"] = attached | {"path": _create_at_top_level(me, attached["name"], attached["content"])}
@@ -460,7 +532,7 @@ def _looked_at(me: Any, own: dict[str, Any], number: str, groups: list[float] | 
     return task, state, done
 
 
-def _listed(me: Any, own: dict[str, Any], who: dict[str, str], asked: dict[str, Any], groups: list[float]) -> dict[str, Any]:
+def _listed(me: Any, own: dict[str, Any], who: dict[str, str], asked: dict[str, Any]) -> dict[str, Any]:
     _only(asked, "after", "limit")
     limit = asked.get("limit", defaults.READ)
     if type(limit) is not int or not 1 <= limit <= defaults.READ_AT_MOST:
@@ -473,7 +545,7 @@ def _listed(me: Any, own: dict[str, Any], who: dict[str, str], asked: dict[str, 
         for number in here:
             if number in passed or (place, number) <= first:
                 continue
-            task, state, _ = _looked_at(me, own, str(number), groups)
+            task, state, _ = _looked_at(me, own, str(number))
             if state not in (OPEN, CLAIMED):
                 continue
             if len(found) == limit:
@@ -494,15 +566,14 @@ def _position(after: Any) -> tuple[int, int]:
     return LISTS.index(name), int(number)
 
 
-def done_by_call(me: Any, number: str) -> dict[str, Any] | None:
-    """The call that completed a task, for who looks at the world from outside as with `shown`; None if none did."""
-    task = me.content(number)
+def done_by_call(me: Any, task: dict[str, Any]) -> dict[str, Any] | None:
+    """The call that completed a task with this content, also before it appeared, for who looks at the world from outside as with `shown`; None if none did."""
     return _first_call(me, task["done_when"], task["claim"]) if task["done_when"] and task["claim"] else None
 
 
-def _all_of(me: Any, path: str, task: dict[str, Any], state: str, done: Any, groups: list[float]) -> dict[str, Any]:
+def _all_of(me: Any, own: dict[str, Any], path: str, task: dict[str, Any], state: str, done: Any) -> dict[str, Any]:
     if task["group"] is not None:
-        appears = groups[task["group"] - 1]
+        appears = _appears(me, own, task)
         task["appears"] = None if appears in (inf, -inf) else appears
     del task["group"]
     if task["claim"]:
@@ -519,9 +590,7 @@ def shown(me: Any, participant: dict[str, str]) -> list[dict[str, Any]]:
     groups, found = _groups(me, own), []
     for number in me.components():
         task = me.content(number)
-        state, _ = _judged(me, own, task, groups)
-        if state == NOT_APPEARED:
-            continue
+        state, _ = _judged(me, task)
         appeared = _appears(me, own, task, groups)
         # One that was claimed and not delivered in time is open again.
         claim = task["claim"] if state in (CLAIMED, COMPLETED) else None
@@ -537,14 +606,28 @@ def shown(me: Any, participant: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def _add(me: Any, own: dict[str, Any], task: dict[str, Any], links: dict[str, str | None]) -> str:
-    """Create a task and give its name. A link to what is not there holds the path and leads nowhere."""
+    """A new task, which is created when it appears, now or later. Gives its name. A link to what is not there holds the path and leads nowhere."""
     own["tasks"] += 1
     number = str(own["tasks"])
-    me.create(number, _task(task, me.id()))
-    if links := {name: me.id(path) or path for name, path in links.items() if path is not None}:
-        me.call(number, "point", links)
+    _put(me, own, number, task, {name: me.id(path) or path for name, path in links.items() if path is not None})
     _place(own, number, task)
     return number
+
+
+def _put(me: Any, own: dict[str, Any], number: str, task: dict[str, Any], links: dict[str, str]) -> bool:
+    """Whether the task has appeared. If not it is still to come."""
+    own["coming"][number] = {"task": task, "links": links}
+    if there := _appears(me, own, task) <= _now(me):
+        _begin(me, own, number)
+    return there
+
+
+def _begin(me: Any, own: dict[str, Any], number: str) -> None:
+    """A task appears: from now on it is an object."""
+    coming = own["coming"].pop(number)
+    me.create(number, _task(coming["task"], me.id()))
+    if coming["links"]:
+        me.call(number, "point", coming["links"])
 
 
 def _place(own: dict[str, Any], number: str, task: dict[str, Any]) -> None:
@@ -588,6 +671,29 @@ def _change(me: Any, own: dict[str, Any], number: str | None = None, due: float 
         me.wait(CLOCK_EVENT, "due", due)
 
 
+def _watch(me: Any, over: bool = False) -> None:
+    """Have `appear` be executed for what happens in the world, until the introduction is over. What the Agent consists of, as its records,
+    is nothing that was asked for."""
+    own = me.content()
+    waits, over = [wait for wait in own.get("waits", ()) if _is_of_watching(wait)], over or own["gift"] is not None
+    if not over and not waits:
+        me.wait(EXTERNAL_EVENT, "appear", together=True)
+        me.wait(SIGNAL, "appear", without=AGENT, together=True)
+    elif over:
+        for wait in waits:
+            me.cancel_wait(**wait | ({"without": {"id": wait["without"]}} if "without" in wait else {}))
+
+
+def _is_of_watching(wait: dict[str, Any]) -> bool:
+    return wait["program"] == "appear" and wait["event"] != CLOCK_EVENT
+
+
+def _appear_soon(me: Any, own: dict[str, Any], now: float) -> None:
+    """A call of the tasks that creates no object can complete a part of the introduction, and that is recorded only when it is over."""
+    if own["gift"] is None:
+        me.wait(CLOCK_EVENT, "appear", now)
+
+
 def _create_at_top_level(me: Any, name: str, content: dict[str, Any]) -> str:
     """The path of a new object, whose name gets a number if there is one of that name."""
     free, number = name, 1
@@ -609,10 +715,10 @@ def _deliver(me: Any, who: dict[str, str], asked: dict[str, Any], now: float) ->
         raise ValueError("the text of a task is text")
     own = me.content()
     number = _number(me, asked["delivers"])
-    path, task = me.path(number), me.call(number, "tell")
+    path, task = _path(me, number), _told(me, own, number)
     if task["done_when"] or task["delivers"]:
         raise ValueError(f"{path!r} is not completed by acceptance")
-    if _judged(me, own, task)[0] != CLAIMED or task["claim"]["participant"] != who:
+    if _state(me, own, number, task)[0] != CLAIMED or task["claim"]["participant"] != who:
         raise ValueError(f"{path!r} is not claimed by who delivers it")
     if task["delivery"] and task["delivery"]["returned"] is None:
         raise ValueError(f"{path!r} was delivered and is not answered yet")
@@ -651,7 +757,7 @@ def _return(me: Any, own: dict[str, Any], task: dict[str, Any], made: str, now: 
     answered = _number_or_none(me, task["target"]) if task["target"] else None
     if answered is None:
         return
-    acceptance = me.call(answered, "tell")
+    acceptance = _told(me, own, answered)
     if not acceptance["delivers"] or (acceptance["assigned_to"], acceptance["creator"]) != (task["creator"], task["assigned_to"]):
         return
     number = _number(me, acceptance["delivers"])
@@ -674,6 +780,14 @@ def _suggested(me: Any, name: str, text: str, programs: tuple[str, ...], claim: 
     path = f"{app}/{name}"
     return _fields(text, {"object": app}, target=path, assigned_to=agent, done_when={"object": path, "programs": list(programs)},
                    claim={"participant": agent} | claim)
+
+
+def _go_on(me: Any, own: dict[str, Any], groups: list[float]) -> bool:
+    """The groups of the introduction whose time it is appear, and what follows it is created. False if there was nothing to do."""
+    there = [number for number, coming in own["coming"].items() if coming["task"]["group"] and groups[coming["task"]["group"] - 1] <= _now(me)]
+    for number in there:
+        _begin(me, own, number)
+    return _give(me, own, groups) or bool(there)
 
 
 def _give(me: Any, own: dict[str, Any], groups: list[float]) -> bool:
@@ -784,7 +898,8 @@ TASKS = Component(NAME, _tasks, "receive", {
     "tasks.start": _start,
     "tasks.day": _day,
     "tasks.due": _due,
+    "tasks.appear": _appear,
     "tasks.task.tell": _tell,
     "tasks.task.note": _note,
     "tasks.task.point": _point,
-}, open=("create", "claim", "read"))
+}, open=("create", "claim", "read"), renewed=_renewed)

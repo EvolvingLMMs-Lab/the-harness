@@ -86,7 +86,7 @@ class SampleTests(AgentCase):
         [group] = [one for one in shown["behavior_tree"]["nodes"] if len(judged(one).get("any", ())) > 3]
         writers = [one for one in shown["behavior_tree"]["nodes"] if one["node"].startswith(group["node"][:-1] + "1/")]
         self.assertEqual(judged(group)["any"], [judged(one) for one in writers])
-        self.assertEqual(sorted(self.came()), [(situation.ARRIVED, f"/App/tasks/{number}") for number in range(1, 9)])  # the last tick was for these, and one before it for the rest
+        self.assertEqual(sorted(self.came()), [(situation.ARRIVED, f"/App/tasks/{number}") for number in range(1, 4)])  # the last tick was for these, and one before it for the rest
         record = next(one for one in shown["memory"]["records"] if len(one.get("cause", {}).get("each", ())) > 8)
         self.assertEqual((record["cause"]["what"], record["cause"]["object"]), (situation.ARRIVED, None))
         self.kept("together", **shown)

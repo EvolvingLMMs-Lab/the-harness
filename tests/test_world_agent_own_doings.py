@@ -19,7 +19,7 @@ import test_world_agent_tick
 from harness_agent.agent import Reply, initial, situation, thresholds
 from harness_agent.app import COMPONENTS, create_initial_objects, exchanged
 from harness_agent.app.consent import ALLOW
-from harness_agent.world import EXTERNAL_EVENT
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT
 from harness_agent.world.backends import WorkDirectory
 from test_world_agent_growth import LAST, NOTHING, GrowthCase
 from test_world_agent_tick import ADA, FIRST, PROBE
@@ -121,6 +121,63 @@ class KindTests(OwnCase):
         came, _ = self.in_a_wake(call("/App/chat", "send", participant=ADA, content={"text": "hello"}), call("/Agent", "move", step="App"))
         path = self.returned[0]
         self.assertEqual([one for one in came if one[1] == path], [(OWN, path), (ARRIVED, path)])
+
+
+class ConsequenceTests(OwnCase):
+    """What the App creates of its own accord because of what a call did is not what the call created: the model does not know of it, and is woken."""
+
+    BROWSE = call("/App/browser", "open", url="https://a.example/")
+    SAY = call("/App/chat", "send", participant=ADA, content={"text": "hello"})
+    ASK = call("/App/tasks", "create", text="buy tea")
+
+    def tasks(self, *numbers):
+        return {f"/App/tasks/{number}" for number in numbers}
+
+    def woken_by(self, came, paths):
+        """That each came once, as the signal of something new, and that the model was woken for them: by the last node, or by one that grew when the first tasks were there."""
+        self.assertEqual(sorted(one for one in came if one[1] in paths), sorted((ARRIVED, path) for path in paths))
+        for tick in self.ticks():
+            if paths & {one["object"] for one in situation.came(tick.result["situation"])}:
+                [node] = self.triggered(tick)
+                self.assertNotEqual(node, OF_OWN)
+                self.assertIn(node, [wake.node.rpartition("/")[0] if self.is_group(node) else wake.node for wake in self.ended])
+
+    def begun(self):
+        """The first of the three tasks of the introduction but the message is done."""
+        self.in_a_wake(self.BROWSE, self.ASK, then=lambda: self.event("browser", "opened", self.returned[0], content={"title": "A", "text": "snow"}))
+
+    def test_the_tasks_that_appear_when_a_message_was_sent(self):
+        self.begun()
+        came, woken = self.in_a_wake(self.SAY, then=lambda: self.event("chat", "sent", self.returned[0]))
+        self.assertEqual([what for what, path in came if path == self.returned[0]], [OWN, OWN])
+        self.woken_by(came, self.tasks(4, 5, 6))
+        self.assertEqual(woken, 2)
+        self.assertIn("/App/tasks/4", cause_in(self.stand_in.asked[-1]))
+
+    def test_the_tasks_that_appear_when_a_call_is_over(self):
+        """Nothing is sent out for it, and no event says that it was done."""
+        self.begun()
+        self.event("terminal", ALLOW, TERMINAL, participant=ADA, content={"program": "execute"})
+        self.in_a_wake(self.SAY, then=lambda: self.event("chat", "sent", self.returned[0]))
+        self.in_a_wake(call(TERMINAL, "execute", command="date"), call("/App/showcase", "publish", title="Rain", kind="text", body="rain"), then=lambda: (
+            self.event("terminal", "ended", TERMINAL, content={"number": self.returned[0], "exit_code": 0, "output": "today"}), self.event("showcase", "sent", self.returned[1])))
+        came, woken = self.in_a_wake(call("/App/calendar", "create", text="tea", time=2_000_000.0))
+        self.assertIn((OWN, self.returned[0]), came)
+        self.woken_by(came, self.tasks(7, 8))
+        self.assertEqual(woken, 2)
+
+    def test_a_task_that_the_model_creates_itself_does_not_wake_it(self):
+        came, woken = self.in_a_wake(self.ASK)
+        self.assertEqual((came, woken), ([(OWN, self.returned[0])], 1))
+
+    def test_a_task_that_the_model_has_appear_later_wakes_it_then(self):
+        came, woken = self.in_a_wake(call("/App/tasks", "create", text="buy tea", appears=self.world_clock.now + 60))
+        self.assertEqual((came, woken), ([], 1))
+        before, ended = self.last(), len(self.ended)
+        self.world_clock.now += 60
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+        self.assertEqual((self.came_since(before), len(self.ended) - ended), ([(ARRIVED, self.returned[0])], 1))
 
 
 class ResultTests(OwnCase):

@@ -98,18 +98,21 @@ class LifeTasks:
             if last == before:
                 return
             me, calls = _Reader(world), None
+            own = me.content()
             if before is None:
-                numbers = me.components()
+                numbers = {*me.components(), *own["coming"]}
             else:
                 calls = {(one.path, one.program) for one in world.executions(before) if one.caller is not None}
-                numbers = {number for name, entries in me.content()["lists"].items() if calls and name.startswith("claimed /") for number in entries}
+                numbers = {number for name, entries in own["lists"].items() if calls and name.startswith("claimed /") for number in entries}
             found = {}
             for number in numbers:
-                if number in self._done or me.id(number) is None:  # while they are brought here, not all are there
+                coming = own["coming"].get(number)
+                if number in self._done or not coming and me.id(number) is None:  # while they are brought here, not all are there
                     continue
-                when = me.content(number)["done_when"]
+                task = coming["task"] if coming else me.content(number)
+                when = task["done_when"]
                 if when and (calls is None or any((when["object"], program) in calls for program in when["programs"]) or (component_of(when["object"]), RECEIVE) in calls) \
-                        and (done := done_by_call(me, number)):
+                        and (done := done_by_call(me, task)):
                     found[number] = done
             if found:
                 self._done |= found
@@ -129,13 +132,15 @@ class LifeTasks:
             if tasks is None:
                 return
             whole = store.content(tasks)
-            found = {number: store.content(key) for number, key in sorted(store.components(tasks), key=lambda one: int(one[0]))}
+            found = {number: store.content(key) for number, key in store.components(tasks)}
         finally:
             store.close()
+        found |= {number: one["task"] for number, one in whole.get("coming", {}).items()}  # each is judged anew here
+        found = dict(sorted(found.items(), key=lambda one: int(one[0])))
         done = {number: call | {"number": None} for number, call in read(aside / "tasks-done.json", {}, recover=True).items()}  # of a record there
         after = life._last_execution()
         kept = {number: self._as_it_was(own, done.get(number), after, moved) for number, own in found.items()}
-        own = _without(whole, "startup", "waits")
+        own = _without(whole, "startup", "waits", "coming")
         for call in (call for group in own["introduction"] for call in group):
             of = next((task["content"] for task in kept.values() if task["content"]["group"]
                        and all(task["content"]["done_when"][name] == call[name] for name in ("object", "programs"))), None)

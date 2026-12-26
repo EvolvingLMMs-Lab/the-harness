@@ -131,10 +131,12 @@ class PutAsideTests(ExchangeCase):
 
     def everything(self):
         """The contents of the tasks, what a reader is told of each, where its links lead and what is waited for."""
-        numbers = self.names(self.ada, TASKS)
-        kept = {number: {name: value for name, value in self.content(self.ada, f"{TASKS}/{number}").items() if name not in ("programs", "permissions")}
-                for number in numbers}
         own = self.content(self.ada, TASKS)
+        coming = {number: one["task"] for number, one in own["coming"].items()}  # those are no objects yet
+        there = sorted(self.names(self.ada, TASKS), key=int)
+        numbers = [*there, *coming]
+        kept = {number: {name: value for name, value in self.content(self.ada, f"{TASKS}/{number}").items() if name not in ("programs", "permissions")}
+                for number in there} | coming
         for claim in [one["claim"] for one in kept.values() if one["claim"]]:
             claim.pop("after"), claim.pop("done", None)
         told = {}
@@ -144,8 +146,8 @@ class PutAsideTests(ExchangeCase):
                 told[number]["done"].pop("number", None)
         with self.ada._world_lock:
             links = {number: {name: self.leads_to(f"{TASKS}/{number}/{name}", kept[number][name]) for name in self.names(self.ada, f"{TASKS}/{number}")}
-                     for number in numbers}
-        return {"contents": kept, "told": told, "links": links, "waits": own["waits"], "tasks": own["tasks"], "began": own["began"], "due": own["due"]}
+                     for number in there}
+        return {"coming": sorted(coming, key=int), "contents": kept, "told": told, "links": links, "waits": sorted(own["waits"], key=str), "tasks": own["tasks"], "began": own["began"], "due": own["due"]}
 
     def test_all_tasks_are_in_the_new_world_as_they_were(self):
         now, me = time.time(), {"object": "/Agent"}
@@ -160,6 +162,7 @@ class PutAsideTests(ExchangeCase):
         prize = self.call(self.ada, TASKS, "create", text="hello", done_when={"object": "/App/chat", "program": "read"},
                           attached={"name": "prize", "content": {}})
         self.call(self.ada, TASKS, "claim", task=prize)
+        later = self.call(self.ada, TASKS, "create", text="later", appears=now + 9000, target=others)
         delivery = self.call(self.ada, TASKS, "create", delivers=others, text="a cat")
         self.settled(self.ada)
         before = self.everything()
@@ -168,8 +171,9 @@ class PutAsideTests(ExchangeCase):
         self.assertEqual((states[texts["calendar"]] if texts["calendar"] in states else None, states[texts["tasks"]], states[texts["chat"]]),
                          (None, ("completed", "agent"), ("claimed", "agent")))
         self.assertEqual(before["told"]["5"]["state"], "not appeared")  # its group is still to come, though it is done
-        self.assertEqual({wait["program"] for wait in before["waits"]}, {"day", "due"})
-        self.assertGreater(min(wait["time"] for wait in before["waits"]), now)
+        self.assertEqual(before["coming"], ["4", "5", "6", "7", "8", later.rpartition("/")[2]])
+        self.assertEqual({wait["program"] for wait in before["waits"]}, {"day", "due", "appear"})
+        self.assertGreater(min(wait["time"] for wait in before["waits"] if "time" in wait), now)
 
         for _ in range(2):  # and from that one to the next
             self.again()
