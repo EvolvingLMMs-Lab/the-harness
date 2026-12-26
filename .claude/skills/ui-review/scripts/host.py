@@ -54,8 +54,23 @@ def fill(server):
         tasks(("@user", "solid", "j")[n % 3], "long", "tasks", "create", content={"text": SAID[n % len(SAID)]})
     for account, number in (("j", 9), ("@user", 10), ("solid", 11)):
         tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
+    connected(lives.life("long"), exchanged)
     for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
         agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members, "actor_id": "owner"})
+
+
+def connected(life, exchanged):
+    """Accounts on platforms, in every state, one with much said there and people who wait to be let in. Nothing is behind them."""
+    things = {"things": {"chat": {"in": None}}, "messages": {"send": True, "reply": True, "private": "private:", "kind": "chat"},
+              "programs": {"chat": {"react": {"verb": "x.react", "effect": "change", "about": "", "takes": {}}}, "": {"send_a_letter_to_an_address": {"verb": "x.letter", "effect": "send", "about": "", "takes": {"to": {"required": True, "about": "who"}}}}}}
+    for name, title, state, reason in (("far", "Far", "connected", None), ("solid", SOLID, "not connected", "a participant has to give: " + SOLID), ("gone", LONG, "disconnected", None)):
+        life.world_event(exchanged("App", "adopted", content={
+            "name": name, "what": "telegram", "title": title, "declared": things, "state": state, "reason": reason, "settings": {}, "account": SOLID, "connected_by": {"platform": "harness", "account": "@user"},
+            "consenting": [{"platform": "harness", "account": "@user"}], "admission": {"people": "ask first", "groups": "ask first"},
+            "admitted": {"people": ["lin", SOLID], "groups": [{"group": "group:tea"}, {"group": f"group:{LONG}", "hears": "addressed"}]}}), wait=60)
+    for n, (account, name) in enumerate((("lin", "Lin"), ("kai", LONG), ("x", "<b>x</b>"), ("lin", "Lin"), ("kai", LONG), (SOLID, SOLID))):
+        life.world_event(exchanged("far", "message", participant={"platform": "far", "account": account}, content={
+            "in": [{"kind": "chat", "id": f"private:{account}", "name": name}], "person": {"platform": "far", "account": account}, "title": name, "message": {"text": SAID[n % len(SAID)], "entry": {"data": {"name": name}}}}), wait=60)
 
 
 def main():

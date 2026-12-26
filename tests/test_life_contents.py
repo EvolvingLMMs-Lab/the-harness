@@ -91,10 +91,9 @@ class OthersTests(ContentCase):
 
     def test_a_platform_that_takes_only_text(self):
         echo = self.connected(self.ada)
-        who = {"platform": "echo", "account": "u1"}
-        path = self.call(self.ada, "/App/chat", "send", participant=who, content=[blocks.text("here"), self.file("own.gif", GIF)])
+        path = self.call(self.ada, "/App/echo", "send", to="u1", content=[blocks.text("here"), self.file("own.gif", GIF)])
         self.assertEqual((self.settled_message(self.ada, path)["reason"], echo.did), ("echo is only sent text, and this message has 'own.gif'", []))
-        path = self.call(self.ada, "/App/chat", "send", participant=who, content=[blocks.text("see"), blocks.link("https://example.org", "there")])
+        path = self.call(self.ada, "/App/echo", "send", to="u1", content=[blocks.text("see"), blocks.link("https://example.org", "there")])
         self.assertEqual((self.settled_message(self.ada, path)["state"], echo.did), ("sent", [("echo.send", {"text": "see\nthere: https://example.org"}, "private:u1")]))
 
     def test_moments_both_ways(self):

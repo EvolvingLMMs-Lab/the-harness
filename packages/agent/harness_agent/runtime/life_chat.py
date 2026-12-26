@@ -358,9 +358,10 @@ class LifeChat:
         own, place = self._content(path) or {}, path.split("/")[2]
         if place in (CHAT, GROUP_CHAT):
             who = own.get("participant") or own.get("group") or {"platform": "", "account": path.rpartition("/")[2]}
-            place, thing = who["platform"], who.get("account") or who.get("group")
+            place, called = who["platform"], who.get("account") or who.get("group")
+            thing = f"private:{called}" if "account" in who else called
             title = next((said for _, _, message in self._messages(path, range(own.get("messages", 0), 0, -1)[:50])
-                          if (said := _handed_over(message["content"]).get("name" if "account" in who else "group_name"))), None) or thing
+                          if (said := _handed_over(message["content"]).get("name" if "account" in who else "group_name"))), None) or called
         else:
             thing, title = own.get("id"), own.get("name")
         connection = (self._life.connected.content(place) or {}).get("title") if place not in (CHAT, GROUP_CHAT) else None

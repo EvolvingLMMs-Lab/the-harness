@@ -1,10 +1,8 @@
 """Weights & Biases runs as a space: runs of your projects that finish, fail, crash or are killed.
 
 Each poll reads the latest runs of each project of the entity (the account's own by default, or
-`entity`) through W&B's GraphQL API, and tells a run once when it ends, as `wandb.run` in the
-project's chat (`wandb:<project>`). A run that ended before it first connected is not told. By
-default only a failed or crashed run wakes the agent (`wake = failed`); `all` wakes it for every
-ended run, `off` for none.
+`entity`) through W&B's GraphQL API, and tells a run once when it ends, as `wandb.run`. A run that
+ended before it first connected is not told.
 
 It signs in as `wandb login` does: WANDB_API_KEY, or the key `wandb login` keeps for api.wandb.ai
 in ~/.netrc (~/_netrc on Windows). The space keeps no key and sends it only to W&B.

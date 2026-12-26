@@ -25,13 +25,13 @@ the-harness install ./packages/slack --link --yes
 the-harness channels add slack --allow C123ABC,U456DEF
 ```
 
-Replace the example IDs with channel IDs (`C` or `G`) and member IDs allowed to DM the bot (`U` or `W`). You can also enter them in the Slack channel settings. A DM becomes available after the member messages the bot. A channel delivers mentions and replies to recent threads the bot started or was mentioned in. When a message that was delivered is edited or deleted, the agent has it as changed, as long as it is among the last 256. The bot ignores other traffic, including bot messages and group DMs.
+`--allow` is optional: channel IDs (`C` or `G`) and member IDs (`U` or `W`) that come in from the beginning. Whoever else writes first waits until you admit them (Settings › Channels, or `/channels` in the terminal chat). Of a channel only mentions and replies to recent threads the bot started or was mentioned in are heard, until you have it hear everything. Files come with the message and can be sent (`files:read`, `files:write`), and `im:write` lets the agent write to somebody first. When a message that was delivered is edited or deleted, the agent has it as changed, as long as it is among the last 256. The bot ignores other traffic, including bot messages and group DMs.
 
-Only the owning ASP identity can enter. Slack senders, including people on the DM list, are external participants. The host applies its `send` policy to posts, replies and reactions. A Slack sender alone cannot authorize a reply or reaction. Use an owner turn or an authorized autonomous action for outbound messages.
+Only the owning ASP identity can enter. Who comes in, and what the agent may do, is decided in the object of the account, `/App/slack` in its world.
 
 | Verb | Target | Arguments |
 | --- | --- | --- |
-| `slack.send` | `group:C123ABC` or `dm:U456DEF` | `text` |
+| `slack.send` | `group:C123ABC` or `dm:U456DEF` | `text`, `blocks` |
 | `slack.reply` | Received message ID | `text`. Replies stay in the original thread or DM |
 | `slack.react` | Received message ID | `emoji`, e.g. `eyes` |
 | `slack.read_history` | Chat ID | Optional `limit` from 1 to 15. Returns conversation history, excluding thread expansion |

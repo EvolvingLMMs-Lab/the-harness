@@ -212,26 +212,32 @@ class ChannelTests(Base):
         status, out, err = run(channels_main, "add", "qq", "--dm", "pairing", "--address", account.address, "--no-wait")
         self.assertEqual(status, 0, err)
         row = wait_for(lambda: next((r for r in Agent().channels() if r["state"] == "connected"), None))
-        self.assertEqual((row["account"], row["object"], row["values"]["dm"], row["admission"]["people"], row["people"]), ("qq", "/App/qq", "pairing", "ask first", []))
+        self.assertEqual((row["account"], row["object"], row["admission"]["people"], row["people"], "dm" in row["values"]), ("qq", "/App/qq", "ask first", [], False))
         listed = self.host.get("/api/agent/channels?identity=default&account=qq")["channels"][0]["known_groups"]
         self.assertEqual({g["id"] for g in listed}, {"group:123", "group:456"})
-        # A stranger asks to come in, and the person lets them on the command line, where what they said is shown.
+        # A stranger asks to come in: the command line shows it with what was said, and the person decides at a frontend.
         account.private(777, "hello?")
         request = wait_for(lambda: (Agent().channels()[0]["asking"] or [None])[0])
         self.assertEqual((request["said"], request["words"][0]["text"]), (1, "hello?"))
         status, out, _ = run(channels_main, "list")
-        self.assertIn(f"channels admit qq {request['request']}", out)
+        self.assertRegex(out, r"request-1 · qq · .* · 1 message\(s\) · asks to come in")
         self.assertIn("hello?", out)
-        status, out, err = run(channels_main, "admit", "qq", request["request"])
-        self.assertEqual(status, 0, err)
+
+        def decide(kind, **content):
+            self.assertTrue(self.host.post("/api/agent/consent", {"identity": "default", "object": "/App/qq", "kind": kind, "content": content})["entered"])
+
+        decide("admit", request=request["request"])
+        decide("admit", groups=["group:456"])
+        decide("admission", people="only those listed", hears={"group:456": "addressed"})
         row = Agent().channels()[0]
         self.assertEqual((row["asking"], [one["participant"]["account"] for one in row["people"]]), ([], ["777"]))
-        run(channels_main, "admit", "qq", "--group", "group:456")
-        status, out, err = run(channels_main, "who", "qq", "--people", "listed", "--hears", "group:456=addressed")
+        status, out, err = run(channels_main, "who", "qq")
         self.assertRegex(out, r"people listed · groups ask")
         self.assertRegex(out, r"group +group:456 .* · addressed")
-        status, out, _ = run(channels_main, "refuse", "qq", "--person", "777")
-        self.assertEqual(Agent().channels()[0]["people"], [])
+        self.assertRegex(out, r"group +group:123 .* · not admitted")
+        status, _, err = run(channels_main, "set", "qq", "--dm", "open")
+        self.assertEqual(status, 1)
+        self.assertIn("who comes in is decided in", err)
         status, out, _ = run(channels_main, "disconnect", "qq")
         self.assertEqual((status, Agent().channels()[0]["state"]), (0, "disconnected"))
         wait_for(lambda: "qq" not in life.places)

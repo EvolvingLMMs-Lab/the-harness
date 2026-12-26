@@ -335,13 +335,14 @@ async def _rules(client, account):
 async def _account(client, channels, row, key, note):
     kind = next((kind for kind in channels.get("kinds") or () if kind["kind"] == row.get("kind")), {})
     account, off = row["account"], row.get("state") in ("disconnected", "not connected")
+    fields = [field for field in kind.get("fields") or () if not field.get("at_first")]
     if key in ("t", "x"):
         action = {"t": "test", "x": "remove"}[key]
     else:
         about = "\n".join([f"state    {state_of(row)}", *([f"reason   {row['reason']}"] if row.get("reason") else []), *[f"{name:<8} {value}" for name, value in (row.get("values") or {}).items()]])
         action = await _menu(f"{row.get('title') or account}", about, [
             *([("connect", "Connect")] if off else [("test", "Test it")]), *([("who", "Who comes in")] if row.get("speaks") else []), ("rules", "What the agent may do"),
-            *([("set", "Change a value")] if kind.get("fields") else []), *([] if off else [("disconnect", "Disconnect")]), ("remove", "Remove")])
+            *([("set", "Change a value")] if fields and not off else []), *([] if off else [("disconnect", "Disconnect")]), ("remove", "Remove")])
     if action == "test":
         result = (await _wait(f"Testing {account}", lambda: client.post("channels", {"action": "test", "account": account})))["result"]
         await views.read(f"{account} answers", "\n".join(f"{name:<8} {value}" for name, value in result.items()))
@@ -359,7 +360,6 @@ async def _account(client, channels, row, key, note):
     elif action == "rules":
         await _rules(client, account)
     elif action == "set":
-        fields = kind["fields"]
         which = await views.choose("Change which value", [f"{en(field.get('label')) or field['id']:<32} "
                                                           f"{(row.get('values') or {}).get(field['id'], '')}" for field in fields])
         if which is None:

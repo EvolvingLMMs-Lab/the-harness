@@ -81,6 +81,28 @@ test('what the model asks itself is answered by one of the options it gives', as
     assert.ok(html()[0].includes('Nobody answered') && html()[1].includes('Cancelled'))
 })
 
+test('what is requested of a connection or of the App says what, with what, and where', async (t) => {
+    const FAR_AWAY = '/App/far'
+    const letter = ask(1, { object: FAR_AWAY, program: 'send_email', arguments: { to: 'a@b.c', text: 'one\ntwo' }, where: null })
+    const install = ask(2, { object: '/App', program: 'install', arguments: { what: 'far' }, where: null })
+    const inside = ask(3, { object: FAR_AWAY, of: `${FAR_AWAY}/private:lin`, program: 'chat/react', arguments: {}, where: null })
+    const objects = [{ object: FAR_AWAY, title: 'Far <away>', consenting: [ME], programs: { send_email: 'nobody', 'chat/react': 'agent' } }, { object: '/App', consenting: [ME], programs: { install: 'nobody' } }]
+    const sent = await host(t, shown({ requests: [letter, install, inside], objects }))
+    const [first, second, third] = html()
+    assert.ok(first.includes('send email') && first.includes('to: a@b.c\ntext: one\ntwo</pre>') && first.includes('Far &lt;away&gt;') && !first.includes('ask-cost'))
+    assert.ok(second.includes('<span>Install</span>') && second.includes('ask-cost') && second.includes('runs on this computer'))
+    assert.ok(third.includes('chat · react') && third.includes('Far &lt;away&gt; · private:lin') && !third.includes('<pre') && !third.includes('ask-always'))
+    await press('ask-once', letter)
+    const asked = press('ask-always', install)
+    await new Promise((done) => setTimeout(done, 5))
+    assert.ok(layer.html.includes('Always allow “Install”?'))
+    layer.buttons['[data-yes]'].onclick()
+    await asked
+    assert.deepEqual(sent, [['ada', FAR_AWAY, 'allow once', { request: 1 }], ['ada', '/App', 'allow', { program: 'install', request: 2 }]])
+    await host(t, shown({ answered: [{ ...letter, state: 'refused', answered: 9, answered_by: ME, command: null }], objects }))
+    assert.ok(html()[0].includes('send email to: a@b.c'))
+})
+
 test('nothing in a command is left unseen', () => {
     assert.equal(consent.exact('a\u202eb\u001b[2J\u200bc\n\td'), 'a\\u202eb\\u001b[2J\\u200bc\n\td')
 })

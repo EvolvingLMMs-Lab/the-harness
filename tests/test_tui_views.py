@@ -173,17 +173,17 @@ class UsageTests(unittest.TestCase):
 
 CHANNELS = {"identity": "default", "from": {"en": "Channels come from channel packages: harness install NAME."},
             "kinds": [{"kind": "example", "package": "example-chat", "name": {"en": "Example Chat"}, "about": {"en": "a test"},
-                       "steps": ["policies", "owner"],
                        "fields": [{"id": "dm", "kind": "choice", "label": {"en": "Strangers' private messages"},
                                    "default": "pairing", "choices": [{"value": "pairing", "en": "Ask me first"},
                                                                      {"value": "open", "en": "Anyone"}]},
                                   {"id": "server", "kind": "text", "label": {"en": "Server address"}, "required": True},
                                   {"id": "quiet", "kind": "bool", "label": {"en": "Quiet at night"}, "default": False},
                                   {"id": "token", "kind": "secret", "label": {"en": "Token"}}],
-                       "owner": {"text": {"en": "Send the code to it."}}, "groups": None}],
-            "channels": [{"account": "example-1", "kind": "example", "title": "My account", "state": "waiting_login",
-                          "values": {"dm": "pairing"}, "owner": None,
-                          "pending": [{"code": "K7", "user": "u9", "name": "Sam", "expires": 0}]}]}
+                       "groups": None}],
+            "mcp": [{"what": "mcp-notes", "title": "Notes", "about": "Your notes", "inputs": [{"name": "KEY", "label": "Key", "secret": True}]}],
+            "channels": [{"account": "example-1", "kind": "example", "title": "My account", "state": "not connected", "reason": "the login is refused", "online": False,
+                          "values": {"dm": "pairing"}, "speaks": True, "admission": {"people": "ask first", "groups": "everyone", "each": False}, "people": [], "groups": [],
+                          "asking": [{"request": "request-1", "name": "Sam", "group": None, "said": 2, "words": [{"name": "Sam", "text": "hello?"}], "time": 0}]}]}
 
 
 DIRECTORY = {"categories": [{"id": "work", "en": "Work", "zh": "工作"}], "chosen": [
@@ -232,8 +232,8 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                                 "sign_in": "run one login"}]}})
         self.assertEqual([rows[index] for index in headers], ["Channels", "MCP servers", "External agents"])
         text = "\n".join(rows)
-        self.assertRegex(text, r"My account +Example Chat +waits for its login +no owner bound · dm pairing")
-        self.assertIn("asks to pair: Sam · code K7", text)
+        self.assertRegex(text, r"My account +Example Chat +not connected +· the login is refused · dm pairing")
+        self.assertIn("Sam · 2 messages · asks to come in", text)
         self.assertRegex(text, r"files +2/3 tools +node server.js")
         self.assertRegex(text, r"Linear +sign-in needed +https://mcp.linear.app/mcp")
         self.assertIn(("directory", "mcp"), items)
@@ -242,34 +242,60 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
                          [("add", "channels"), ("add", "mcp"), ("add", "acp")])
 
     def test_nothing_connected_and_a_route_that_fails_still_read(self):
-        rows, headers, items = connectors.listing({"channels": {**CHANNELS, "kinds": [], "channels": []},
+        rows, headers, items = connectors.listing({"channels": {**CHANNELS, "kinds": [], "mcp": [], "channels": []},
                                                    "mcp": {"servers": []}, "acp": ValueError("no registry")})
         text = "\n".join(rows)
         self.assertIn("＋ Add a channel (no channel package is installed yet)", text)
         self.assertIn("could not be read: no registry", text)
 
     async def test_adding_a_channel_asks_what_its_package_declares(self):
-        client = Client({"post:channels": {"account": "example-2", "result": {"code": "Q4", "text": {"en": "Send the code to it."}}}})
-        asked, read = [], []
+        client = Client({"post:channels": {"account": "example-2"}})
+        asked = []
 
         async def ask(title, default="", **options):
             asked.append((title, options.get("secret", False)))
             return {"Server address": "wss://chat.example", "Token": "s3cret"}[title]
 
-        async def reader(title, text, **options):
-            read.append((title, text))
-
-        async def wait(title, call):
-            return call()
-
-        with mock.patch.object(views, "choose", side_effect=answered(1, 1)), mock.patch.object(views, "ask", side_effect=ask), \
-                mock.patch.object(views, "read", side_effect=reader), mock.patch.object(views, "_load", side_effect=wait):
+        with self.waits(), mock.patch.object(connectors, "_login") as login, mock.patch.object(views, "choose", side_effect=answered(0, 1, 1)), \
+                mock.patch.object(views, "ask", side_effect=ask):
             await connectors._add_channel(None, client, CHANNELS, lambda text: None)
         self.assertEqual(client.posted[0], ("channels", {"action": "add", "kind": "example", "values": {
             "dm": "open", "server": "wss://chat.example", "quiet": True, "token": "s3cret"}}))
         self.assertEqual(asked, [("Server address", False), ("Token", True)])   # the secret is not shown as it is typed
-        self.assertEqual(client.posted[1], ("channels", {"action": "owner_code", "account": "example-2"}))
-        self.assertIn("Q4", read[-1][1])
+        self.assertEqual(login.await_args.args[1], "example-2")
+
+    async def test_a_server_of_tools_is_added_in_the_same_way(self):
+        client = Client({"post:channels": {"account": "mcp-notes"}})
+        with self.waits(), mock.patch.object(connectors, "_login"), mock.patch.object(views, "choose", side_effect=answered(1)), mock.patch.object(views, "ask", side_effect=answered("k3y")):
+            await connectors._add_channel(None, client, CHANNELS, lambda text: None)
+        self.assertEqual(client.posted, [("channels", {"action": "add", "kind": "mcp-notes", "values": {"KEY": "k3y"}})])
+
+    async def test_who_comes_in_and_what_the_agent_may_do_is_decided(self):
+        row = CHANNELS["channels"][0] | {"people": [{"participant": {"platform": "example-1", "account": "lin"}, "name": "Lin"}], "groups": [{"group": "group:7", "name": "Tea", "hears": "all"}],
+                                         "known_groups": [{"id": "group:7", "name": "Tea"}, {"id": "group:8", "name": "Cake"}]}
+        rules = {"objects": [{"object": "/App/example-1", "programs": {"send": "agent", "admit": "nobody"}}]}
+        client = Client({"channels": {"channels": [row]}, "consent": rules, "post:consent": {"entered": True}})
+
+        def decided():
+            found, client.posted = [(body["kind"], body["content"]) for name, body in client.posted if name == "consent" and body["object"] == "/App/example-1"], []
+            return found
+
+        with self.waits():
+            with mock.patch.object(views, "choose", side_effect=answered(0)) as asked:  # what was said is shown where it is asked
+                await connectors._asks(client, row, row["asking"][0])
+            self.assertIn("hello?", asked.call_args.kwargs["text"])
+            self.assertEqual(decided(), [("admit", {"request": "request-1", "admitted": True})])
+            # everyone; ask before each; Lin no more; of Tea only mentions; Cake too
+            with mock.patch.object(views, "choose", side_effect=answered(0, 2, 2, 3, 0, 4, 1, 5)):
+                await connectors._who(client, "example-1")
+            self.assertEqual(decided(), [("admission", {"people": "everyone"}), ("admission", {"each": True}), ("admit", {"people": [{"platform": "example-1", "account": "lin"}], "admitted": False}),
+                                         ("admission", {"hears": {"group:7": "addressed"}}), ("admit", {"groups": ["group:8"]})])
+            with mock.patch.object(views, "choose", side_effect=answered(0, 1)):
+                await connectors._rules(client, "example-1")
+            self.assertEqual(decided(), [("withdraw", {"program": "send"}), ("allow", {"program": "admit"})])
+            client.answers["post:consent"] = {"entered": False, "waits": False, "reason": "'receive' of '/App': ValueError: it is not listed"}
+            with mock.patch.object(views, "choose", side_effect=answered(0)), self.assertRaisesRegex(ValueError, "^it is not listed$"):
+                await connectors._asks(client, row, row["asking"][0])
 
     async def test_without_a_channel_package_adding_says_where_channels_come_from(self):
         read = []

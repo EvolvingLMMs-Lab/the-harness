@@ -71,8 +71,9 @@ world is made of (`harness_agent.app.connected`), comes from that table and from
     [channel.programs."example.file"]                   # more of a verb
     gives = "file"                                      # its result is one more thing, of this kind
     to = "address"                                      # this argument names an account that something is said to
+    before = { field = "policy", values = ["auto"] }    # an earlier version had a field for whether the agent may do this: with these values of it it may
 
-What comes says where it is by `in` in its data, the things from the outermost to the innermost, `[{"kind", "id", "name"}]`; without, it is the one `chat`, a thing of the first kind.
+What comes says where it is by `in` in its data, the things from the outermost to the innermost, `[{"kind", "id", "name"}]`; without, it is the one `chat`, a thing of the kind `chat`, or of the first if there is none.
 All verbs of the vocabulary are programs but those that are named above for the login, the groups and the messages.
 
 An account is one place of an identity (places.json, `channel`: its kind). Its file
@@ -208,6 +209,9 @@ def checked(kind: str, package: str, space: dict) -> dict:
             problems.append(f"things.{name} is in {one['in']!r}, which is no thing of it")
     found["things"] = {name: {"in": one.get("in"), "acts": one.get("acts"), "programs": list(one.get("programs") or ()), "admits": bool(one.get("admits"))} for name, one in things.items()}
     found["programs"] = {name: dict(one) for name, one in (part("programs") or {}).items() if isinstance(one, dict)}
+    said = {admission[name] for name in ("way", "people", "groups") if admission.get(name)}
+    for field in fields:  # what says only how it is at first is nothing to change later, when the object of the connection has it
+        field["at_first"] = field["id"] in said and not any(field["id"] in PLACEHOLDER.findall(word) for word in serve)
     if problems:
         raise ValueError("; ".join(problems))
     return found
@@ -476,6 +480,8 @@ def change(life, event, account, given) -> dict:
 
     row = _row(life, account)
     declaration = _declaration(row["channel"])
+    if decided := [field["label"]["en"] for field in declaration["fields"] if field["at_first"] and field["id"] in (given or {})]:
+        raise Problem(f"{decided[0]} says only how it is when the account is connected", "who comes in is decided in Settings › Channels, or /channels in the terminal chat", code="field_at_first")
     values, secrets = _values(declaration, given, complete=False)
     cleared = {name for name, value in (given or {}).items() if value in (None, "") and any(
         field["id"] == name and not field["required"] and field["kind"] != "secret" and field["default"] in (None, "") for field in declaration["fields"])}
@@ -588,6 +594,7 @@ def rows(life, account=None) -> list:
             item.update(state="unavailable", problem=f"no installed package provides the channel {item['kind']}")
             continue
         login = declaration.get("login") or {"text": words(None), "verb": None}
+        item["values"] = {name: value for name, value in item["values"].items() if name not in {field["id"] for field in declaration.get("fields") or () if field.get("at_first")}}
         item["login"] = {"text": {key: render(text, item["values"]) for key, text in login["text"].items()}}
         if not account or not item["online"]:
             continue

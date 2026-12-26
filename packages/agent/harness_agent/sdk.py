@@ -199,17 +199,6 @@ class Ghost:
         """Change an account's settings (the fields its kind declares); its space starts again."""
         return self._client().channel("set", account=account, values=values)
 
-    def channel_who(self, account, **ways) -> dict:
-        """Change how it is decided who comes in: `people` and `groups`, each "ask first", "only those listed" or
-        "everyone", `hears` {group: "all" | "addressed"}, `each` whether every message that is sent is asked about."""
-        return self._client().consent(account, "admission", **ways)
-
-    def channel_admit(self, account, request=None, *, people=(), groups=(), admitted=True) -> dict:
-        """Let in, or refuse, who asks to come in: a `request` of channels(account)[0]["asking"], or `people` and
-        `groups` by what they are called there (harness channels admit and refuse)."""
-        named = {"request": request} if request else {"people": [{"platform": account, "account": one} for one in people], "groups": list(groups)}
-        return self._client().consent(account, "admit", admitted=admitted, **named)
-
     def channel_test(self, account) -> dict:
         """Whether a channel account works now: {account, ok, state, groups}; raises
         with what is missing (harness channels test)."""

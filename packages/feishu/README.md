@@ -10,7 +10,7 @@ Use Python 3.11 or newer in the same environment that runs The Harness:
 ```bash
 python -m pip install -r packages/feishu/requirements.txt
 the-harness install ./packages/feishu --link --yes
-the-harness channels add feishu --app-id cli_YOUR_APP_ID --domain feishu --dm pairing
+the-harness channels add feishu --app-id cli_YOUR_APP_ID --domain feishu
 ```
 
 The channel form asks for the app secret and stores it as a Harness credential. Direct
@@ -39,31 +39,29 @@ while the console verifies the long connection. See the official
 [message event](https://open.larkenterprise.com/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/events/receive)
 and [Python SDK](https://github.com/larksuite/oapi-sdk-python) documentation.
 
-The connection flow lets you select groups and bind the owner: send the displayed owner
-code to the bot in a private message within ten minutes. No group is entered by default.
+Who comes in is decided in the object of the account, `/App/feishu` in the agent's world: whoever writes first
+waits until you admit them (Settings › Channels, or `/channels` in the terminal chat), unless `dm` says otherwise.
 
-| Policy | Behavior |
+| `dm` | Private messages from strangers |
 | --- | --- |
-| `dm=pairing` (default) | A stranger receives a code; the owner approves it within an hour |
-| `dm=allowlist` | Only the owner and paired people are accepted |
-| `dm=open` | Anyone may send private messages |
-| `dm=off` | Strangers are ignored; the owner and paired people remain accepted |
-| Group `mention` | Messages address the bot when they mention its ID or reply to its sent message |
-| Group `all` | Every supported message addresses the bot |
+| `pairing` (default) | asked about |
+| `allowlist` | only those listed |
+| `open` | anyone |
 
-Text and rich `post` messages are supported. Replies quote the incoming message and stay
+A group is admitted in the same way. 
+
+Text, rich `post` messages, pictures and files are supported in both directions. Replies quote the incoming message and stay
 in an existing topic when `thread_id` is present. The channel also exposes emoji reactions
 (`feishu.react` / `feishu.unreact`), interactive Card JSON 2.0 sending (`feishu.send_card` /
 `feishu.reply_card`), and CardKit v1 streaming updates (`feishu.stream_start` /
 `feishu.stream_update` / `feishu.stream_finish` with automatic monotonic `sequence`
 tracking). Setting optional `ack_emoji` (or `--ack-emoji`, disabled by default) adds a
 best-effort reaction on addressed incoming messages and removes it once a reply is sent.
-Entered-group messages without a mention are recorded with `addressed=false`; unentered-group
-messages are discarded. Both event IDs and message IDs are deduplicated in a bounded
+Group messages without a mention have `addressed=false`. Both event IDs and message IDs are deduplicated in a bounded
 in-memory cache across WebSocket reconnects. The cache is reset on process restart.
 
 Tenant tokens refresh in memory before expiry. Account JSON stores `identity`, `app_id`,
-`domain`, `dm`, `groups`, `owner`, `paired`, `pending`, `owner_codes` and `ack_emoji`; it
+`domain` and `ack_emoji`; it
 never stores the app secret or tenant token. A confirmed API rejection fails the action; a
 missing delivery receipt is an unknown outcome and is not automatically resent.
 
@@ -71,7 +69,7 @@ missing delivery receipt is an unknown outcome and is not automatically resent.
 
 ```bash
 python -m harness.space.serve feishu --init --config /tmp/feishu.json \
-  --app-id cli_YOUR_APP_ID --domain feishu --identity default --dm pairing
+  --app-id cli_YOUR_APP_ID --domain feishu --identity default
 export HARNESS_FEISHU_APP_SECRET='YOUR_APP_SECRET'
 python -m harness.space.serve feishu --config /tmp/feishu.json --listen ws://127.0.0.1:7900
 ```
@@ -93,18 +91,16 @@ Feishu/Lark round trip additionally requires an app, approved permissions, and a
 群聊、发消息和群列表权限，并发布应用。控制台验证长连接时需保持频道运行；然后将机器人
 加入目标群。国内飞书选择 `domain=feishu`，国际 Lark 选择 `domain=lark`。
 
-在频道连接流程中选择允许进入的群，再用自己的账号将十分钟内有效的主人码私聊发给机器人。
-默认不进入任何群；`mention` 模式下被 @ 或回复时唤醒，`all` 模式每条消息都唤醒。
-默认私聊策略 `pairing` 会给陌生人发送一小时内有效的配对码，由主人批准；`allowlist` 仅接受
-主人和已配对的人，`open` 接受所有人，`off` 忽略陌生人。主人和已配对的人始终可以私聊。
+谁能进来由这个账号的对象（Agent 世界里的 `/App/feishu`）决定：第一次来的人和群要先由你放行，`dm` 可以改成
+只收名单里的人，或者谁都收。
 
-支持文本、富文本 `post`、引用回复和已有话题内回复，并支持表情回应（`feishu.react` / `feishu.unreact`）、
+支持文本、富文本 `post`、图片和文件、引用回复和已有话题内回复，并支持表情回应（`feishu.react` / `feishu.unreact`）、
 飞书卡片 JSON 2.0 发送与回复（`feishu.send_card` / `feishu.reply_card`）以及 CardKit v1 流式更新
 （`feishu.stream_start` / `feishu.stream_update` / `feishu.stream_finish`，内部自动维护递增序号）。
 可选配置 `ack_emoji`（或 `--ack-emoji`，默认关闭）可在收到点名/私聊消息时立即贴上表情回执，并在回复发出后自动撤销。
-已进入群中的非点名消息会被记录为 `addressed=false`，未进入的群消息直接丢弃。进程内同时按事件 ID 和消息 ID 去重，重连保留，
+群里没有点名的消息带 `addressed=false`。进程内同时按事件 ID 和消息 ID 去重，重连保留，
 进程重启后清空。应用密钥通过凭据或环境变量提供；租户令牌只在内存中刷新，均不写入账号 JSON。
-账号 JSON 保存身份、应用 ID、服务、私聊策略、群策略、主人、配对关系、有效期信息和可选 `ack_emoji`。
+账号 JSON 保存身份、应用 ID、服务和可选 `ack_emoji`。
 平台明确拒绝时返回失败；未收到可靠发送回执时返回未知，不自动重发。
 
 上面的离线命令无需飞书凭据。真实收发验证需要已发布应用、相应权限和用户账号。

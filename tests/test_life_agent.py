@@ -184,12 +184,11 @@ class SaidTests(AgentCase):
 
     def test_what_a_platform_brings_is_answered_there(self):
         echo = self.connected(self.ada)
-        for thing, name, component, who in (
-                ("private:stranger", "chat/echo:stranger", "chat", {"participant": {"platform": "echo", "account": "stranger"}}),
-                ("group:g", "group_chat/echo:group%3Ag", "group_chat", {"group": {"platform": "echo", "group": "group:g"}})):
+        for thing in ("private:stranger", "group:g"):
+            name = f"echo/{thing}"
             with self.subTest(thing):
                 self.ada.given_ask.answer = lambda context, _call, _stopped: Reply(
-                    [asked(f"/App/{component}", "send", **who, content={"text": f"hello {thing}"})] if not calls_in(context) and f"/App/{name}/1" in cause_in(context) else [])
+                    [asked(f"/App/{name}", "send", content={"text": f"hello {thing}"})] if not calls_in(context) and f"/App/{name}/1" in cause_in(context) else [])
                 self.ada.tell("echo", self.entry(thing, message=thing))
                 self.assertTrue(until(lambda: ("echo.send", {"text": f"hello {thing}"}, thing) in echo.did))
                 self.assertTrue(until(lambda: [state for *_, state in self.talk(self.ada, name)] == ["received", "sent"]))
@@ -300,7 +299,7 @@ class StoppedTests(AgentCase):
         self.assertEqual(self.everything(ada), still)
         self.assertEqual(self.ask("resume")["state"], "running")
         self.settled(ada)
-        self.assertEqual(self.came(ada)[before:], [f"/App/{PERSON}/1", "/App/chat/echo:u1/1"])
+        self.assertEqual(self.came(ada)[before:], [f"/App/{PERSON}/1", "/App/echo/private:u1/1"])
         self.assertEqual([(row["text"], row["client_id"]) for row in self.ask("chat")["records"]], [("hello", "c1")])
         self.assertEqual((ada.entering(), json.loads(file.read_text(encoding="utf-8"))), ([], []))
         self.assertEqual(self.content(ada, "/App/calendar/1")["state"], "due")
@@ -311,7 +310,7 @@ class StoppedTests(AgentCase):
         go, act = threading.Event(), self.echo.act
         self.addCleanup(go.set)
         self.echo.act = lambda *given: (go.wait(20), act(*given))[1]
-        path = self.call(self.ada, CHAT, "send", participant={"platform": "echo", "account": "u1"}, content={"text": "hey"})
+        path = self.call(self.ada, "/App/echo", "send", to="u1", content={"text": "hey"})
         self.settled(self.ada)
         self.ada.pause()
         go.set()
@@ -452,6 +451,8 @@ class EarlierWorldTests(LifeWorldCase):
         now = self.inside(world)
         for path in (path for path in now if path != "at" and "permit" in now[path].get("programs", {})):
             now[path] = without_consent(now[path])
+        for field in ("programs", "permissions"):  # the App itself installs and removes since then
+            now["/App"][field] = {name: now["/App"][field][name] for name in before["/App"][field]}
         now["/App/terminal"]["permissions"]["execute"] = before["/App/terminal"]["permissions"]["execute"]
         self.assertEqual(now, before)
 

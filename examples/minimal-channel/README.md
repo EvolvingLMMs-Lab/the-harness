@@ -11,7 +11,7 @@ minimal-channel/
 ├── package.toml                 # package manifest
 ├── README.md                    # package documentation (<= 1,500 words)
 ├── spaces/
-│   └── echo.toml                # declarative [channel] fields, login, groups, owner, pairing, messages
+│   └── echo.toml                # declarative [channel] fields, login, groups, admission, messages, things
 ├── minimal_channel/
 │   ├── __init__.py
 │   └── space.py                 # ASP Space server implementing every declared verb & event

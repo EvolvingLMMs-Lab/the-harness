@@ -8,14 +8,12 @@ and changed through the host's /api/agent routes, never through the files the li
     harness calendar move ID --at TIME [--until TIME]
     harness calendar remove ID
     harness calendar restore [ID]                       put back what was removed (default: the last)
-    harness channels [list]                             the channel accounts and pairing requests
+    harness channels [list]                             the channel accounts and who asks to come in
     harness channels kinds                              the kinds the installed packages provide
-    harness channels add KIND [--FIELD VALUE ...] [--group ID ...] [--mode MODE]
+    harness channels add KIND [--FIELD VALUE ...]       or an account that was disconnected
     harness channels set ACCOUNT --FIELD VALUE ...      change an account's settings
-    harness channels groups ACCOUNT [--enter ID ...] [--leave ID] [--mode MODE]
-    harness channels owner-code ACCOUNT                 a new code that binds the owner
-    harness channels remove ACCOUNT
-    harness channels pair [approve ACCOUNT CODE | revoke ACCOUNT USER]
+    harness channels who ACCOUNT                        who comes in there
+    harness channels disconnect|remove ACCOUNT
     harness channels test ACCOUNT                       whether the account works now
     harness library tree | memory                       (the core's harness library)
 
@@ -151,10 +149,6 @@ class Client:
         """{kinds: [declaration], problems, from}: what the installed packages provide."""
         found = self.get("channels")
         return {key: found.get(key) for key in ("kinds", "problems", "from")}
-
-    def consent(self, account, kind, **content) -> dict:
-        """The person decides something on a connection, as `the-harness channels admit` does."""
-        return self.post("consent", {"object": f"/App/{account}", "kind": kind, "content": content})
 
     def channel(self, action, **fields) -> dict:
         return self.post("channels", {"action": action, **{k: v for k, v in fields.items() if v is not None}})
@@ -413,8 +407,7 @@ def channel_lines(rows, kinds=None) -> list:
             lines.append(f"  {'':<14} {row.get('problem') or row['reason']}")
     for row in rows:
         for one in row.get("asking") or ():
-            lines.append(f"  {one['request']} · {row['account']} · {one['name']} · {one['said']} message(s)"
-                         f"  (the-harness channels admit {row['account']} {one['request']})")
+            lines.append(f"  {one['request']} · {row['account']} · {one['name']} · {one['said']} message(s) · asks to come in")
             lines += [f"    {said['name']}: {said['text']}" for said in one.get("words") or ()]
     return lines
 
@@ -504,19 +497,8 @@ def channels_main(arguments=None):
     add.add_argument("--no-wait", action="store_true", help="do not wait for the login")
     change = commands.add_parser("set", parents=[common], help="change an account's settings: --FIELD VALUE ...")
     change.add_argument("account")
-    ways = tuple(WAYS.values())
-    who = commands.add_parser("who", parents=[common], help="who comes in on an account; change how that is decided")
+    who = commands.add_parser("who", parents=[common], help="who comes in on an account; that is decided in the app or in /channels")
     who.add_argument("account")
-    who.add_argument("--people", choices=ways)
-    who.add_argument("--groups", choices=ways)
-    who.add_argument("--hears", action="append", default=[], metavar="GROUP=all|addressed", help="what is heard of an admitted group (repeat)")
-    who.add_argument("--each", choices=("on", "off"), help="whether each message that is sent is asked about first")
-    for name, line in (("admit", "let in who asks to come in, a person or a group"), ("refuse", "refuse one of them, or let one in no more")):
-        one = commands.add_parser(name, parents=[common], help=line)
-        one.add_argument("account")
-        one.add_argument("request", nargs="?", help="as the-harness channels lists it")
-        one.add_argument("--person", action="append", default=[], metavar="ACCOUNT", help="somebody on the platform (repeat)")
-        one.add_argument("--group", action="append", default=[], metavar="ID", help="a group of the platform (repeat)")
     disconnect = commands.add_parser("disconnect", parents=[common], help="disconnect an account; what was said there stays")
     disconnect.add_argument("account")
     remove = commands.add_parser("remove", parents=[common], help="remove an account with everything in it; this cannot be undone")
@@ -548,24 +530,10 @@ def channels_main(arguments=None):
                                                                      (answer.get("result") or {}).get("values", {}).items())])
             return 0
         if args.command == "who":
-            asked = {what: next(way for way, name in WAYS.items() if name == getattr(args, what)) for what in ("people", "groups") if getattr(args, what)}
-            if args.hears:
-                asked["hears"] = {group: hears for group, _, hears in (one.rpartition("=") for one in args.hears)}
-            if args.each:
-                asked["each"] = args.each == "on"
-            if asked:
-                _decided(client.consent(args.account, "admission", **asked))
             rows = client.channels(args.account)
             if not rows:
                 raise ValueError(f"no channel account {args.account!r}: the-harness channels lists them")
             _print(args, rows[0], who_lines(rows[0]))
-            return 0
-        if args.command in ("admit", "refuse"):
-            named = {what: found for what, found in (("people", [{"platform": args.account, "account": one} for one in args.person]), ("groups", args.group)) if found}
-            if bool(args.request) == bool(named):
-                raise ValueError(f"the-harness channels {args.command} {args.account} REQUEST, or --person ACCOUNT, or --group ID")
-            answer = _decided(client.consent(args.account, "admit", admitted=args.command == "admit", **({"request": args.request} if args.request else named)))
-            _print(args, answer, [f"✓ {'admitted' if args.command == 'admit' else 'refused'}: {args.request or ', '.join([*args.person, *args.group])}"])
             return 0
         if args.command in ("disconnect", "remove"):
             answer = client.channel(args.command, account=args.account)
@@ -639,13 +607,6 @@ def _channel_add(args, client, values):
         return 1
     _print(args, answer, [f"✓ {account} · connected"])
     return 0
-
-
-def _decided(answer) -> dict:
-    """What the consent route gave, or why it is as it was."""
-    if not (answer.get("entered") or answer.get("waits")):
-        raise ValueError(answer.get("reason") or "it is as it was")
-    return answer
 
 
 def who_lines(row) -> list:

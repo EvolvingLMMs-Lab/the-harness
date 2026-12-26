@@ -25,12 +25,26 @@ HERE, THERE = {"here": True, "folder": None}, {"here": False, "folder": "/srv", 
 class WordTests(unittest.TestCase):
     def test_the_one_sentence_that_holds_where_it_is_executed(self):
         local = "Once allowed, this command can do anything you can do on this computer."
-        self.assertEqual([requests.cost(where) for where in (HERE, {"here": True, "folder": "/srv", "machine": "ada@localhost"}, THERE)],
+        self.assertEqual([requests.cost({"where": where}) for where in (HERE, {"here": True, "folder": "/srv", "machine": "ada@localhost"}, THERE)],
                          [local, local, "This command runs on ada@far and can change anything your account there can change."])
-        self.assertEqual([requests.cost(where, True) for where in (HERE, THERE)],
+        self.assertEqual([requests.cost({"where": where}, True) for where in (HERE, THERE)],
                          ["The Agent will run commands here without asking you; they can do anything you can do on this computer.",
                           "Commands run on ada@far and can change anything your account there can change."])
         self.assertEqual([requests.where_text(where) for where in (HERE, THERE)], ["Work directory", "SSH ada@far:22 /srv"])
+
+    def test_what_is_requested_of_a_connection_or_the_app(self):
+        letter = {"object": "/App/email", "of": None, "number": 1, "program": "send_email", "arguments": {"to": "a@b.c", "text": "one\ntwo"}, "where": None, "by": {"path": "/Agent"}}
+        react = letter | {"of": "/App/email/private:lin", "program": "message/react", "arguments": {}}
+        install = letter | {"object": "/App", "program": "install", "arguments": {"what": "discord"}}
+        self.assertEqual(requests.command_text(letter), "send email\n  to: a@b.c\n  text: one\n    two")
+        self.assertEqual([requests.about(one, "Ada") for one in (letter, react, install)], ["Ada · email", "Ada · email/private:lin", "Ada · /App"])
+        self.assertEqual((requests.cost(letter), requests.rule_name(react)), ("", "message · react"))
+        self.assertIn("runs on this computer", requests.cost(install))
+        found = {"objects": [{"object": "/App/email", "programs": {"send_email": "nobody", "message/react": "agent"}}], "held": []}
+        self.assertEqual([requests.rule_of(found, one) for one in (letter, react, install)], ["nobody", "agent", None])
+        self.assertEqual(requests.rules(found), [])  # commands are executed nowhere of these
+        self.assertIsNone(requests.rule_of(found | {"held": [{"object": "/App/email", "kind": "allow", "content": {"program": "send_email"}}]}, letter))
+        self.assertIn("send email", requests.lines(letter | {"state": "refused"})[0][0])
 
     def test_nothing_in_a_command_is_left_unseen(self):
         self.assertEqual(requests.exact("a\x1b[2J\u202eb\r\n\tc"), "a\\u001b[2J\\u202eb\\u000d\n\tc")
