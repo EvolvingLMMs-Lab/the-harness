@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- `BrowserShield` accepts an optional local resolver that authorizes local pages; without one it stays http(s)-only.
+- On Windows, the session host and every Python process The Harness starts open Python's own files in their real folder. In an environment made by uv they went through a directory link, which on some versions of Windows used up the computer's memory over days.
+
 ## 0.6.1
 
 - The browser package installs beside the current computer package again, and the suggested upgrade command names that version.

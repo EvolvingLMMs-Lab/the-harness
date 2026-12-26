@@ -1,5 +1,5 @@
 [package]
 name = "discord"
-version = "0.2.0"
+version = "0.3.0"
 summary = "A Discord Bot channel with Gateway WebSocket events, servers, channels, threads and files"
-harness = ">=0.91.2,<2"
+harness = ">=0.94.0,<2"

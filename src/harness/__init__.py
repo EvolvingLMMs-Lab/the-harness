@@ -2,7 +2,7 @@
 
 # The one version: the core's. A lock records it with the versions of the packages that
 # ran and the hash of the whole lock (the agent's identity, config/agent.py).
-__version__ = "0.93.0"
+__version__ = "0.94.0"
 
 # The standard library from its real folder, however this process was started (interpreter.py).
 from . import interpreter as _interpreter  # noqa: E402
