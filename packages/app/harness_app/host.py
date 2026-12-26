@@ -28,7 +28,7 @@ import sys
 from urllib.parse import unquote, urlencode, urlparse
 
 from harness import sdk
-from harness.sdk import hidden_window_kwargs
+from harness.sdk import git_command, hidden_window_kwargs
 
 from .shell import focus  # noqa: F401  (extensions.focus)
 from . import preview as _preview
@@ -339,9 +339,7 @@ def place(server, body):
         return {"folder": None, "diff": "", "files": []}
     diff = ""
     try:
-        diff = subprocess.run(["git", "-C", str(folder), "diff", "HEAD"], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL,
-                              **hidden_window_kwargs()).stdout[:DIFF_LIMIT]
+        diff = _git_run(folder, "diff", "HEAD").stdout[:DIFF_LIMIT]
     except (OSError, subprocess.SubprocessError):
         diff = ""
     def _safe_is_dir(p: Path) -> bool:
@@ -449,7 +447,7 @@ def _safe_inside(root: Path, rel: str) -> Path:
 
 
 def _git_run(folder: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True,
+    return subprocess.run(git_command(*args, folder=folder), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL,
                           **hidden_window_kwargs())
 

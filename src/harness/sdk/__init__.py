@@ -18,6 +18,7 @@ version. Its names, by what they are for:
     Workers        WORKER_METHODS, create_server, BenchWorker (what a benchmark's worker
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
                    pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
+                   git_command (the git a package runs by itself in a user's folder),
                    ProcessTree,
                    data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
@@ -158,6 +159,7 @@ _NAMES = {
     "file_lock": "harness.core.procs:file_lock",
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "hidden_window_kwargs": "harness.core.procs:hidden_window_kwargs",
+    "git_command": "harness.core.procs:git_command",
     "python_launch": "harness.interpreter:python_launch",
     "script_python": "harness.interpreter:script_python",
     "start_detached": "harness.core.procs:start_detached",
