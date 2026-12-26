@@ -272,6 +272,32 @@ class ThroughALinkTests(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(), [str(package / "__init__.py"), str(package / "part.py"), root],
                          done.stderr)
 
+    def test_an_environment_uv_makes_for_the_harness_has_no_link(self):
+        from harness.packages import environments
+
+        environment = environments.resolve("probe", {"python": "3.12", "requirements": []})
+        asked = []
+
+        def uv(command, **options):
+            """uv: a version up to the minor is written as the link, a whole one as the real folder."""
+            if command[0] != "uv":
+                return real_run(command, **options)
+            version, directory = command[-2], Path(command[-1])
+            asked.append(version)
+            (directory / "Scripts").mkdir(parents=True)
+            (directory / "Scripts/python.exe").write_bytes(b"")
+            home = self.link if version.count(".") == 1 else self.real
+            (directory / "pyvenv.cfg").write_text(f"home = {home}\n", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0)
+
+        real_run = subprocess.run
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.folder / "home")}), \
+                mock.patch.object(environments.user_env, "which", return_value="uv"), \
+                mock.patch.object(environments.subprocess, "run", side_effect=uv):
+            environments.install(environment, log=lambda line: None)
+            self.assertFalse(interpreter.reached_by_link(environment.python))
+        self.assertEqual(asked, ["3.12", ".".join(map(str, sys.version_info[:3]))])
+
 
 if __name__ == "__main__":
     unittest.main()
