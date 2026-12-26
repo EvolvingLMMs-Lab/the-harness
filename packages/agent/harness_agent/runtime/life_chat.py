@@ -68,7 +68,7 @@ def _on_one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def _parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+def parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
     """Conversations with their messages, in parts that one event can bring: one value holds each, and the signals of all that it has created
     are given to one execution. A conversation that is too long goes on in the next part."""
     signal = VALUE_SIZE // TOGETHER  # as much of a value as one signal may take
@@ -627,7 +627,7 @@ class LifeChat:
         self._read[path] = max([self._read.get(path, 0), *numbers], key=lambda number: place_of(own, number))
 
     def _keep(self, conversations: list[dict[str, Any]]) -> None:
-        for part in _parts(conversations):
+        for part in parts(conversations):
             became = self._life._world_event(exchanged(CHAT, KEPT, content={"conversations": part}))
             if not became.entered:
                 raise WorldError(became.reason)

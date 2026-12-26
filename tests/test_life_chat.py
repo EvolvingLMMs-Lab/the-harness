@@ -73,6 +73,8 @@ class TalkCase(ExchangeCase):
             life.register_outside(EVERY, "connect", life.connected._connect)
             if id not in life.connected.names():
                 self.enters(life, "App", "install", participant=PERSON_THERE, content={"what": id, "name": id, "title": id.title(), "declared": channels.for_the_world(life.connected.kinds[id]), "admission": self.WAYS})
+            elif self.content(life, f"/App/{id}")["state"] == "disconnected":
+                self.enters(life, "App", "install", participant=PERSON_THERE, content={"connection": f"/App/{id}"})
             self.assertTrue(until(lambda: not life._world_outside.unanswered(id)))
         life.tell(id, {"type": f"{id}.online", "data": {"online": True, "user": f"{id}-account"}, "source": "outside"})
         self.assertTrue(until(lambda: self.content(life, f"/App/{id}")["state"] == "connected"))
@@ -458,7 +460,7 @@ class PutAsideTests(TalkCase):
         echo = self.connected(self.ada)
         for chat in ("private:u1", "group:g"):
             self.ada.tell("echo", self.entry(chat))
-        with mock.patch("harness_agent.runtime.life_chat.AT_ONCE", 3), mock.patch("harness_agent.runtime.life_connected.AT_ONCE", 1):
+        with mock.patch("harness_agent.runtime.life_chat.AT_ONCE", 3):
             for number in range(4):
                 self.say(str(number), client_id=f"c{number}")
                 self.settled_message(self.ada, self.send(self.ada, USER, "yes"))

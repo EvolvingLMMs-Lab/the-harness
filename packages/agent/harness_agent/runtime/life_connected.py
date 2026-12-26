@@ -31,6 +31,7 @@ from harness_agent.memory.state import read
 from harness_agent.places import channels, places as places_module
 from harness_agent.runtime import contents
 from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.life_chat import parts
 from harness_agent.runtime.world_exchange import PLATFORM
 from harness_agent.runtime.world_outside import INTERRUPTED, EVERY, Held, NotDone, Request
 from harness_agent.world import Occurred, WorldError
@@ -40,7 +41,6 @@ if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 SERVER = "mcp-"  # what installs a server of tools of this host begins with, and then its name
-AT_ONCE = 100  # messages of a world that was put aside, in one event
 AT_MOST, WORDS_SHOWN = 5, 500  # of what somebody said who waits, and the characters of each
 SIZE_SAID = "The file {name} has {size} and was left where it is."
 
@@ -344,7 +344,7 @@ class LifeConnected:
             raise NotDone(": ".join(filter(None, (problem.reason, problem.fix)))) from None
         places_module.put(life.identity, {part: one for part, one in row.items() if part != "disconnected"})
         self.start_again(name)
-        return STATE, {"state": CONNECTING}
+        return SENT, {}  # that it is there, or why not, is told by what is there now
 
     def _channel_row(self, name: str, what: str, settings: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
         declaration = channels._declaration(what)
@@ -409,9 +409,11 @@ class LifeConnected:
     # The same account again.
 
     def _same(self, name: str, account: str) -> str | None:
-        """The name of a connection to the same account which was disconnected."""
+        """The name of a connection to the same account which was disconnected. CHOICE, REPLACEABLE: one of an earlier version, of which nobody knows the account, is taken for the same."""
         own = self.content(name) or {}
-        return next((other for other in self.names() if other != name and (there := self.content(other))["state"] == DISCONNECTED and there["what"] == own.get("what") and there.get("account") == account), None)
+        there = {other: self.content(other) for other in self.names() if other != name}
+        accounts = {other: one.get("account") for other, one in there.items() if one["state"] == DISCONNECTED and one["what"] == own.get("what")}
+        return next((other for known in (account, None) for other, one in accounts.items() if one == known), None)
 
     def _goes_on_as(self, name: str, before: str) -> None:
         """An account that was disconnected is connected anew: its object is the one it had, and there is no other."""
@@ -501,12 +503,12 @@ class LifeConnected:
         """What can be installed now is in the showcase as it is, once for each time that it is another."""
         if (works := self.offers()) == self._offered or not works:
             return
-        from harness_agent.app.showcase import INSTALLS, NAME, OFFERED
+        from harness_agent.app.showcase import NAME, OFFERED
 
         world = self._life.world
         own = world.content(world.resolve(f"/{APP}/{NAME}"))
-        there = [world.content(world.resolve(f"/{APP}/{NAME}/{own['offers'][what]}"))[INSTALLS] for what in own.get("offered", ()) if what in own.get("offers", {})]
-        if there != [one[INSTALLS] for one in works]:
+        there = [world.content(world.resolve(f"/{APP}/{NAME}/{own['offers'][what]}")) for what in own.get("offered", ()) if what in own.get("offers", {})]
+        if len(there) != len(works) or any(own.get(field) != value for own, work in zip(there, works) for field, value in work.items()):
             became = self._life._world_event(exchanged(NAME, OFFERED, content={"works": works}))
             if not became.entered:
                 self._life._world_warning(f"what can be installed is not in the showcase: {became.reason}")
@@ -576,15 +578,16 @@ class LifeConnected:
                     "connected_by": PERSON, CONSENTING: [PERSON], "admission": {PEOPLE: "ask first", GROUPS: "ask first"}, "admitted": {PEOPLE: [who["account"]]}}))
                 if not became.entered:
                     raise WorldError(became.reason)
-            layers = self._where(self.kinds.get(who["platform"]) or channels.declared((self.content(who["platform"]) or {}).get("what") or ""), {"person": who})
+            named = next((name for message in reversed(one["messages"]) if (name := ((message["content"].get("entry") or {}).get("data") or {}).get("name"))), None)
+            layers = self._where(self.kinds.get(who["platform"]) or channels.declared((self.content(who["platform"]) or {}).get("what") or ""), {"person": who, "title": named})
             self._keep(who["platform"], {"in": layers, "person": who}, one["messages"])
 
     def _keep(self, name: str, where: dict[str, Any], messages: list[dict[str, Any]], fields: dict[str, Any] | None = None) -> None:
         path = "/".join((f"/{APP}/{name}", *map(thing_name, where["in"])))
         here = [message_called(own["content"]) or (own["time"], blocks.text_of(own["content"])) for _, own in self._life.world_chat.latest(path)]
         new = [one for one in messages if (message_called(one["content"]) or (one["time"], blocks.text_of(one["content"]))) not in here]
-        for first in range(0, max(len(new), 1), AT_ONCE):
-            became = self._life._world_event(exchanged(name, KEPT, content=where | {"messages": new[first:first + AT_ONCE], "fields": fields or {}}))
+        for [part] in parts([where | {"messages": new, "fields": fields or {}}]):
+            became = self._life._world_event(exchanged(name, KEPT, content=part))
             if not became.entered:
                 raise WorldError(became.reason)
 

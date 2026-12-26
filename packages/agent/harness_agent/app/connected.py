@@ -637,7 +637,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         me.change(own := _laid(own, _of_connection(own, me.id(".."), me.id(AGENT))))
         _tell_things(me, own)
         return None
-    if kind in (SENT, NOT_SENT) and value["object"] == me.path():  # it could not be begun to connect
+    if kind in (SENT, NOT_SENT) and value["object"] == me.path() and "number" not in content:  # it could not be begun to connect
         return _state(me, own, {"state": NOT_CONNECTED, "reason": content.get("reason")}) if kind == NOT_SENT and own["state"] == CONNECTING else None
     if kind in (SENT, NOT_SENT) and "number" not in content:
         path = contained(me, value["object"])

@@ -101,7 +101,7 @@ class LifeWorldCase(unittest.TestCase):
 
         self.assertTrue(until(still, 60))
 
-    def call(self, life, path, program, **arguments):
+    def call(self, life, path, program, /, **arguments):
         """The Agent calls a program."""
         return as_agent(life, path, program, **arguments)
 

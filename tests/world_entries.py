@@ -51,7 +51,7 @@ def allow(life, path="/App/terminal", program="execute", participant=PERSON):
     assert occurred.entered, occurred.reason
 
 
-def as_agent(life, path, program, **arguments):
+def as_agent(life, path, program, /, **arguments):
     """Have the Agent call a program, as it does in a wake. Gives the result and raises why it failed."""
     with life._world_lock:
         world = life.world

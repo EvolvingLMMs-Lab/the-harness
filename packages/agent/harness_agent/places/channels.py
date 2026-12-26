@@ -446,7 +446,8 @@ def add(life, event, body) -> dict:
         kind = str(body.get("kind") or "")
     declaration = _declaration(kind)
     old = next((row for row in accounts(life) if row["id"] == again), {}) if again else {}
-    values, secrets = _values(declaration, {**(old.get("values") or {}), **(body.get("values") or {})}, complete=False)
+    known = {name: value for name, value in (there["values"] if again else {}).items() if name in {field["id"] for field in declaration["fields"]}}  # as its object has them
+    values, secrets = _values(declaration, {**known, **(body.get("values") or {})}, complete=False)
     values = {**{field["id"]: field["default"] for field in declaration["fields"] if field["default"] not in (None, "") and field["kind"] != "secret"}, **values}
     missing = [one for one in lacking(declaration, values, old.get("secrets") or {}) if one not in [field["label"]["en"] for field in declaration["fields"] if field["id"] in secrets]]
     if missing:
