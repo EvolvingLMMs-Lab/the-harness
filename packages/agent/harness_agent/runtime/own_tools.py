@@ -3,7 +3,8 @@
 It is the model of the world, and its tools are inside of what executes: nothing keeps it from using them. It works in the work directory, whose files are
 objects of the world, so a file that it writes there is an object that changed. What it does elsewhere, or is not known where, is no part of the world,
 and is written down by the Terminal, or by the workspace of the folder it is in (`terminal.NOTE`). What it did is taken as the agent says that it is over
-(`session/update` of the Agent Client Protocol); what it does not say, or says that it failed, is not looked for.
+(`session/update` of the Agent Client Protocol); what it does not say, or says that it failed, is not looked for. But a command that ended with an exit code was
+executed, whether the agent calls that failed or not.
 
 A permission that it asks for is answered as commands are in the place it is about: where the Agent may have commands executed, by the option that allows it this
 once; else by a participant whose consent counts there, who chooses one of the options that the agent gave.
@@ -41,9 +42,11 @@ class OwnTools:
 
     def did(self, told: Mapping[str, Any]) -> None:
         """One is over."""
-        if "failed" in told:
-            if told["id"] not in self._not_permitted:
-                self._call.did(_entry(told, failed=told["failed"]))
+        if told["id"] in self._not_permitted and "failed" in told:
+            return
+        outcome = {"failed": told["failed"]} if "failed" in told else {"result": told["output"]}
+        if "failed" in told and "exit_code" not in told:
+            self._call.did(_entry(told, **outcome))
             return
         changed_by, notes = [], []
         if told["kind"] not in CHANGING_NOTHING:
@@ -51,12 +54,12 @@ class OwnTools:
             for path in told["paths"]:
                 found = self._changed(path, told["kind"]) if told["kind"] in CHANGING_FILES else None
                 (left if found is None else changed_by).append(path if found is None else found)
-            note = {"command": _command(told), "kind": told["kind"], "output": told["output"]}
+            note = {"command": _command(told), "kind": told["kind"], "output": told["output"]} | ({"exit_code": told["exit_code"]} if "exit_code" in told else {})
             places: dict[str, list[str]] = {}
             for path in left:
                 places.setdefault(self._place(path), []).append(path)
             notes = [(place, note | {"paths": paths}) for place, paths in places.items()] or ([] if changed_by else [(TERMINAL, note | {"paths": []})])
-        self._call.did(_entry(told, result=told["output"]), changed_by=changed_by, notes=notes)
+        self._call.did(_entry(told, **outcome), changed_by=changed_by, notes=notes)
 
     def permit(self, told: Mapping[str, Any], options: Sequence[Mapping[str, str]], seconds: float) -> str | None:
         """Which of the `options` is chosen for one that it asks for, None if nobody has answered in so many `seconds`. Raises if the wake is to stop before."""

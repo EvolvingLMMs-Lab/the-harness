@@ -113,6 +113,14 @@ class InTests(ExchangeCase):
 
 
 class OutTests(ExchangeCase):
+    def test_an_agent_sends_nothing_to_itself(self):
+        before = self.names(self.ada, "/App/chat")
+        with self.assertRaisesRegex(Exception, "'harness:ada' is the account of this Agent itself"):
+            self.send(self.ada, "ada", "hello me")
+        self.becomes(self.ada, self.send(self.ada, "bo"), "sent")  # what is sent later has come by now
+        self.assertEqual(self.names(self.ada, "/App/chat"), [*before, participant_name(on_host("bo"))])
+        self.assertEqual([one.path for one in self.records(self.ada) if one.program == "receive" and one.arguments.get("value", {}).get("kind") == "message"], [])
+
     def test_two_agents_talk(self):
         go, event = life_module.threading.Event(), self.service.exchange.event
         self.addCleanup(go.set)

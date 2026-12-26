@@ -47,7 +47,7 @@ from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
 from harness_agent.world.backends import READ_AS_TEXT
-from harness_agent.world.programs import outgoing_text, outgoing_value, shortened
+from harness_agent.world.programs import outgoing_text, outgoing_value, shortened, sizes_for_bytes
 
 FOLDER = "world"  # in the folder of the identity
 ENTERING = "world-entering.json"  # beside it: external events that came while the world was stopped
@@ -82,14 +82,14 @@ def _unreadable(err: BaseException | None) -> bool:
 
 
 def _shown(value: Any) -> Any:
-    """A value of the world as JSON: bytes that are text as text, and of others how many there are."""
+    """A value of the world as JSON, whole or as `shortened` kept it: bytes that are text as text, and of others how many they were."""
     if isinstance(value, bytes):
         try:
             return value.decode("utf-8")
         except UnicodeDecodeError as err:
             if err.end == len(value) and err.start > len(value) - 4:  # the last character was cut
                 return value[:err.start].decode("utf-8")
-            return f"[{len(value)} bytes]"
+            return sizes_for_bytes(value)
     if isinstance(value, list):
         return [_shown(item) for item in value]
     if isinstance(value, dict):

@@ -17,6 +17,7 @@ import secrets
 
 from harness.sdk import ProcessTree, SpendingLimit, approval, chat_model, file_lock, home, noninteractive_environment, read_records
 
+from .codex_config import ENDS_THE_TURN, is_codex_agent
 from .session import ANSWER_SECONDS, Session
 from .scope import ProjectGrant
 from .tool_bridge import HostToolServer, session_meta
@@ -30,9 +31,12 @@ MAX_FRAME = 16 * 1024 * 1024
 AUTH_REQUIRED = -32000
 QUOTA_EXCEEDED = -32003
 # What a command put out, as an agent gives it to a client that has no terminals of its own, a part at a time: `{"terminal_id", "data"}` in the `_meta` of an update of
-# the tool call, whose `content` then only names the terminal. Protocol v1 has no field for it. codex-acp gives it so unless the client asks for another
-# way; claude-agent-acp only to a client that asks, and to others as text in the `content`.
+# the tool call, whose `content` then only names the terminal. With `TERMINAL_WHOLE` it is all of it until then, in the place of the parts. `TERMINAL_EXIT` is
+# `{"terminal_id", "exit_code", "signal"}`, the code None if it is not known or nothing was executed. Protocol v1 has no field for these. codex-acp gives them unless the client
+# asks for another way; claude-agent-acp only to a client that asks (`client_capabilities`), and to others the output as text in the `content` and no exit code.
 TERMINAL_OUTPUT = "terminal_output_delta"
+TERMINAL_WHOLE = "terminal_output"
+TERMINAL_EXIT = "terminal_exit"
 CLOSE_SECONDS = 2.0  # for an agent to say that a session is closed, before its process ends
 
 
@@ -45,7 +49,7 @@ def client_capabilities(*, questions: bool = True) -> dict:
     return {
         **({"elicitation": {"form": {}}} if questions else {}),
         "session": {"notices": {}},
-        "_meta": {"parameterizedModelPicker": True},
+        "_meta": {"parameterizedModelPicker": True, TERMINAL_OUTPUT: True},
     }
 
 
@@ -286,6 +290,12 @@ class PermissionRequest:
         return self.connection._answered(self, {"outcome": "cancelled"} if option is None else {"outcome": "selected", "optionId": option})
 
 
+def refusal(agent, options) -> str | None:
+    """The option by which this one thing is not done and the agent goes on, or if it gives none, that by which it is not done this time. None if there is neither."""
+    refusing = [one["optionId"] for one in options if one["kind"] == "reject_once"]
+    return next((one for one in refusing if not (is_codex_agent(agent) and one == ENDS_THE_TURN)), refusing[0] if refusing else None)
+
+
 class Connection:
     """One process of an agent that speaks ACP, with one session: that of a task and that of a wake go through here alike. It is started and the
     session opened, what the agent sends reaches the `handler`, and when it is closed the process has ended, with all that it started.
@@ -396,9 +406,14 @@ class Connection:
         """What is known of a tool call with what is given now: an update has only what is new, and of what a command put out only the next part (`TERMINAL_OUTPUT`)."""
         identifier = given.get("toolCallId")
         known = self._tools.get(identifier, {}) | {name: value for name, value in given.items() if value is not None and name != "sessionUpdate"}
-        more = (given.get("_meta") or {}).get(TERMINAL_OUTPUT)
-        if isinstance(more, dict) and isinstance(more.get("data"), str):
+        meta = given.get("_meta") or {}
+        whole, more, ended = (one if isinstance(one := meta.get(name), dict) else {} for name in (TERMINAL_WHOLE, TERMINAL_OUTPUT, TERMINAL_EXIT))
+        if isinstance(whole.get("data"), str):
+            known[TERMINAL_OUTPUT] = [whole["data"]]
+        if isinstance(more.get("data"), str):
             known.setdefault(TERMINAL_OUTPUT, []).append(more["data"])
+        if type(ended.get("exit_code")) is int:
+            known[TERMINAL_EXIT] = ended["exit_code"]
         if identifier not in self._over:
             self._tools[identifier] = known
         return known
@@ -760,7 +775,8 @@ class AcpSession(Session):
 
     def on_permission(self, request):
         tool, reply = request.tool, request.answer
-        options = {kind: option for kind in ("allow_once", "reject_once") if (option := request.of_kind(kind)) is not None}
+        chosen = {"allow_once": request.of_kind("allow_once"), "reject_once": refusal(self.session_metadata["adapter_id"], request.options)}
+        options = {kind: option for kind, option in chosen.items() if option is not None}
         if self.ended or self.stopping or self.active is None or self.question or not options:
             reply(None)
             return

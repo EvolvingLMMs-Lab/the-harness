@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -357,6 +358,14 @@ def coded(data):
 class ContentTests(ExternalCase):
     """What an external agent is given of contents: as it declared, and as its adapter was looked up."""
 
+    def setUp(self):
+        super().setUp()
+        folder = self.base / "temporary"  # what is removed there is of the test and not of the computer
+        folder.mkdir()
+        for one in (mock.patch.object(tempfile, "tempdir", str(folder)), mock.patch.dict(os.environ, dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(folder)))):
+            one.start()
+            self.addCleanup(one.stop)
+
     def comes(self, *files, **plan):
         """A message with these files has come and its wake is over. Gives what the agent was given in place of them."""
         self.plays(**{"ada": {"calls": [[call("/App/probe", "ok", n=1)]]}} | plan)  # or nothing would wake it for the next one
@@ -469,6 +478,19 @@ class ContentTests(ExternalCase):
         with content.folder_of_one() as used:
             content.clear_left()
             self.assertEqual((left.exists(), used.exists()), (False, True))
+
+    def test_what_an_earlier_version_left_is_removed_and_the_login_of_the_user_is_not(self):
+        over = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True).stdout.strip()
+        login = self.user / ".codex" / "auth.json"
+        login.write_text('{"token": 1}', encoding="utf-8")
+        folders = [Path(tempfile.gettempdir()) / f"harness-one-tool-{whose}" for whose in (f"{over}-ab_c12", f"{os.getpid()}-ab_c12", "notes")]
+        for folder in folders:
+            (folder / "home").mkdir(parents=True)
+            os.link(login, folder / "home" / "auth.json")
+        content.Leftovers().start()
+        self.until(lambda: not folders[0].exists())
+        self.assertEqual([folder.exists() for folder in folders], [False, True, True])
+        self.assertEqual((login.read_text(encoding="utf-8"), login.stat().st_nlink), ('{"token": 1}', 3))
 
 
 class SessionTests(ExternalCase):
@@ -607,21 +629,39 @@ class OwnToolTests(ExternalCase):
         def update(which="tool_call_update", id="t1", **more):
             return {"tool": {"sessionUpdate": which, "toolCallId": id, **more}}
 
-        def command(id, said, *parts, status="completed"):
+        def command(id, said, *parts, status="completed", code=0):
             begun = update("tool_call", id, name="exec_command", kind="execute", title=said, status="in_progress", content=[{"type": "terminal", "terminalId": id}],
                            rawInput={"command": said, "cwd": str(self.work)}, _meta={"terminal_info": {"cwd": str(self.work), "terminal_id": id}})
             return [begun, *(update(id=id, _meta={"terminal_output_delta": {"data": one, "terminal_id": id}}) for one in parts),
-                    update(id=id, status=status, _meta={"terminal_exit": {"exit_code": 0 if status == "completed" else 1, "signal": None, "terminal_id": id}})]
+                    update(id=id, status=status, _meta={"terminal_exit": {"exit_code": code, "signal": None, "terminal_id": id}})]
 
         first, second = command("t1", "python --version", "Python ", "3.14.2\r\n"), command("t2", "type big.txt", "x" * 40_000)
-        self.steps(first[0], *second[:-1], *first[1:], second[-1], *command("t3", "false", "no ", "such file", status="failed"))
+        self.steps(first[0], *second[:-1], *first[1:], second[-1], *command("t3", "type none.txt", "no ", "such file", status="failed", code=1),
+                   *command("t4", "exit 3", status="failed", code=3), *command("t5", "not begun", status="failed", code=None))
         wake = self.wake()
-        [version, big] = self.commands()
+        [version, big, wrong, quiet] = self.commands()  # and what was not executed is none
+        self.assertEqual([(one["state"], one["by"], one["exit_code"]) for one in (version, big, wrong, quiet)], [("ended", BY_MODEL, code) for code in (0, 0, 1, 3)])
+        self.assertEqual([(one["command"], one["output"]) for one in (wrong, quiet)], [("type none.txt", "no such file"), ("exit 3", "")])
         self.assertEqual((version["command"], version["output"], version["left_out"]), ("python --version", "Python 3.14.2\r\n", 0))
         self.assertEqual((big["left_out"], len(big["output"]) < 40_000), (10_000, True))
-        [version, big, failed] = self.own(wake)
-        self.assertEqual((version["result"], failed["failed"]), ("Python 3.14.2\r\n", "no such file"))
-        self.assertRegex(big["result"], r"^x{1000,3000}\.\.\. \[\d+ characters\]$")  # the beginning, as of anything long
+        [version, big, *failed] = self.own(wake)
+        self.assertEqual((version["result"], [one["failed"] for one in failed]), ("Python 3.14.2\r\n", ["no such file", "it failed", "it failed"]))
+        self.assertEqual(self.result(wake)["failed"], 3)
+        self.assertRegex(big["result"], r"^x{1000,3000}\.\.\. \[40000 characters\]$")  # the beginning, as of anything long, and how long it was
+
+    def test_what_a_command_put_out_as_claude_code_gives_it(self):
+        """As claude-agent-acp 0.120.0 gives it to a client that asks: parts while it is executed, all of it in their place at the end, and then how it ended."""
+        def update(which="tool_call_update", **more):
+            return {"tool": {"sessionUpdate": which, "toolCallId": "t1", **more}}
+
+        there = [{"type": "terminal", "terminalId": "t1"}]
+        self.steps(update("tool_call", kind="execute", title="npm test", status="pending", content=there, rawInput={"command": "npm test"}),
+                   update(_meta={"terminal_output_delta": {"terminal_id": "t1", "data": "1 pas"}}), update(_meta={"terminal_output": {"terminal_id": "t1", "data": "1 passed\n2 failed"}}),
+                   update(status="failed", content=there, _meta={"claudeCode": {"toolName": "Bash"}, "terminal_exit": {"terminal_id": "t1", "exit_code": 2, "signal": None}}))
+        self.wake()
+        [one] = self.commands()
+        self.assertEqual((one["command"], one["output"], one["exit_code"]), ("npm test", "1 passed\n2 failed", 2))
+        self.assertIs(self.came("received", "initialize")[0]["params"]["clientCapabilities"]["_meta"]["terminal_output_delta"], True)  # it asks
 
     def test_what_it_does_elsewhere(self):
         outside, papers = self.base / "outside.txt", self.base / "papers"

@@ -20,9 +20,9 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 
-from .acp import CLOSE_SECONDS, TERMINAL_OUTPUT, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool
+from .acp import CLOSE_SECONDS, TERMINAL_EXIT, TERMINAL_OUTPUT, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool, refusal
 from .acp_runtime import apply_claude_model_env, configure_session, is_claude_agent
-from .codex_config import ENDS_THE_TURN, is_codex_agent, parse_codex_config_env
+from .codex_config import is_codex_agent, parse_codex_config_env
 from .content import Takes, folder_of_one, for_prompt, only_reads, takes
 from .session import ANSWER_SECONDS
 from .tool_bridge import HostToolServer, session_meta
@@ -76,19 +76,14 @@ def _text_of(tool: dict[str, Any]) -> str:
 
 def _told(tool: dict[str, Any]) -> dict[str, Any]:
     """What is known of a tool call of the agent, for whoever asked it: `id`, `title`, `kind`, the `paths` it is about, `input`, and of one that is over
-    the `output`, or in `failed` why it did not succeed."""
+    the `output`, or in `failed` why it did not succeed. Of a command that was executed to its end there is the `exit_code`, if the agent says it, and always the `output`."""
     paths = [one.get("path") for one in (*(tool.get("locations") or ()), *(tool.get("content") or ())) if isinstance(one, dict)]
     told = {"id": tool.get("toolCallId"), "title": str(tool.get("title") or tool.get("name") or tool.get("kind") or "tool"), "kind": str(tool.get("kind") or "other"),
             "paths": list(dict.fromkeys(path for path in paths if isinstance(path, str) and path)), "input": tool.get("rawInput")}
+    ended = {"exit_code": tool[TERMINAL_EXIT], "output": _text_of(tool)} if TERMINAL_EXIT in tool else {}
     if tool.get("status") == "completed":
-        return told | {"output": _text_of(tool)}
-    return told | ({"failed": _text_of(tool) or "it failed"} if tool.get("status") == "failed" else {})
-
-
-def _refusal(agent: str, options: Sequence[dict[str, str]]) -> str | None:
-    """The option by which this one thing is not done and the agent goes on, or if it gives none, that by which it is not done this time. None if there is neither."""
-    refusing = [one["optionId"] for one in options if one["kind"] == "reject_once"]
-    return next((one for one in refusing if not (is_codex_agent(agent) and one == ENDS_THE_TURN)), refusing[0] if refusing else None)
+        return told | {"output": _text_of(tool)} | ended
+    return told | ({"failed": _text_of(tool) or "it failed"} | ended if tool.get("status") == "failed" else {})
 
 
 class _Handler:
@@ -117,7 +112,7 @@ class _Handler:
         try:
             chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
             if chosen is None:
-                chosen = _refusal(self._agent, request.options)
+                chosen = refusal(self._agent, request.options)
         except Exception as error:
             LOG.info("a permission is not given: %s", error)
             chosen = None

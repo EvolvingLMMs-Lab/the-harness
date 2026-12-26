@@ -16,7 +16,7 @@ only as many are there as make `KEPT_COMMANDS` with the others. One that is not 
 
 A model that executes in the world as an external agent has tools of its own. What it did with these outside the world, or is not known what it was, is written
 down here among the `commands` by the program `NOTE`: with `by`, `BY_MODEL`, as no command that the Terminal had executed, with the `kind` and the `paths` that the
-agent gave, and without an exit code. No event is sent for it and nobody is told. It is written in the workspace of a folder if it was about what is there. Only
+agent gave, and with the exit code if it said one, else None. No event is sent for it and nobody is told. It is written in the workspace of a folder if it was about what is there. Only
 a wake of the Agent calls that program, and no model.
 
 The files of the work directory are themselves objects of the top level. A command that reads or writes one does at that
@@ -145,13 +145,14 @@ def _written(me: Any, own: dict[str, Any], command: dict[str, Any]) -> int:
 
 
 @takes({"command": "what a model did by a tool of its own. A wake itself calls this, and its model cannot", "kind": "of tool", "paths": "a list of those it was about",
-        "output": "what that gave, as text"})
+        "output": "what that gave, as text"}, {"exit_code": "with which a command ended, if that is known"})
 def _note(me: Any, arguments: dict[str, Any]) -> int:
-    """The program `NOTE`: the `command`, or what the agent calls what it did, with the `kind`, the `paths` and the `output`."""
+    """The program `NOTE`: the `command`, or what the agent calls what it did, with the `kind`, the `paths`, the `output` and the `exit_code`."""
     by_a_wake(me)
+    _check(arguments, "command", "kind", "paths", "output", "exit_code")
     output, left_out = _shortened(arguments["output"])
     return _written(me, me.content(), {"command": arguments["command"][:COMMAND], "state": ENDED, "by": BY_MODEL, "kind": arguments["kind"], "paths": arguments["paths"],
-                                       "exit_code": None, "output": output, "left_out": left_out, "reason": None})
+                                       "exit_code": arguments.get("exit_code"), "output": output, "left_out": left_out, "reason": None})
 
 
 def _asked(arguments: dict[str, Any]) -> tuple[str, float]:
