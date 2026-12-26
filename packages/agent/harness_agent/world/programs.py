@@ -18,6 +18,7 @@ import base64
 import functools
 import json
 import math
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -113,6 +114,22 @@ def shortened(value: Any) -> Any:
         return item
 
     return short(value)
+
+
+_REST = re.compile(rb"\.\.\. \[(\d+) bytes\]\Z")  # what `shortened` ends bytes with that are too long
+
+
+def sizes_for_bytes(value: Any) -> Any:
+    """A value, whole or as `shortened` kept it, as JSON for whoever is told of it and does not need the bytes in it: in the place of these there is how many
+    they were."""
+    if isinstance(value, bytes):
+        cut = _REST.search(value[-40:])
+        return f"[{int(cut[1]) if cut and int(cut[1]) > len(value) - len(cut[0]) else len(value)} bytes]"
+    if isinstance(value, list):
+        return [sizes_for_bytes(item) for item in value]
+    if isinstance(value, dict):
+        return {name: sizes_for_bytes(item) for name, item in value.items()}
+    return value
 
 
 # Records are JSON, which has no bytes: they are written as {"$bytes": base64}, and a name of a field that

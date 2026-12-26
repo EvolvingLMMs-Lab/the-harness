@@ -51,7 +51,7 @@ from harness_agent.app import SENT
 from harness_agent.app.consent import ASK, ASK_NO_MORE, CANCELLED, WAITING
 from harness_agent.app.terminal import NOTE, OF_A_WAKE, PATH as TERMINAL
 from harness_agent.world import Call, Event, ModelExecution, NoSuchObject, Refused, UnfinishedExecution, World, WorldError
-from harness_agent.world.programs import shortened
+from harness_agent.world.programs import shortened, sizes_for_bytes
 
 if TYPE_CHECKING:
     from harness_agent.world.programs import Own
@@ -711,7 +711,7 @@ class AgentExecutions:
 
     @staticmethod
     def _calls(execution: UnfinishedExecution, after: int | None = None) -> list[dict[str, Any]]:
-        """The calls that a wake or a tick has made until now, as the world recorded them, each with the paths of the objects that were `created`,
+        """The calls that a wake or a tick has made until now, as the world recorded them but with the sizes of bytes in their place, each with the paths of the objects that were `created`,
         `changed` or `removed` by it and by what it called. `after` is the number of an execution before the first of them, if it is not the one
         that makes them."""
         calls, found = {}, []  # of each execution, the call that led to it
@@ -719,7 +719,7 @@ class AgentExecutions:
             if not isinstance(one.cause, Call) or one.cause.number != execution.number and one.cause.number not in calls:
                 continue
             if one.cause.number == execution.number:
-                found.append({"path": one.path, "program": one.program, "arguments": one.arguments})
+                found.append({"path": one.path, "program": one.program, "arguments": sizes_for_bytes(one.arguments)})
             call = calls[one.number] = calls.get(one.cause.number, found[-1])
             for change in one.changed:
                 if change.path not in (paths := call.setdefault(change.how, [])):
