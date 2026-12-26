@@ -26,6 +26,7 @@ from harness.tui import agent as life_view, views, world
 from harness_agent import host as agent_host
 from harness_agent.agent import Reply
 from test_tui_recovery import chat as bare_chat
+from test_world_agent_wake import cause_in
 from world_entries import asked
 
 
@@ -87,7 +88,7 @@ class MainConversationTests(TalkCase):
     def test_what_is_said_and_sent(self):
         person = {"platform": "harness", "account": "@user"}
         self.ada.given_ask.answer = lambda context, *_: Reply([asked("/App/chat", "send", participant=person, content={"text": "Hello, owner."})]
-                                                              if "/App/chat/harness:@user/1," in context[-1]["text"] else [])
+                                                              if "/App/chat/harness:@user/1," in cause_in(context) else [])
         conversation, following = self.follow()
         conversation.send("hi")
         self.assertTrue(until(lambda: any(row.get("event") == "reply" for row in following.records)))

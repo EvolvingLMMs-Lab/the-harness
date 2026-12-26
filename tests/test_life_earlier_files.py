@@ -14,6 +14,7 @@ from test_life_agent import AgentCase, answers  # first: it finds the packages
 from test_life_chat import AGENT, PERSON
 from test_life_exchange import on_host
 from test_life_world import until
+from test_world_agent_wake import cause_in
 
 from earlier_agent import earlier_world
 from harness_agent import host
@@ -139,13 +140,13 @@ class BroughtTests(EarlierFilesCase):
                                                  ("About the owner:\nLives in Lyon.", about), ("Dry humour.", now)])
         self.assertEqual([one["text"] for one in life.world_gives("/Agent/memory", "find", text="helix")["records"]], ["editor:\nUses Helix."])
         for context in life.given_ask.asked:
-            self.assertIn("Dry humour.", context[1]["text"])
+            self.assertIn("Dry humour.", context[0]["text"])  # a node of its own writes it before any other
             self.assertEqual(["Helix" in entry["text"] for entry in context if entry["text"].startswith("The memory contains ")], [True])
         for word in ("secret", "salary", "ill.", "tea", "bakery"):
             self.assertEqual(life.world_gives("/Agent/memory", "find", text=word)["records"], [], word)
         [kept] = self.ticks_for(life, "external event chat/kept")
-        self.assertEqual(sum("chat/kept" in context[-1]["text"] for context in life.given_ask.asked), 1)
-        self.assertEqual(len(kept.arguments["came"]), 1 + 2 + 4 + 4)  # with the signals of the conversations and the messages
+        self.assertEqual(sum("chat/kept" in cause_in(context) for context in life.given_ask.asked), 1)
+        self.assertEqual(len(kept.arguments["came"]) + len(kept.arguments["rest"]), 1 + 2 + 4 + 4)  # with the signals of the conversations and the messages
 
         life.given_ask.answer = lambda context, *more: answers("new")([context[0], next(one for one in context if "What caused" in one.get("text", "")),
                                                                        *(one for one in context if one["from"] == "call")], *more)

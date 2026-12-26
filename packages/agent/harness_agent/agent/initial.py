@@ -29,7 +29,7 @@ START = "start"
 RENEW = "renew"
 CREATE = "create"
 # What whoever has a world begin gives the Agent, the arguments of `renew` and until `start` has made records of them fields of the content: a
-# text that the first node writes to the context of each wake, and what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`.
+# text that a node of its own writes to the context of each wake, and what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`.
 FIRST_RECORD = "first_record"
 EARLIER_RECORDS = "earlier_records"
 

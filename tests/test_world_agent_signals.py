@@ -217,6 +217,12 @@ class ShareTests(SignalCase):
         self.assertEqual((sorted(map(self.came, ticks)), caused(given), self.log()), (sorted([[CHATTING], [WORKING]]), [WORKING], [1]))
         self.assertIn("running", [tick.result["result"] for tick in ticks])
 
+    def test_while_a_program_for_two_together_goes_on_a_third_is_not_taken(self):
+        self.add(leaf("long", 1, [*judged(ARRIVED, CHATTING), *judged(ARRIVED, BROWSING)]))
+        self.arrive(CHATTING, BROWSING)
+        [given], ticks = self.woken(self.arrive, CHATTING, BROWSING, WORKING)
+        self.assertEqual((caused(given), self.log(), [tick.result["result"] for tick in ticks]), ([WORKING], [1], ["running", "success"]))
+
     def test_many_that_one_node_handles_wake_the_model_once(self):
         names = [str(number) for number in range(20)]
         self.happen_to_make(names)
@@ -544,6 +550,8 @@ class EarlierTests(SignalCase):
         self.assertNotIn("'write_record'", str([self.content(path)["action"] for path in (LAST, self.acting)]))
         [_], ticks = self.woken(self.arrive, CHATTING, WORKING, BROWSING)[0][1:], self.ticks()[-3:]
         self.assertEqual(sorted(map(self.came, ticks)), sorted([[CHATTING], [WORKING], [BROWSING]]))
+        # What is recorded of before there was the node that writes the record has other results than that, and is nothing by which it is determined.
+        self.assertEqual([one for one in self.w.executions() if one.path == f"{TREE}/2" and one.program == "determine"], [])
         before = self.disk_of_the_tree()
         self.opened()
         last = self.last()
