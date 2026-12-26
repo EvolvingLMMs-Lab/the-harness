@@ -34,9 +34,10 @@ def _read(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def quantities(me: Any, asked: list[str], received: dict[str, float]) -> list[dict[str, Any]]:
-    """The clock, the remaining quota, the strongest signal at the current location that is not of the Agent itself or of what it contains, the signals that are
+    """The clock, the time of day, the remaining quota, the strongest signal at the current location that is not of the Agent itself or of what it contains, the signals that are
     `asked` for by the paths of their objects, those of them that are received there, and those that were `received` there when they were measured."""
-    items = [situation.item(situation.CLOCK, me.time())]
+    clock = me.time()
+    items = [situation.item(situation.CLOCK, clock), situation.item(situation.TIME_OF_DAY, situation.time_of_day(clock))]
     if (quota := me.quota()) is not None:
         items.append(situation.item(situation.QUOTA, quota["left"]))
     here, own, offset = me.location(), me.path(), 0

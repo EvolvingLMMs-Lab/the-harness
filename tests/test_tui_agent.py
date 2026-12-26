@@ -26,7 +26,7 @@ from harness.tui import agent as life_view, views, world
 from harness_agent import host as agent_host
 from harness_agent.agent import Reply
 from test_tui_recovery import chat as bare_chat
-from test_world_agent_wake import cause_in
+from test_world_agent_wake import calls_in, cause_in
 from world_entries import asked
 
 

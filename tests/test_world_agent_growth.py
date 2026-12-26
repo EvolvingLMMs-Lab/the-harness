@@ -33,6 +33,11 @@ NOTHING = {"kind": "nothing"}
 
 
 class GrowthCase(AgentCase):
+    def as_of_an_earlier_version(self):
+        """The world has not been brought up to the present version."""
+        with self.w._changing():
+            self.w._change(self.agent, {name: value for name, value in self.w.content(self.agent).items() if name != initial.BROUGHT})
+
     def children(self):
         return [f"{FIRST}/{name}" for name in self.content(FIRST)["children"]]
 
@@ -536,6 +541,8 @@ class DeterminationTests(TerminalCase):
                     self.stand_in.answer = mock.Mock(side_effect=OSError("no network"))
                     self.assertEqual(self.arrives(60)[0], LAST)
                 node = self.of_terminal(20, NOTHING)
+                with self.w._changing():  # as if it had grown: of one that somebody adds, what was before does not say that it is wrong
+                    self.w._change(self.w.resolve(node), {name: value for name, value in self.content(node).items() if name != nodes.REWRITTEN})
                 self.assertEqual(self.arrives(30)[0], node)
                 self.assertEqual(len(self.content(node)["condition"]), 1 if cut_short else 2)  # bounded, but for what only the last node would handle then
                 self.tearDownWorld()
@@ -841,7 +848,7 @@ class RecordsTests(unittest.TestCase):
                 ({"calls": [read], "ended": "done", "due": False}, (frozenset(), False, True, False, False)),  # as it was recorded earlier
                 ({"calls": [made, vain], "ended": "done", "due": True}, (by, True, False, True, True))):
             with self.subTest(result):
-                self.assertEqual(tuple(did(result)), (*expected, False))
+                self.assertEqual(tuple(did(result)), (*expected, False, 0))
 
 
 class EndTests(GrowthCase):
@@ -1006,6 +1013,7 @@ class EarlierWorldTests(GrowthCase):
             self.own = self.add({"kind": "leaf", "condition": happens("b"), "action": action})
             with self.w._changing():
                 self.w._change(self.agent, {name: value for name, value in self.content("/Agent").items() if name != "ticks"})
+            self.as_of_an_earlier_version()
             for program in STEPS:
                 self.assertNotIn(program, str(self.content("/Agent")) + str(self.content(LAST)) + str(self.content(self.grown)))
 
@@ -1028,7 +1036,7 @@ class EarlierWorldTests(GrowthCase):
         programs = [one["program"] for one in self.content(self.grown)["action"]["before"]]
         self.assertEqual((programs, self.content(LAST)["action"]), (["write_facts", *STEPS, "write_cause"], self.content(self.grown)["action"]))
         by = {(one.path, one.program) for one in self.w.executions(changed) if one.program == "determine"}
-        self.assertEqual(by, {("/Agent", "determine"), (LAST, "determine"), (self.grown, "determine")})
+        self.assertEqual({path for path, _ in by}, {"/Agent", FIRST, LAST, self.grown, self.own})  # all get the programs that nodes have now
         self.assertEqual(self.items(self.grown), [{"what": "external event probe/a", "object": None}])
         release.set()
         self.settled()
@@ -1116,10 +1124,12 @@ class HarderWorldTests(TerminalCase):
             self.arrives(60)
             self.grown = self.grew()
             self.own = self.add({"kind": "leaf", "condition": [{"item": "cause", "direction": "not below", "threshold": 99}, *happens("own")], "action": NOTHING})
+            self.as_of_an_earlier_version()
         self.assertGreater(self.threshold(LAST), 1)
 
-    def determined(self, after=0):
-        return [one.path for one in self.w.executions(after, program="determine")]
+    def anew(self, after=0):
+        """The executions by which the first node got another condition."""
+        return [one for one in self.w.executions(after, object=self.w.resolve(LAST), program="determine") if "condition" in one.arguments]
 
     def opened(self):
         self.open()
@@ -1131,13 +1141,13 @@ class HarderWorldTests(TerminalCase):
         before = self.last()
         self.assertEqual(self.arrives(1), (LAST, True))  # which it did not handle
         self.assertLess(self.threshold(LAST), signals.LEAST_RECEIVED)
-        [change] = self.w.executions(before, object=self.w.resolve(LAST), program="determine")
+        [change] = self.anew(before)
         self.assertEqual((change.cause.path, change.cause.program), ("/Agent", "determine"))
         self.assertEqual([self.content(path)["condition"] for path in (self.grown, self.own)], others)
         self.opened()
         before = self.last()
         self.happened("b")
-        self.assertEqual(self.determined(before), [])
+        self.assertEqual(self.anew(before), [])
 
     def test_two_worlds_begin_anew_with_different_thresholds(self):
         begun = []
@@ -1146,7 +1156,7 @@ class HarderWorldTests(TerminalCase):
             self.opened()
             before = self.last()
             self.happened("b")
-            [change] = self.w.executions(before, object=self.w.resolve(LAST), program="determine")
+            [change] = self.anew(before)
             begun.append(change.arguments["condition"][0]["threshold"])
         self.assertNotEqual(*begun)
         self.assertTrue(all(0 < one < signals.LEAST_RECEIVED for one in begun), begun)
@@ -1174,13 +1184,14 @@ class HarderWorldTests(TerminalCase):
         TerminalCase.setUp(self)
         with self.w._changing():
             self.w._change(self.w.resolve(LAST), self.harder())
+        self.as_of_an_earlier_version()
         self.left_as_it_is()
 
     def left_as_it_is(self):
         self.opened()
         before = self.last()
         self.happened("d")
-        self.assertEqual(self.determined(before), [])
+        self.assertEqual(self.anew(before), [])
         self.assertGreater(self.threshold(LAST), 1)
 
 

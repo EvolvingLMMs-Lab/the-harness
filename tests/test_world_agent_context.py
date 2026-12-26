@@ -797,9 +797,9 @@ class NothingCalledTests(ContextCase):
                 (True, [], [], "wake"), (True, [], [rested], "nothing"), (True, [], [rested, rested | {"changed_by": [made]}], "wake"),
                 (False, [{"path": "/p"}], [], "wake"), (False, [{"path": "/p"}], [rested, rested | {"changed_by": [made]}], "wake")):
             with self.subTest(said=said, calls=calls, results=results):
-                points = [SimpleNamespace(by={"/grown": did(result)}) for result in results]
+                points = [SimpleNamespace(by={FIRST: did(result)}) for result in results]
                 wake = SimpleNamespace(ended=DONE, changed=[], calls=calls, said=said)
-                self.assertEqual(growth.action_after(wake, last, SimpleNamespace(covered=lambda _condition: iter(points)), [])["kind"], kind)
+                self.assertEqual(growth.action_after(self.w, wake, last, SimpleNamespace(covered=lambda _condition: iter(points)), [])["kind"], kind)
 
 
 if __name__ == "__main__":

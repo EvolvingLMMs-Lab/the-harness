@@ -26,6 +26,7 @@ All that is always written, whatever happened, is text in this file, and is only
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 from collections.abc import Iterable
@@ -34,7 +35,7 @@ from typing import Any
 
 from harness_agent.agent import adjacent, behavior_tree, blackboard, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.nodes import FIRST, TICK, WAKE, only_writes
+from harness_agent.agent.nodes import PARALLEL, TICK, WAKE, only_writes, way_to_the_rest
 from harness_agent.agent.wake import shown
 from harness_agent.app.component import takes
 
@@ -322,7 +323,7 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
     - with a text, about neither, so whatever the Agent recorded last;
     - of triggers, about neither, so whatever it did last.
 
-    A record that a node beside the Selector writes (`behavior_tree`) is not written here: it is in a context if that node is triggered, and else it is not.
+    A record that a node beside the way to the node that handles the rest writes (`behavior_tree`) is not written here: it is in a context if that node is triggered, and else it is not.
 
     CHOICE, REPLACEABLE: that it is these. A record does not have to be about the same conversation: it is the Agent that goes on from one to the next."""
     page, path = _Page(me), f"{me.path()}/{memory.NAME}"
@@ -346,8 +347,12 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
 
 
 def _of_other_nodes(me: Any) -> list[str]:
-    """The records that nodes beside the Selector write, each a certain one."""
-    beside = [me.reads(f"{behavior_tree.NAME}/{name}", "read") for name in me.components(behavior_tree.NAME) if name != FIRST]
+    """The records that nodes write which are, in a Parallel, beside the way to the node that handles what no other does, each a certain one."""
+    [root] = me.call(behavior_tree.NAME, "read", {"only": True})
+    read = functools.cache(lambda path: root if path == root["node"] else me.call(behavior_tree.NAME, "read", {"node": path, "only": True})[0])
+    way = way_to_the_rest(root["node"], read, lambda path, own: [f"{path}/{name}" for name in own["children"]]) or []
+    beside = [read(f"{path}/{name}") for path, following in zip(way, way[1:]) if read(path)["kind"] == PARALLEL
+              for name in read(path)["children"] if f"{path}/{name}" != following]
     return [node["action"]["arguments"]["record"] for node in beside if only_writes(node) and "record" in node["action"]["arguments"]]
 
 

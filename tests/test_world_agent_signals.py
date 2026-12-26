@@ -667,6 +667,7 @@ class EarlierTests(SignalCase):
                 own = self.w.content(self.agent)
                 self.w._change(self.agent, own | {"permissions": own["permissions"] | {"tick": {"*": False}}})
             self.grow()
+            self.as_of_an_earlier_version()
 
     @staticmethod
     def plant_earlier(me, _arguments):
