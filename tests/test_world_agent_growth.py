@@ -181,21 +181,24 @@ class GrowthTests(GrowthCase):
         self.assertEqual([self.items(self.grew(wake)) for wake in self.ended[-2:]], [
             [{"what": "external event probe/a", "in": "/App/probe"}], [{"what": "external event probe/b", "object": "/App/probe/old"}]])
 
-    def test_a_clock_event_is_handled_where_it_was_and_not_elsewhere(self):
-        self.go_to("/App/terminal")
-        self.assertEqual(self.clock(), [LAST])
-        grown = self.grew()
-        strongest = next(one for one in self.records()[-1]["situation"]["items"] if one["what"] == "strongest signal received")
-        self.assertEqual(self.items(grown), [{"what": "clock event", "object": None}, {"what": "strongest signal received", "object": strongest["object"]},
-                                             {"what": "clock", "object": None}])
-        self.assertEqual(self.content(grown)["condition"][-1]["direction"], "not above")
-        asked = len(self.stand_in.asked)
-        self.assertEqual((self.clock(), len(self.stand_in.asked)), ([grown], asked))
-        with self.w._changing():  # so that it is another object there
+    def test_clock_events_are_one_situation_whichever_signal_is_the_strongest(self):
+        """So the first one grows a node, and none of those after it another, whether the node wakes the model or does nothing."""
+        with self.w._changing():
             self.w._create(self.w.resolve("/a"), "b", {})
-        self.go_to("/a/b")
-        asked = len(self.stand_in.asked)
-        self.assertEqual((self.clock(), len(self.stand_in.asked)), ([LAST], asked + 1))
+        for made, extra in ((call("/App/probe", "ok", n=1), []), (call("/App/chat", "read", participant=ADA), []), (None, [{"what": "clock", "object": None}])):
+            with self.subTest(made):
+                self.stand_in.answer = one_after_another(*([made] if made else []))
+                for number in range(5):
+                    self.go_to(("/App/terminal", "/a/b")[number % 2])  # it is another one there
+                    self.clock()
+                    [grown] = [path for path in self.children()[:-1] if self.items(path)[0]["what"] == "clock event"]
+                    self.assertEqual(self.items(grown), [{"what": "clock event", "object": None}, *extra])
+                strongest = [one["object"] for record in self.records() for one in record["situation"]["items"] if one["what"] == "strongest signal received"]
+                self.assertGreater(len(set(strongest)), 1)
+                self.doCleanups()
+                self.setUp()
+                with self.w._changing():
+                    self.w._create(self.w.resolve("/a"), "b", {})
 
     def test_a_wake_of_which_nothing_is_known_grows_nothing(self):
         there, before = self.children(), self.threshold(LAST)
@@ -822,11 +825,11 @@ class ClockTests(GrowthCase):
         rests = self.grew()
         for _ in range(3):
             self.clock()
-        before = [self.threshold(rests, number) for number in range(2)]
+        before, until = self.threshold(rests), self.threshold(rests, 1)
         self.assertEqual(self.clock(), [LAST])
         self.assertEqual((self.grew(), self.ended[-1].due), (rests, True))
-        for number in range(2):
-            self.assertAlmostEqual(self.threshold(rests, number), before[number], delta=0.1)  # an hour has passed
+        self.assertAlmostEqual(self.threshold(rests), before, delta=0.1)  # an hour has passed
+        self.assertNotEqual(self.threshold(rests, 1), until)
 
     def test_the_time_until_which_it_holds_is_a_threshold_as_any_other(self):
         begun = self.world_clock.now

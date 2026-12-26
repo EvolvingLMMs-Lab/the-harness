@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from test_life_exchange import ExchangeCase, on_host
+from test_life_world import until
 
 from harness_agent import host
 from harness_agent.app.tasks import defaults
@@ -94,6 +95,21 @@ class TasksTests(ExchangeCase):
             row = next((row for row in self.shown() if row["id"] == path), None)
             told = self.call(self.ada, TASKS, "read", task=path)
             self.assertEqual(row and row["state"], None if told["state"] == "not appeared" else told["state"])
+
+
+class NotedTests(ExchangeCase):
+    """What is kept of the tasks beside the world."""
+
+    def noted(self):
+        self.settled(self.ada)
+        return sorted(self.ada.world_tasks._done)
+
+    def test_a_task_is_noted_once_what_was_asked_for_is_done(self):
+        before = self.noted()
+        self.settled_message(self.ada, self.call(self.ada, "/App/chat", "send", participant=on_host("ada"), content="hi, me"))
+        self.assertEqual(self.noted(), before)
+        self.settled_message(self.ada, self.call(self.ada, "/App/chat", "send", participant=on_host(USER), content="hi"))
+        self.assertTrue(until(lambda: "1" in self.noted()))
 
 
 class PutAsideTests(ExchangeCase):
@@ -186,7 +202,8 @@ class PutAsideTests(ExchangeCase):
         states = {row["id"]: row["state"] for row in self.shown()}
         self.assertEqual(states, {f"{TASKS}/{number}": "completed" if number < 6 else "claimed" for number in range(1, 7)})
         self.assertEqual([[done["object"] for done in group] for group in self.content(self.ada, TASKS)["introduction"]], groups)
-        self.call(self.ada, "/App/showcase", "publish", title="a poem", kind="markdown", body="x")
+        work = self.call(self.ada, "/App/showcase", "publish", title="a poem", kind="markdown", body="x")
+        self.assertTrue(until(lambda: self.content(self.ada, work)["state"] == "published"))
         self.assertEqual(self.of(f"{TASKS}/8")["state"], "claimed")  # the last group is there now
         self.assertEqual(len(self.names(self.ada, TASKS)), 8)
 

@@ -45,13 +45,14 @@ from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in, part
 # An agent that speaks ACP. It does what plan.json next to it says for the first key that is in the last text of the prompt, and writes to a log of its own what
 # comes to it: {"start": slow seconds, "new": "fail", and by key {"steps": [...], "calls": [[calls made at once], ...], "then": how it ends, "answer": the error}}.
 # A step is {"write": [path, text]}, {"remove": path}, {"read": path}, {"tool": an update}, {"ask": [tool call, options]}, {"spawn": true} or {"calls": [...]}.
+# If the option "cancel" is chosen for what it asks, its turn ends, as that of Codex does.
 AGENT = r'''
 import json, os, subprocess, sys, threading, time
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 here = os.path.dirname(os.path.abspath(__file__))
 plan = json.load(open(os.path.join(here, "plan.json"), encoding="utf-8"))
-writing, sessions, cancelled, answers, linked = threading.Lock(), {}, {}, {}, []
+writing, sessions, cancelled, answers, chosen, linked = threading.Lock(), {}, {}, {}, {}, []
 
 def log(kind, **what):
     # One file for each process: what two append at once to the same file overwrites each other on Windows.
@@ -105,6 +106,7 @@ def asks(ident, method, params, seconds=20):
     answers[ident] = threading.Event()
     send({"id": ident, "method": method, "params": params})
     answers[ident].wait(seconds)
+    return (chosen.get(ident) or {}).get("outcome") or {}
 
 def do(sid, tools, step):
     [(what, given)] = step.items()
@@ -120,7 +122,7 @@ def do(sid, tools, step):
     elif what == "ask":
         for one in given[0].get("locations", []):
             one["path"] = linked[0] if one["path"] == "THERE" else one["path"]
-        asks(1000 + len(answers), "session/request_permission", {"sessionId": sid, "toolCall": given[0], "options": given[1]})
+        return asks(1000 + len(answers), "session/request_permission", {"sessionId": sid, "toolCall": given[0], "options": given[1]}).get("optionId") != "cancel"
     elif what == "spawn":
         log("spawned", child=subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]).pid)
     elif what == "calls":
@@ -136,7 +138,9 @@ def prompt(ident, sid, blocks):
     tools = Tools(sessions[sid]["mcpServers"][0])
     log("tools", session=sid, offered=tools.offered)
     for step in does.get("steps", []):
-        do(sid, tools, step)
+        if do(sid, tools, step) is False:
+            send({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "so far"}}}})
+            return send({"id": ident, "result": {"stopReason": "cancelled"}})
     for group in does.get("calls", []):
         together = [threading.Thread(target=tools.call, args=(sid, given)) for given in group]
         [one.start() for one in together]
@@ -194,6 +198,7 @@ for line in sys.stdin:
     elif method == "session/prompt":
         threading.Thread(target=prompt, args=(ident, params["sessionId"], params["prompt"]), daemon=True).start()
     elif method is None and ident in answers:
+        chosen[ident] = message.get("result")
         answers[ident].set()
     elif method is not None and ident is not None:
         send({"id": ident, "result": {}})
@@ -597,6 +602,27 @@ class OwnToolTests(ExternalCase):
         self.assertEqual((wake.changed, wake.due, len(self.ended), len(self.ticks())), ([T], True, 1, before + 1))  # and no other wake for that
         self.assertEqual(self.sent, [])  # the Terminal has nothing executed
 
+    def test_what_a_command_put_out(self):
+        """As codex-acp 2.18.0 gives it: the `content` only names the terminal, and what is put out comes in parts."""
+        def update(which="tool_call_update", id="t1", **more):
+            return {"tool": {"sessionUpdate": which, "toolCallId": id, **more}}
+
+        def command(id, said, *parts, status="completed"):
+            begun = update("tool_call", id, name="exec_command", kind="execute", title=said, status="in_progress", content=[{"type": "terminal", "terminalId": id}],
+                           rawInput={"command": said, "cwd": str(self.work)}, _meta={"terminal_info": {"cwd": str(self.work), "terminal_id": id}})
+            return [begun, *(update(id=id, _meta={"terminal_output_delta": {"data": one, "terminal_id": id}}) for one in parts),
+                    update(id=id, status=status, _meta={"terminal_exit": {"exit_code": 0 if status == "completed" else 1, "signal": None, "terminal_id": id}})]
+
+        first, second = command("t1", "python --version", "Python ", "3.14.2\r\n"), command("t2", "type big.txt", "x" * 40_000)
+        self.steps(first[0], *second[:-1], *first[1:], second[-1], *command("t3", "false", "no ", "such file", status="failed"))
+        wake = self.wake()
+        [version, big] = self.commands()
+        self.assertEqual((version["command"], version["output"], version["left_out"]), ("python --version", "Python 3.14.2\r\n", 0))
+        self.assertEqual((big["left_out"], len(big["output"]) < 40_000), (10_000, True))
+        [version, big, failed] = self.own(wake)
+        self.assertEqual((version["result"], failed["failed"]), ("Python 3.14.2\r\n", "no such file"))
+        self.assertRegex(big["result"], r"^x{1000,3000}\.\.\. \[\d+ characters\]$")  # the beginning, as of anything long
+
     def test_what_it_does_elsewhere(self):
         outside, papers = self.base / "outside.txt", self.base / "papers"
         workspace = self.connected(papers)
@@ -745,6 +771,47 @@ class PermissionTests(ExternalCase):
         with mock.patch.object(conversation, "ANSWER_SECONDS", 0.2):
             wake = self.wake()
         self.assertEqual((wake.changed, self.result(wake)["failed"], [self.content(one)["kind"] for one in wake.grown]), ([], 1, ["Sequence"]))  # it does not show that there is nothing to do
+
+    # What codex-acp 2.18.0 gave for a command, and what it gives if Codex also offers to go on without it (src/permissions/options.ts).
+    CODEX = [{"optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once"},
+             {"optionId": "accept_execpolicy_amendment", "name": "Yes, and don't ask again for commands that start with `npm`", "kind": "allow_always"},
+             {"optionId": "cancel", "name": "No, and tell Codex what to do differently", "kind": "reject_once"}]
+    WITHOUT_IT = {"optionId": "decline", "name": "No, continue without running it", "kind": "reject_once"}
+
+    def test_nobody_answers_codex_and_it_can_go_on_without_that(self):
+        for options in ([*self.CODEX, self.WITHOUT_IT], [self.WITHOUT_IT, *self.CODEX]):
+            self.forget()
+            self.plays(agent=CODEX, ada={"steps": [{"ask": [self.TOOL, options]}, used("execute", "npm install", status="failed"), {"calls": [call("/App/probe", "ok", n=1)]}]})
+            before = len(self.log())
+            with mock.patch.object(conversation, "ANSWER_SECONDS", 0.2):
+                wake = self.wake()
+            self.assertEqual((wake.ended, self.answers(), len(self.log()) - before), ("done", [{"outcome": "selected", "optionId": "decline"}], 1))
+            self.assertRegex(self.own(wake)[0]["failed"], "^nobody answered")
+
+    def test_the_turn_ends_because_of_what_is_not_permitted(self):
+        """Codex gives no option with which it goes on."""
+        for answered in (False, True):
+            self.forget()
+            self.plays(agent=CODEX, ada={"steps": [{"ask": [self.TOOL, self.CODEX]}, {"calls": [call("/App/probe", "ok", n=1)]}]})
+            before = len(self.log())
+            with mock.patch.object(conversation, "ANSWER_SECONDS", 20 if answered else 0.2):
+                self.message()
+                if answered:
+                    self.happens_to(T, CHOOSE, request=self.waiting()["number"], option="cancel")
+                self.settled()
+            wake = self.ended[-1]
+            self.assertEqual((wake.ended, wake.reason, self.answers(), len(self.log()) - before), ("done", None, [{"outcome": "selected", "optionId": "cancel"}], 0))
+            [one] = self.own(wake)
+            self.assertRegex(one["failed"], "^a participant refused the permission$" if answered else "^nobody answered in 0.2 seconds .* nobody refused it$")
+            self.assertEqual(self.requests()[-1]["state"], "refused" if answered else "unanswered")
+        self.assertNothingLeft()
+
+    def test_it_ends_its_turn_for_no_reason_that_is_known(self):
+        self.asks(ONCE, NO, {"optionId": "cancel", "name": "Yes, and stop", "kind": "allow_always"})
+        self.message()
+        self.happens_to(T, CHOOSE, request=self.waiting()["number"], option="cancel")  # it was permitted
+        self.settled()
+        self.assertEqual((self.ended[-1].ended, "cancelled the prompt itself" in self.ended[-1].reason), ("failed", True))
 
     def test_it_waits_as_long_as_a_session_of_a_task(self):
         from harness_external_agents import session

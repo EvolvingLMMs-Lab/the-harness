@@ -99,6 +99,29 @@ class OutTests(MomentsCase):
         self.sent(self.ada, "send", content={"text": "once"})  # which is another one
         self.assertEqual(len(self.page()), 2)
 
+    def test_what_the_program_says_it_takes(self):
+        """Of a post a text, blocks with pictures and links, and named fields with these; of a comment a text. It says nothing of a field `about`, as the chat and the group chat have one."""
+        (self.ada.identity.workspace_dir() / "cat.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
+        (self.ada.identity.workspace_dir() / "cat.txt").write_bytes(b"a cat")
+        said, picture, link, file = ({"type": "text", "text": "a block"}, *({"type": "resource_link", "uri": uri, "name": uri} for uri in ("/cat.png", "https://example.com/", "/cat.txt")))
+        for content, media in (("a text", []), ({"text": "a field"}, []), ([said, picture, link], ["image", "link"]), ({"blocks": [said, picture]}, ["image"])):
+            with self.subTest(content):
+                mine = self.sent(self.ada, "send", content=content)
+                self.assertEqual([one["kind"] for one in self.page()[0]["media"]], media)
+        for content in ("a text", {"text": "a field"}):
+            self.sent(self.ada, "comment", post=mine, content=content)
+        programs = {path: self.ada.world.programs(self.ada.world.resolve(path), parameters=True) for path in (MOMENTS, "/App/group_chat", "/App/chat")}
+        says = {(path, program): '"about"' in programs[path][program]["content"]["about"] for path, program in (
+            (MOMENTS, "send"), (MOMENTS, "comment"), ("/App/group_chat", "send"), ("/App/chat", "send"))}
+        self.assertEqual([one for one, about in says.items() if about], [("/App/group_chat", "send"), ("/App/chat", "send")])
+        there = len(self.page())
+        for program, content, reason in (("send", {"text": "x", "about": mine}, "does not take about"), ("send", [said, file], "'/cat.txt', text/plain"),
+                                         ("comment", [said, picture], "does not take media")):
+            with self.subTest(reason):
+                message = self.settled_message(self.ada, self.call(self.ada, MOMENTS, program, content=content, **({"post": mine} if program == "comment" else {})))
+                self.assertEqual((message["state"], len(self.page())), ("not sent", there))
+                self.assertIn(reason, message["reason"])
+
     def test_a_comment_right_after_the_post(self):
         """Both are asked for before either is sent."""
         mine = self.call(self.ada, MOMENTS, "send", content={"text": "one"})

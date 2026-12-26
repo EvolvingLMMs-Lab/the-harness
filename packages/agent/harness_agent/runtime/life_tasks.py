@@ -4,7 +4,7 @@ being executed.
 What a person at a frontend does with them, creating and claiming, goes the way of every other participant (`Exchange.event`).
 
 That a task was completed by a call follows from the records of the world, which are gone with a world that cannot be read. So
-the call is noted in a file beside the world as soon as it was made (`LifeTasks.world_changed`), for the world that comes after it.
+the call is noted in a file beside the world as soon as it completed the task (`LifeTasks.world_changed`), for the world that comes after it.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from urllib.parse import unquote
 from harness_agent.app import AGENT, APP, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.showcase import NAME as SHOWCASE
-from harness_agent.app.tasks import KEPT, NAME, done_by_call, shown
+from harness_agent.app.tasks import KEPT, NAME, RECEIVE, component_of, done_by_call, shown
 from harness_agent.memory.state import read, save
 from harness_agent.runtime.group_platforms import platform_of
 from harness_agent.runtime.life_calendar import CALENDAR, PERSON
@@ -63,9 +63,15 @@ class _Reader:
     def components(self) -> list[str]:
         return [name for name, _ in self._world.components(self._tasks)]
 
-    def executions(self, *, path: str, program: str, since: float | None, caller: str, after: int, failed: bool) -> list[dict[str, Any]]:
-        found = self._world.executions(after, object=self._at(path), program=program, since=since, caller=self._at(caller), limit=RECORDS,
-                                       failed=failed)
+    def reads(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
+        try:
+            return self._world.given_by(self.path(path) or path, program, arguments)
+        except WorldError:
+            return None
+
+    def executions(self, *, path: str, program: str, after: int, failed: bool, since: float | None = None, caller: str | None = None) -> list[dict[str, Any]]:
+        by = {} if caller is None else {"caller": self._at(caller)}
+        found = self._world.executions(after, object=self._at(path), program=program, since=since, limit=RECORDS, failed=failed, **by)
         return [one.told() for one in found]
 
 
@@ -82,7 +88,7 @@ class LifeTasks:
         self._done = read(self._file, {}, recover=True)
 
     def world_changed(self) -> None:
-        """Note which tasks were completed by the calls since the last time."""
+        """Note which tasks were completed since the last time: by a call, or as it became known that what a call asked for was done."""
         life = self._life
         with life._world_lock:
             world = life.world
@@ -102,7 +108,7 @@ class LifeTasks:
                 if number in self._done or me.id(number) is None:  # while they are brought here, not all are there
                     continue
                 when = me.content(number)["done_when"]
-                if when and (calls is None or any((when["object"], program) in calls for program in when["programs"])) \
+                if when and (calls is None or any((when["object"], program) in calls for program in when["programs"]) or (component_of(when["object"]), RECEIVE) in calls) \
                         and (done := done_by_call(me, number)):
                     found[number] = done
             if found:

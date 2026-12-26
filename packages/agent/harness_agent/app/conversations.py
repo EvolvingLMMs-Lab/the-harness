@@ -54,7 +54,7 @@ READ_AT_MOST = 100
 CONTENT = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
                       'else an object of the world gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is '
                       'sent as it is then; or named fields with these as "blocks" or with "text", and "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
-                      'a link to that object. The path is not sent. Other named fields are'}
+                      'a link to that object. The path is not sent'}
 MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
             "before": "only messages that precede the one with this number",
             "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}

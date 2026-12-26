@@ -1,8 +1,8 @@
 """The programs of the tasks.
 
 A task is judged in one of two ways. With `done_when` it is completed by a call: whoever claimed it called one of the
-programs of an object, after the claim and before its end. The records of executions tell, so no object reports
-anything here. Without, it is completed by acceptance: whoever claimed it creates a task that `delivers` it, which is
+programs of an object, after the claim and before its end, and what was asked for by that came about (`_came_about`). The records of executions tell, so no object
+reports anything here. Without, it is completed by acceptance: whoever claimed it creates a task that `delivers` it, which is
 assigned to the creator; claiming that one accepts. The creator who does not accept creates a task whose target is
 that one, assigned to who delivered. When the time to answer is over and neither was done, it is accepted.
 
@@ -24,13 +24,17 @@ call that completed the task.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from datetime import time as time_of_day
+from heapq import merge
 from math import inf
 from typing import Any
 
+from harness_agent.app import browser, chat, group_chat, showcase, terminal
 from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only, takes
-from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
+from harness_agent.app.consent import REQUEST
+from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, participant_name, remembering
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
 from harness_agent.world.events import CLOCK_EVENT, check_time
@@ -39,6 +43,7 @@ NAME = "tasks"
 CREATE = "create"
 CLAIM = "claim"
 KEPT = "kept"
+RECEIVE = "receive"  # the program by which a component of the App takes the external events for it and for all it contains
 AGENT = "/Agent"  # whose the tasks are that the App itself creates
 
 # The states of a task.
@@ -47,6 +52,10 @@ OPEN = "open"
 CLAIMED = "claimed"
 COMPLETED = "completed"
 EXPIRED = "expired"
+
+# What comes back into the world of something that was sent out of it (`exchange`): whether it was done. Until then its state is one of `UNDER_WAY`.
+DONE = {SENT: True, browser.OPENED: True, terminal.ENDED: True, NOT_SENT: False, browser.NOT_OPENED: False, terminal.FAILED: False}
+UNDER_WAY = (chat.SENDING, browser.OPENING, browser.SEARCHING, group_chat.JOINING, group_chat.LEAVING, showcase.PUBLISHING, showcase.REMOVING, terminal.STARTED)
 
 LISTS = ("assigned", "claimed", "created", "open")  # what a reader is given, in this order
 
@@ -387,14 +396,46 @@ def _first_call(me: Any, done_when: dict[str, Any], claim: dict[str, Any]) -> di
     path, who = done_when["object"], claim["participant"]["object"]
     if me.id(path) is None or me.id(who) is None:
         return None
-    first = [found[0] for program in done_when["programs"]
-             if (found := me.executions(path=path, program=program, since=claim["time"], caller=who, after=claim["after"], failed=False))]
-    if not first:
-        return None
-    done = min(first, key=lambda record: record["number"])
-    if _or(done["time"], -inf) >= _or(claim["until"], inf):
-        return None
-    return {name: done[name] for name in ("path", "program", "number", "time")}
+    calls = [_records(me, claim["after"], path=path, program=program, since=claim["time"], caller=who, failed=False) for program in done_when["programs"]]
+    for call in merge(*calls, key=lambda record: record["number"]):
+        if _or(call["time"], -inf) >= _or(claim["until"], inf):
+            return None
+        if _came_about(me, call):
+            return {name: call[name] for name in ("path", "program", "number", "time")}
+    return None
+
+
+def component_of(path: str) -> str:
+    """The path of the component of the App that is the object at a path, or that contains it."""
+    return "/".join(path.split("/")[:3])
+
+
+def _records(me: Any, after: int, **asked: Any) -> Iterator[dict[str, Any]]:
+    """All records that are asked for, the earliest first, read as far as they are looked at."""
+    while found := me.executions(after=after, **asked):
+        yield from found
+        after = found[-1]["number"]
+
+
+def _came_about(me: Any, call: dict[str, Any]) -> bool:
+    """Whether what a call asked for was done, and not only the call, which is over before anything is sent out of the world. Of what was sent out an event says that,
+    whose object is the one that the call gave, or of a command the one that has the number it gave. What is for a participant is not done if that is the account that the App itself has there:
+    then it reached nobody else. A `REQUEST` is all that who calls can do."""
+    path, given, number = call["path"], call["result"], None
+    if type(given) is int and call["program"] != REQUEST:
+        given, number = path, given
+    if not path.startswith(f"{me.path('..')}/") or not isinstance(given, str) or not given.startswith(f"{path}/") and number is None:
+        return True  # only the App sends anything out
+    to = call["arguments"].get("participant")
+    if to and any({"platform": platform, "account": own["account"]} == to for platform, own in (me.reads(path, "accounts") or {}).items()):
+        return False
+    for event in _records(me, call["number"], path=component_of(path), program=RECEIVE, failed=False):
+        value = event["arguments"]
+        if value.get("object") == given and value.get("kind") in DONE and (number is None or value["content"]["number"] == number):
+            return DONE[value["kind"]]
+    there = me.reads(given, "read", {} if number is None else {"number": number})
+    there = there if isinstance(there, dict) else {}
+    return there.get(showcase.WORK, there).get("state") not in UNDER_WAY  # a work is given beside its comments
 
 
 def _last_execution(me: Any, now: float) -> int:

@@ -20,9 +20,9 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 
-from .acp import CLOSE_SECONDS, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool
+from .acp import CLOSE_SECONDS, TERMINAL_OUTPUT, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool
 from .acp_runtime import apply_claude_model_env, configure_session, is_claude_agent
-from .codex_config import is_codex_agent, parse_codex_config_env
+from .codex_config import ENDS_THE_TURN, is_codex_agent, parse_codex_config_env
 from .content import Takes, folder_of_one, for_prompt, only_reads, takes
 from .session import ANSWER_SECONDS
 from .tool_bridge import HostToolServer, session_meta
@@ -71,7 +71,7 @@ def _text_of(tool: dict[str, Any]) -> str:
     said = [str(inner.get("text") or "") for one in tool.get("content") or () if isinstance(one, dict) and one.get("type") == "content"
             and isinstance(inner := one.get("content"), dict) and inner.get("type") == "text"]
     raw = tool.get("rawOutput")
-    return "\n".join(said) or (raw if isinstance(raw, str) else "" if raw is None else json.dumps(raw, ensure_ascii=False))
+    return "\n".join(said) or "".join(tool.get(TERMINAL_OUTPUT, ())) or (raw if isinstance(raw, str) else "" if raw is None else json.dumps(raw, ensure_ascii=False))
 
 
 def _told(tool: dict[str, Any]) -> dict[str, Any]:
@@ -85,13 +85,20 @@ def _told(tool: dict[str, Any]) -> dict[str, Any]:
     return told | ({"failed": _text_of(tool) or "it failed"} if tool.get("status") == "failed" else {})
 
 
+def _refusal(agent: str, options: Sequence[dict[str, str]]) -> str | None:
+    """The option by which this one thing is not done and the agent goes on, or if it gives none, that by which it is not done this time. None if there is neither."""
+    refusing = [one["optionId"] for one in options if one["kind"] == "reject_once"]
+    return next((one for one in refusing if not (is_codex_agent(agent) and one == ENDS_THE_TURN)), refusing[0] if refusing else None)
+
+
 class _Handler:
     """What the agent sends in its session goes into a queue; a permission it asks for is asked of `permit` in a thread of its own. What only reads the contents that were
-    put into `files` for this execution may, once, and nobody is asked: they are what the agent was given."""
+    put into `files` for this execution may, once, and nobody is asked: they are what the agent was given. `refused` is whether it was told of anything that it may not."""
 
-    def __init__(self, permit: Callable[..., str | None] | None, files: Path) -> None:
+    def __init__(self, agent: str, permit: Callable[..., str | None] | None, files: Path) -> None:
         self.updates: Queue = Queue()
-        self._permit, self._files = permit, files
+        self.refused = False
+        self._agent, self._permit, self._files = agent, permit, files
 
     def on_update(self, update: dict, tool: dict | None) -> None:
         self.updates.put((update, tool))
@@ -109,11 +116,12 @@ class _Handler:
     def _ask(self, request: PermissionRequest) -> None:
         try:
             chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
-            if chosen is None:  # only this is not done: the agent goes on
-                chosen = request.of_kind("reject_once")
+            if chosen is None:
+                chosen = _refusal(self._agent, request.options)
         except Exception as error:
             LOG.info("a permission is not given: %s", error)
             chosen = None
+        self.refused |= not any(one["optionId"] == chosen and one["kind"].startswith("allow") for one in request.options)
         with suppress(OSError, RuntimeError):
             request.answer(chosen)
 
@@ -146,7 +154,8 @@ def complete_acp_with_tool(
 
     `on_tool(told)` is given each of its own tools that it says is over, as it says so (`_told`). `permit(told, options, seconds)` is asked, in a thread of
     its own, when it asks for a permission: it gives the id of the option that is chosen, or None if nobody answered in so many seconds. That
-    one thing is then refused and the agent goes on. If it raises, or when the prompt is stopped, the agent is told that the request is cancelled.
+    one thing is then refused, by the option with which the agent goes on if it gives one. If it raises, or when the prompt is stopped, the agent is told that the
+    request is cancelled. An agent can end the prompt because of something it may not do. That is an end like any other, with what it said until then.
 
     `on_other(type)` is called for each content it gives that is no text. Contents that it can only open as files are in a folder that is removed when the process has ended.
 
@@ -171,7 +180,7 @@ def complete_acp_with_tool(
             go_on()
             argv, environment, auth_method = launch()
             environment = apply_claude_model_env(agent, _whole_results(agent, environment), model)
-            handler = _Handler(permit, files)
+            handler = _Handler(agent, permit, files)
             connection = Connection(argv, cwd, handler, environment)
             after.callback(connection.close, seconds=CLOSE_SECONDS)
             connection.start(auth_method)
@@ -229,7 +238,7 @@ def complete_acp_with_tool(
                 raise
             used.update(_prompt_tokens(answer))
             go_on()
-            if answer.get("stopReason") == "cancelled":
+            if answer.get("stopReason") == "cancelled" and not handler.refused:
                 raise RuntimeError(f"{agent} cancelled the prompt itself")
             return "".join(chunks).strip()
     finally:

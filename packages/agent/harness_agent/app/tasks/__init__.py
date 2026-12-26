@@ -9,6 +9,6 @@ one is completed, when one appears and what follows are behind them (`programs`,
 
 from __future__ import annotations
 
-from harness_agent.app.tasks.programs import CLAIM, CREATE, KEPT, NAME, TASKS, done_by_call, shown
+from harness_agent.app.tasks.programs import CLAIM, CREATE, KEPT, NAME, RECEIVE, TASKS, component_of, done_by_call, shown
 
-__all__ = ["CLAIM", "CREATE", "KEPT", "NAME", "TASKS", "done_by_call", "shown"]
+__all__ = ["CLAIM", "CREATE", "KEPT", "NAME", "RECEIVE", "TASKS", "component_of", "done_by_call", "shown"]

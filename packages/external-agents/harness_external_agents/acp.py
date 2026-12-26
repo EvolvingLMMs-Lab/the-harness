@@ -29,6 +29,10 @@ MAX_FRAME = 16 * 1024 * 1024
 # has in its data, if the agent knows it, `resetsAt`: when that is over (agentclientprotocol.com/rfds/quotas-and-limits).
 AUTH_REQUIRED = -32000
 QUOTA_EXCEEDED = -32003
+# What a command put out, as an agent gives it to a client that has no terminals of its own, a part at a time: `{"terminal_id", "data"}` in the `_meta` of an update of
+# the tool call, whose `content` then only names the terminal. Protocol v1 has no field for it. codex-acp gives it so unless the client asks for another
+# way; claude-agent-acp only to a client that asks, and to others as text in the `content`.
+TERMINAL_OUTPUT = "terminal_output_delta"
 CLOSE_SECONDS = 2.0  # for an agent to say that a session is closed, before its process ends
 
 
@@ -389,9 +393,12 @@ class Connection:
         self.handler.on_update(update, tool)
 
     def _known(self, given):
-        """What is known of a tool call with what is given now: an update has only what is new."""
+        """What is known of a tool call with what is given now: an update has only what is new, and of what a command put out only the next part (`TERMINAL_OUTPUT`)."""
         identifier = given.get("toolCallId")
         known = self._tools.get(identifier, {}) | {name: value for name, value in given.items() if value is not None and name != "sessionUpdate"}
+        more = (given.get("_meta") or {}).get(TERMINAL_OUTPUT)
+        if isinstance(more, dict) and isinstance(more.get("data"), str):
+            known.setdefault(TERMINAL_OUTPUT, []).append(more["data"])
         if identifier not in self._over:
             self._tools[identifier] = known
         return known

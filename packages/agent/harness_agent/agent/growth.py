@@ -39,7 +39,9 @@ later is, and so is an older one that the node comes to cover only later. None o
 CHOICES, REPLACEABLE, all of them here:
 - what the condition names of the object that something that came is about (`named`);
 - that all that wakes the model grows as one Sequence. The price is that the threshold which rises when the model was not due is one for all of it, until it is split;
-- that a node grown from a clock event also judges which signal is the strongest (`grown`);
+- that a node grown from a clock event, which is about no object, judges nothing but that and the time (`until`). Whatever else was there, such as which signal is the strongest,
+  is another one at another time and does not say that it is another situation. If the records come to show that it does, one more judgment is added (`_apart`). The price is that
+  one that does nothing does so for the next clock event whatever is there then;
 - from when and until when one that does nothing holds (`_times`, `until`), and that it is determined anew when that is over (`there_again`). The price is that what there is
   to do in such a situation meanwhile is not done, until the model looks again;
 - which node that woke the model is determined anew (`_woken_again`);
@@ -107,9 +109,6 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
     waking, grows, again = [], [], []
     for number, (item, ones) in enumerate(each.values()):
         condition, alone = [judgment(item, [one["value"] for one in ones], number)], [situation.alone(now, one) for one in ones]
-        if item["what"] == CLOCK_EVENT:  # it is about no object, and with this alone nothing would be done for any clock event anywhere
-            condition += [judgment({"what": one["what"], "object": one["object"]}, [one["value"]], f"{number} strongest")
-                          for one in situation.found(now, situation.STRONGEST)]
         if (same := there_again(world, wake, tree, condition, records, made, alone, number)) is not None:
             again.append({"node": same[0], "conditions": [dict(zip(("node", "condition"), same))]})
         elif (times := _rests(world, wake, tree.last, records, condition, number)) is not None:
