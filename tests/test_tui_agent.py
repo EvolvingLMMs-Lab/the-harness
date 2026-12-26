@@ -88,7 +88,7 @@ class MainConversationTests(TalkCase):
     def test_what_is_said_and_sent(self):
         person = {"platform": "harness", "account": "@user"}
         self.ada.given_ask.answer = lambda context, *_: Reply([asked("/App/chat", "send", participant=person, content={"text": "Hello, owner."})]
-                                                              if "/App/chat/harness:@user/1," in cause_in(context) else [])
+                                                              if "/App/chat/harness:@user/1," in cause_in(context) and context[-1]["from"] == "node" else [])
         conversation, following = self.follow()
         conversation.send("hi")
         self.assertTrue(until(lambda: any(row.get("event") == "reply" for row in following.records)))
