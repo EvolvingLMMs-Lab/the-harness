@@ -106,7 +106,7 @@ class QQTests(TestCase):
             """To the message that is what the wake is about, once."""
             if any(entry["from"] == "call" for entry in context):
                 return Reply()
-            about = context[-1]["text"]
+            about = "\n".join(entry["text"] for entry in context if entry["text"].startswith("What caused this wake"))
             for path, component, who in (("/App/group_chat/qq:group%3A123/", "group_chat", {"group": {"platform": "qq", "group": "group:123"}}),
                                          ("/App/chat/qq:777/", "chat", {"participant": {"platform": "qq", "account": "777"}})):
                 if "chat/message, " in about and path in about:

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from test_life_agent import Handler  # first: it finds the packages
@@ -28,6 +29,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.places import places
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.world_exchange import USER
+from test_world_agent_wake import cause_in
 from world_entries import allow, asked
 
 TERMINAL = "/App/terminal"
@@ -82,12 +84,12 @@ class WorkspaceCase(TalkCase):
         return self.call(self.ada, path, "read", number=number)
 
     def contexts(self, happen):
-        """What the nodes wrote for the wakes that a message led to, without the records."""
+        """What the nodes wrote for the wakes that a message caused, without the records. The link in a message is an object too, and its signal can wake the model besides."""
         self.settled(self.ada)
         self.ada.given_ask.asked.clear()
         happen()
         self.settled(self.ada)
-        return [text for text in self.ada.given_ask.texts(records=False) if "external event chat/message" in text]
+        return [text for text in self.ada.given_ask.texts(records=False) if "What caused this wake: external event chat/message" in text]
 
     def ticks(self):
         return [one for one in self.records(self.ada, program="tick") if one.path == "/Agent"]
@@ -223,7 +225,7 @@ class CommandsCase:
         [context] = self.contexts(lambda: self.say("and now", about=path))
         self.assertIn("Something else.", context)
         self.assertNotIn("Only here.", context)
-        self.assertEqual(len(self.ticks()), ticks + 1)
+        self.assertEqual(len(self.ticks()), ticks + 2)  # one for the message, and one for the signal of the link in it
         self.assertGreater(self.call(self.ada, path, "read")["instructions_time"], shown["instructions_time"])
 
         [without] = self.contexts(lambda: self.say("of nothing"))
@@ -303,7 +305,7 @@ class MessageTests(WorkspaceCase):
         def answer(context, _call, _stopped):
             """Read the message, have a command executed where it is about, and say so there."""
             calls = [entry for entry in context if entry["from"] == "call"]
-            if "external event chat/message" not in context[-1 - len(calls)]["text"] or said.get("over"):
+            if "external event chat/message" not in cause_in(context) or said.get("over"):
                 return something(context, None, None)
             if not calls:
                 return Reply([asked(CHAT, "read", participant=on_host(USER))])
@@ -417,8 +419,9 @@ class MessageTests(WorkspaceCase):
             links = staticmethod(lambda _path: {"self": "/a", "other": "/b", "again": "/b"})
             reads = staticmethod(lambda path, _program: {"instructions": f"Of {path}."})
 
-        self.assertEqual(context_module._instructions(Me, "/a", set()), ["The instructions of /a itself:\nOf /a.",
-                                                                  "The instructions of /b, to which /a contains a link:\nOf /b."])
+        page = SimpleNamespace(me=Me, kept={})
+        self.assertEqual(context_module._instructions(page, "/a"), ["The instructions of /a itself:\nOf /a.",
+                                                                   "The instructions of /b, to which /a contains a link:\nOf /b."])
 
 
 class BroughtTests(WorkspaceCase):
@@ -480,7 +483,7 @@ class BroughtTests(WorkspaceCase):
             life.given_ask.asked.clear()
             self.say("hello", identity="cy", about=path)
             self.settled(life)
-            [context] = life.given_ask.texts()
+            [context] = [text for text in life.given_ask.texts() if "What caused this wake: external event chat/message" in text]
             self.assertIn(f"Text {number}.", context)
             self.service.close_life("cy")
 

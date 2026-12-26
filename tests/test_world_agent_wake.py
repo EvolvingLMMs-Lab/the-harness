@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness.sdk import Preempted
-from harness_agent.agent import Reply, context, initial, memory
+from harness_agent.agent import Reply, context, initial, memory, situation
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.app import exchanged
 from harness_agent.world import CLOCK_EVENT, Call, Event, Refused, WorldError
@@ -36,8 +36,9 @@ def calls_in(given):
 
 
 def cause_in(given):
-    """What a node wrote of what caused the wake. It is the last that is written before the model is woken."""
-    return [entry["text"] for entry in given if entry["from"] == "node"][-1]
+    """What the nodes wrote of what caused the wake; if none did, the last that was written before the model was woken."""
+    texts = [entry["text"] for entry in given if entry["from"] == "node"]
+    return "\n".join(text for text in texts if text.startswith("What caused this wake: ")) or texts[-1]
 
 
 def part(given, begins):
@@ -88,7 +89,7 @@ class ContextTests(WakeCase):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
         self.assertEqual(self.contexts(), {})
-        self.assertEqual([one[0] for one in self.blackboard()[0]], ["external event chat/message", "clock", "remaining quota", "strongest signal received"])
+        self.assertEqual([one[0] for one in self.blackboard()], ["external event chat/message", "clock", "remaining quota", "strongest signal received"])
 
     def test_the_model_reads_and_sends_a_message(self):
         wake = self.woken(call("/App/chat", "read", participant=ADA), call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
@@ -211,7 +212,7 @@ class CallTests(WakeCase):
             ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_programs"), ("/Agent/blackboard", "read"), ("/Agent", "write_container"),
             ("/Agent/blackboard", "read"), ("/Agent", "write_records"), ("/Agent/blackboard", "read"), *[("/Agent/memory", "find")] * 4,
             ("/Agent", "write_wakes"), ("/Agent/blackboard", "read"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "conclude"), ("/Agent/memory/1", "complete"), ("/Agent", "wake"),
-            ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), (FIRST + "/1", "read"), (FIRST, "insert"),
+            ("/Agent", "conclude"), (FIRST, "read"), ("/Agent/behavior_tree", "grow"), (FIRST, "insert"), *[(FIRST + "/2", "insert")] * 2, (FIRST + "/2/1", "insert"),
             (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete"), ("/Agent/memory", "record"), ("/Agent/memory/1", "read")])
         self.assertEqual(self.sent, [])
         self.assertFalse(any(b"hello Ada" in file.read_bytes() for file in (self.base / "world").rglob("*") if file.is_file()))
@@ -259,12 +260,10 @@ class TopLevelTests(WakeCase):
         self.message()
         self.settled()
         [tick], [given] = self.ticks(before), self.stand_in.asked
-        items, cause = self.blackboard()
-        self.assertEqual([one[:2] for one in items], [
-            ("external event chat/message", "/App/chat/test:ada/1"), ("signal that arrived", "/App/chat/test:ada"),
-            ("signal that arrived", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None),
-            ("strongest signal received", "/App")])
-        self.assertEqual((cause, tick.result["situation"]["cause"]), (0, 0))
+        self.assertEqual([one[:2] for one in self.blackboard()], [
+            ("external event chat/message", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None), ("strongest signal received", "/App"),
+            ("signal received", "/App/chat/test:ada"), ("signal received", "/App/chat/test:ada/1")])
+        self.assertNotIn("rest", tick.result)
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
 
     def test_what_follows_when_the_model_sends_a_message(self):
@@ -275,8 +274,7 @@ class TopLevelTests(WakeCase):
         before, self.stand_in.answer = self.last(), answer
         self.message()
         self.settled()
-        causes = lambda: [(now["items"][now["cause"]]["what"], now["items"][now["cause"]]["object"])
-                          for now in (one.result["situation"] for one in self.ticks(before))]
+        causes = lambda: [(came["what"], came["object"]) for one in self.ticks(before) for came in situation.came(one.result["situation"])]
         first = [("external event chat/message", "/App/chat/test:ada/1"), ("signal that arrived", "/App/chat/test:ada/2")]
         self.assertEqual(causes(), first)
         self.assertEqual(sorted((len(wake.calls), wake.ended) for wake in self.ended), [(0, "done"), (1, "done")])
@@ -555,7 +553,7 @@ class BeginTests(WakeCase):
             execute(self.w, self.w.resolve("/App/probe"), "ask", {"path": "/Agent", "program": "wake", "with": {"node": FIRST}})
         self.assertEqual(self.disk(), still)
         wake = self.woken(call("/Agent", "wake", node=FIRST + "/1"), call("/Agent", "tick"), call("/Agent", "write", text="mine"), call("/Agent", "measure"),
-                          call("/Agent/blackboard", "write", items=[], cause=0))
+                          call("/Agent/blackboard", "write", items=[]))
         self.assertTrue(all("failed" in entry for entry in wake.calls))
         self.assertEqual((wake.changed, len(self.ended), self.contexts()), ([], 1, {}))
         # Nor a node by a call, as with a path that says only later what it leads to.
@@ -603,7 +601,7 @@ class LeftTests(WakeCase):
         tick = self.happen("a", "/App/chat")
         self.settled()
         [wake] = self.ended
-        self.assertEqual(wake.tick.situation, {"cause": 0, "items": [
+        self.assertEqual(wake.tick.situation, {"items": [
             {"what": "external event probe/a", "object": "/App/chat", "value": 100.0}, {"what": "clock", "object": None, "value": 1_000_000.0},
             {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": self.FAR, "value": 35.0}]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/2/1", "success"), (FIRST + "/2/2", "success")])

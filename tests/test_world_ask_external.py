@@ -76,7 +76,7 @@ class Tools:
 
 def prompt(ident, sid, blocks):
     text = "\n".join(block["text"] for block in blocks)
-    does = next(what for key, what in plan.items() if isinstance(what, dict) and key in blocks[-1]["text"])
+    does = next(what for key, what in plan.items() if isinstance(what, dict) and key in text.partition("What caused this wake")[2])
     tools = Tools(sessions[sid]["mcpServers"][0])
     log("tools", session=sid, offered=tools.offered)
     for group in does.get("calls", []):

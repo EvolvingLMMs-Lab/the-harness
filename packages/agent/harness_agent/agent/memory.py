@@ -9,8 +9,8 @@ it called, and what it `returned`; if it woke the model, in place of that how th
 whether it `said` something that is no call, and if it executed whether it was `due` to be woken. Of another node it is only what it `returned`.
 The record is created with the trigger, and has None as the result until that is over.
 
-A record of a trigger also has the `participant` that the cause is of, if there is one, and in the `result` the `participants` that the objects are of
-that changed; and that of a trigger which wakes the model has, from when the wake begins, in `came` what the node had read for it of what came: of each
+A record of a trigger also has the `participant` that what came is of, if there is one, or a list of them if there are several, and in the `result` the `participants` that the objects are of
+that changed; and that of a trigger which wakes the model has, from when the wake begins, in `came` what the nodes had read for it of what came: of each
 the `object`, the `event` that the App gave, and what the object gave as `read`, only the beginning if all of it is long.
 
 What a record is about is in `is_about`. The model creates one in a wake, and that is about what the record of the trigger is about which began it.
@@ -46,7 +46,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any, NamedTuple
 
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.nodes import CONCLUDE, TRIGGER, WAKE
+from harness_agent.agent.nodes import CONCLUDE, TRIGGER, WAKE, WRITES
 from harness_agent.agent.situation import cause
 from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import NOT_BEGUN
@@ -61,7 +61,6 @@ FIRST = "first"
 PUT_AWAY = "put_away"
 UNASKED = "unasked"
 APP = "/App/"  # where the objects are that are of participants
-WRITES = "write"  # what the names of the programs of the Agent begin with that write to a context
 TEXT = "text"  # the kinds of records, for `find`
 OF_TRIGGER = "trigger"
 FOUND = 20  # records at once, if the caller does not say
@@ -123,8 +122,8 @@ def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = No
     own = _with_lines(me, me.content())
     try:
         own = _asked_some(me, own)
-    except Missing:
-        own = _asked_some(me, _made_anew(me, own))
+    except Missing:  # they were put away by the present change, which has no record yet, and the next one asks; or they are gone, and `find` makes them anew
+        pass
     number = own["records"] + 1
     name = str(number)
     _keep_lines(me, own | {"records": number, LINES: own[LINES] + _line(number, about)})
@@ -139,15 +138,15 @@ def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = No
                  "until": "only what was recorded at this time or earlier",
                  "before": "only records with a lower number than this",
                  "objects": "a list of paths, for only the records about one of these objects or what it contains",
-                 "participant": '{"platform": text, "account": text}, for only the records about that participant; with `objects`, about either',
-                 "cause": 'what caused the tick, such as "clock event", for only the records about that',
+                 "participant": '{"platform": text, "account": text}, or a list of these, for only the records about that participant; with `objects`, about either',
+                 "cause": 'what caused the tick, such as "clock event", or a list of such, for only the records about that',
                  "also": "a list of the paths of records that are to count as being about what `objects`, `participant` and `cause` say",
                  "without": "an object with `objects`, `participant` and `cause`, for only the records that are about none of these",
                  "kind": '"text" for only the records that were created with a text, "trigger" for only those of triggers',
                  "acted": "true for only those of triggers in which the model executed or a program was called that did not only write to the context",
                  "limit": f"how many at most, up to {FOUND_AT_MOST}; {FOUND} if not given"})
 def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """The last records, the latest of them first. Of a situation only what caused the tick is given, as `cause`; `read` gives all. A record with a text
+    """The last records, the latest of them first. Of a situation only what caused the tick is given, as `cause`, with `each` of it if that was more than one; `read` gives all. A record with a text
     has the paths of the objects it is `about`. `before` in the result is what to give to look on from there, None if there is no more; it can be a
     number also when few or no records are given, as at most `LOOKED_AT` are looked at. With `objects`, `participant`, `cause`, `without`, `kind` or
     `acted` only records of which that is so are looked at, however many there are."""
@@ -233,11 +232,11 @@ def _paths(given: Any) -> list[str]:
 
 
 class Scope(NamedTuple):
-    """What records can be about: objects, a participant by its name, the kind of a cause."""
+    """What records can be about: objects, participants by their names, the kinds of a cause."""
 
     objects: tuple[str, ...] = ()
-    participant: str | None = None
-    cause: str | None = None
+    participants: tuple[str, ...] = ()
+    causes: tuple[str, ...] = ()
 
 
 def _scope(given: Any, only: bool = False) -> Scope | None:
@@ -245,12 +244,17 @@ def _scope(given: Any, only: bool = False) -> Scope | None:
     names = ("objects", "participant", "cause")
     if not isinstance(given, dict) or only and not set(given) <= set(names):
         raise ValueError(f"what records are not to be about is given by {', '.join(names)}")
-    objects, participant, cause = map(given.get, names)
-    if cause is not None and not isinstance(cause, str):
+    objects, participants, causes = given.get("objects"), one_or_more(given.get("participant")), one_or_more(given.get("cause"))
+    if not all(isinstance(cause, str) for cause in causes):
         raise ValueError("a cause is given by what it is of")
-    if objects is participant is cause is None:
+    if objects is None and not participants and not causes:
         return None
-    return Scope(tuple(_paths(objects)), None if participant is None else participant_name(participant), cause)
+    return Scope(tuple(_paths(objects)), tuple(map(participant_name, participants)), tuple(causes))
+
+
+def one_or_more(value: Any) -> list[Any]:
+    """What is kept as it is if there is one of it, and as a list if there are several."""
+    return [] if value is None else value if isinstance(value, list) else [value]
 
 
 # What a record is about.
@@ -261,7 +265,7 @@ class About(NamedTuple):
 
     tick: int
     acted: bool
-    cause: str
+    cause: str | list[str]  # a list if several things came
     participants: list[str]
     paths: list[str]
 
@@ -270,7 +274,7 @@ def is_about(about: About, scope: Scope) -> bool:
     """CHOICE, REPLACEABLE: a record of a trigger is about an object if the tick was about that or about what it contains, or if one of the calls that
     followed created, changed or removed one of these; and about a participant if what the tick was about, or one of the objects that changed, is of
     that participant. An earlier record does not have what the calls changed, and there it is the objects whose programs were called."""
-    return about.cause == scope.cause or scope.participant in about.participants or any(
+    return not set(scope.causes).isdisjoint(one_or_more(about.cause)) or not set(scope.participants).isdisjoint(about.participants) or any(
         f"{path}/".startswith(f"{one.rstrip('/')}/") for path in about.paths for one in scope.objects)
 
 
@@ -282,9 +286,11 @@ def about_of(record: dict[str, Any], agent: str) -> About:
         paths = [one.get("path") for one in calls if isinstance(one, dict)]
     else:
         paths = [path for one in by for how in CHANGES for path in one.get(how, ())]
-    participants = [participant_name(one) for one in (record.get("participant"), *result.get("participants", ())) if one is not None]
-    return About(record["tick"], _acted(result, agent), record["cause"]["what"], list(dict.fromkeys(participants)),
-                 list(dict.fromkeys(path for path in (record["cause"]["object"], *paths) if isinstance(path, str))))
+    participants = [participant_name(one) for one in (*one_or_more(record.get("participant")), *result.get("participants", ()))]
+    came = record["cause"].get("each") or [record["cause"]]
+    causes = list(dict.fromkeys(one["what"] for one in came))
+    return About(record["tick"], _acted(result, agent), causes[0] if len(causes) == 1 else causes, list(dict.fromkeys(participants)),
+                 list(dict.fromkeys(path for path in (*(one["object"] for one in came), *paths) if isinstance(path, str))))
 
 
 def _acted(result: dict[str, Any], agent: str) -> bool:
@@ -292,8 +298,13 @@ def _acted(result: dict[str, Any], agent: str) -> bool:
     failed left the situation to another node."""
     if "executed" in result or "due" in result:  # of a wake
         return result["ended"] != NOT_BEGUN
-    return result.get("returned") not in (None, FAILURE) and any(
-        isinstance(one, dict) and not (one.get("path") == agent and str(one.get("program")).startswith(WRITES)) for one in result.get("calls", ()))
+    return result.get("returned") not in (None, FAILURE) and bool(result.get("calls")) and not only_wrote(result, agent)
+
+
+def only_wrote(result: dict[str, Any], agent: str) -> bool:
+    """Whether all that was called wrote to the context, and something was."""
+    return bool(calls := result.get("calls", ())) and all(
+        isinstance(one, dict) and one.get("path") == agent and str(one.get("program")).startswith(WRITES) for one in calls)
 
 
 def _outermost_left_out(paths: list[str]) -> list[str]:
@@ -344,7 +355,7 @@ class Lines:
             if number in self.created:
                 return (of := self.created[number]) is not None and (self.reach(of), is_of(scope, of))[1]
             one = self.triggers[number]
-            return is_about(one, scope) or scope.participant is not None and any(self.participants.get(path) == scope.participant for path in one.paths)
+            return is_about(one, scope) or bool(scope.participants) and any(self.participants.get(path) in scope.participants for path in one.paths)
 
         for number in range(last, 0, -1):
             self.reach(number)

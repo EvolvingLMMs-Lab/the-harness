@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import Reply, context, growth, initial, memory
+from harness_agent.agent import Reply, context, growth, initial, memory, situation
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.records import did
 from harness_agent.agent.wake import DONE
@@ -33,7 +33,7 @@ TERMINAL = "/App/terminal"
 
 def programs_in(given):
     """The programs that the context tells of, by the path of the object."""
-    lines = part(given, "Programs of objects").splitlines()[1:]
+    lines = [line for entry in given if entry["from"] == "node" and entry["text"].startswith("Programs of objects") for line in entry["text"].splitlines()[1:]]
     return {json.loads(path + '"'): json.loads(programs) for path, _, programs in (line.partition('": ') for line in lines)}
 
 
@@ -94,7 +94,7 @@ class ContextCase(WakeCase):
     @staticmethod
     def done(object, participant=None, what="external event chat/message", said=None):
         """A record of a wake in which the model called something, that was about an object."""
-        return {"node": LAST, "situation": {"items": [{"what": what, "object": object, "value": 100}], "cause": 0},
+        return {"node": LAST, "situation": {"items": [{"what": what, "object": object, "value": 100}]},
                 "result": {"calls": [{"path": "/App/probe", "program": "ok", "arguments": {}}], "failed": 0, "ended": "done", "executed": True, "due": True,
                            "changed_by": [{"path": "/App/probe", "program": "ok", "changed": ["/App/probe"]}]},
                 "programs": {"read": {"native": "Agent.memory.record.read"}}, "permissions": {"read": {"*": True}}} | (
@@ -135,7 +135,7 @@ class EventTests(ContextCase):
         self.assertNotIn("echo one", cause_in(given))
         # It is no part of what a condition judges.
         self.assertTrue(all(set(one) == {"what", "object", "value"} for one in self.content("/Agent/blackboard")["items"]))
-        self.assertNotIn("command", str(self.content(self.ended[-1].grown)["condition"]))
+        self.assertNotIn("command", str(self.content(self.ended[-1].grown[0])["condition"]))
         self.assertEqual(self.content("/Agent")["ticks"], {})
 
     def test_of_a_subscription_it_is_the_item_that_is_new(self):
@@ -179,12 +179,14 @@ class EventTests(ContextCase):
 class NodeTests(ContextCase):
     def test_the_nodes_of_a_new_world_write_all_of_it(self):
         self.says("hi", ADA, call("/App/probe", "ok", n=1))
-        grown = self.ended[-1].grown
-        for path in (LAST, grown):
-            self.assertEqual([one["program"] for one in self.content(path)["action"]["before"]], ["write_facts", *STEPS, "write_cause"])
+        [grown] = self.ended[-1].grown
+        self.assertEqual([one["program"] for one in self.content(LAST)["action"]["before"]], ["write_facts", *STEPS, "write_cause"])
+        self.assertEqual([(one["program"], one["arguments"]) for one in self.content(f"{grown}/2")["action"]["before"]],
+                         [("write_facts", {}), ("write_programs", {"came": False}), ("write_records", {}), ("write_wakes", {})])
+        self.assertEqual(self.content(f"{grown}/1/1")["action"], call("/Agent", "write_came", what="external event chat/message", **{"in": CHAT}) | {"kind": "call"})
         self.assertEqual([one for one in self.w.executions(program="determine")], [])  # they were created so
         self.assertIsNotNone(self.says("and"))
-        self.assertEqual(self.ended[-1].node, grown)
+        self.assertEqual(self.ended[-1].node, f"{grown}/2")
         self.assertIn(f"{CHAT}/2", programs_in(self.stand_in.asked[-1]))
 
 
@@ -243,7 +245,7 @@ class ContainerTests(ContextCase):
         given = next(given for given in self.stand_in.asked if f"signal that arrived, about {CHAT}/1" in cause_in(given))
         self.assertEqual(self.conversation(given), ["tea at five"])
         self.assertIn("Ada likes tea", [one.get("text") for one in records_in(given)])
-        self.assertIn(f"Its current location is {CHAT}.", given[0]["text"])
+        self.assertNotIn(f"Its current location is {self.AT}.", given[0]["text"])  # on the way there, where it is received first
 
     def test_a_container_that_has_to_be_told_more(self):
         given = self.enters("group_chat", "joined", content={"group": {"platform": "test", "group": "g"}})
@@ -267,7 +269,7 @@ class ContainerTests(ContextCase):
 
 class RecordTests(ContextCase):
     OTHER = {"node": LAST, "tick": 1, "result": {"calls": [], "failed": 0, "changed_by": [], "returned": "success"},
-             "situation": {"items": [{"what": "external event probe/x", "object": "/App/probe", "value": 100}], "cause": 0},
+             "situation": {"items": [{"what": "external event probe/x", "object": "/App/probe", "value": 100}]},
              "programs": {"read": {"native": "Agent.memory.record.read"}}, "permissions": {"read": {"*": True}}}
 
     def test_a_conversation_that_goes_on_after_days(self):
@@ -505,7 +507,9 @@ class RelatedTests(ContextCase):
 
     def test_a_record_has_all_that_came_together(self):
         def each(me, _arguments):  # a node that writes what came, one after another
-            return context._write_text(me, "\n".join(context._what_came(me, one) for one in me.call("blackboard", "read")["items"][:3]))
+            page = context._Page(me)
+            page.write("\n".join(context._what_came(page, situation.item("signal that arrived", 1, path)) for path in (f"{CHAT}/1", CHAT)))
+            return page.written()
 
         with mock.patch.dict(self.agents._natives, {"Agent.write_cause": each}):
             self.go_to("/App/chat")
@@ -565,7 +569,7 @@ class AboutTests(ContextCase):
             if "text" in record:
                 holds = wakes.get(path) in about
             else:
-                cause, result = record["situation"]["items"][record["situation"]["cause"]], record["result"] or {}
+                [cause], result = situation.came(record["situation"]), record["result"] or {}
                 paths = [cause["object"], *(path for one in result.get("changed_by", ()) for how in ("created", "changed", "removed") for path in one.get(how, ()))]
                 holds = cause["what"] == asked.get("cause") or any(
                     path == one or (path or "").startswith(one + "/") for path in paths for one in asked.get("objects", ()))
@@ -781,14 +785,14 @@ class NothingCalledTests(ContextCase):
         self.enters("chat", "message", participant=ADA, content={"text": "hi"})
         wake = self.ended[-1]
         result = self.content(wake.record)["result"]
-        self.assertEqual((self.content(wake.grown)["action"], result["said"]), (self.content(LAST)["action"], True))
+        self.assertEqual((self.content(f"{wake.grown[0]}/2")["action"]["kind"], result["said"]), ("wake", True))
         self.assertNotIn("Hello Ada!", str(result))
         self.assertIsNotNone(self.enters("chat", "message", participant=ADA, content={"text": "are you there"}))
 
     def test_nothing_at_all(self):
         self.enters("chat", "message", participant=ADA, content={"text": "hi"})
         wake = self.ended[-1]
-        self.assertEqual((self.content(wake.grown)["action"], self.content(wake.record)["result"]["said"]), ({"kind": "nothing"}, False))
+        self.assertEqual((self.content(wake.grown[0])["action"], self.content(wake.record)["result"]["said"]), ({"kind": "nothing"}, False))
         self.assertIsNone(self.enters("chat", "message", participant=ADA, content={"text": "again"}))
 
     def test_what_a_node_does_by_what_is_recorded(self):

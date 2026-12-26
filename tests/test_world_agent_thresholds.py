@@ -124,7 +124,7 @@ class OperationTests(unittest.TestCase):
                 self.assertLessEqual(of(not_due(beyond, WHATEVER, direction)), 105)
 
     def test_one_that_says_of_what_it_is_leads_beyond_every_value(self):
-        for item, what in (("cause", WHATEVER), ({"what": NAMED, "object": None}, NAMED), ({"what": NAMED, "object": "/App", "cause": True}, NAMED)):
+        for item, what in (("cause", WHATEVER), ({"what": NAMED, "object": None}, NAMED), (nodes.any_of([{"what": NAMED, "object": "/App"}, {"what": NAMED, "in": "/a"}]), NAMED)):
             self.assertEqual(nodes.kind_of({"item": item, "direction": NOT_BELOW}), (what, NOT_BELOW))  # also if it is of whatever object
         for direction, greatest in ((NOT_BELOW, MOST), (NOT_ABOVE, 0)):
             with self.subTest(direction):
@@ -235,8 +235,7 @@ class TriggerTests(ThresholdCase):
             before = self.last()
             self.do("/Agent", "move", step=step)
             self.settled()
-            [tick] = self.ticks(before)
-            return node in self.triggered(tick)
+            return any(node in self.triggered(tick) for tick in self.ticks(before))
 
         self.assertEqual([arrives(".."), arrives("a")], [False, False])
         self.assertFalse(arrives(".."))
@@ -331,7 +330,7 @@ class TriggerTests(ThresholdCase):
     def test_a_node_that_wakes_the_model_for_nothing_is_not_triggered_any_more(self):
         self.stand_in.answer = one_after_another(call("/App/chat", "read", participant=ADA))  # and never changed an object there
         self.happened("a")
-        node, counts = self.ended[-1].grown, []
+        node, counts = self.grew(), []
         expected = not_due_until_it_rests(self.threshold(node), "external event probe/a", MOST)
         for due_at in (None, 10):
             count = 0
@@ -341,22 +340,22 @@ class TriggerTests(ThresholdCase):
                 [triggered] = self.happened("a")
                 if triggered != node:
                     break
-                self.assertEqual((self.ended[-1].node, self.ended[-1].due, self.threshold(node) < before), (node, count == due_at, count == due_at))
+                self.assertEqual((self.ended[-1].node, self.ended[-1].due, self.threshold(node) < before), (self.decides(node), count == due_at, count == due_at))
                 count += 1
             counts.append(count)
             if due_at is None:
                 self.assertEqual((triggered, self.ended[-1].node), (LAST, LAST))
-                rests = self.ended[-1].grown
+                rests = self.grew()
                 self.assertEqual(self.content(rests)["action"], {"kind": "nothing"})
                 asked = len(self.stand_in.asked)
                 self.assertEqual([self.happened("a") for _ in range(3)], [[rests]] * 3)
                 self.assertEqual(len(self.stand_in.asked), asked)
                 self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
                 self.happened("b")  # the same once more, with one wake among them that is due
-                node = self.ended[-1].grown
+                node = self.grew()
                 self.happened = lambda _kind, happened=self.happened: happened("b")
         # The model changed an object in one of the wakes there, so what grows when it asks for nothing does not rest.
-        self.assertEqual((triggered, self.content(self.ended[-1].grown)["action"]["kind"]), (LAST, "wake"))
+        self.assertEqual((triggered, self.action(self.grew())), (LAST, "wake"))
         self.assertGreater(counts[1], counts[0])
         self.assertEqual(counts[0], expected)
 
@@ -364,7 +363,7 @@ class TriggerTests(ThresholdCase):
         begun = self.threshold(LAST)
         self.happened("a")
         [wake] = self.ended[-1:]
-        new = self.threshold(wake.grown)
+        new = self.threshold(self.grew(wake))
         self.assertEqual(new, thresholds.inherited(begun, (None, NOT_BELOW), ("external event probe/a", NOT_BELOW), self.w.drawn(f"{wake.record} 0"), [100]))
         self.assertNotEqual(new, begun)
         self.assertLessEqual(abs(new - begun), 0.1 * begun + 1e-9)
@@ -405,7 +404,7 @@ class TriggerTests(ThresholdCase):
     def test_a_node_of_an_event_that_does_not_come_for_a_year_is_not_triggered_any_more(self):
         self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
         self.assertEqual(self.happened("a"), [LAST])
-        node = self.ended[-1].grown
+        node = self.grew()
         self.pass_days(100)
         self.assertEqual(self.happened("a"), [node])
         self.pass_days(365)
@@ -420,7 +419,7 @@ class SignalTests(TerminalCase):
                 self.tearDownWorld()
                 self.assertAlmostEqual(self.threshold(LAST), 0.04 + 0.02 * draw)
                 self.assertEqual(self.arrives(LEAST_RECEIVED), (LAST, True))
-                self.assertEqual(self.arrives(LEAST_RECEIVED), (self.ended[0].grown, False))
+                self.assertEqual(self.arrives(LEAST_RECEIVED), (self.grew(self.ended[0]), False))
 
     def test_a_node_that_got_easier_is_put_back_before_the_next_tick(self):
         """Because the model was due it comes to hold for a weaker signal of the same object, for which another result is recorded."""

@@ -12,21 +12,28 @@ what was written until then (`take`), so that what one node writes is there when
 `drop` ends a context, and what was written in a tick.
 
 What a node can write besides what the objects have is in the field `ticks`, by the number of the tick, for as long: the `event`, all that the
-App gave of the external event; the `participant` that the cause is of; what `came`, of each thing what the App gave and what the object gave, which goes
-into the record of the trigger when the wake begins; the `records` that were written; the calls that each of the `wakes` in progress had made (`AgentExecutions._calls`); and what was `read` for this
-context, by the path of the object, with whether its instructions were in it. None of it is on the blackboard, so no condition judges it.
+App gave of the external event; the `participants` that what came is of; what `came`, of each thing what the App gave and what the object gave, which goes
+into the record of the trigger when the wake begins; the `records` that were written; and the calls that each of the `wakes` in progress had made
+(`AgentExecutions._calls`). Of what came by the same change there is the number of the tick that is the first for it, `since`; the strengths of the signals that were
+`received` by it; and the `rest` that this tick is not for. So that nothing is written twice into what one wake is given, whichever nodes write, there is also what was: what `caused` the tick; what was `read`, by the path of the object, with whether its instructions were in it and whether it is all that
+the object gives; the paths of the objects of which the `programs` were; and what was `said` of these. None of it is on the blackboard, so no condition judges it.
+
+What is written of what came is of each thing that came in the tick, or if a node names one (`write_came`) of that: what it is and what the App gave of it, what the
+object gives, what the one that contains it gives, and the programs of all that contains it. The records are found once, for all of it together.
 
 All that is always written, whatever happened, is text in this file, and is only what is so."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
 from harness_agent.agent import adjacent, behavior_tree, blackboard, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.nodes import WAKE
+from harness_agent.agent.nodes import FIRST, TICK, WAKE, only_writes
 from harness_agent.agent.wake import shown
 from harness_agent.app.component import takes
 
@@ -34,7 +41,6 @@ CONTEXTS = "contexts"
 ANSWERED = "answered"
 TICKS = "ticks"
 CHAT = "/App/chat"  # what has the names of the accounts
-TICK = "tick"  # the program of the Agent that is executed for a tick
 
 FACTS = """\
 This is a wake of the object {name}, whose path is {path}, in a world of objects. Its current location is {location}.
@@ -54,7 +60,7 @@ PROGRAMS_THERE = "Programs of objects, by the paths of these, with what they tak
 CONTAINER = "What the program `read` of {path} gives, which contains {object}:\n{found}"
 RELATED = "The memory contains {count} records. {written} of them are written here, and the program `find` of {path} gives the others.{records}"
 GO_ON = "Other wakes of {path} that are still in progress as this is written:\n{wakes}"
-GOES_ON = "- begun at {clock}, caused by: {what}{about}"
+GOES_ON = "- begun at {clock}, caused by: {what}"
 CALLS = "  its calls until now: {calls}"
 CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
 HAPPENED = "What the App gave of this event:\n{event}"
@@ -133,9 +139,28 @@ def answered(content: dict[str, Any], number: int) -> dict[str, Any]:
 # Programs of the Agent. A node calls them, and nobody else can. Each gives the text it wrote.
 
 
+class _Page:
+    """What one call of a program writes, and what is kept of that for the rest of the tick (`TICKS`). All of it is written at the end, by one change of the content."""
+
+    def __init__(self, me: Any) -> None:
+        self.me, self.number, self.texts = me, only_in(me, me.id(), TICK), []
+        self.kept = dict(me.content().get(TICKS, {}).get(str(self.number), {}))
+
+    def write(self, *texts: str) -> None:
+        self.texts += [text for text in texts if text]
+
+    def written(self) -> str:
+        content = of_tick(self.me.content(), self.number, **self.kept)
+        for text in self.texts:
+            content = add(content, self.number, written_by_node(text))
+        self.me.change(content)
+        return "\n".join(self.texts)
+
+
 def _write_text(me: Any, text: str) -> str:
-    me.change(add(me.content(), only_in(me, me.id(), TICK), written_by_node(text)))
-    return text
+    page = _Page(me)
+    page.write(text)
+    return page.written()
 
 
 @takes({"text": "what to write to the context of the wake that follows in the same action"})
@@ -165,71 +190,101 @@ def _called(me: Any) -> list[str]:
 @takes({"record": "the path of a record of the memory"})
 def _write_record(me: Any, arguments: dict[str, Any]) -> str:
     """Write what a record has: of one that the model created its text, of one of a trigger all that `memory` finds of it. If there is none at this path,
-    nothing is written, and the wake follows all the same."""
+    or it is written already, nothing is, and the wake follows all the same."""
     path = me.path(arguments["record"])
     if path is None:
         return ""
+    page = _Page(me)
+    if path in (before := page.kept.get("records", [])):
+        return ""
     record = me.call("memory", "read", {"record": path})
-    me.change(of_tick(me.content(), only_in(me, me.id(), TICK), records=[*_of_this_tick(me).get("records", []), path]))
-    if "text" in record:
-        return _write_text(me, RECORDED.format(path=path, text=record["text"]))
-    return _write_text(me, TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
+    page.kept["records"] = [*before, path]
+    page.write(RECORDED.format(path=path, text=record["text"]) if "text" in record else TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
+    return page.written()
 
 
-@takes()
-def _write_programs(me: Any, _arguments: dict[str, Any]) -> str:
+@takes(optional={"came": "false to leave out what the tick is about, and what contains that"})
+def _write_programs(me: Any, arguments: dict[str, Any]) -> str:
     """Write which programs objects have, as `adjacent_objects` gives them, but by the paths of the objects.
 
     CHOICE, REPLACEABLE: of which objects. These, in this order: what the tick is about, and all that contains it; what the Agent contains; and what
     is at the current location, with what that contains, of each as many as `adjacent_objects` gives at once."""
-    said: set[str] = set()
-    programs: dict[str, Any] = {}
-
-    def write(path: str) -> None:
-        if path not in programs and path != "/":
-            programs[path] = adjacent.programs_of(me, path, said)
-
-    about = _cause(me)["object"]
-    while about is not None and about != "/":
-        if me.path(about) is not None:
-            write(about)
-        about = situation.container(about)
+    if set(arguments) - {"came"} or type(arguments.get("came", True)) is not bool:
+        raise ValueError("`came` is true or false")
+    page = _Page(me)
+    about = [path for one in _came(me) for path in _outwards(one["object"])] if arguments.get("came", True) else []
     own = me.path()
-    for name in (behavior_tree.NAME, blackboard.NAME, memory.NAME):
-        write(f"{own}/{name}")
     around, _ = adjacent.there(me, me.location())
     around = [f"{me.location().rstrip('/')}/{name}" for name in around]
-    for path in around:
-        write(path)
-    for path in around:
-        for name in adjacent.there(me, path)[0]:
-            write(f"{path}/{name}")
-    return _write_text(me, PROGRAMS_THERE.format(programs=_cut("\n".join(f"{_json(path)}: {_json(has)}" for path, has in programs.items()))))
+    _programs(page, [*about, *(f"{own}/{name}" for name in (behavior_tree.NAME, blackboard.NAME, memory.NAME)), *around,
+                     *(f"{path}/{name}" for path in around for name in adjacent.there(me, path)[0])])
+    return page.written()
+
+
+def _outwards(path: str | None) -> list[str]:
+    """The path of an object and those of all that contain it."""
+    found = []
+    while path is not None and path != "/":
+        found.append(path)
+        path = situation.container(path)
+    return found
+
+
+def _programs(page: _Page, paths: Iterable[str]) -> None:
+    before, said = page.kept.get("programs", []), _Said(page.kept.get("said", ()))
+    programs = {path: adjacent.programs_of(page.me, path, said) for path in dict.fromkeys(paths) if path not in before and page.me.path(path) is not None}
+    if programs:
+        page.write(PROGRAMS_THERE.format(programs=_cut("\n".join(f"{_json(path)}: {_json(has)}" for path, has in programs.items()))))
+        page.kept |= {"programs": [*before, *programs], "said": sorted(said)}
+
+
+class _Said(set[str]):
+    """The texts that were said of programs, of each only as much as tells it from others, as they are kept in the content of the Agent."""
+
+    @staticmethod
+    def _name(text: str) -> str:
+        return hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=8).hexdigest()
+
+    def __contains__(self, text: Any) -> bool:
+        return super().__contains__(self._name(text))
+
+    def add(self, text: str) -> None:
+        super().add(self._name(text))
 
 
 @takes()
 def _write_container(me: Any, _arguments: dict[str, Any]) -> str:
     """Write what the object that contains what the tick is about gives by its program `read`. So of a message it is the conversation. If it gives nothing,
     as when it has no such program, or one that has to be told more, nothing is written, and the wake follows all the same."""
-    object = _cause(me)["object"]
-    path = None if object is None else me.path(situation.container(object))
-    if path in (None, "/") or (found := me.reads(path, "read")) is None:
-        return ""
-    return _write_text(me, CONTAINER.format(path=path, object=object, found=_read(me, path, found)))
+    page = _Page(me)
+    page.write("\n".join(_containers(page, _came(me))))
+    return page.written()
 
 
-def _read(me: Any, path: str, found: Any) -> str:
+def _containers(page: _Page, came: list[dict[str, Any]]) -> list[str]:
+    texts = []
+    for object in [one["object"] for one in came if one["object"] is not None]:
+        path = page.me.path(situation.container(object))
+        if path not in (None, "/") and not _is_written(page, path) and (found := page.me.reads(path, "read")) is not None:
+            texts.append(CONTAINER.format(path=path, object=object, found=_read(page, path, found)))
+    return texts
+
+
+def _is_written(page: _Page, path: str) -> bool:
+    """Whether all that an object gives is written already."""
+    return page.kept.get("read", {}).get(path, (False, False))[1]
+
+
+def _read(page: _Page, path: str, found: Any, whole: bool = True) -> str:
     """What the program `read` of an object gave, as text. That it was written is kept for the rest of the tick."""
-    found = shown(found)
-    kept = _cut(found)
-    number = only_in(me, me.id(), TICK)
-    instructed = isinstance(kept, dict) and bool(kept.get("instructions"))
-    me.change(of_tick(me.content(), number, read=_of_this_tick(me).get("read", {}) | {path: instructed}))
+    kept, before = _cut(shown(found)), page.kept.get("read", {})
+    instructed, all_of_it = before.get(path, (False, False))
+    page.kept["read"] = before | {path: [instructed or isinstance(kept, dict) and bool(kept.get("instructions")), all_of_it or whole]}
     return _json(kept)
 
 
-def _cause(me: Any) -> dict[str, Any]:
-    return situation.cause(me.call("blackboard", "read"))
+def _came(me: Any) -> list[dict[str, Any]]:
+    return situation.came(me.call("blackboard", "read"))
 
 
 def _of_this_tick(me: Any) -> dict[str, Any]:
@@ -238,11 +293,12 @@ def _of_this_tick(me: Any) -> dict[str, Any]:
 
 def _about_this(me: Any) -> dict[str, Any]:
     """What a record has to be about to be about this tick, as `find` of the memory takes it: what the tick is about, and what of the objects that
-    contain it is in the context; or for a tick that is about no object, the same cause."""
-    cause = _cause(me)
-    if cause["object"] is None:
-        return {"cause": cause["what"]}
-    return {"objects": list(dict.fromkeys([cause["object"], *_of_this_tick(me).get("read", {})]))}
+    contain it is in the context; and for what came and is about no object, the same cause."""
+    came = _came(me)
+    objects = [one["object"] for one in came if one["object"] is not None]
+    causes = [one["what"] for one in came if one["object"] is None]
+    return ({"objects": list(dict.fromkeys([*objects, *_of_this_tick(me).get("read", {})]))} if objects else {}) | (
+        {"cause": list(dict.fromkeys(causes))} if causes else {})
 
 
 @takes(optional={"objects": "a list of paths: only the records about these objects", "participant": "only the records about this participant; with `objects`, about either"})
@@ -250,29 +306,39 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
     """Write records of the memory, the latest first, each once, how many there are in all, and what gives the others. Those of triggers are only those
     in which something was done (`acted` of the memory). A node that is given `objects` or a `participant` has the last ones about these written. Else they
     are what these five finds give, each as many as `find` gives if it is not told how many:
-    - with a text, about this tick (`_about_this`) or its participant;
+    - with a text, about this tick (`_about_this`) or its participants;
     - of triggers, about this tick;
-    - of triggers, about the same participant, but not about this tick;
+    - of triggers, about the same participants, but not about this tick;
     - with a text, about neither, so whatever the Agent recorded last;
     - of triggers, about neither, so whatever it did last.
 
+    A record that a node beside the Selector writes (`behavior_tree`) is not written here: it is in a context if that node is triggered, and else it is not.
+
     CHOICE, REPLACEABLE: that it is these. A record does not have to be about the same conversation: it is the Agent that goes on from one to the next."""
-    number, path = only_in(me, me.id(), TICK), f"{me.path()}/{memory.NAME}"
+    page, path = _Page(me), f"{me.path()}/{memory.NAME}"
     texts, triggers = {"kind": memory.TEXT}, {"kind": memory.OF_TRIGGER, "acted": True}
     if arguments:
         finds = [texts | arguments, triggers | arguments]
     else:
-        about, of = _about_this(me), _of_this_tick(me).get("participant")
-        either = about | ({} if of is None else {"participant": of})
+        about, of = _about_this(me), page.kept.get("participants")
+        either = about | ({"participant": of} if of else {})
         also = {"also": [one["record"] for one in _in_progress(me, about) if one["about_this"]]}
-        finds = [texts | either | also, triggers | about, *([] if of is None else [triggers | {"participant": of, "without": about}]),
+        finds = [texts | either | also, triggers | about, *([triggers | {"participant": of, "without": about}] if of else []),
                  texts | {"without": either} | also, triggers | {"without": either}]
-    before = _of_this_tick(me).get("records", [])
-    found = {one["record"]: one for asked in finds for one in me.call(memory.NAME, "find", asked)["records"] if one["record"] not in before}
+    before = page.kept.get("records", [])
+    others = {*before, *_of_other_nodes(me)}
+    found = {one["record"]: one for asked in finds for one in me.call(memory.NAME, "find", asked)["records"] if one["record"] not in others}
     latest = sorted(found, key=lambda one: int(one.rpartition("/")[2]), reverse=True)
-    me.change(of_tick(me.content(), number, records=[*before, *latest]))
+    page.kept["records"] = [*before, *latest]
     lines = _cut("\n".join(_json(found[one]) for one in latest))
-    return _write_text(me, RELATED.format(path=path, count=len(me.components(memory.NAME)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
+    page.write(RELATED.format(path=path, count=len(me.components(memory.NAME)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
+    return page.written()
+
+
+def _of_other_nodes(me: Any) -> list[str]:
+    """The records that nodes beside the Selector write, each a certain one."""
+    beside = [me.reads(f"{behavior_tree.NAME}/{name}", "read") for name in me.components(behavior_tree.NAME) if name != FIRST]
+    return [node["action"]["arguments"]["record"] for node in beside if only_writes(node) and "record" in node["action"]["arguments"]]
 
 
 @takes()
@@ -283,38 +349,61 @@ def _write_wakes(me: Any, _arguments: dict[str, Any]) -> str:
     CHOICE, REPLACEABLE: that this is written, and what of each. It is the same for every wake, and is so when it is written."""
     wakes = []
     for one in _in_progress(me, _about_this(me)):
-        wakes.append(GOES_ON.format(clock=_clock(one["time"]), what=one["cause"]["what"], about=_about(one["cause"])))
+        wakes.append(GOES_ON.format(clock=_clock(one["time"]), what="; ".join(f"{came['what']}{_about(came)}" for came in one["came"])))
         if one["about_this"]:
             wakes.append(CALLS.format(calls=_json(_cut(one["calls"]))))
     return _write_text(me, GO_ON.format(path=me.path(), wakes="\n".join(wakes))) if wakes else ""
 
 
 def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
-    """The other wakes that go on: when each began, its `cause`, the path of its `record`, the `calls` it has made, and whether it is `about_this`."""
-    found, calls, scope = [], _of_this_tick(me).get("wakes", {}), memory.Scope(tuple(about.get("objects", ())), None, about.get("cause"))
+    """The other wakes that go on: when each began, what `came` and caused it, the path of its `record`, the `calls` it has made, and whether it is `about_this`."""
+    found, calls, scope = [], _of_this_tick(me).get("wakes", {}), memory.Scope(tuple(about.get("objects", ())), (), tuple(about.get("cause", ())))
     for number in sorted(map(int, me.content()[CONTEXTS])):  # there is one of each wake until it has ended, and that of this tick
         [begun] = me.executions(after=number - 1, limit=1)
         if begun["program"] == WAKE:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
-            cause = situation.cause(me.call("memory", "read", {"record": record})["situation"])
-            about_made = memory.about_of({"tick": 0, "cause": cause, "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
-            found.append({"time": begun["time"], "cause": cause, "record": record, "calls": made,
+            now = me.call("memory", "read", {"record": record})["situation"]
+            about_made = memory.about_of({"tick": 0, "cause": situation.cause(now), "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
+            found.append({"time": begun["time"], "came": situation.came(now), "record": record, "calls": made,
                           "about_this": memory.is_about(about_made, scope)})
     return found
 
 
 @takes()
 def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
-    """Write what caused the tick: all that the App gave of it if it was an external event, what the object it is about gives by its program `read`, and
+    """Write what caused the tick, of each thing that came: all that the App gave of it if it was an external event, what the object it is about gives by its program `read`, and
     the instructions that come with that object (`_instructions`). An object that gives nothing, or is gone, adds nothing."""
-    return _write_text(me, _what_came(me, _cause(me)))
+    page = _Page(me)
+    page.write("\n".join(_what_came(page, one) for one in _not_written(page, _came(me))))
+    return page.written()
 
 
-def _what_came(me: Any, item: dict[str, Any]) -> str:
+@takes({"what": "what came, as in a condition"}, {"object": "the path of the object it is about", "in": "the path of what contains the object it is about"})
+def _write_came(me: Any, arguments: dict[str, Any]) -> str:
+    """Write what is of one thing that came, or of each that is named so: the programs of the object it is about and of all that contains it, what the one that contains it
+    gives, and what caused the tick."""
+    if set(arguments) - {"what", "object", "in"}:
+        raise ValueError("what came is named by `what` and `object` or `in`")
+    page = _Page(me)
+    came = situation.found({"items": _came(me)}, arguments["what"], arguments.get("object"), arguments.get("in"))
+    _programs(page, [path for one in came for path in _outwards(one["object"])])
+    page.write("\n".join(_containers(page, came)), "\n".join(_what_came(page, one) for one in _not_written(page, came)))
+    return page.written()
+
+
+def _not_written(page: _Page, came: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What came and is not written yet. That it is now is kept."""
+    before = page.kept.get("caused", [])
+    left = [one for one in came if one not in before]
+    page.kept["caused"] = [*before, *left]
+    return left
+
+
+def _what_came(page: _Page, item: dict[str, Any]) -> str:
     """The text about an item of the blackboard that came in this tick. What was read for it is kept, for the record of the trigger."""
-    object, came = item["object"], {"object": item["object"]}
+    me, object, came = page.me, item["object"], {"object": item["object"]}
     texts = [CAUSED.format(what=item["what"], about=_about(item), value=item["value"])]
-    event = (_of_this_tick(me).get("event") or {}) if item["what"].startswith(situation.EXTERNAL) else {}
+    event = (page.kept.get("event") or {}) if item["what"].startswith(situation.EXTERNAL) else {}
     if event:
         came["event"] = event
         texts.append(HAPPENED.format(event=_json(_cut(event))))
@@ -322,12 +411,13 @@ def _what_came(me: Any, item: dict[str, Any]) -> str:
         asked = event.get("read", {})
         if (found := me.reads(path, "read", asked)) is not None:
             came["read"] = shown(found)
-            texts.append(READ.format(path=path, asked=f" with {_json(asked)}" if asked else "", found=_read(me, path, found)))
-        texts += _instructions(me, object, {path for path, instructed in _of_this_tick(me).get("read", {}).items() if instructed})
+            if asked or not _is_written(page, path):
+                texts.append(READ.format(path=path, asked=f" with {_json(asked)}" if asked else "", found=_read(page, path, found, whole=not asked)))
+        texts += _instructions(page, object)
     if len(came) > 1:
-        each = {one["object"]: one for one in _of_this_tick(me).get("came", [])}
-        each[object] = each.get(object, {}) | came  # an object can come by the event and by its signal
-        me.change(of_tick(me.content(), only_in(me, me.id(), TICK), came=list(each.values())))
+        each = {one["object"]: one for one in page.kept.get("came", [])}
+        each[object] = each.get(object, {}) | came
+        page.kept["came"] = list(each.values())
     return "\n".join(texts)
 
 
@@ -335,19 +425,23 @@ def _about(cause: dict[str, Any]) -> str:
     return "" if cause["object"] is None else f", about {cause['object']}"
 
 
-def _instructions(me: Any, object: str, written: set[str]) -> list[str]:
+def _instructions(page: _Page, object: str) -> list[str]:
     """What an object and those say to which it contains links: of each, once, the field `instructions` that its program `read` gives, if it gives
     one, but for those whose instructions are `written` already with all else that it gives.
 
     CHOICE, REPLACEABLE: that this is written with the cause, and only for that object and what a link of it leads to. It is the same for every
     object, and nothing else relies on it. An object that is gone, does not let the Agent read it, or has no such field adds nothing."""
+    me, texts = page.me, []
     if (own := me.path(object)) is None:
         return []
-    read = {path: me.reads(path, "read") for path in dict.fromkeys([own, *me.links(object).values()]) if path not in written}
-    return [(OWN_INSTRUCTIONS if path == own else INSTRUCTED).format(path=path, object=object, text=found["instructions"]) for path, found in read.items()
-            if isinstance(found, dict) and isinstance(found.get("instructions"), str) and found["instructions"]]
+    for path in dict.fromkeys([own, *me.links(object).values()]):
+        instructed, whole = page.kept.get("read", {}).get(path, (False, False))
+        if not instructed and isinstance(found := me.reads(path, "read"), dict) and isinstance(found.get("instructions"), str) and found["instructions"]:
+            texts.append((OWN_INSTRUCTIONS if path == own else INSTRUCTED).format(path=path, object=object, text=found["instructions"]))
+            page.kept["read"] = page.kept.get("read", {}) | {path: [True, whole]}
+    return texts
 
 
-# In the order in which the first node calls them, `write_record` after the facts and only if there is a record at the beginning (`behavior_tree`).
+# Which node calls which of them is in `behavior_tree`.
 PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_record": _write_record, "write_programs": _write_programs, "write_container": _write_container,
-            "write_records": _write_records, "write_wakes": _write_wakes, "write_cause": _write_cause}
+            "write_records": _write_records, "write_wakes": _write_wakes, "write_cause": _write_cause, "write_came": _write_came}

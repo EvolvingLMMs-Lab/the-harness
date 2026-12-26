@@ -21,6 +21,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import Model, WorldError
 from harness_agent.world.programs import ExecutionTree, shortened
+from test_world_agent_wake import cause_in
 from world_entries import asked
 
 GONE = ("tree", "state", "learned", "access", "summary", "optimize", "approvals", "steer", "queue", "commands", "skill_sources", "compact", "context",
@@ -62,7 +63,9 @@ class PagesTests(AgentCase):
         after = self.ask("behavior_tree")
         self.assertGreater(len(after["nodes"]), len(before["nodes"]))
         grown = next(row for row in after["nodes"] if row["node"] not in {one["node"] for one in before["nodes"]})
-        self.assertEqual((grown["kind"], grown["action"]["kind"], grown["condition"][0]["item"]["what"]), ("leaf", "wake", "external event chat/message"))
+        inside = [row for row in after["nodes"] if row["node"].startswith(f"{grown['node']}/")]
+        self.assertEqual([(row["kind"], (row.get("action") or {}).get("kind"), [one["item"]["what"] for one in row["condition"]]) for row in [grown, *inside]], [
+            ("Sequence", None, []), ("Parallel", None, []), ("leaf", "call", ["external event chat/message"]), ("leaf", "wake", ["external event chat/message"])])
         self.assertNotEqual(*(shown["nodes"][-1]["condition"][0]["threshold"] for shown in (before, after)))
 
     def test_the_blackboard(self):
@@ -70,9 +73,9 @@ class PagesTests(AgentCase):
         self.settled(self.ada)
         still = self.everything(self.ada)
         shown, kept = self.ask("blackboard"), self.content(self.ada, "/Agent/blackboard")
-        self.assertEqual((shown["items"], shown["cause"]), (kept["items"], kept["cause"]))
+        self.assertEqual(shown["items"], kept["items"])
         self.assertIn("clock", [one["what"] for one in shown["items"]])
-        self.assertEqual(set(shown["items"][shown["cause"]]), {"what", "object", "value"})
+        self.assertEqual(set(shown["items"][0]), {"what", "object", "value"})
         self.assertEqual(self.everything(self.ada), still)
 
     def test_the_memory(self):
@@ -153,7 +156,10 @@ class BeginningTests(AgentCase):
         life.given_ask.asked.clear()
         self.ask("say", identity=life.identity.id, text=text)
         self.settled(life)
-        return next(context for context in life.given_ask.asked if "external event chat/message" in context[-1]["text"])
+        return next(context for context in life.given_ask.asked if "external event chat/message" in cause_in(context))
+
+    def facts_for(self, life, *text):
+        return next(entry["text"] for entry in self.said_to(life, *text) if entry["text"].startswith("This is a wake"))
 
     def test_a_text_is_the_first_record_and_in_the_context(self):
         life = self.begun_as("cy", name="Cy", text=self.TEXT)
@@ -163,7 +169,7 @@ class BeginningTests(AgentCase):
         self.assertNotIn("first_record", self.content(life, "/Agent"))
         context = self.said_to(life)
         self.assertEqual({entry["from"] for entry in context}, {"node"})
-        self.assertEqual(context[1]["text"], f"The record /Agent/memory/1 says:\n{self.TEXT}")
+        self.assertEqual(context[0]["text"], f"The record /Agent/memory/1 says:\n{self.TEXT}")
         written = {one.result for name in ("write_facts", "write_record", *STEPS, "write_cause") for one in self.records(life, program=name)}
         self.assertLessEqual({shortened(entry["text"]) for entry in context}, written)
 
@@ -190,7 +196,7 @@ class BeginningTests(AgentCase):
         life = self.service.life("default")
         self.settled(life)
         self.assertEqual((self.content(life, "/Agent/memory/1")["text"], life.identity.name, life.world_model.change()["limit"]), (self.TEXT, "Neo", 7))
-        self.assertIn("Neo", self.said_to(life)[0]["text"])
+        self.assertIn("Neo", self.facts_for(life))
         with self.assertRaises(Problem) as refused:
             host.api["identity"](self.server, {"action": "setup", "id": "default", "text": "somebody else"})
         self.assertEqual(refused.exception.code, "begun")
@@ -198,7 +204,7 @@ class BeginningTests(AgentCase):
 
     def test_what_it_is_called(self):
         life = self.begun_as("cy", name="Cy")
-        self.assertIn("Participants call Agent by the name Cy.", self.said_to(life)[0]["text"].splitlines())
+        self.assertIn("Participants call Agent by the name Cy.", self.facts_for(life).splitlines())
         ticks = len(self.records(life, program="tick"))
         host.api["identity"](self.server, {"action": "rename", "id": "cy", "name": "小赛"})
         self.assertTrue(until(lambda: self.content(life, CHAT)["accounts"]["harness"]["name"] == "小赛"))
@@ -207,14 +213,14 @@ class BeginningTests(AgentCase):
         self.assertEqual(len(self.records(life, program="tick")), ticks)  # nothing happened to another object
         named = [one for one in self.records(life, program="receive") if one.path == CHAT][-1]
         self.assertEqual((named.arguments["kind"], named.arguments["participant"]), ("named", {"platform": "harness", "account": "cy"}))
-        facts = self.said_to(life, "and now")[0]["text"]
+        facts = self.facts_for(life, "and now")
         self.assertIn("by the name 小赛.", facts)
         self.assertNotIn("Cy", facts)
 
         self.ask("pause", identity="cy")
         life.identity.rename("Later")
         self.ask("resume", identity="cy")
-        self.assertIn("by the name Later.", self.said_to(life, "again")[0]["text"])
+        self.assertIn("by the name Later.", self.facts_for(life, "again"))
 
     def test_a_world_whose_app_has_no_names(self):
         """As one that began before the chat had them."""
@@ -226,9 +232,9 @@ class BeginningTests(AgentCase):
                 del own[field]["accounts"]
             del own["accounts"]
             life.world._change(chat, own)
-        self.assertNotIn("Participants call", self.said_to(life)[0]["text"])
+        self.assertNotIn("Participants call", self.facts_for(life))
         life.identity.rename("Cyan")
-        self.assertIn("by the name Cyan.", self.said_to(life)[0]["text"])
+        self.assertIn("by the name Cyan.", self.facts_for(life))
 
 
 class LeftOverTests(AgentCase):

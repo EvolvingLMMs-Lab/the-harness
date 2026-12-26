@@ -119,11 +119,11 @@ class SaidTests(AgentCase):
         self.comes(self.ada, PERSON, (on_host(USER), "hello", "received"), (AGENT, "hello back", "sent"))
         self.settled(self.ada)
 
-        first = next(context for context in mind.asked if "external event chat/message" in context[-1]["text"])
+        first = next(context for context in mind.asked if "external event chat/message" in cause_in(context))
         written = {one.result for program in ("write_facts", *STEPS, "write_cause") for one in self.records(self.ada, program=program)}
         self.assertEqual({entry["from"] for entry in first}, {"node"})
         self.assertLessEqual({shortened(entry["text"]) for entry in first}, written)  # all of it was written by nodes
-        self.assertIn(f"/App/{PERSON}/1", first[-1]["text"])
+        self.assertIn(f"/App/{PERSON}/1", cause_in(first))
 
         shown = self.ask("chat")
         self.assertEqual([(row["seq"], row["event"], row["text"], row["state"], row["from_owner"] if row["event"] == "user" else None)

@@ -38,8 +38,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem
-from harness_agent.agent.context import TICK
-from harness_agent.agent.situation import cause
+from harness_agent.agent.nodes import TICK
+from harness_agent.agent.situation import came
 from harness_agent.agent.wake import FAILED, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, SENT, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.chat import (ABOUT as OBJECT, CHANGED, EDITED, KEPT, MESSAGE, NAME as CHAT, NAMED, REACTION, READABLE, SENDING, WITHDRAWN, number_at,
@@ -533,13 +533,18 @@ class LifeChat:
     # What goes on.
 
     def replying(self) -> dict[str, list[Wake]]:
-        """The conversations to which wakes that go on belong, with these: what caused one is the conversation, or is in it."""
+        """The conversations to which wakes that go on belong, with these: something that caused one is the conversation, or is in it."""
         executions, found = self._life._executions, {}
         for wake in [] if executions is None else executions.wakes:
-            path = wake.tick.situation and cause(wake.tick.situation)["object"]
-            if path and path.startswith((f"/{APP}/{CHAT}/", f"/{APP}/{GROUP_CHAT}/")):
-                found.setdefault(self.chat_of("/".join(path.split("/")[:4])), []).append(wake)
+            chats = {"/".join(path.split("/")[:4]) for path in self._caused_by(wake) if path.startswith((f"/{APP}/{CHAT}/", f"/{APP}/{GROUP_CHAT}/"))}
+            for chat in dict.fromkeys(map(self.chat_of, sorted(chats))):
+                found.setdefault(chat, []).append(wake)
         return found
+
+    @staticmethod
+    def _caused_by(wake: Wake) -> list[str]:
+        """The paths of the objects that what caused a wake is about."""
+        return [one["object"] for one in came(wake.tick.situation) if one["object"]] if wake.tick.situation else []
 
     def _wakes(self, chat: str, about: str | None = None) -> list[Wake]:
         """The wakes that go on for a conversation; with `about`, those that one of its messages about that object caused, or the object itself, as a
@@ -548,12 +553,12 @@ class LifeChat:
             return self.replying().get(chat, [])
         executions, path, found = self._life._executions, self.path(chat), []
         for wake in [] if executions is None else executions.wakes:
-            of = (wake.tick.situation and cause(wake.tick.situation)["object"]) or ""
-            if f"{of}/".startswith(f"{about}/"):
+            objects = self._caused_by(wake)
+            if any(f"{of}/".startswith(f"{about}/") for of in objects):
                 found.append(wake)
-            elif of.startswith(f"{path}/"):
+            elif numbers := {int(of[len(path) + 1:].split("/")[0]) for of in objects if of.startswith(f"{path}/")}:
                 with self._life._world_lock:
-                    if int(of[len(path) + 1:].split("/")[0]) in self._about(path, about):
+                    if not numbers.isdisjoint(self._about(path, about)):
                         found.append(wake)
         return found
 
@@ -619,12 +624,14 @@ class LifeChat:
         with life._world_lock:
             if life.world is None:
                 return None
-            for number in occurred.executions:
+            ahead = list(occurred.executions)
+            for number in ahead:
                 tick = next(life.world.executions(number - 1, before=number + 1))
                 if tick.path != f"/{AGENT}" or tick.program != TICK:
                     continue
                 if tick.ended is None:
                     return None
+                ahead += [tick.result["rest"]] if "rest" in (tick.result or {}) else []  # for what else came with it
                 for told in (tick.result or {}).get("triggered", []):
                     if "wake" not in told:
                         ends += [(None, told["reason"])] if "reason" in told else []
