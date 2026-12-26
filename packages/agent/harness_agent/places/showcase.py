@@ -1,25 +1,39 @@
-"""Zero-domain-prior passive Showcase for an identity's creations.
+"""The showcase that all participants of this host share: the works they published and the comments on them.
 
-Stores any creation an identity chooses to exhibit (Markdown essay/notes, interactive
-HTML widget, SVG/PNG/JPEG artwork, data visualization, plain text, or a copy of any
-workspace file) under `<identity>/showcase/` without ever spamming the chat stream.
-Consumed identically across Desktop GUI, Terminal TUI, CLI, and agent `life.showcase(...)`.
+It is outside every world and has nothing to do with any. Each agent has in its own world what reached it of this
+(`harness_agent.app.showcase`); how it gets there and back is `harness_agent.runtime.world_showcase`.
+
+A work or a comment has an id of its own and the account of the participant it is from. A work has the content itself and not
+where it is, because no other world has a way to it. What happened is listed in order, so that who was away can ask what came
+after what it knows. Only the last content of a work is kept, and none once it was removed.
 """
+
 from __future__ import annotations
 
 import mimetypes
 import re
+import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from harness_agent.memory.state import read, save
+from harness_agent.app.showcase import COMMENT, REMOVE, WORK
+from harness_agent.world.programs import outgoing_text, outgoing_value
 
-MAX_ITEM_BYTES = 10 * 1024 * 1024
-MAX_ITEMS = 120
+LARGEST = 2 * 1024 * 1024  # bytes of a work, or of a comment, with all that is said of it. This is the only limit there is
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS things (
+    id TEXT PRIMARY KEY, work TEXT, account TEXT NOT NULL, time REAL NOT NULL,
+    content TEXT  -- NULL once it was removed
+);
+CREATE TABLE IF NOT EXISTS happened (number INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, thing TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS showcase (name TEXT NOT NULL);  -- which one the numbers are of
+"""
 
 
 def _kind_for_mime(mime: str, filename: str) -> str:
@@ -46,159 +60,141 @@ def _safe_filename(name: str, default: str = "piece.md") -> str:
     return clean[:120]
 
 
-class Showcase:
-    """Passive exhibition shelf under `<identity>/showcase/`."""
+def mime_of(filename: str) -> str:
+    low = filename.lower()
+    if low.endswith((".md", ".markdown")):
+        return "text/markdown"
+    if low.endswith(".svg"):
+        return "image/svg+xml"
+    return mimetypes.guess_type(filename)[0] or "text/plain"
 
-    def __init__(self, identity, *, clock=time.time):
-        self.identity = identity
-        self.root = identity.directory / "showcase"
-        self.items_dir = self.root / "items"
-        self.index_path = self.root / "index.json"
-        self.clock = clock
-        self._lock = threading.RLock()
 
-    def _load(self) -> list[dict[str, Any]]:
-        rows = read(self.index_path, [])
-        return [r for r in rows if isinstance(r, dict) and r.get("id")] if isinstance(rows, list) else []
+def body_from(data: bytes, filename: str) -> str | bytes:
+    """What a file holds, as text if its name says that it is one."""
+    mime = mime_of(filename)
+    is_text = _kind_for_mime(mime, filename) in ("markdown", "html", "text") or mime == "image/svg+xml"
+    return data.decode("utf-8", errors="replace") if is_text else data
 
-    def _save(self, rows: list[dict[str, Any]]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        save(self.index_path, rows[-MAX_ITEMS:])
 
-    def list(self) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._load()
-        rows.sort(key=lambda r: -float(r.get("updated") or r.get("created") or 0.0))
-        return [dict(r) for r in rows]
-
-    def publish(
-        self,
-        *,
-        title: str,
-        summary: str = "",
-        content: str | bytes | None = None,
-        path: str | Path | None = None,
-        name: str | None = None,
-        item_id: str | None = None,
-        tags: list[str] | None = None,
-    ) -> dict[str, Any]:
-        clean_title = " ".join(str(title or "").split()).strip()[:160]
-        if not clean_title:
-            raise ValueError("showcase item needs a title")
-        clean_summary = " ".join(str(summary or "").split()).strip()[:400]
-
-        blob: bytes | None = None
-        filename = ""
-        if path is not None and str(path).strip():
-            src = Path(str(path)).expanduser()
-            if not src.is_absolute():
-                src = self.identity.workspace_dir() / src
-            src = src.resolve()
-            if not src.is_file():
-                raise ValueError(f"showcase source file not found: {src}")
-            if src.stat().st_size > MAX_ITEM_BYTES:
-                raise ValueError("showcase file exceeds 10 MB limit")
-            blob = src.read_bytes()
-            filename = _safe_filename(name or src.name)
-        elif content is not None:
-            blob = content if isinstance(content, bytes) else str(content).encode("utf-8")
-            if len(blob) > MAX_ITEM_BYTES:
-                raise ValueError("showcase content exceeds 10 MB limit")
-            filename = _safe_filename(name or f"{clean_title[:40]}.md")
+def work_of(given: dict[str, Any], folder: Path, *, objects: bool = False) -> dict[str, Any]:
+    """The content of a work from what a frontend or the tool of the model gives: `title`, and `content` or the `path` of a file,
+    relative to `folder`; also `summary`, `name` and `tags`. A file that is too large is not read. With `objects` it is then the
+    object at the top level of the world that is that file."""
+    title = " ".join(str(given.get("title") or "").split())[:160]
+    if not title:
+        raise ValueError("showcase item needs a title")
+    path, content, name = given.get("path"), given.get("content"), given.get("name")
+    work: dict[str, Any]
+    if path is not None and str(path).strip():
+        file = Path(str(path)).expanduser()
+        file = (file if file.is_absolute() else folder / file).resolve()
+        if not file.is_file():
+            raise ValueError(f"showcase source file not found: {file}")
+        filename = _safe_filename(name or file.name)
+        if (size := file.stat().st_size) <= LARGEST:
+            work = {"body": body_from(file.read_bytes(), filename)}
+        elif objects and file.is_relative_to(folder.resolve()):
+            work = {"object": "/" + file.relative_to(folder.resolve()).as_posix()}
         else:
-            raise ValueError("showcase publish needs either content or a workspace file path")
+            raise ValueError(_too_large(size))
+    elif content is not None:
+        filename = _safe_filename(name or f"{title[:40]}.md")
+        work = {"body": content if isinstance(content, (str, bytes)) else str(content)}
+    else:
+        raise ValueError("showcase publish needs either content or a workspace file path")
+    work |= {"title": title, "kind": _kind_for_mime(mime_of(filename), filename), "name": filename}
+    if summary := " ".join(str(given.get("summary") or "").split())[:400]:
+        work["summary"] = summary
+    tags = given.get("tags") if isinstance(given.get("tags"), list) else []
+    if tags := [str(tag).strip()[:32] for tag in tags if str(tag).strip()][:8]:
+        work["tags"] = tags
+    return work
 
-        guessed, _ = mimetypes.guess_type(filename)
-        if filename.lower().endswith(".md"):
-            mime = "text/markdown"
-        elif filename.lower().endswith(".svg"):
-            mime = "image/svg+xml"
-        else:
-            mime = guessed or "text/plain"
-        kind = _kind_for_mime(mime, filename)
-        preview = ""
-        if kind in ("markdown", "text"):
-            preview = " ".join(blob.decode("utf-8", errors="replace").split())[:220]
 
-        now_ts = self.clock()
-        with self._lock:
-            self.items_dir.mkdir(parents=True, exist_ok=True)
-            rows = self._load()
-            existing = next((r for r in rows if item_id and r.get("id") == item_id), None)
-            sid = existing["id"] if existing else ("s" + uuid.uuid4().hex[:10])
-            stored_file = f"{sid}-{filename}"
-            dest = self.items_dir / stored_file
-            if existing and existing.get("file") and existing["file"] != stored_file:
-                old = self.items_dir / str(existing["file"])
-                if old.is_file():
-                    try:
-                        old.unlink()
-                    except OSError:
-                        pass
-            dest.write_bytes(blob)
-            clean_tags = [str(t).strip()[:32] for t in (tags or ()) if str(t).strip()][:8]
-            row = {
-                "id": sid,
-                "title": clean_title,
-                "summary": clean_summary,
-                "name": filename,
-                "file": stored_file,
-                "mime": mime,
-                "kind": kind,
-                "size": len(blob),
-                "preview": preview,
-                "tags": clean_tags,
-                "created": float(existing["created"]) if existing else now_ts,
-                "updated": now_ts,
-            }
-            rows = [r for r in rows if r.get("id") != sid]
-            rows.append(row)
-            self._save(rows)
-            return dict(row)
+def _too_large(size: int) -> str:
+    return f"it has {size} bytes, and a work or a comment has at most {LARGEST}"
 
-    def read_item(self, item_id: str) -> dict[str, Any]:
-        target = str(item_id or "").strip()
-        with self._lock:
-            rows = self._load()
-            row = next((r for r in rows if r.get("id") == target), None)
-        if row is None:
-            raise ValueError(f"no showcase item {target!r}")
-        file_path = self.items_dir / str(row["file"])
-        if not file_path.is_file():
-            raise ValueError(f"showcase file missing for {target!r}")
-        out = dict(row)
-        if row.get("kind") in ("markdown", "html", "text") or row.get("mime") == "image/svg+xml":
-            out["content"] = file_path.read_text(encoding="utf-8", errors="replace")
-        else:
-            import base64
 
-            out["content_b64"] = base64.b64encode(file_path.read_bytes()).decode("ascii")
-        return out
+def _size(value: Any) -> int:
+    if isinstance(value, (str, bytes)):
+        return len(value if isinstance(value, bytes) else value.encode("utf-8", errors="replace"))
+    if isinstance(value, dict):
+        value = list(value.values())
+    return sum(map(_size, value)) if isinstance(value, list) else 0
 
-    def file_path(self, item_id: str) -> tuple[dict[str, Any], Path]:
-        target = str(item_id or "").strip()
-        with self._lock:
-            row = next((r for r in self._load() if r.get("id") == target), None)
-        if row is None:
-            raise ValueError(f"no showcase item {target!r}")
-        path = self.items_dir / str(row["file"])
-        if not path.is_file():
-            raise ValueError(f"showcase file missing for {target!r}")
-        return dict(row), path
 
-    def remove(self, item_id: str) -> dict[str, Any]:
-        target = str(item_id or "").strip()
-        with self._lock:
-            rows = self._load()
-            found = next((r for r in rows if r.get("id") == target), None)
-            if found is None:
-                raise ValueError(f"no showcase item {target!r}")
-            kept = [r for r in rows if r.get("id") != target]
-            self._save(kept)
-            file_path = self.items_dir / str(found.get("file") or "")
-            if file_path.is_file():
-                try:
-                    file_path.unlink()
-                except OSError:
-                    pass
-            return {"removed": target}
+class SharedShowcase:
+    """In a file in `folder`, which is there from the first use on. What cannot be done raises a `ValueError` that says why."""
+
+    def __init__(self, folder: Path) -> None:
+        self._file = Path(folder) / "showcase.db"
+        self._lock = threading.Lock()
+
+    def _open(self) -> sqlite3.Connection:
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self._file)
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'showcase'").fetchone() is None:
+                db.executescript(_SCHEMA)
+                db.execute("INSERT INTO showcase VALUES (?)", (uuid.uuid4().hex,))
+                db.commit()
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    def name(self) -> str:
+        with self._lock, closing(self._open()) as db:
+            return db.execute("SELECT name FROM showcase").fetchone()[0]
+
+    def _keep(self, kind: str, id: str, work: str | None, account: str, content: dict[str, Any]) -> None:
+        if (size := _size(content)) > LARGEST:
+            raise ValueError(_too_large(size))
+        text = outgoing_text(content)
+        with self._lock, closing(self._open()) as db, db:
+            known = db.execute("SELECT account, content FROM things WHERE id = ?", (id,)).fetchone()
+            if known is not None and known[0] != account:
+                raise ValueError("another participant published it")
+            if known is not None and known[1] is None:
+                raise ValueError("it was removed")
+            if work is not None and db.execute("SELECT 1 FROM things WHERE id = ? AND work IS NULL AND content IS NOT NULL", (work,)).fetchone() is None:
+                raise ValueError("there is no such work")
+            if known is not None and known[1] == text:  # it was handed in before
+                return
+            db.execute("INSERT INTO things VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET content = excluded.content",
+                       (id, work, account, time.time(), text))
+            db.execute("INSERT INTO happened (kind, thing) VALUES (?, ?)", (kind, id))
+
+    def publish(self, account: str, id: str, content: dict[str, Any]) -> None:
+        """The participant published a work with this id, or another content for it."""
+        self._keep(WORK, id, None, account, content)
+
+    def comment(self, account: str, id: str, work: str, text: str) -> None:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("a comment needs a text")
+        self._keep(COMMENT, id, work, account, {"text": text})
+
+    def remove(self, account: str, id: str) -> None:
+        """Remove a work with the comments on it. One that is not there is removed already."""
+        with self._lock, closing(self._open()) as db, db:
+            known = db.execute("SELECT account, content FROM things WHERE id = ? AND work IS NULL", (id,)).fetchone()
+            if known is None or known[1] is None:
+                return
+            if known[0] != account:
+                raise ValueError("only who published a work can remove it")
+            db.execute("UPDATE things SET content = NULL WHERE id = ?1 OR work = ?1", (id,))
+            db.execute("INSERT INTO happened (kind, thing) VALUES (?, ?)", (REMOVE, id))
+
+    def thing(self, id: str) -> dict[str, Any] | None:
+        """A work or a comment: the `account` it is from, the `work` a comment is on, and its `content`; None if there is none any more."""
+        with self._lock, closing(self._open()) as db:
+            row = db.execute("SELECT account, work, content FROM things WHERE id = ?", (id,)).fetchone()
+        if row is None or row[2] is None:
+            return None
+        return {"account": row[0], "work": row[1], "content": outgoing_value(row[2])}
+
+    def after(self, number: int) -> list[tuple[int, str, str, str]]:
+        """What happened after this number: its own number, the kind, the id of the work or the comment, and the account it is from."""
+        with self._lock, closing(self._open()) as db:
+            return db.execute("SELECT number, kind, thing, account FROM happened JOIN things ON id = thing WHERE number > ? ORDER BY number",
+                              (number,)).fetchall()

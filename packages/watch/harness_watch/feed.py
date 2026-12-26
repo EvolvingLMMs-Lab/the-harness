@@ -3,8 +3,7 @@
 A source (overleaf.py, huggingface.py, wandb.py) knows one service: how to sign in the way its own
 tool does, and what is new there since the last poll. This module makes it a channel of an agent
 identity: it polls, keeps what it has told in the account's file (`seen`), emits each new thing as
-an event in its own chat, says whether it should wake the model by the account's `wake` policy,
-and tells `<namespace>.online` when the service answers or stops answering.
+an event that says what it is of (`in`), and tells `<namespace>.online` when the service answers or stops answering.
 
 What a source sees the first time (a project, a repository, a run) is its starting point: it is
 recorded and never told, so connecting an account does not replay the past.
@@ -19,7 +18,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 from typing import Any, Protocol
 
 from agent_space.space import Refused, Space, SqliteStore
@@ -40,15 +38,13 @@ class WatchError(Exception):
 
 @dataclass
 class Item:
-    """One new thing. `key` makes it unique, `chat` is where it is told, `text` the line the agent
-    reads; `important` is what the source's narrower wake policy wakes for."""
+    """One new thing. `key` makes it unique, `text` is the line the agent reads, and `within` what it is of,
+    from the outermost: `{"kind", "id", "name"}` of each, the kinds as the channel declares them."""
 
     key: str
-    chat: str
-    group: str
+    within: list[dict[str, str]]
     text: str
     data: dict[str, Any] = field(default_factory=dict)
-    important: bool = True
 
 
 class Source(Protocol):
@@ -57,21 +53,11 @@ class Source(Protocol):
     event_line: str
     item_line: str
     login_text: str         # how to sign in, said by <namespace>.login while it is not
-    wakes: tuple[str, ...]  # the account's wake policies: "all", "off" and at most one narrower one
     poll: float
     problem: str | None     # set by take() when some of what it watches failed but the poll went on
 
     def take(self, seen: dict[str, Any]) -> list[Item]:
         """One poll, blocking: what is new since `seen`, which it updates; WatchError if it fails."""
-
-
-def chat_of(prefix: str, name: str) -> str:
-    """A chat named after a project or repository: the life names a place's chat after it, and such
-    names take letters, digits, _ and - only, 64 at most."""
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "unnamed"
-    if len(slug) > 40:
-        slug = f"{slug[:32]}-{hashlib.sha1(name.encode()).hexdigest()[:7]}"
-    return f"{prefix}:{slug}"
 
 
 def message_id(namespace: str, key: str) -> str:
@@ -107,16 +93,14 @@ class Settings:
 
 
 class WatchSpace:
-    def __init__(self, source: Source, *, settings: Settings, wake: str | None = None, poll: float | None = None,
+    def __init__(self, source: Source, *, settings: Settings, poll: float | None = None,
                  data: Path | None = None, owner_identity: str | None = None):
-        wake = wake or source.wakes[0]
-        if wake not in source.wakes:
-            raise ValueError(f"wake is one of {source.wakes}, not {wake!r}")
-        self.source, self.settings, self.wake = source, settings, wake
+        self.source, self.settings = source, settings
         self.poll = source.poll if poll is None else poll
         self.owner_identity = owner_identity
         self.online = False
         self.reason: str | None = None
+        self.refused = False  # it is not signed in: that is no cut
         self.things: dict[str, dict[str, Any]] = {}
         self.order: deque[str] = deque(maxlen=RECENT * 10)
         self._closing = False
@@ -162,7 +146,7 @@ class WatchSpace:
 
     def _observe(self, ctx):
         account = {"id": "account", "type": f"{self.source.namespace}.account", "online": self.online,
-                   **({"reason": self.reason} if self.reason else {}), "confirmed": now()}
+                   **({"login": False} if self.refused else {}), **({"reason": self.reason} if self.reason else {}), "confirmed": now()}
         recent = [self.things[t] for t in list(self.order)[-RECENT:] if t in self.things]
         out: dict[str, Any] = {"structure": {"things": [account, *recent]}, "confirmed": account["confirmed"]}
         if "text" in ctx.forms:
@@ -177,10 +161,10 @@ class WatchSpace:
 
     # -- Polling --------------------------------------------------------------------------
 
-    def _set_online(self, online: bool, reason: str | None = None) -> None:
-        if online != self.online or reason != self.reason:
-            self.online, self.reason = online, reason
-            self.space.emit(f"{self.source.namespace}.online", {"online": online, **({"reason": reason} if reason else {})},
+    def _set_online(self, online: bool, reason: str | None = None, refused: bool = False) -> None:
+        if (online, reason, refused) != (self.online, self.reason, self.refused):
+            self.online, self.reason, self.refused = online, reason, refused
+            self.space.emit(f"{self.source.namespace}.online", {"online": online, **({"login": False} if refused else {}), **({"reason": reason} if reason else {})},
                             things=["account"], source="outside")
 
     def _take(self) -> list[Item]:
@@ -190,16 +174,14 @@ class WatchSpace:
 
     def _record(self, item: Item) -> None:
         ns = self.source.namespace
-        thing = {"id": message_id(ns, item.key), "type": f"{ns}.item", "chat": item.chat, "text": item.text,
+        thing = {"id": message_id(ns, item.key), "type": f"{ns}.item", "text": item.text,
                  **item.data, "time": now()}
         self.things[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.things) > self.order.maxlen:
             self.things.pop(next(iter(self.things)))
-        addressed = self.wake == "all" or (self.wake != "off" and item.important)
         self.space.emit(self.source.event,
-                        {**item.data, "chat": item.chat, "text": item.text, "message": thing["id"],
-                         "group_name": item.group, "addressed": addressed, "named": False, "owner": False},
+                        {**item.data, "in": item.within, "text": item.text, "message": thing["id"]},
                         things=[thing["id"]], source="outside")
 
     async def poll_once(self) -> bool:
@@ -207,7 +189,7 @@ class WatchSpace:
         try:
             items = await asyncio.to_thread(self._take)
         except WatchError as error:
-            self._set_online(False, f"{error.code}: {error}")
+            self._set_online(False, f"{error.code}: {error}", error.code == "watch.missing")
             return False
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             self._set_online(False, f"{type(error).__name__}: {error}")
@@ -241,7 +223,6 @@ def serve_main(make_source, prog: str, description: str, argv=None, extra=None) 
     import argparse  # noqa: PLC0415
 
     parser = argparse.ArgumentParser(prog=prog, description=description)
-    parser.add_argument("--wake", help="which events are addressed to the agent")
     parser.add_argument("--poll", type=float, help="seconds between polls")
     parser.add_argument("--config", help="the account's settings and what it has told (JSON)")
     parser.add_argument("--data", help="a folder for the record (in memory without)")
@@ -254,7 +235,7 @@ def serve_main(make_source, prog: str, description: str, argv=None, extra=None) 
     if data:
         data.mkdir(parents=True, exist_ok=True)
     settings = Settings(Path(args.config) if args.config else None)
-    space = WatchSpace(make_source(args, settings), settings=settings, wake=args.wake, poll=args.poll, data=data,
+    space = WatchSpace(make_source(args, settings), settings=settings, poll=args.poll, data=data,
                        owner_identity=args.owner)
 
     def ready(address):

@@ -14,6 +14,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import harness  # noqa: F401 - first, as in every module that python_launch starts (harness/interpreter.py)
+
 # Node: start the server, print its endpoint, close it when stdin ends.
 SERVER = r"""
 const { chromium } = require(process.argv[1]);

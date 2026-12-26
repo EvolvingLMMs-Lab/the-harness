@@ -189,9 +189,9 @@ class CommandTests(unittest.TestCase):
     def test_run_leaves_a_running_host_alone(self):
         with mock.patch("harness.host.read_address", return_value={"url": "x", "token": "y"}), \
                 mock.patch("harness.host._reachable", return_value=object()), \
-                mock.patch.object(login.subprocess, "Popen") as popen:
+                mock.patch.object(login.ProcessTree, "start") as start:
             self.assertEqual(login.run(), 0)
-        popen.assert_not_called()
+        start.assert_not_called()
 
 
 class FakeHost:
@@ -231,7 +231,9 @@ class ShellAnswerTests(unittest.TestCase):
         return code, out.getvalue()
 
     def run_host(self, child):
-        with mock.patch.object(login.subprocess, "Popen", return_value=child):
+        tree = mock.Mock()
+        tree.terminate.side_effect = lambda *, force: child.terminate() if force else None
+        with mock.patch.object(login.ProcessTree, "start", return_value=(child, tree)):
             return self.said(["run"])
 
     def test_page_prints_the_page(self):

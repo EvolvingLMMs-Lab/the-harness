@@ -295,7 +295,7 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                 {"chat": "chat-1", "title": "Trip notes", "updated": 9.0},
                 {"chat": "chat-2", "title": "Trip budget", "updated": 7.0}]
         host = SimpleNamespace(get=lambda path: {"chats": rows})
-        for flags, opened in ((["-c"], "chat-1"), (["-r", "chat-2"], "chat-2"), (["--resume", "budget"], "chat-2"),
+        for flags, opened in ((["-c"], None), (["-r", "chat-2"], "chat-2"), (["--resume", "budget"], "chat-2"),
                               (["-r", "Main conversation", "and a first message"], "main")):
             with self.subTest(flags=flags), patch("sys.stdin.isatty", return_value=True), \
                     patch("sys.stdout.isatty", return_value=True), patch("harness.cli._ready_model", return_value=None), \

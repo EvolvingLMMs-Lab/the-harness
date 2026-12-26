@@ -124,7 +124,7 @@ class SourcesTests(Fresh):
             return {"signed_in": True, "method": method} if method else [
                 {"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]
 
-        hooks = {"conversation_runner": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
+        hooks = {"complete_with_tool": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
                  "agent_sign_in": sign_in}
         with mock.patch("shutil.which", return_value=None), mock.patch("harness.extensions.require"), \
                 mock.patch("harness.extensions.first", side_effect=hooks.get):
@@ -167,6 +167,16 @@ class SourcesTests(Fresh):
         with mock.patch("harness.onboarding._agent_names", return_value={"acp:opencode": "OpenCode"}):
             chosen = onboarding.chosen(self.directory)
         self.assertEqual((chosen["name"], chosen["model_name"]), ("OpenCode", "Default"))
+
+    def test_the_model_list_looks_the_agents_up_once_and_only_for_one_it_does_not_know(self):
+        rows = [{"provider": "acp:opencode", "model": name} for name in ("default", "a", "b")]
+        with mock.patch("harness.onboarding._agent_names", return_value={"acp:opencode": "OpenCode"}) as listed:
+            named = onboarding.named(rows)
+            self.assertEqual([(row["source"], row["model_name"]) for row in named],
+                             [("OpenCode", "Default"), ("OpenCode", "a"), ("OpenCode", "b")])
+            self.assertEqual(listed.call_count, 1)
+            onboarding.named([{"provider": "acp:claude-acp", "model": "a"}, {"provider": "openrouter", "model": "b"}])
+            self.assertEqual(listed.call_count, 1)
 
 
 class TryAndKeepTests(Fresh):
@@ -291,45 +301,8 @@ class TryAndKeepTests(Fresh):
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):
         agent = SimpleNamespace(plan=True, prices=None, base_url=None, model="default")
-        self.assertFalse(spending.priced(agent))
         self.assertEqual(spending.cost(agent, {"cost_usd": 0.05}),
                          {"cost_usd": 0.0, "priced": False, "basis": "plan", "plan_usd": 0.05})
-
-
-class FirstRunPreferencesTests(Fresh):
-    def test_preferences_step_saves_explicit_user_choices(self):
-        from harness.tui import first
-
-        if "agent" not in settings.SCHEMA:
-            self.skipTest("agent package not active")
-        answers = iter(["5", "1.5", "200", "30"])
-        with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
-                mock.patch.object(first, "select", return_value=1), \
-                mock.patch.object(first, "say"):
-            first.preferences_step(self.directory)
-        got = settings.Settings(self.directory).get()["agent"]
-        self.assertEqual(got["daily_budget"], 5.0)
-        self.assertEqual(got["reserve"], 1.5)
-        self.assertEqual(got["daily_calls"], 200)
-        self.assertEqual(got["proactive"], "learn_only")
-        self.assertEqual(got["keep_days"], 30)
-
-    def test_preferences_step_leaves_everything_unlimited_when_skipped(self):
-        from harness.tui import first
-
-        if "agent" not in settings.SCHEMA:
-            self.skipTest("agent package not active")
-        answers = iter(["", "", ""])
-        with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
-                mock.patch.object(first, "select", return_value=0), \
-                mock.patch.object(first, "say"):
-            first.preferences_step(self.directory)
-        got = settings.Settings(self.directory).get()["agent"]
-        self.assertEqual(got["daily_budget"], 0.0)
-        self.assertEqual(got["daily_calls"], 0)
-        self.assertEqual(got["reserve"], 0.0)
-        self.assertEqual(got["proactive"], "off")
-        self.assertEqual(got["keep_days"], 0)
 
 
 class CatalogTransientCredentialsTests(unittest.TestCase):

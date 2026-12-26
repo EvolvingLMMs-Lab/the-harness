@@ -38,6 +38,8 @@ What the app, the terminal chat, and the command line show is the thing and its 
 - No introductory paragraphs on pages or dialogs, no note paragraphs under forms, and no explanatory empty states: an empty list simply says it is empty.
 - State what an action costs or cannot undo in one sentence at confirmation. Errors state what failed and what to do. Fields use placeholders only when the format is not obvious. Keep a one-line setting description only when the name alone does not say what it changes.
 
+Before finishing a change to the desktop interface, follow [.claude/skills/ui-review/SKILL.md](.claude/skills/ui-review/SKILL.md).
+
 ## Cross-frontend consistency (SSOT)
 
 - Settings metadata (`global` vs `identity` scope, page placement, bilingual labels, widget hints, advanced folding) is declared once in `src/harness/settings.py` (and package `settings.toml`) and consumed by the desktop app, terminal chat (`/settings`, `/usage`, `/agent`), and CLI. Do not duplicate page or key registries across frontends.

@@ -8,10 +8,13 @@ import re
 from urllib.parse import parse_qs, urlencode
 
 from agent_space.transport import Connection, connect
+from harness.sdk import space_media as media
 
 TIMEOUT = 10
 MAX_RESPONSE = 8 * 1024 * 1024
-METHODS = {"apps.connections.open", "auth.test", "chat.postMessage", "reactions.add", "conversations.history"}
+METHODS = {"apps.connections.open", "auth.test", "chat.postMessage", "reactions.add", "conversations.history", "conversations.open",
+           "files.getUploadURLExternal", "files.completeUploadExternal"}
+FILES = re.compile(r"https://(?:[a-z0-9-]+\.)*slack(?:-edge|-files)?\.com/")  # where the token is sent for a file
 # ASP connect also accepts process commands and HTTP streams. Accept only Slack's
 # WSS endpoints, including the regional wss-*.slack.com hosts.
 SOCKET_URL = re.compile(r"wss://wss(?:-[a-z0-9]+)*\.slack\.com(?::443)?/link/?\?([A-Za-z0-9._~%+&=:/?,-]+)")
@@ -39,7 +42,7 @@ class SlackAPI:
         token = self._app if method == "apps.connections.open" else self._bot
         path = "/api/" + method
         headers = {"Authorization": "Bearer " + token}
-        if method == "conversations.history":
+        if method in ("conversations.history", "files.getUploadURLExternal"):
             verb, body = "GET", None
             path += "?" + urlencode(fields)
         else:
@@ -76,6 +79,29 @@ class SlackAPI:
                     and self._bot not in code and self._app not in code):
                 raise SlackError(code, uncertain=code in {"internal_error", "fatal_error", "request_timeout"})
         raise SlackError("invalid_response", uncertain=True)
+
+    async def file(self, url: str) -> bytes:
+        """What a file holds that somebody shared."""
+        if not FILES.match(url):
+            raise SlackError("file_not_at_slack")
+        return await media.fetch(url, {"Authorization": "Bearer " + self._bot})
+
+    async def upload(self, url: str, file) -> None:
+        """Put a file where Slack said."""
+        if not FILES.match(url):
+            raise SlackError("upload_not_at_slack")
+
+        def put():
+            from urllib.request import Request, urlopen
+
+            kind, body = media.multipart({}, {"file": file})
+            try:
+                with urlopen(Request(url, data=body, headers={"Content-Type": kind}), timeout=120):
+                    return
+            except (OSError, HTTPException, ValueError):
+                raise SlackError("upload_failed") from None
+
+        await asyncio.to_thread(put)
 
     async def open_socket(self) -> Connection:
         url = (await self.call("apps.connections.open")).get("url")

@@ -33,10 +33,14 @@ class SessionGone(Exception):
 class McpSession:
     """The client side of one MCP session, whatever carries its messages: it starts on
     first use (initialize, then the initialized notification), numbers the requests and
-    turns an error answer into McpError. A transport provides only send()."""
+    turns an error answer into McpError. A transport provides only send(), and calls
+    `notified` for what the server tells of its own accord. What the server asks of the client,
+    such as to have a model write something, is refused: nothing of that is declared."""
 
     def __init__(self):
         self._ready = False
+        self.server = {}  # what the server said of itself: serverInfo, capabilities, instructions
+        self.on_notification = None  # called with the method and the params, from the transport's thread
         self._next_id = 0
         self._lock = threading.Lock()
         self._requests = threading.RLock()
@@ -61,8 +65,8 @@ class McpSession:
 
     def _request(self, method, params):
         if not self._ready and method != "initialize":
-            self._request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                                         "clientInfo": {"name": "the-harness", "version": "1"}})
+            self.server = self._request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                                                       "clientInfo": {"name": "the-harness", "version": "1"}})
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
             self._ready = True
         with self._lock:
@@ -99,8 +103,18 @@ class McpSession:
             return result["structuredContent"]
         return _text(result)
 
+    def notified(self, message):
+        """The server told something without being asked."""
+        if self.on_notification is not None:
+            self.on_notification(message["method"], message.get("params") or {})
+
     def stop(self):
         """End what the session started (nothing, over HTTP)."""
+
+
+def refusal(message):
+    """The answer to whatever a server asks of the client."""
+    return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": "not supported by the-harness"}}
 
 
 class McpClient(McpSession):
@@ -133,9 +147,9 @@ class McpClient(McpSession):
         try:
             with open_url(self.url, message, headers, self.timeout) as response:
                 self.session_id = response.headers.get("Mcp-Session-Id") or self.session_id
-                if "id" not in message:
-                    return None  # a notification: accepted, no answer
-                return _response(response, message["id"])
+                if "id" not in message or "method" not in message:
+                    return None  # a notification, or an answer: accepted, no answer
+                return _response(response, message["id"], self._told)
         except HTTPError as error:
             with error:
                 detail = error.read().decode("utf-8", errors="replace").strip()[:300]
@@ -145,6 +159,13 @@ class McpClient(McpSession):
             if error.code == 401 and self.auth and not renew:
                 return self.send(message, renew=True)
             raise McpError(f"HTTP {error.code} from {self.url}: {detail or error.reason}") from None
+
+    def _told(self, message):
+        """What came in the answer's stream besides the answer: a request of the server, or a notification."""
+        if "id" in message:
+            self.send(refusal(message))
+        else:
+            self.notified(message)
 
 
 
@@ -296,9 +317,9 @@ def _text(result):
                      if isinstance(item, dict) and item.get("type") == "text")
 
 
-def _response(response, request_id):
+def _response(response, request_id, told=lambda message: None):
     """The answer to request `request_id`: the JSON body, or the message of the event
-    stream that answers it."""
+    stream that answers it. `told` is given what else the server says there."""
     if "text/event-stream" in response.headers.get("Content-Type", ""):
         messages = (data for event, data in read_sse(response) if event)
     else:
@@ -309,6 +330,8 @@ def _response(response, request_id):
         except ValueError:
             continue
         for item in reply if isinstance(reply, list) else [reply]:
-            if isinstance(item, dict) and item.get("id") == request_id:
+            if isinstance(item, dict) and "method" in item:
+                told(item)
+            elif isinstance(item, dict) and item.get("id") == request_id:
                 return item
     raise McpError("the server's reply has no answer to the request")

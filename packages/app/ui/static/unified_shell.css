@@ -1,0 +1,513 @@
+:root {
+    --rail-w: 72px;
+}
+
+@media (max-width: 1020px) {
+    :root {
+        --side-width: 204px;
+    }
+}
+
+/* ── Structural Shell SSOT: ONE shared left-col width, sash, and collapse (.app.side-hidden) ── */
+.app[data-unified-page] .pg-side,
+.app[data-unified-page] .msg-side,
+.app[data-unified-page] .pc-left,
+.app[data-unified-page] .cust-nav-col {
+    width: var(--w-side, var(--side-width, 232px));
+    flex: none;
+    background: var(--ar-surface);
+    border-radius: 0;
+    border: 0;
+    margin: 0;
+}
+.app.side-hidden .msg-side,
+.app.side-hidden .pc-left,
+.app.side-hidden .cust-nav-col,
+.app.side-hidden .us-page > .sash[data-sash="side"] {
+    display: none !important;
+}
+.app.side-hidden .us-stage-card,
+.app.side-hidden .pc-main {
+    margin-left: var(--stage-gap, 8px) !important;
+}
+.msg-head-toggle {
+    display: none !important;
+}
+.app.side-hidden .msg-head-toggle {
+    display: inline-grid !important;
+}
+
+/* ── Global Minimal Geometric Rail (.pg-rail) ── */
+.pg-rail {
+    width: var(--rail-w);
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 0 10px;
+    background: var(--ar-surface);
+    border-right: 1px solid var(--line-soft);
+    z-index: 12;
+    user-select: none;
+}
+
+.rail-me {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: var(--r-md);
+    display: grid;
+    place-items: center;
+    position: relative;
+    margin-bottom: 14px;
+    background: var(--ar-raise);
+    border: 1px solid var(--line-card);
+    cursor: pointer;
+    transition: border-color var(--t-pop), transform var(--t-fast);
+}
+.rail-me:hover, .rail-me[aria-expanded="true"] {
+    border-color: var(--ar-fg);
+}
+.rail-me-av {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-md);
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+}
+.rail-me-av svg, .rail-me-av img {
+    width: 34px;
+    height: 34px;
+    display: block;
+    object-fit: cover;
+}
+.rail-me-dot {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--ar-outcome-done);
+    border: 2px solid var(--ar-surface);
+}
+
+.rail-nav {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+}
+.rail-spacer { flex: 1; }
+.rail-foot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    padding-top: 8px;
+}
+
+.rail-btn {
+    width: 36px;
+    height: 34px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: var(--ar-muted);
+    position: relative;
+    cursor: pointer;
+    transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
+}
+.rail-btn.rail-page-btn {
+    width: 66px;
+    height: 46px;
+    gap: 3px;
+    padding: 4px 0;
+}
+.rail-btn:hover, .rail-btn[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--ar-raise) 65%, transparent);
+    color: var(--ar-fg);
+}
+.rail-btn.active {
+    background: var(--ar-raise);
+    color: var(--ar-accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ar-line) 55%, transparent);
+}
+.rail-ic {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 20px;
+    flex: none;
+}
+.rail-btn svg {
+    width: 18px;
+    height: 18px;
+    display: block;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.rail-label {
+    font: 500 var(--fs-11)/1.15 var(--ar-body);
+    white-space: nowrap;
+    color: inherit;
+}
+.rail-btn.active .rail-label { font-weight: 600; }
+
+.rail-badge {
+    position: absolute;
+    top: -4px;
+    right: -7px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3.5px;
+    border-radius: var(--r-pill);
+    background: var(--ar-outcome-failed);
+    color: var(--on-danger);
+    font: 600 var(--fs-11)/15px var(--ar-mono);
+    text-align: center;
+    pointer-events: none;
+}
+.rail-badge.warn {
+    background: var(--ar-outcome-refused);
+    color: var(--ar-bg);
+}
+.rail-dot {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ar-outcome-failed);
+    pointer-events: none;
+}
+
+/* ── Strict Page Isolation & L1-Flat / L2-Radius Law ── */
+.app[data-unified-page]:not([data-unified-page="work"]) .app-body > .pg-side,
+.app[data-unified-page]:not([data-unified-page="work"]) .app-body > .sash[data-sash="side"],
+.app[data-unified-page]:not([data-unified-page="work"]) .app-body > .pg-main {
+    display: none !important;
+}
+.app[data-unified-page]:not([data-unified-page="calendar"]) .pc {
+    display: none !important;
+}
+.app[data-unified-page="calendar"]:not([data-view="settings"]) .pc {
+    display: flex !important;
+    flex: 1;
+    min-width: 0;
+    border-radius: 0;
+    background: var(--ar-surface);
+}
+
+.us-page {
+    display: none;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    background: var(--ar-surface);
+    position: relative;
+    overflow: hidden;
+    border-radius: 0;
+}
+.app[data-unified-page="messages"]:not([data-view="settings"]) .us-page[data-page="messages"],
+.app[data-unified-page="customize"]:not([data-view="settings"]) .us-page[data-page="customize"],
+.app[data-unified-page="moments"]:not([data-view="settings"]) .us-page[data-page="moments"] {
+    display: flex;
+}
+
+/* Layer 2 Rounded Stage Card (Messages & Customize) */
+.us-stage-card {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--stage-radius);
+    border: 1px solid var(--line-card);
+    background: var(--ar-bg);
+    margin: var(--stage-gap, 8px) var(--stage-gap, 8px) var(--stage-gap, 8px) 0;
+    overflow: hidden;
+}
+
+/* ── Page 2: Workspace. Its bar lies on the L1 plane; the conversation and the side panel are each one L2 frame (app.css .pg-canvas, .pg-panel-stage) ── */
+.app[data-unified-page="work"]:not(.side-hidden) .pg-side {
+    display: flex;
+    flex-direction: column;
+    padding: 7px 8px 10px;
+}
+.app[data-unified-page="work"] .pg-side .pg-top { margin-bottom: 7px; }
+
+/* ── Shared Bottom-Docked AgentPicker Slot & Popover (.us-agent-picker / .us-agent-menu) ── */
+.ws-agent-slot,
+.pc-agent-slot,
+.cust-agent-slot {
+    width: 100%;
+    flex: none;
+    margin-top: auto;
+    padding-top: 6px;
+    border-top: 1px solid var(--line-soft);
+}
+.us-agent-picker {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    height: 44px;
+    padding: 6px 8px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--line-card);
+    background: var(--ar-bg);
+    color: var(--ar-fg);
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+    transition: border-color var(--t-fast), background var(--t-fast);
+}
+.us-agent-picker:hover,
+.us-agent-picker[aria-expanded="true"] {
+    border-color: var(--ar-accent);
+    background: color-mix(in srgb, var(--ar-raise) 55%, var(--ar-bg));
+}
+.us-agent-picker[aria-expanded="true"] .us-ap-chev svg {
+    transform: rotate(180deg);
+}
+.us-ap-chev {
+    color: var(--ar-muted);
+    display: inline-flex;
+    margin-left: auto;
+    flex: none;
+}
+.us-ap-chev svg { transition: transform var(--t-fast) var(--ease); }
+.us-ap-av {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--face-r);
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: var(--ar-surface);
+}
+.us-ap-av svg, .us-ap-av img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+}
+.us-ap-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-md);
+    flex: none;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--ar-accent) 16%, var(--ar-surface));
+    border: 1px solid color-mix(in srgb, var(--ar-accent) 36%, var(--ar-line));
+    color: var(--ar-fg);
+    font: 600 var(--fs-13)/1 var(--ar-display);
+}
+.us-ap-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+.us-ap-name {
+    font: 600 var(--fs-13)/1.25 var(--ar-display);
+    color: var(--ar-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.us-ap-sub {
+    font: 400 var(--fs-12)/1.25 var(--ar-body);
+    color: var(--ar-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.us-agent-menu {
+    position: fixed;
+    z-index: var(--z-popover, 60);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.us-agent-search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line-soft);
+    color: var(--ar-muted);
+}
+.us-agent-search {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--ar-fg);
+    font: 400 var(--fs-13)/1.2 var(--ar-body);
+}
+.us-agent-list {
+    max-height: min(300px, 46vh);
+    overflow-y: auto;
+    padding: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.us-agent-opt {
+    width: 100%;
+    border: 0;
+    border-radius: var(--r-sm);
+    padding: 6px 8px;
+    background: transparent;
+    color: var(--ar-fg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    cursor: pointer;
+}
+.us-agent-opt .us-ap-av,
+.us-agent-opt .us-ap-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--face-r);
+    font-size: var(--fs-11);
+}
+.us-agent-opt:hover { background: color-mix(in srgb, var(--ar-raise) 70%, transparent); }
+.us-agent-opt.on { background: var(--ar-raise); }
+.us-agent-check { color: var(--ar-accent); margin-left: auto; display: inline-flex; }
+.us-agent-sep { height: 1px; margin: 4px 6px; background: color-mix(in srgb, var(--ar-line) 45%, transparent); }
+.us-agent-empty { padding: 14px 8px; text-align: center; color: var(--ar-dim); font-size: var(--fs-13); }
+.us-agent-foot {
+    padding: 6px;
+    border-top: 1px solid var(--line-soft);
+}
+.us-agent-create {
+    width: 100%;
+    border: 0;
+    border-radius: var(--r-sm);
+    height: 44px;
+    padding: 6px 8px;
+    background: transparent;
+    color: var(--ar-fg);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font: 500 var(--fs-13)/1.2 var(--ar-body);
+    cursor: pointer;
+}
+.us-agent-create:hover { background: var(--ar-raise); }
+/* ── Page 4: Customize (Flat L1 Nav Col -> L2 Rounded Stage) ── */
+.cust-nav-col {
+    display: flex;
+    flex-direction: column;
+    padding: 10px 8px;
+    gap: 8px;
+}
+.cust-nav-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 4px;
+}
+.cust-nav-title { font: 600 var(--fs-14)/1.2 var(--ar-display); color: var(--ar-fg); }
+.cust-nav-list { display: flex; flex-direction: column; gap: 2px; }
+.cust-nav-btn {
+    width: 100%;
+    border: 0;
+    border-radius: var(--r-sm);
+    padding: 8px 10px;
+    background: transparent;
+    color: var(--ar-muted);
+    font: 500 var(--fs-13)/1.25 var(--ar-body);
+    text-align: left;
+    cursor: pointer;
+}
+.cust-nav-btn:hover { background: color-mix(in srgb, var(--ar-raise) 60%, transparent); color: var(--ar-fg); }
+.cust-nav-btn.active { background: var(--ar-raise); color: var(--ar-fg); font-weight: 600; }
+
+.app[data-unified-page] .pg-settings { left: var(--rail-w); }
+.app[data-unified-page] .pg-side .pg-foot { display: contents; }
+.app[data-unified-page] :is(.pc-main,.cust-stage .cu-body) {
+    border: 0;
+    border-radius: 0;
+    margin: 0;
+}
+.app[data-unified-page] .pc-main { background: var(--ar-surface); margin-left:0 !important; }
+.app[data-unified-page] .pc-left { display:flex; padding:10px 8px; min-height:0; }
+.app[data-unified-page] .pc-left .pc-agent-slot { position:sticky; bottom:0; background:var(--ar-surface); }
+.app[data-unified-page] .pc > .cu-head,
+.app.side-hidden .pc-main > .sash[data-sash="side"],
+.cust-restore { display: none; }
+.app.side-hidden .cust-stage:not(:is([data-tab="tree"],[data-tab="memory"])) .cust-restore { display:flex; padding:4px 8px; }
+.app[data-unified-page] .pc-content {
+    margin: var(--stage-gap, 8px) var(--stage-gap, 8px) var(--stage-gap, 8px) 0;
+    border-radius: var(--stage-radius);
+    border: 1px solid var(--line-card);
+    background: var(--ar-bg);
+}
+.app.side-hidden .pc-content { margin-left:var(--stage-gap, 8px); }
+.app[data-unified-page] .pc-head { padding:0 10px; flex-wrap:nowrap; }
+.cust-content { flex:1; min-height:0; overflow:auto; display:flex; flex-direction: column; }
+.cust-nav-btn { display:flex; align-items:center; gap:10px; }
+.cust-nav-list { overflow:auto; min-height:0; }
+.rail-me-av { color:var(--ar-fg); font:600 var(--fs-14) var(--ar-body); }
+.rail-me[data-status="focus"] .rail-me-dot { background:var(--ar-accent); }
+.rail-me[data-status="away"] .rail-me-dot { background:var(--ar-dim); }
+.us-agent-opt:focus-visible { outline:2px solid var(--ar-accent); outline-offset:-2px; }
+
+@media (max-width:699px) {
+    .app[data-unified-page] :is(.cust-nav-col,.pc-left,.pg-side,.msg-side) {
+        position:absolute;
+        inset:0 auto 0 var(--rail-w);
+        width:min(280px, calc(100vw - var(--rail-w) - 16px));
+        box-shadow:10px 0 24px #0002;
+        z-index:18;
+    }
+    .app[data-unified-page]:not(.side-open) :is(.cust-nav-col,.pc-left,.pg-side,.msg-side) { display:none !important; }
+    .app[data-unified-page].side-open :is(.cust-nav-col,.pc-left,.pg-side,.msg-side) { display:flex !important; }
+    .app[data-unified-page] .cust-stage:not(:is([data-tab="tree"],[data-tab="memory"])) .cust-restore { display:flex; padding:2px 4px; }
+    .app[data-unified-page] .msg-head-toggle { display:inline-grid !important; }
+    .app[data-unified-page] :is(.us-stage-card,.pc-content,.pg-canvas,.pg-panel-stage) { margin:4px; }
+    .app[data-unified-page] .pc-head { gap:2px; padding:0 4px; }
+    .app[data-unified-page] .pc-head h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    .app[data-unified-page] .pc-find:not(:focus) { width:24px; min-width:0; }
+}
+
+/* Keep every canvas action reachable when the workspace sash narrows the stage. */
+.cust-stage { container-type:inline-size; }
+
+/* A partner's settings page, drawn on the Customize stage with the stage's own edge. */
+.cust-stage > .pg-settings.embedded { position: static; flex: 1; min-height: 0; background: none; animation: none; }
+.cust-stage > .pg-settings.embedded > :is(nav, .sash) { display: none; }
+.cust-stage > .pg-settings.embedded > .pane { margin: 0; border: 0; border-radius: 0; }
+.cust-stage:has(> .pg-settings.embedded.open) > .cust-content { display: none; }
+.cust-nav-list hr { width: calc(100% - 20px); margin: 6px 10px; border: 0; border-top: 1px solid var(--line-soft); flex: none; }
+.cust-nav-btn { flex: none; height: var(--nav-item-h, 32px); padding-block: 0; }
+/* While Settings is over the page, More holds the mark. */
+.app.settings-over .rail-page-btn.active { background: none; box-shadow: none; color: var(--ar-muted); }
+.app.settings-over .rail-more { background: var(--ar-raise); color: var(--ar-accent); }
+
+/* The page before its scripts run: the shell's own outline, replaced in place by the shell. */
+.boot { position: fixed; inset: 0; display: flex; background: var(--ar-surface); }
+.boot > i:first-child { width: var(--rail-w); border-right: 1px solid var(--line-soft); }
+.boot > i:nth-child(2) { width: var(--side-width); }
+.boot > i:last-child { flex: 1; margin: var(--stage-gap) var(--stage-gap) var(--stage-gap) 0; background: var(--ar-bg); border: 1px solid var(--line-card); border-radius: var(--stage-radius); }

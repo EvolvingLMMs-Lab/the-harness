@@ -5,7 +5,7 @@ import { tt } from './i18n.js'
 import { prefs } from './prefs.js'
 
 export const PARTS = {
-    side: { axis: 'x', base: 232, min: 180, max: 440, grows: 1, of: '.pg-settings.open nav, .pg-side', zh: '侧边栏', en: 'the sidebar' },
+    side: { axis: 'x', base: 232, min: 180, max: 440, grows: 1, of: '.pg-settings.open nav, .pg-side, .msg-side, .cust-nav-col, .pc-left', zh: '侧边栏', en: 'the sidebar' },
     panel: { axis: 'x', base: 540, min: 360, max: 1100, grows: -1, of: '.pg-panel', zh: '右侧边栏', en: 'the right side panel' },
     terminal: { axis: 'y', base: 240, min: 140, max: 620, grows: -1, of: '.pg-term-drawer', zh: '终端高度', en: 'the terminal height' },
     calendar: { axis: 'x', base: 204, min: 170, max: 440, grows: 1, of: '.pc-left', zh: '日历左栏', en: "the calendar's left column" },
@@ -73,7 +73,7 @@ export function limit(part, sashEl = null) {
     const others = part === 'side' ? (inSettings ? 0 : rect('.pg-panel')) : part === 'panel' ? rect('.pg-side') : 0
     const all = (inSettings || part === 'calendar' || part === 'custom') && node && node.parentElement
         ? node.parentElement.getBoundingClientRect().width
-        : innerWidth
+        : innerWidth - (part === 'side' || part === 'panel' ? rect('.pg-rail') : 0)
     const room = part === 'custom' ? Math.min(ROOM_X, Math.floor(all * 0.4)) : ROOM_X
     return Math.max(p.min, Math.min(p.max, Math.floor(all - others - room)))
 }

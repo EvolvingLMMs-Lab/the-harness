@@ -7,5 +7,3 @@ export const identity = true
 export async function draw(ctx) {
     return drawChannelsPage(ctx)
 }
-
-export function actions() {}

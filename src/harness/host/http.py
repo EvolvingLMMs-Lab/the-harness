@@ -227,6 +227,8 @@ class Server(OwnPort, ThreadingHTTPServer):
     `token` (a new random one by default)."""
 
     daemon_threads = True
+    # A page asks for its scripts and data at once; the default of 5 waiting connections refuses some.
+    request_queue_size = 128
     # The page at /, and the request handler (the app's server adds routes).
     page = "index.html"
     handler_class = None
@@ -375,7 +377,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not any(name.lower() == "cache-control" for name, _ in headers):
+            self.send_header("Cache-Control", "no-store")
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()

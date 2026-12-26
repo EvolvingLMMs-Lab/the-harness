@@ -15,13 +15,11 @@ serve = ["--onebot", "{onebot}", "--config", "{config}"]
 id = "dm"
 kind = "choice"
 label = { en = "Private messages from strangers", zh = "陌生人私聊" }
-help = { en = "The owner and paired people can always talk to it", zh = "主人和已配对的人始终可以和它私聊" }
 default = "pairing"
 choices = [
-    { value = "pairing", en = "Give a pairing code; you approve it", zh = "给一个配对码，由你批准" },
-    { value = "allowlist", en = "Only people already paired", zh = "只有已配对的人" },
+    { value = "pairing", en = "Ask first", zh = "先问" },
+    { value = "allowlist", en = "Only those listed", zh = "只有名单里的人" },
     { value = "open", en = "Anyone", zh = "任何人" },
-    { value = "off", en = "Nobody", zh = "都不接受" },
 ]
 
 [[channel.fields]]
@@ -44,24 +42,18 @@ online = "qq.online"
 
 [channel.groups]
 list = "qq.groups"
-enter = "qq.enter_group"
-leave = "qq.leave_group"
-modes = [
-    { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
-    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
-]
 
-[channel.owner]
-code = "qq.owner_code"
-bound = "qq.owner_bound"
-text = { en = "From your own QQ, send this code to the account in a private message within ten minutes.", zh = "十分钟内，用你自己的 QQ 把这个码私聊发给这个号。" }
-
-[channel.pairing]
-requested = "qq.pairing_requested"
-approve = "qq.pair"
-revoke = "qq.unpair"
+[channel.admission]
+way = "dm"
 
 [channel.messages]
+media = true
 event = "qq.message"
 reply = "qq.reply"
 send = "qq.send"
+
+[channel.things.chat]
+acts = "qq.chat"
+
+[channel.things.message]
+acts = "qq.message"

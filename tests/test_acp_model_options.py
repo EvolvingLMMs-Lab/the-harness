@@ -9,11 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import helpers  # noqa: F401
-from harness import model_list, onboarding, providers
-from harness.config import dumps
-from harness_agent.places.chats import Chats
-from harness_agent.runtime.life import Life
-from harness_agent.memory.state import Identity
+from harness import onboarding
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
 
@@ -175,72 +171,6 @@ class AgentConfigOptionsTests(unittest.TestCase):
             self.assertEqual(desc["efforts"], ["low", "medium", "high", "xhigh"])
             self.assertEqual([o["id"] for o in desc["options"]], ["context", "fast"])
 
-    def test_model_list_providers_and_chat_persistence_roundtrip_model_options(self):
-        # Parse legacy helper does NOT mangle non-kv suffixes like claude-fable-5-2[1m]
-        self.assertIsNone(model_list.parse_legacy_cursor_model("claude-fable-5-2[1m]"))
-        self.assertEqual(
-            model_list.parse_legacy_cursor_model("grok-4.7[context=256k,reasoning_effort=high,fast=true]"),
-            ("grok-4.7", "high", {"context": "256k", "fast": "true"}),
-        )
-
-        # Save model with ACP options to models.json and verify reload + validation + TOML role generation
-        rows = model_list.models(
-            self.root,
-            {
-                "action": "save",
-                "provider": "acp:cursor",
-                "model": "grok-4.7",
-                "name": "Grok 4.7",
-                "efforts": ["low", "medium", "high", "xhigh"],
-                "effort_default": "high",
-                "effort_labels": {"xhigh": "Extra High"},
-                "options": [
-                    {"id": "context", "name": "Context", "category": "model_config", "default": "256k",
-                     "options": [{"value": "256k", "name": "256K"}, {"value": "500k", "name": "500K"}]},
-                    {"id": "fast", "name": "Fast", "category": "model_config", "default": "true",
-                     "options": [{"value": "false", "name": "Off"}, {"value": "true", "name": "Fast"}]},
-                ],
-            },
-        )
-        entry = rows[0]
-        self.assertEqual([o["id"] for o in entry["options"]], ["context", "fast"])
-        self.assertEqual(
-            model_list.validate_model_options(entry, {"context": "500k", "fast": "false"}),
-            {"context": "500k", "fast": "false"},
-        )
-        with self.assertRaises(ValueError):
-            model_list.validate_model_options(entry, {"context": "999k"})
-
-        role = providers.model_role(entry, {"reasoning_effort": "xhigh", "model_options": {"context": "500k", "fast": "false"}})
-        self.assertEqual(role["model_options"], {"context": "500k", "fast": "false"})
-        # TOML roundtrip
-        import tomllib
-        self.assertEqual(tomllib.loads(dumps({"main": role}))["main"]["model_options"], {"context": "500k", "fast": "false"})
-
-        # Life.chat_change persists model_options in meta.json and passes them to model_factory
-        seen_calls = []
-
-        def fake_model(name=None, effort=None, model_options=None):
-            seen_calls.append((name, effort, model_options))
-            return object()
-
-        ident = Identity("default", root=self.root / "identities", create=True)
-        life = Life(ident, model=fake_model)
-        chat_id = life.chats.new("Cursor options test")
-        with patch("harness.sdk.data", return_value=self.root):
-            life.chat_change(
-                chat_id,
-                "model",
-                model=entry["id"],
-                effort="xhigh",
-                model_options={"context": "500k", "fast": "false"},
-            )
-            listing = {r["chat"]: r for r in life.chats.listing()}
-            self.assertEqual(listing[chat_id]["effort"], "xhigh")
-            self.assertEqual(listing[chat_id]["model_options"], {"context": "500k", "fast": "false"})
-            life._model(chat_id)
-            self.assertEqual(seen_calls[-1], (entry["id"], "xhigh", {"context": "500k", "fast": "false"}))
-
     def test_windows_node_cmd_unwrapping_and_environment_allowlist(self):
         # 1. Sibling node.exe + index.js (Cursor dist-package layout) unwraps directly
         pkg = self.root / "dist-package"
@@ -253,7 +183,7 @@ class AgentConfigOptionsTests(unittest.TestCase):
 
         with patch.object(ext_host.os, "name", "nt"):
             self.assertEqual(ext_host._unwrap_windows_node_cmd(cmd), [str(node), str(js)])
-            with patch.object(ext_host.shutil, "which", return_value=str(cmd)):
+            with patch("shutil.which", return_value=str(cmd)):
                 self.assertEqual(
                     ext_host.command({"argv": [str(cmd), "acp"]}),
                     [str(node.resolve()), str(js.resolve()), "acp"],
@@ -322,25 +252,18 @@ class AgentConfigOptionsTests(unittest.TestCase):
 
         captured = {}
 
-        class _DummyProc:
-            stdin = None
-            stdout = None
-
-            def poll(self):
-                return 0
-
-        def fake_popen(argv, **kwargs):
+        def start(argv, **kwargs):
             captured["env"] = kwargs.get("env")
-            return _DummyProc()
+            return None, None
 
-        with patch("harness_external_agents.acp.subprocess.Popen", side_effect=fake_popen):
+        with patch("harness_external_agents.acp.ProcessTree.start", side_effect=start):
             Peer(["echo", "hi"], str(self.root), lambda _m: None, lambda _p: None, environment={"PATH": "/usr/bin"})
         for key, val in NONINTERACTIVE_SUBPROCESS_ENV.items():
             self.assertEqual(captured["env"].get(key), val)
         self.assertEqual(captured["env"].get("PATH"), "/usr/bin")
 
         # Direct Peer caller explicitly setting a key keeps its explicit override
-        with patch("harness_external_agents.acp.subprocess.Popen", side_effect=fake_popen):
+        with patch("harness_external_agents.acp.ProcessTree.start", side_effect=start):
             Peer(
                 ["echo", "hi"],
                 str(self.root),

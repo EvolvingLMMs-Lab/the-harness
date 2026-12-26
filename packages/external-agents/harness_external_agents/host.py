@@ -4,7 +4,6 @@ import json
 import re
 import os
 from pathlib import Path
-import shutil
 
 from harness.sdk import home, user_env
 
@@ -289,73 +288,27 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     return session
 
 
-def conversation_runner(config, directory, *, cwd, restore=None, authority="owner", mode=None):
-    """Native thin-client ACP conversation runner for interactive/resident chats whose
-    model role uses `backend = "acp"`. Leaves the ACP agent unmodified (native auth,
-    system prompt, and built-in tools) while exposing caller `host_tools` via stdio MCP."""
-    main = getattr(config, "main", None) if not isinstance(config, dict) else config
-    if not isinstance(main, dict) or main.get("backend") != "acp":
-        return None
-    name = main.get("agent")
-    if not isinstance(name, str) or not name.startswith("acp:"):
-        raise ValueError('an acp model role names its agent: agent = "acp:<id>"')
-    settings = _acp_settings(name)
-    if not isinstance(settings, dict):
-        raise ValueError(f"connect {name!r} first (the-harness agents add {name.removeprefix('acp:')}) "
-                         f"or configure it in {config_path()}")
-    from .conversation import AcpConversationRun
+def background(_server):
+    """What executions of a process before this one have left in folders of their own is removed when the host starts."""
+    from .content import Leftovers
 
-    is_restricted = bool(authority == "other" or (getattr(config, "runtime", None) or {}).get("shared_room"))
-    effective_mode = None if is_restricted else ("plan" if mode == "plan" else (main.get("mode") or None))
-    launch_argv = command(settings)
-    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
-    return AcpConversationRun(
-        config,
-        directory,
-        launch_argv,
-        cwd=cwd,
-        environment=launch_env,
-        auth_method=settings.get("auth_method"),
-        restore=restore,
-        authority=authority,
-        mode=effective_mode,
-    )
+    return Leftovers()
 
 
-def blank_complete(
-    config,
-    *,
-    system_prompt: str = "",
-    prompt: str = "",
-    timeout: float = 45.0,
-    peer_pool=None,
-) -> str | None:
-    """Zero-context, zero-tool single-turn completion on an ACP agent for blank-model maintenance."""
-    main = getattr(config, "main", None) if not isinstance(config, dict) else config
-    if not isinstance(main, dict) or main.get("backend") != "acp":
-        return None
-    name = main.get("agent")
-    if not isinstance(name, str) or not name.startswith("acp:"):
-        return None
-    settings = _acp_settings(name)
-    if not isinstance(settings, dict):
-        return None
-    from .conversation import blank_complete_acp
+def complete_with_tool(chat, tools, **given) -> str:
+    """One prompt to the ACP agent that `chat` names (an AgentChoice), in a session of its own that has `tools`
+    ({name: function}) besides those of the agent. See conversation.complete_acp_with_tool, which takes the rest."""
+    from .conversation import complete_acp_with_tool
 
-    launch_argv = command(settings)
-    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
-    return blank_complete_acp(
-        name,
-        launch_argv,
-        system_prompt=system_prompt,
-        prompt=prompt,
-        model=main.get("model"),
-        effort=main.get("reasoning_effort"),
-        environment=launch_env,
-        auth_method=settings.get("auth_method"),
-        timeout=timeout,
-        peer_pool=peer_pool,
-    )
+    def launch():
+        settings = _acp_settings(chat.agent)
+        if not isinstance(settings, dict):
+            raise ValueError(f"connect {chat.agent!r} first (the-harness agents add {str(chat.agent).removeprefix('acp:')}) "
+                             f"or configure it in {config_path()}")
+        argv = command(settings)
+        return argv, apply_codex_binary_path(chat.agent, argv, environment(settings)), settings.get("auth_method")
+
+    return complete_acp_with_tool(chat, tools, launch, **given)
 
 
 def agent_ready(name, log=None):

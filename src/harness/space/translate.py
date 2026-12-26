@@ -333,13 +333,23 @@ class WorkerSpace:
         return role
 
     async def _observe(self, ctx):
-        await self._run(self._ensure_episode)
-        cameras = [f.split(".", 1)[1] for f in ctx.forms if f.startswith(self.kind + ".")]
-        episode = self.episode
-        if ctx.forms:
-            report = await self._run(self._call, "observe", {"episode_id": episode, **({"cameras": cameras} if cameras else {})})
-        else:
-            report = {"state": await self._run(self._call, "state", {"episode_id": episode})}
+        try:
+            await self._run(self._ensure_episode)
+            cameras = [f.split(".", 1)[1] for f in ctx.forms if f.startswith(self.kind + ".")]
+            episode = self.episode
+            if ctx.forms:
+                report = await self._run(self._call, "observe", {"episode_id": episode, **({"cameras": cameras} if cameras else {})})
+            else:
+                report = {"state": await self._run(self._call, "state", {"episode_id": episode})}
+        except Refused:
+            raise
+        except Exception as error:
+            judged = self._judge_error(error)
+            if isinstance(judged, Refused):
+                raise judged from None
+            # Space._m_observe() only catches Refused; preserve the judged code/text as Refused
+            # so the client receives a structured failure immediately instead of timing out.
+            raise Refused(judged.code, judged.text, getattr(judged, "data", None)) from None
         state = report.get("state") or {}
         step = state.get("step", self.step) if isinstance(state, dict) else self.step
         if isinstance(step, int):

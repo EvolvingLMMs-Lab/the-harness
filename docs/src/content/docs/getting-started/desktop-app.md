@@ -96,6 +96,17 @@ says so and names the file. Remove the other one, then open a new terminal:
 pip uninstall the-harness        # or: uv tool uninstall the-harness
 ```
 
+## Screenshots
+
+`Alt+A` on Windows, `⌃⌘A` on macOS, or the scissors above the message. The shortcut works while
+another program is in front, once the window has been open; if another program already has it,
+only the scissors remain.
+
+On Windows the screens freeze: click a window or drag a region, move or resize it, mark it, then
+copy it or put it in the message. `Esc` or the right button takes back one step. On macOS the
+system's picker takes the region, then the app opens it to mark; the first time, allow The Harness
+in System Settings › Privacy & Security › Screen Recording.
+
 ## The tray
 
 Closing the window keeps The Harness running in the tray (the menu bar on macOS, where the

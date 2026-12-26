@@ -24,5 +24,3 @@ export async function draw(ctx) {
             'computer.vm_memory', 'computer.vm_cpus', 'computer.vm_accel', 'computer.vm_user',
         ])
 }
-
-export function actions() {}

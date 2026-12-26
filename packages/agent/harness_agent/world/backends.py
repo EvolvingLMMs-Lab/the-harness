@@ -1,0 +1,1457 @@
+"""Where the objects of a world are stored.
+
+A backend holds a tree of objects, each known by a key that only the backend interprets. A world
+always has its own `WorldStore`; storage that already exists is attached as further backends, so
+that its content is read where it is and never copied. What a backend contains outermost are objects
+of the top level or the components of one object, as the world says.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import errno
+import hashlib
+import json
+import logging
+import os
+import shutil
+import sqlite3
+import stat
+import struct
+import sys
+import threading
+import uuid
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from pathlib import Path
+from typing import Any, Protocol
+
+from harness_agent.world import blocks
+
+_LOG = logging.getLogger(__name__)
+NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
+ANY = "*"  # in permissions: every program, or every object, that is not named
+ITSELF = "."  # in permissions: the object they are of, which whoever creates it cannot name by its id
+
+
+class WorldError(ValueError):
+    """A request to a world that was not carried out; the world is as it was."""
+
+
+class NoSuchObject(WorldError):
+    """The world has no such object."""
+
+
+class Refused(WorldError):
+    """The request would break a rule of the world."""
+
+
+class NoSuchProgram(WorldError):
+    """The content of the object has no such program."""
+
+
+class Failed(WorldError):
+    """A program was executed and did not finish."""
+
+
+class OtherFormat(WorldError):
+    """The files of a world are in another format than this version reads, and are as they were. Nothing says that they are
+    damaged: what is in them is there for a version that can read them."""
+
+
+# A program that comes with the storage of an object: called with what a program can do (`programs.Own`)
+# and the arguments. The other form is text: Python source that defines `run(me, arguments)`.
+Native = Callable[[Any, dict[str, Any]], Any]
+
+
+READ_AS_TEXT = "read_as_text"  # the name of the program `read_as_text` of every object whose content is a file
+
+
+# What a program takes: for each of its arguments by name, `{"required": true or false, "about": text}`. A native program
+# has it in its attribute `parameters`, which `takes` sets; for one that is source it is in the content of the object, next to
+# the program. It is for whoever wants to call the program: nothing checks a call against it, and a program can be without.
+
+
+def takes(required: Mapping[str, str] | None = None, optional: Mapping[str, str] | None = None) -> Callable[[Native], Native]:
+    """Say of a native program which arguments it takes, each by its name with a word on what it is."""
+    def say(program: Native) -> Native:
+        program.parameters = {name: {"required": needed, "about": about}
+                              for given, needed in ((required, True), (optional, False)) for name, about in (given or {}).items()}
+        return program
+
+    return say
+
+
+def said_to_take(said: Any) -> dict[str, dict[str, Any]] | None:
+    """What is said that a program takes, as a copy; None if nothing is, or nothing that can be read."""
+    if not isinstance(said, dict):
+        return None
+    found = {}
+    for name, one in said.items():
+        if not isinstance(one, dict) or not isinstance(one.get("required"), bool) or not isinstance(one.get("about"), str):
+            return None
+        found[name] = {"required": one["required"], "about": one["about"]}
+    return found
+
+
+# The permissions of an object say who may call its programs: `{program: {id of an object: true or false}}`. `ANY` in place of a program
+# is for every program that is not named, and in place of an id for every object that is not named; `ITSELF` in place of an id is the object
+# itself. What is not allowed there is refused, so
+# `{"read": {id: true}}` lets that one object call `read`, and nobody call anything. An object has permissions from its creation on.
+
+
+def default_permissions() -> dict[str, Any]:
+    """What an object is created with if whoever creates it gives no permissions: every object may call every program of it."""
+    return {ANY: {ANY: True}}
+
+
+def with_permissions(content: Mapping[str, Any]) -> dict[str, Any]:
+    """The content that a new object gets: the one given, and the default permissions if it has none."""
+    return dict(content) if content.get("permissions") is not None else {**content, "permissions": default_permissions()}
+
+
+def earlier_permissions(written: Any) -> Any:
+    """The permissions of an object from before each was created with some. What its content did not say was allowed, and is."""
+    if written is None:
+        return default_permissions()
+    if not isinstance(written, dict):
+        return written
+    return {program: {ANY: True} | who if isinstance(who, dict) else who for program, who in written.items()} | default_permissions()
+
+
+class Backend(Protocol):
+    """Storage of a tree of objects.
+
+    `top` is the key of the outermost container, which is itself no object of this storage: the top level or
+    an object stored elsewhere is in its place. A container may contain very many objects, so
+    `component` finds one by name without reading the others, and `components` yields them as they are asked
+    for.
+
+    `create`, `change` and `remove` are called only between `begin` and `commit` or `rollback`. What they
+    do is seen by every later call at once, and `rollback` takes all of it back. `rollback_to` takes back what was done since a
+    `savepoint`; these are inside one another, and each is ended by `rollback_to` or by `release`, the last one first.
+
+    `shared` says whether others than the world create and remove objects in this storage too. Then the world looks at what is
+    there whenever it has to know, and an object there has no current location but its container and is no link.
+
+    The strength of a signal is no part of a content, and no storage is given one: the world keeps them itself.
+    """
+
+    top: str
+    shared: bool
+
+    def entry(self, key: str) -> tuple[str, str] | None:
+        """The key of the container of an object and the object's name in it; None if the object is gone.
+        Never asked about `top`."""
+
+    def component(self, key: str, name: str) -> str | None:
+        """The key of the object with this name in a container; None if there is none."""
+
+    def components(self, key: str) -> Iterator[tuple[str, str]]:
+        """The name and key of each object a container contains, in an order that stays the same."""
+
+    def containers(self, key: str) -> Iterator[str]:
+        """The key of each object in a container that can contain objects. Only asked of a storage that is `shared`."""
+
+    def appeared(self, key: str) -> Iterator[tuple[str, str, float | None]]:
+        """The name and the key of each object in a container and when it appeared there, in seconds since the epoch, None if this storage does not
+        know. It stays the same as long as the object is there. Only asked of a storage that is `shared`."""
+
+    def content(self, key: str) -> dict[str, Any]:
+        """The content of an object: named fields. A reader ignores the fields it does not know."""
+
+    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        """Create an object in a container and return its key. If the content gives no permissions, the default ones are written into
+        it, where it has a place for them (`with_permissions`). Raises `Refused`, changing nothing, when the
+        name is taken, the container is gone, or this storage cannot hold the name or the content."""
+
+    def change(self, key: str, content: Mapping[str, Any]) -> None:
+        """Replace the content of an object. Raises `Refused`, changing nothing, when this storage cannot
+        hold the content."""
+
+    def remove(self, key: str) -> None:
+        """Remove an object together with everything it contains."""
+
+    def programs(self, key: str) -> Mapping[str, Any]:
+        """What the content holds to be executed, by name: source or `Native`."""
+
+    def parameters(self, key: str) -> Mapping[str, Any]:
+        """What the content says that its programs take, by the name of the program (`said_to_take`). A `Native` says it itself, unless it is one for programs that
+        take different things: then the content does."""
+
+    def permissions(self, key: str) -> Any:
+        """Who may call the programs of an object (`programs.allows`): what its content says. Of an object whose content has no place for that,
+        and of one from before it was written into each, this storage gives the default. None: nobody may call any."""
+
+    def location(self, key: str) -> str | None:
+        """What the content says about the object's current location: `World.TOP_LEVEL` or an id; None if nothing."""
+
+    def waits(self, key: str) -> list[dict[str, Any]] | None:
+        """What the content says about the events the object waits for (`events`); None if nothing."""
+
+    def waiting(self) -> Iterator[str]:
+        """The key of every object that waits for an event, found without reading the other objects."""
+
+    def startups(self) -> Iterator[tuple[str, str]]:
+        """The key of every object whose content names a program to execute when the world begins, and the name."""
+
+    def link(self, key: str) -> Any:
+        """What the content of a link points to, an id; None if the object is not a link."""
+
+    def links(self) -> Iterator[str]:
+        """The key of every link in this storage, found without reading the other objects."""
+
+    def links_in(self, key: str) -> Iterable[tuple[str, str]]:
+        """The name and the key of every link that the object with this key contains."""
+
+    def linked(self, key: str) -> Iterable[tuple[str, Any]]:
+        """For each link that is contained in a component of the object with this key: the name of the component, and what the link points to, an id.
+        In the order the links were created, and found without reading the components."""
+
+    def reading(self) -> AbstractContextManager[None]:
+        """Every read inside sees one state of this storage, as far as only the world changes it."""
+
+    def begin(self, folder: Path, number: int) -> None:
+        """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
+        in `folder`. A number found there from before belongs to a change that was cut short: a lower one
+        was committed, any other was not and is undone now."""
+
+    def savepoint(self) -> Any:
+        """What is done in the change from now on may be taken back by itself. Gives what `rollback_to` and `release` are to be given."""
+
+    def rollback_to(self, savepoint: Any) -> None:
+        """What was done since the savepoint did not happen. A key that an object was given since is still given to no other."""
+
+    def release(self, savepoint: Any) -> None:
+        """What was done since the savepoint is as what was done before it."""
+
+    def prepare(self) -> None:
+        """Nothing more is done in the change, and the world is about to decide on it. After this returns it can be committed, also after
+        a crash."""
+
+    def commit(self) -> None:
+        """The change is part of the world."""
+
+    def rollback(self) -> None:
+        """The change did not happen."""
+
+
+class WorldStore:
+    """The world's own storage: one SQLite file with the objects, the record of executions, which of
+    them have not ended, where external events enter the world, which backend gives the components of which object,
+    the values still to be sent out of the world, and the signals of the objects of all storages. Ids and names in columns of
+    their own are JSON, which can hold any text.
+
+    Content is JSON. The field `programs` holds the object's programs by name, each the text of its source; the field
+    `parameters` says by the same names what they take (`said_to_take`), and `permissions` who may call them. Each object is created with
+    permissions; those with an id up to the one kept in `earlier` were there before that was so, and `permissions` gives what holds for them. Their
+    contents stay as they are. The field `location` holds the object's current location, only
+    while that is not its container; an object with a field `link` is a link to the object with that id. The
+    field `startup` names the program to execute when the world begins with the object; `waits` holds the events
+    the object waits for (`events`).
+
+    A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
+    that is rolled back: hence a rollback journal, not a write-ahead log.
+
+    A text in a content that is longer than `APART` is kept by itself, in `apart`, with the object it is of, and in the content its digest is in its
+    place. Whoever reads the content or writes it finds no difference. A change that leaves such a text in the content does not write it again, and one
+    that leaves it out removes it.
+
+    A container is a foreign key given at creation to an object that already exists and never changed
+    after, so an object cannot contain itself through others or lack its container.
+
+    The strength of every signal is here, whichever storage the object is in: a change of the world determines it or
+    does not in one place, and so does the upgrade of a world from before there were signals. It is inserted once, and nothing
+    here changes it.
+    """
+
+    top = "0"
+    shared = False
+    FORMAT = 11
+    UPGRADED = (7, 8, 9, 10)  # the formats that `add_signals`, `add_times`, `add_permissions` and `add_apart` make the present one of
+    PAGE = 256
+    APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
+    PLACE = "$apart"  # the field that is in place of a text, with its digest
+    FEW = 32  # the signals that are read at once
+
+    def __init__(self, file: Path | str) -> None:
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(str(file), timeout=10.0, check_same_thread=False, isolation_level=None)
+        self._texts: dict[tuple[int, str], str] = {}  # those that are kept apart and were read or written since the file was opened
+        try:
+            self._db.execute("PRAGMA foreign_keys=ON")
+            self._db.execute("PRAGMA journal_mode=DELETE")
+            with self.transaction():
+                found = self._db.execute("PRAGMA user_version").fetchone()[0]
+                if found == 0:
+                    self._db.execute(
+                        """CREATE TABLE objects (
+                            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                            container INTEGER REFERENCES objects(id),
+                            name      TEXT NOT NULL,
+                            content   TEXT NOT NULL,
+                            link      INTEGER NOT NULL DEFAULT 0, -- whether the content has the field `link`
+                            waits     INTEGER NOT NULL DEFAULT 0, -- and the field `waits`
+                            UNIQUE (container, name),
+                            CHECK ((id = 0) = (container IS NULL))
+                        )"""
+                    )
+                    self._db.execute("CREATE INDEX objects_in_order ON objects (container, id)")
+                    self._db.execute("CREATE INDEX links ON objects (id) WHERE link = 1")
+                    self._db.execute("CREATE INDEX waiting ON objects (id) WHERE waits = 1")
+                    self._db.execute("INSERT INTO objects (id, container, name, content) VALUES (0, NULL, '', '{}')")
+                    self._db.execute(
+                        """CREATE TABLE world (
+                            changes  INTEGER NOT NULL,
+                            begun    INTEGER NOT NULL,
+                            entrance TEXT  -- the object external events enter at
+                        )"""
+                    )
+                    self._db.execute("INSERT INTO world VALUES (0, 0, NULL)")
+                    self._db.execute("CREATE TABLE attached (object TEXT PRIMARY KEY, backend TEXT NOT NULL UNIQUE)")
+                    # The startups still to be executed: the id of the object and, as JSON, the program.
+                    self._db.execute("CREATE TABLE startups (object TEXT PRIMARY KEY, program TEXT NOT NULL)")
+                    self._db.execute(
+                        """CREATE TABLE executions (
+                            number  INTEGER PRIMARY KEY,
+                            object  TEXT NOT NULL,
+                            program TEXT NOT NULL,
+                            caller  TEXT, -- NULL when no object called
+                            time    REAL NOT NULL,
+                            record  TEXT NOT NULL
+                        )"""
+                    )
+                    self._db.execute("CREATE INDEX executions_of ON executions (object, number)")
+                    self._db.execute("CREATE INDEX executions_for ON executions (caller, number)")
+                    self._db.execute("CREATE INDEX executions_named ON executions (program, number)")
+                    self._db.execute("CREATE INDEX executions_of_named ON executions (object, program, number)")
+                    # The executions that have not ended: the value handed over with each, and whether it was taken.
+                    self._db.execute("CREATE TABLE unfinished (number INTEGER PRIMARY KEY REFERENCES executions (number), "
+                                     "value TEXT NOT NULL, handed_over INTEGER NOT NULL DEFAULT 0)")
+                    # What they changed after their program returned: each object once for each way.
+                    self._db.execute("CREATE TABLE changed_later (execution INTEGER NOT NULL, how TEXT NOT NULL, "
+                                     "object TEXT NOT NULL, path TEXT NOT NULL, UNIQUE (execution, object, how))")
+                    # A number is never given twice, so it tells one value from every other.
+                    self._db.execute("CREATE TABLE outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)")
+                    self._begin_format()
+                    self._db.execute("COMMIT")
+                elif found != self.FORMAT and found not in self.UPGRADED:
+                    raise OtherFormat(f"{file} has format {found}; this version reads format {self.FORMAT}")
+        except BaseException:
+            self._db.close()
+            raise
+
+    def _begin_format(self) -> None:
+        """What a new file has besides the objects and what is executed."""
+        self.add_signals()
+        self.note_storage("")
+        self.add_permissions()
+        self.add_apart()
+
+    # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
+    # are the objects of shared storages whose strength was computed. Those that are `noticed` the world knows to be there: the ones it created,
+    # and all of them while something waits for signals. `time` is when an object appeared, NULL if that is not known.
+
+    def format(self) -> int:
+        """The format of the file, which is still an earlier one if an earlier version wrote it."""
+        return self._row("PRAGMA user_version")[0]
+
+    def add_signals(self) -> None:
+        self._db.execute("CREATE TABLE creations (seed TEXT NOT NULL, number INTEGER NOT NULL)")  # how many there were
+        self._db.execute("INSERT INTO creations VALUES (?, 0)", (os.urandom(32).hex(),))
+        self._db.execute(
+            """CREATE TABLE signals (
+                number    INTEGER PRIMARY KEY, -- which creation it was
+                object    TEXT NOT NULL UNIQUE,
+                container TEXT NOT NULL,
+                moved     INTEGER NOT NULL, -- whether the content has the field `location`
+                strength  REAL NOT NULL,
+                within    REAL, -- no signal of what was ever contained in the object is stronger; NULL if nothing was
+                time      REAL
+            )"""
+        )
+        self._db.execute("CREATE INDEX strongest_in ON signals (container, strength DESC, number DESC) WHERE moved = 0")
+        self._db.execute("CREATE INDEX strongest_within ON signals (container, within DESC, number DESC) WHERE within IS NOT NULL")
+        self._db.execute("CREATE INDEX moved ON signals (number) WHERE moved = 1")
+        self._db.execute("CREATE INDEX appeared_in ON signals (container, time)")
+        self._db.execute("CREATE TABLE seen (object TEXT PRIMARY KEY, strength REAL NOT NULL, time REAL, noticed INTEGER NOT NULL DEFAULT 1)")
+        self._db.execute("CREATE TABLE storages (name TEXT PRIMARY KEY)")  # those whose objects all were given a strength, or seen
+        # What arrived and has no program executed yet: the id of the object, what it waits for, and the value of the event.
+        self._db.execute("CREATE TABLE arrivals (number INTEGER PRIMARY KEY AUTOINCREMENT, object TEXT NOT NULL, wait TEXT NOT NULL, "
+                         "value TEXT NOT NULL)")
+
+    def add_times(self) -> None:
+        """Add to a file of format 8 when its objects appeared, as far as the records say it. The strengths stay as they are."""
+        for change in ("signals ADD COLUMN time REAL", "seen ADD COLUMN time REAL", "seen ADD COLUMN noticed INTEGER NOT NULL DEFAULT 1"):
+            self._db.execute(f"ALTER TABLE {change}")
+        self._db.execute("DROP TABLE noted")
+        self._db.execute("CREATE INDEX appeared_in ON signals (container, time)")
+        times = [(time, json.dumps(id)) for id, (time, _) in self.recorded_creations().items()]
+        for table in ("signals", "seen"):
+            self._db.executemany(f"UPDATE {table} SET time = ? WHERE object = ?", times)
+
+    def add_permissions(self) -> None:
+        """Add to a file of format 9 which objects were created without permissions, and that a record can be of an execution that failed.
+        No earlier version opens the file from then on, so none creates such an object any more."""
+        self._note_earlier()
+        self._db.execute("ALTER TABLE executions ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
+
+    def add_apart(self) -> None:
+        """Add to a file of format 10 the place for long texts. An earlier version would take a digest for what the content is, and does not open the file."""
+        self._add_place_apart()
+        self._db.execute(f"PRAGMA user_version={self.FORMAT}")
+
+    def _add_place_apart(self) -> None:
+        """`value` is JSON, as all text here that can be any."""
+        self._db.execute("CREATE TABLE IF NOT EXISTS apart (object INTEGER NOT NULL REFERENCES objects (id) ON DELETE CASCADE, digest TEXT NOT NULL, "
+                         "value TEXT NOT NULL, PRIMARY KEY (object, digest))")
+
+    def _note_earlier(self) -> None:
+        self._db.execute("CREATE TABLE earlier (last INTEGER NOT NULL)")
+        self._db.execute("INSERT INTO earlier SELECT MAX(id) FROM objects")
+
+    def _last_earlier(self) -> int | None:
+        """The highest id of an object that was there before each was created with permissions; None if all are from before."""
+        if self._row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'earlier'") is None:
+            return None
+        return self._row("SELECT last FROM earlier")[0]
+
+    def commit_only(self) -> None:
+        """End a transaction that is no change of the world."""
+        self._db.execute("COMMIT")
+
+    def storages(self) -> set[str]:
+        with self._lock:
+            return {json.loads(name) for name, in self._db.execute("SELECT name FROM storages")}
+
+    def note_storage(self, name: str) -> None:
+        self._db.execute("INSERT INTO storages VALUES (?)", (json.dumps(name),))
+
+    def seed(self) -> bytes:
+        return bytes.fromhex(self._row("SELECT seed FROM creations")[0])
+
+    def number_creations(self, count: int) -> range:
+        self._db.execute("UPDATE creations SET number = number + ?", (count,))
+        last = self._row("SELECT number FROM creations")[0]
+        return range(last - count + 1, last + 1)
+
+    def times_in(self, container: str, after: float, until: float) -> dict[float, int]:
+        """How many objects appeared in a container at each time after the one and up to the other."""
+        with self._lock:
+            return dict(self._db.execute("SELECT time, COUNT(*) FROM signals WHERE container = ? AND time > ? AND time <= ? GROUP BY time",
+                                         (json.dumps(container), after, until)).fetchall())
+
+    def add_signal(self, number: int, object: str, container: str, moved: bool, strength: float, time: float | None) -> None:
+        self._db.execute("INSERT INTO signals (number, object, container, moved, strength, time) VALUES (?, ?, ?, ?, ?, ?)",
+                         (number, json.dumps(object), json.dumps(container), moved, strength, time))
+
+    def note_within(self, object: str, strength: float) -> bool:
+        """A signal of this strength is in an object. False if one as strong was already."""
+        return self._db.execute("UPDATE signals SET within = ?2 WHERE object = ?1 AND (within IS NULL OR within < ?2)",
+                                (json.dumps(object), strength)).rowcount == 1
+
+    def note_moved(self, object: str, moved: bool) -> None:
+        self._db.execute("UPDATE signals SET moved = ? WHERE object = ?", (moved, json.dumps(object)))
+
+    def see(self, object: str, strength: float, time: float | None) -> None:
+        """The world has created this object in a shared storage."""
+        self._db.execute("INSERT OR REPLACE INTO seen (object, strength, time) VALUES (?, ?, ?)", (json.dumps(object), strength, time))
+
+    def keep_strength(self, object: str, strength: float, time: float | None) -> None:
+        """The strength of one that others created was computed. One that is kept already stays."""
+        self._db.execute("INSERT OR IGNORE INTO seen (object, strength, time, noticed) VALUES (?, ?, ?, 0)", (json.dumps(object), strength, time))
+
+    def notice(self, object: str) -> bool:
+        """The world knows from now on that this object is there. False if its strength is not kept."""
+        return self._db.execute("UPDATE seen SET noticed = 1 WHERE object = ?", (json.dumps(object),)).rowcount == 1
+
+    def seen(self) -> dict[str, bool]:
+        """The id of each object of a shared storage whose strength is kept, and whether it is noticed."""
+        with self._lock:
+            return {json.loads(id): bool(noticed) for id, noticed in self._db.execute("SELECT object, noticed FROM seen")}
+
+    def strength(self, object: str) -> float | None:
+        row = self._row("SELECT strength FROM signals WHERE object = ?1 UNION ALL SELECT strength FROM seen WHERE object = ?1",
+                        json.dumps(object))
+        return None if row is None else row[0]
+
+    def seen_as(self, objects: list[str]) -> dict[str, tuple[float, float | None]]:
+        """The strength and the time of those of some objects of which they are kept."""
+        found = {}
+        for start in range(0, len(objects), self.PAGE):
+            asked = [json.dumps(id) for id in objects[start:start + self.PAGE]]
+            with self._lock:
+                rows = self._db.execute(f"SELECT object, strength, time FROM seen WHERE object IN ({', '.join('?' * len(asked))})", asked)
+                found |= {json.loads(id): (strength, time) for id, strength, time in rows}
+        return found
+
+    def strongest_within(self, object: str) -> float | None:
+        row = self._row("SELECT within FROM signals WHERE object = ?", json.dumps(object))
+        return None if row is None else row[0]
+
+    def moved(self) -> list[tuple[str, float]]:
+        """The id and the strength of each object with a current location other than its container."""
+        with self._lock:
+            rows = self._db.execute("SELECT object, strength FROM signals WHERE moved = 1 ORDER BY number").fetchall()
+        return [(json.loads(id), strength) for id, strength in rows]
+
+    def strongest_in(self, container: str) -> Iterator[tuple[str, float]]:
+        """The same of what a container contains and that is there, the strongest first, read as it is asked for."""
+        return self._strongest("strength", "moved = 0", container)
+
+    def places_in(self, container: str) -> Iterator[tuple[str, float]]:
+        """The id of each object in a container that has contained one, with what no signal in it is stronger than, the
+        strongest first."""
+        return self._strongest("within", "within IS NOT NULL", container)
+
+    def _strongest(self, column: str, which: str, container: str) -> Iterator[tuple[str, float]]:
+        after = (float("inf"), 2 ** 63 - 1)
+        while True:
+            with self._lock:
+                page = self._db.execute(f"SELECT object, {column}, number FROM signals WHERE container = ? AND {which} "
+                                        f"AND ({column}, number) < (?, ?) ORDER BY {column} DESC, number DESC LIMIT ?",
+                                        (json.dumps(container), *after, self.FEW)).fetchall()
+            for id, strength, number in page:
+                yield json.loads(id), strength
+            if len(page) < self.FEW:
+                return
+            after = strength, number
+
+    def forget_signals(self, objects: list[str]) -> None:
+        """These objects are gone."""
+        for table in ("signals", "seen"):
+            self._db.executemany(f"DELETE FROM {table} WHERE object = ?", [(json.dumps(id),) for id in objects])
+
+    def creation_numbers(self, objects: list[str]) -> dict[str, int]:
+        """Which creation that of each object was, of those of which it is known."""
+        found = {}
+        for start in range(0, len(objects), self.PAGE):
+            asked = [json.dumps(id) for id in objects[start:start + self.PAGE]]
+            with self._lock:
+                rows = self._db.execute(f"SELECT object, number FROM signals WHERE object IN ({', '.join('?' * len(asked))})", asked)
+                found |= {json.loads(id): number for id, number in rows}
+        return found
+
+    def keep_arrival(self, object: str, wait: dict[str, Any], value: Any) -> int:
+        """What a wait has a program executed for once: the value of a signal, or of a wait `together` a list of them. Gives its number."""
+        return self._db.execute("INSERT INTO arrivals (object, wait, value) VALUES (?, ?, ?)",
+                                (json.dumps(object), json.dumps(wait), json.dumps(value))).lastrowid
+
+    def next_arrival(self, held: Collection[int] = ()) -> tuple[int, str, dict[str, Any], Any] | None:
+        """The first that is left, but for those with the numbers that are `held`: looked at only when no change is under way, as one
+        that is can add to both."""
+        with self._lock:
+            held = tuple(held)
+            row = self._row(f"SELECT number, object, wait, value FROM arrivals WHERE number NOT IN ({', '.join('?' * len(held))}) "
+                            "ORDER BY number LIMIT 1", *held)
+        return None if row is None else (row[0], *map(json.loads, row[1:]))
+
+    def take_arrival(self, number: int) -> bool:
+        """Whether this arrival was still left; it no longer is."""
+        return self._db.execute("DELETE FROM arrivals WHERE number = ?", (number,)).rowcount == 1
+
+    def forget_arrival(self, number: int) -> None:
+        """Nothing is executed for it. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            if self.take_arrival(number):
+                self._db.execute("COMMIT")
+
+    def recorded_creations(self) -> dict[str, tuple[float, int]]:
+        """For each object that an execution created before its program returned the time of the execution, and its number."""
+        found = {}
+        with self._lock:
+            rows = self._db.execute("SELECT number, record FROM executions WHERE record LIKE '%[\"created\", %' ORDER BY number")
+            for number, record in rows:
+                record = json.loads(record)
+                found |= {id: (record["time"], number) for how, id, _ in record["changed"] if how == "created"}
+        return found
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Holds the world, against every other thread and process that would change it. What is not
+        committed inside is rolled back."""
+        with self._lock:
+            if self._db.in_transaction:
+                raise Refused("a change of this world is already under way")
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as err:
+                raise WorldError(f"the world cannot be changed now: {err}") from None
+            try:
+                yield
+            finally:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Every read inside sees one state of the world, which no change comes between."""
+        with self._lock:
+            if self._db.in_transaction:
+                yield
+                return
+            self._db.execute("BEGIN")
+            try:
+                yield
+            finally:
+                self._db.execute("ROLLBACK")
+
+    def changes(self) -> int:
+        """How many changes were committed."""
+        return self._row("SELECT changes FROM world")[0]
+
+    def begin(self, folder: Path, number: int) -> None:
+        pass  # `transaction` has begun it
+
+    def commit(self) -> None:
+        self._db.execute("UPDATE world SET changes = changes + 1")
+        self._db.execute("COMMIT")
+
+    def rollback(self) -> None:
+        pass  # leaving `transaction` does it
+
+    def savepoint(self) -> Any:
+        self._db.execute("SAVEPOINT call")  # those inside one another can have one name: the last is meant
+
+    def rollback_to(self, savepoint: Any) -> None:
+        self._texts.clear()
+        last = self._last_key()
+        self._db.execute("ROLLBACK TO call")
+        self._db.execute("RELEASE call")
+        if self._last_key() != last:  # the record of what failed can have them
+            self._give_no_key_up_to(last)
+
+    def release(self, savepoint: Any) -> None:
+        self._db.execute("RELEASE call")
+
+    def _last_key(self) -> int:
+        return self._row("SELECT seq FROM sqlite_sequence WHERE name = 'objects'")[0]
+
+    def _give_no_key_up_to(self, last: int) -> None:
+        self._db.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'objects'", (last,))
+
+    def begun(self) -> bool:
+        return bool(self._row("SELECT begun FROM world")[0])
+
+    def begin_world(self, startups: list[tuple[str, str]]) -> None:
+        """The world has begun; what is left to do for it are these startups, each an object's id and a program."""
+        self._db.execute("UPDATE world SET begun = 1")
+        self._db.executemany("INSERT INTO startups VALUES (?, ?)", [(id, json.dumps(name)) for id, name in startups])
+
+    def startups_left(self) -> list[tuple[str, str]]:
+        with self._lock:
+            rows = self._db.execute("SELECT object, program FROM startups ORDER BY rowid").fetchall()
+        return [(id, json.loads(name)) for id, name in rows]
+
+    def take_startup(self, id: str) -> bool:
+        """Whether this startup was still left; it no longer is."""
+        return self._db.execute("DELETE FROM startups WHERE object = ?", (id,)).rowcount == 1
+
+    def entrance(self) -> str | None:
+        found = self._row("SELECT entrance FROM world")[0]
+        return None if found is None else json.loads(found)
+
+    def set_entrance(self, id: str) -> None:
+        self._db.execute("UPDATE world SET entrance = ?", (json.dumps(id),))
+
+    def attached(self) -> list[tuple[str, str]]:
+        """The id of each object whose components a backend gives, and the name of the backend."""
+        with self._lock:
+            rows = self._db.execute("SELECT object, backend FROM attached ORDER BY rowid").fetchall()
+        return [(json.loads(id), json.loads(name)) for id, name in rows]
+
+    def attach(self, id: str, backend: str) -> None:
+        self._db.execute("INSERT INTO attached VALUES (?, ?)", (json.dumps(id), json.dumps(backend)))
+
+    def executions(self, after: int, before: int | None, limit: int, latest_first: bool, *, object: str = NOT_GIVEN,
+                   program: str = NOT_GIVEN, caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN,
+                   failed: bool = NOT_GIVEN) -> list[tuple[int, str]]:
+        """The number and record of the first `limit` executions between two numbers, in order or the latest first:
+        those of an object, of a program with a name, called by an object or, with None, by none, at a time or later, and that failed or did not."""
+        query, values = "SELECT number, record FROM executions WHERE number > ?", [after]
+        if before is not None:
+            query += " AND number < ?"
+            values.append(before)
+        for column, asked in (("object", object), ("program", program), ("caller", caller)):
+            if asked is not NOT_GIVEN:
+                query += f" AND {column} IS ?"
+                values.append(None if asked is None else json.dumps(asked))
+        if since is not NOT_GIVEN:
+            query += " AND time >= ?"
+            values.append(float(since))
+        if failed is not NOT_GIVEN:
+            query += " AND failed = ?"
+            values.append(failed)
+        with self._lock:
+            return self._db.execute(f"{query} ORDER BY number {'DESC' if latest_first else 'ASC'} LIMIT ?", (*values, limit)).fetchall()
+
+    def last_execution(self) -> int:
+        return self._row("SELECT COALESCE(MAX(number), 0) FROM executions")[0]
+
+    def record(self, number: int, object: str, program: str, caller: str | None, time: float, text: str, failed: bool = False) -> None:
+        self._db.execute("INSERT INTO executions (number, object, program, caller, time, record, failed) VALUES (?, ?, ?, ?, ?, ?, ?)", (
+            number, json.dumps(object), json.dumps(program), None if caller is None else json.dumps(caller),
+            float(time), text, failed))
+
+    def record_again(self, number: int, text: str) -> None:
+        self._db.execute("UPDATE executions SET record = ? WHERE number = ?", (text, number))
+
+    def record_changed(self, number: int, how: str, object: str, path: str) -> None:
+        self._db.execute("INSERT OR IGNORE INTO changed_later VALUES (?, ?, ?, ?)",
+                         (number, how, json.dumps(object), json.dumps(path)))
+
+    def changed_later(self, number: int) -> list[tuple[str, str, str]]:
+        """What an execution changed after its program returned: how, the id of the object and its path."""
+        with self._lock:
+            rows = self._db.execute("SELECT how, object, path FROM changed_later WHERE execution = ? ORDER BY rowid",
+                                    (number,)).fetchall()
+        return [(how, json.loads(id), json.loads(path)) for how, id, path in rows]
+
+    def keep_unfinished(self, number: int, value: str) -> None:
+        """This execution goes on."""
+        self._db.execute("INSERT INTO unfinished (number, value) VALUES (?, ?)", (number, value))
+
+    def forget_unfinished(self, number: int) -> None:
+        """This execution has ended."""
+        self._db.execute("DELETE FROM unfinished WHERE number = ?", (number,))
+
+    def unfinished(self, number: int | None = None) -> list[tuple[int, str, bool, str]]:
+        """The number of each execution that has not ended, or of this one, what is handed over with it, whether it was,
+        and its record."""
+        with self._lock:
+            rows = self._db.execute("SELECT number, value, handed_over, record FROM unfinished JOIN executions USING (number) "
+                                    "WHERE ?1 IS NULL OR number = ?1 ORDER BY number", (number,)).fetchall()
+        return [(number, value, bool(handed_over), record) for number, value, handed_over, record in rows]
+
+    def note_handed_over(self, number: int) -> None:
+        """An execution that goes on was taken. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            self._db.execute("UPDATE unfinished SET handed_over = 1 WHERE number = ?", (number,))
+            self._db.execute("COMMIT")
+
+    def keep_outgoing(self, values: list[str]) -> None:
+        self._db.executemany("INSERT INTO outgoing (value) VALUES (?)", [(value,) for value in values])
+
+    def next_outgoing(self) -> tuple[int, str] | None:
+        """The number and the text of the value that was registered first of those still to be sent."""
+        return self._row("SELECT number, value FROM outgoing ORDER BY number LIMIT 1")
+
+    def forget_outgoing(self, number: int) -> None:
+        """It was handed over. This is a transaction of its own and no change of the world."""
+        with self.transaction():
+            self._db.execute("DELETE FROM outgoing WHERE number = ?", (number,))
+            self._db.execute("COMMIT")
+
+    def _row(self, query: str, *values: Any) -> tuple | None:
+        with self._lock:
+            return self._db.execute(query, values).fetchone()
+
+    def entry(self, key: str) -> tuple[str, str] | None:
+        row = self._row("SELECT container, name FROM objects WHERE id = ?", int(key))
+        return (str(row[0]), row[1]) if row else None
+
+    def component(self, key: str, name: str) -> str | None:
+        if not is_text(name):
+            return None
+        row = self._row("SELECT id FROM objects WHERE container = ? AND name = ?", int(key), name)
+        return str(row[0]) if row else None
+
+    def components(self, key: str) -> Iterator[tuple[str, str]]:
+        last = 0
+        while True:
+            with self._lock:
+                page = self._db.execute(
+                    "SELECT id, name FROM objects WHERE container = ? AND id > ? ORDER BY id LIMIT ?",
+                    (int(key), last, self.PAGE),
+                ).fetchall()
+            for found, name in page:
+                yield name, str(found)
+            if len(page) < self.PAGE:
+                return
+            last = page[-1][0]
+
+    def _kept(self, key: str) -> tuple[dict[str, Any], bool]:
+        """A content as it is stored, and whether a text of it is kept apart."""
+        row = self._row("SELECT content FROM objects WHERE id = ?", int(key))
+        if row is None:
+            raise NoSuchObject("the object is gone")
+        return json.loads(row[0]), self.PLACE in row[0]
+
+    def content(self, key: str) -> dict[str, Any]:
+        with self._lock:
+            kept, apart = self._kept(key)
+            return self._whole(int(key), kept) if apart else kept
+
+    def _whole(self, key: int, value: Any) -> Any:
+        """A value of a content with the texts that are kept apart."""
+        if isinstance(value, list):
+            return [self._whole(key, item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if set(value) == {self.PLACE}:
+            name = key, value[self.PLACE]
+            if name not in self._texts:
+                self._texts[name] = json.loads(self._row("SELECT value FROM apart WHERE object = ? AND digest = ?", *name)[0])
+            return self._texts[name]
+        return {name.replace("$$", "$", 1) if name.lstrip("$") == "apart" else name: self._whole(key, item) for name, item in value.items()}
+
+    def _parted(self, value: Any, apart: dict[str, str]) -> Any:
+        """A value of a content as it is stored. The long texts of it are added to `apart`, by their digests."""
+        if isinstance(value, str):
+            if len(value) <= self.APART:
+                return value
+            digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+            apart[digest] = value
+            return {self.PLACE: digest}
+        if isinstance(value, list):
+            return [self._parted(item, apart) for item in value]
+        if isinstance(value, dict):
+            return {f"${name}" if isinstance(name, str) and name.startswith("$") and name.lstrip("$") == "apart" else name: self._parted(item, apart)
+                    for name, item in value.items()}
+        return value
+
+    def _as_stored(self, content: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        """A content as it is stored, and the texts of it that are kept apart, by their digests."""
+        apart: dict[str, str] = {}
+        try:
+            return self._parted(dict(content), apart), apart
+        except RecursionError as err:
+            raise Refused(f"the content is not JSON: {err}") from None
+
+    def _keep_apart(self, key: int, kept: Any, texts: Mapping[str, str]) -> dict[str, str]:
+        """An object has this content as it is stored from now on, so the long texts whose digests are in it and no other. `texts` has those that it did not have
+        before. Gives these, which are all that is written of them."""
+        wanted: set[str] = set()
+
+        def look(value: Any) -> None:
+            if isinstance(value, dict) and set(value) == {self.PLACE}:
+                wanted.add(value[self.PLACE])
+            elif isinstance(value, (dict, list)):
+                for item in value.values() if isinstance(value, dict) else value:
+                    look(item)
+
+        look(kept)
+        there = {digest for digest, in self._db.execute("SELECT digest FROM apart WHERE object = ?", (key,))}
+        for digest in there - wanted:
+            self._db.execute("DELETE FROM apart WHERE object = ? AND digest = ?", (key, digest))
+            self._texts.pop((key, digest), None)
+        new = {digest: texts[digest] for digest in wanted - there}
+        self._db.executemany("INSERT INTO apart VALUES (?, ?, ?)", [(key, digest, json.dumps(value)) for digest, value in new.items()])
+        self._texts |= {(key, digest): value for digest, value in new.items()}
+        return new
+
+    def programs(self, key: str) -> Mapping[str, Any]:
+        found = self.content(key).get("programs")
+        return found if isinstance(found, dict) else {}
+
+    def parameters(self, key: str) -> Mapping[str, Any]:
+        found = self.content(key).get("parameters")
+        return found if isinstance(found, dict) else {}
+
+    def permissions(self, key: str) -> Any:
+        written, last = self._kept(key)[0].get("permissions"), self._last_earlier()
+        return earlier_permissions(written) if last is None or int(key) <= last else written
+
+    def location(self, key: str) -> str | None:
+        return self._kept(key)[0].get("location")
+
+    def link(self, key: str) -> Any:
+        return self._kept(key)[0].get("link")
+
+    def links(self) -> Iterator[str]:
+        for id, in self._pages("SELECT id FROM objects WHERE link = 1 AND id > ? ORDER BY id LIMIT ?"):
+            yield str(id)
+
+    def links_in(self, key: str) -> list[tuple[str, str]]:
+        with self._lock:
+            found = self._db.execute("SELECT name, id FROM objects WHERE container = ? AND link = 1 ORDER BY id", (int(key),)).fetchall()
+        return [(name, str(id)) for name, id in found]
+
+    def linked(self, key: str) -> list[tuple[str, Any]]:
+        with self._lock:
+            found = self._db.execute("SELECT one.name, link.content FROM objects AS link JOIN objects AS one ON link.container = one.id "
+                                     "WHERE link.link = 1 AND one.container = ? ORDER BY link.id", (int(key),)).fetchall()
+        return [(name, json.loads(content)["link"]) for name, content in found]
+
+    def waits(self, key: str) -> list[dict[str, Any]] | None:
+        return self._kept(key)[0].get("waits")
+
+    def waiting(self) -> Iterator[str]:
+        for id, in self._pages("SELECT id FROM objects WHERE waits = 1 AND id > ? ORDER BY id LIMIT ?"):
+            yield str(id)
+
+    def startups(self) -> Iterator[tuple[str, str]]:
+        for id, content in self._pages("SELECT id, content FROM objects WHERE id > ? ORDER BY id LIMIT ?"):
+            if (program := json.loads(content).get("startup")) is not None:
+                yield str(id), program
+
+    def _pages(self, query: str) -> Iterator[tuple]:
+        """The rows of a query, read a page at a time. It takes the id to go on after, which begins each row,
+        and how many rows to give."""
+        last = 0
+        while True:
+            with self._lock:
+                page = self._db.execute(query, (last, self.PAGE)).fetchall()
+            yield from page
+            if len(page) < self.PAGE:
+                return
+            last = page[-1][0]
+
+    @staticmethod
+    def _text(content: Mapping[str, Any]) -> str:
+        try:
+            text = json.dumps(dict(content), allow_nan=False)
+        except (TypeError, ValueError, RecursionError) as err:
+            raise Refused(f"the content is not JSON: {err}") from None
+        if json.loads(text) != content:  # JSON would read back something else: a number as a key, a tuple
+            raise Refused("the content is not JSON: it would not read back the same")
+        return text
+
+    @staticmethod
+    def _flags(content: Mapping[str, Any]) -> tuple[bool, bool]:
+        return content.get("link") is not None, content.get("waits") is not None
+
+    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        return self._insert(key, name, with_permissions(content))
+
+    def _insert(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        return self._insert_stored(key, name, *self._as_stored(content))
+
+    def _insert_stored(self, key: str, name: str, content: Mapping[str, Any], texts: Mapping[str, str]) -> str:
+        if not is_text(name):
+            raise Refused(f"the name {name!r} is not valid text")
+        text = self._text(content)
+        try:
+            made = self._db.execute("INSERT INTO objects (container, name, content, link, waits) "
+                                    "VALUES (?, ?, ?, ?, ?)", (int(key), name, text, *self._flags(content))).lastrowid
+        except sqlite3.IntegrityError as err:
+            if err.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                raise Refused(f"the name {name!r} is taken") from None
+            raise Refused("the container is gone") from None
+        if texts:
+            self._keep_apart(made, content, texts)
+        return str(made)
+
+    def change(self, key: str, content: Mapping[str, Any]) -> None:
+        self._change_stored(key, *self._as_stored(content))
+
+    def _change_stored(self, key: str, content: Mapping[str, Any], texts: Mapping[str, str]) -> dict[str, str]:
+        """The content as it is stored, and the texts it has apart, at least those that are new. Gives these."""
+        self._db.execute("UPDATE objects SET content = ?, link = ?, waits = ? WHERE id = ?",
+                         (self._text(content), *self._flags(content), int(key)))
+        return self._keep_apart(int(key), content, texts)
+
+    def remove(self, key: str) -> None:
+        self._texts.clear()
+        self._db.execute(
+            """WITH RECURSIVE inside(id) AS (
+                VALUES (?) UNION ALL SELECT objects.id FROM objects JOIN inside ON objects.container = inside.id
+            ) DELETE FROM objects WHERE id IN inside""",
+            (int(key),),
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+
+def is_text(name: str) -> bool:
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+_LINK_TAG = 0x20000000  # Windows marks every reparse point that stands for another file (symlink, junction) so.
+_NOT_THERE = {errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ENAMETOOLONG}
+
+
+def _is_link(found: os.stat_result) -> bool:
+    return stat.S_ISLNK(found.st_mode) or bool(getattr(found, "st_reparse_tag", 0) & _LINK_TAG)
+
+
+def _appeared_at(file: str, found: os.stat_result) -> float | None:
+    """When a file or directory was created, as its file system has it; None if it does not. Nothing that is done with the file changes it, unlike
+    the other times of a file."""
+    if (born := getattr(found, "st_birthtime", None)) is not None:
+        return born
+    if os.name == "nt":  # an earlier Python gives it under this name there
+        return found.st_ctime
+    return _born_on_linux(file) if sys.platform == "linux" else None
+
+
+def _born_on_linux(file: str) -> float | None:
+    """Python does not give this time on Linux; the call `statx` of the C library does, if the kernel and the file system know it."""
+    try:
+        statx = ctypes.CDLL(None, use_errno=True).statx
+    except (OSError, AttributeError):
+        return None
+    statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_char_p]
+    got = ctypes.create_string_buffer(256)  # `struct statx`: what was filled in is its first field, the time is at 80
+    here, follow_no_link, birth = -100, 0x100, 0x800
+    if statx(here, os.fsencode(file), follow_no_link, birth, got) != 0 or not struct.unpack_from("=I", got, 0)[0] & birth:
+        return None
+    seconds, nanoseconds = struct.unpack_from("=qI", got, 80)
+    return seconds + nanoseconds / 1e9
+
+
+@takes(optional={"text": "true to get text, which fails if the file is not UTF-8; without it, bytes"})
+def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
+    as_text = arguments.get("text", False)
+    if not isinstance(as_text, bool):
+        raise ValueError("text is true or false")
+    data = me.content()["data"]
+    if not as_text:
+        return data
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise ValueError(f"the file is not text in UTF-8, from byte {err.start} on; it can be read as bytes, without `text`") from None
+
+
+@takes(optional={"text": "what the file is to hold, as text, which is written in UTF-8; this or `data`",
+                 "data": "what the file is to hold, as bytes; this or `text`"})
+def _write_file(me: Any, arguments: dict[str, Any]) -> None:
+    given = _file_content(arguments)
+    if not given:
+        raise ValueError("what the file is to hold is given as `text` or as `data`")
+    me.change(given)
+
+
+@takes({"name": "the name of the new file or directory"},
+       {"text": "what the new file is to hold, as text, which is written in UTF-8",
+        "data": "the same as bytes",
+        "object": "the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
+                  "or `object` it is a directory"})
+def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
+    if unknown := arguments.keys() - _create_in_directory.parameters.keys():
+        raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
+    if "object" in arguments and {"text", "data"} & set(arguments):
+        raise ValueError("what a file is to hold is given as `text`, as `data` or as `object`, not as several")
+    me.create(arguments["name"], held_by(me, arguments["object"]) if "object" in arguments else _file_content(arguments))
+
+
+def held_by(me: Any, object: Any) -> dict[str, Any]:
+    """The content of a file that is to hold what the object at a path gives by its program `read`. Whoever called this has to be allowed to read that itself."""
+    path = me.path(object) if isinstance(object, str) and object else None
+    if path in (None, "/"):
+        raise ValueError(f"there is no object {object!r}")
+    if not me.lets(path, "read"):
+        raise ValueError(f"{path!r} does not let {me.caller()['path']!r} call 'read'")
+    return {"data": blocks.data_of(me.call(path, "read"))}
+
+
+@takes()
+def read_as_text(me: Any, _arguments: dict[str, Any]) -> None:
+    """Give the text that a program reads out of the file that this object is, as content blocks: what it is and what is missing, the text, and for the pages of a PDF
+    that have none their images. It takes longer than a change of the world may, so the execution goes on, and what it gives is the result it ends with."""
+    me.go_on(me.call(".", "read"))
+
+
+def _file_content(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The content of a file from the bytes or the text that is given; no field if neither is."""
+    if "text" not in arguments:
+        return {"data": arguments["data"]} if "data" in arguments else {}
+    if "data" in arguments:
+        raise ValueError("what a file is to hold is given as `text` or as `data`, not as both")
+    if not isinstance(arguments["text"], str):
+        raise ValueError("the text is text; bytes are given as `data`")
+    return {"data": arguments["text"].encode("utf-8")}
+
+
+@takes()
+def _remove_file(me: Any, _arguments: dict[str, Any]) -> None:
+    me.remove()
+
+
+@takes(optional={"name": "what to remove in the directory; without it, the directory itself"})
+def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
+    if "name" in arguments:
+        me.remove(arguments["name"])
+    else:
+        me.remove()
+
+
+class _UndoLog:
+    """What one change did to files, noted on disk before each step, so that it can be undone after a crash.
+
+    It is kept with the world and not in the directory it is about: other programs write there, and a log
+    of theirs would be carried out here.
+    """
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self._log = folder / "log"
+
+    def keep(self, data: bytes) -> str:
+        """Put away the bytes a file had."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        name = uuid.uuid4().hex
+        with open(self.folder / name, "xb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        return name
+
+    def kept(self, name: str) -> bytes:
+        return (self.folder / name).read_bytes()
+
+    def note(self, did: str, key: str, held: str = "") -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with open(self._log, "ab") as out:
+            out.write(json.dumps([did, key, held]).encode() + b"\n")
+            out.flush()
+            os.fsync(out.fileno())
+
+    def _lines(self) -> list[bytes]:
+        try:
+            return self._log.read_bytes().split(b"\n")[:-1]  # a line cut short by a crash was not acted on
+        except FileNotFoundError:
+            return []
+
+    def notes(self) -> list[tuple[str, str, str]]:
+        return [tuple(json.loads(line)) for line in self._lines()]
+
+    def forget_last(self) -> None:
+        with open(self._log, "r+b") as out:
+            out.truncate(sum(len(line) + 1 for line in self._lines()[:-1]))
+            out.flush()
+            os.fsync(out.fileno())
+
+
+class WorkDirectory:
+    """A directory on disk: each file and directory in it is an object, looked up when asked for. The directory
+    itself is none.
+
+    The content of a file is `{"data": bytes}`, that of a directory is `{}`. A key is the path below
+    the directory. A link is not an object, wherever it points: followed, it would lead out of the
+    directory, or give one object two containers.
+
+    A file has the programs `read()`, `write(data)` and `remove()`, a directory `create(name, data)`, which
+    makes a directory when there is no data, and `remove(name)`, without a name of the directory itself. `read(text=True)`
+    gives text and not bytes, and `text` in place of `data` is written in UTF-8. Files have no place for a current location other
+    than their container, for what a link of the world points to, for a startup, or for events to wait for. Nor have they one for who may call
+    them: the permissions of each are the default ones, as a file system gives each file some.
+
+    An object here is its place: a file that takes the place of another between two looks of the world is the same object with another
+    content, as when an editor saves by putting a new file there. One that is moved to another place is another object there.
+
+    What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
+    """
+
+    top = ""
+    shared = True
+    HELD = ".harness-removed"
+    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file, READ_AS_TEXT: read_as_text}
+    DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_directory}
+
+    def __init__(self, directory: Path | str) -> None:
+        base = os.path.realpath(directory)
+        if not os.path.isdir(base):
+            raise Refused(f"{directory} is not a directory")
+        self._plain = base
+        if os.name == "nt" and not base.startswith("\\\\?\\"):  # literal names, and no limit on the length of a path
+            base = "\\\\?\\UNC\\" + base[2:] if base.startswith("\\\\") else "\\\\?\\" + base
+        self._base = base
+        self._undo: _UndoLog | None = None
+
+    def _file(self, key: str) -> str:
+        return os.path.join(self._base, *key.split("/")) if key else self._base
+
+    def _found(self, key: str) -> os.stat_result | None:
+        """The state of the file or directory behind a key. The real path must be the one the key spells:
+        a link on the way, or another spelling of a name (its case, a short name), makes them differ."""
+        file = self._file(key)
+        if key.partition("/")[0] == self.HELD:
+            return None
+        try:
+            if os.path.realpath(file) != file:
+                steps = key.split("/")
+                for end in range(1, len(steps) + 1):
+                    if _is_link(os.lstat(self._file("/".join(steps[:end])))):
+                        raise Refused(f"{'/'.join(steps[:end])!r} is a link; a link is not followed")
+                return None
+            found = os.lstat(file)
+        except OSError as err:
+            if err.errno in _NOT_THERE:
+                return None
+            raise
+        return found if stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode) else None
+
+    def _is_directory(self, key: str) -> bool:
+        found = self._found(key)
+        return found is not None and stat.S_ISDIR(found.st_mode)
+
+    @staticmethod
+    def _join(key: str, name: str) -> str:
+        return f"{key}/{name}" if key else name
+
+    @staticmethod
+    def _can_name(name: str) -> bool:
+        return "\0" not in name and not (os.name == "nt" and ("\\" in name or ":" in name))
+
+    def entry(self, key: str) -> tuple[str, str] | None:
+        if self._found(key) is None:
+            return None
+        container, _, name = key.rpartition("/")
+        return container, name
+
+    def component(self, key: str, name: str) -> str | None:
+        if not self._can_name(name) or not self._is_directory(key):
+            return None
+        if sys.platform == "darwin" and name not in os.listdir(self._file(key)):
+            return None  # the real path keeps the asked spelling there, so compare with the names themselves
+        found = self._join(key, name)
+        return found if self._found(found) is not None else None
+
+    def components(self, key: str) -> Iterator[tuple[str, str]]:
+        if self._is_directory(key):
+            yield from ((entry.name, self._join(key, entry.name)) for entry, _ in self._entries(key))
+
+    def _entries(self, key: str) -> Iterator[tuple[os.DirEntry, os.stat_result]]:
+        """Each file and directory in a directory, in the order of their names, with its state."""
+        with os.scandir(self._file(key)) as listing:
+            entries = sorted(listing, key=lambda entry: entry.name)
+        for entry in entries:
+            if not key and entry.name == self.HELD:
+                continue
+            try:
+                found = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not _is_link(found) and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode)):
+                yield entry, found
+
+    def containers(self, key: str) -> Iterator[str]:
+        if self._is_directory(key):
+            yield from (self._join(key, entry.name) for entry, found in self._entries(key) if stat.S_ISDIR(found.st_mode))
+
+    def appeared(self, key: str) -> Iterator[tuple[str, str, float | None]]:
+        if self._is_directory(key):
+            yield from ((entry.name, self._join(key, entry.name), _appeared_at(entry.path, found)) for entry, found in self._entries(key))
+
+    def content(self, key: str) -> dict[str, Any]:
+        found = self._found(key)
+        if found is None:
+            raise NoSuchObject("the object is gone")
+        return {} if stat.S_ISDIR(found.st_mode) else {"data": Path(self._file(key)).read_bytes()}
+
+    def programs(self, key: str) -> Mapping[str, Any]:
+        return self.DIRECTORY_PROGRAMS if self._is_directory(key) else self.FILE_PROGRAMS
+
+    def parameters(self, key: str) -> Mapping[str, Any]:
+        return {}
+
+    def permissions(self, key: str) -> Any:
+        return default_permissions()
+
+    def location(self, key: str) -> str | None:
+        return None
+
+    def link(self, key: str) -> Any:
+        return None
+
+    def links(self) -> Iterator[str]:
+        return iter(())
+
+    def links_in(self, key: str) -> Iterator[tuple[str, str]]:
+        return iter(())
+
+    linked = links_in
+
+    def waits(self, key: str) -> None:
+        return None
+
+    waiting = startups = links
+
+    @staticmethod
+    def _data(content: Mapping[str, Any]) -> bytes | None:
+        data = content.get("data")
+        if content and (set(content) != {"data"} or not isinstance(data, bytes)):
+            raise Refused("a file holds {'data': bytes}, a directory holds nothing")
+        return data
+
+    def _changing(self) -> _UndoLog:
+        if self._undo is None:
+            raise RuntimeError("files change only as part of a change of the world")
+        return self._undo
+
+    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        data = self._data(content)
+        if not self._is_directory(key):
+            raise Refused("only a directory contains objects here")
+        if not key and name.lower() == self.HELD:
+            raise Refused(f"the name {name!r} is kept for what a change removes")
+        if not self._can_name(name) or os.name == "nt" and not self._opens_plainly(key, name):
+            raise Refused(f"the name {name!r} cannot name a file here")
+        made = self._join(key, name)
+        if os.path.lexists(self._file(made)):
+            raise Refused(f"the name {name!r} is taken")
+        undo = self._changing()
+        undo.note("created", made)
+        try:
+            if data is None:
+                os.mkdir(self._file(made))
+            else:
+                self._write_new(self._file(made), data)
+        except FileExistsError:
+            undo.forget_last()
+            raise Refused(f"the name {name!r} is taken") from None
+        except (OSError, UnicodeError) as err:
+            undo.forget_last()
+            if isinstance(err, UnicodeError) or err.errno in _NOT_THERE:
+                raise Refused(f"the name {name!r} cannot name a file here") from None
+            raise
+        return made
+
+    def _opens_plainly(self, key: str, name: str) -> bool:
+        """Whether other Windows programs reach the name as it is: not a device, no dot or space at the end."""
+        file = os.path.join(self._plain, *key.split("/"), name) if key else os.path.join(self._plain, name)
+        return os.path.abspath(file) == file
+
+    @staticmethod
+    def _write_new(file: str, data: bytes) -> None:
+        with open(file, "xb") as out:  # never over a file that another program made meanwhile
+            try:
+                out.write(data)
+                out.flush()
+            except BaseException:
+                out.close()
+                os.unlink(file)
+                raise
+
+    def change(self, key: str, content: Mapping[str, Any]) -> None:
+        data = self._data(content)
+        found = self._found(key)
+        if found is None:
+            raise NoSuchObject("the object is gone")
+        if stat.S_ISDIR(found.st_mode) != (data is None):
+            raise Refused("a file holds {'data': bytes}, a directory holds nothing")
+        if data is None:
+            return
+        undo = self._changing()
+        try:
+            out = open(self._file(key), "r+b")
+        except PermissionError as err:
+            raise Refused(f"{key!r} may not be changed: {err.strerror}") from None
+        with out:  # the same file with other bytes: who may open it and what runs it stay as they are
+            undo.note("changed", key, undo.keep(out.read()))
+            self._overwrite(out, data)
+
+    @staticmethod
+    def _overwrite(out: Any, data: bytes) -> None:
+        out.seek(0)
+        out.write(data)
+        out.truncate()
+        out.flush()
+
+    def remove(self, key: str) -> None:
+        if self._found(key) is None:
+            raise NoSuchObject("the object is gone")
+        held = os.path.join(self._base, self.HELD)
+        os.makedirs(held, exist_ok=True)
+        if os.path.realpath(held) != held:
+            raise Refused(f"{self.HELD!r} is a link; a link is not followed")
+        undo, name = self._changing(), uuid.uuid4().hex
+        undo.note("removed", key, name)
+        # Taken out of the tree in one step: a file still in use refuses the whole removal, not half of it.
+        try:
+            os.rename(self._file(key), os.path.join(held, name))
+        except OSError as err:
+            undo.forget_last()
+            if isinstance(err, PermissionError):
+                raise Refused(f"{key!r} is in use or may not be removed: {err.strerror}") from None
+            raise
+
+    def begin(self, folder: Path, number: int) -> None:
+        for left in sorted(folder.iterdir()) if folder.is_dir() else ():
+            undo = _UndoLog(left)
+            if int(left.name) >= number:
+                self._take_back(undo)
+            self._discard(undo)
+        self._undo = _UndoLog(folder / str(number))
+
+    def reading(self) -> AbstractContextManager[None]:
+        return nullcontext()
+
+    def savepoint(self) -> int:
+        return len(self._changing().notes())
+
+    def rollback_to(self, savepoint: int) -> None:
+        self._take_back(self._changing(), savepoint)
+
+    def release(self, savepoint: int) -> None:
+        pass
+
+    def prepare(self) -> None:
+        pass  # each step is done already
+
+    def commit(self) -> None:
+        undo, self._undo = self._changing(), None
+        self._discard(undo)
+
+    def rollback(self) -> None:
+        undo, self._undo = self._undo, None
+        if undo is not None:
+            self._take_back(undo)
+            self._discard(undo)
+
+    def _take_back(self, undo: _UndoLog, but: int = 0) -> None:
+        """Undo the noted steps `but` for so many of the first, the last one first. Each is forgotten once undone, so this can be cut short
+        and done again. What another program changed in the meantime is left as it is."""
+        for did, key, name in reversed(undo.notes()[but:]):
+            file, held = self._file(key), os.path.join(self._base, self.HELD, name)
+            try:
+                in_place = self._is_directory(key.rpartition("/")[0])
+                found = self._found(key) if in_place else None
+            except Refused:
+                in_place, found = False, None
+            if did == "created" and found is not None:
+                if not stat.S_ISDIR(found.st_mode):
+                    self._delete(file)
+                elif not os.listdir(file):
+                    os.rmdir(file)
+            elif did == "changed" and found is not None and stat.S_ISREG(found.st_mode):
+                with open(file, "r+b") as out:
+                    self._overwrite(out, undo.kept(name))
+            elif did == "removed" and os.path.lexists(held):
+                if in_place and not os.path.lexists(file):
+                    os.rename(held, file)
+                else:
+                    _LOG.warning("%r cannot be put back: its place was changed by another program", key)
+                    self._delete(held)
+            undo.forget_last()
+
+    def _discard(self, undo: _UndoLog) -> None:
+        """Clear away what is only needed to undo a change. What is still in use is left for the next time."""
+        if not undo.folder.is_dir():
+            return
+        held = os.path.join(self._base, self.HELD)
+        try:
+            for did, _, name in undo.notes():
+                if did == "removed":
+                    self._delete(os.path.join(held, name))
+            shutil.rmtree(undo.folder)
+        except OSError as err:
+            _LOG.warning("%s is cleared away later: %s", undo.folder, err)
+        for folder in (held, undo.folder.parent, undo.folder.parent.parent):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass  # not empty, or not there
+
+    @staticmethod
+    def _delete(file: str) -> None:
+        from harness_agent.memory.state import rmtree_force
+
+        if not os.path.lexists(file):
+            return
+        if os.path.isdir(file):
+            rmtree_force(file)
+            return
+        try:
+            os.unlink(file)
+        except PermissionError:  # Windows does not delete a read-only file
+            os.chmod(file, stat.S_IWRITE | stat.S_IREAD)
+            os.unlink(file)

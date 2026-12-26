@@ -22,12 +22,10 @@ by name and imports no package itself. A host module may define:
     session_adapter(name, directory, *, cwd, isolation, model, effort)
                                       a host-managed external conversation, or None for a name
                                       this package does not provide. Its trace lives in directory.
-    conversation_runner(config, directory, *, cwd, restore, authority, mode)
-                                      the conversation of an agent that runs its own turns, for a
-                                      role whose `backend` is acp (runtime/decision/model.py)
-    blank_complete(config, *, system_prompt, prompt, timeout) -> str
-                                      zero-context, zero-tool single-turn completion on an ACP
-                                      agent for isolated blank-model maintenance (backend parity)
+    complete_with_tool(chat, tools, *, prompt, cwd, world_model, on_begin, charge, on_tool, permit, on_other) -> str
+                                      one prompt to the ACP agent that `chat` (an AgentChoice) names, in a session of
+                                      its own that has `tools` ({name: function}) besides those of the agent, as one
+                                      execution of the model of a world (the agent package's world.Model)
     agents() -> list                  the external agents it knows ({id, name, kind, installed, ...})
     agent_ready(name, log)            have the ACP agent "acp:<id>" installed (onboarding.py); a
                                       ValueError says what is missing
@@ -52,6 +50,9 @@ by name and imports no package itself. A host module may define:
                                       picks one when several are left to choose (None: an error);
                                       the runtime keys go with each conversation it starts; release()
                                       when the chat closes (the agent package's)
+    world_model(id) -> object         what lets a model execute in the world of the agent identity `id`:
+                                      asked before every model call of its conversations
+                                      (world.Model of the agent package)
     Agent                             harness.sdk.Agent: an identity in Python (the agent package's)
     elsewhere() -> list               agents of other products on this computer ([{kind, folder}])
     bring_over(kind) -> dict          a new identity from one of them (the first run offers it)
@@ -87,18 +88,23 @@ def hosts() -> list:
         _CACHE.clear()
         _PROBLEMS.clear()
         loaded = []
+        fit = []
         for package in found:
-            if "host" not in package.provides:
-                continue
             unfit = _unfit(package)
             if unfit:  # made for another harness: not imported at all
-                report(package, unfit)
+                if "host" in package.provides:
+                    report(package, unfit)
                 continue
+            fit.append(package)
             # A host started by a client knows its packages from HARNESS_PACKAGE_ROOTS
             # (paths.packages) but not their folders on the import path: only a checkout's
             # packages are put there at import (paths.py) and activate() runs in the client.
+            # Every package, also one without a host: a host module may import it (depends).
             if str(package.path) not in sys.path:
                 sys.path.append(str(package.path))
+        for package in fit:
+            if "host" not in package.provides:
+                continue
             try:
                 loaded.append((package, importlib.import_module(package.provides["host"][0])))
             except Exception as error:  # a package made for another harness: it alone is left out

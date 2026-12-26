@@ -1,8 +1,6 @@
-// Time-grid layout in pixels: per-category burst folding and Google Calendar-style cascading overlap.
+// Time-grid layout in pixels: per-category burst folding, and overlaps side by side.
 export const laneCapacity = (width, view) => Math.max(1, Math.min(view === 'week' ? 2 : 4, Math.floor(width / 72)))
 const byPosition = (a, b) => a.top - b.top || b.bottom - a.bottom
-const STAGGER_PX = 18
-const MAX_CASCADE_PCT = 42
 
 function lanes(items) {
     const positioned = []
@@ -26,52 +24,15 @@ function lanes(items) {
     return positioned
 }
 
-// Google Calendar-style overlap within one connected overlap cluster:
-// - Items starting within STAGGER_PX of each other split their horizontal band side-by-side so titles never collide.
-// - Items starting >= STAGGER_PX below earlier overlapping items cascade forward with a slight left indent and rising
-//   z-index, letting the earlier card stay nearly full width so titles remain legible in narrow week columns.
+// Entries that overlap stand side by side; each one widens over the columns nothing beside it uses.
 function positionCluster(cluster) {
-    const ordered = [...cluster].sort((a, b) => a.top - b.top || a.lane - b.lane)
-    const rowGroups = []
-    const placed = []
-    for (const item of ordered) {
-        const overlapping = placed.filter((p) => p.bottom > item.top && p.top < item.bottom)
-        const coStart = overlapping.filter((p) => item.top - p.top < STAGGER_PX)
-        const above = overlapping.filter((p) => item.top - p.top >= STAGGER_PX)
-        let rg
-        if (coStart.length) {
-            rg = coStart.reduce((best, p) => (p._rg.depth > best._rg.depth ? p : best), coStart[0])._rg
-            rg.members.push(item)
-        } else {
-            const depth = above.length ? 1 + Math.max(...above.map((p) => p._rg.depth)) : 0
-            rg = { depth, members: [item] }
-            rowGroups.push(rg)
-        }
-        item._rg = rg
-        placed.push(item)
+    for (const item of cluster) {
+        const beside = cluster.filter((p) => p.lane > item.lane && p.top < item.bottom && p.bottom > item.top)
+        const next = beside.reduce((lane, p) => Math.min(lane, p.lane), item.of)
+        item.leftPct = item.lane / item.of * 100
+        item.widthPct = (next - item.lane) / item.of * 100
+        item.zIndex = 1
     }
-    const maxDepth = rowGroups.reduce((m, rg) => Math.max(m, rg.depth), 0)
-    const step = maxDepth ? Math.min(14, Math.floor(MAX_CASCADE_PCT / maxDepth)) : 0
-    for (const rg of rowGroups) {
-        const members = [...rg.members].sort((a, b) => a.lane - b.lane || a.top - b.top)
-        const bandLeft = Math.min(MAX_CASCADE_PCT, rg.depth * step)
-        const count = members.length
-        for (let i = 0; i < count; i++) {
-            const item = members[i]
-            if (count > 1) {
-                const slot = (100 - bandLeft) / count
-                item.leftPct = bandLeft + i * slot
-                item.widthPct = slot
-            } else {
-                const hasCascadedChild = ordered.some((other) => other !== item && other._rg.depth > rg.depth
-                    && other.top < item.bottom && other.bottom > item.top)
-                item.leftPct = bandLeft
-                item.widthPct = hasCascadedChild ? Math.max(58, 94 - bandLeft) : 100 - bandLeft
-            }
-            item.zIndex = 1 + rg.depth * 2 + i
-        }
-    }
-    for (const item of ordered) delete item._rg
 }
 
 function foldCategory(items, category, otherItems, capacity, hour, dayBottom) {

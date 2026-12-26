@@ -458,32 +458,6 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertNotIn("warning", offline)
         self.assertNotIn("discovered_from", offline)
 
-    def test_07_l4_shared_room_subscribe_refusal_remains_intact(self):
-        from harness_agent.places.commons import CommonsSpace
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-
-        commons = CommonsSpace(Path(self.tmp.name) / "commons_l4")
-        self.closables.append(commons)
-        ident = Identity("neon-feed-l4")
-        life = Life(ident, model=lambda *a, **k: None, commons_space=commons)
-        self.closables.append(life)
-
-        lounge_chat = "place-commons-room-lounge"
-        life.chats.ensure(lounge_chat, kind="place", title="Commons · #Lounge", place="commons", thing="room:lounge")
-        refused_room = life.feeds_action(
-            lounge_chat,
-            {"op": "subscribe", "scope": "shared", "url": "https://example.test/"},
-        )
-        self.assertIn("error", refused_room)
-
-        life.levels["ext-room"] = "other"
-        refused_other = life.feeds_action(
-            "ext-room",
-            {"op": "subscribe", "url": "https://example.test/"},
-        )
-        self.assertIn("error", refused_other)
-
     def test_08_nested_div_chrome_aria_roles_hidden_and_void_tags_inside_main(self):
         from harness_agent.places.feeds import FeedWatch, parse_feed_payload_with_type
 

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>虹膜图鉴 07 · Ghost Bot</title><link rel="icon" href="data:,"><link rel="stylesheet" href="look.css"></head>
+<body><main>
+<header><span class="logo"><i></i></span><b>Ghost Bot</b><em>/</em> 虹膜图鉴
+<div class="push"></div><a href="#library">日常墙</a><a href="#gallery" class="rareLink">稀有展柜 ↓</a><button id="theme">深色模式</button></header>
+<section id="study">
+<div class="row intro"><div><span class="eyebrow">IRIS STUDY　 /　 07</span><h1>同一双眼，四种画风</h1></div>
+<div class="row nav"><button id="prev" aria-label="上一颗">←</button><strong id="number">001 / 100</strong><button id="next" aria-label="下一颗">→</button></div></div>
+<div class="four">
+<figure><figcaption>固有色 <small>01</small></figcaption><canvas id="pure" width="448" height="448"></canvas><div id="kind"></div></figure>
+<figure><figcaption><span id="sources" role="group" aria-label="切换角色和样本墙"><button id="pickHuman" aria-pressed="true">人像</button><button id="pickBean" aria-pressed="false">贴纸</button></span><small>02</small></figcaption><button id="fit" aria-label="查看同一双眼的造型和原尺寸对照"><canvas id="face" width="448" height="448"></canvas><span>↗</span></button><div class="row"><button id="reroll">换造型 ↻</button><button id="editLook">同眼换装</button></div></figure>
+<figure><figcaption>动漫光影 <small>03</small></figcaption><canvas id="anime" width="448" height="448"></canvas><div>上睑投影 · 弯月透光</div></figure>
+<figure><figcaption>圆屏模拟 <small>04</small></figcaption><canvas id="oled" width="448" height="448" aria-label="移动指针调整视线"></canvas><div><label>环境光 <input type="range" id="light" value="50" aria-label="环境光"></label></div></figure>
+</div>
+<div class="row info"><code id="identity"></code><span><a href="#gallery" id="rareJump">稀有展柜 ↓</a></span></div>
+<details id="recheck"><summary>核对公钥与瞳形</summary>
+<div class="row"><input id="publicKey" maxlength="64" autocomplete="off" spellcheck="false" aria-label="Ed25519 测试公钥"><button id="verify">本机复算</button></div>
+<p>预览沿用第五版派生。SHA-256 输入为 UTF-8 的 ghost/iris/look/1、一个零字节和公钥原始 32 字节。仅在本机计算。</p><code id="derived" role="status"></code></details>
+<article>
+<button id="expand" aria-label="放大完整母版"><canvas width="1024" height="1024" id="map"></canvas><span>↗</span></button>
+<div class="meta"><h2>母版取色</h2><div id="coords"></div><button id="demo">试调偏轴</button></div>
+<div class="flow"><div class="row">沿瞳孔展开 <small id="angle">0°　→　360°</small></div><canvas width="768" height="146" id="strip"></canvas><div class="row"><small>上沿为瞳孔边界，下沿为虹膜外缘。滑过色带追踪采样点。</small></div></div>
+<canvas width="360" height="360" id="rays"></canvas>
+</article>
+</section>
+<section id="library"><div class="row"><h2>日常墙 <small id="count"></small></h2>
+<div class="push"></div><small>首批 100 颗 · 固定原序　◇ 偏轴</small><div class="row group" id="filter"></div></div>
+<div class="row tools"><div class="row group" id="styles"></div><div class="push"></div><div class="row group" id="sizes"></div></div>
+<div id="wall"></div>
+<footer>首批随机 Ed25519 测试公钥　·　保留首次抽取顺序 <a href="#study">回到对照 ↑</a></footer></section>
+<section id="gallery">
+<span class="eyebrow">FIELD NOTES　 /　 07</span>
+<div class="row"><h2>稀有展柜</h2><a href="#study">回到四图 ↑</a></div>
+<div id="stats"></div>
+<p id="scanNote">用同一公式生成，再按轮廓测量分组。每组从左到右为固有色、同眼上脸和等比例放大的瞳孔。点选看四图，展开可核对完整公钥。</p>
+<details id="method"><summary>扫描方法和判据</summary>
+<p>先以独立模拟样本校准，再固定判据。使用 Node.js 在本机一次生成 100,000 对随机 Ed25519 测试密钥，只保留公钥。全部命中按瞳形分组，组内依抽取顺序展示。编号 R 是本次扫描序号。</p>
+<p>每条曲线等角取 64 点，并加密上下尖端。去掉均值与二阶椭圆项后，剩余半径的均方根乘 √2 再除以均半径，达到 0.15 即入柜。顶部较低一肩到凹口的高度差达到均半径的 0.229 也入柜。</p>
+<p>精品爱心需要凹深超过 0.275、下尖伸距超过 0.99、左右肩高差小于 0.21，均以平均半径为单位。另要求三阶最强，或三至六阶最强项的相对振幅小于残差指标的 79%。名称仅描述几何特征，临界标本可兼有多种观感。</p>
+<code id="receipt"></code></details>
+<div class="row tools"><div id="rareFilter" class="row group"></div><div id="rareSizes" class="row group"></div></div>
+<div id="rareWall"></div><footer>全部命中均保留　·　Iris Study 07 <a href="#gallery">回到展柜 ↑</a><a href="#study">回到四图 ↑</a></footer></section>
+<dialog id="looks" aria-labelledby="fitTitle">
+<div class="row"><h2 id="fitTitle">同眼换装 <small id="outfit"></small></h2><button class="close">关闭 ×</button></div>
+<div id="proof"></div>
+<div id="atelier">
+<div class="row gen"><button id="shuffle">生成新造型 ↻</button><small id="lookSeed"></small><button id="resetParts">还原</button><button id="clearAll">全部卸下</button></div>
+<details id="stock"><summary>第五版原稿 <small id="titleLook"></small></summary>
+<div id="prints"></div></details>
+<div class="row gen lensBar"><button id="lens">试戴冰蓝美瞳</button><small>只改变角色眼色，卸下恢复原眼</small></div>
+<div id="mounted"></div>
+<details id="custom"><summary>自制资产与图层 <small id="qty"></small></summary>
+<p id="layerGuide"></p>
+<label for="rollSeed">造型种子 · 回放整套生成造型，保留自制件</label>
+<div class="row gen"><input id="rollSeed" autocomplete="off" maxlength="64" spellcheck="false"><button id="replay">回放种子</button></div>
+<label for="jsonInput">结构化配方 · 同名挂载会替换旧件</label>
+<textarea id="jsonInput" maxlength="120000" rows="6" spellcheck="false"></textarea>
+<div class="row gen"><button id="example">星环示例</button><button id="newSeed">换资产种子</button><button id="mount">挂载到角色</button></div>
+<p id="mountNote" role="status"></p>
+</details>
+</div>
+<p>双眼中心为原点，向下为正。姿态跟随头部，所有资产按层深穿插，眼睛位于 55 层。仅本页试戴，刷新后还原。</p>
+</dialog>
+<dialog id="zoom"><div class="row"><h2>母版与采样区域</h2><button class="close">关闭 ×</button></div><div id="macro"><canvas width="1024" height="1024" id="large"></canvas><canvas width="384" height="384" id="detail" aria-label="采样区域局部放大"></canvas></div><div class="row"><button id="clean">隐藏标记</button><p>局部放大显示 12 条射线，圆点为 0° 外端。跨边界从对侧继续。</p></div></dialog>
+<dialog id="lab"><div class="row"><h2>偏轴实验</h2><button class="close">关闭 ×</button></div>
+<p>偏轴量改变时，采样窗口跟着偏移并放大。实验结果不计入首批样本。</p>
+<div class="row"><canvas id="original" width="384" height="384"></canvas><canvas id="trial" width="384" height="384"></canvas></div>
+<div class="row"><b>原样本</b><label>实验偏轴 <input type="range" id="offset" value="90"><output id="value"></output></label></div></dialog>
+</main><script type="module" src="look.mjs"></script></body></html>

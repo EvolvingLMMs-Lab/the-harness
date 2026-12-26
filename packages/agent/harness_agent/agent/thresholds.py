@@ -1,0 +1,186 @@
+"""The thresholds of conditions: how one is kept, how a value is compared with it, and how it changes.
+
+CHOICE, REPLACEABLE: all of this file. Whoever is not in it takes a threshold as a value that only the six operations here can read, and has
+neither a formula nor a number of them. Each only computes. `what` is what the value is of (`situation`), None if the judgment does not say of
+what: it is of whatever came. That is all they are told of a judgment; which node it is of they do not know. What the others rely on: one of
+whatever came that began without a number holds for all that can come, whatever happened since.
+
+    initial(what, direction, draw, number, seconds) the threshold that a new condition begins with. `seconds` is for the clock only: it is
+                                                    perturbed then, and neither that nor all triggers and wakes there can be make it
+                                                    easier than the number by as much as that
+    holds(threshold, what, direction, value)        whether the condition holds for a value
+    triggered(threshold, what, direction)           after the node was triggered
+    after_wake(threshold, what, direction, due)     after a wake that the node began, whether or not the model was due to be woken
+    passed(threshold, what, direction, seconds)     after a time
+    inherited(threshold, source, target, draw, values)  of a node that another produced. `source` and `target` are `(what, direction)` of
+                                                    the old and the new condition; the new one holds for each of the `values`
+
+A `draw` is a number at least 0 and below 1, from the world.
+
+A threshold is a number on the scale of the value it is compared with. A strength, an event and the remaining quota are from 0 to `signals.MOST`,
+and the time of day from 0 to 24 (`situation.greatest`). All hardness is in hundredths of that scale.
+The clock shows seconds since the epoch, which have no scale: a threshold for it is `{"at": time, "given": time}`, and its scale is a stretch of
+`CLOCK_RANGE` around the time that was given, or of the `seconds` that were given with it, which are then in it too. The easiest end of a scale
+is `CLOCK_INITIAL` hundredths of it away from the time that was given, so the threshold stays within these seconds.
+
+How it changes is one rule for both directions. Its hardness is how far it is on the scale from where every value holds: for "not below" the
+threshold, for "not above" the greatest value less that, in hundredths of the scale. A new one is below the least strength there is, `signals.LEAST_RECEIVED`, so a node
+that judges whatever came by it is triggered by everything. Every change goes a share of the way that is left to one of two ends: to 0, where
+it is easy to hold, or to a hard one. It never gets to an end, so each trigger makes a difference, and so does what is drawn. That time passes
+goes on all the while, so a node that is triggered often stays near the easy end, and one that is not gets harder to trigger; nothing counts how
+often or how long ago that was.
+
+Where the hard end is depends on what is judged, and on nothing else (`_hard_end`):
+- A judgment that says of what the value is: `NAMED_HARDEST`, beyond every value. A node that wakes the model for nothing again and again, or that
+  is not triggered for very long, holds for nothing in the end. What it handled is then left to a node that judges whatever came.
+- One of whatever came: the least strength there is. So it goes on to hold for all that can come, and still changes as every other does. If it
+  is not below that, as whoever adds a condition can give it: the greatest there is. If it is beyond that too, it does not get harder.
+- One of the clock or of the time of day: `NAMED_HARDEST` when the model was not due, and `WITHIN_HARDEST` as the time passes; what is beyond that stays. So neither a
+  trigger nor the time takes the time of day out of its range.
+
+After a trigger the threshold is always easier to hold, and after a wake for which the model was due easier once more. After one for which it was
+not due it is harder than before the trigger. The exceptions: a hardness of 0 or less, which only whoever adds a condition can give, for
+which every value holds already and nothing is easier; and where there is no way left to the hard end, as after several wakes at the same time, or
+when a trigger took a judgment of whatever came below the least strength there is: from then on it stays below."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable
+from typing import Any
+
+from harness_agent.agent.situation import CLOCK, TIME_OF_DAY, greatest
+from harness_agent.world import signals
+
+NOT_BELOW = "not below"
+NOT_ABOVE = "not above"
+DIRECTIONS = (NOT_BELOW, NOT_ABOVE)
+
+# What can be tuned, all of it here. `DUE` and `NOT_DUE` were chosen by replaying what came in a real run of three hours; none of the others was measured.
+INITIAL = 0.5  # hardness, before the random perturbation, as a share of the least strength there is
+NAMED_HARDEST = 1.2  # hardness, as a share of the greatest value there is; more than 1, so that no value holds
+TRIGGERED = 0.10  # share of the hardness that each trigger takes away
+DUE = 0.50  # and once more, when the model was due to be woken
+NOT_DUE = 0.05  # share of the way to the hard end when it was not, after what the trigger did is taken back
+HALF_WAY = 60 * 86400.0  # seconds in which half of the way to the hard end is gone
+INITIAL_PERTURBATION = 0.20  # at most, up or down, as a share of the hardness
+INHERITED_PERTURBATION = 0.10
+CLOCK_RANGE = 7 * 86400.0  # seconds
+CLOCK_INITIAL = 22.0  # hardness of the time that is given for a threshold for the clock, in hundredths of its scale as all hardness there
+WITHIN_HARDEST = 100.0  # as the time passes, of the clock and the time of day
+
+ROUNDING = 1e-9  # share of a number; more than all errors of computing with it
+
+
+def initial(what: str | None, direction: str, draw: float, number: Any = None, seconds: float | None = None) -> Any:
+    """With a number, that one, as whoever adds a condition gives it, or with `seconds` near it."""
+    if number is None:
+        if what == CLOCK:
+            raise ValueError("a threshold for the clock is a time, and has to be given")
+        return _threshold(_perturbed(INITIAL * signals.LEAST_RECEIVED, INITIAL_PERTURBATION, draw), what, None, direction)
+    if type(number) not in (int, float) or not math.isfinite(number):
+        raise ValueError(f"a threshold is a finite number, not {number!r}")
+    if what == CLOCK:
+        if seconds is None:
+            return {"at": number, "given": number}
+        return _threshold(_perturbed(CLOCK_INITIAL, INITIAL_PERTURBATION, draw), what, {"given": number, "seconds": seconds}, direction)
+    return number if _hardness(number, what, direction) <= signals.MOST else _threshold(signals.MOST, what, None, direction)
+
+
+def holds(threshold: Any, what: str | None, direction: str, value: float) -> bool:
+    at = threshold["at"] if what == CLOCK else threshold
+    return value >= at if direction == NOT_BELOW else value <= at
+
+
+def triggered(threshold: Any, what: str | None, direction: str) -> Any:
+    return _moved(threshold, what, direction, lambda hardness: _easier(hardness, TRIGGERED))
+
+
+def after_wake(threshold: Any, what: str | None, direction: str, due: bool) -> Any:
+    def moved(hardness: float) -> float:
+        if due:
+            return _easier(hardness, DUE)
+        before = max(hardness, hardness / (1 - TRIGGERED))  # what the trigger did is taken back
+        return _harder(hardness, before, NOT_DUE, _hard_end(what, hardness))
+
+    return _moved(threshold, what, direction, moved)
+
+
+def passed(threshold: Any, what: str | None, direction: str, seconds: float) -> Any:
+    def moved(hardness: float) -> float:
+        end = WITHIN_HARDEST if what in (CLOCK, TIME_OF_DAY) else _hard_end(what, hardness)
+        return hardness if seconds <= 0 else _harder(hardness, hardness, 1 - 2.0 ** (-seconds / HALF_WAY), end)
+
+    return _moved(threshold, what, direction, moved)
+
+
+def inherited(threshold: Any, source: tuple[str | None, str], target: tuple[str | None, str], draw: float, values: Iterable[float] = ()) -> Any:
+    """It is made easy enough for each of the values before it is perturbed, so that two that are drawn differently are different."""
+    what, direction = target
+    if what == CLOCK and source[0] != CLOCK:
+        raise ValueError("a threshold for the clock is inherited only from one for the clock")
+    given = threshold if what == CLOCK else None
+    values = list(values)
+    as_thresholds = [value if given is None else given | {"at": value} for value in values]
+    hardness = _hardness(threshold, *source)
+    most = [_hardness(value, what, direction) for value in as_thresholds]
+    if what is None and hardness < signals.LEAST_RECEIVED:  # it stays below that, whatever is drawn
+        most.append(_short_of(signals.LEAST_RECEIVED))
+    hardness = min([hardness, *(one / (1 + INHERITED_PERTURBATION) for one in most)])
+    new = _threshold(_perturbed(hardness, INHERITED_PERTURBATION, draw), what, given, direction)
+    for value, exactly in zip(values, as_thresholds):
+        if not holds(new, what, direction, value):
+            new = exactly
+    return new
+
+
+def _hard_end(what: str | None, hardness: float) -> float:
+    if what is not None:
+        return NAMED_HARDEST * signals.MOST
+    return signals.LEAST_RECEIVED if hardness < signals.LEAST_RECEIVED else signals.MOST
+
+
+def _harder(hardness: float, before: float, share: float, end: float) -> float:
+    """The hardness that is a share of the way from `before` to an end, and short of that; what is beyond the end stays."""
+    return max(hardness, min(before + (end - before) * share, _short_of(end))) if hardness < end else hardness
+
+
+def _short_of(end: float) -> float:
+    return end * (1 - ROUNDING)
+
+
+def _easier(hardness: float, share: float) -> float:
+    return min(hardness, hardness * (1 - share))
+
+
+def _perturbed(hardness: float, most: float, draw: float) -> float:
+    return hardness * (1 + most * (2 * draw - 1))
+
+
+def _scale(what: str | None, given: dict[str, float] | None, direction: str) -> tuple[float, float]:
+    """Where the hardness is 0, and what one more of it adds to the threshold. Of the clock a threshold is `given` that has the same scale."""
+    sign = 1.0 if direction == NOT_BELOW else -1.0
+    if given is None:
+        most = greatest(what)
+        return (0.0 if direction == NOT_BELOW else most), sign * (most / 100)
+    one = sign * given.get("seconds", CLOCK_RANGE) / 100
+    return given["given"] - CLOCK_INITIAL * one, one
+
+
+def _hardness(threshold: Any, what: str | None, direction: str) -> float:
+    at, given = (threshold["at"], threshold) if what == CLOCK else (threshold, None)
+    zero, one = _scale(what, given, direction)
+    return (at - zero) / one
+
+
+def _threshold(hardness: float, what: str | None, given: dict[str, float] | None, direction: str) -> Any:
+    zero, one = _scale(what, given, direction)
+    at = zero + hardness * one
+    return at if given is None else given | {"at": at}
+
+
+def _moved(threshold: Any, what: str | None, direction: str, move: Any) -> Any:
+    hardness = _hardness(threshold, what, direction)
+    if (moved := move(hardness)) == hardness:
+        return threshold
+    return _threshold(moved, what, threshold if what == CLOCK else None, direction)

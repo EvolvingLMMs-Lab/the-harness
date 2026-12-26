@@ -268,7 +268,7 @@ def _readme(name, version, summary, learned, entries, install) -> str:
     lines = [README_MARK, f"# {name}", "", summary + ".", "",
              "A library learned by an agent of [The Harness](https://harness.lmms-lab.com): what it learned, "
              "with the evidence each entry was admitted on.", "",
-             "```sh", install or f"the-harness install <where this folder is>", f'the-harness run "your task" --library {name}',
+             "```sh", install or "the-harness install <where this folder is>", f'the-harness run "your task" --library {name}',
              "```", "",
              f"Add `--learn-while-working` to keep learning in your copy ($HARNESS_HOME/libraries/{name}).", "",
              *([("Its tree of reflexes comes into a run not started: the model starts it with `start_reflex()` "

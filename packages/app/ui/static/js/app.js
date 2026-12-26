@@ -1,86 +1,79 @@
-// The app: the left column (sidebar.js), the chat with its title bar, transcript (thread.js),
-// timeline, composer (composer.js) and status bar (statusbar.js), the tools rail and side panel
-// (panel.js), Settings and the calendar over them. This file holds what they share: the state
-// read from the host, how it is kept up to date, and the frame's own actions and keys.
+// The app: the left column (sidebar.js), the conversation with its title bar, transcript (thread.js),
+// composer (composer.js) and status bar (statusbar.js), the side panel (panel.js), Settings and the
+// calendar over them. This file holds what they share: the state read from the host, how it is kept
+// up to date, and the frame's own actions and keys.
 //
-// The window is Hermes Desktop's: chats on the left, the chat in the middle, tools on the
-// right, Settings over all of it, everything reachable from the keyboard (keys.js) and the
-// command palette (palette.js). The calendar's entry in the left column, the timeline under
-// the chat and the tools rail are the plan's own design.
-//
-// Following the life. The page asks the host; nothing is pushed to it. The host's event stream
-// (/api/stream) carries one task run's trace, not an identity's chats, so it could only be a
-// second source beside the chat's record; the record (GET /api/agent/chat?after=N, which also
-// carries the reply being written) stays the one source, asked often enough to feel immediate:
-// every 250 ms while the open chat is at work or something was just sent, every 1.5 s
-// otherwise. The list, the life and the approvals are asked every 1.5 s; usage and the models
-// every 10 s. With the page closed the life goes on.
-import { get, post, failed, onReach, unreachable, agent, sessionKey } from './api.js'
-import { esc, tt, language, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
-import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, press, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
+// Following the life. The open conversation comes by its own stream, and the host's pulse says when
+// something else changed; nothing else is read again until then. Without the stream the conversation is
+// asked every 250 ms while something goes on for it or was just sent, every 1.5 s otherwise.
+// With the page closed the life goes on.
+import { mountUnifiedShell } from './unified_shell.js'
+import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
+import { get, post, failed, onReach, unreachable, agent } from './api.js'
+import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
+import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
-import * as models from './models.js'
-import { sortIdentities, slugifyIdentityId, identitySubtitle } from './settings_logic.js'
+import { sortIdentities } from './settings_logic.js'
 import { prefs, perIdentity, resolveRestoredChat } from './prefs.js'
 import * as keys from './keys.js'
 import { openPalette, closePalette, paletteOpen, openShortcuts, buildViewCommands } from './palette.js'
 import * as sidebar from './sidebar.js'
 import * as thread from './thread.js'
-import { reconcilePending, collectPreviewHandoff, mergeChatRecords, inspectErrorTurn, formatErrorCopy } from './chat.js'
+import { reconcilePending, collectPreviewHandoff } from './chat.js'
 import { attachmentUrl } from './attachments.js'
 import * as composer from './composer.js'
-import { chatBarState } from './chat-state.js'
+import { chatBarState, lifeState } from './chat-state.js'
 import * as statusbar from './statusbar.js'
 import * as panel from './panel.js'
 import * as settings from './settings.js'
 import * as calendar from './calendar.js'
 import * as commons from './commons.js'
-import * as customizations from './customizations.js'
 import * as onboarding from './onboarding.js'
 import { openBotWizard } from './bot_wizard.js'
-import { renderAvatarHtml } from './avatars.js'
+import { refreshPortraitTheme } from './avatars.js'
 import * as update from './update.js'
 import * as titlebar from './titlebar.js'
 import * as sash from './sash.js'
 import * as contextmenu from './contextmenu.js'
 import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
-import { syncWidgetThemes } from './widget.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
+import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from './workspaces.js'
 import * as plugins from './plugins.js'
+import * as consent from './consent.js'
 
 // Milliseconds between two reads of the open chat: while it is at work, and otherwise; of the
-// list, the life and the approvals; of usage and the models.
-const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 10000
+// list and the life; of usage and the models.
+const LIVE_MS = 250, IDLE_MS = 1500, LIST_MS = 1500, SLOW_MS = 60000, USAGE_MS = 5000
 // After something was sent or stopped, the chat is read at the fast pace this long whatever it says.
 const EXPECT_MS = 4000
 // Standard cursor pagination page size (initial load and scroll-up history fetch).
 const INITIAL_CHAT_LIMIT = 200
 
-const DRAFT_CHAT = '__draft__'
 const lastChats = perIdentity('identity.lastChat')
-const rememberIdentityChat = (identityId, chat) => {
-    if (!identityId || !chat || chat === DRAFT_CHAT) return
-    lastChats.set(identityId, chat)
-}
+const workspaceOrder = perIdentity('workspaces.order') // paths, as this window lists them
+const rememberIdentityChat = (identityId, chat) => { if (identityId && chat) lastChats.set(identityId, chat) }
 
+// What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
+const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping', 'commands', 'opened']
+const byChat = () => Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)]))
 const app = window.harnessApp = {
-    identity: { id: null, name: '' }, identities: [], life: { places: [], busy: [], stopping: [], background: { busy: false, stopping: false, tasks: [] } }, chats: [], chat: 'main',
-    draft: null,
-    records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {},
-    hasMore: {}, loadingOlder: {},
-    stopping: {},
-    usage: {}, view: 'chat', section: null, approvals: [], values: {}, schema: {},
-    showTimeline: false, expect: 0, hasQueue: true,
-    workspaceStats: {},
+    identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
+    ...byChat(),
+    usage: {}, view: 'chat', section: null, values: {}, schema: {},
+    expect: 0, workspaceStats: {},
 }
-app.DRAFT_CHAT = DRAFT_CHAT
-app.isDraft = (chat = app.chat) => chat === DRAFT_CHAT
-app.chatScope = (chat = app.chat) => (
-    app.isDraft(chat)
-        ? (app.draft && app.draft.place ? { place: app.draft.place } : {})
-        : { chat }
-)
+// `chat` is the conversation that is open, or the path of the workspace whose window is (workspaces.js).
+// The files, the changes and the terminal beside it are of that workspace, else of the agent's work directory.
+app.workspace = (path = app.chat) => app.workspaces.find((w) => w.workspace === path) || null
+app.workspaceName = (path) => (app.workspace(path) || {}).title || (path.startsWith('/App/terminal/') ? nameOf(path) : '')
+app.chatScope = () => (isWorkspace(app.chat) ? { workspace: app.chat } : { chat: 'main' })
+app.orderWorkspaces = (order) => {
+    workspaceOrder.set(app.identity.id, order)
+    app.workspaces = ordered(app.workspaces, order)
+    sidebar.draw(app)
+}
+const windows = () => [...app.chats, ...app.workspaces.map((w) => ({ chat: w.workspace }))]
 const lastSseBusyAt = {}
 const navHistory = []
 let navIndex = -1
@@ -100,86 +93,23 @@ app.navForward = () => {
     navJumping = true
     openChat(navHistory[navIndex]).finally(() => { navJumping = false })
 }
-app.forgetChat = (chat) => {
-    if (!chat) return
-    if (app.identity && app.identity.id && lastChats.get(app.identity.id) === chat) {
-        lastChats.set(app.identity.id, null)
-    }
-    revokePendingBlobs(app.pending[chat])
-    clearHandoff(chat)
-    const pruned = sidebar.pruneNavHistory(navHistory, navIndex, chat)
-    navHistory.length = 0
-    navHistory.push(...pruned.history)
-    navIndex = pruned.index
-    for (const bag of [app.records, app.pending, app.handoff, app.meta, app.last, app.live, app.queue, app.loaded, app.problems, app.context, app.hasMore, app.loadingOlder, app.stopping, app.workspaceStats]) {
-        if (bag && chat in bag) delete bag[chat]
-    }
-    delete lastSseBusyAt[chat]
-    panel.forgetChat(app, chat)
-}
-// A turn is at work in the chat: a reply is being written, a message of the owner is being
-// answered, a sent message is awaiting its first server frame, or the life says so (its own turns).
-app.busy = (chat) => !app.isDraft(chat) && (
-    !!app.live[chat]
-    || !!(app.queue[chat] && app.queue[chat].running)
-    || (app.life.busy || []).includes(chat)
-    || !!(app.pending && app.pending[chat] && app.pending[chat].length)
-)
-app.isStopping = (chat = app.chat) => !app.isDraft(chat) && app.busy(chat) && (Boolean(app.stopping[chat]) || (app.life.stopping || []).includes(chat))
-app.setStopping = (chat, on, { forced = false } = {}) => {
-    if (!chat || app.isDraft(chat)) return
-    if (on) {
-        const prev = app.stopping[chat]
-        app.stopping[chat] = {
-            since: (prev && prev.since) || Date.now(),
-            forced: Boolean(forced || (prev && prev.forced)),
-        }
-    } else {
-        delete app.stopping[chat]
-    }
-}
-app.titles = () => Object.fromEntries(app.chats.map((c) => [c.chat, sidebar.title(c)]))
-// The list's row of a chat (the open one by default); a chat that is not in the list (an
-// archived one that is open) is known from the archive's listing or from its own record.
-app.row = (chat = app.chat) => {
-    if (chat === DRAFT_CHAT) {
-        const d = app.draft || {}
-        return {
-            chat: DRAFT_CHAT,
-            kind: 'new',
-            title: tt('新对话', 'New conversation'),
-            title_source: 'default',
-            place: d.place || null,
-            isolation: d.isolation || null,
-            branch: d.worktree_branch || '',
-            base_branch: d.base_branch || '',
-            folder: d.worktree_path || '',
-            worktree_managed: d.worktree_path ? false : (d.isolation === 'worktree' ? true : null),
-            workspace_locked: false,
-            model: d.model || null,
-            effort: d.effort || null,
-            model_options: d.model_options || null,
-            mode: d.mode || null,
-            unread: 0,
-            busy: false,
-            pinned: false,
-            archived: false,
-            draft: true,
-        }
-    }
-    return app.chats.find((c) => c.chat === chat) || sidebar.known(chat)
-        || { chat, kind: (app.meta[chat] || {}).kind || (chat === 'main' ? 'main' : 'new'), title: (app.meta[chat] || {}).title || chat }
-}
+// Something goes on for the conversation, or was just sent there.
+app.busy = (chat) => !!app.live[chat] || (app.life.busy || []).includes(chat)
+app.isStopping = (chat = app.chat) => app.busy(chat) && (Boolean(app.stopping[chat]) || (app.life.stopping || []).includes(chat))
+app.setStopping = (chat, on) => { if (on) app.stopping[chat] = true; else delete app.stopping[chat] }
+// The list's row of a conversation (the open one by default), or what its own record says of it.
+app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat)
+    || (isWorkspace(chat) ? { chat, kind: 'workspace', title: app.workspaceName(chat) || chat } : null)
+    || { chat, kind: chat === 'main' ? 'main' : 'place', title: (app.meta[chat] || {}).title || chat }
 const row = () => app.row()
 
-app.widgetDraft = (text) => composer.loadText(text)
-app.widgetSend = (text) => composer.send(app, text)
 
 function theme(choice) {
     const system = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     const next = choice === 'light' || choice === 'dark' ? choice : system
     document.documentElement.dataset.theme = next
-    syncWidgetThemes(next)
+    try { localStorage.setItem('harness.theme', next) } catch { /* the next start follows the system */ }
+    refreshPortraitTheme(app.identities)
 }
 const narrow = () => matchMedia('(max-width: 699px)').matches
 
@@ -195,11 +125,10 @@ ${sash.sashHtml('side')}
   <div class="pg-stage">
     <header class="pg-bar">
       ${ic('sidebar', tt('展开左栏', 'Show sidebar'), { act: 'side-toggle', keys: keys.keysOf('sidebar'), cls: 'show-side' })}
-      <div class="pg-crumb"><span class="crumb-proj" hidden></span><span class="crumb-sep" hidden>/</span><button type="button" class="crumb-parent" data-act="chat-open" hidden></button><span class="crumb-psep" hidden>/</span><h1 class="title"></h1></div>
+      <div class="pg-crumb"><h1 class="title"></h1></div>
       <span class="state"></span>
       <span class="grow"></span>
       ${ic('search', tt('查找', 'Find'), { act: 'find', keys: keys.keysOf('find') })}
-      ${ic('timeline', tt('时间线', 'Timeline'), { act: 'timeline', attrs: 'aria-pressed="false"' })}
       ${ic('terminal', tt('底部终端', 'Terminal'), { act: 'terminal-toggle', keys: keys.keysOf('terminal'), cls: 'term-toggle', attrs: 'aria-pressed="false"' })}
       ${ic('moreVert', tt('更多操作', 'More actions'), { act: 'chat-more' })}
       ${ic('overview', tt('右侧边栏', 'Right side panel'), { act: 'tools-toggle', keys: keys.keysOf('tools'), cls: 'overview-toggle', attrs: 'aria-pressed="false"' })}
@@ -231,7 +160,6 @@ ${sash.sashHtml('side')}
 </div>
 <section class="pc"></section>
 <section class="pg-commons" aria-label="${tt('公共空间', 'Commons')}"></section>
-<section class="pg-custom" aria-label="${tt('行为树', 'Behavior Tree')}"></section>
 <section class="pg-settings" aria-label="${tt('设置', 'Settings')}"><nav></nav>${sash.sashHtml('side')}<div class="pane"></div></section>
 <div class="pg-layer"></div>
 </div>
@@ -251,17 +179,10 @@ function reach(down) {
 }
 
 // ── the chat ──
-function projectLabelForChat(c) {
-    const places = (app.life && app.life.places) || []
-    const pid = c.place || ((app.meta[c.chat] || {}).place)
-    const p = pid ? places.find((x) => x.id === pid) : null
-    if (!p) return ''
-    return String(p.title || p.id || '').replace(/^(folder|ssh)\s*·\s*/i, '').trim()
-}
 function drawDiffBar() {
     const bar = $('.pg-diffbar')
     if (!bar) return
-    const ws = app.workspaceStats[app.chat]
+    const ws = app.workspaceStats
     const dirty = ws && ws.is_git ? Number(ws.dirty_count || 0) : 0
     if (!dirty) { bar.hidden = true; bar._html = ''; return }
     const added = Number(ws.diff_added || 0), removed = Number(ws.diff_removed || 0)
@@ -273,43 +194,22 @@ function drawDiffBar() {
     bar.hidden = false
     if (bar._html !== html) { bar._html = html; bar.innerHTML = html }
 }
-app.updateWorkspaceStats = (chat, ws, identity = app.identity && app.identity.id) => {
-    if (!ws) return
-    if (identity && app.identity && app.identity.id !== identity) return
-    app.workspaceStats[chat] = ws
-    if (app.view === 'chat' && app.chat === chat) {
-        drawDiffBar()
-        statusbar.draw(app)
-    }
+app.updateWorkspaceStats = (ws) => {
+    app.workspaceStats = ws || {}
+    if (app.view === 'chat') { drawDiffBar(); statusbar.draw(app) }
 }
 function drawBar() {
     const c = row()
-    const proj = projectLabelForChat(c)
-    const parentId = c.parent_chat || ((app.meta[c.chat] || {}).parent_chat) || null
-    const parentRow = parentId ? (app.chats.find((x) => x.chat === parentId) || sidebar.known(parentId) || { chat: parentId, kind: parentId === 'main' ? 'main' : 'new', title: parentId }) : null
-    const parentTitle = parentRow ? sidebar.title(parentRow) : ''
-    const projEl = $('.pg-bar .crumb-proj'), sepEl = $('.pg-bar .crumb-sep'), titleEl = $('.pg-bar .title')
-    const pEl = $('.pg-bar .crumb-parent'), pSepEl = $('.pg-bar .crumb-psep')
-    if (projEl && sepEl) {
-        projEl.textContent = proj
-        projEl.hidden = !proj
-        sepEl.hidden = !proj
-    }
-    if (pEl && pSepEl) {
-        pEl.textContent = parentTitle
-        pEl.dataset.arg = parentId || ''
-        pEl.hidden = !parentId
-        pSepEl.hidden = !parentId
-    }
-    if (titleEl) titleEl.textContent = sidebar.title(c)
+    const titleEl = $('.pg-bar .title')
+    const workspace = app.workspace()
+    if (titleEl) { titleEl.textContent = sidebar.title(c); titleEl.title = whereOf(workspace) }
     const s = $('.pg-bar .state'), busy = app.busy(app.chat) || c.busy
     const stopping = app.isStopping(app.chat)
-    const wait = app.approvals.some((a) => a.chat === app.chat)
     const presence = (app.life && app.life.presence && typeof app.life.presence.text === 'string') ? app.life.presence.text.trim() : ''
-    const { text, kind } = chatBarState({ paused: app.life.paused, wait, stopping, busy, presence })
+    const { text, kind } = chatBarState({ paused: app.life.paused, state: app.life.state, problem: app.life.problem, stopping, busy, presence })
     s.className = kind ? `state ${kind}` : 'state'
-    s.textContent = text
-    s.title = kind === 'presence' ? presence : ''
+    s.textContent = [stateText(workspace), text].filter(Boolean).join(' · ')
+    s.title = kind === 'presence' ? presence : [app.life.problem?.error, app.life.problem?.fix].filter(Boolean).join('\n')
 }
 function drawChat(opts = {}) {
     cancelStreamDraw()
@@ -376,30 +276,24 @@ function handOffPending(chat, pending, record) {
         img.src = serverUrl
     }
 }
-app.markPendingJob = (chat, clientId, jobId) => {
-    const cur = app.pending[chat]
-    if (!cur || !cur.length || !jobId) return
-    const hit = cur.find((p) => p.clientId === clientId)
+// The host has it: by which id it is found again, among the messages or those that wait.
+app.confirmPending = (chat, clientId, ids) => {
+    const hit = (app.pending[chat] || []).find((p) => p.clientId === clientId)
     if (!hit) return
-    hit.jobId = jobId
-    const next = reconcilePending(cur, [], app.queue[chat], {
-        onQueued: (p) => revokePendingBlobs([p]),
-    })
-    if (next.length !== cur.length) {
-        if (next.length) app.pending[chat] = next; else delete app.pending[chat]
-        if (app.view === 'chat' && app.chat === chat) drawChat()
-    }
-}
-app.updatePendingFiles = (chat, clientId, files) => {
-    const cur = app.pending[chat]
-    if (!cur || !cur.length || !clientId) return
-    const hit = cur.find((p) => p.clientId === clientId)
-    if (!hit) return
-    hit.files = Array.isArray(files) ? files : []
+    Object.assign(hit, ids)
+    settlePending(chat, app.records[chat] || [])
     if (app.view === 'chat' && app.chat === chat) drawChat()
 }
+function settlePending(chat, records) {
+    if (!app.pending[chat]?.length) return
+    const left = reconcilePending(app.pending[chat], records, app.waiting[chat], {
+        onAck: (p, r) => handOffPending(chat, p, r),
+        onWaiting: (p) => revokePendingBlobs([p]),
+    })
+    if (left.length) app.pending[chat] = left; else delete app.pending[chat]
+}
 
-// Read the open chat: its record after what is held, the reply being written, its queue.
+// Read the open conversation: the messages after those that are held, and what goes on for it.
 let identityEpoch = 0
 let identityAbort = typeof AbortController === 'function' ? new AbortController() : null
 const identitySignal = () => (identityAbort ? identityAbort.signal : undefined)
@@ -419,19 +313,25 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
     delete app.problems[chat]
     app.loaded[chat] = true
     if (got.meta) {
+        const known = app.meta[chat]
+        if (known && (got.meta.earlier || 0) !== (known.earlier || 0)) { // messages were put before those shown: read it anew
+            app.meta[chat] = got.meta
+            delete app.records[chat]; delete app.last[chat]
+            closeChatStream()
+            read({ epoch }).finally(() => { if (epoch === identityEpoch && app.chat === chat) ensureChatStream() })
+            return
+        }
         const prevTitle = (app.meta[chat] || {}).title
         app.meta[chat] = got.meta
         const hit = app.chats.find((c) => c.chat === chat)
         if (hit && got.meta.title && hit.title !== got.meta.title) {
             hit.title = got.meta.title
-            if (got.meta.title_source) hit.title_source = got.meta.title_source
             sidebar.draw(app)
         } else if (got.meta.title && got.meta.title !== prevTitle) {
             sidebar.draw(app)
         }
     }
     const wasBusy = app.busy(chat)
-    const prevCtx = app.context[chat] || {}
     const fresh = got.records || []
     let unseen = []
     let addedRecords = false
@@ -442,7 +342,7 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
             const same = prev.length === fresh.length
                 && prev.every((r, i) => r && fresh[i] && r.seq === fresh[i].seq && r.event === fresh[i].event)
             if (!same) {
-                app.records[chat] = mergeChatRecords([], fresh)
+                app.records[chat] = fresh
                 const maxRecSeq = fresh.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), 0)
                 app.last[chat] = Math.max(maxRecSeq, typeof got.newest_seq === 'number' ? got.newest_seq : 0)
                 unseen = fresh
@@ -452,8 +352,10 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
             else if (got.complete === true) app.hasMore[chat] = false
         } else {
             unseen = fresh.filter((r) => r.seq > lastSeq)
+            const again = new Map(fresh.filter((r) => r.seq <= lastSeq).map((r) => [r.seq, r])) // another state than before: it was sent
+            if (again.size) { app.records[chat] = (app.records[chat] || []).map((r) => again.get(r.seq) || r); addedRecords = true }
             if (unseen.length) {
-                app.records[chat] = mergeChatRecords(app.records[chat], unseen)
+                app.records[chat] = [...(app.records[chat] || []), ...unseen]
                 app.last[chat] = unseen.reduce((m, r) => (typeof r.seq === 'number' && r.seq > m ? r.seq : m), lastSeq)
                 addedRecords = true
             }
@@ -463,15 +365,9 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         if (typeof got.has_more === 'boolean') app.hasMore[chat] = got.has_more
     }
     app.live[chat] = got.live || null
-    if (got.context) app.context[chat] = got.context
-    if (got.queue) app.queue[chat] = got.queue
-    if (app.pending[chat] && app.pending[chat].length) {
-        const nextPending = reconcilePending(app.pending[chat], unseen, app.queue[chat], {
-            onAck: (p, r) => handOffPending(chat, p, r),
-            onQueued: (p) => revokePendingBlobs([p]),
-        })
-        if (nextPending.length) app.pending[chat] = nextPending; else delete app.pending[chat]
-    }
+    app.waiting[chat] = got.waiting || []
+    if (typeof got.state === 'string') { app.life.state = got.state; app.life.problem = got.problem }
+    settlePending(chat, unseen)
     if (typeof got.busy === 'boolean') {
         if (fromStream) lastSseBusyAt[chat] = Date.now()
         const curBusy = Array.isArray(app.life.busy) ? app.life.busy : []
@@ -489,43 +385,58 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         const curStop = Array.isArray(app.life.stopping) ? app.life.stopping : []
         if (!curStop.includes(chat)) app.life.stopping = [...curStop, chat]
     }
-    if (got.background && typeof got.background === 'object') {
-        const prevBg = JSON.stringify(app.life.background || null)
-        app.life.background = got.background
-        if (JSON.stringify(got.background) !== prevBg && typeof sidebar.drawFoot === 'function') {
-            sidebar.drawFoot(app)
-        }
-    }
-    const curCtx = app.context[chat] || {}
-    const ctxChanged = prevCtx.context_tokens !== curCtx.context_tokens
-        || prevCtx.input_tokens !== curCtx.input_tokens
-        || prevCtx.window !== curCtx.window
     if (fromStream && !initial && !addedRecords && wasBusy === nowBusy) {
         scheduleStreamDraw(epoch, id, chat)
     } else {
         cancelStreamDraw()
         drawChat()
     }
-    if (!initial && addedRecords) {
-        for (const rec of unseen) {
-            if (rec && rec.event === 'preview' && rec.url) {
-                panel.openUrl(app, rec.url, { chat, newTab: !!rec.new_tab })
-            }
-        }
-    }
-    if (!initial && (wasBusy !== nowBusy || addedRecords || ctxChanged)) {
+    if (!initial && (wasBusy !== nowBusy || addedRecords)) {
         const turnFinished = wasBusy && !nowBusy
         panel.scheduleOverviewRefresh(app, turnFinished ? 300 : 600, { force: turnFinished })
     }
     if (fresh.length) {
         if (!document.hidden) {
             const hit = app.chats.find((c) => c.chat === chat)
-            if (hit && (hit.unread || hit.last_error)) { hit.unread = 0; hit.last_error = null; sidebar.draw(app) }
-            agent.opened(id, chat).finally(() => tick())
+            if (hit && hit.unread) { hit.unread = 0; sidebar.draw(app) }
+            seen(id, chat).finally(() => tick())
         } else {
             tick()
         }
     }
+}
+
+// The person has seen what the open conversation has. The window of a workspace has only some messages of the main one: these are not
+// marked as read there, unless nothing else is new in it (`list`).
+const seen = (id, chat) => (isWorkspace(chat) ? Promise.resolve() : agent.opened(id, chat))
+
+// The commands of the workspace whose window is open, read again when one began or was over; and the output of those that are opened.
+const commandsAt = Object.create(null)
+async function readCommands(path = app.chat) {
+    const id = app.identity.id, epoch = identityEpoch, stamp = commandsStamp(app.workspace(path))
+    if (!stamp || commandsAt[path] === stamp) return
+    commandsAt[path] = stamp
+    const got = await agent.workspace(id, path, { limit: 50 }, { signal: identitySignal() })
+    if (epoch !== identityEpoch) return
+    if (!got) { delete commandsAt[path]; return }
+    app.commands[path] = got.workspace.commands
+    if (app.view === 'chat' && app.chat === path) drawChat()
+    for (const number of Object.keys(app.opened[path] || {})) readOutput(path, Number(number))
+}
+async function readOutput(path, number) {
+    const epoch = identityEpoch, known = () => (app.opened[path] || {})[number]
+    const command = (app.commands[path] || []).find((one) => one.number === number)
+    if (!command || command.state === 'started' || !known() || known().output !== undefined) return
+    const got = await agent.workspace(app.identity.id, path, { number }, { signal: identitySignal() })
+    if (epoch !== identityEpoch || !known()) return
+    app.opened[path][number] = got ? got.command : { problem: (failed.get('/api/agent/workspaces') || {}).error || tt('无法加载输出', 'Could not load output') }
+    if (app.view === 'chat' && app.chat === path) drawChat()
+}
+function toggleCommand(number) {
+    const path = app.chat, opened = app.opened[path] = app.opened[path] || Object.create(null)
+    if (opened[number]) delete opened[number]
+    else { opened[number] = {}; readOutput(path, number) }
+    drawChat()
 }
 
 const STREAM_DRAW_MIN_MS = 40
@@ -568,15 +479,12 @@ function closeChatStream() {
 }
 function ensureChatStream() {
     const id = app.identity.id, chat = app.chat, epoch = identityEpoch
-    if (!id || app.view !== 'chat' || app.isDraft(chat) || typeof EventSource !== 'function') { closeChatStream(); return }
+    if (!id || app.view !== 'chat' || typeof EventSource !== 'function') { closeChatStream(); return }
     const want = `${epoch}:${id}/${chat}`
     if (chatStream && streamKey === want && chatStream.readyState !== EventSource.CLOSED) return
     closeChatStream()
     streamKey = want
-    const tok = sessionKey()
-    const u = `/api/agent/stream?identity=${encodeURIComponent(id)}&chat=${encodeURIComponent(chat)}&after=${app.last[chat] || 0}&slim=1`
-        + (tok ? `&token=${encodeURIComponent(tok)}` : '')
-    const es = new EventSource(u)
+    const es = agent.chatStream(id, chat, app.last[chat] || 0)
     chatStream = es
     es.onopen = () => { if (chatStream === es && epoch === identityEpoch) streamUp = true }
     es.addEventListener('chat', (ev) => {
@@ -589,16 +497,10 @@ function ensureChatStream() {
 
 async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
-    if (!id || app.isDraft(chat)) return
+    if (!id) return
     const after = app.last[chat] || 0
-    const bgFlag = app.backgroundActivityMode() === 'collapsed' ? 1 : 0
-    const query = after === 0 ? { limit: INITIAL_CHAT_LIMIT, slim: 1, background: bgFlag } : { limit: 0, slim: 1, background: bgFlag }
-    const reqOpts = { signal: identitySignal() }
-    const [got, queue] = await Promise.all([agent.chat(id, chat, after, query, reqOpts), app.hasQueue ? agent.queue(id, chat, reqOpts) : null])
+    const got = await agent.chat(id, chat, after, { limit: after === 0 ? INITIAL_CHAT_LIMIT : 0 }, { signal: identitySignal() })
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
-    // a host without the queue is asked once, not four times a second
-    if (app.hasQueue && queue === null && (failed.get('/api/agent/queue') || {}).status === 404) app.hasQueue = false
-    if (queue) app.queue[chat] = queue
     if (!got) {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
@@ -607,7 +509,7 @@ async function read({ initial = false, epoch = identityEpoch } = {}) {
 }
 app.loadOlder = async (chat = app.chat) => {
     const id = app.identity && app.identity.id, epoch = identityEpoch
-    if (!id || !chat || app.isDraft(chat) || !app.hasMore[chat] || app.loadingOlder[chat]) return
+    if (!id || !chat || !app.hasMore[chat] || app.loadingOlder[chat]) return
     let before = null
     for (const r of (app.records[chat] || [])) {
         if (r && typeof r.seq === 'number' && r.seq > 0 && (before === null || r.seq < before)) before = r.seq
@@ -621,8 +523,7 @@ app.loadOlder = async (chat = app.chat) => {
     if (app.view === 'chat' && app.chat === chat) drawChat()
     let got = null
     try {
-        const bgFlag = app.backgroundActivityMode() === 'collapsed' ? 1 : 0
-        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT, slim: 1, background: bgFlag }, { signal: identitySignal() })
+        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT }, { signal: identitySignal() })
     } finally {
         if (epoch === identityEpoch && app.identity.id === id) delete app.loadingOlder[chat]
     }
@@ -632,12 +533,11 @@ app.loadOlder = async (chat = app.chat) => {
         return
     }
     const older = Array.isArray(got.records) ? got.records : []
-    if (older.length) app.records[chat] = mergeChatRecords(older, app.records[chat])
+    if (older.length) app.records[chat] = [...older, ...(app.records[chat] || [])]
     app.hasMore[chat] = Boolean(got.has_more) && older.length > 0
     if (app.view === 'chat' && app.chat === chat) drawChat({ anchorPrepend: older.length > 0 })
 }
-const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect
-    || !!(app.queue[app.chat] && app.queue[app.chat].queued.length && !app.queue[app.chat].held))
+const active = () => app.view === 'chat' && (app.busy(app.chat) || Date.now() < app.expect)
 let timer = null
 function loop() {
     clearTimeout(timer)
@@ -667,56 +567,64 @@ async function openChat(chat) {
         if (navHistory.length > 50) navHistory.shift()
         navIndex = navHistory.length - 1
     }
-    if (app.isDraft(chat)) return newChat(app.draft || {})
     const root = $('.app')
     const prevChat = app.chat
     if (app.view === 'chat') composer.leave(app)
     if (prevChat && prevChat !== chat) clearHandoff(prevChat)
+    app.shell?.show('work')
     app.view = 'chat'; app.chat = chat
     rememberIdentityChat(app.identity && app.identity.id, chat)
     const hit = app.chats.find((c) => c.chat === chat)
-    if (hit && (hit.unread || hit.last_error)) { hit.unread = 0; hit.last_error = null }
+    if (hit) hit.unread = 0
     root.dataset.view = 'chat'; root.classList.remove('side-open')
     settings.closeSettings(app)
     composer.show(app)
     const myEpoch = identityEpoch
+    if (prevChat !== chat) app.workspaceStats = {}
     sidebar.draw(app); drawChat(); panel.syncOpen(app)
     if (app.identity && app.identity.moved) return
+    if (isWorkspace(chat)) readCommands(chat)
     if (pulling && pulling.epoch === myEpoch) await pulling.promise
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     await pull({ initial: true })
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.chat === chat) { agent.opened(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { seen(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
-app.newChat = () => newChat()
-app.say = (text) => composer.send(app, text)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
-app.openSettingsFor = (section, identityId, opts = null) => { settings.openFor(app, section, identityId, opts); panel.syncNativeBrowser(app) }
+app.openSettingsFor = async (section, identityId, opts = null) => {
+    const row = app.identities.find((i) => i.id === identityId)
+    // A partner's pages follow the partner in use, except for a retired one, which cannot be.
+    if (row && !row.moved && row.id !== app.identity.id) await app.switchIdentity(row.id, { destination: () => 'customize', tab: section })
+    else await settings.openFor(app, section, identityId, opts)
+    panel.syncNativeBrowser(app)
+}
 
 // Whether a model is usable changed (the first run ended, a model was chosen): the composer says it.
 app.modelHint = async () => { await Promise.all([composer.loadSources({ found: true }), loadIdentity()]); if (app.view === 'chat') { composer.draw(app); statusbar.draw(app) } }
 
 // ── the views ──
-function openCalendar() {
+function openCalendar(at = {}) {
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
+    app.shell?.show('calendar')
     app.view = 'calendar'; root.dataset.view = 'calendar'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
-    return calendar.open(app)
+    return calendar.open(app).then(() => at.event && calendar.locate(at.event))
 }
 function openCommons(tab = null) {
     userNavigated = true
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
+    app.shell?.show('work')
     app.view = 'commons'; root.dataset.view = 'commons'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
     settings.closeSettings(app); sidebar.draw(app)
@@ -724,33 +632,37 @@ function openCommons(tab = null) {
 }
 function openCustomizations(tab = null, opts = {}) {
     userNavigated = true
-    const mapped = customizations.settingsTargetForTab(tab)
-    if (mapped) {
-        return app.openSettings(mapped, opts)
-    }
+    const id = tab || 'tree', own = isPartnerPage(id)
+    const kept = settings.isDirty() && !settings.isOverlay() && own && id === app.shell?.tab
+    if (settings.isDirty() && !kept) return settings.guardSettingsUnsaved().then((ok) => ok && openCustomizations(tab, opts))
     const root = $('.app')
     if (app.view === 'chat') composer.leave(app)
     closeChatStream()
+    app.shell?.show('customize', id)
     app.view = 'customizations'; root.dataset.view = 'customizations'; root.classList.remove('side-open')
     panel.syncNativeBrowser(app)
-    settings.closeSettings(app); sidebar.draw(app)
-    return customizations.open(app, 'tree', opts)
+    if (kept) { app.section = id; return }
+    if (!own || settings.isOverlay()) settings.closeSettings(app)
+    sidebar.draw(app)
+    return own ? settings.open(app, id, false, opts) : app.shell?.drawTab(opts)
+}
+// Message and moment pages have no active workspace composer or native webview.
+app.openSocial = (page) => {
+    userNavigated = true
+    if (app.view === 'chat') composer.leave(app)
+    closeChatStream()
+    app.view = page
+    $('.app').dataset.view = page
+    $('.app').classList.remove('side-open')
+    settings.closeSettings(app)
+    panel.syncNativeBrowser(app)
+    app.shell.show(page)
 }
 app.openCustomizations = openCustomizations
 app.openCommons = openCommons
 app.openCalendar = openCalendar
 app.openPanel = (tab) => { if (app.view !== 'chat') return openChat(app.chat).then(() => panel.open(app, tab)); panel.open(app, tab) }
-app.focusRecord = (seq, stepKey = '') => thread.focusRecord(seq, stepKey)
-app.onRecordsDrawn = () => panel.refreshTimeline(app)
-app.openContext = () => { const btn = $('.ctx-btn'); if (btn) statusbar.openContextInspector(app, btn) }
 app.openHelp = () => openShortcuts()
-app.rewindLast = (steps = 1) => {
-    const n = Math.max(1, parseInt(steps, 10) || 1)
-    const users = (app.records[app.chat] || []).filter((r) => r.event === 'user')
-    const target = users[users.length - n]
-    if (!target) return toast(tt('当前对话没有可回退的消息', 'No earlier message to rewind to'))
-    return rewindTo(target.seq)
-}
 app.copyLastReply = () => {
     const recs = app.records[app.chat] || []
     for (let i = recs.length - 1; i >= 0; i--) {
@@ -764,30 +676,24 @@ app.exportChat = () => {
         identity: id,
         chat,
         fallbackTitle: meta && meta.title,
-        fetchHistory: (identity, chatId) => get('/api/agent/chat', { identity, chat: chatId, after: 0, all: 1 }),
+        fetchHistory: async (identity, chatId) => {
+            const got = await agent.chat(identity, chatId, 0, { all: 1 })
+            return got && isWorkspace(chatId) ? { ...got, meta: { title: meta.title } } : got
+        },
         lastError: () => failed.get('/api/agent/chat'),
         notify: toast,
         t: tt,
     })
 }
 app.showStatus = () => {
-    const m = composer.modelOf(app), meta = row(), at = composer.whereOf(app)
-    const place = at && at.place ? (app.life.places || []).find((p) => p.id === at.place) : null
-    const mode = meta.mode || ((app.values.approvals || {}).mode) || 'auto'
-    const ctx = app.context[app.chat] || {}
-    const { used, win } = statusbar.resolveContextUsage(ctx, app.records[app.chat] || [])
-    const ctxText = used != null && (used > 0 || ctx.source === 'reported')
-        ? `${Number(used).toLocaleString()}${win ? ` / ${Number(win).toLocaleString()}` : ''}`
-        : (win ? `— / ${Number(win).toLocaleString()}` : '—')
-    const homeWs = (!place && app.chat === 'main') ? (app.life && app.life.workspace) : null
+    const m = composer.modelOf(app), workspace = app.workspace(), home = app.life.workspace
     const rows = [
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
+        [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
-        [tt('权限模式', 'Mode'), mode],
-        [tt('工作区', 'Workspace'), place ? (place.folder || place.title || place.id) : (homeWs ? homeWs.path : tt('无项目', 'No project'))],
-        [tt('上下文', 'Context'), ctxText],
+        [tt('工作区', 'Workspace'), workspace ? whereOf(workspace) : home ? home.path : '—'],
     ]
-    const d = dialog(`<h5>${tt('会话状态', 'Session status')}</h5>`
+    const d = dialog(`<h5>${tt('状态', 'Status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`
         + `<div class="row"><span class="res"></span><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`)
     d.querySelector('[data-default]').onclick = closeDialog
@@ -804,130 +710,11 @@ app.showSide = () => {
     if (narrow()) root.classList.add('side-open')
     else if (root.classList.contains('side-hidden')) sideToggle()
 }
-async function newChat({ place = null, isolation = null, loose = false, base_branch = null, worktree_path = null } = {}) {
-    userNavigated = true
-    const here = composer.whereOf(app)
-    const targetPlace = loose ? null : (place || (here && here.kind === 'new' ? here.place : null))
-    const targetIso = loose ? null : (isolation || (!place && here && here.kind === 'new' ? here.isolation : null))
-    const prevDraft = app.isDraft() && app.draft ? app.draft : null
-    const keepModel = prevDraft ? { model: prevDraft.model || null, effort: prevDraft.effort || null, model_options: prevDraft.model_options || null, mode: prevDraft.mode || null } : { model: null, effort: null, model_options: null, mode: null }
-    const nextDraft = {
-        ...keepModel,
-        place: targetPlace || null,
-        isolation: targetPlace && targetIso === 'worktree' ? 'worktree' : null,
-        base_branch: targetPlace && targetIso === 'worktree' ? (base_branch || null) : null,
-        worktree_path: targetPlace && targetIso === 'worktree' ? (worktree_path || null) : null,
-    }
-    const root = $('.app')
-    if (app.view === 'chat') composer.leave(app)
-    closeChatStream()
-    app.draft = nextDraft
-    app.view = 'chat'
-    app.chat = DRAFT_CHAT
-    app.loaded[DRAFT_CHAT] = true
-    app.records[DRAFT_CHAT] = []
-    delete app.problems[DRAFT_CHAT]
-    root.dataset.view = 'chat'
-    root.classList.remove('side-open')
-    settings.closeSettings(app)
-    composer.show(app)
-    sidebar.draw(app); drawChat(); panel.syncOpen(app)
-    if (!document.querySelector('.pg-layer.open')) composer.focus()
-}
-app.updateDraft = (patch = {}) => {
-    app.draft = { ...(app.draft || {}), ...patch }
-    if (app.view === 'chat' && app.isDraft()) drawChat()
-}
-app.adoptDraft = (realChat, draft = {}, { clientId = null, files = null } = {}) => {
-    const movedPending = (clientId && app.pending[DRAFT_CHAT]
-        ? app.pending[DRAFT_CHAT].filter((p) => p.clientId === clientId)
-        : []).map((p) => (Array.isArray(files) ? { ...p, files } : p))
-    if (clientId && app.pending[DRAFT_CHAT]) {
-        const rest = app.pending[DRAFT_CHAT].filter((p) => p.clientId !== clientId)
-        if (rest.length) app.pending[DRAFT_CHAT] = rest; else delete app.pending[DRAFT_CHAT]
-    }
-    const now = Date.now() / 1000
-    if (!app.chats.some((c) => c.chat === realChat)) {
-        app.chats = [
-            ...app.chats,
-            {
-                chat: realChat,
-                kind: 'new',
-                title: tt('新对话', 'New conversation'),
-                title_source: 'default',
-                place: draft.place || null,
-                isolation: draft.isolation || null,
-                base_branch: draft.base_branch || '',
-                folder: draft.worktree_path || '',
-                worktree_managed: draft.worktree_path ? false : (draft.isolation === 'worktree' ? true : null),
-                workspace_locked: true,
-                model: draft.model || null,
-                effort: draft.effort || null,
-                model_options: draft.model_options || null,
-                mode: draft.mode || null,
-                created: now,
-                updated: now,
-                unread: 0,
-                busy: false,
-                pinned: false,
-                archived: false,
-            },
-        ]
-    }
-    app.loaded[realChat] = true
-    app.records[realChat] = app.records[realChat] || []
-    if (movedPending.length) app.pending[realChat] = [...(app.pending[realChat] || []), ...movedPending]
-    app.draft = null
-    if (app.chat === DRAFT_CHAT) {
-        if (!navJumping && navHistory[navIndex] !== realChat) {
-            navHistory.splice(navIndex + 1)
-            navHistory.push(realChat)
-            if (navHistory.length > 50) navHistory.shift()
-            navIndex = navHistory.length - 1
-        }
-        app.chat = realChat
-        rememberIdentityChat(app.identity && app.identity.id, realChat)
-        composer.show(app)
-        sidebar.draw(app); drawChat(); panel.syncOpen(app)
-        ensureChatStream()
-        loop()
-    } else {
-        sidebar.draw(app)
-    }
-}
-app.newProjectChat = (place, isolation = null, extra = {}) => { sidebar.expandProject(place); return newChat({ place, isolation, ...extra }) }
-app.forkChat = async (parentChat, { seq = null, title: customTitle = null } = {}) => {
-    const targetParent = parentChat || app.chat
-    if (!targetParent || app.isDraft(targetParent)) return
-    const baseRow = app.chats.find((c) => c.chat === targetParent) || sidebar.known(targetParent) || { chat: targetParent, kind: targetParent === 'main' ? 'main' : 'new', title: targetParent }
-    if (baseRow.parent_chat) {
-        toast(tt('子窗口不支持继续嵌套分叉', 'Sub-windows cannot be nested further'))
-        return
-    }
-    const defaultTitle = customTitle || `${sidebar.title(baseRow)} · ${tt('分支', 'Fork')}`
-    const r = await agent.newChat(app.identity.id, defaultTitle, {
-        parent_chat: targetParent,
-        fork: true,
-        ...(seq != null ? { fork_from_seq: Number(seq) } : {}),
-        ...(baseRow.place ? { place: baseRow.place } : {}),
-    })
-    if (!r.ok) return said(r)
-    sidebar.expandParent(targetParent)
-    await refreshList()
-    if (r.data && r.data.chat) await openChat(r.data.chat)
-}
-app.openSshFolder = (placeRow) => composer.openSshProject(app, {
-    initialHost: placeRow && (placeRow.target || placeRow.host),
-    initialPort: placeRow && placeRow.port ? Number(placeRow.port) : null,
-    initialPath: placeRow && placeRow.folder ? placeRow.folder : '~',
-    skipHostStep: true,
-    then: (place) => app.newProjectChat(place),
-})
+app.openWorkspaceFolder = (options) => composer.openFolder(app, options)
+app.openWorkspaceSsh = (options) => composer.openSsh(app, options)
+app.reconnectWorkspace = (workspace, options) => composer.reconnect(app, workspace, options)
+app.disconnectWorkspace = (workspace, options) => composer.disconnect(app, workspace, options)
 app.openSshAuthTerminal = (spec) => panel.openSshAuthTerminal(app, spec)
-async function toggleTimeline() {
-    if (app.view !== 'chat' || app.section) await openChat(app.chat)
-    panel.toggleTimeline(app)
-}
 async function find() {
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
     thread.openFind()
@@ -946,9 +733,20 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { draft: null, records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, queue: {}, loaded: {}, problems: {}, context: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], approvals: [], chat: 'main' })
+    Object.assign(app, { ...byChat(), workspaceStats: {}, chats: [], workspaces: [], chat: 'main', usage: {} })
+    for (const path of Object.keys(commandsAt)) delete commandsAt[path]
     navHistory.length = 0; navIndex = -1
     return identityEpoch
+}
+
+function avatarFields(current) {
+    return {
+        avatar_source: current.avatar_source,
+        iris_skin: current.iris_skin,
+        iris_mounts: current.iris_mounts,
+        has_avatar: !!current.has_avatar,
+        avatar_mtime: current.avatar_mtime || 0,
+    }
 }
 
 async function loadIdentity(preloaded) {
@@ -964,9 +762,7 @@ async function loadIdentity(preloaded) {
             model: current.model || '',
             effort: current.effort || '',
             model_options: current.model_options || null,
-            avatar_preset: current.avatar_preset,
-            has_avatar: !!current.has_avatar,
-            avatar_mtime: current.avatar_mtime || 0,
+            ...avatarFields(current),
             moved: !!current.moved,
         }
         if (prevId && prevId !== current.id) resetIdentitySessionState(next)
@@ -976,41 +772,16 @@ async function loadIdentity(preloaded) {
         }
     }
     app.identities = sortIdentities(raw, app.identity.id)
+    app.refreshShell?.()
 }
 
-function idMenu(anchor) {
-    const lang = language()
-    const upd = update.menuItem(app)
-    menu(anchor, [
-        { head: tt('Ghost Bot', 'Ghost Bots') },
-        ...app.identities.map((i) => ({ label: i.name || i.id, checked: i.id === app.identity.id,
-            avatarHtml: renderAvatarHtml(i, { size: 22 }),
-            right: i.moved ? tt('已停用', 'Retired') : '',
-            sub: identitySubtitle(i, { lang }),
-            run: () => {
-                if (i.moved) { app.openSettingsFor('profile', i.id); return }
-                if (i.id !== app.identity.id) useIdentity(i.id)
-            } })),
-    ], {
-        side: 'top',
-        label: tt('Ghost Bot', 'Ghost Bots'),
-        filter: app.identities.length > 4 ? tt('搜索 Ghost Bot…', 'Search Ghost Bots…') : '',
-        footer: [
-            upd,
-            { label: tt('编辑当前 Ghost Bot 与人设…', 'Edit Ghost Bot & persona…'), icon: 'edit', run: () => settings.open(app, 'profile') },
-            { label: tt('新建 Ghost Bot…', 'New Ghost Bot…'), icon: 'plus', run: () => newIdentity() },
-            { label: tt('从 OpenClaw 或 Hermes 导入…', 'Import from OpenClaw or Hermes…'), icon: 'latest', run: () => onboarding.importDialog(app) },
-        ].filter(Boolean),
-    })
-}
-
-async function useIdentity(id) {
+async function useIdentity(id, { destination, tab } = {}) {
     const r = await post('/api/agent/identity', { action: 'use', id })
     if (!r.ok) return said(r)
     rememberIdentityChat(app.identity && app.identity.id, app.chat)
     if (app.view === 'chat') composer.leave(app)
     const target = (app.identities || []).find((i) => i.id === id)
-    const savedChat = resolveRestoredChat(lastChats.get(id), null, { draftId: DRAFT_CHAT })
+    const savedChat = resolveRestoredChat(lastChats.get(id), null)
     const epoch = resetIdentitySessionState({ id, name: (target && target.name) || id, model: (target && target.model) || '', effort: (target && target.effort) || '', model_options: (target && target.model_options) || null })
     settings.follow()
     const preloaded = r.data && (Array.isArray(r.data) || Array.isArray(r.data.identities)) ? r.data : null
@@ -1019,11 +790,22 @@ async function useIdentity(id) {
     if (identityEpoch !== epoch) return
     plugins.notifyIdentityChanged(app.identity)
     const listTask = refreshList()
-    const chatTask = openChat(savedChat)
+    // An identity change may complete after the user has navigated elsewhere.
+    // Restore the workspace cursor without opening or marking a hidden thread read.
+    const page = destination?.() || 'work'
     slow({ skipIdentities: true })
+    if (page !== 'work') {
+        app.chat = savedChat
+        if (page === 'customize') openCustomizations(tab || app.shell.tab)
+        else if (page === 'calendar') openCalendar()
+        else app.openSocial(page)
+        await listTask
+        return
+    }
+    const chatTask = openChat(savedChat)
     await Promise.all([listTask, chatTask])
     if (identityEpoch !== epoch || app.identity.id !== id || app.chat !== savedChat || savedChat === 'main') return
-    if (Array.isArray(app.chats) && app.chats.length > 0 && resolveRestoredChat(savedChat, app.chats, { draftId: DRAFT_CHAT }) !== savedChat) {
+    if (Array.isArray(app.chats) && app.chats.length > 0 && resolveRestoredChat(savedChat, windows()) !== savedChat) {
         lastChats.set(id, null)
         await openChat('main')
     }
@@ -1050,7 +832,7 @@ app.afterUnretire = async (id) => {
     if (app.section) {
         await settings.openFor(app, app.section, id)
     } else if (app.identity.id === id) {
-        const restored = resolveRestoredChat(lastChats.get(id), app.chats, { draftId: DRAFT_CHAT })
+        const restored = resolveRestoredChat(lastChats.get(id), windows())
         await openChat(restored)
     }
     if (!app.identity.moved) app.refresh()
@@ -1080,7 +862,8 @@ async function newIdentity(initial = {}) {
 }
 app.newIdentity = newIdentity
 
-// ── following the life: the list, the life, the approvals ──
+// ── following the life: the list and the life ──
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let ticking = null
 function tick() {
     if (!ticking) {
@@ -1099,13 +882,16 @@ async function list() {
         if (app.view === 'chat') drawChat()
         return
     }
-    const more = sidebar.query() // a search, or the archived chats, beside the list itself
+    consent.want(id)
+    const more = sidebar.query() // a search, beside the list itself
     const reqOpts = { signal: identitySignal() }
-    const [life, chats, approvals, extra] = await Promise.all([get('/api/agent/life', { identity: id }, reqOpts), agent.chats(id, {}, reqOpts), agent.approvals(id, reqOpts), more ? agent.chats(id, more, reqOpts) : null])
+    const [life, chats, workspaces, extra] = await Promise.all([get('/api/agent/life', { identity: id }, reqOpts), agent.chats(id, {}, reqOpts),
+        agent.workspaces(id, reqOpts), more ? agent.chats(id, more, reqOpts) : null])
     if (app.identity.id !== id) return
     if (life) {
-        // SSE precedence guard: never let a stale 1.5s poll snapshot bounce the open chat's busy state
-        if (Date.now() - (lastSseBusyAt[app.chat] || 0) < 3000) {
+        // SSE precedence guard: never let a stale 1.5s poll snapshot bounce the open chat's busy state. What goes on for a workspace is
+        // not among what the life says.
+        if (isWorkspace(app.chat) || Date.now() - (lastSseBusyAt[app.chat] || 0) < 3000) {
             const wasBusyInLife = (app.life.busy || []).includes(app.chat)
             const nextBusy = Array.isArray(life.busy) ? life.busy.filter((c) => c !== app.chat) : []
             if (wasBusyInLife) nextBusy.push(app.chat)
@@ -1122,18 +908,53 @@ async function list() {
         for (const c of (life.stopping || [])) {
             if (app.busy(c)) app.setStopping(c, true)
         }
-        const cur = app.identities.find((x) => x.id === id)
-        if (cur && Array.isArray(life.places)) cur.places_count = life.places.length
     }
     if (chats) app.chats = chats.chats || []
-    if (approvals) app.approvals = approvals.pending || []
+    const was = app.workspace()
+    if (workspaces) app.workspaces = ordered(workspaces.workspaces, workspaceOrder.get(id))
+    if (was && app.workspace()?.state !== was.state) panel.render(app, { force: true })
+    if (app.view === 'chat' && isWorkspace(app.chat)) {
+        readCommands()
+        const { unread, last_unread_seq: last } = app.meta[app.chat] || {}
+        if (unread && !document.hidden && app.row('main').unread === unread) agent.opened(id, 'main', last)
+    }
     if (more && JSON.stringify(more) === JSON.stringify(sidebar.query())) sidebar.results(app, extra)
     else sidebar.draw(app)
-    if (app.view === 'chat') { drawBar(); composer.draw(app); statusbar.draw(app) }
+    if (app.view === 'chat') drawChat()
     else if (app.view === 'commons') { commons.refresh(app) }
 }
+// The host says when something changed; nothing is read again until it does. The first answer comes
+// before the first reads, so a change made meanwhile is not missed. Without an answer (the host is
+// restarting, or older than this page) the list is read at an interval and says why it cannot be.
+async function follow() {
+    const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
+    let seen = null, started = false, slowAt = Date.now()
+    for (;;) {
+        const id = app.identity.id
+        const now = id && !app.identity.moved ? await agent.pulse(id, seen?.token, { signal: identitySignal() }) : null
+        if (app.identity.id !== id) continue
+        consent.pulse(now?.consent)
+        if (!now) { seen = null; await sleep(LIST_MS); await tick(); continue }
+        const before = seen
+        seen = now
+        if (!before) {
+            app.shell?.changed(now, null, started)
+            started = true
+            continue
+        }
+        if (before.token === now.token) continue
+        app.shell?.changed(now, before)
+        if (now.chats[id] !== before.chats[id] || differs(now.life, before.life)
+            || (app.view === 'commons' && now.commons !== before.commons)) {
+            await tick()
+            if (Date.now() - slowAt > USAGE_MS && !app.life.busy?.length) { slowAt = Date.now(); slow({ skipIdentities: true }) }
+        }
+        await sleep(LIVE_MS) // a reply being written moves the stamp many times a second
+    }
+}
 async function slow({ skipIdentities = false } = {}) {
-    const id = app.identity.id
+    const snapshot = app.identity
+    const id = snapshot.id
     if (!id) return
     if (app.identity.moved) {
         if (!skipIdentities) {
@@ -1149,18 +970,19 @@ async function slow({ skipIdentities = false } = {}) {
         return
     }
     const reqOpts = { signal: identitySignal() }
-    const [usage, learned, idRows] = await Promise.all([
+    const [usage, idRows] = await Promise.all([
         get('/api/agent/usage', { identity: id }, reqOpts),
-        get('/api/agent/learned', { identity: id }, reqOpts),
         skipIdentities ? null : get('/api/agent/identities', null, reqOpts),
         skipIdentities && composer.hasSources() ? null : composer.loadSources(),
     ])
     if (app.identity.id !== id) return
     app.usage = usage || app.usage
-    if (learned && Array.isArray(learned.skills)) app.skills = learned.skills
-    if (idRows) {
+    if (idRows && snapshot === app.identity) {
         const raw = Array.isArray(idRows) ? idRows : idRows.identities || []
         app.identities = sortIdentities(raw, app.identity.id)
+        const active = app.identities.find(i => i.id === id)
+        if (active) app.identity = { ...app.identity, ...avatarFields(active) }
+        app.refreshShell?.()
     }
     const cur = app.identities.find((x) => x.id === id)
     if (cur && app.usage) {
@@ -1192,26 +1014,6 @@ app.applied = (section, key, value) => {
     if (section === 'general' && key === 'language') setLanguage(value)
     plugins.notifySettingApplied(section, key, value)
     if (section === 'general' && key === 'language') redraw()
-    if (section === 'general' && key === 'thinking') {
-        const feed = $('.pg-feed')
-        if (feed) feed._rows = ['']
-        if (app.view === 'chat') thread.draw(app)
-    }
-    if (section === 'general' && key === 'background_activity') {
-        app.records = {}
-        app.last = {}
-        app.loaded = {}
-        app.hasMore = {}
-        const feed = $('.pg-feed')
-        if (feed) feed._rows = ['']
-        if (app.view === 'chat' && !app.isDraft()) {
-            pull({ initial: true }).finally(() => ensureChatStream())
-        }
-    }
-    if (section === 'approvals' && key === 'mode' && app.view === 'chat') {
-        composer.draw(app)
-        panel.scheduleOverviewRefresh(app, 0)
-    }
     if (app.view === 'chat') statusbar.draw(app)
 }
 async function setGeneral(key, value) {
@@ -1245,123 +1047,30 @@ app.reloadSettings = async () => {
         app.uiPlugins = s.ui_plugins || []
         app.chatCommands = s.chat_commands || []
         settings.invalidateCache()
-        composer.invalidateSlashCommands()
         await plugins.sync(app)
     }
     return s
 }
-// Thinking display mode: SSOT from general.thinking ('collapsed' | 'expanded' | 'hidden').
-app.thinkingMode = () => {
-    const v = app.values && app.values.general && app.values.general.thinking
-    if (v === 'collapsed' || v === 'expanded' || v === 'hidden') return v
-    if (prefs.get('thinking.show', null) === false) return 'hidden'
-    return 'collapsed'
-}
-// Background checks display mode: SSOT from general.background_activity ('hidden' | 'collapsed').
-app.backgroundActivityMode = () => {
-    const v = app.values && app.values.general && app.values.general.background_activity
-    return v === 'collapsed' ? 'collapsed' : 'hidden'
-}
-app.editingQueueId = (chat = app.chat) => composer.editingQueueId(app, chat)
-
 // The frame again in the page's language, on the view that was open.
 function redraw() {
-    const section = app.section
+    const section = settings.isOverlay() ? app.section : null
+    const tab = app.shell?.tab
     if (app.view === 'chat') composer.leave(app)
     frame()
+    if (app.shell) mountUnifiedShell(app, app.shell.page)
     composer.show(app)
     sidebar.draw(app); drawChat(); panel.render(app); panel.syncTerminal(app)
     if (app.view === 'calendar') openCalendar()
-    else if (app.view === 'customizations') openCustomizations()
+    else if (app.view === 'customizations') openCustomizations(tab)
+    else if (app.view === 'messages' || app.view === 'moments') app.openSocial(app.view)
+    else if (app.view === 'commons') openCommons()
     if (section) settings.open(app, section)
     update.draw(app)
 }
 
-// ── approvals and failed turns ──
-async function answer(code, accept, reason = '', scope = 'once') {
-    const r = await agent.answer(app.identity.id, code, accept, reason, scope)
-    if (!r.ok) said(r)
-    else if (r.data && r.data.handled_elsewhere) toast(tt('这个请求已经在别处回答过了。', 'This request was already answered elsewhere.'))
-    await Promise.all([refreshList(), app.kick()])
-    composer.focus()
-}
 const record = (seq) => (app.records[app.chat] || []).find((r) => String(r.seq) === String(seq))
-// Undo to a user message: truncate transcript + model context to strictly before `seq`,
-// optionally restore the git checkpoint, and place the message back into the composer.
-async function rewindTo(seq, { resend = false } = {}) {
-    const r = record(seq)
-    if (!r) return
-    const cpRec = (app.records[app.chat] || []).find((x) => x.event === 'checkpoint' && String(x.target_seq) === String(seq) && x.checkpoint && x.checkpoint.sha)
-    const hasCp = !!((r.checkpoint && r.checkpoint.sha) || cpRec)
-    let restoreFiles = hasCp
-    if (!resend) {
-        const go = await new Promise((resolve) => {
-            const d = dialog(`<h5>${tt('回退到此处？', 'Undo to this point?')}</h5>`
-                + `<p class="say">${tt('此消息及之后的所有对话记录将被回退，该消息会放回输入框方便修改重发。', 'This message and everything after it will be undone, and the message will be placed back in the composer.')}</p>`
-                + (hasCp ? `<label class="check"><input type="checkbox" data-rf checked><span>${tt('同时恢复项目文件到此消息前的检查点', 'Also restore project files to the checkpoint before this message')}</span></label>` : '')
-                + `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-no>${tt('取消', 'Cancel')}</button><button type="button" class="btn danger" data-default>${tt('回退', 'Undo')}</button></div>`)
-            d.querySelector('[data-no]').onclick = () => { closeDialog(); resolve(null) }
-            d.querySelector('[data-default]').onclick = () => {
-                const rf = d.querySelector('[data-rf]')
-                const choice = rf ? rf.checked : false
-                closeDialog(); resolve({ restoreFiles: choice })
-            }
-        })
-        if (!go) return
-        restoreFiles = go.restoreFiles
-    }
-    const chat = app.chat
-    const res = await agent.chatsAct(app.identity.id, 'rewind', chat, { seq: Number(seq), restore_files: restoreFiles })
-    if (!res.ok) return said(res, tt('回退失败', 'Undo failed'))
-    const rw = (res.data && res.data.rewound) || {}
-    if (res.data && Array.isArray(res.data.chats)) app.chats = res.data.chats
-    const kept = Array.isArray(rw.records) ? rw.records : []
-    app.records[chat] = kept
-    revokePendingBlobs(app.pending[chat])
-    clearHandoff(chat)
-    delete app.pending[chat]
-    app.last[chat] = kept.length ? kept[kept.length - 1].seq : 0
-    app.live[chat] = null
-    closeChatStream()
-    drawChat(); sidebar.draw(app); panel.render(app, { force: true })
-    ensureChatStream()
-    if (resend && rw.text) {
-        await composer.send(app, rw.text)
-    } else if (rw.text) {
-        composer.loadText(rw.text)
-        toast(rw.files_restored ? tt('已回退对话并恢复文件', 'Undone and files restored') : tt('已回退到此处', 'Undone to this point'))
-    }
-}
-
-async function regenerate(seq) {
-    const recs = app.records[app.chat] || []
-    let i = recs.findIndex((x) => String(x.seq) === String(seq))
-    while (i >= 0 && recs[i].event !== 'user') i--
-    if (i < 0) return toast(tt('找不到对应的提问，无法重新生成', 'Could not find the prompt to regenerate'), { error: true })
-    return rewindTo(recs[i].seq, { resend: true })
-}
-
-// Retry a failed turn: if actions already ran in that turn, continue from where it stopped
-// rather than re-sending the entire original prompt from scratch.
-function retry(seq) {
-    const recs = app.records[app.chat] || []
-    const errIdx = recs.findIndex((r) => String(r.seq) === String(seq))
-    const { canContinue, canRetry, retryText, retryFiles } = inspectErrorTurn(recs, errIdx)
-    if (canContinue) return composer.send(app, tt('继续', 'Continue'), { files: [], skipSlash: true, place: null })
-    if (!canRetry) return toast(tt('未找到对应消息记录，无法重试，请重新发送。', 'Original message not found; please send it again.'), { error: true })
-    return composer.send(app, retryText, { files: retryFiles, skipSlash: true, place: null })
-}
-function copyError(seq) {
-    const r = record(seq) || {}
-    return copy(formatErrorCopy(r, {
-        chat: app.chat,
-        fallbackModel: composer.modelOf(app),
-        formatProvider: (provider) => models.providerDisplay(provider).title || provider,
-    }), tt('错误已复制', 'Error copied'))
-}
 // Open logs: the end of the host's log, in the window (the page may be on another computer than the log).
-async function openLogs(seq) {
-    const r = record(seq) || {}
+async function openLogs() {
     const close = `<div class="row"><span class="res"></span><button type="button" class="btn quiet" data-copy hidden>${tt('复制', 'Copy')}</button><button type="button" class="btn" data-default data-dismiss>${tt('关闭', 'Close')}</button></div>`
     const d = dialog(`<h5>${tt('日志', 'Logs')}</h5><div class="logs">${loading()}</div>${close}`)
     d.classList.add('wide')
@@ -1377,77 +1086,83 @@ async function openLogs(seq) {
     } else {
         const why = failed.get('/api/app/log') || {}
         const missing = why.status === 404
-        text = r.log || ''
         box.innerHTML = problem(missing ? { error: tt('当前后台版本不支持在窗口查看日志。', 'This host version does not support viewing logs in-app.'), fix: tt('日志文件位于数据目录的 logs/host.log。', 'Log file: logs/host.log in the data directory.') } : why, { title: tt('无法加载日志', 'Failed to load logs') })
-            + (r.log ? `<p class="note">${esc(tt('日志文件：', 'Log file: '))}<code>${esc(r.log)}</code></p>` : '')
     }
     copyButton.hidden = !text
     copyButton.onclick = () => copy(text)
 }
 
-// ── the palette: every place and action by name ──
+// ── the palette: every place and action by name, and what was said or planned anywhere ──
+async function findEverywhere(words, signal) {
+    const got = await agent.find(words, { signal })
+    if (!got) return []
+    const name = (id) => { const i = app.identities.find((x) => x.id === id); return (i && i.name) || id }
+    const own = new Set(app.chats.map((c) => c.chat))
+    return [
+        ...got.chats.filter((c) => c.identity !== app.identity.id || !own.has(c.chat)).map((c) => ({ title: c.title, icon: 'chat', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
+        ...got.messages.map((m) => ({
+            title: m.text, icon: 'chat',
+            group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
+            run: async () => {
+                if (m.room || m.chat === 'main') return app.shell?.reveal(m)
+                await app.shell?.openWork(m.identity, m.chat)
+                thread.focusRecord(m.seq)
+            },
+        })),
+        ...got.events.map((e) => ({ title: e.title, icon: 'calendar', group: `${name(e.identity)} · ${when(e.start, { brief: true })}`, run: () => app.shell?.openEvent(e) })),
+    ]
+}
 function commands() {
     const go = tt('前往', 'Go to'), act = tt('操作', 'Action'), look = tt('外观', 'Appearance')
     const inChat = app.view === 'chat' && !app.section
     const tool = (id) => ({ title: tt(`打开${panel.toolName(id)}`, `Open ${panel.toolName(id)}`), group: tt('工具', 'Tools'), icon: id, run: async () => { if (!inChat) await openChat(app.chat); panel.open(app, id) } })
     const themes = [['system', '跟随系统', 'follow the system'], ['light', '亮色', 'light'], ['dark', '暗色', 'dark']]
     const languages = [['system', '跟随系统', 'follow the system'], ['zh', '中文', '中文'], ['en', 'English', 'English']]
-    const thinkingModes = [['collapsed', '默认折叠', 'collapsed'], ['expanded', '展开', 'expanded'], ['hidden', '隐藏', 'hidden']]
     return [
-        { title: tt('新对话', 'New chat'), group: act, icon: 'edit', keys: keys.keysOf('new-chat'), run: newChat },
         ...(inChat && app.busy(app.chat) ? [{ title: tt('停止生成', 'Stop generation'), group: act, icon: 'stop', keys: 'Esc', run: () => composer.stop(app) }] : []),
         { title: tt('在当前对话中查找', 'Find in this chat'), group: act, icon: 'search', keys: keys.keysOf('find'), run: find },
         { title: tt('搜索对话', 'Search chats'), group: act, icon: 'search', keys: keys.keysOf('search-chats'), run: () => sidebar.search(app) },
-        { title: tt('收件箱（优先事项）', 'Inbox (Priority)'), group: go, icon: 'inbox', keys: keys.keysOf('inbox'), also: 'inbox priority approvals 通知 待批准 收件箱 优先事项', run: () => sidebar.toggleInbox(app) },
-        { title: tt('切换当前对话模型…', 'Switch conversation model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
-        ...sidebar.commands(app),
+        { title: tt('切换模型…', 'Switch model…'), group: act, icon: 'model', also: 'model 模型', run: async () => { if (!inChat) await openChat(app.chat); composer.pickModel(app) } },
         ...buildViewCommands({
             tt,
             go,
             commonsTabs: commons.TABS,
             openCalendar,
             openCommons,
-            openTree: () => openCustomizations('tree'),
             openCustomizations,
-            openSettings: () => settings.open(app, app.section || 'general'),
+            openSettings: () => settings.open(app, 'general'),
             settingsKeys: keys.keysOf('settings'),
         }),
         { title: tt('收起或展开左栏', 'Hide or show the sidebar'), group: act, icon: 'sidebar', keys: keys.keysOf('sidebar'), run: sideToggle },
         { title: tt('打开或收起概览面板', 'Toggle Overview panel'), group: act, icon: 'overview', keys: keys.keysOf('tools'), run: () => panel.toggle(app) },
         { title: tt('打开或收起底部终端', 'Toggle bottom terminal'), group: act, icon: 'terminal', keys: keys.keysOf('terminal'), run: async () => { if (!inChat) await openChat(app.chat); panel.toggleTerminal(app) } },
         ...panel.RAIL.filter(([id]) => id !== 'terminal').map(([id]) => tool(id)),
-        { title: tt('显示或隐藏时间线', 'Show or hide the timeline'), group: act, icon: 'timeline', run: toggleTimeline },
-        ...thinkingModes.map(([id, zh, en]) => ({ title: tt(`思考过程：${zh}`, `Thinking display: ${en}`), group: look, also: 'thinking reasoning 思考', run: () => setGeneral('thinking', id) })),
+        { title: tt('打开日志', 'Open logs'), group: act, icon: 'log', also: 'log logs 日志', run: openLogs },
         { title: tt('快捷键', 'Keyboard shortcuts'), group: go, icon: 'keyboard', keys: keys.keysOf('shortcuts'), run: openShortcuts },
         ...SECTIONS.map(([id]) => ({ title: `${tt('设置', 'Settings')} › ${sectionName(id)}`, group: go, icon: 'settings', run: () => settings.open(app, id) })),
         ...themes.map(([id, zh, en]) => ({ title: tt(`主题：${zh}`, `Theme: ${en}`), group: look, also: 'theme dark light 主题', run: () => setGeneral('theme', id) })),
         ...plugins.paletteCommands(),
         ...languages.map(([id, zh, en]) => ({ title: tt(`语言：${zh}`, `Language: ${en}`), group: look, also: 'language 语言', run: () => setGeneral('language', id) })),
-        ...app.identities.filter((i) => i.id !== app.identity.id).map((i) => (i.moved
-            ? { title: tt(`重新启用身份 ${i.name || i.id}`, `Re-enable identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
-            : { title: tt(`切换到身份 ${i.name || i.id}`, `Switch to identity ${i.name || i.id}`), group: tt('身份', 'Identity'), also: i.id, run: () => useIdentity(i.id) })),
+        ...app.identities.map((i) => (i.moved
+            ? { title: tt(`重新启用 ${i.name || i.id}`, `Re-enable ${i.name || i.id}`), group: tt('伙伴', 'Partner'), also: i.id, run: () => app.openSettingsFor('profile', i.id) }
+            : { title: i.name || i.id, group: tt('伙伴', 'Partner'), icon: 'user', also: i.id, run: () => app.shell?.openDirect(i.id) })),
         ...app.chats.map((c) => ({ title: sidebar.title(c), group: tt('对话', 'Chat'), also: c.chat, run: () => openChat(c.chat) })),
+        ...app.workspaces.map((w) => ({ title: w.title, group: tt('工作区', 'Workspace'), icon: w.place.ssh ? 'server' : 'folder', also: whereOf(w), run: () => openChat(w.workspace) })),
     ]
 }
 
 // ── actions and keys ──
 function actions() {
     on('chat-open', (n) => openChat(n.dataset.arg))
-    on('chat-new', () => newChat())
-    on('chat-new-loose', () => newChat({ loose: true }))
-    on('project-new-chat', (n) => app.newProjectChat(n.dataset.arg))
-    on('project-open-folder', () => composer.openFolder(app, { then: (place) => app.newProjectChat(place) }))
-    on('project-open-ssh', () => composer.openSshProject(app, { then: (place) => app.newProjectChat(place) }))
-    on('calendar', openCalendar)
-    on('commons', (n) => openCommons((n && n.dataset && n.dataset.arg) || null))
-    on('tree', () => openCustomizations('tree'))
-    on('customizations', (n) => openCustomizations((n && n.dataset && n.dataset.arg) || null))
+    on('workspace-open-folder', () => app.openWorkspaceFolder())
+    on('workspace-open-ssh', () => app.openWorkspaceSsh())
+    on('workspace-connect', (n) => app.reconnectWorkspace(app.workspace(n.dataset.arg)))
+    on('command-toggle', (n) => toggleCommand(Number(n.dataset.arg)))
+    on('agent-page-retry', () => app.shell?.refreshTab())
     settings.actions(app)
     calendar.actions(app, { blocked: () => dialogOpen() || menuOpen() || paletteOpen() })
     commons.actions(app)
-    customizations.actions(app)
     on('copy-text', (n) => copy(n.dataset.arg))
-    on('identity-menu', (n) => idMenu(n))
     on('identity-unretire', async () => {
         const id = app.identity && app.identity.id
         if (!id) return
@@ -1456,10 +1171,7 @@ function actions() {
         toast(tt('已重新启用', 'Re-enabled'))
         await app.afterUnretire(id)
     })
-    on('approvals-next', () => sidebar.openInbox(app))
-    on('approval-jump', (n) => thread.focusApproval((n && n.dataset && n.dataset.arg) || null))
     on('side-toggle', sideToggle)
-    on('timeline', toggleTimeline)
     on('find', find)
     on('find-next', () => thread.step(1))
     on('find-prev', () => thread.step(-1))
@@ -1477,28 +1189,6 @@ function actions() {
             basePath ? { basePath } : {},
         )
     })
-    on('artifact-open', (n) => panel.openArtifact(app, n.dataset.arg))
-    on('open-preview', async (n) => {
-        const previewPath = n.dataset.previewPath || ''
-        if (previewPath) {
-            const previewRoot = n.dataset.previewRoot || ''
-            const payload = {
-                action: 'mount',
-                identity: app.identity.id,
-                chat: app.chat,
-                path: previewPath,
-                title: n.dataset.previewTitle || '',
-            }
-            if (previewRoot) payload.root = previewRoot
-            const r = await post('/api/app/previews', payload)
-            const mountedUrl = r && r.ok && r.data && r.data.preview && r.data.preview.url
-            if (mountedUrl) { panel.openUrl(app, mountedUrl); return }
-            if (r && !r.ok && !n.dataset.arg) { said(r); return }
-        }
-        panel.openUrl(app, n.dataset.arg)
-    })
-    on('artifact-copy', () => panel.copyViewingArtifact(app))
-    on('artifact-open-external', (n) => panel.openViewingArtifactExternal(n.dataset.full))
     on('reveal-local-path', (n) => revealInFileManager(n.dataset.arg))
     on('open-local-path', async (n) => {
         const baseHost = n && typeof n.closest === 'function' ? n.closest('[data-base-path]') : null
@@ -1506,40 +1196,15 @@ function actions() {
         const r = await post('/api/app/open_path', { path: n.dataset.arg, ...localFileContext(app, basePath) })
         if (!r.ok) said(r)
     })
-    on('artifact-approve', async (n) => {
-        const row = app.row()
-        if ((row.mode || ((app.values.approvals || {}).mode) || 'auto') === 'plan') {
-            await agent.chatsAct(app.identity.id, 'mode', app.chat, { mode: 'auto' })
-            await app.refreshList()
-        }
-        const name = n.dataset.arg || 'implementation_plan.md'
-        await composer.send(app, tt(`已批准 ${name}，请按方案开始实施。`, `Approved ${name}. Please proceed with implementation.`))
-    })
     on('msg-copy', (n) => { const r = record(n.dataset.arg); if (r && r.text) copy(r.text, tt('已复制', 'Copied')) })
-    on('msg-fork', (n) => app.forkChat(app.chat, { seq: n.dataset.arg }))
-    on('msg-rewind', (n) => rewindTo(n.dataset.arg))
-    on('msg-regen', (n) => regenerate(n.dataset.arg))
     on('model-pick', (n) => composer.pickModel(app, n))
-    on('effort-pick', (n) => composer.pickEffort(app, n))
-    on('mode-pick', (n) => composer.pickMode(app, n))
     on('where-pick', (n) => composer.pickWhere(app, n))
-    on('worktree-pick', (n) => composer.pickWorktree(app, n))
-    on('approvals-level', (n) => statusbar.approvalsMenu(app, n))
     on('reload', () => location.reload())
     on('refresh', () => app.refresh())
-    on('starter', (n) => composer.send(app, n.dataset.arg))
     on('turn-stop', () => composer.stop(app))
     on('attach', () => composer.attachPick())
     on('attach-remove', (n) => composer.attachRemove(app, +n.dataset.arg))
     on('attach-retry', (n) => composer.attachRetry(app, +n.dataset.arg))
-    on('queue-toggle', () => composer.queueToggle(app))
-    on('queue-edit', (n) => composer.queueEdit(app, n.dataset.arg))
-    on('queue-save', () => composer.queueSave(app))
-    on('queue-cancel', () => composer.queueCancel(app))
-    on('queue-remove', (n) => composer.queueRemove(app, n.dataset.arg))
-    on('queue-now', (n) => composer.queueNow(app, n.dataset.arg))
-    on('queue-resume', () => composer.queueResume(app))
-    on('queue-clear', () => composer.queueClear(app))
     on('att-lightbox', (n) => openLightboxFromButton(n))
     on('att-preview', (n) => {
         if (n.dataset.scope === 'composer') composer.attachPreview(app, +n.dataset.idx)
@@ -1564,76 +1229,45 @@ function actions() {
     on('tool-retry', () => panel.render(app, { force: true }))
     on('nav-back', () => app.navBack())
     on('nav-forward', () => app.navForward())
-    on('ctx-inspect', (n) => statusbar.openContextInspector(app, n))
-    on('ctx-compact', async () => {
-        const r = await post('/api/agent/compact', { identity: app.identity.id, chat: app.chat })
-        if (!r.ok) return said(r)
-        toast(tt('已压缩上下文', 'Context compacted'))
-        app.kick()
-    })
     on('chat-more', (n) => {
-        const c = row()
         menu(n, [
             { label: tt('在对话中查找', 'Find in conversation'), icon: 'search', keys: keys.keysOf('find'), run: find },
-            { label: tt('切换时间线', 'Toggle timeline'), icon: 'timeline', checked: panel.isTimelineOpen(app), run: toggleTimeline },
             { label: tt('切换底部终端', 'Toggle terminal'), icon: 'terminal', keys: keys.keysOf('terminal'), checked: panel.isTerminalOpen(), run: () => panel.toggleTerminal(app) },
             { label: tt('切换右侧边栏', 'Toggle side panel'), icon: 'overview', keys: keys.keysOf('tools'), checked: panel.isOpen(), run: () => panel.toggle(app) },
             ...(!panel.isOpen() ? [{ label: tt('显示悬浮概览卡', 'Show Overview card'), checked: panel.isOverviewCardVisible(), run: () => panel.setOverviewCardVisible(app, !panel.isOverviewCardVisible()) }] : []),
             '-',
-            { label: tt('查看上下文分析', 'Inspect context'), icon: 'context', run: () => statusbar.openContextInspector(app, $('.ctx-btn')) },
-            ...(!c.parent_chat && !app.isDraft(c.chat) ? [{ label: tt('分叉子对话', 'Fork sub-chat'), icon: 'branch', run: () => app.forkChat(c.chat) }] : []),
-            ...(c.kind !== 'main' ? [
-                { label: tt('重命名对话…', 'Rename conversation…'), icon: 'edit', run: () => sidebar.rename(app, c.chat) },
-                { label: tt('删除对话…', 'Delete conversation…'), icon: 'trash', danger: true, run: () => sidebar.remove(app, c.chat) },
-            ] : []),
+            { label: tt('导出对话', 'Export conversation'), icon: 'file', run: () => app.exportChat() },
         ], { align: 'end', label: tt('对话操作', 'Conversation actions') })
-    })
-    on('mention-open', (n) => {
-        const scope = n.dataset.scope, ref = n.dataset.arg || ''
-        if (scope === 'file') panel.openFile(app, ref)
-        else if (scope === 'artifact') panel.openArtifact(app, ref)
-        else if (scope === 'chat') openChat(ref)
-        else if (scope === 'rule') app.openSettings('rules')
-        else if (scope === 'memory') app.openSettings('learned')
-        else if (scope === 'skill') app.openSettings('skills')
     })
     on('update-go', () => update.restart(app))
     on('update-interrupt', () => update.restart(app, true))
     on('update-cancel', () => update.cancel(app))
     on('update-hide', () => update.dismiss(app))
     on('update-check', () => update.check(app))
-    on('approve', (n) => answer(n.dataset.arg, true))
-    on('approve-session', (n) => answer(n.dataset.arg, true, '', 'session'))
-    on('approve-place', (n) => answer(n.dataset.arg, true, '', 'place'))
-    on('decline-why', (n) => thread.declineWhy(n))
-    on('decline', (n) => answer(n.dataset.arg, false, thread.reasonOf(n)))
-    on('card-dismiss', (n) => n.closest('.pe').remove())
-    on('pair', async (n) => {
-        const r = await post('/api/agent/channels', { identity: app.identity.id, action: 'pair', account: n.dataset.arg, code: n.dataset.code })
-        if (!r.ok) return said(r)
-        toast(tt('已批准', 'Approved'))
-    })
-    on('turn-continue', () => composer.send(app, tt('继续', 'Continue'), { files: [], skipSlash: true, place: null }))
-    on('turn-retry', (n) => retry(n.dataset.arg))
-    on('turn-model', () => composer.pickModel(app))
-    on('turn-logs', (n) => openLogs(n.dataset.arg))
-    on('turn-copy', (n) => copyError(n.dataset.arg))
+    on('host-logs', openLogs)
     sidebar.actions(app)
+    consent.actions(app)
+    consent.onChange((id) => {
+        app.shell?.asks(id)
+        if (id !== app.identity.id) return
+        sidebar.draw(app)
+        if (app.view === 'chat') drawChat()
+    })
 }
 
 function shortcuts() {
-    keys.bind('palette', () => openPalette(commands()))
+    for (const page of SHELL_PAGES) keys.bind('page-' + page.id, () => app.shell?.go(page.id))
+    keys.bind('palette', () => openPalette(commands(), { find: findEverywhere }))
+    keys.bind('capture', () => app.shell?.screenshot())
     keys.bind('shortcuts', openShortcuts)
-    keys.bind('settings', () => (app.section ? settings.closeSettings(app) : settings.open(app, 'general')))
-    keys.bind('new-chat', newChat)
+    keys.bind('settings', () => (settings.isOverlay() ? settings.closeSettings(app) : settings.open(app, 'general')))
     keys.bind('sidebar', sideToggle)
     keys.bind('tools', () => { if (app.view === 'chat' && !app.section) panel.toggle(app) })
     keys.bind('terminal', () => { if (app.view === 'chat' && !app.section) panel.toggleTerminal(app) })
     keys.bind('nav-back', () => app.navBack())
     keys.bind('nav-forward', () => app.navForward())
     keys.bind('find', find)
-    keys.bind('search-chats', () => sidebar.search(app))
-    keys.bind('inbox', () => sidebar.toggleInbox(app))
+    keys.bind('search-chats', () => { app.shell?.go('work'); sidebar.search(app) })
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work
     const within = (selector) => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(selector))
@@ -1642,12 +1276,10 @@ function shortcuts() {
     keys.onEscape(20, () => closeMenu(true))
     keys.onEscape(30, closeDialog)
     keys.onEscape(40, () => within('.pg-findbar') && thread.closeFind())
-    keys.onEscape(42, () => thread.escapeCard((code) => answer(code, false)))
-    keys.onEscape(44, () => (within('.pe-unread-wrap.editing') || within('.pg-queue')) && composer.queueCancel(app))
     keys.onEscape(46, () => sidebar.escape(app))
     keys.onEscape(50, () => thread.closeFind())
     keys.onEscape(55, () => app.view === 'calendar' && !app.section && calendar.escape())
-    keys.onEscape(60, () => { if (!app.section) return false; settings.closeSettings(app); return true })
+    keys.onEscape(60, () => { if (!settings.isOverlay()) return false; settings.closeSettings(app); return true })
     keys.onEscape(65, () => { if (!panel.isOpen() || matchMedia('(min-width: 1040px)').matches) return false; panel.closePanel(app); return true })
     keys.onEscape(70, () => { const root = $('.app'); if (!root.classList.contains('side-open')) return false; root.classList.remove('side-open'); return true })
     keys.onEscape(90, () => { if (app.view !== 'chat' || !app.busy(app.chat)) return false; composer.stop(app); return true })
@@ -1656,21 +1288,28 @@ function shortcuts() {
 }
 
 async function main() {
-    const [setRaw, idRows] = await Promise.all([get('/api/app/settings'), get('/api/agent/identities')])
+    const [setRaw, idRows, catalog] = await Promise.all([
+        get('/api/app/settings'), get('/api/agent/identities'), get('/api/agent/presets'),
+    ])
+    app.ownerProfile = { owner_name: catalog?.defaults?.owner_name || '' }
     const set = setRaw || {}
     app.values = set.values || {}; app.schema = set.schema || {}; app.uiPlugins = set.ui_plugins || []; app.chatCommands = set.chat_commands || []
     setLanguage((app.values.general || {}).language)
     theme((app.values.general || {}).theme)
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => theme((app.values.general || {}).theme))
     app.record = record
-    app.rewindTo = rewindTo
-    app.regenerate = regenerate
     app.openLightbox = openLightboxFromButton
     actions(); shortcuts()
     sash.start()
     wireActions(document); tips(document); contextmenu.mount(app)
     onReach(reach)
+    const query = new URLSearchParams(location.search), view = query.get('view'), chat = query.get('chat')
+    // The shell is there before any chat or partner is read: a start fills it, and never swaps it.
+    const firstPage = view === 'calendar' || view === 'moments' ? view
+        : chat || (view && view.startsWith('commons')) ? 'work' : view === 'tree' || view === 'customize' || (view && view.startsWith('customizations')) ? 'customize' : 'messages'
+    if (firstPage === 'messages' || firstPage === 'moments') app.view = firstPage
     frame()
+    mountUnifiedShell(app, firstPage)
     plugins.initEarly(app)
     // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
     get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
@@ -1678,6 +1317,7 @@ async function main() {
     await plugins.sync(app)
     if (!app.identity.id) {
         // No identity to show: the host says why (a package it left out, or the request's own failure).
+        app.view = 'chat'; app.shell.show('work')
         const host = (await get('/api/host')) || {}
         const left = Object.values(host.problems || {})
         $('.pg-feed').innerHTML = problem(left.length ? { error: left.join(' · ') }
@@ -1685,23 +1325,25 @@ async function main() {
         { title: tt('无法启动', 'Failed to start'), retry: 'reload' })
         return
     }
+    follow()
     await tick()
-    const view = new URLSearchParams(location.search).get('view')
-    const chat = new URLSearchParams(location.search).get('chat')
     if (!userNavigated) {
-        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), app.chats, { draftId: DRAFT_CHAT })
-        await openChat(initialChat)
+        const initialChat = chat || resolveRestoredChat(lastChats.get(app.identity.id), windows())
+        if (!chat && (!view || view === 'messages' || view === 'moments')) {
+            app.chat = initialChat
+            app.openSocial(view || 'messages')
+        } else await openChat(initialChat)
         if (view === 'calendar') openCalendar()
+        else if (view === 'customize') openCustomizations('appearance')
         else if (view && view.startsWith('commons')) openCommons(view.split(':')[1] || null)
         else if (view === 'tree' || (view && view.startsWith('customizations'))) openCustomizations(view === 'tree' ? 'tree' : (view.split(':')[1] || null))
         else if (view && view.startsWith('settings')) settings.open(app, view.split(':')[1] || 'general')
     }
-    const slowInit = slow()
-    await slowInit
-    setInterval(tick, LIST_MS); setInterval(slow, SLOW_MS)
+    await slow({ skipIdentities: true })
+    setInterval(slow, SLOW_MS)
     let lastFocusOverviewRefreshAt = 0
     const refreshOverviewOnFocus = () => {
-        if (document.hidden || app.view !== 'chat' || app.section || !app.identity.id || app.isDraft(app.chat)) return
+        if (document.hidden || app.view !== 'chat' || app.section || !app.identity.id) return
         const now = Date.now()
         if (now - lastFocusOverviewRefreshAt < 3000) return
         lastFocusOverviewRefreshAt = now
@@ -1709,11 +1351,11 @@ async function main() {
     }
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && app.view === 'chat') {
-            if (!app.section && app.identity.id && !app.isDraft(app.chat)) {
+            if (!app.section && app.identity.id) {
                 const hit = app.chats.find((c) => c.chat === app.chat)
-                if (hit && (hit.unread || hit.last_error)) {
-                    hit.unread = 0; hit.last_error = null; sidebar.draw(app)
-                    agent.opened(app.identity.id, app.chat).finally(() => tick())
+                if (hit && hit.unread) {
+                    hit.unread = 0; sidebar.draw(app)
+                    seen(app.identity.id, app.chat).finally(() => tick())
                 }
             }
             app.kick()

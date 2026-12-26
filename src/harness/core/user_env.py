@@ -626,7 +626,9 @@ def which(executable: str, *, path: str | None = None, refresh: bool = True) -> 
         return found
     if not refresh or path is not None or shutil.which is not _SHUTIL_WHICH:
         return None
-    refresh_user_path()
+    searched = os.environ.get(_env_path_key(), "")
+    if refresh_user_path() == searched:
+        return None  # the same folders, just searched
     return shutil.which(executable)
 
 

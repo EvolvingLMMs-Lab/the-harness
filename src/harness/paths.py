@@ -19,6 +19,7 @@ at pinned commits: a benchmark's, with its assets), weights/, services/ (pid fil
 logs of started services), deploy/ (the placement it chose itself) and logs/.
 """
 
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -182,7 +183,7 @@ def import_roots() -> list[str]:
     """What another process (a service, a worker, a kernel) puts on PYTHONPATH to import
     the harness and its benches and skills, and nothing else: ROOT, and the directory of
     the harness package (a checkout's src/; for an installed wheel, a directory under
-    HOME that links to the package alone, so a service's environment never sees the
+    HOME that stands for the package alone, so a service's environment never sees the
     packages installed next to it), and likewise the core's dependencies (DEPENDENCIES).
     Then each package's folder (package_roots), and the .deps of each of its skills (their
     requirements)."""
@@ -204,6 +205,9 @@ def _dependency_roots() -> list[str]:
 
     roots = []
     for name in DEPENDENCIES:
+        if (stood := _stood_in(name)) is not None:
+            roots.append(stood)
+            continue
         spec = importlib.util.find_spec(name)
         if spec is None or not spec.submodule_search_locations:
             continue
@@ -212,55 +216,86 @@ def _dependency_roots() -> list[str]:
         if all(item.name == name or item.name.startswith((".", "__")) for item in holder.iterdir()):
             roots.append(str(holder))
             continue
+        if os.name == "nt":
+            roots.append(_stand_in(package.resolve()))
+            continue
         link_root = home() / "python-deps"
         _link(package.resolve(), link_root / name)
         roots.append(str(link_root))
     return list(dict.fromkeys(roots))
 
 
+# What a stand-in for a package runs: the package itself, as if it were imported from its own
+# folder, with where the stand-in was found (_stood_in).
+_STAND_IN = """\
+# Made by The Harness. The package itself is in the folder below: a link to it would have
+# every file of it opened through the link (harness/interpreter.py).
+import importlib.util
+import os
+import sys
+
+_folder = {folder!r}
+_spec = importlib.util.spec_from_file_location(__name__, os.path.join(_folder, "__init__.py"),
+                                               submodule_search_locations=[_folder])
+_module = importlib.util.module_from_spec(_spec)
+_module.__stand_in__ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.modules[__name__] = _module
+_spec.loader.exec_module(_module)
+"""
+
+
+def _stand_in(package: Path) -> str:
+    """The directory under HOME for PYTHONPATH that gives the package in the folder `package`
+    and nothing else, without a link (Windows)."""
+    from .core import atomic_write
+
+    # One directory for each place a package lies in: two installs never change each other's.
+    root = home() / "python-packages" / hashlib.sha256(os.path.normcase(package).encode()).hexdigest()[:12]
+    file, text = root / package.name / "__init__.py", _STAND_IN.format(folder=str(package))
+    try:
+        if file.read_text(encoding="utf-8") == text:
+            return str(root)
+    except (OSError, ValueError):
+        pass
+    file.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(file, text)
+    return str(root)
+
+
+def _stood_in(name: str) -> str | None:
+    """The stand-in's directory this process imported the package `name` through, or None."""
+    return getattr(sys.modules.get(name), "__stand_in__", None)
+
+
 def _link(target: Path, link: Path) -> None:
-    """`link` points at the directory `target` (a symbolic link, or on Windows a junction)."""
+    """`link` points at the directory `target` (a symbolic link; not on Windows: _stand_in)."""
     if link.exists() and link.resolve() == target.resolve():
         return
     link.parent.mkdir(parents=True, exist_ok=True)
     if link.is_symlink() or link.is_file():
         link.unlink()
-    elif link.exists() or os.path.lexists(link):
-        try:
-            os.rmdir(link)  # a junction (including a dangling one): removed without what it points to
-        except OSError:
-            import shutil
-            shutil.rmtree(link, ignore_errors=True)
+    elif link.exists():
+        import shutil
+        shutil.rmtree(link, ignore_errors=True)
     try:
         link.symlink_to(target, target_is_directory=True)
     except FileExistsError:
         if not (link.exists() and link.resolve() == target.resolve()):
             raise
-    except OSError:
-        if os.name != "nt":
-            raise
-        # A symbolic link needs a privilege a Windows user may lack; a junction does not.
-        import _winapi
-
-        try:
-            _winapi.CreateJunction(str(target), str(link))
-        except FileExistsError:
-            if not (link.exists() and link.resolve() == target.resolve()):
-                raise
-        except OSError:
-            # Restricted Windows environments (e.g. AppContainer / non-NTFS) may forbid junctions too.
-            import shutil
-            shutil.copytree(target, link, dirs_exist_ok=True)
 
 
 def _package_roots() -> list[str]:
     if CHECKOUT:
         return [str(ROOT), str(PACKAGE.parent)]
-    # The link folder this process was imported through already (a kernel's, whose HOME is
-    # an empty one of its own): it holds the harness package alone.
+    # The link folder (Windows: the stand-in's) this process was imported through already (a
+    # kernel's, whose HOME is an empty one of its own): it holds the harness package alone.
+    if (stood := _stood_in(PACKAGE.name)) is not None:
+        return [str(ROOT), stood]
     imported = Path(os.path.abspath(__file__)).parent.parent
     if not any(item.name != PACKAGE.name for item in imported.iterdir()):
         return [str(ROOT), str(imported)]
+    if os.name == "nt":
+        return [str(ROOT), _stand_in(PACKAGE)]
     link_root = home() / "python"
     _link(PACKAGE, link_root / PACKAGE.name)
     return [str(ROOT), str(link_root)]

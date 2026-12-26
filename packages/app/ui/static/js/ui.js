@@ -41,7 +41,7 @@ export function overlayHost() {
 //   - MODAL_OVERLAY_SELECTOR: full-viewport scrims / modals / sheets that always occlude or dim the canvas
 //   - FLOATING_OVERLAY_SELECTOR: anchored popovers / menus / drawers that only occlude the region they intersect
 export const MODAL_OVERLAY_SELECTOR = '.pg-layer.open, .pg-settings.open, .pal-layer, [data-modal-overlay], dialog[open]'
-export const FLOATING_OVERLAY_SELECTOR = '.menu, .ctx-pop, .pc-pop, .pg-bg-pop, .pg-ac, .cm-mention-pop, .sp-search-pop, .app.side-open .pg-side'
+export const FLOATING_OVERLAY_SELECTOR = '.menu, .ctx-pop, .rail-requests, .us-agent-menu, .pc-pop, .pg-bg-pop, .pg-ac, .cm-mention-pop, .sp-search-pop, .app.side-open .pg-side'
 export const INTERACTIVE_OVERLAY_SELECTOR = `${MODAL_OVERLAY_SELECTOR}, ${FLOATING_OVERLAY_SELECTOR}`
 
 function isOverlayVisible(el) {
@@ -121,8 +121,8 @@ export function press(node, run) {
 }
 
 // ── buttons ──
-export function ic(name, text, { act: action, keys = '', cls = '', attrs = '' } = {}) {
-    return `<button type="button" class="pg-ic${cls ? ' ' + cls : ''}"${action ? ` data-act="${esc(action)}"` : ''} aria-label="${esc(text)}" data-tip="${esc(text)}"${keys ? ` data-keys="${esc(keys)}"` : ''}${attrs ? ' ' + attrs : ''}>${icon(name)}</button>`
+export function ic(name, text, { act: action, arg, keys = '', cls = '', attrs = '' } = {}) {
+    return `<button type="button" class="pg-ic${cls ? ' ' + cls : ''}"${action ? ` data-act="${esc(action)}"` : ''}${arg != null ? ` data-arg="${esc(arg)}"` : ''} aria-label="${esc(text)}" data-tip="${esc(text)}"${keys ? ` data-keys="${esc(keys)}"` : ''}${attrs ? ' ' + attrs : ''}>${icon(name)}</button>`
 }
 // a two-state switch; `attrs`: further attributes (data-act and its data)
 export function toggle(on, label = '', attrs = '') { return `<button type="button" class="tog${on ? ' on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}"${attrs ? ' ' + attrs : ''}></button>` }
@@ -204,7 +204,9 @@ let returnTo = null
 export function refocus(d) {
     const first = d.querySelector('[autofocus]') || $$('input:not([type=hidden]):not([type=checkbox]), textarea, select', d).find((n) => !n.disabled && n.offsetParent !== null)
         || mainButton(d) || d
-    first.focus()
+    // A long dialog opens at its top, even when what takes the keyboard sits at its end.
+    first.focus({ preventScroll: true })
+    d.scrollTop = 0
 }
 
 export function dialog(html, { onClose, label } = {}) {

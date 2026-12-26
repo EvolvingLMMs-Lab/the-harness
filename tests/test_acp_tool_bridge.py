@@ -86,17 +86,7 @@ class HostToolBridgeTests(unittest.TestCase):
             self.assertTrue(err_call["result"]["isError"])
             self.assertIn("bad args: ['x']", err_call["result"]["content"][0]["text"])
 
-            # Dynamic orthogonality: swap tools live without restarting bridge subprocess.
-            server.set_tools({"custom": {"echo": lambda msg="": f"echo:{msg}"}})
-            listed2 = _send(proc, {"jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {}})
-            self.assertEqual([row["name"] for row in listed2["result"]["tools"]], ["custom__echo"])
-            echo_call = _send(proc, {
-                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-                "params": {"name": "custom__echo", "arguments": {"msg": "hi"}},
-            })
-            self.assertEqual(echo_call["result"]["content"][0]["text"], "echo:hi")
-
-            self.assertEqual([(r[0], r[2]) for r in recorded], [("add", True), ("fail", False), ("echo", True)])
+            self.assertEqual([(r[0], r[2]) for r in recorded], [("add", True), ("fail", False)])
         finally:
             if proc.stdin:
                 proc.stdin.close()
@@ -222,53 +212,6 @@ class HostToolBridgeTests(unittest.TestCase):
                 proc.stderr.close()
             proc.wait(timeout=5)
             server.close()
-
-    def test_schema_hash_deterministic_and_sensitive_to_schema_changes(self):
-        def tool_a(x: str = "") -> dict:
-            """Tool A."""
-            return {"x": x}
-
-        def tool_b(op: str = "read") -> dict:
-            """Tool B."""
-            return {"op": op}
-
-        tool_b._mcp_schema = {
-            "type": "object",
-            "properties": {"op": {"type": "string", "enum": ["rooms", "send"]}},
-            "required": ["op"],
-            "additionalProperties": False,
-        }
-
-        s1 = HostToolServer({"life": {"a": tool_a, "b": tool_b}})
-        s2 = HostToolServer({"life": {"b": tool_b, "a": tool_a}})
-        try:
-            h1 = s1.schema_hash()
-            h2 = s2.schema_hash()
-            self.assertRegex(h1, r"^[0-9a-f]{16}$")
-            self.assertEqual(h1, h2)
-
-            # Adding an enum value / parameter to a tool changes the schema hash deterministically.
-            def tool_b_v2(op: str = "read", feed_id: str = "") -> dict:
-                """Tool B."""
-                return {"op": op, "feed_id": feed_id}
-
-            tool_b_v2._mcp_schema = {
-                "type": "object",
-                "properties": {
-                    "op": {"type": "string", "enum": ["rooms", "send", "feeds", "feed_items"]},
-                    "feed_id": {"type": "string"},
-                },
-                "required": ["op"],
-                "additionalProperties": False,
-            }
-            s1.set_tools({"life": {"a": tool_a, "b": tool_b_v2}})
-            h3 = s1.schema_hash()
-            self.assertRegex(h3, r"^[0-9a-f]{16}$")
-            self.assertNotEqual(h3, h1)
-        finally:
-            s1.close()
-            s2.close()
-
 
 if __name__ == "__main__":
     unittest.main()

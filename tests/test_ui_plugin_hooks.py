@@ -6,7 +6,7 @@ Covers:
 - `tui.settings.settings_rows` respecting `surfaces` filtering without hardcoding package keys
 - `extensions.ui_plugins()` path-traversal rejection and live HTTP `/api/app/settings` `ui_plugins`
 - `extensions.chat_commands()` + `terminal.find()` + `terminal.all_commands()` + `tui.chat` dispatch/completions
-  + `harness_agent.identity.commands.discover()` unified slash catalog
+  + `extensions.public_chat_commands()`
 - `extensions.tui_start(chat)` hook invocation
 - `host.http.STATIC_TYPES` media MIME coverage
 """
@@ -288,16 +288,9 @@ class GenericUiPluginHooksTest(unittest.TestCase):
         self.assertIsNone(terminal.find("deskonly"))
         self.assertEqual(terminal.find("help")[1].note, terminal.COMMANDS["help"].note)
 
-        # Agent unified slash catalog includes app-visible commands cleanly and blocks built-in alias collisions.
-        from harness_agent.identity import commands as agent_commands
-
-        catalog = agent_commands.discover(identity=SimpleNamespace(directory=self.tmp / "identity"))
-        by_name = {row["name"]: row for row in catalog}
-        self.assertIn("demoext", by_name)
-        self.assertIn("deskonly", by_name)
-        self.assertNotIn("stats", by_name)
-        self.assertEqual(by_name["demoext"]["aliases"], ["de"])
-        self.assertEqual(by_name["demoext"]["source"], "package")
+        # The app is given those that it can show, but for names of its own.
+        by_name = {row["name"]: row for row in extensions.public_chat_commands(surface="app")}
+        self.assertEqual((by_name["demoext"]["aliases"], "deskonly" in by_name, "stats" in by_name), (["de"], True, False))
 
         # tui_start hook fires cleanly.
         import demo_cmd_ext.host as ext_host
