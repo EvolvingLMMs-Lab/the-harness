@@ -55,7 +55,7 @@ export async function draw(ctx) {
                     + act(m.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable'), 'model-enable', m.id, { more: `data-on="${m.enabled === false ? 1 : 0}"` })
                     + act(tt('移除', 'Remove'), 'model-remove', m.id, { danger: true }),
             })).join('')
-            + `<div class="btns"><button type="button" class="b" data-act="model-more" data-arg="${esc(g.provider)}" data-source="${esc(g.label)}">${icon('plus', 14)}${esc(tt('浏览更多模型…', 'Browse more models…'))}</button></div>`
+            + `<div class="btns"><button type="button" class="b" data-act="model-more" data-arg="${esc(g.provider)}" data-source="${esc(g.label)}" data-base-url="${esc(g.baseUrl || '')}">${icon('plus', 14)}${esc(tt('浏览更多模型…', 'Browse more models…'))}</button></div>`
     }).join('') || `<div class="lg">${tt('模型', 'Models')}</div>` + empty(tt('暂无已保存模型', 'No saved models'))
 
     const source = (title, sub, p, m, note) => row({ title: esc(title), sub: esc(sub), marks: note || '',
@@ -238,7 +238,7 @@ function openEffortsDialog(m) {
 }
 
 export function actions() {
-    on('model-more', (n) => models.more(n.dataset.arg, n.dataset.source, { then: () => c.reload() }))
+    on('model-more', (n) => models.more(n.dataset.arg, n.dataset.source, { baseUrl: n.dataset.baseUrl || '', then: () => c.reload() }))
     on('model-add', (n) => add({ provider: n.dataset.provider, model: n.dataset.model }))
     on('model-efforts', (n) => {
         const m = list.find((x) => x.id === n.dataset.arg)

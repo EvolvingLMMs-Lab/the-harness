@@ -178,8 +178,9 @@ export function bySource(models, { activeId = '', defaultId = '', keepAllDefault
         let g = groups.find((x) => x.provider === m.provider)
         if (!g) {
             const meta = providerDisplay(m.provider, m.source)
-            groups.push(g = { provider: m.provider, source: meta.vendor, via: meta.via, badge: meta.badge, kind: meta.kind, label: meta.title, models: [] })
+            groups.push(g = { provider: m.provider, source: meta.vendor, via: meta.via, badge: meta.badge, kind: meta.kind, label: meta.title, baseUrl: '', models: [] })
         }
+        if (!g.baseUrl && m.base_url) g.baseUrl = m.base_url
         g.models.push(m)
     }
     for (const g of groups) {
@@ -257,16 +258,19 @@ export function openModelPicker(anchor, {
     let currentQuery = ''
     let picking = false
 
-    const pickFromCatalog = async (provider, modelId, label = '') => {
+    const catalogKey = (provider, baseUrl = '') => `${provider}\n${normBaseUrl(baseUrl)}`
+
+    const pickFromCatalog = async (provider, modelId, label = '', baseUrl = '') => {
         if (picking) return
-        const existing = list.find((m) => m.provider === provider && m.model === modelId)
+        const normBase = normBaseUrl(baseUrl)
+        const existing = list.find((m) => m.provider === provider && m.model === modelId && normBaseUrl(m.base_url) === normBase)
         if (existing) {
             if (onSelect) await onSelect(existing, list)
             return
         }
         picking = true
         try {
-            const kept = await use(provider, modelId, { name: label, fast: isAgent(provider) })
+            const kept = await use(provider, modelId, { name: label, fast: isAgent(provider), baseUrl: normBase })
             if (!kept || !kept.entry) {
                 toast((kept && kept.error) || tt('未能选择模型', 'Could not select model'), { error: true, fix: (kept && kept.fix) || '' })
                 return
@@ -299,7 +303,8 @@ export function openModelPicker(anchor, {
         }
         const q = currentQuery.trim()
         for (const g of groups) {
-            const cat = extraCatalog.get(g.provider) || []
+            const groupBase = g.baseUrl || ''
+            const cat = extraCatalog.get(catalogKey(g.provider, groupBase)) || []
             const savedIds = new Set(g.models.map((m) => m.model))
             const unsaved = cat.filter((x) => !savedIds.has(x.id))
             const inlineCat = isAgent(g.provider)
@@ -322,17 +327,20 @@ export function openModelPicker(anchor, {
                     label: name,
                     sub: name !== x.id ? x.id : '',
                     checked: false,
-                    run: () => pickFromCatalog(g.provider, x.id, name),
+                    run: () => pickFromCatalog(g.provider, x.id, name, x.base_url || groupBase),
                 })
             }
             items.push({
                 label: tt('浏览更多模型…', 'Browse more models…'),
                 icon: 'plus',
                 run: () => {
-                    const currentModel = (list.find((m) => m.id === selectedId && m.provider === g.provider) || {}).model || ''
-                    if (onBrowseMore) return onBrowseMore(g.provider, g.label, currentModel)
+                    const selectedEntry = list.find((m) => m.id === selectedId && m.provider === g.provider) || null
+                    const currentModel = (selectedEntry && selectedEntry.model) || ''
+                    const moreBase = (selectedEntry && selectedEntry.base_url) || groupBase
+                    if (onBrowseMore) return onBrowseMore(g.provider, g.label, currentModel, moreBase)
                     return more(g.provider, g.label, {
                         current: currentModel,
+                        baseUrl: moreBase,
                         then: async (kept, allModels) => {
                             if (Array.isArray(allModels)) {
                                 list = allModels.filter((m) => m.enabled !== false)
@@ -352,14 +360,17 @@ export function openModelPicker(anchor, {
         onManage ? { label: tt('管理模型…', 'Manage models…'), icon: 'settings', run: onManage } : null,
     ].filter(Boolean)
 
-    const apiProviders = [...new Set(list.filter((m) => !isAgent(m)).map((m) => m.provider))]
+    const apiTargets = bySource(list, { activeId: selectedId, defaultId })
+        .filter((g) => !isAgent(g.provider))
+        .map((g) => ({ provider: g.provider, baseUrl: g.baseUrl || '' }))
     const ensureApiCatalogs = () => {
-        for (const provider of apiProviders) {
-            if (apiLoaded.has(provider)) continue
-            apiLoaded.add(provider)
-            offered(provider).then((got) => {
+        for (const { provider, baseUrl } of apiTargets) {
+            const key = catalogKey(provider, baseUrl)
+            if (apiLoaded.has(key)) continue
+            apiLoaded.add(key)
+            offered(provider, '', { baseUrl }).then((got) => {
                 if (!node || !node.isConnected) return
-                extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                extraCatalog.set(key, (got && Array.isArray(got.models)) ? got.models : [])
                 if (currentQuery.trim()) node.updateItems(buildItems())
             })
         }
@@ -386,7 +397,7 @@ export function openModelPicker(anchor, {
     for (const provider of agentProviders) {
         offered(provider).then((got) => {
             if (!node.isConnected) return
-            extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+            extraCatalog.set(catalogKey(provider), (got && Array.isArray(got.models)) ? got.models : [])
             node.updateItems(buildItems())
         })
     }
@@ -706,6 +717,8 @@ export function mountModelCombobox(host, {
 }
 
 // What a source offers, asked once a session for each source (an agent is started for it).
+const normBaseUrl = (u = '') => String(u || '').trim().replace(/\/+$/, '')
+
 const asked = new Map()
 export function clearOfferedCache(provider = '') {
     if (!provider) { asked.clear(); return }
@@ -714,24 +727,39 @@ export function clearOfferedCache(provider = '') {
         if (key.startsWith(prefix)) asked.delete(key)
     }
 }
-export function offered(provider, model = '', { refresh = false } = {}) {
-    const key = `${provider}\n${model}`
+export function offered(provider, model = '', { refresh = false, baseUrl = '' } = {}) {
+    const normBase = normBaseUrl(baseUrl)
+    const key = `${provider}\n${model}\n${normBase}`
     if (refresh) clearOfferedCache(provider)
     if (!asked.has(key)) {
-        const params = { provider, ...(model ? { model } : {}), ...(refresh ? { refresh: '1' } : {}) }
+        const params = {
+            provider,
+            ...(model ? { model } : {}),
+            ...(normBase ? { base_url: normBase } : {}),
+            ...(refresh ? { refresh: '1' } : {}),
+        }
         asked.set(key, get('/api/app/models/catalog', params).then((got) => { if (!got) asked.delete(key); return got }))
     }
     return asked.get(key)
 }
 // Keep a model of a source in the list (as its source describes it) and give its entry.
-export async function use(provider, model, { name = '', fast = false } = {}) {
-    const r = await post('/api/app/models', { action: 'use', provider, model, ...(name ? { name } : {}), ...(fast ? { fast: true } : {}) })
+export async function use(provider, model, { name = '', fast = false, baseUrl = '' } = {}) {
+    const normBase = normBaseUrl(baseUrl)
+    const r = await post('/api/app/models', {
+        action: 'use',
+        provider,
+        model,
+        ...(normBase ? { base_url: normBase } : {}),
+        ...(name ? { name } : {}),
+        ...(fast ? { fast: true } : {}),
+    })
     return r.ok && r.data ? r.data : { error: r.error, fix: r.fix }
 }
 
 // Every model a source offers, to pick one: the dialog behind "More models of ...". `then(entry,
 // models)` gets the entry the pick was kept as.
-export async function more(provider, source, { current = '', then, onCancel = null, title } = {}) {
+export async function more(provider, source, { current = '', baseUrl = '', then, onCancel = null, title } = {}) {
+    const normBase = normBaseUrl(baseUrl)
     let accepted = false
     const d = dialog(`<h5>${esc(title || tt(`${source} 的模型`, `Models of ${source}`))}</h5>
 <div data-list>${loading(tt(`正在获取 ${source} 模型列表…`, `Fetching models from ${source}…`))}</div>
@@ -747,7 +775,7 @@ export async function more(provider, source, { current = '', then, onCancel = nu
         if (refreshBtn) refreshBtn.disabled = true
         res.textContent = ''
         box.innerHTML = loading(tt(`正在获取 ${source} 模型列表…`, `Fetching models from ${source}…`))
-        const got = await offered(provider, '', { refresh })
+        const got = await offered(provider, '', { refresh, baseUrl: normBase })
         if (!d.isConnected) return
         if (refreshBtn) refreshBtn.disabled = false
         const rows = (got && got.models) || []
@@ -772,7 +800,7 @@ export async function more(provider, source, { current = '', then, onCancel = nu
         if (!chosen) return
         ok.disabled = true
         res.innerHTML = `<span class="spin"></span>${tt('正在保存模型配置…', 'Saving model configuration…')}`
-        const kept = await use(provider, chosen)
+        const kept = await use(provider, chosen, { baseUrl: normBase })
         if (!kept.entry) { ok.disabled = false; res.innerHTML = `<span class="c-failed">✕ ${esc(kept.error || tt('保存失败', 'Failed to save'))}</span>${kept.fix ? `<small class="fix">${esc(kept.fix)}</small>` : ''}`; return }
         accepted = true
         closeDialog()
@@ -1025,10 +1053,12 @@ export function openModelConfigPopover(anchor, {
         const activeId = st.selectedId || ''
         const defaultId = st.defaultId || ''
         const defaultLabel = st.defaultLabel || ''
+        const catalogKey = (provider, baseUrl = '') => `${provider}\n${normBaseUrl(baseUrl)}`
 
-        const pickFromCatalog = async (provider, modelId, label = '') => {
+        const pickFromCatalog = async (provider, modelId, label = '', baseUrl = '') => {
             if (pickingCatalog) return
-            const existing = listed.find((m) => m.provider === provider && m.model === modelId)
+            const normBase = normBaseUrl(baseUrl)
+            const existing = listed.find((m) => m.provider === provider && m.model === modelId && normBaseUrl(m.base_url) === normBase)
             if (existing) {
                 closeModelConfigPopover(true)
                 if (onSelectModel) await onSelectModel(existing, st.modelsList || listed)
@@ -1037,7 +1067,7 @@ export function openModelConfigPopover(anchor, {
             pickingCatalog = true
             closeModelConfigPopover(true)
             try {
-                const kept = await use(provider, modelId, { name: label, fast: isAgent(provider) })
+                const kept = await use(provider, modelId, { name: label, fast: isAgent(provider), baseUrl: normBase })
                 if (!kept || !kept.entry) {
                     toast((kept && kept.error) || tt('未能切换模型', 'Could not switch model'), { error: true, fix: (kept && kept.fix) || '' })
                     return
@@ -1066,7 +1096,9 @@ export function openModelConfigPopover(anchor, {
             }
             const q = String(query || '').trim()
             for (const g of groups) {
-                const cat = extraCatalog.get(g.provider) || []
+                const groupBase = g.baseUrl || ''
+                const catKey = catalogKey(g.provider, groupBase)
+                const cat = extraCatalog.get(catKey) || []
                 const savedIds = new Set(g.models.map((m) => m.model))
                 const unsaved = cat.filter((x) => !savedIds.has(x.id))
                 const inlineCat = isAgent(g.provider)
@@ -1090,11 +1122,11 @@ export function openModelConfigPopover(anchor, {
                         label: lbl,
                         sub: lbl !== x.id ? x.id : '',
                         checked: false,
-                        run: () => pickFromCatalog(g.provider, x.id, lbl),
+                        run: () => pickFromCatalog(g.provider, x.id, lbl, x.base_url || groupBase),
                     })
                 }
                 const hasConcrete = g.models.some((m) => m.model && m.model !== 'default') || inlineCat.length > 0
-                const needMore = !isAgent(g.provider) || (!hasConcrete && !extraCatalog.has(g.provider))
+                const needMore = !isAgent(g.provider) || (!hasConcrete && !extraCatalog.has(catKey))
                 if (needMore) {
                     items.push({
                         label: tt('浏览更多模型…', 'Browse more models…'),
@@ -1102,9 +1134,11 @@ export function openModelConfigPopover(anchor, {
                         run: () => {
                             closeModelConfigPopover()
                             const curMod = (st.modelEntry && st.modelEntry.provider === g.provider) ? st.modelEntry.model : ''
-                            if (onBrowseMore) return onBrowseMore(g.provider, g.label, curMod)
+                            const moreBase = (st.modelEntry && st.modelEntry.provider === g.provider && st.modelEntry.base_url) || groupBase
+                            if (onBrowseMore) return onBrowseMore(g.provider, g.label, curMod, moreBase)
                             return more(g.provider, g.label, {
                                 current: curMod,
+                                baseUrl: moreBase,
                                 then: async (kept, allModels) => {
                                     if (Array.isArray(allModels) && onCatalogModels) onCatalogModels(allModels)
                                     if (onSelectModel && kept) await onSelectModel(kept, allModels || listed)
@@ -1122,8 +1156,10 @@ export function openModelConfigPopover(anchor, {
             onManage ? { label: tt('管理模型…', 'Manage models…'), icon: 'settings', run: () => { closeModelConfigPopover(); onManage() } } : null,
         ].filter(Boolean)
         const agentProviders = [...new Set(listed.filter((m) => isAgent(m)).map((m) => m.provider))]
-        const apiProviders = [...new Set(listed.filter((m) => !isAgent(m)).map((m) => m.provider))]
-        return { buildItems, footer, agentProviders, apiProviders }
+        const apiTargets = bySource(listed, { activeId: activeId || (st.modelEntry && st.modelEntry.id) || '', defaultId })
+            .filter((g) => !isAgent(g.provider))
+            .map((g) => ({ provider: g.provider, baseUrl: g.baseUrl || '' }))
+        return { buildItems, footer, agentProviders, apiTargets, catalogKey }
     }
 
     const renderRoot = () => {
@@ -1183,7 +1219,7 @@ export function openModelConfigPopover(anchor, {
         sub.setAttribute('role', 'menu')
 
         if (subKey === 'model') {
-            const { buildItems, footer, agentProviders, apiProviders } = buildCatalogData()
+            const { buildItems, footer, agentProviders, apiTargets, catalogKey } = buildCatalogData()
             const renderList = (items, q = '') => {
                 const ql = q.trim().toLowerCase()
                 let curGrp = ''
@@ -1230,12 +1266,13 @@ export function openModelConfigPopover(anchor, {
             }
             const refreshList = () => { currentItems = buildItems(input.value); body.innerHTML = renderList(currentItems, input.value); reposition() }
             const ensureApiCatalogs = () => {
-                for (const provider of apiProviders) {
-                    if (apiLoaded.has(provider)) continue
-                    apiLoaded.add(provider)
-                    offered(provider).then((got) => {
+                for (const { provider, baseUrl } of apiTargets) {
+                    const key = catalogKey(provider, baseUrl)
+                    if (apiLoaded.has(key)) continue
+                    apiLoaded.add(key)
+                    offered(provider, '', { baseUrl }).then((got) => {
                         if (!sub.isConnected) return
-                        extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                        extraCatalog.set(key, (got && Array.isArray(got.models)) ? got.models : [])
                         if (input.value.trim()) refreshList()
                     })
                 }
@@ -1253,7 +1290,7 @@ export function openModelConfigPopover(anchor, {
             for (const provider of agentProviders) {
                 offered(provider).then((got) => {
                     if (!sub.isConnected) return
-                    extraCatalog.set(provider, (got && Array.isArray(got.models)) ? got.models : [])
+                    extraCatalog.set(catalogKey(provider), (got && Array.isArray(got.models)) ? got.models : [])
                     refreshList()
                 })
             }

@@ -447,38 +447,60 @@ def _strip_zw(text: str) -> str:
     return text.replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").replace("\ufeff", "").strip()
 
 
-def _cache_offered(provider: str, model: str | None, answer: dict, *, fingerprint=None) -> None:
+def _norm_base_url(base_url: str | None) -> str | None:
+    norm = str(base_url or "").strip().rstrip("/")
+    return norm or None
+
+
+def _offered_cache_key(provider: str, model: str | None, base_url: str | None = None) -> tuple:
+    norm_base = _norm_base_url(base_url)
+    if norm_base and not providers.is_agent(provider):
+        return (provider, model or "", norm_base)
+    return (provider, model or "")
+
+
+def _cache_offered(provider: str, model: str | None, answer: dict, *, fingerprint=None,
+                   base_url: str | None = None) -> None:
     now = time.time()
-    _OFFERED[(provider, model or "")] = (now, answer)
+    _OFFERED[_offered_cache_key(provider, model, base_url)] = (now, answer)
     cur = answer.get("current")
     if (not model or model == "default") and isinstance(cur, str) and cur:
-        _OFFERED[(provider, cur)] = (now, answer)
+        _OFFERED[_offered_cache_key(provider, cur, base_url)] = (now, answer)
     if fingerprint is not None:
         _OFFERED_FINGERPRINTS[provider] = fingerprint
 
 
 def offered(directory: Path, provider: str, model: str | None = None, log=None, *,
-            base_url: str | None = None, key: str | None = None, refresh: bool = False) -> dict:
+            base_url: str | None = None, key: str | None = None, refresh: bool = False,
+            cache: bool = True) -> dict:
     """What the source `provider` offers: {"models": [{id, name, description?, efforts?,
     images?}], "current": the model it uses unless told (an agent's own setting; None for a
     provider), "efforts": the effort levels of `model` (of `current` without one)}.
 
     An agent is asked through ACP what it declares (it is made ready and started; no prompt
     is sent), its effort levels for the one model asked about, since they differ by model.
-    A provider's catalog says each model's levels. Transient `base_url` / `key` bypass the
+    A provider's catalog says each model's levels. Transient `key` or `cache=False` bypass the
     in-memory cache so unsaved credentials never leak across requests. A ValueError or a
     Problem says why the source could not be asked."""
-    transient_base = str(base_url or "").strip() or None
+    given_base = _norm_base_url(base_url)
     transient_key = str(key or "").strip() or None
-    transient = bool(transient_base or transient_key)
-    cache_key = (provider, model or "")
+    use_cache = bool(cache and not transient_key)
+    effective_base = given_base
+    if not providers.is_agent(provider) and effective_base is None and use_cache:
+        try:
+            chosen_cfg = providers.load(Path(directory))
+            if chosen_cfg.get("provider") == provider:
+                effective_base = _norm_base_url(chosen_cfg.get("base_url"))
+        except (ValueError, OSError):
+            effective_base = None
+    cache_key = _offered_cache_key(provider, model, effective_base)
     fingerprint = _acp_adapter_fingerprint(provider) if providers.is_agent(provider) else None
     stale_fp = (
         fingerprint is not None
         and provider in _OFFERED_FINGERPRINTS
         and _OFFERED_FINGERPRINTS[provider] != fingerprint
     )
-    if not transient and not refresh and not stale_fp:
+    if use_cache and not refresh and not stale_fp:
         kept = _OFFERED.get(cache_key)
         if kept and time.time() - kept[0] < OFFERED_SECONDS:
             return kept[1]
@@ -509,11 +531,11 @@ def offered(directory: Path, provider: str, model: str | None = None, log=None, 
         known = providers.PROVIDERS.get(provider)
         if not transient_key and known is not None and known.key_env:
             Credentials(Path(directory), [known.key_env]).load()
-        rows = providers.catalog(Path(directory), provider, base_url=transient_base, key=transient_key)
+        rows = providers.catalog(Path(directory), provider, base_url=given_base, key=transient_key)
         row = next((item for item in rows if item["id"] == model), None)
         answer = {"models": rows, "current": None, "efforts": list((row or {}).get("efforts") or ())}
-    if not transient:
-        _cache_offered(provider, model, answer)
+    if use_cache:
+        _cache_offered(provider, model, answer, base_url=effective_base)
     return answer
 
 
@@ -703,7 +725,7 @@ def _describe_from_found(entry: dict, found: dict) -> dict:
 def cached_described(entry: dict) -> dict | None:
     """Return a described entry immediately from the in-memory `_OFFERED` cache if fresh,
     without spawning or waiting on any external agent."""
-    key = (entry["provider"], entry.get("model") or "")
+    key = _offered_cache_key(entry["provider"], entry.get("model"), entry.get("base_url"))
     kept = _OFFERED.get(key)
     if kept and time.time() - kept[0] < OFFERED_SECONDS:
         return _describe_from_found(entry, kept[1])
@@ -716,7 +738,8 @@ def described(directory: Path, entry: dict, log=None) -> dict:
     An agent's "default" becomes the model the agent is set to, so that the list names a
     model and not the agent. Unchanged when the source cannot be asked now."""
     try:
-        found = offered(directory, entry["provider"], entry["model"], log)
+        offered_kwargs = {"base_url": entry["base_url"]} if entry.get("base_url") else {}
+        found = offered(directory, entry["provider"], entry["model"], log, **offered_kwargs)
     except Exception:  # noqa: BLE001 - the entry works without its description
         known = providers.PROVIDERS.get(entry["provider"])
         if known is None:
@@ -943,6 +966,57 @@ def sign_in_offer(provider, problem) -> dict:
 
 # Keeping it.
 
+def _existing_entry(directory: Path, kept: dict) -> dict | None:
+    from . import model_list
+
+    route = {name: kept[name] for name in ("provider", "model", "base_url")}
+    wanted = model_list.entry(route)["id"]
+    return model_list.resolve_entry(directory, wanted)
+
+
+def _merge_existing_entry(existing: dict, kept: dict) -> dict:
+    """Preserve user-configured fields (especially manual `efforts`) on an existing model entry
+    when `described()` does not supply them (e.g. custom endpoints without catalog metadata or
+    transient probe failures)."""
+    merged = dict(kept)
+    is_ag = providers.is_agent(merged["provider"])
+    described_has_efforts_key = "efforts" in merged
+    fresh_efforts = list(merged.get("efforts") or ())
+
+    if not described_has_efforts_key:
+        # Source probe failed or returned no catalog row: keep existing efforts/options metadata.
+        if existing.get("efforts"):
+            merged["efforts"] = list(existing["efforts"])
+        if existing.get("effort_default") and not merged.get("effort_default"):
+            merged["effort_default"] = existing["effort_default"]
+        if existing.get("effort_labels") and not merged.get("effort_labels"):
+            merged["effort_labels"] = dict(existing["effort_labels"])
+        if existing.get("options") and not merged.get("options"):
+            merged["options"] = list(existing["options"])
+    elif not is_ag and not fresh_efforts and existing.get("efforts"):
+        # Non-ACP catalog did not advertise effort levels: preserve manually configured efforts.
+        merged["efforts"] = list(existing["efforts"])
+        if existing.get("effort_default") and not merged.get("effort_default"):
+            merged["effort_default"] = existing["effort_default"]
+        if existing.get("effort_labels") and not merged.get("effort_labels"):
+            merged["effort_labels"] = dict(existing["effort_labels"])
+
+    if not merged.get("name") or (
+        merged.get("name") == merged.get("model")
+        and existing.get("name")
+        and existing.get("name") != existing.get("model")
+    ):
+        if existing.get("name"):
+            merged["name"] = existing["name"]
+
+    for field in ("images", "stream", "prices", "context_window"):
+        if merged.get(field) is None and existing.get(field) is not None:
+            merged[field] = existing[field]
+    if not is_ag and not merged.get("options") and existing.get("options"):
+        merged["options"] = list(existing["options"])
+    return merged
+
+
 def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, set_default: bool = True) -> dict:
     """Save the chosen model: its entry in the model list (enabled), its key in the credentials
     file (a key typed now, or the one found in the environment), and — when `set_default` is True
@@ -963,6 +1037,9 @@ def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, s
         if value and credentials.secret(provider.key_env) != value:
             credentials.save(value, provider.key_env)
     kept = described(directory, entry, log)
+    existing = _existing_entry(directory, kept)
+    if existing is not None:
+        kept = _merge_existing_entry(existing, kept)
     saved = model_list.models(directory, {"action": "save", **kept})
     entry = {name: kept[name] for name in ("provider", "model", "base_url")}
     wanted = model_list.entry(entry)["id"]

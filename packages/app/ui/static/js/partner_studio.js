@@ -382,8 +382,8 @@ export function mountNewPartner(app, d, {
             modelsList: allModels, selectedId: draft.modelId, defaultId: llm.id || '',
             defaultLabel: defaultModelLabel, allowDefault: true,
             onCatalogModels: list => { allModels = list },
-            onBrowseMore: (provider, source, current) => models.more(provider, source, {
-                current, onCancel: () => reopen(capture()),
+            onBrowseMore: (provider, source, current, baseUrl = '') => models.more(provider, source, {
+                current, baseUrl, onCancel: () => reopen(capture()),
                 then: kept => reopen({ ...capture(), modelId: kept?.id || draft.modelId }),
             }),
             onAddProvider: () => onAddProvider?.(capture()),

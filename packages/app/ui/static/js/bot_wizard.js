@@ -307,10 +307,11 @@ export async function openBotWizard(app, {
                         defaultLabel: defaultModelLabel,
                         allowDefault: true,
                         onCatalogModels: (updated) => { allModels = updated },
-                        onBrowseMore: (provider, source, currentModel) => {
+                        onBrowseMore: (provider, source, currentModel, baseUrl = '') => {
                             settled = true
                             models.more(provider, source, {
                                 current: currentModel,
+                                baseUrl,
                                 onCancel: () => openBotWizard(app, { mode, found, initial: { ...draft }, onAddProvider }),
                                 then: (kept) => openBotWizard(app, { mode, found, initial: { ...draft, modelId: (kept && kept.id) || draft.modelId }, onAddProvider }),
                             })
