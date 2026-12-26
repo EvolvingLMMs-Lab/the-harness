@@ -67,9 +67,12 @@ def natives(components: Iterable[Component | InitialAgent] = COMPONENTS) -> dict
                 function = reading(function, name in component.brought_in)
             found[name] = function
         if isinstance(component, Component):
+            receive = f"{component.name}.{component.receive}"
             if component.open:
                 found[f"{component.name}.{PERMIT}"] = permitting(component.open)
-            found[f"{component.name}.{component.receive}"] = receiving(_receiving(component) if component.open else component.natives[f"{component.name}.{component.receive}"])
+                found[receive] = _receiving(component)
+            if receive in found:  # it can be source in the content
+                found[receive] = receiving(found[receive])
     return found
 
 
