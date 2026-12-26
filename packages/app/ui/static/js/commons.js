@@ -1871,9 +1871,11 @@ export function voiceTarget(app) {
         onInsert: (text) => {
             const inp = $('.pg-commons .cm-compose .cm-input')
             if (!inp) return
-            inp.value = voice.mergeDictationDraft(inp.value, text)
+            const { value, cursor } = voice.insertDictationAtSelection(inp.value, text, inp.selectionStart, inp.selectionEnd)
+            inp.value = value
             autoResizeInput(inp)
             inp.focus()
+            try { inp.setSelectionRange(cursor, cursor) } catch {}
         },
         onSend: () => {
             const form = $('.pg-commons .cm-compose')

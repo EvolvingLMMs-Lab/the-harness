@@ -55,19 +55,51 @@ export function computeRmsLevel(samples) {
 }
 
 const CJK_RE = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/
+const OPEN_BRACKET_RE = /[([{（《【「『]$/
+const CLOSE_OR_PUNCT_RE = /^[,.;:!?，。！？；：、)\]}>）》】」』]/
+
+export function insertDictationAtSelection(existingDraft, transcript, selStart = null, selEnd = null) {
+    const base = String(existingDraft || '')
+    const add = String(transcript || '').trim()
+    const rawStart = typeof selStart === 'number' && Number.isFinite(selStart) ? selStart : base.length
+    const rawEnd = typeof selEnd === 'number' && Number.isFinite(selEnd) ? selEnd : rawStart
+    const start = Math.max(0, Math.min(base.length, rawStart))
+    const end = Math.max(start, Math.min(base.length, rawEnd))
+    if (!add) return { value: base, cursor: end }
+    if (!base.trim()) return { value: add, cursor: add.length }
+
+    const before = base.slice(0, start)
+    const after = base.slice(end)
+    const beforeTrim = before.replace(/[ \t]+$/, '')
+    const last = beforeTrim[beforeTrim.length - 1] || ''
+    const first = add[0] || ''
+
+    let leadPad = ''
+    if (before.length > 0 && !/\s$/.test(before)) {
+        if (!OPEN_BRACKET_RE.test(beforeTrim) && !(CJK_RE.test(last) && CJK_RE.test(first)) && !CLOSE_OR_PUNCT_RE.test(first)) {
+            leadPad = ' '
+        }
+    }
+
+    let trailPad = ''
+    const addLast = add[add.length - 1] || ''
+    const afterFirst = after[0] || ''
+    if (after.length > 0 && !/^\s/.test(after)) {
+        if (!CLOSE_OR_PUNCT_RE.test(afterFirst) && !(CJK_RE.test(addLast) && CJK_RE.test(afterFirst))) {
+            trailPad = ' '
+        }
+    }
+
+    const prefix = before + leadPad + add
+    return { value: prefix + trailPad + after, cursor: prefix.length }
+}
 
 export function mergeDictationDraft(existingDraft, transcript) {
     const base = String(existingDraft || '')
     const add = String(transcript || '').trim()
     if (!add) return base
-    if (!base.trim()) return add
-    const trimmedRight = base.replace(/[ \t]+$/, '')
-    const last = trimmedRight[trimmedRight.length - 1] || ''
-    const first = add[0] || ''
-    if (last === '\n' || last === '\r') return trimmedRight + add
-    if (CJK_RE.test(last) && CJK_RE.test(first)) return trimmedRight + add
-    if (/[,.;:!?，。！？；：、)\]}>）》】]/.test(first)) return trimmedRight + add
-    return `${trimmedRight} ${add}`
+    const trimmed = base.replace(/[ \t]+$/, '')
+    return insertDictationAtSelection(trimmed, add, trimmed.length, trimmed.length).value
 }
 
 export function formatElapsed(ms) {
@@ -193,6 +225,7 @@ export function snapshot() {
         model: (statusCache && statusCache.model) || '',
         modelDownloaded: !!(statusCache && statusCache.model_downloaded),
         recording: !!(active && !active.stopping),
+        opening: !!(active && active.opening && !active.stopping),
         stopping: !!(active && active.stopping),
         preparing,
         targetId: active ? active.target.id : null,
@@ -280,12 +313,15 @@ async function confirmFirstDownload(st) {
     })
 }
 
-function stopMedia(session) {
+function stopCapture(session) {
     if (!session) return
     clearTimeout(session.maxTimer)
     clearInterval(session.tickTimer)
+    session.maxTimer = null
+    session.tickTimer = null
     try { if (session.workletNode) { session.workletNode.port.onmessage = null; session.workletNode.disconnect() } } catch {}
     try { if (session.scriptNode) { session.scriptNode.onaudioprocess = null; session.scriptNode.disconnect() } } catch {}
+    try { if (session.gainNode) session.gainNode.disconnect() } catch {}
     try { if (session.sourceNode) session.sourceNode.disconnect() } catch {}
     try { if (session.audioCtx && session.audioCtx.state !== 'closed') session.audioCtx.close() } catch {}
     try {
@@ -293,37 +329,61 @@ function stopMedia(session) {
             for (const track of session.mediaStream.getTracks()) track.stop()
         }
     } catch {}
+    session.workletNode = null
+    session.scriptNode = null
+    session.gainNode = null
+    session.sourceNode = null
+    session.audioCtx = null
+    session.mediaStream = null
+}
+
+function stopMedia(session) {
+    if (!session) return
+    stopCapture(session)
     session.pcmChunks = []
     session.feedQueue = []
 }
 
-async function pumpFeeds(session) {
-    if (session.feeding || session.canceled || session.destination !== 'local' || !session.streamId) return
-    session.feeding = true
-    try {
-        while (session.feedQueue.length && !session.canceled) {
-            const chunk = session.feedQueue.shift()
-            const r = await post('/api/voice/stream', {
-                action: 'feed',
-                stream_id: session.streamId,
-                sample_rate: TARGET_SAMPLE_RATE,
-                pcm_f32_b64: encodeFloat32Base64(chunk),
-            })
-            if (session.canceled) return
-            if (r.ok && r.data && typeof r.data.partial === 'string') {
-                session.partial = r.data.partial
-                emit()
+function pumpFeeds(session) {
+    if (session.pumpPromise || session.canceled || session.destination !== 'local' || !session.streamId) {
+        return session.pumpPromise || Promise.resolve()
+    }
+    const run = (async () => {
+        try {
+            while (session.feedQueue.length && !session.canceled) {
+                const chunk = session.feedQueue.shift()
+                const r = await post('/api/voice/stream', {
+                    action: 'feed',
+                    stream_id: session.streamId,
+                    sample_rate: TARGET_SAMPLE_RATE,
+                    pcm_f32_b64: encodeFloat32Base64(chunk),
+                })
+                if (session.canceled) return
+                if (r.ok && r.data && typeof r.data.partial === 'string') {
+                    session.partial = r.data.partial
+                    emit()
+                }
+            }
+        } finally {
+            session.pumpPromise = null
+            if (session.feedQueue.length && !session.canceled && session.streamId) {
+                pumpFeeds(session)
             }
         }
-    } finally {
-        session.feeding = false
-    }
+    })()
+    session.pumpPromise = run
+    return run
 }
 
 async function waitForFeedDrain(session) {
-    for (let i = 0; i < 60; i++) {
-        if (!session.feeding && !session.feedQueue.length) return
-        await new Promise((r) => setTimeout(r, 25))
+    const deadline = Date.now() + 60_000
+    while (!session.canceled && Date.now() < deadline) {
+        if (!session.pumpPromise && !session.feedQueue.length) return
+        const p = session.pumpPromise || pumpFeeds(session)
+        await Promise.race([
+            p,
+            new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now()))),
+        ])
     }
 }
 
@@ -363,11 +423,18 @@ export async function start(app, target) {
         return false
     }
 
+    if (active) {
+        try { for (const track of mediaStream.getTracks()) track.stop() } catch {}
+        return false
+    }
+
     const session = {
         target,
         app,
         destination: st.destination,
         streamId: null,
+        opening: st.destination === 'local',
+        openPromise: null,
         startedAt: Date.now(),
         level: 0,
         partial: '',
@@ -376,9 +443,10 @@ export async function start(app, target) {
         sourceNode: null,
         workletNode: null,
         scriptNode: null,
+        gainNode: null,
         pcmChunks: [],
         feedQueue: [],
-        feeding: false,
+        pumpPromise: null,
         maxTimer: null,
         tickTimer: null,
         stopping: false,
@@ -387,31 +455,24 @@ export async function start(app, target) {
     active = session
     emit()
 
-    const publicContext = collectPublicContext(app)
-    if (session.destination === 'local') {
-        const opened = await post('/api/voice/stream', { action: 'open', public_context: publicContext })
-        if (!opened.ok) {
-            stopMedia(session)
-            if (active === session) active = null
-            emit()
-            said(opened)
-            return false
-        }
-        session.streamId = opened.data.stream_id
-    }
-
+    // Start local audio buffering immediately so spoken words during cold stream open are never clipped.
     const AudioCtx = window.AudioContext || window.webkitAudioContext
     const ctx = new AudioCtx()
     session.audioCtx = ctx
     const source = ctx.createMediaStreamSource(mediaStream)
     session.sourceNode = source
+    // Route capture through a zero-gain sink to guarantee zero microphone loopback in WebKit/WKWebView.
+    const silentSink = ctx.createGain()
+    silentSink.gain.value = 0
+    silentSink.connect(ctx.destination)
+    session.gainNode = silentSink
 
     const onChunk = (f32, rms) => {
         if (session.canceled || session.stopping) return
         session.level = Math.max(0, Math.min(1, rms * 4.5))
         if (session.destination === 'local') {
             session.feedQueue.push(f32)
-            pumpFeeds(session)
+            if (session.streamId) pumpFeeds(session)
         } else {
             session.pcmChunks.push(f32)
         }
@@ -422,18 +483,26 @@ export async function start(app, target) {
     if (ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function') {
         try {
             await ctx.audioWorklet.addModule(WORKLET_URL)
+            if (session.canceled || session.stopping || active !== session) {
+                if (session.canceled) stopMedia(session)
+                return false
+            }
             const node = new AudioWorkletNode(ctx, 'harness-voice-capture')
             node.port.onmessage = (ev) => {
                 if (!ev.data || !ev.data.pcm) return
                 onChunk(new Float32Array(ev.data.pcm), ev.data.rms || 0)
             }
             source.connect(node)
-            node.connect(ctx.destination)
+            node.connect(silentSink)
             session.workletNode = node
             usedWorklet = true
         } catch {
             usedWorklet = false
         }
+    }
+    if (session.canceled || session.stopping || active !== session) {
+        if (session.canceled) stopMedia(session)
+        return false
     }
     if (!usedWorklet && typeof ctx.createScriptProcessor === 'function') {
         const node = ctx.createScriptProcessor(4096, 1, 1)
@@ -443,7 +512,7 @@ export async function start(app, target) {
             onChunk(resampled, computeRmsLevel(resampled) / 4.5)
         }
         source.connect(node)
-        node.connect(ctx.destination)
+        node.connect(silentSink)
         session.scriptNode = node
     }
 
@@ -454,6 +523,37 @@ export async function start(app, target) {
             stop({ andSend: false })
         }
     }, MAX_RECORDING_MS)
+
+    const publicContext = collectPublicContext(app)
+    if (session.destination === 'local') {
+        const openTask = (async () => {
+            const opened = await post('/api/voice/stream', { action: 'open', public_context: publicContext })
+            session.opening = false
+            if (session.canceled || active !== session) {
+                if (opened.ok && opened.data && opened.data.stream_id) {
+                    post('/api/voice/stream', { action: 'discard', stream_id: opened.data.stream_id }).catch(() => {})
+                }
+                stopMedia(session)
+                return false
+            }
+            if (!opened.ok) {
+                stopMedia(session)
+                if (active === session) active = null
+                emit()
+                said(opened)
+                return false
+            }
+            session.streamId = opened.data.stream_id
+            if (session.feedQueue.length) pumpFeeds(session)
+            emit()
+            return true
+        })()
+        session.openPromise = openTask
+        const ok = await openTask
+        if (session.openPromise === openTask) session.openPromise = null
+        return ok
+    }
+
     emit()
     return true
 }
@@ -462,12 +562,18 @@ export async function stop({ andSend = false } = {}) {
     const session = active
     if (!session || session.stopping) return ''
     session.stopping = true
+    stopCapture(session)
     emit()
 
     let finalText = ''
     try {
+        if (session.openPromise) {
+            await session.openPromise
+        }
+        if (session.canceled) return ''
         if (session.destination === 'local' && session.streamId) {
             await waitForFeedDrain(session)
+            if (session.canceled) return ''
             const res = await post('/api/voice/stream', { action: 'stop', stream_id: session.streamId })
             if (res.ok && res.data) finalText = String(res.data.text || '').trim()
             else if (!session.canceled) said(res)
@@ -538,7 +644,9 @@ export function renderVoiceBarHtml(st, targetId) {
     const bars = heights.map((h) => `<i style="height:${h}%"></i>`).join('')
     const status = st.stopping
         ? `<span class="voice-partial">${esc(tt('正在转录…', 'Transcribing…'))}</span>`
-        : `<span class="voice-partial">${esc(st.partial || tt('正在聆听…', 'Listening…'))}</span>`
+        : st.opening
+            ? `<span class="voice-partial">${esc(tt('正在准备…', 'Preparing…'))}</span>`
+            : `<span class="voice-partial">${esc(st.partial || tt('正在聆听…', 'Listening…'))}</span>`
     return `<span class="voice-dot" aria-hidden="true"></span>`
         + `<span class="voice-wave" aria-hidden="true">${bars}</span>`
         + status

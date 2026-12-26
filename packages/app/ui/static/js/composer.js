@@ -829,10 +829,12 @@ export function voiceTarget(app) {
         onInsert: (text) => {
             const a = area()
             if (!a || a.disabled) return
-            const merged = voice.mergeDictationDraft(a.value, text)
-            setText(merged)
-            drafts.set(app, merged)
+            const { value, cursor } = voice.insertDictationAtSelection(a.value, text, a.selectionStart, a.selectionEnd)
+            a.value = value
+            inputChanged()
+            drafts.set(app, value)
             a.focus()
+            try { a.setSelectionRange(cursor, cursor) } catch {}
         },
         onSend: () => send(app),
     }

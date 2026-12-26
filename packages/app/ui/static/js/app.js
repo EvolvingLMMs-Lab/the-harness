@@ -1213,6 +1213,7 @@ app.applied = (section, key, value) => {
         composer.draw(app)
         panel.scheduleOverviewRefresh(app, 0)
     }
+    if (section === 'voice') voice.refreshStatus()
     if (app.view === 'chat') statusbar.draw(app)
 }
 async function setGeneral(key, value) {
@@ -1660,6 +1661,9 @@ function shortcuts() {
         if (!voiceGesture) return
         const act = voiceGesture.onKeyUp(Date.now(), voice.isRecording())
         if (act === 'stop') voice.stop({ andSend: false })
+    })
+    window.addEventListener('blur', () => {
+        if (voiceGesture) voiceGesture.reset()
     })
     // Esc, asked in this order: what is open over the page, then what has the keyboard, then
     // the views, and with nothing left the turn at work

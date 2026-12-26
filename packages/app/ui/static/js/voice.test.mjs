@@ -16,6 +16,7 @@ const {
     downsampleFloat32,
     encodeFloat32Base64,
     computeRmsLevel,
+    insertDictationAtSelection,
     mergeDictationDraft,
     formatElapsed,
     fmtSize,
@@ -47,13 +48,30 @@ describe('Voice DSP & encoding helpers', () => {
 })
 
 describe('Voice draft merging & formatting', () => {
-    it('preserves user draft while joining CJK and Latin transcripts cleanly', () => {
+    it('preserves user draft, inserts at cursor, and avoids spaces after opening brackets', () => {
         assert.equal(mergeDictationDraft('', 'hello world'), 'hello world')
         assert.equal(mergeDictationDraft('你好', '世界'), '你好世界')
         assert.equal(mergeDictationDraft('hello', 'world'), 'hello world')
         assert.equal(mergeDictationDraft('hello', ', world'), 'hello, world')
         assert.equal(mergeDictationDraft('line 1\n', 'line 2'), 'line 1\nline 2')
         assert.equal(mergeDictationDraft('keep my draft', ''), 'keep my draft')
+        assert.equal(mergeDictationDraft('(', 'test'), '(test')
+        assert.equal(mergeDictationDraft('（', '测试'), '（测试')
+
+        // Mid-draft cursor insertion preserves text before and after selection.
+        const mid = insertDictationAtSelection('run tests', 'unit', 4, 4)
+        assert.equal(mid.value, 'run unit tests')
+        assert.equal(mid.cursor, 8)
+
+        // Selection replacement inside parentheses adds no extraneous spaces.
+        const br = insertDictationAtSelection('check (old) now', 'new', 7, 10)
+        assert.equal(br.value, 'check (new) now')
+        assert.equal(br.cursor, 10)
+
+        // CJK mid-sentence insertion keeps tight CJK spacing.
+        const zh = insertDictationAtSelection('请跑测试', '单元', 2, 2)
+        assert.equal(zh.value, '请跑单元测试')
+        assert.equal(zh.cursor, 4)
     })
 
     it('formats elapsed recording duration and model download sizes', () => {
@@ -113,6 +131,9 @@ describe('Voice L4 public context & live bar rendering', () => {
         assert.match(html, /voice-wave/)
         assert.match(html, /hello/)
         assert.match(html, /0:12/)
+
+        const prep = renderVoiceBarHtml({ recording: true, opening: true, stopping: false, targetId: 'composer', partial: '', level: 0.1, elapsedMs: 0 }, 'composer')
+        assert.match(prep, /Preparing…/)
     })
 })
 
@@ -128,17 +149,25 @@ describe('App voice wiring & Tauri microphone permissions contract', () => {
         const composerSrc = readFileSync(join(__dirname, 'composer.js'), 'utf8')
         const commonsSrc = readFileSync(join(__dirname, 'commons.js'), 'utf8')
         const appSrc = readFileSync(join(__dirname, 'app.js'), 'utf8')
+        const voiceSrc = readFileSync(join(__dirname, 'voice.js'), 'utf8')
         const workletSrc = readFileSync(join(__dirname, 'voice-worklet.js'), 'utf8')
         const plist = readFileSync(join(__dirname, '..', '..', '..', 'shell', 'src-tauri', 'Info.plist'), 'utf8')
-        const entitlements = readFileSync(join(__dirname, '..', '..', '..', 'shell', 'src-tauri', 'macos', 'python.entitlements'), 'utf8')
+        const appEntitlements = readFileSync(join(__dirname, '..', '..', '..', 'shell', 'src-tauri', 'macos', 'app.entitlements'), 'utf8')
+        const tauriConf = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', 'shell', 'src-tauri', 'tauri.conf.json'), 'utf8'))
 
         assert.match(composerSrc, /data-act="voice-toggle"/)
         assert.match(composerSrc, /voice\.warmUp\(\)/)
+        assert.match(composerSrc, /insertDictationAtSelection/)
         assert.match(commonsSrc, /data-act="commons-voice-toggle"/)
+        assert.match(commonsSrc, /insertDictationAtSelection/)
         assert.match(appSrc, /keys\.bind\('voice'/)
         assert.match(appSrc, /voice\.cancelIfActive\(\)/)
+        assert.match(appSrc, /section === 'voice'/)
+        assert.match(appSrc, /voiceGesture\.reset\(\)/)
+        assert.match(voiceSrc, /createGain\(\)/)
         assert.match(workletSrc, /registerProcessor\('harness-voice-capture'/)
         assert.match(plist, /NSMicrophoneUsageDescription/)
-        assert.match(entitlements, /com\.apple\.security\.device\.audio-input/)
+        assert.match(appEntitlements, /com\.apple\.security\.device\.audio-input/)
+        assert.equal(tauriConf.bundle.macOS.entitlements, 'macos/app.entitlements')
     })
 })
