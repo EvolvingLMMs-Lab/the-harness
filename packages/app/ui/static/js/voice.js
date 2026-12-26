@@ -271,7 +271,7 @@ async function confirmFirstDownload(st) {
     const modelsRes = await get('/api/voice/models')
     const list = (modelsRes && Array.isArray(modelsRes.models)) ? modelsRes.models : []
     const entry = list.find((m) => m.id === st.model)
-    const label = entry ? (tt(entry.title_zh, entry.title_en) || entry.name) : st.model
+    const label = entry ? (entry.name || tt(entry.title_zh, entry.title_en)) : st.model
     const sizeText = entry && entry.size ? fmtSize(entry.size) : ''
 
     return new Promise((resolve) => {
