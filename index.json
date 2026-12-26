@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-17T18:52:49Z",
+ "updated": "2026-12-26T09:16:10Z",
  "packages": {
   "acp": {
    "summary": "The Harness as an Agent Client Protocol agent for editors such as Zed",
@@ -93,7 +93,7 @@
    "latest": "0.2.1"
   },
   "agent": {
-   "summary": "Persistent identity, multi-turn dialogue and private memory over the Harness task engine",
+   "summary": "Ghost Bot: a persistent agent with its own world, behavior tree and memory",
    "versions": {
     "0.1.1": {
      "file": "agent/0.1.1/agent-0.1.1.tar.gz",
@@ -148,9 +148,46 @@
      "yanked": false,
      "readme": "agent/0.1.2/README.md",
      "changelog": "agent/0.1.2/CHANGELOG.md"
+    },
+    "0.7.0": {
+     "file": "agent/0.7.0/agent-0.7.0.tar.gz",
+     "sha256": "74f4ee82626e3e30ea04c2b02c4adf2691688e6f48e7791676f6fd97c45a03b9",
+     "size": 477067,
+     "harness": ">=0.93.0,<2",
+     "depends": {
+      "avatar": "^0.1"
+     },
+     "platforms": [
+      "windows",
+      "macos",
+      "linux"
+     ],
+     "provides": {
+      "settings": [
+       "agent"
+      ],
+      "commands": [
+       "agent",
+       "calendar",
+       "channels",
+       "commons",
+       "feeds",
+       "ghost",
+       "showcase",
+       "tasks",
+       "usage"
+      ],
+      "host": [
+       "harness_agent.host"
+      ]
+     },
+     "published": "2026-12-26T09:16:10Z",
+     "yanked": false,
+     "readme": "agent/0.7.0/README.md",
+     "changelog": "agent/0.7.0/CHANGELOG.md"
     }
    },
-   "latest": "0.1.2"
+   "latest": "0.7.0"
   },
   "avatar": {
    "summary": "Character & embodiment protocol, .charpack asset bundle schema, and cross-target body-language runtime",
