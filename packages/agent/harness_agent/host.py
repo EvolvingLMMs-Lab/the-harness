@@ -1255,17 +1255,27 @@ def _read_there(server, body, path: str, program: str, **asked) -> tuple[str, ob
 
 
 def behavior_tree(server, body):
-    """GET {identity}: {identity, nodes}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
+    """GET {identity}: {identity, nodes, rewrites}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
     "leaf" | "Selector" | "Sequence" | "Parallel", condition: [{item, direction, threshold}], and action or children: names}. The thresholds are as
-    they are now. `item` is "cause", or {what, object | in}, or {what, any: [{what, object | in}]}; the threshold for the clock is {at, given}, else it is a number."""
+    they are now. `item` is "cause" for whatever came, or {what, object | in}, or {what, any: [{what, object | in}]}; the threshold for the clock is {at, given}, else
+    it is a number. A node that was rewritten has as `rewritten` the number of the last record there was then. `rewrites` is how often the tree was rewritten."""
+    from harness_agent.agent.behavior_tree import REWRITES
+    from harness_agent.agent.nodes import REWRITTEN
+
     identity, nodes = _read_there(server, body, "/Agent/behavior_tree", "read")
-    return {"identity": identity, "nodes": nodes}
+    there = _life(server, body)._content_there
+    for node in nodes:
+        if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
+            node[REWRITTEN] = rewritten["records"]
+    return {"identity": identity, "nodes": nodes, "rewrites": (there("/Agent/behavior_tree") or {}).get(REWRITES, 0)}
 
 
 def blackboard(server, body):
-    """GET {identity}: {identity, items: [{what, object, value}]}: what the last tick measured, what caused it first."""
+    """GET {identity}: {identity, items: [{what, object, value}], came: numbers}: what the last tick measured, and which of the items are what came that it was for."""
+    from harness_agent.agent.situation import arrives
+
     identity, read = _read_there(server, body, "/Agent/blackboard", "read")
-    return {"identity": identity, **read}
+    return {"identity": identity, **read, "came": [number for number, one in enumerate(read["items"]) if arrives(one["what"])]}
 
 
 def memory(server, body):

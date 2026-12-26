@@ -8,6 +8,7 @@ const WHAT = {
 }
 const EXTERNAL = 'external event '
 const CLOCK = 'clock'
+const TIME_OF_DAY = 'time of day'
 
 export function numberText(value) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return String(value ?? '')
@@ -21,26 +22,42 @@ export function whatText(what) {
     return WHAT[name] ? tt(WHAT[name], name[0].toUpperCase() + name.slice(1)) : name
 }
 
-export const valueText = (what, value) => (what === CLOCK && typeof value === 'number' ? when(value) : numberText(value))
+// Hours since midnight as a clock shows them.
+function hoursText(hours) {
+    const minutes = Math.floor(hours * 60 + 1e-3)
+    return [Math.floor(minutes / 60), minutes % 60].map((part) => String(part).padStart(2, '0')).join(':')
+}
 
-// The item of a judgment: {name, about, cause}. `about` is the object it is about, or the one that contains it.
-export function itemText(item) {
-    if (item === 'cause') return { name: tt('触发原因', 'Cause of the tick'), about: '', cause: false }
-    const about = item.object || (item.in ? `${item.in}/*` : '')
-    return { name: whatText(item.what), about, cause: !!item.cause }
+export function valueText(what, value) {
+    if (typeof value !== 'number') return numberText(value)
+    return what === CLOCK ? when(value) : what === TIME_OF_DAY ? hoursText(value) : numberText(value)
+}
+
+const aboutText = (item) => item.object || (item.in ? `${item.in.replace(/\/$/, '')}/*` : '')
+
+// What a judgment is about: each kind of item with its objects, `<path>/*` for whatever that one contains.
+export function itemsText(item) {
+    if (item === 'cause') return [{ name: tt('任何到达项', 'Whatever arrived'), about: [] }]
+    const kinds = new Map()
+    for (const one of item.any || [item]) {
+        const name = whatText(one.what), about = aboutText(one)
+        if (!kinds.has(name)) kinds.set(name, [])
+        if (about) kinds.get(name).push(about)
+    }
+    return [...kinds].map(([name, about]) => ({ name, about }))
 }
 
 export const directionText = (direction) => (direction === 'not above' ? tt('不高于', 'not above') : tt('不低于', 'not below'))
 
-export function thresholdText(threshold) {
+export function thresholdText({ item, threshold }) {
     if (threshold && typeof threshold === 'object') return when(threshold.at)
-    return numberText(threshold)
+    return valueText(item.what, threshold)
 }
 
 // A judgment in one line.
-export function judgmentText({ item, direction, threshold }) {
-    const { name, about, cause } = itemText(item)
-    return [name, about, cause ? tt('（触发原因）', '(cause)') : '', directionText(direction), thresholdText(threshold)].filter(Boolean).join(' ')
+export function judgmentText(judgment) {
+    const items = itemsText(judgment.item).map(({ name, about }) => [name, about.join(', ')].filter(Boolean).join(' ')).join(tt(' 或 ', ' or '))
+    return [items, directionText(judgment.direction), thresholdText(judgment)].join(' ')
 }
 
 const argumentText = (value) => (typeof value === 'string' ? value : JSON.stringify(value))
@@ -48,10 +65,18 @@ const argumentText = (value) => (typeof value === 'string' ? value : JSON.string
 // A call in one line: the object, the program and what it is given.
 export function callText(call) {
     if (!call || typeof call !== 'object') return String(call ?? '')
-    if (call.own_tool) return [tt('自带工具', 'Own tool'), call.title, ...(call.paths || []).filter((path) => !String(call.title).includes(path))].join(' · ')
-    const given = Object.entries(call.arguments || {}).map(([name, value]) => `${name}: ${argumentText(value)}`).join(', ')
-    return `${call.path} ${call.program}${given ? `(${given})` : ''}`
+    if (call.own_tool) {
+        const title = String(call.title ?? ''), command = call.input && call.input.command
+        const more = [Array.isArray(command) ? command.join(' ') : command, ...(call.paths || [])].filter((one) => typeof one === 'string' && one && !title.includes(one))
+        return [tt('自带工具', 'Own tool'), title || call.own_tool, ...more].join(' · ')
+    }
+    const given = typeof call.arguments === 'string' ? call.arguments
+        : Object.entries(call.arguments || {}).map(([name, value]) => `${name}: ${argumentText(value)}`).join(', ')
+    const program = [call.path, call.program].filter(Boolean).join(' ')
+    return program && given ? `${program}(${given})` : program || given // what names no program was written so by the model
 }
+
+const plainText = (value) => (value == null ? '' : argumentText(value)).trim()
 
 // What a leaf does: {name, calls}. The calls of a wake are those before it.
 export function actionText(action) {
@@ -72,7 +97,7 @@ export function nested(nodes) {
 
 const ENDED = { stopped: ['已停止', 'Stopped'], failed: ['失败', 'Failed'], 'not begun': ['未开始', 'Not begun'], interrupted: ['中断', 'Interrupted'] }
 
-// What a trigger led to: {state, tone, due, reason, calls: [{text, failed}]}. Null while it goes on.
+// What a trigger led to: {state, tone, due, reason, calls: [{text, output, failed}]}. Null while it goes on.
 export function resultText(result) {
     if (!result) return null
     const ended = ENDED[result.ended]
@@ -82,18 +107,22 @@ export function resultText(result) {
         tone: failure ? 'failed' : ended ? 'off' : 'eff',
         due: typeof result.due !== 'boolean' ? '' : result.due ? tt('需要唤醒', 'Due') : tt('无需唤醒', 'Not due'),
         reason: String(result.reason || ''),
-        calls: (result.calls || []).map((call) => ({ text: callText(call), failed: call && call.failed ? String(call.failed) : '' })),
+        calls: (result.calls || []).map((call) => ({
+            text: callText(call),
+            output: call && call.own_tool ? plainText(call.result) : '',
+            failed: call && call.failed ? argumentText(call.failed) : '',
+        })),
     }
 }
 
-// What a record is of: the trigger of a node, or what the model recorded.
+// What a record is of: the trigger of a node, with what `came`, or what the model recorded.
 export function recordText(record) {
-    const trigger = 'node' in record
-    const cause = record.cause
+    const trigger = 'node' in record, cause = record.cause
     return {
         trigger,
         by: trigger ? record.node : tt('模型', 'Model'),
-        text: trigger ? (cause ? [whatText(cause.what), cause.object, valueText(cause.what, cause.value)].filter((part) => part !== '' && part != null).join(' ') : '') : String(record.text ?? ''),
+        text: trigger ? '' : String(record.text ?? ''),
+        came: !trigger || !cause ? [] : (cause.each || [cause]).map((one) => ({ name: whatText(one.what), object: one.object || '', value: valueText(one.what, one.value) })),
         result: trigger ? resultText(record.result) : null,
     }
 }

@@ -5,7 +5,7 @@ import { agent, failed } from './api.js'
 import { empty, loading, mark, problem } from './ui.js'
 import { icon } from './icons.js'
 import { pageHeader } from './page-header.js'
-import { actionText, directionText, itemText, judgmentText, nested, readRecords, recordText, thresholdText, valueText, whatText, withLatest } from './agent_text.js'
+import { actionText, directionText, itemsText, judgmentText, nested, readRecords, recordText, thresholdText, valueText, whatText, withLatest } from './agent_text.js'
 
 const SEARCH_MS = 250
 
@@ -30,37 +30,39 @@ function put(box, html) {
 
 // ── the behavior tree and the blackboard ──
 function judgmentHtml(judgment) {
-    const { name, about, cause } = itemText(judgment.item)
-    return `<li title="${esc(judgmentText(judgment))}"><b>${esc(name)}</b>${about ? `<code>${esc(about)}</code>` : ''}${cause ? mark(tt('触发原因', 'cause'), 'prop') : ''}`
-        + `<span>${esc(directionText(judgment.direction))}</span><b class="ag-num">${esc(thresholdText(judgment.threshold))}</b></li>`
+    const items = itemsText(judgment.item).map(({ name, about }) => `<b>${esc(name)}</b>${about.map((one) => `<code>${esc(one)}</code>`).join('')}`)
+    return `<li title="${esc(judgmentText(judgment))}">${items.join(`<span>${tt('或', 'or')}</span>`)}`
+        + `<span>${esc(directionText(judgment.direction))}</span><b class="ag-num">${esc(thresholdText(judgment))}</b></li>`
 }
 
-function nodeHtml(node) {
+function nodeHtml(node, state = '') {
     const action = actionText(node.action)
     const kind = node.kind === 'leaf' ? tt('叶', 'Leaf') : node.kind
     const head = `<span class="ag-kind">${esc(kind)}</span><code title="${esc(node.node)}">${esc(node.name)}</code>`
         + (action ? `<span class="ag-act">${esc(action.name)}</span>` : `<small>${node.nodes.length}</small>`)
+        + (node.rewritten == null ? '' : mark(tt('已改写', 'Rewritten'))) + state
     const body = ((node.condition || []).length ? `<ul class="ag-judge">${node.condition.map(judgmentHtml).join('')}</ul>` : '')
         + (action && action.calls.length ? `<ol class="ag-calls">${action.calls.map((call) => `<li><code>${esc(call)}</code></li>`).join('')}</ol>` : '')
     if (!node.nodes.length) return `<li><div class="ag-node"><div class="ag-node-head">${head}</div>${body}</div></li>`
-    return `<li><details data-node="${esc(node.node)}" open><summary class="ag-node-head">${icon('right', 12)}${head}</summary>${body}<ul class="ag-tree">${node.nodes.map(nodeHtml).join('')}</ul></details></li>`
+    return `<li><details data-node="${esc(node.node)}" open><summary class="ag-node-head">${icon('right', 12)}${head}</summary>${body}<ul class="ag-tree">${node.nodes.map((one) => nodeHtml(one)).join('')}</ul></details></li>`
 }
 
-export function treeHtml(nodes) {
-    const root = nested(nodes)
-    return root ? `<ul class="ag-tree ag-root">${nodeHtml(root)}</ul>` : empty(tt('空', 'Empty'), '')
+export function treeHtml(nodes, rewrites = 0) {
+    const root = nested(nodes), times = rewrites ? mark(tt(`改写 ${rewrites} 次`, `${rewrites} rewrite${rewrites === 1 ? '' : 's'}`)) : ''
+    return root ? `<ul class="ag-tree ag-root">${nodeHtml(root, times)}</ul>` : empty(tt('空', 'Empty'), '')
 }
 
-export function blackboardHtml({ items = [], cause = null } = {}) {
+// The items that the last tick was for are marked: `came` has their numbers.
+export function blackboardHtml({ items = [], came = [] } = {}) {
     if (!items.length) return empty(tt('空', 'Empty'), '')
     return `<table class="ag-board"><thead><tr><th>${tt('条目', 'Item')}</th><th>${tt('对象', 'Object')}</th><th class="num">${tt('值', 'Value')}</th></tr></thead><tbody>`
-        + items.map((item, at) => `<tr${at === cause ? ' class="on"' : ''}><td>${esc(whatText(item.what))}${at === cause ? mark(tt('触发原因', 'cause'), 'prop') : ''}</td>`
+        + items.map((item, at) => `<tr${came.includes(at) ? ' class="on"' : ''}><td>${esc(whatText(item.what))}${came.includes(at) ? ' ' + mark(tt('本次处理', 'This tick'), 'prop') : ''}</td>`
             + `<td>${item.object ? `<code>${esc(item.object)}</code>` : ''}</td><td class="num">${esc(valueText(item.what, item.value))}</td></tr>`).join('')
         + `</tbody></table>`
 }
 
 const VIEWS = {
-    tree: { path: '/api/agent/behavior_tree', read: agent.behaviorTree, html: (got) => treeHtml(got.nodes), name: () => tt('行为树', 'Behavior tree') },
+    tree: { path: '/api/agent/behavior_tree', read: agent.behaviorTree, html: (got) => treeHtml(got.nodes, got.rewrites), name: () => tt('行为树', 'Behavior tree') },
     blackboard: { path: '/api/agent/blackboard', read: agent.blackboard, html: blackboardHtml, name: () => tt('黑板', 'Blackboard') },
 }
 
@@ -114,15 +116,25 @@ export function mountTree(app, host, first = null) {
 }
 
 // ── the memory ──
+const part = (name, summary, inside) => `<details data-part="${name}"><summary>${icon('right', 12)}${esc(summary)}</summary>${inside}</details>`
+
+const cameHtml = ({ name, object, value }, named = true) => `${named || !object ? `${esc(name)} ` : ''}${object ? `<code>${esc(object)}</code> ` : ''}<span class="ag-num">${esc(value)}</span>`
+
+const callHtml = ({ text, output, failed: why }) => `<li><code>${esc(text)}</code>${why ? `<span class="c-failed">${esc(why)}</span>` : ''}`
+    + `${output ? `<pre tabindex="0">${esc(output)}</pre>` : ''}</li>`
+
 export function recordHtml(record) {
-    const { trigger, by, text, result } = recordText(record)
+    const { trigger, by, text, came, result } = recordText(record)
     const state = !trigger ? '' : result ? mark(result.state, result.tone) + (result.due ? mark(result.due, 'none') : '') : mark(tt('进行中', 'In progress'), 'prop')
+    const names = [...new Set(came.map((one) => one.name))]
+    const arrived = came.length > 1
+        ? part('came', `${names.join(tt('、', ', '))} · ${came.length}`, `<ul class="ag-calls">${came.map((one) => `<li>${cameHtml(one, names.length > 1)}</li>`).join('')}</ul>`)
+        : came.map((one) => `<p>${cameHtml(one)}</p>`).join('')
     const calls = result && result.calls.length
-        ? `<details><summary>${icon('right', 12)}${tt(`${result.calls.length} 次调用`, `${result.calls.length} call${result.calls.length === 1 ? '' : 's'}`)}</summary><ol class="ag-calls">`
-            + result.calls.map((call) => `<li><code>${esc(call.text)}</code>${call.failed ? `<span class="c-failed">${esc(call.failed)}</span>` : ''}</li>`).join('') + `</ol></details>` : ''
+        ? part('calls', tt(`${result.calls.length} 次调用`, `${result.calls.length} call${result.calls.length === 1 ? '' : 's'}`), `<ol class="ag-calls">${result.calls.map(callHtml).join('')}</ol>`) : ''
     return `<li class="ag-rec" data-record="${esc(record.record)}"><time title="${esc(new Date(record.time * 1000).toLocaleString())}">${esc(when(record.time, { day: false }))}</time><div>`
         + `<div class="ag-rec-head">${trigger ? `<code>${esc(by)}</code>` : `<b>${esc(by)}</b>`}${state}</div>`
-        + (text ? `<p>${esc(text)}</p>` : '') + (result && result.reason ? `<p class="c-failed">${esc(result.reason)}</p>` : '') + calls + `</div></li>`
+        + (text ? `<p>${esc(text)}</p>` : '') + arrived + (result && result.reason ? `<p class="c-failed">${esc(result.reason)}</p>` : '') + calls + `</div></li>`
 }
 
 const dayOf = (time) => { const d = new Date(time * 1000); return tt(`${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`, d.toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric' })) }
@@ -146,12 +158,13 @@ export function mountMemory(app, host) {
     const wanted = (mine) => root.isConnected && mine === asked
     const read = (mine, from) => readRecords((at) => agent.memory(id, { text, before: at }), from, () => wanted(mine))
     function draw() {
-        const open = new Set([...body.querySelectorAll('details[open]')].map((node) => node.closest('[data-record]').dataset.record))
+        const key = (node) => `${node.closest('[data-record]').dataset.record} ${node.dataset.part}`
+        const open = new Set([...body.querySelectorAll('details[open]')].map(key))
         const top = body.scrollTop
         put(body, records.length ? `<ol class="ag-records">${recordsHtml(records)}</ol>`
             + (before == null ? '' : `<div class="ag-more"><button type="button" class="b"${more ? ' disabled' : ''}>${more ? '<span class="spin"></span>' : ''}${tt('更早', 'Earlier')}</button></div>`)
             : empty(text ? tt('没有匹配的记录', 'No matching records') : tt('空', 'Empty'), ''))
-        for (const node of body.querySelectorAll('details')) if (open.has(node.closest('[data-record]').dataset.record)) node.open = true
+        for (const node of body.querySelectorAll('details')) if (open.has(key(node))) node.open = true
         body.scrollTop = top
         const button = body.querySelector('.ag-more button')
         if (button) button.onclick = earlier

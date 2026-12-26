@@ -1,0 +1,3838 @@
+{
+ "rewritten": {
+  "behavior_tree": {
+   "nodes": [
+    {
+     "node": "/Agent/behavior_tree/1",
+     "kind": "Selector",
+     "condition": [],
+     "children": [
+      "6",
+      "2",
+      "3",
+      "4",
+      "7",
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/6",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message or signal that arrived or clock event",
+        "any": [
+         {
+          "what": "external event chat/message",
+          "in": "/App/chat/harness:@user"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/chat"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/calendar"
+         },
+         {
+          "what": "clock event",
+          "object": null
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 40.00000688472716
+      },
+      {
+       "item": {
+        "what": "time of day",
+        "object": null
+       },
+       "direction": "not below",
+       "threshold": 22.500000129088633
+      }
+     ],
+     "action": {
+      "kind": "nothing"
+     },
+     "rewritten": 6
+    },
+    {
+     "node": "/Agent/behavior_tree/1/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "done in a wake that goes on",
+        "object": null
+       },
+       "direction": "not below",
+       "threshold": 0.04626780049941984
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent/memory",
+      "program": "create",
+      "arguments": {
+       "text": "I did that"
+      }
+     },
+     "rewritten": 6
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/tasks"
+       },
+       "direction": "not below",
+       "threshold": 0.038704238462241525
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/tasks"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "any": [
+         {
+          "what": "signal that arrived",
+          "in": "/App/tasks"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.0363147984503015
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "in": "/App/group_chat"
+       },
+       "direction": "not below",
+       "threshold": 0.017429267310387277
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event group_chat/joined",
+       "in": "/App/group_chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "any": [
+         {
+          "what": "external event group_chat/joined",
+          "in": "/App/group_chat"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.017779461547550654
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/7",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/7/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/7/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "in": "/App/chat/harness:@user"
+       },
+       "direction": "not below",
+       "threshold": 0.009017895758177179
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event chat/message",
+       "in": "/App/chat/harness:@user"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/7/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "any": [
+         {
+          "what": "external event chat/message",
+          "in": "/App/chat/harness:@user"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.008452821986609719
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": "cause",
+       "direction": "not below",
+       "threshold": 0.0036479448938974046
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_container",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_cause",
+        "arguments": {}
+       }
+      ]
+     }
+    }
+   ],
+   "rewrites": 3
+  },
+  "blackboard": {
+   "items": [
+    {
+     "what": "external event chat/message",
+     "object": "/App/chat/harness:@user/2",
+     "value": 100.0
+    },
+    {
+     "what": "clock",
+     "object": null,
+     "value": 1798315845.8981142
+    },
+    {
+     "what": "time of day",
+     "object": null,
+     "value": 15.179416142777777
+    },
+    {
+     "what": "remaining quota",
+     "object": null,
+     "value": 100
+    },
+    {
+     "what": "strongest signal received",
+     "object": "/App",
+     "value": 95.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat/harness:@user/2",
+     "value": 45.4
+    }
+   ],
+   "came": [
+    0
+   ]
+  },
+  "memory": {
+   "records": [
+    {
+     "record": "/Agent/memory/6",
+     "node": "/Agent/behavior_tree/1/5/2",
+     "tick": 195,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent/behavior_tree",
+        "program": "add",
+        "arguments": {
+         "kind": "leaf",
+         "condition": [
+          {
+           "item": {
+            "any": [
+             {
+              "what": "external event chat/message",
+              "in": "/App/chat/harness:@user"
+             },
+             {
+              "what": "signal that arrived",
+              "object": "/App/chat"
+             },
+             {
+              "what": "signal that arrived",
+              "object": "/App/calendar"
+             },
+             {
+              "what": "clock event"
+             }
+            ]
+           },
+           "direction": "not below",
+           "threshold": 40
+          },
+          {
+           "item": {
+            "what": "time of day"
+           },
+           "direction": "not below",
+           "threshold": 22.5
+          }
+         ],
+         "action": {
+          "kind": "nothing"
+         },
+         "position": 0
+        },
+        "result": "/Agent/behavior_tree/1/6"
+       },
+       {
+        "path": "/Agent/behavior_tree",
+        "program": "change",
+        "arguments": {
+         "node": "/Agent/behavior_tree/1/2",
+         "action": {
+          "kind": "call",
+          "path": "/Agent/memory",
+          "program": "create",
+          "arguments": {
+           "text": "I did that"
+          }
+         }
+        },
+        "result": []
+       },
+       {
+        "path": "/Agent/behavior_tree",
+        "program": "remove",
+        "arguments": {
+         "node": "/Agent/behavior_tree/1/5"
+        },
+        "result": null
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/Agent/behavior_tree",
+        "program": "add",
+        "changed": [
+         "/Agent/behavior_tree",
+         "/Agent/behavior_tree/1",
+         "/Agent/behavior_tree/1/6"
+        ],
+        "created": [
+         "/Agent/behavior_tree/1/6"
+        ]
+       },
+       {
+        "path": "/Agent/behavior_tree",
+        "program": "change",
+        "changed": [
+         "/Agent/behavior_tree",
+         "/Agent/behavior_tree/1/2"
+        ]
+       },
+       {
+        "path": "/Agent/behavior_tree",
+        "program": "remove",
+        "changed": [
+         "/Agent/behavior_tree",
+         "/Agent/behavior_tree/1"
+        ],
+        "removed": [
+         "/Agent/behavior_tree/1/5"
+        ]
+       }
+      ],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315845.9371498,
+     "came": [
+      {
+       "object": "/App/chat/harness:@user/2",
+       "event": {
+        "kind": "message",
+        "object": "/App/chat/harness:@user/2",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "chat"
+       },
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "do not wake for me at night"
+          }
+         ]
+        },
+        "time": 1798315845.861749,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event chat/message",
+      "object": "/App/chat/harness:@user/2",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/5",
+     "node": "/Agent/behavior_tree/1/5/1/1",
+     "tick": 195,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent",
+        "program": "write_came",
+        "arguments": {
+         "what": "external event chat/message",
+         "in": "/App/chat/harness:@user"
+        }
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/Agent",
+        "program": "write_came",
+        "changed": [
+         "/Agent"
+        ]
+       }
+      ],
+      "returned": "success"
+     },
+     "time": 1798315845.9085133,
+     "cause": {
+      "what": "external event chat/message",
+      "object": "/App/chat/harness:@user/2",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/4",
+     "text": "Good evening",
+     "time": 1798315845.3168612,
+     "about": [
+      "/App/chat/harness:@user/1",
+      "/Agent/memory/4"
+     ]
+    },
+    {
+     "record": "/Agent/memory/3",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 141,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "Good evening"
+        },
+        "result": "/Agent/memory/4"
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/4"
+        ]
+       }
+      ],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315845.1730468,
+     "came": [
+      {
+       "object": "/App/chat/harness:@user/1",
+       "event": {
+        "kind": "message",
+        "object": "/App/chat/harness:@user/1",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "chat"
+       },
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "good evening"
+          }
+         ]
+        },
+        "time": 1798315845.1045172,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event chat/message",
+      "object": "/App/chat/harness:@user/1",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/2",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 87,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315843.456248,
+     "came": [
+      {
+       "object": "/App/group_chat/commons:lounge",
+       "event": {
+        "kind": "joined",
+        "object": "/App/group_chat/commons:lounge",
+        "component": "group_chat"
+       },
+       "read": {
+        "state": "joined",
+        "messages": [],
+        "before": null
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event group_chat/joined",
+      "object": "/App/group_chat/commons:lounge",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/1",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 15,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315843.234104,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 58.9,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 58.8
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 56.4
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 56.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 57.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 55.8
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 58.0
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 58.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 56.5
+       }
+      ]
+     }
+    }
+   ],
+   "before": null
+  }
+ },
+ "external": {
+  "memory": {
+   "records": [
+    {
+     "record": "/Agent/memory/6",
+     "node": "/Agent/behavior_tree/1/2",
+     "tick": 232,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "returned": "success"
+     },
+     "time": 1798315850.333688,
+     "cause": {
+      "what": "done in a wake that goes on",
+      "object": "/plan.md",
+      "value": 93.9
+     }
+    },
+    {
+     "record": "/Agent/memory/5",
+     "text": "There are notes",
+     "time": 1798315850.243336,
+     "about": [
+      "/App/chat/harness:@user/1",
+      "/Agent/memory/5",
+      "/App/terminal",
+      "/plan.md",
+      "/notes.md"
+     ]
+    },
+    {
+     "record": "/Agent/memory/4",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 180,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "own_tool": "read",
+        "title": "Read notes.md",
+        "paths": [
+         "/work\\home\\agents\\ada\\workspace\\notes.md"
+        ],
+        "result": "# Notes\n\n- <b>one</b>\n- two",
+        "input": {
+         "file_path": "notes.md"
+        }
+       },
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "There are notes"
+        },
+        "result": "/Agent/memory/5"
+       },
+       {
+        "own_tool": "edit",
+        "title": "Edit files",
+        "paths": [
+         "/work\\home\\agents\\ada\\workspace\\plan.md",
+         "/work\\home\\agents\\ada\\workspace\\notes.md"
+        ],
+        "result": ""
+       },
+       {
+        "own_tool": "execute",
+        "title": "python -m unittest",
+        "paths": [],
+        "result": "Ran 3 tests in 0.1s\n\nOK\n........................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................... [2021 characters]",
+        "input": {
+         "command": "python -m unittest"
+        }
+       },
+       {
+        "own_tool": "execute",
+        "title": "false",
+        "paths": [],
+        "failed": "exit code 1",
+        "input": {
+         "command": "false"
+        }
+       },
+       {
+        "own_tool": "execute",
+        "title": "npm install",
+        "paths": [],
+        "failed": "nobody answered in 0.2 seconds whether it is permitted; nobody refused it",
+        "input": {
+         "command": "npm install"
+        }
+       },
+       {
+        "path": null,
+        "program": null,
+        "arguments": "{",
+        "failed": "the arguments of the tool are no JSON"
+       }
+      ],
+      "failed": 3,
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/5"
+        ]
+       },
+       {
+        "path": "/App/terminal",
+        "program": "model_did",
+        "changed": [
+         "/App/terminal"
+        ]
+       },
+       {
+        "path": "/plan.md",
+        "program": "write",
+        "changed": [
+         "/plan.md"
+        ]
+       },
+       {
+        "path": "/notes.md",
+        "program": "remove",
+        "removed": [
+         "/notes.md"
+        ]
+       }
+      ],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": true,
+      "due": true
+     },
+     "time": 1798315850.0706253,
+     "came": [
+      {
+       "object": "/App/chat/harness:@user/1",
+       "event": {
+        "kind": "message",
+        "object": "/App/chat/harness:@user/1",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "chat"
+       },
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "test it"
+          }
+         ]
+        },
+        "time": 1798315849.9641047,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event chat/message",
+      "object": "/App/chat/harness:@user/1",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/3",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 141,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315849.7644742,
+     "came": [
+      {
+       "object": "/App/terminal",
+       "event": {
+        "kind": "withdraw",
+        "object": "/App/terminal",
+        "program": "execute",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "terminal"
+       },
+       "read": {
+        "commands": [],
+        "before": null,
+        "workspaces": []
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event terminal/withdraw",
+      "object": "/App/terminal",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/2",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 87,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315847.893742,
+     "came": [
+      {
+       "object": "/App/group_chat/commons:lounge",
+       "event": {
+        "kind": "joined",
+        "object": "/App/group_chat/commons:lounge",
+        "component": "group_chat"
+       },
+       "read": {
+        "state": "joined",
+        "messages": [],
+        "before": null
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event group_chat/joined",
+      "object": "/App/group_chat/commons:lounge",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/1",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 15,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315847.5304284,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 59.5,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 57.4
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 58.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 57.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 56.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 53.8
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 54.5
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 58.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 59.5
+       }
+      ]
+     }
+    }
+   ],
+   "before": null
+  }
+ },
+ "beginning": {
+  "behavior_tree": {
+   "nodes": [
+    {
+     "node": "/Agent/behavior_tree/1",
+     "kind": "Selector",
+     "condition": [],
+     "children": [
+      "2",
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "done in a wake that goes on",
+        "object": null
+       },
+       "direction": "not below",
+       "threshold": 0.0551533009663614
+      }
+     ],
+     "action": {
+      "kind": "nothing"
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": "cause",
+       "direction": "not below",
+       "threshold": 0.04288183559421983
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_container",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_cause",
+        "arguments": {}
+       }
+      ]
+     }
+    }
+   ],
+   "rewrites": 0
+  }
+ },
+ "together": {
+  "behavior_tree": {
+   "nodes": [
+    {
+     "node": "/Agent/behavior_tree/1",
+     "kind": "Selector",
+     "condition": [],
+     "children": [
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "done in a wake that goes on",
+        "object": null
+       },
+       "direction": "not below",
+       "threshold": 0.04532961492348333
+      }
+     ],
+     "action": {
+      "kind": "nothing"
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/tasks"
+       },
+       "direction": "not below",
+       "threshold": 0.045947724113969454
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/tasks"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "any": [
+         {
+          "what": "signal that arrived",
+          "in": "/App/tasks"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.022793729223569207
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "in": "/App/group_chat"
+       },
+       "direction": "not below",
+       "threshold": 0.021759600755926832
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event group_chat/joined",
+       "in": "/App/group_chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "any": [
+         {
+          "what": "external event group_chat/joined",
+          "in": "/App/group_chat"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.021806198115214104
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App"
+       },
+       "direction": "not below",
+       "threshold": 0.009867771518435275
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/chat"
+       },
+       "direction": "not below",
+       "threshold": 0.009924600440155841
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/3",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/browser"
+       },
+       "direction": "not below",
+       "threshold": 0.009617509733753324
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/browser"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/4",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/terminal"
+       },
+       "direction": "not below",
+       "threshold": 0.009292524666034531
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/terminal"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/5",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/group_chat"
+       },
+       "direction": "not below",
+       "threshold": 0.008726618059684738
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/group_chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/6",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/moments"
+       },
+       "direction": "not below",
+       "threshold": 0.009161489474298469
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/moments"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/7",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/calendar"
+       },
+       "direction": "not below",
+       "threshold": 0.009563031430944382
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/calendar"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/8",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/showcase"
+       },
+       "direction": "not below",
+       "threshold": 0.008477981192130559
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/showcase"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/9",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/tasks"
+       },
+       "direction": "not below",
+       "threshold": 0.008721676064076183
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "object": "/App/tasks"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/10",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/group_chat"
+       },
+       "direction": "not below",
+       "threshold": 0.008775074359217813
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/group_chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/11",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/chat"
+       },
+       "direction": "not below",
+       "threshold": 0.008363107760851104
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/12",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/chat/harness:@user"
+       },
+       "direction": "not below",
+       "threshold": 0.00928375031877893
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/chat/harness:@user"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "any": [
+         {
+          "what": "signal that arrived",
+          "object": "/App"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/chat"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/browser"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/terminal"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/group_chat"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/moments"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/calendar"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/showcase"
+         },
+         {
+          "what": "signal that arrived",
+          "object": "/App/tasks"
+         },
+         {
+          "what": "signal that arrived",
+          "in": "/App/group_chat"
+         },
+         {
+          "what": "signal that arrived",
+          "in": "/App/chat"
+         },
+         {
+          "what": "signal that arrived",
+          "in": "/App/chat/harness:@user"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.009714421301747189
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/6",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/6/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/6/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "in": "/App/chat/harness:@user"
+       },
+       "direction": "not below",
+       "threshold": 0.010155078189329892
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event chat/message",
+       "in": "/App/chat/harness:@user"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/6/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "any": [
+         {
+          "what": "external event chat/message",
+          "in": "/App/chat/harness:@user"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.009977252595376879
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": "cause",
+       "direction": "not below",
+       "threshold": 0.0020788328601121704
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_container",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_cause",
+        "arguments": {}
+       }
+      ]
+     }
+    }
+   ],
+   "rewrites": 0
+  },
+  "blackboard": {
+   "items": [
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/1",
+     "value": 69.1
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/2",
+     "value": 65.6
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/3",
+     "value": 66.2
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/4",
+     "value": 69.1
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/5",
+     "value": 68.9
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/6",
+     "value": 65.3
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/7",
+     "value": 69.5
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/tasks/8",
+     "value": 69.3
+    },
+    {
+     "what": "clock",
+     "object": null,
+     "value": 1798315858.8676617
+    },
+    {
+     "what": "time of day",
+     "object": null,
+     "value": 15.183018794999999
+    },
+    {
+     "what": "remaining quota",
+     "object": null,
+     "value": 100
+    },
+    {
+     "what": "strongest signal received",
+     "object": "/App/tasks",
+     "value": 84.9
+    },
+    {
+     "what": "signal received",
+     "object": "/App",
+     "value": 84.0
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat",
+     "value": 83.3
+    },
+    {
+     "what": "signal received",
+     "object": "/App/browser",
+     "value": 83.0
+    },
+    {
+     "what": "signal received",
+     "object": "/App/terminal",
+     "value": 83.3
+    },
+    {
+     "what": "signal received",
+     "object": "/App/group_chat",
+     "value": 84.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/moments",
+     "value": 81.5
+    },
+    {
+     "what": "signal received",
+     "object": "/App/calendar",
+     "value": 81.0
+    },
+    {
+     "what": "signal received",
+     "object": "/App/showcase",
+     "value": 83.1
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks",
+     "value": 84.9
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/1/target",
+     "value": 54.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/2/target",
+     "value": 58.2
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/3/target",
+     "value": 56.9
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/4/target",
+     "value": 58.0
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/5/target",
+     "value": 57.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/6/target",
+     "value": 54.2
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/7/target",
+     "value": 55.1
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/8/target",
+     "value": 55.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/group_chat/commons:lounge",
+     "value": 72.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat/harness:@user",
+     "value": 70.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat/harness:@user/1",
+     "value": 56.0
+    }
+   ],
+   "came": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ]
+  },
+  "memory": {
+   "records": [
+    {
+     "record": "/Agent/memory/7",
+     "text": "They came together",
+     "time": 1798315859.1017547,
+     "about": [
+      "/App/tasks/1",
+      "/App/tasks/2",
+      "/App/tasks/3",
+      "/App/tasks/4",
+      "/App/tasks/5",
+      "/App/tasks/6",
+      "/App/tasks/7",
+      "/App/tasks/8",
+      "/Agent/memory/7"
+     ]
+    },
+    {
+     "record": "/Agent/memory/6",
+     "node": "/Agent/behavior_tree/1/3/2",
+     "tick": 270,
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "They came together"
+        },
+        "result": "/Agent/memory/7"
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/7"
+        ]
+       }
+      ],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315858.9383032,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 69.5,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 69.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 65.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 66.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 69.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 68.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 65.3
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 69.5
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 69.3
+       }
+      ]
+     }
+    },
+    {
+     "record": "/Agent/memory/5",
+     "node": "/Agent/behavior_tree/1/3/1/1",
+     "tick": 270,
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent",
+        "program": "write_came",
+        "arguments": {
+         "what": "signal that arrived",
+         "in": "/App/tasks"
+        }
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/Agent",
+        "program": "write_came",
+        "changed": [
+         "/Agent"
+        ]
+       }
+      ],
+      "returned": "success"
+     },
+     "time": 1798315858.8861997,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 69.5,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 69.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 65.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 66.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 69.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 68.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 65.3
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 69.5
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 69.3
+       }
+      ]
+     }
+    },
+    {
+     "record": "/Agent/memory/4",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 180,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent",
+        "program": "move",
+        "arguments": {
+         "step": "App"
+        },
+        "failed": "'/App' contains no 'App'"
+       }
+      ],
+      "failed": 1,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315858.5858934,
+     "came": [
+      {
+       "object": "/App/browser",
+       "read": {
+        "pages": [],
+        "before": null,
+        "subscriptions": []
+       }
+      },
+      {
+       "object": "/App/terminal",
+       "read": {
+        "commands": [],
+        "before": null,
+        "workspaces": []
+       }
+      },
+      {
+       "object": "/App/moments",
+       "read": {
+        "posts": [],
+        "before": null
+       }
+      },
+      {
+       "object": "/App/calendar",
+       "read": {
+        "entries": [],
+        "after": null
+       }
+      },
+      {
+       "object": "/App/showcase",
+       "read": {
+        "works": [],
+        "before": null
+       }
+      },
+      {
+       "object": "/App/tasks",
+       "read": {
+        "tasks": [
+         {
+          "task": "/App/tasks/1",
+          "text": "给主人或任何一个联系人发一句话，说你在想什么，或者问一件你想知道的事。",
+          "creator": {
+           "object": "/App"
+          },
+          "state": "claimed"
+         },
+         {
+          "task": "/App/tasks/2",
+          "text": "打开浏览器，找一样你感兴趣的东西看看。",
+          "creator": {
+           "object": "/App"
+          },
+          "state": "claimed"
+         },
+         {
+          "task": "/App/tasks/3",
+          "text": "创建一件你自己想做的事，或者领取一件别人创建的。",
+          "creator": {
+           "object": "/App"
+          },
+          "state": "claimed"
+         }
+        ],
+        "after": null
+       }
+      },
+      {
+       "object": "/App/group_chat/commons:lounge",
+       "read": {
+        "state": "joined",
+        "messages": [],
+        "before": null
+       }
+      },
+      {
+       "object": "/App/chat/harness:@user",
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "messages": [
+         {
+          "number": 1,
+          "sender": {
+           "platform": "harness",
+           "account": "@user"
+          },
+          "content": {
+           "blocks": [
+            {
+             "type": "text",
+             "text": "look around"
+            }
+           ]
+          },
+          "time": 1798315857.957436,
+          "state": "received"
+         }
+        ],
+        "before": null
+       }
+      },
+      {
+       "object": "/App/chat/harness:@user/1",
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "look around"
+          }
+         ]
+        },
+        "time": 1798315857.957436,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 84.9,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App",
+        "value": 84.0
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/chat",
+        "value": 83.3
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/browser",
+        "value": 83.0
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/terminal",
+        "value": 83.3
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/group_chat",
+        "value": 84.8
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/moments",
+        "value": 81.5
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/calendar",
+        "value": 81.0
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/showcase",
+        "value": 83.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks",
+        "value": 84.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/group_chat/commons:lounge",
+        "value": 72.8
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/chat/harness:@user",
+        "value": 70.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/chat/harness:@user/1",
+        "value": 56.0
+       }
+      ]
+     }
+    },
+    {
+     "record": "/Agent/memory/3",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 141,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "path": "/Agent",
+        "program": "move",
+        "arguments": {
+         "step": "App"
+        },
+        "result": "/App"
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/Agent",
+        "program": "move",
+        "changed": [
+         "/Agent"
+        ]
+       }
+      ],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315858.3562484,
+     "came": [
+      {
+       "object": "/App/chat/harness:@user/1",
+       "event": {
+        "kind": "message",
+        "object": "/App/chat/harness:@user/1",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "chat"
+       },
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "look around"
+          }
+         ]
+        },
+        "time": 1798315857.957436,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event chat/message",
+      "object": "/App/chat/harness:@user/1",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/2",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 87,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315856.2714167,
+     "came": [
+      {
+       "object": "/App/group_chat/commons:lounge",
+       "event": {
+        "kind": "joined",
+        "object": "/App/group_chat/commons:lounge",
+        "component": "group_chat"
+       },
+       "read": {
+        "state": "joined",
+        "messages": [],
+        "before": null
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event group_chat/joined",
+      "object": "/App/group_chat/commons:lounge",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/1",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 15,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315855.956537,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 59.5,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 59.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 55.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 56.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 59.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 58.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 55.3
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 59.5
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 59.3
+       }
+      ]
+     }
+    }
+   ],
+   "before": null
+  }
+ },
+ "earlier": {
+  "behavior_tree": {
+   "nodes": [
+    {
+     "node": "/Agent/behavior_tree/1",
+     "kind": "Selector",
+     "condition": [],
+     "children": [
+      "2",
+      "3",
+      "4",
+      "5",
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "object": "/App/chat",
+        "cause": true
+       },
+       "direction": "not below",
+       "threshold": 0.04753988532617298
+      }
+     ],
+     "action": {
+      "kind": "nothing"
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/tasks"
+       },
+       "direction": "not below",
+       "threshold": 0.05261724295701205
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/tasks"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "any": [
+         {
+          "what": "signal that arrived",
+          "in": "/App/tasks"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.04848328318171317
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "in": "/App/group_chat"
+       },
+       "direction": "not below",
+       "threshold": 0.02041510589932809
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event group_chat/joined",
+       "in": "/App/group_chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "any": [
+         {
+          "what": "external event group_chat/joined",
+          "in": "/App/group_chat"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.023329215911917518
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "in": "/App/chat/harness:@user"
+       },
+       "direction": "not below",
+       "threshold": 0.00946274150954273
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event chat/message",
+       "in": "/App/chat/harness:@user"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "any": [
+         {
+          "what": "external event chat/message",
+          "in": "/App/chat/harness:@user"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.009406357688014264
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": "cause",
+       "direction": "not below",
+       "threshold": 0.004383762896057771
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_container",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_cause",
+        "arguments": {}
+       }
+      ]
+     }
+    }
+   ],
+   "rewrites": 0
+  },
+  "blackboard": {
+   "items": [
+    {
+     "what": "signal received",
+     "object": "/App/tasks",
+     "value": 41.5
+    },
+    {
+     "what": "signal that arrived",
+     "object": "/App/chat",
+     "value": 60.25
+    },
+    {
+     "what": "clock",
+     "object": null,
+     "value": 1766600000.0
+    },
+    {
+     "what": "time of day",
+     "object": null,
+     "value": 13.222222222222223
+    }
+   ],
+   "came": [
+    1
+   ]
+  },
+  "memory": {
+   "records": [
+    {
+     "record": "/Agent/memory/3",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 141,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315863.275882,
+     "came": [
+      {
+       "object": "/App/chat/harness:@user/1",
+       "event": {
+        "kind": "message",
+        "object": "/App/chat/harness:@user/1",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "chat"
+       },
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "hi"
+          }
+         ]
+        },
+        "time": 1798315862.8879435,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "signal that arrived",
+      "object": "/App/chat",
+      "value": 60.25
+     }
+    },
+    {
+     "record": "/Agent/memory/2",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 87,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315860.7974384,
+     "came": [
+      {
+       "object": "/App/group_chat/commons:lounge",
+       "event": {
+        "kind": "joined",
+        "object": "/App/group_chat/commons:lounge",
+        "component": "group_chat"
+       },
+       "read": {
+        "state": "joined",
+        "messages": [],
+        "before": null
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event group_chat/joined",
+      "object": "/App/group_chat/commons:lounge",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/1",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 15,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315860.4792051,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 58.9,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 58.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 58.0
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 55.5
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 58.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 56.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 58.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 53.7
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 55.2
+       }
+      ]
+     }
+    }
+   ],
+   "before": null
+  }
+ },
+ "own": {
+  "behavior_tree": {
+   "nodes": [
+    {
+     "node": "/Agent/behavior_tree/1",
+     "kind": "Selector",
+     "condition": [],
+     "children": [
+      "2",
+      "3",
+      "4",
+      "5",
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "done in a wake that goes on",
+        "object": null
+       },
+       "direction": "not below",
+       "threshold": 0.03848071505836872
+      }
+     ],
+     "action": {
+      "kind": "nothing"
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "in": "/App/tasks"
+       },
+       "direction": "not below",
+       "threshold": 0.04321649208008396
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "signal that arrived",
+       "in": "/App/tasks"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/3/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "signal that arrived",
+        "any": [
+         {
+          "what": "signal that arrived",
+          "in": "/App/tasks"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.04281179368867115
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "in": "/App/group_chat"
+       },
+       "direction": "not below",
+       "threshold": 0.021248274727059296
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event group_chat/joined",
+       "in": "/App/group_chat"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/4/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event group_chat/joined",
+        "any": [
+         {
+          "what": "external event group_chat/joined",
+          "in": "/App/group_chat"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.019125038326245503
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5",
+     "kind": "Sequence",
+     "condition": [],
+     "children": [
+      "1",
+      "2"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1",
+     "kind": "Parallel",
+     "condition": [],
+     "succeeds": "one",
+     "children": [
+      "1"
+     ]
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "in": "/App/chat/harness:@user"
+       },
+       "direction": "not below",
+       "threshold": 0.010071821506944273
+      }
+     ],
+     "action": {
+      "kind": "call",
+      "path": "/Agent",
+      "program": "write_came",
+      "arguments": {
+       "what": "external event chat/message",
+       "in": "/App/chat/harness:@user"
+      }
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5/2",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "any": [
+         {
+          "what": "external event chat/message",
+          "in": "/App/chat/harness:@user"
+         }
+        ]
+       },
+       "direction": "not below",
+       "threshold": 0.008659370316290828
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {
+         "came": false
+        }
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       }
+      ]
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/1",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": "cause",
+       "direction": "not below",
+       "threshold": 0.0041309972125853685
+      }
+     ],
+     "action": {
+      "kind": "wake",
+      "before": [
+       {
+        "path": "/Agent",
+        "program": "write_facts",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_programs",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_container",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_records",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_wakes",
+        "arguments": {}
+       },
+       {
+        "path": "/Agent",
+        "program": "write_cause",
+        "arguments": {}
+       }
+      ]
+     }
+    }
+   ],
+   "rewrites": 0
+  },
+  "blackboard": {
+   "items": [
+    {
+     "what": "done in a wake that goes on",
+     "object": "/App/tasks/9",
+     "value": 56.4
+    },
+    {
+     "what": "clock",
+     "object": null,
+     "value": 1798315866.441525
+    },
+    {
+     "what": "time of day",
+     "object": null,
+     "value": 15.185122645833333
+    },
+    {
+     "what": "remaining quota",
+     "object": null,
+     "value": 100
+    },
+    {
+     "what": "strongest signal received",
+     "object": "/App",
+     "value": 90.3
+    }
+   ],
+   "came": [
+    0
+   ]
+  },
+  "memory": {
+   "records": [
+    {
+     "record": "/Agent/memory/4",
+     "node": "/Agent/behavior_tree/1/2",
+     "tick": 180,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "returned": "success"
+     },
+     "time": 1798315866.4567525,
+     "cause": {
+      "what": "done in a wake that goes on",
+      "object": "/App/tasks/9",
+      "value": 56.4
+     }
+    },
+    {
+     "record": "/Agent/memory/3",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 141,
+     "participant": {
+      "platform": "harness",
+      "account": "@user"
+     },
+     "result": {
+      "calls": [
+       {
+        "path": "/App/tasks",
+        "program": "create",
+        "arguments": {
+         "text": "Water the plants"
+        },
+        "result": "/App/tasks/9"
+       }
+      ],
+      "failed": 0,
+      "changed_by": [
+       {
+        "path": "/App/tasks",
+        "program": "create",
+        "created": [
+         "/App/tasks/9"
+        ],
+        "changed": [
+         "/App/tasks"
+        ]
+       }
+      ],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315866.2006893,
+     "came": [
+      {
+       "object": "/App/chat/harness:@user/1",
+       "event": {
+        "kind": "message",
+        "object": "/App/chat/harness:@user/1",
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "component": "chat"
+       },
+       "read": {
+        "participant": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "sender": {
+         "platform": "harness",
+         "account": "@user"
+        },
+        "content": {
+         "blocks": [
+          {
+           "type": "text",
+           "text": "remember the plants"
+          }
+         ]
+        },
+        "time": 1798315866.1228924,
+        "state": "received"
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event chat/message",
+      "object": "/App/chat/harness:@user/1",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/2",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 87,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315864.722111,
+     "came": [
+      {
+       "object": "/App/group_chat/commons:lounge",
+       "event": {
+        "kind": "joined",
+        "object": "/App/group_chat/commons:lounge",
+        "component": "group_chat"
+       },
+       "read": {
+        "state": "joined",
+        "messages": [],
+        "before": null
+       }
+      }
+     ],
+     "cause": {
+      "what": "external event group_chat/joined",
+      "object": "/App/group_chat/commons:lounge",
+      "value": 100.0
+     }
+    },
+    {
+     "record": "/Agent/memory/1",
+     "node": "/Agent/behavior_tree/1/1",
+     "tick": 15,
+     "result": {
+      "calls": [],
+      "failed": 0,
+      "changed_by": [],
+      "ended": "done",
+      "reason": null,
+      "executed": true,
+      "said": false,
+      "due": true
+     },
+     "time": 1798315864.488886,
+     "cause": {
+      "what": "signal that arrived",
+      "object": null,
+      "value": 59.3,
+      "each": [
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/1",
+        "value": 58.6
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/2",
+        "value": 54.9
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/3",
+        "value": 59.1
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/4",
+        "value": 57.2
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/5",
+        "value": 58.7
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/6",
+        "value": 59.3
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/7",
+        "value": 58.4
+       },
+       {
+        "what": "signal that arrived",
+        "object": "/App/tasks/8",
+        "value": 58.9
+       }
+      ]
+     }
+    }
+   ],
+   "before": null
+  }
+ }
+}

@@ -5,17 +5,17 @@ globalThis.location ??= { search: '' }
 globalThis.document ??= { documentElement: { lang: 'en' }, querySelector: () => null, querySelectorAll: () => [] }
 
 const { setLanguage, when } = await import('./i18n.js')
-const { actionText, callText, judgmentText, nested, numberText, readRecords, recordText, resultText, thresholdText, valueText, whatText, withLatest } = await import('./agent_text.js')
+const { actionText, callText, judgmentText, nested, numberText, readRecords, recordText, resultText, valueText, whatText, withLatest } = await import('./agent_text.js')
 const { blackboardHtml, recordsHtml, treeHtml } = await import('./agent_pages.js')
 setLanguage('en')
 
 test('a judgment says the item, the direction and the threshold as they are given', (t) => {
     t.after(() => setLanguage('en'))
-    assert.equal(judgmentText({ item: 'cause', direction: 'not below', threshold: 21.98765 }), 'Cause of the tick not below 21.99')
+    assert.equal(judgmentText({ item: 'cause', direction: 'not below', threshold: 21.98765 }), 'Whatever arrived not below 21.99')
     assert.equal(judgmentText({ item: { what: 'external event chat/message', object: '/App/Chat/you/3' }, direction: 'not below', threshold: 5 }),
         'External event chat/message /App/Chat/you/3 not below 5')
-    assert.equal(judgmentText({ item: { what: 'signal received', in: '/App/Tasks', cause: true }, direction: 'not above', threshold: 0.004 }),
-        'Signal received /App/Tasks/* (cause) not above 0')
+    assert.equal(judgmentText({ item: { what: 'signal received', in: '/App/Tasks' }, direction: 'not above', threshold: 0.004 }),
+        'Signal received /App/Tasks/* not above 0')
     const at = 1766600000.5
     assert.equal(judgmentText({ item: { what: 'clock' }, direction: 'not below', threshold: { at, given: at - 60 } }), `Clock not below ${when(at)}`)
     setLanguage('zh')
@@ -24,9 +24,9 @@ test('a judgment says the item, the direction and the threshold as they are give
 
 test('numbers are shortened, never changed otherwise, and what is unknown is shown as it is', () => {
     assert.deepEqual([100, 22.5, 0.126, -3].map(numberText), ['100', '22.5', '0.13', '-3'])
-    assert.equal(thresholdText(120), '120')
     assert.equal(valueText('clock', 1766600000), when(1766600000))
     assert.equal(valueText('remaining quota', 1766600000), '1766600000')
+    assert.deepEqual([0, 7.1, 22.5, 23.9999, 24].map((hours) => valueText('time of day', hours)), ['00:00', '07:06', '22:30', '23:59', '24:00'])
     assert.equal(whatText('something new'), 'something new')
 })
 
@@ -36,6 +36,8 @@ test('an action is a call, a wake with the calls before it, or nothing', () => {
     assert.deepEqual(actionText({ kind: 'nothing' }), { name: 'Nothing', calls: [] })
     assert.equal(callText('cut short'), 'cut short')
     assert.equal(callText({ own_tool: 'edit', title: 'Edit files', paths: ['/x/a.txt'], result: '' }), 'Own tool · Edit files · /x/a.txt')
+    assert.equal(callText({ own_tool: 'execute', title: 'Run tests', paths: [], input: { command: ['npm', 'test'] } }), 'Own tool · Run tests · npm test')
+    assert.equal(callText({ path: null, program: null, arguments: '{', failed: 'no JSON' }), '{')
 })
 
 const TREE = [
@@ -56,20 +58,20 @@ test('the nodes are nested by their paths, in the order they are given', () => {
     assert.match(treeHtml([]), /Empty/)
 })
 
-test('the blackboard marks the item that caused the tick', () => {
-    const html = blackboardHtml({ items: [{ what: 'clock', object: null, value: 1766600000 }, { what: 'signal received', object: '/App/Chat', value: 41.123 }], cause: 1 })
+test('the blackboard marks the item that the last tick was for', () => {
+    const html = blackboardHtml({ items: [{ what: 'clock', object: null, value: 1766600000 }, { what: 'signal received', object: '/App/Chat', value: 41.123 }], came: [1] })
     assert.equal(html.match(/<tr class="on">/g).length, 1)
     assert.match(html, /<tr class="on"><td>Signal received/)
     assert.match(html, /41\.12/)
-    assert.match(blackboardHtml({ items: [], cause: null }), /Empty/)
+    assert.match(blackboardHtml({ items: [], came: [] }), /Empty/)
 })
 
 test('a record is of a trigger, with what it led to, or of the model', () => {
-    assert.deepEqual(recordText({ record: '/m/1', time: 1, text: 'remember' }), { trigger: false, by: 'Model', text: 'remember', result: null })
+    assert.deepEqual(recordText({ record: '/m/1', time: 1, text: 'remember' }), { trigger: false, by: 'Model', text: 'remember', came: [], result: null })
     const trigger = { record: '/m/2', time: 2, node: '/t/1', tick: 9, cause: { what: 'signal that arrived', object: '/App/Chat', value: 60 }, result: null }
-    assert.deepEqual(recordText(trigger), { trigger: true, by: '/t/1', text: 'Signal that arrived /App/Chat 60', result: null })
+    assert.deepEqual(recordText(trigger), { trigger: true, by: '/t/1', text: '', came: [{ name: 'Signal that arrived', object: '/App/Chat', value: '60' }], result: null })
     assert.deepEqual(resultText({ calls: [{ path: '/a', program: 'p', arguments: {}, failed: 'no' }], returned: 'failure', reason: 'it broke' }),
-        { state: 'Failed', tone: 'failed', due: '', reason: 'it broke', calls: [{ text: '/a p', failed: 'no' }] })
+        { state: 'Failed', tone: 'failed', due: '', reason: 'it broke', calls: [{ text: '/a p', output: '', failed: 'no' }] })
     assert.deepEqual(resultText({ calls: [], ended: 'done', reason: null, executed: true, due: false }), { state: 'Done', tone: 'eff', due: 'Not due', reason: '', calls: [] })
     assert.equal(resultText({ calls: [], ended: 'interrupted' }).state, 'Interrupted')
     const html = recordsHtml([trigger, { record: '/m/1', time: 1, text: '<script>' }])
