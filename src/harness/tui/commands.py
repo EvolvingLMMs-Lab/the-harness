@@ -1498,7 +1498,7 @@ class Commands:
 
     def do_requests(self, _):
         """/requests: the commands that wait for the person's consent, and whether the identity may execute commands without in its work directory
-        and in each workspace. Enter on one answers it, or changes that."""
+        and in each workspace, and whose consent counts there. Enter on one answers it, or changes that."""
         async def run():
             conversation = self.conversation
             found = await self._request(life.Client(self._host(), (self.identity or {}).get("id") or "default").get, "consent")
@@ -1515,13 +1515,51 @@ class Commands:
                 return self._ask_request(waits[picked])
             rule = rules[picked - len(waits)]
             asks = rule["who"] == "nobody"
-            chosen = await self._view(views.choose(f"Commands · {requests.name_of(rule['object'])}", ["Ask first", "Always allow"], current=0 if asks else 1))
+            chosen = await self._view(views.choose(f"Commands · {requests.name_of(rule['object'])}", ["Ask first", "Always allow", "Who can approve…"], current=0 if asks else 1))
+            if chosen == 2:
+                await self._who_approves(conversation, rule["object"])
             if chosen == 0 and (not asks or rule["held"] == requests.ALLOW):
                 self._decide(rule, requests.WITHDRAW, {"program": requests.EXECUTE})
             elif chosen == 1 and (asks or rule["held"] == requests.WITHDRAW):
                 self._ask_always(rule)
 
         self.app.create_background_task(self._guarded(run))
+
+    async def _who_approves(self, conversation, path: str):
+        """Whose consent counts for an object: Enter on one takes them off, and the last row adds somebody."""
+        host, title, said = self._host(), f"Who can approve · {requests.name_of(path)}", ""
+        identities = await self._request(host.get, "/api/agent/identities") or []
+
+        async def sure(question):
+            return await self._view(views.choose(question, ["Remove", "Cancel"], current=1)) == 0
+
+        found = conversation.consent
+        while True:
+            people = next(rule["consenting"] for rule in requests.rules(found) if rule["object"] == path)
+            names = [requests.participant_text(one, identities) for one in people]
+            picked = await self._view(views.choose(title, [*names, "Add…"], text=said))
+            if picked is None:
+                return
+            said = ""
+            if picked == len(people):
+                typed = await self._view(views.ask(title, placeholder="Name, or platform:account"))
+                if not typed:
+                    continue
+                if (one := requests.participant_of(typed, identities)) is None:
+                    said = "No such name; write people on a platform as platform:account"
+                    continue
+                content = {"add": [one]}
+            else:
+                if not await sure(f"Remove {names[picked]}?"):
+                    continue
+                if people[picked] == requests.ME and len(people) > 1 and not await sure("Remove yourself?"):  # nobody can put themselves back
+                    continue
+                content = {"remove": [people[picked]]}
+            found = await self._request(conversation.decide, path, requests.CONSENTING, content)
+            if found["waits"]:
+                said = requests.RESUME
+            elif not found["entered"]:
+                said = requests.reason(found.get("reason"))
 
     def do_workspaces(self, words):
         """/workspaces [open <name> | connect <folder | host:folder> | disconnect <name> | main]: the workspaces of the active identity; one that is

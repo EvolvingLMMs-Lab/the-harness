@@ -8,7 +8,8 @@ from .. import workspaces
 
 TERMINAL = "/App/terminal"
 EXECUTE = "execute"
-ONCE, REFUSE, ALLOW, WITHDRAW = "allow once", "refuse", "allow", "withdraw"
+ONCE, REFUSE, ALLOW, WITHDRAW, CONSENTING = "allow once", "refuse", "allow", "withdraw", "consenting"
+ME = {"platform": "harness", "account": "@user"}
 # What an answer of the box is besides one of these.
 ALWAYS, LATER, BACK = "always", "later", "back"
 RESUME = "takes effect on resume"
@@ -27,18 +28,18 @@ def key(one: dict) -> tuple:
 
 def unanswered(found: dict) -> list[dict]:
     """The requests that wait, but for those that were answered while the agent is stopped."""
-    held = {(one["object"], one["content"].get("request")) for one in found.get("held") or () if one["kind"] in (ONCE, REFUSE)}
+    held = [(one["object"], one["content"].get("request")) for one in found.get("held") or () if one["kind"] in (ONCE, REFUSE, ALLOW)]
     return [one for one in found.get("requests") or () if key(one) not in held]
 
 
 def rules(found: dict) -> list[dict]:
-    """Where commands are executed: {object, where, who: "nobody" | "agent" | "anyone", held: the kind that enters on resume, or None}."""
+    """Where commands are executed: {object, where, consenting, who: "nobody" | "agent" | "anyone", held: the kind that enters on resume, or None}."""
     out = []
     for one in found.get("objects") or ():
         if (who := (one.get("programs") or {}).get(EXECUTE)) is not None:
             held = [row["kind"] for row in found.get("held") or () if row["object"] == one["object"] and row["kind"] in (ALLOW, WITHDRAW)
                     and row["content"].get("program") == EXECUTE]
-            out.append({"object": one["object"], "where": one.get("where"), "who": who, "held": held[-1] if held else None})
+            out.append({"object": one["object"], "where": one.get("where"), "consenting": one.get("consenting") or [], "who": who, "held": held[-1] if held else None})
     return out
 
 
@@ -79,6 +80,22 @@ def about(one: dict, agent: str) -> str:
     """Who requests it and where it is executed."""
     seconds = one["arguments"].get("seconds")
     return " · ".join(part for part in (by_text(one, agent), where_text(one.get("where")), f"{seconds} s" if seconds else "") if part)
+
+
+def participant_text(one: dict, identities: list) -> str:
+    if one["platform"] != ME["platform"]:
+        return f"{one['platform']}:{one['account']}"
+    return "You" if one == ME else next((row["name"] for row in identities if row["id"] == one["account"] and row.get("name")), one["account"])
+
+
+def participant_of(text: str, identities: list) -> dict | None:
+    """Who is typed: an identity here by its id or its name, or somebody on a platform as platform:account. None if it is neither."""
+    typed = text.strip()
+    named = [row["id"] for row in identities if row["id"] == typed] or [row["id"] for row in identities if row.get("name") == typed]
+    if len(named) == 1:
+        return {"platform": ME["platform"], "account": named[0]}
+    found = re.fullmatch(r"([^:\s]+):(\S.*)", typed)
+    return {"platform": found[1], "account": found[2]} if found else None
 
 
 def reason(text) -> str:

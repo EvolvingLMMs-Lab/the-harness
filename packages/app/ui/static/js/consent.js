@@ -10,7 +10,7 @@ import { isWorkspace, nameOf } from './workspaces.js'
 export const TERMINAL = '/App/terminal'
 const EXECUTE = 'execute' // the program that executes a command
 const ONCE = 'allow once', REFUSE = 'refuse', ALLOW = 'allow', WITHDRAW = 'withdraw', CONSENTING = 'consenting'
-const NOTHING = { requests: [], answered: [], objects: [], held: [] }
+const NOTHING = { requests: [], answered: [], objects: [], held: [], not_entered: [] }
 
 // ── what the host gave ──
 const known = new Map(), counts = new Map(), stamps = new Map(), taken = new Map() // by identity
@@ -25,8 +25,13 @@ export const of = (id) => known.get(id) || NOTHING
 // An answer that was asked for before the one that is shown is older.
 function take(id, asked, given) {
     if (asked < (taken.get(id) || 0)) return
+    const before = known.get(id)
     taken.set(id, asked)
     known.set(id, { ...NOTHING, ...given })
+    // what was decided while the agent was stopped and did not enter then: beside its request, and else once
+    for (const one of before ? of(id).not_entered : []) {
+        if (one.content.request == null && !before.not_entered.some((old) => old.time === one.time)) said({ error: reasonOf(one.reason) })
+    }
     for (const one of of(id).answered) if (opened.has(`${id} ${keyOf(one)}`)) readOutput(id, one)
     tell(id)
 }
@@ -49,7 +54,8 @@ export function pulse(now) {
 
 export const keyOf = (one) => `${one.object}#${one.number}`
 // What was answered to a request while the agent is stopped: a kind, or nothing.
-const heldFor = (id, one) => of(id).held.filter((h) => h.object === one.object && [ONCE, REFUSE].includes(h.kind) && h.content.request === one.number).pop()?.kind
+const heldFor = (id, one) => of(id).held.filter((h) => h.object === one.object && [ONCE, REFUSE, ALLOW].includes(h.kind) && h.content.request === one.number).pop()?.kind
+const failureOf = (id, one) => reasonOf(of(id).not_entered.filter((f) => f.object === one.object && f.content.request === one.number).pop()?.reason, '')
 export const waiting = (id, object = null) => of(id).requests.filter((one) => (!object || one.object === object) && !heldFor(id, one))
 export const count = (id) => (known.has(id) ? waiting(id).length : counts.get(id) || 0)
 
@@ -63,7 +69,7 @@ export function rule(id, object) {
 
 // ── deciding ──
 // Why something did not enter, without the names of the programs that said so.
-const reasonOf = (text) => String(text || '').replace(/^.*?\w+Error: /s, '') || tt('没有成功', 'It did not succeed')
+function reasonOf(text, otherwise = tt('没有成功', 'It did not succeed')) { return String(text || '').replace(/^.*?\w+Error: /s, '') || otherwise }
 // Whether it entered, or will when the agent goes on; the reason why not is shown, or given to `failed`.
 export async function decide(id, object, kind, content, failed = (r) => said(r)) {
     const asked = ++turn, r = await agent.decide(id, object, kind, content)
@@ -84,9 +90,10 @@ export function costOf(where, always = false) {
     return always ? tt('之后 Agent 在这里执行命令不再问你；命令能做你在这台电脑上能做的任何事。', 'The Agent will run commands here without asking you; they can do anything you can do on this computer.')
         : tt('同意之后，这条命令能做你在这台电脑上能做的任何事。', 'Once allowed, this command can do anything you can do on this computer.')
 }
-async function always(id, object, where) {
+// `request`: the number of the request it is chosen for, which is allowed with it.
+async function always(id, object, where, request) {
     const yes = await confirm({ title: tt('以后都允许执行命令？', 'Always allow commands?'), text: costOf(where, true), yes: tt('以后都允许', 'Always allow'), danger: true })
-    if (yes) await decide(id, object, ALLOW, { program: EXECUTE })
+    if (yes) await decide(id, object, ALLOW, { program: EXECUTE, ...(request == null ? {} : { request }) })
 }
 
 // ── a request ──
@@ -102,14 +109,16 @@ export function whereText(where) {
 const byText = (one, name) => (one.by?.path === '/Agent' ? name : one.by?.path || '')
 
 function card(id, one, name) {
-    const { command, seconds } = one.arguments, held = heldFor(id, one), open = rule(id, one.object)
+    const { command, seconds } = one.arguments, held = heldFor(id, one), open = rule(id, one.object), why = failureOf(id, one)
+    const kept = held && { [ONCE]: tt('允许这一次', 'Allow once'), [REFUSE]: tt('拒绝', 'Refuse'), [ALLOW]: tt('以后都允许', 'Always allow') }[held]
     const act = (kind, label, cls = '') => `<button type="button"${cls} data-act="ask-${kind}">${esc(label)}</button>`
     const place = [whereText(one.where), seconds && tt(`${seconds} 秒`, `${seconds} s`)].filter(Boolean).join(' · ')
     return `<div class="pe card ask" role="group" aria-label="${esc(tt('执行命令', 'Run command'))}" ${attrs(id, one)}>`
         + `<div class="ah"><b>${icon('terminal')}<span>${esc(tt('执行命令', 'Run command'))}</span></b><span class="ask-by">${esc([byText(one, name), when(one.time)].filter(Boolean).join(' · ')) }</span></div>`
         + `<pre tabindex="0">${esc(exact(command))}</pre>`
         + `<p class="ask-where">${icon(one.where?.machine ? 'server' : 'folder', 13)}<span>${esc(place)}</span></p>`
-        + (held ? `<p class="ask-held">${icon('clock', 13)}<span>${esc(held === ONCE ? tt('允许这一次', 'Allow once') : tt('拒绝', 'Refuse'))} · ${esc(tt('恢复运行后生效', 'Takes effect on resume'))}</span></p>`
+        + (why && !held ? `<p class="c-failed">${esc(why)}</p>` : '')
+        + (held ? `<p class="ask-held">${icon('clock', 13)}<span>${esc(kept)} · ${esc(tt('恢复运行后生效', 'Takes effect on resume'))}</span></p>`
             : `<p class="ask-cost">${esc(costOf(one.where))}</p><div class="na">${act('once', tt('允许这一次', 'Allow once'), ' class="pri"')}`
                 + (open?.who === 'nobody' && open.held !== ALLOW ? act('always', tt('以后都允许', 'Always allow')) : '') + `${act('refuse', tt('拒绝', 'Refuse'))}</div>`)
         + `</div>`
@@ -120,7 +129,7 @@ const attrs = (id, one) => `data-ask="${esc(keyOf(one))}" data-identity="${esc(i
 function answered(id, one, name) {
     const shown = opened.get(`${id} ${keyOf(one)}`) || null
     const by = one.answered_by && participantText(one.answered_by)
-    return commandRow({ state: one.state, ...one.command, command: exact(one.arguments.command), time: one.answered }, shown, {
+    return commandRow({ state: one.state, reason: one.state === 'refused' ? failureOf(id, one) : '', ...one.command, command: exact(one.arguments.command), time: one.answered }, shown, {
         attrs: attrs(id, one), act: 'ask-toggle',
         name: one.state === 'refused' ? tt('已拒绝', 'Refused') : tt('已允许', 'Allowed'),
         more: [[byText(one, name), by].filter(Boolean).join(' → '), whereText(one.where)].filter(Boolean).join(' · '),
@@ -242,7 +251,7 @@ export function actions(theApp) {
     const answer = (kind) => (node) => { const [id, one] = at(node); return one && decide(id, one.object, kind, { request: one.number }) }
     on('ask-once', answer(ONCE))
     on('ask-refuse', answer(REFUSE))
-    on('ask-always', (node) => { const [id, one] = at(node); return one && always(id, one.object, one.where) })
+    on('ask-always', (node) => { const [id, one] = at(node); return one && always(id, one.object, one.where, one.number) })
     on('ask-toggle', (node) => {
         const [id, one] = at(node), key = `${id} ${keyOf(one)}`
         if (!opened.delete(key)) { opened.set(key, {}); readOutput(id, one) }

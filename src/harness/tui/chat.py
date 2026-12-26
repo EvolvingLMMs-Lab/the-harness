@@ -1459,15 +1459,15 @@ class Chat(Commands):
         if kind == requests.LATER:
             self.put_off.add(requests.key(one))
         elif kind == requests.ALLOW:
-            self._decide(one, kind, {"program": requests.EXECUTE})
+            if "number" in one:  # it is allowed with it
+                self.answering.add(requests.key(one))
+            self._decide(one, kind, {"program": requests.EXECUTE} | ({"request": one["number"]} if "number" in one else {}))
         elif kind != requests.BACK:
             self.answering.add(requests.key(one))
             self._decide(one, kind, {"request": one["number"]})
         self._next_request()
 
     def _decide(self, one: dict, kind: str, content: dict):
-        if kind == requests.ALLOW and "number" in one:
-            self.answering.add(requests.key(one))  # asked again once it is known that commands are allowed there
         conversation, generation = self.conversation, self.generation
 
         def run():

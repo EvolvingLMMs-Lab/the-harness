@@ -105,6 +105,7 @@ class AgentChat:
         self.waiting = []  # the messages that wait until it goes on
         self.consent = {}  # what the person decides on, as the host gave it last
         self.answered = None  # of the requests that were answered, what became of the command of each; None before the first look
+        self.failed = None  # the time of the last decision that did not enter on resume and was told; None before the first look
         self.told = []  # the requests that the last "requests_now" was about
         self.look_now = False
         self.wake = threading.Event()
@@ -143,6 +144,7 @@ class AgentChat:
         between = sorted([*self._commands(), *self._answered_before()], key=lambda one: one["time"])
         for row in _by_time([self._row(row) for row in rows], [one for one in between if one["time"] >= since]):
             yield {**row, "history": True}
+        yield from self._did_not_enter()
         yield from self._requested()
         yield from self._goes_on(answer)
         others, looked = {}, 0.0
@@ -327,7 +329,16 @@ class AgentChat:
                 yield {**one, "event": "request", "time": one["answered"], "agent_chat": self.chat}
             if state not in (None, "started") and known.get(at, "started") == "started" and not self.about:
                 yield self._answer(one)
+        yield from self._did_not_enter()
         yield from self._requested()
+
+    def _did_not_enter(self):
+        """What was decided while the identity was stopped and did not enter when it went on."""
+        failures = self.consent.get("not_entered") or []
+        new = [one for one in failures if self.failed is not None and one["time"] > self.failed]
+        self.failed = max([self.failed or 0.0, *(one["time"] for one in failures)])
+        for one in new:
+            yield {"event": "notice", "agent_chat": self.chat, "text": f"— {one['kind']}: {requests.reason(one['reason'])}", "style": "red"}
 
     def _requested(self):
         waits = requests.unanswered(self.consent)

@@ -61,7 +61,7 @@ In the window of a workspace you see the messages about it and the commands that
 
 ## Command requests
 
-When the agent requests a command, a box shows the whole command, who requests it and where it is executed. Answer with **Allow once**, **Always allow**, **Refuse** or **Later**; Esc is Later. It opens only while nothing is typed. `/requests` lists the commands that wait, and for the work directory and each workspace whether commands need your consent; Enter on one of those changes it.
+When the agent requests a command, a box shows the whole command, who requests it and where it is executed. Answer with **Allow once**, **Always allow**, **Refuse** or **Later**; Esc is Later. It opens only while nothing is typed. `/requests` lists the commands that wait, and for the work directory and each workspace whether commands need your consent; Enter on one of those changes it, or whose consent counts there. **Always allow** on a request allows that command too.
 
 ## Approvals
 

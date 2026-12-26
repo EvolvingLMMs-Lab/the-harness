@@ -304,6 +304,7 @@ class _LifeWorldMixin:
             elif value["component"] == CHAT and value["kind"] == MESSAGE and value.get("id"):
                 self.world_chat.entered(value["id"], occurred)
             if not occurred.entered:
+                self.consent.did_not_enter(value, occurred.reason)
                 self._world_warning(f"what came while the world was stopped did not enter: {occurred.reason}")
             del self._entering[0]  # only now: one that entered already is known by its `id` if it comes again
             save(self._entering_file, self._entering)
@@ -318,6 +319,7 @@ class _LifeWorldMixin:
                 ("subscriptions of the browser", lambda: self.feeds.bring_from(aside)),
                 ("works of the agent", lambda: moved.update(self.showcase.bring_from(aside))),
                 ("workspaces of the Terminal", lambda: self.world_terminal.bring_from(aside)),  # before the messages that are about them
+                ("decisions of participants", lambda: self.consent.bring_from(aside)),  # after the workspaces that some are about
                 ("messages", lambda: self.world_chat.bring_from(aside, lambda group: group_platforms.platform_of(group).has_messages)),
                 ("messages of groups", self.group_chat.catch_up),  # of the groups whose platform has their messages still
                 # The last: what they are about is here, and what was done for that completes none of them.

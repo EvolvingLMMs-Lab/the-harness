@@ -34,7 +34,7 @@ const HERE = { here: true, folder: null }, THERE = { here: false, folder: '/srv'
 const ask = (number, more = {}) => ({ object: T, number, program: 'execute', arguments: { command: `c${number}` }, where: HERE, by: { id: '7', path: '/Agent' }, time: number, ...more })
 const over = (number, state, more = {}) => ({ ...ask(number), state, answered_by: ME, answered: number + 100, command: null, ...more })
 const object = (path, where, who = 'nobody', consenting = [ME]) => ({ object: path, consenting, programs: { execute: who, read: 'anyone' }, where })
-const shown = (more = {}) => ({ requests: [], answered: [], held: [], objects: [object(T, HERE), object(PAPERS, { here: true, folder: 'C:\\papers' }), object(FAR, THERE)], ...more })
+const shown = (more = {}) => ({ requests: [], answered: [], held: [], not_entered: [], objects: [object(T, HERE), object(PAPERS, { here: true, folder: 'C:\\papers' }), object(FAR, THERE)], ...more })
 const app = { identity: { id: 'ada', name: 'Ada' }, identities: [{ id: 'ada', name: 'Ada' }, { id: 'bo', name: 'Bo' }], chat: 'main', workspaceName: () => 'papers' }
 
 let click = null
@@ -81,7 +81,7 @@ test('each answer is one kind of the host, once', async (t) => {
     await press('ask-always', one)
     layer.buttons['[data-yes]'].onclick()
     await new Promise((done) => setTimeout(done, 5))
-    assert.deepEqual(sent, [['ada', PAPERS, 'allow', { program: 'execute' }]])
+    assert.deepEqual(sent, [['ada', PAPERS, 'allow', { program: 'execute', request: 3 }]], 'it is for this request too')
 })
 
 test('the place of the confirmation has the one sentence that holds there', async (t) => {
@@ -180,6 +180,18 @@ test('while the agent is stopped nothing is said to have entered', async (t) => 
     assert.equal(consent.count('ada'), 1)
     assert.match(consent.pickHtml('ada', 'main'), /Ask first/)
     assert.equal(consent.ruleItems('ada', T, 'x')[2].sub, 'Takes effect on resume')
+})
+
+test('what was decided for a request while the agent was stopped says so, and why it did not enter', async (t) => {
+    const allow = (request) => ({ object: T, kind: 'allow', content: { program: 'execute', request } })
+    await host(t, shown({ requests: [ask(1), ask(2)], held: [allow(1)] }))
+    assert.match(html()[0], /Always allow · Takes effect on resume/)
+    assert.equal(consent.count('ada'), 1)
+    const why = "'permit' of '/App/terminal': ValueError: the workspace is <gone>"
+    await host(t, shown({ requests: [ask(1)], answered: [over(2, 'refused')], not_entered: [{ ...allow(1), reason: why, time: 5 }, { ...allow(2), reason: 'ValueError: it is refused', time: 6 }] }))
+    const [refused, waits] = html()
+    assert.match(waits, /<p class="c-failed">the workspace is &lt;gone&gt;<\/p>[\s\S]*data-act="ask-once"/)
+    assert.match(refused, /Refused<[\s\S]*<p class="c-failed">it is refused<\/p>/)
 })
 
 test('the pulse has what moved read again, and counts what waits for those that are not on the page', async (t) => {

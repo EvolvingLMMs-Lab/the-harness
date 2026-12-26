@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem, Settings, data, instructions, ssh
 from harness_agent.app import APP, ObjectStore, exchanged, natives
-from harness_agent.app.consent import kept
 from harness_agent.app.terminal import (CONNECT, CONNECTED, DISCONNECT, FAILED, HELD, INSTRUCTIONS, KEPT, KNOWN, NAME, STARTED, workspace_name)
 from harness_agent.memory.state import read, save, work_directory_over
 from harness_agent.places import places
@@ -235,8 +234,8 @@ class LifeTerminal:
             save(file, [*read(file, [], recover=True), _key(row)])
 
     def bring_from(self, aside: Path) -> None:
-        """Create the workspaces of a world that was put aside, as they were, but for those that are here already since this was cut short. A command
-        that was being executed then was interrupted."""
+        """Create the workspaces of a world that was put aside, as they were, but for those that are here already since this was cut short; the Terminal
+        has its commands again. A command that was being executed then was interrupted. What participants decided is not brought here (`LifeConsent`)."""
         if (connected := read(aside / self._file.name, None, recover=True)) is not None:
             save(self._file, connected)
         if not (aside / "app.db").is_file():
@@ -245,18 +244,28 @@ class LifeTerminal:
         store = ObjectStore(aside / "app.db", natives())
         try:
             terminal = store.component(store.top, NAME)
+            if terminal is not None:
+                own = store.content(terminal)
+                self._bring_event(KEPT, {"last": own["last"], "commands": _interrupted(own["commands"])})
             for _, held in [] if terminal is None else list(store.components(terminal)):
                 own = store.content(held)
                 if f"{TERMINAL}/{workspace_name(own['place'])}" in here:
                     continue
                 own.setdefault("here", is_here(own["place"].get("ssh")))
-                own["commands"] = [one | {"state": FAILED, "exit_code": None, "output": "", "left_out": 0, "reason": INTERRUPTED}
-                                   if one["state"] == STARTED else one for one in own["commands"]]
-                became = self._life._world_event(exchanged(NAME, KEPT, content={name: own[name] for name in (*HELD, "here")} | kept(own)))
-                if not became.entered:
-                    raise WorldError(became.reason)
+                own["commands"] = _interrupted(own["commands"])
+                self._bring_event(KEPT, {name: own[name] for name in (*HELD, "here")})
         finally:
             store.close()
+
+    def _bring_event(self, kind: str, content: dict[str, Any]) -> None:
+        became = self._life._world_event(exchanged(NAME, kind, content=content))
+        if not became.entered:
+            raise WorldError(became.reason)
+
+
+def _interrupted(commands: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [one | {"state": FAILED, "exit_code": None, "output": "", "left_out": 0, "reason": INTERRUPTED} if one["state"] == STARTED else one
+            for one in commands]
 
 
 def is_here(machine: dict[str, Any] | None) -> bool:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import platform
+import threading
 import unittest
 from unittest import mock
 
@@ -19,6 +20,7 @@ from harness_agent.agent import Reply
 from harness_agent.app import COMPONENTS, exchanged, initial_state
 from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WITHDRAW)
 from harness_agent.memory.state import Identity
+from harness_agent.runtime import world_outside
 from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_terminal import is_here
 from harness_agent.runtime.world_exchange import USER
@@ -272,6 +274,140 @@ class CommandTests(ConsentCase):
             self.decide(WITHDRAW, program="execute")
         start(*held[0])
         self.assertEqual((self.over()["state"], marks()), ("ended", "x"))
+
+
+class ManyTests(ConsentCase):
+    def test_of_many_commands_at_once_each_is_executed_once(self):
+        """What executes them does not get to them before all are handed over."""
+        go, executed = threading.Event(), []
+
+        def once_all_are_there(_environment, request):
+            go.wait(60)
+            executed.append(request.content["command"])
+            return {"status": "exited", "exit_code": 0}, f"of {request.content['command']}"
+
+        self.addCleanup(go.set)
+        allow(self.ada)
+        with mock.patch.object(world_outside, "_executed", once_all_are_there), mock.patch("harness_workspace.worker.create_environment"):
+            for number in range(1, 61):
+                self.assertEqual(self.call(self.ada, T, "execute", command=f"c{number}"), number)
+            self.assertEqual(len(self.content(self.ada, T)["commands"]), 60)
+            go.set()
+            self.assertTrue(until(lambda: all(one["state"] != "started" for one in self.content(self.ada, T)["commands"]), 60))
+        self.assertEqual(sorted(executed), sorted(f"c{number}" for number in range(1, 61)))
+        self.assertEqual([(one["command"], one["state"], one["output"]) for one in self.content(self.ada, T)["commands"]],
+                         [(f"c{number}", "ended", f"of c{number}") for number in range(1, 61)])
+
+
+class AllowedWithTests(ConsentCase):
+    """A participant chooses from a request that commands are allowed from now on."""
+
+    def test_that_one_is_executed_and_the_other_waits(self):
+        command, marks = self.mark()
+        for _ in range(2):
+            self.requested(command)
+        for _ in range(2):
+            self.assertTrue(self.ask("consent", kind=ALLOW, object=T, content={"program": "execute", "request": 1}, id="e1")["entered"])
+        self.over()
+        shown = self.ask("consent")
+        self.assertEqual((marks(), [one["number"] for one in shown["requests"]], [one["number"] for one in shown["answered"]]), ("x", [2], [1]))
+        self.assertEqual(self.who(), "agent")
+
+    def who(self):
+        return next(one for one in self.ask("consent")["objects"] if one["object"] == T)["programs"]["execute"]
+
+    def stopped(self):
+        """It is chosen while the world is stopped."""
+        self.requested()
+        self.ada.pause()
+        done = self.decide(ALLOW, program="execute", request=1)
+        self.assertEqual((done["entered"], done["waits"], self.who(), host.api["pulse"](self.server, {"identity": "ada"})["consent"]["ada"][1]),
+                         (False, True, "nobody", 0))
+
+    def test_while_the_world_is_stopped_both_enter_when_it_goes_on(self):
+        self.stopped()
+        self.ada.resume()
+        self.assertEqual((self.over()["output"], self.who(), self.ask("consent")["not_entered"]), ("hi\n", "agent", []))
+
+    def answered_meanwhile(self, kind):
+        """Another participant had answered the request before what was chosen enters."""
+        self.decide(CONSENTING, add=[on_host("bo")])
+        self.requested()
+        self.ada.pause()
+        self.service.exchange.consent("bo", "ada", T, kind, {"request": 1})
+        self.assertTrue(self.decide(ALLOW, program="execute", request=1)["waits"])
+        self.ada.resume()
+        self.assertTrue(until(lambda: not self.ask("consent")["held"]))
+        return self.ask("consent")
+
+    def test_one_that_was_allowed_meanwhile_is_not_executed_again(self):
+        shown = self.answered_meanwhile(ALLOW_ONCE)
+        self.over()
+        self.settled(self.ada)
+        self.assertEqual((len(self.content(self.ada, T)["commands"]), self.who(), shown["not_entered"]), (1, "agent", []))
+
+    def test_one_that_was_refused_meanwhile_stays_so_and_nothing_is_allowed(self):
+        shown = self.answered_meanwhile(REFUSE)
+        [failure] = shown["not_entered"]
+        self.assertEqual((failure["object"], failure["kind"], failure["content"]["request"]), (T, ALLOW, 1))
+        self.assertIn("it is refused", failure["reason"])
+        self.assertEqual((self.who(), self.command(), shown["answered"][0]["state"]), ("nobody", None, "refused"))
+
+    def test_what_is_held_can_be_anything(self):
+        self.ada.pause()
+        for content in (None, "x", {"request": [1]}, {"request": {}}):
+            self.assertTrue(self.ask("consent", kind=REFUSE, object=T, content=content)["waits"])
+        self.assertEqual(self.ask("consent")["requests"], [])
+
+
+class PutAsideTests(ConsentCase):
+    """A world that cannot be read is put aside, and another begins."""
+
+    def test_what_participants_decided_is_so_in_the_next_one(self):
+        folder = self.root / "papers"
+        folder.mkdir()
+        papers = self.ask("workspaces", action="connect", place={"folder": str(folder)})["workspace"]["workspace"]
+        for path in (T, papers):
+            for command in ("echo hi", "echo no", "echo later"):
+                self.requested(command, path)
+            self.decide(ALLOW_ONCE, path, request=1)
+            self.over(1, path)
+            self.decide(REFUSE, path, request=2)
+            self.decide(ALLOW, path, program="execute")
+        self.decide(CONSENTING, add=[{"platform": "mail", "account": "eve"}])
+        self.decide(CONSENTING, papers, add=[on_host("bo")])
+        self.decide(WITHDRAW, "/App/tasks", program="create")
+        self.decide(ALLOW, "/App/calendar", program="create", anyone=True)
+        self.settled(self.ada)
+        before = self.ask("consent")
+        self.assertEqual([len(before[name]) for name in ("requests", "answered")], [2, 4])
+        self.service.close_life("ada")
+        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        told = self.told()
+        self.ada = self.service.life("ada")
+        self.assertEqual([text for text in told() if "are only in" in text], [])
+        self.assertEqual(self.ask("consent"), before)
+        for path in (T, papers):
+            self.assertEqual(self.call(self.ada, path, "execute", command="echo more"), 2)  # it is the Agent of this world that may
+            self.decide(ALLOW_ONCE, path, request=3)
+            self.assertEqual(self.over(3, path)["output"], "later\n")
+            self.assertEqual(self.requested("echo new", path), 4)
+            self.assertTrue(self.decide(WITHDRAW, path, program="execute")["entered"])
+            with self.assertRaises(Refused):
+                self.call(self.ada, path, "execute", command="echo more")
+        with self.assertRaises(Refused):
+            self.call(self.ada, "/App/tasks", "create", text="x")
+
+    def test_a_world_from_before_they_decided_allows_nothing(self):
+        with before_consent():
+            Identity("cy")
+            self.service.life("cy")
+            self.service.close_life("cy")
+        (Identity("cy").directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        self.told()
+        life = self.service.life("cy")
+        with self.assertRaises(Refused):
+            self.call(life, T, "execute", command="echo hi")
 
 
 class ModelTests(ConsentCase):
