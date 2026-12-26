@@ -18,6 +18,7 @@ import helpers  # noqa: F401  (source paths)
 from agent_space import generate_key
 from agent_space.testing.test_space import create_test_space
 
+from harness.core.procs import ProcessTree
 from harness.space.environment import SpaceEnvironment
 from harness_agent.places.places import SpacePlace
 
@@ -300,20 +301,25 @@ class TheCallers(unittest.TestCase):
 
 
 def test_space_process(listen, data):
-    """The SDK's test space in a process of its own (`python -m agent_space.testing test-space`)."""
+    """The SDK's test space in a process of its own (`python -m agent_space.testing test-space`):
+    its tree, whose terminate() returns when all of it is gone, and its address. sys.executable
+    may be a virtual environment's launcher: killing and waiting for that alone leaves the
+    interpreter behind it with the record still open."""
     child = subprocess.Popen([sys.executable, "-m", "agent_space.testing", "test-space", "--listen", listen,
-                              "--data", data], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                              "--data", data], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             start_new_session=os.name != "nt")
+    tree = ProcessTree(child)
     address = child.stdout.readline().decode().strip()
     child.stdout.close()
-    return child, address
+    return child, tree, address
 
 
 class TheSpaceCrashes(unittest.TestCase):
     def test_an_action_under_way_when_the_space_crashes_and_restarts_may_have_been_done(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        child, address = test_space_process("ws://127.0.0.1:0", folder.name)
-        self.addCleanup(lambda: child.kill() or child.wait())
+        _, tree, address = test_space_process("ws://127.0.0.1:0", folder.name)
+        self.addCleanup(lambda: tree.terminate())
         told = Told()
         place = entered(self, SpacePlace({"id": "t", "kind": "space", "address": address}, told,
                                          key=generate_key(), act_timeout=20, retry=0.1), told)
@@ -321,9 +327,8 @@ class TheSpaceCrashes(unittest.TestCase):
         thread = threading.Thread(target=lambda: under_way.append(place.act("test.wait", {"seconds": 30})))
         thread.start()
         time.sleep(0.5)
-        child.kill()
-        child.wait()
-        child, _ = test_space_process(f"ws://127.0.0.1:{urlparse(address).port}", folder.name)
+        tree.terminate()
+        _, tree, _ = test_space_process(f"ws://127.0.0.1:{urlparse(address).port}", folder.name)
         thread.join(15)
         self.assertEqual(under_way[0]["end"], "unknown")
         self.assertEqual(under_way[0]["reason"]["code"], "restarted")
@@ -336,7 +341,7 @@ class ServedSpace(SpacePlace):
     """A place whose space a process of its own serves: here the SDK's test space."""
 
     def _serve(self):
-        self.child, address = test_space_process("ws://127.0.0.1:0", self.row["data"])
+        self.child, self._child_tree, address = test_space_process("ws://127.0.0.1:0", self.row["data"])
         self.child.stdout = None   # closed once read
         return address
 

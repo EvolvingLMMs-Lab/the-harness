@@ -344,16 +344,16 @@ def _remove_git_exclude(git_common_dir: Path, hook_id: str) -> None:
 
 def build_hook_command(vendor: str) -> dict[str, Any]:
     """Return command descriptor for invoking `harness_external_agents.bt_hook` for `vendor`."""
-    if vendor == "claude" and os.name == "nt":
-        escaped = sys.executable.replace("'", "''")
-        return {
-            "command": f"& '{escaped}' -m harness_external_agents.bt_hook --vendor claude",
-            "shell": "powershell",
-        }
-    argv = [sys.executable, "-m", "harness_external_agents.bt_hook", "--vendor", vendor]
     if os.name == "nt":
+        from harness.sdk import script_python
+
+        # This file by its path: the client needs no environment, and is started for every tool call.
+        argv = [script_python(), str(Path(__file__).resolve()), "--vendor", vendor]
+        if vendor == "claude":
+            quoted = " ".join("'" + word.replace("'", "''") + "'" for word in argv)
+            return {"command": f"& {quoted}", "shell": "powershell"}
         return {"command": subprocess.list2cmdline(argv)}
-    return {"command": shlex.join(argv)}
+    return {"command": shlex.join([sys.executable, "-m", "harness_external_agents.bt_hook", "--vendor", vendor])}
 
 
 class BTHookServer:

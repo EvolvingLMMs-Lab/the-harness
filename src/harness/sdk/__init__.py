@@ -158,6 +158,8 @@ _NAMES = {
     "file_lock": "harness.core.procs:file_lock",
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "hidden_window_kwargs": "harness.core.procs:hidden_window_kwargs",
+    "python_launch": "harness.interpreter:python_launch",
+    "script_python": "harness.interpreter:script_python",
     "start_detached": "harness.core.procs:start_detached",
     "ProcessTree": "harness.core.procs:ProcessTree",
     "service_environment": "harness.core.procs:service_environment",

@@ -8,6 +8,7 @@ import threading
 
 from harness.core.procs import ProcessTree, hidden_window_kwargs, service_environment
 from harness.core import user_env
+from harness.interpreter import python_launch
 from .mcp import McpSession, McpError, SessionGone
 
 class StdioServer(McpSession):
@@ -46,8 +47,9 @@ class StdioServer(McpSession):
                 old_tree.close()
         # Its own process group: npx and uvx start the server as a child of theirs, and
         # stop() ends them together.
-        process = subprocess.Popen([executable, *self.command[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=self._stderr, env={**base, **self.env}, cwd=self.cwd,
+        command, env = python_launch([executable, *self.command[1:]], {**base, **self.env})
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=self._stderr, env=env, cwd=self.cwd,
                                    start_new_session=sys.platform != "win32", **hidden_window_kwargs())
         tree = ProcessTree(process)
         with self._stop_lock:

@@ -425,6 +425,7 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
         os.environ[DATA_ENV] = data_folder
     if home_folder:
         os.environ[HOME_ENV] = home_folder
+    from ..interpreter import python_launch
     from ..paths import data, python_path
     from . import _reachable, read_address
 
@@ -433,15 +434,15 @@ def run(data_folder: str | None = None, home_folder: str | None = None) -> int:
     logs = data() / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     file = logs / "host.log"
-    env = {**os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    command, env = python_launch([sys.executable, "-m", "harness.host.server"], {
+        **os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"})
     began, asked, answered = time.time(), [], False
     try:
         written = file.stat().st_size
     except OSError:
         written = 0
     with open(file, "ab") as log:
-        child = subprocess.Popen([sys.executable, "-m", "harness.host.server"], env=env, stdin=subprocess.DEVNULL,
-                                 stdout=log, stderr=subprocess.STDOUT,
+        child = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                                  start_new_session=os.name != "nt", **hidden_window_kwargs())
         tree = None
         stopping = False

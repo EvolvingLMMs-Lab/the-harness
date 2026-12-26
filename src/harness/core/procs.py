@@ -24,10 +24,16 @@ SHARED_LOCK_DIR = os.path.join("/dev/shm" if os.path.isdir("/dev/shm") else temp
 # GetExitCodeProcess's code of a process that has not exited (Windows).
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
+_ERROR_MORE_DATA = 234
+_SYNCHRONIZE = 0x00100000
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TH32CS_SNAPPROCESS = 0x2
 _WIN32_DETACHED_PROCESS = 0x00000008
 _WIN32_CREATE_NEW_CONSOLE = 0x00000010
 _WIN32_CREATE_NO_WINDOW = 0x08000000
 _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_JOB_OBJECT_BASIC_PROCESS_ID_LIST = 3
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _LIBRARY_INJECTION = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")
@@ -391,6 +397,21 @@ def _win32_kernel32():
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, wintypes.INT, wintypes.LPVOID, wintypes.DWORD,
+                                                   wintypes.LPDWORD]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for step in (kernel32.Process32FirstW, kernel32.Process32NextW):
+        step.argtypes, step.restype = [wintypes.HANDLE, wintypes.LPVOID], wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
     return kernel32
@@ -458,16 +479,98 @@ def _attach_windows_job(process: subprocess.Popen) -> int | None:
         return None
 
 
-def _terminate_windows_job(job: int, *, terminate: bool = True) -> None:
-    """Terminate (optional) and close a Win32 Job Object handle safely."""
+def _open_job_processes(kernel32, job) -> list:
+    """A handle to wait on for each process in `job`."""
+    import ctypes
+    from ctypes import wintypes
+
+    room = 64
+    while True:
+        class _ProcessIds(ctypes.Structure):
+            _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD), ("ids", ctypes.c_size_t * room)]
+
+        found = _ProcessIds()
+        if kernel32.QueryInformationJobObject(job, _JOB_OBJECT_BASIC_PROCESS_ID_LIST, ctypes.byref(found),
+                                              ctypes.sizeof(found), None):
+            handles = (kernel32.OpenProcess(_SYNCHRONIZE, False, pid) for pid in found.ids[:found.listed])
+            return [handle for handle in handles if handle]
+        if ctypes.get_last_error() != _ERROR_MORE_DATA:
+            return []
+        room = max(room * 2, found.assigned)
+
+
+def _open_descendants(kernel32, pid: int, handle) -> list:
+    """A handle to end and wait on for each process that descends from `pid` (open as
+    `handle`, so its id is not another process's)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Entry(ctypes.Structure):   # PROCESSENTRY32W
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                    ("name", wintypes.WCHAR * 260)]
+
+    def began(process) -> int | None:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(process, *map(ctypes.byref, times)):
+            return None
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return []
+    children: dict[int, list[int]] = {}
+    try:
+        entry = _Entry(size=ctypes.sizeof(_Entry))
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            children.setdefault(entry.parent, []).append(entry.pid)
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    found, parents = [], [(pid, began(handle))]
+    while parents:
+        parent, since = parents.pop()
+        for child in children.get(parent, ()):
+            process = kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION,
+                                           False, child)
+            if not process:
+                continue
+            start = began(process)
+            # An older process only names a parent, long gone, that had the same id.
+            if since is None or start is None or start < since:
+                kernel32.CloseHandle(process)
+                continue
+            found.append(process)
+            parents.append((child, start))
+    return found
+
+
+def _terminate_windows_job(job: int, *, process: subprocess.Popen | None = None, wait: float = 5.0) -> None:
+    """Close a Win32 Job Object handle safely; with `process`, the one the job was made for,
+    end the job's processes first. That only begins their end: they are waited for, up to
+    `wait` seconds in all, since each keeps its files open until it is gone."""
     try:
         from ctypes import wintypes
 
         kernel32 = _win32_kernel32()
         handle = wintypes.HANDLE(job)
         try:
-            if terminate:
-                kernel32.TerminateJobObject(handle, 1)
+            if process is not None:
+                members = _open_job_processes(kernel32, handle)
+                # What it started before the job was attached to it is outside the job.
+                descendants = _open_descendants(kernel32, process.pid, wintypes.HANDLE(int(process._handle)))
+                try:
+                    kernel32.TerminateJobObject(handle, 1)
+                    for descendant in descendants:
+                        kernel32.TerminateProcess(descendant, 1)
+                    deadline = time.monotonic() + wait
+                    for each in members + descendants:
+                        kernel32.WaitForSingleObject(each, max(0, int((deadline - time.monotonic()) * 1000)))
+                finally:
+                    for each in members + descendants:
+                        kernel32.CloseHandle(each)
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
@@ -507,13 +610,16 @@ class ProcessTree:
         `SIGTERM` then escalates to `SIGKILL` after `grace` on POSIX (instant no-op when no
         survivors exist), and terminates/closes the Win32 Job Object on Windows without an
         implicit sleep (callers should perform any application-level graceful wait beforehand).
+        On Windows it returns once every process of the tree is gone (its files closed), not only
+        the one that was started: a virtual environment's python.exe ends before the
+        interpreter it launched.
         """
         if os.name == "nt":
             with self._lock:
                 job = self._job
                 self._job = None
             if job is not None:
-                _terminate_windows_job(job, terminate=True)
+                _terminate_windows_job(job, process=self._process)
                 if self._process.poll() is None:
                     try:
                         self._process.wait(timeout=5)
@@ -587,7 +693,7 @@ class ProcessTree:
             job = self._job
             self._job = None
         if job is not None:
-            _terminate_windows_job(job, terminate=False)
+            _terminate_windows_job(job)
 
     def __del__(self):
         try:

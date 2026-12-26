@@ -326,6 +326,71 @@ class SpaceServeContractTests(unittest.TestCase):
                             pipe.close()
 
 
+@unittest.skipUnless(os.name == "nt", "job objects and debug events of Windows")
+class TerminateWaitsForTheWholeTreeTests(unittest.TestCase):
+    """The process that is started ends at once when it is killed; the one behind it, as the
+    interpreter behind a virtual environment's python.exe, may take longer."""
+
+    def hold_at_its_end(self, pid, seconds):
+        """Attach to `pid` as its debugger, whose leave Windows waits for before the process is gone."""
+        import ctypes
+        from ctypes import wintypes
+
+        class Event(ctypes.Structure):   # DEBUG_EVENT: its code and ids, then what it is about
+            _fields_ = [("code", wintypes.DWORD), ("pid", wintypes.DWORD), ("tid", wintypes.DWORD),
+                        ("about", ctypes.c_uint64 * 21)]
+
+        exception, process_ends, handled = 1, 5, 0x00010002
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        attached, problems = threading.Event(), []
+
+        def debug():
+            event = Event()
+            if not kernel32.DebugActiveProcess(pid):
+                problems.append(ctypes.get_last_error())
+                attached.set()
+                return
+            while kernel32.WaitForDebugEvent(ctypes.byref(event), 30_000):
+                if event.code == process_ends:
+                    time.sleep(seconds)
+                kernel32.ContinueDebugEvent(event.pid, event.tid, handled)
+                if event.code == exception:   # the break of attaching: it runs on from here
+                    attached.set()
+                if event.code == process_ends:
+                    return
+
+        thread = threading.Thread(target=debug, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 30)
+        self.assertTrue(attached.wait(30))
+        self.assertEqual(problems, [])
+
+    def test_terminate_returns_when_the_last_process_is_gone(self):
+        self.check(attach_late=False)
+
+    def test_a_process_started_before_the_job_was_attached_belongs_to_the_tree(self):
+        self.check(attach_late=True)
+
+    def check(self, attach_late):
+        inner = "import os, time; print(os.getpid(), flush=True); time.sleep(60)"
+        outer = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {inner!r}])"
+        child = subprocess.Popen([sys.executable, "-c", outer], stdout=subprocess.PIPE, **procs.hidden_window_kwargs())
+        self.addCleanup(child.stdout.close)
+        tree = None if attach_late else ProcessTree(child)
+        behind = int(child.stdout.readline())
+        tree = tree or ProcessTree(child)
+        self.addCleanup(tree.terminate)
+        self.assertNotEqual(behind, child.pid)
+        kernel32 = procs._win32_kernel32()
+        handle = kernel32.OpenProcess(procs._SYNCHRONIZE, False, behind)
+        self.addCleanup(kernel32.CloseHandle, handle)
+        self.hold_at_its_end(behind, 1.0)
+        tree.terminate()
+        self.assertIsNotNone(child.poll())
+        # (pid_alive asks for the exit code, which is there before the process is gone.)
+        self.assertEqual(kernel32.WaitForSingleObject(handle, 0), 0, "the process behind it is still there")
+
+
 class SpacePlaceLifecycleTests(unittest.TestCase):
     def _dummy_serve_cmd(self, tmp: str, *, spawn_grandchild: bool = False, pid_file: Path | None = None) -> list[str]:
         script = Path(tmp) / "fake_space_server.py"

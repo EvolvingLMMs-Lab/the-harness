@@ -35,7 +35,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs
+from harness.sdk import SpendingLimit, atomic_write, hidden_window_kwargs, python_launch
 from harness_agent.memory import state as state_mod
 from harness_agent.places.chats import MAIN
 from harness_agent.memory.state import (
@@ -998,9 +998,10 @@ def run_check_program(check_path: Path, context: dict, *, cwd: Path, timeout: in
     started = time.monotonic()
     env = dict(_os.environ)
     env["HARNESS_CHECK_CONTEXT"] = payload
+    command, env = python_launch([sys.executable, "-E", "-s", "-c", runner, str(check_path)], env)
     try:
         done = subprocess.run(
-            [sys.executable, "-E", "-s", "-c", runner, str(check_path)],
+            command,
             input=payload,
             cwd=str(cwd),
             capture_output=True,
@@ -1032,8 +1033,9 @@ def run_test(code, test, *, name=None, folder=None) -> dict:
             Path(root, f"{name}.py").write_text(code, encoding="utf-8")
         Path(root, "check.py").write_text("from skill import *\n" + test, encoding="utf-8")
         started = time.time()
+        command, env = python_launch([sys.executable, "-E", "-s", "check.py"])
         try:
-            done = subprocess.run([sys.executable, "-E", "-s", "check.py"], cwd=root, capture_output=True, text=True,
+            done = subprocess.run(command, env=env, cwd=root, capture_output=True, text=True,
                                   timeout=TEST_SECONDS, encoding="utf-8", errors="replace", **hidden_window_kwargs())
             ok, output = done.returncode == 0, (done.stdout + done.stderr)[-2000:]
         except subprocess.TimeoutExpired:

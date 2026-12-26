@@ -38,7 +38,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from harness.sdk import ProcessTree, SpendingLimit, Trace, approval, events, hidden_window_kwargs
+from harness.sdk import ProcessTree, SpendingLimit, Trace, approval, events, hidden_window_kwargs, script_python
 
 WAITING = "WAITING_FOR_CONFIRMATION"
 
@@ -510,7 +510,9 @@ class ClaudeCode(ExternalAgent):
         as long as the budget's seconds (a user may take a while to answer)."""
         if os.name == "nt":
             # (Claude Code runs a hook in Git Bash, else PowerShell: said explicitly here.)
-            run = {"command": f"& '{sys.executable.replace(chr(39), chr(39) * 2)}' -m harness_external_agents.gate",
+            # gate.py by its path: it needs no environment, and is started for every tool call.
+            words = (script_python(), str(Path(__file__).resolve().with_name("gate.py")))
+            run = {"command": "& " + " ".join("'" + word.replace("'", "''") + "'" for word in words),
                    "shell": "powershell"}
         else:
             run = {"command": shlex.join([sys.executable, "-m", "harness_external_agents.gate"])}

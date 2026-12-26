@@ -36,6 +36,7 @@ from urllib.parse import quote
 
 from ..core.procs import file_lock, responsible_process_path, start_detached
 from ..core.wait import wait_until
+from ..interpreter import python_launch
 from ..paths import PACKAGE, data, python_path
 from .. import channel
 from ..problems import Problem, from_log, read_tail
@@ -473,7 +474,8 @@ def _spawn(port: int | None, log) -> Host:
     command = [sys.executable, "-m", "harness.host.server"]
     if port is not None:
         command += ["--port", str(port)]
-    env = {**os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    command, env = python_launch(command, {
+        **os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"})
     log(f"harness: starting the session host (log: {logs / 'host.log'})")
     began = time.time()
     try:
@@ -484,8 +486,8 @@ def _spawn(port: int | None, log) -> Host:
 
     def answers():
         address = read_address()
-        # Its address, written after it began (a venv's python.exe on Windows is a launcher:
-        # the host's process id is not the one started here).
+        # Its address, written after it began (a venv's python.exe on Windows may be a
+        # launcher: the host's process id is then not the one started here).
         if address and (address.get("started") or 0) >= began - 1 and (host := _reachable(address)):
             return host
         if process.poll() is not None:

@@ -50,7 +50,7 @@ import re
 import secrets
 import shutil
 
-from harness.sdk import ProcessTree, hidden_window_kwargs, pid_alive, user_env
+from harness.sdk import ProcessTree, hidden_window_kwargs, pid_alive, python_launch, user_env
 import signal
 import socket
 import subprocess
@@ -316,11 +316,11 @@ class VM:
                    "password": os.environ.get(OVERRIDES["password"]) or "admin",
                    "helper": helper_path() if self.hypervisor == "vz" else None}
         flags = hidden_window_kwargs(new_process_group=True) if self.system == "win32" else {"start_new_session": True}
+        command, env = python_launch([sys.executable, "-m", "harness_computer.desktop.vm"],
+                                     {**os.environ, "PYTHONPATH": _python_path()})
         log = open(directory / "guard.log", "ab")
         try:
-            self._guard = subprocess.Popen([sys.executable, "-m", "harness_computer.desktop.vm"], stdin=subprocess.PIPE,
-                                           stdout=subprocess.PIPE, stderr=log, env={**os.environ,
-                                                                                    "PYTHONPATH": _python_path()},
+            self._guard = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env,
                                            **flags)
         finally:
             log.close()
