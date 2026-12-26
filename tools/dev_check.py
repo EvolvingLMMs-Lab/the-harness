@@ -94,6 +94,8 @@ CORE_TESTS: tuple[str, ...] = (
 
 AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_agent_package_layout",
+    "test_agent_take",
+    "test_agent_tasks",
     "test_life_agent",
     "test_life_pages",
     "test_life_chat",
@@ -156,6 +158,8 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_agent_thresholds",
     "test_world_ask_http",
     "test_world_ask_external",
+    "test_workspace",
+    "test_workspace_read_window",
 )
 
 WINDOWS_CORE_TESTS: tuple[str, ...] = (
