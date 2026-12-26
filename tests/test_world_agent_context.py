@@ -623,6 +623,9 @@ class AboutTests(ContextCase):
             self.assertGreater(self.content("/Agent/memory")["first"], int(wake.record.rpartition("/")[2]))
             release.set()
             self.settled()
+            for number in range(3):
+                self.do("/Agent/memory", "create", text=f"after {number}")
+            self.assertNotIn("xxx", self.content("/Agent/memory")["lines"])
             made = f"/App/probe/{'x' * 200}119"
             for asked_for in ({"objects": [made]}, {"objects": [CHAT]}, {"objects": ["/App/chat"]}):
                 self.assertEqual(self.find(**asked_for), self.scanned(**asked_for))
