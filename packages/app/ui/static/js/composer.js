@@ -13,6 +13,7 @@ import { get, post, failed, agent } from './api.js'
 import { $, ic, toast, said, menu, closeMenu, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
 import { renderAttachments, attachmentUrl, openAttachmentPreview, isImageAttachment } from './attachments.js'
+import { contentOf } from './content.js'
 import { perChat } from './prefs.js'
 import { recordPromptSent } from './star_prompt.js'
 import { label } from './keys.js'
@@ -391,9 +392,7 @@ export async function send(app, given) {
     })
     let r
     try {
-        r = await agent.say(identity, origin.chat, text, {
-            client_id: clientId, ...(files.length ? { files: files.map((f) => f.id) } : {}),
-        })
+        r = await agent.say(identity, origin.chat, contentOf(text, files), { client_id: clientId })
     } finally {
         sending.delete(originKey)
         if (key(app) === originKey) drawSend(app)

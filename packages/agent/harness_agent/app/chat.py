@@ -6,6 +6,9 @@ had them (`KEPT`). A conversation that has such before or between others says in
 the last number of messages that do so by their numbers, `[first, last]`, and then those that follow these. `place_of` and `number_at` read it.
 How many such messages there are is in `earlier`.
 
+The content of a message is named fields, one of them `blocks`, content blocks in the order they were said (`harness_agent.world.blocks`). What is no text is an
+attachment, an object that the message contains (`attachments`). What is given with a `text` is the same as with one block of text.
+
 The program `send` of the chat sends a message and `read` reads messages; both are for every object. A message whose content names an object
 in the field `ABOUT`, by its path, contains a link to that object, `about`, which the message itself creates. The path is one of this world, so
 it is not sent out with the message. The other programs are steps of these and of what the App hands in, and only the object that needs a step
@@ -19,9 +22,12 @@ no participant can bring about, has what was said before this world had it, `{"c
 which no participant can bring about either, says what the account that this App is of is called on a platform: the participant is that
 account itself, and the content `{"name": name}`. `accounts` gives these. That is nothing that happened to another object, so nobody is told of it.
 
+`IN_BLOCKS`, which no participant can bring about, has messages of an earlier version be as they are now (`attachments.all_as_now`). What is given for an event has
+the paths of the `attachments` that were created with it, if there are any.
+
 The content of `CHANGED` says in `change` what was done, and the message itself writes it down (`_changed`):
 
-- `EDITED`, with the new `text`. The message has it from then on, and in `edited` when that was.
+- `EDITED`, with the new `text`, which takes the place of the words. The message has it from then on, and in `edited` when that was.
 - `WITHDRAWN`: whoever is in the conversation cannot read it any more. `withdrawn` is when that was; what it said stays.
 - `REACTION`, with the `reaction` as text, and `removed` if it is taken back. `reactions` has each with its `participant`.
 
@@ -38,7 +44,8 @@ from collections.abc import Iterable
 from heapq import merge
 from typing import Any
 
-from harness_agent.app import exchange
+from harness_agent.world import blocks
+from harness_agent.app import attachments, exchange
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
@@ -65,7 +72,9 @@ READ_AT_MOST = 100
 
 # What the programs take that several have.
 PARTICIPANT = {"participant": '{"platform": text, "account": text}'}
-CONTENT = {"content": '{"text": text}, with "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
+CONTENT = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
+                      'else an object of the world gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is '
+                      'sent as it is then; or named fields with these as "blocks" or with "text", and "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
                       'a link to that object. The path is not sent. Other named fields are'}
 MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
             "before": "only messages that precede the one with this number",
@@ -83,8 +92,9 @@ def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
         receive=(native("chat.conversation.receive"), only(chat)), keep=(native("chat.conversation.keep"), only(chat)))
 
 
-def _message(fields: dict[str, Any], chat: str, conversation: str) -> dict[str, Any]:
-    links = {"point": (native("chat.message.point"), only(conversation))} if ABOUT in fields["content"] else {}
+def _message(fields: dict[str, Any], chat: str, conversation: str, given: list[dict[str, Any]]) -> dict[str, Any]:
+    links = attachments.containing(given, only(conversation)) | (
+        {"point": (native("chat.message.point"), only(conversation))} if ABOUT in fields["content"] else {})
     return fields | having(read=(native("chat.message.read"), ANYONE), settle=(native("chat.message.settle"), only(chat)), **links)
 
 
@@ -93,9 +103,9 @@ def _message(fields: dict[str, Any], chat: str, conversation: str) -> dict[str, 
 
 @takes(PARTICIPANT | CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
-    """Send one message: `participant`, `content`, which is named fields with the `text`. Gives the path of the message."""
+    """Send one message: `participant`, `content`. Gives the path of the message."""
     name = _conversation_with(me, arguments["participant"])
-    return me.call(name, "send", {"content": arguments["content"], "sender": {"object": me.caller()["path"]}})
+    return me.call(name, "send", {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
 
 
 @takes(PARTICIPANT, MESSAGES)
@@ -126,9 +136,13 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the message."""
     if value["kind"] == NAMED:
         return _named(me, value["participant"], (value["content"] or {}).get("name"))
+    if value["kind"] == attachments.IN_BLOCKS:
+        return attachments.all_as_now(me, value)
+    created: list[str] = []
     if value["kind"] == MESSAGE:
         path = me.call(_conversation_with(me, value["participant"]), "receive",
                        {"content": value["content"], "event": event_key(value)})
+        created = attachments.there(me, path)
     elif value["kind"] in (SENT, NOT_SENT):
         path, content = contained(me, value["object"]), value["content"] or {}
         me.call(path, "settle", {"state": value["kind"], "reason": content.get("reason"), "message": content.get("message")})
@@ -136,11 +150,11 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return change_message(me, value, participant_name(value["participant"]))
     elif value["kind"] == KEPT and value["participant"] is None:
         for one in value["content"]["conversations"]:
-            me.call(_conversation_with(me, one["participant"]), "keep", {"messages": one["messages"], "was_group": one.get("was_group")})
+            created += me.call(_conversation_with(me, one["participant"]), "keep", {"messages": one["messages"], "was_group": one.get("was_group")})
         path = me.path()
     else:
         raise ValueError(f"nothing of the kind {value['kind']!r} happens to the chat")
-    return {"kind": value["kind"], "object": path}
+    return attachments.happened(value["kind"], path, created)
 
 
 def contained(me: Any, path: Any) -> str:
@@ -222,12 +236,12 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str:
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
         return me.path(name)
-    return _create_message(me, arguments["content"], own["participant"], RECEIVED, event)
+    return _create_message(me, arguments["content"], own["participant"], RECEIVED, event)[0]
 
 
 def _send_message(me: Any, arguments: dict[str, Any]) -> str:
-    path = _create_message(me, arguments["content"], arguments["sender"], SENDING)
-    content = {name: value for name, value in arguments["content"].items() if name != ABOUT}
+    path, content = _create_message(me, arguments["content"], arguments["sender"], SENDING)
+    content = {name: value for name, value in content.items() if name != ABOUT}
     me.send(exchanged(NAME, MESSAGE, participant=me.content()["participant"], content=content, object=path))
     return path
 
@@ -269,8 +283,8 @@ def _as_received(message: dict[str, Any]) -> dict[str, Any]:
     return fields | {"event": event_key({"kind": MESSAGE, "participant": fields["sender"], "id": id})}
 
 
-def _keep(me: Any, arguments: dict[str, Any]) -> None:
-    """Create messages that were said before, as they were. Each has its place by its time, after what was said here at the same time. One whose
+def _keep(me: Any, arguments: dict[str, Any]) -> list[str]:
+    """Create messages that were said before, as they were. Gives the paths of their attachments. Each has its place by its time, after what was said here at the same time. One whose
     event created a message here already is that one. With `was_group` they are those of the group that this conversation was taken for."""
     own, container = me.content(), me.id("..")
     if arguments.get("was_group") is not None and "was_group" not in own:
@@ -279,12 +293,14 @@ def _keep(me: Any, arguments: dict[str, Any]) -> None:
     messages = sorted((message for message in arguments["messages"] if created_for(own, message.get("event")) is None), key=_time)
     before = own["messages"]
     if not messages:
-        return
-    events, found = [], []
+        return []
+    events, found, created = [], [], []
     for number, message in enumerate(messages, before + 1):
         if (event := message.pop("event", None)) is not None:
             events.append([event, str(number)])
-        me.create(str(number), _message(message, container, me.id()))
+        message["content"], given = attachments.laid_out(attachments.as_now(message["content"]), f"{me.path()}/{number}")
+        me.create(str(number), _message(message, container, me.id(), given))
+        created += attachments.create_in(me, str(number), given)
         found.append((_time(message), number))
     left, later = before, []  # of those that were here only what was said after the first of these has another place
     while left:
@@ -298,6 +314,7 @@ def _keep(me: Any, arguments: dict[str, Any]) -> None:
     me.change(own | ({"events": [*events, *own.get("events", ())][-exchange.EVENTS_KEPT:]} if events else {}))
     for number, message in enumerate(messages, before + 1):
         _point(me, number, message["content"])
+    return created
 
 
 def _time(message: dict[str, Any]) -> float:
@@ -315,17 +332,19 @@ def _first(own: dict[str, Any], count: int) -> list[list[int]]:
     return runs
 
 
-def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, event: str | None = None) -> str:
-    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
-        raise ValueError("the content of a message is named fields, one of them its text")
+def _create_message(me: Any, content: Any, sender: dict[str, str], state: str, event: str | None = None) -> tuple[str, dict[str, Any]]:
+    """Create a message. Gives its path and the content it has."""
+    content = blocks.content_of(content)
     if ABOUT in content:
         content = content | {ABOUT: _whole_path(me, content[ABOUT])}
     own = me.content()
     number = own["messages"] + 1
+    content, given = attachments.laid_out(content, f"{me.path()}/{number}")
     me.change(remembering(_with_one_more(own), event, str(number)))
-    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id(".."), me.id()))
+    me.create(str(number), _message({"sender": sender, "content": content, "time": me.time(), "state": state}, me.id(".."), me.id(), given))
+    attachments.create_in(me, str(number), given)
     _point(me, number, content)
-    return me.path(str(number))
+    return me.path(str(number)), content
 
 
 def _whole_path(me: Any, about: Any) -> str:
@@ -382,9 +401,11 @@ def _contain_link(me: Any, arguments: dict[str, Any]) -> None:
     me.create(ABOUT, {"link": arguments["id"]})
 
 
-def _settle(me: Any, arguments: dict[str, Any]) -> bool | None:
+def _settle(me: Any, arguments: dict[str, Any]) -> Any:
     """What became of a message: of one that was sent out, which stays and is not sent again; or, with a `change`, what was done with it where it was
     said, and then this gives whether it is another now."""
+    if attachments.IN_BLOCKS in arguments:
+        return attachments.as_now_itself(me, arguments[attachments.IN_BLOCKS])
     own = me.content()
     if "change" in arguments:
         if (changed := _changed(own, arguments["change"], me.time())) == own:
@@ -394,9 +415,17 @@ def _settle(me: Any, arguments: dict[str, Any]) -> bool | None:
     if own["state"] != SENDING:
         raise ValueError(f"the message is not being sent: it is {own['state']}")
     if more := arguments.get("message"):
-        own["content"] |= more
+        own["content"] = _with(own["content"], more)
     reason = arguments["reason"]
     me.change(own | {"state": arguments["state"]} | ({} if reason is None else {"reason": reason}))
+
+
+def _with(content: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
+    """A content with what else a platform says that belongs to it. A `text` is how the platform has the words."""
+    content = attachments.as_now(content)
+    if isinstance(more.get("text"), str) and more["text"] != blocks.text_of(content):
+        content = blocks.with_text(content, more["text"])
+    return content | {name: value for name, value in more.items() if name != "text"}
 
 
 def _changed(own: dict[str, Any], change: dict[str, Any], time: float) -> dict[str, Any]:
@@ -418,7 +447,8 @@ def _changed(own: dict[str, Any], change: dict[str, Any], time: float) -> dict[s
         raise ValueError(f"a message is not changed by {what!r}")
     if not isinstance(change.get("text"), str):
         raise ValueError("the text of an edited message is text")
-    return own if change["text"] == own["content"]["text"] else own | {"content": own["content"] | {"text": change["text"]}, EDITED: time}
+    content = attachments.as_now(own["content"])
+    return own if change["text"] == blocks.text_of(content) else own | {"content": blocks.with_text(content, change["text"]), EDITED: time}
 
 
 CHAT = Component(NAME, _chat, "receive", {

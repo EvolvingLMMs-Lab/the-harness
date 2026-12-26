@@ -30,6 +30,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.life import Life
 from harness_agent.world import CLOCK_EVENT, Event, NoSuchObject, Startup
+from said import words
 from world_entries import StandIn, as_agent
 
 ADA = {"platform": "test", "account": "ada"}
@@ -492,7 +493,7 @@ class RouteTests(LifeWorldCase):
         self.assertEqual(get(path="/App", offset="3")["objects"], [component.name for component in COMPONENTS][3:])
         conversation = get(path="/App/chat/test:ada")
         self.assertEqual((conversation["objects"], conversation["content"]["participant"]), (["1"], ADA))
-        text = get(path="/App/chat/test:ada/1")["content"]["content"]["text"]
+        text = words(get(path="/App/chat/test:ada/1")["content"]["content"])
         self.assertTrue(text.startswith("long long") and text.endswith("... [5000 characters]") and len(text) < 2100, text[-40:])
         self.assertEqual(get(path="/picture")["content"], {"data": "[3 bytes]"})
         for wrong in ({"path": "/App/none"}, {"limit": "0"}, {"offset": "x"}):

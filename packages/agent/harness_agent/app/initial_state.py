@@ -6,6 +6,7 @@ import functools
 from collections.abc import Iterable
 from typing import Any
 
+from harness_agent.app import attachments
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.component import NOBODY, Component, InitialAgent, having
@@ -56,9 +57,10 @@ def run(me, arguments):
 """
 
 
-def natives(components: Iterable[Component | InitialAgent] = COMPONENTS) -> dict[str, Native]:
-    """The functions behind the native programs of the components, or of the Agent, by name, for `ObjectStore`."""
-    found: dict[str, Native] = {}
+def natives(components: Iterable[Component | InitialAgent] = COMPONENTS, files: attachments.Files | None = None) -> dict[str, Native]:
+    """The functions behind the native programs of the components, or of the Agent, by name, for `ObjectStore`. `files` is the store of the App for the files of its
+    messages (`attachments`)."""
+    found: dict[str, Native] = attachments.natives(files or attachments.NoFiles())
     for component in components:
         for name, function in component.natives.items():
             if not name.startswith(component.name + "."):

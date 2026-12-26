@@ -13,6 +13,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from said import said, words
 from test_life_world import LifeWorldCase, until  # first: it finds the packages
 
 from harness.sdk import Problem
@@ -60,7 +61,7 @@ class ExchangeCase(LifeWorldCase):
         return self.content(life, path)
 
     def texts(self, life, account):
-        return [self.content(life, f"{conversation(account)}/{name}")["content"]["text"] for name in self.names(life, conversation(account))]
+        return [words(self.content(life, f"{conversation(account)}/{name}")["content"]) for name in self.names(life, conversation(account))]
 
 
 class InTests(ExchangeCase):
@@ -71,7 +72,7 @@ class InTests(ExchangeCase):
         self.assertEqual(self.names(self.ada, "/App/chat"), [participant_name(on_host(USER))])
         self.assertEqual(self.content(self.ada, conversation(USER))["participant"], on_host(USER))
         message = self.content(self.ada, f"{conversation(USER)}/1")
-        self.assertEqual((message["sender"], message["state"], message["content"]), (on_host(USER), RECEIVED, content))
+        self.assertEqual((message["sender"], message["state"], message["content"]), (on_host(USER), RECEIVED, said("hi", participant=on_host("bo"), sender=on_host("bo"))))
         self.assertEqual(self.names(self.bo, "/App/chat"), [])
 
     def test_no_identity_has_the_account_of_the_person(self):
@@ -122,7 +123,7 @@ class OutTests(ExchangeCase):
         go.set()
         self.becomes(self.ada, sent, "sent")
         got = self.content(self.bo, f"{conversation('ada')}/1")
-        self.assertEqual((got["sender"], got["content"], got["state"]), (on_host("ada"), {"text": "hello bo"}, RECEIVED))
+        self.assertEqual((got["sender"], got["content"], got["state"]), (on_host("ada"), said("hello bo"), RECEIVED))
 
         answer = self.send(self.bo, "ada", "hello ada")
         self.assertEqual(self.settled_message(self.bo, answer)["state"], "sent")
@@ -159,7 +160,7 @@ class OutTests(ExchangeCase):
         event, texts = self.service.exchange.event, [str(number) for number in range(12)]
 
         def slower_at_first(*a, **k):
-            time.sleep(0.2 if k["content"]["text"] == "0" else 0)
+            time.sleep(0.2 if words(k["content"]) == "0" else 0)
             return event(*a, **k)
 
         self.service.exchange.event = slower_at_first
@@ -178,7 +179,7 @@ class OutTests(ExchangeCase):
         shown = host.api["world"](self.server, {"identity": ["ada"], "path": [conversation(USER)]})
         self.assertEqual(shown["objects"], ["1"])
         shown = host.api["world"](self.server, {"identity": ["ada"], "path": [sent]})
-        self.assertEqual((shown["content"]["content"], shown["content"]["sender"]), ({"text": "look"}, {"object": f"/{AGENT}"}))
+        self.assertEqual((shown["content"]["content"], shown["content"]["sender"]), (said("look"), {"object": f"/{AGENT}"}))
 
     def test_a_message_that_reaches_nobody(self):
         self.service.close_life("bo")
@@ -232,7 +233,7 @@ class RouteTests(ExchangeCase):
         self.settled(self.ada)
         still = self.disk(self.ada)
         for body in ({"component": "chat", "kind": "poke"}, {"component": "letters", "kind": "message"}, {},
-                     {"component": ["chat"], "kind": "message"}, {"component": "chat", "kind": "message", "content": "hi"},
+                     {"component": ["chat"], "kind": "message"}, {"component": "chat", "kind": "message", "content": 7},
                      {"component": "calendar", "kind": "remove", "object": "/App/calendar/7"},
                      {"component": "chat", "kind": "message", "content": {"text": "hi"}, "id": 7}):
             with self.subTest(body), self.assertLogs("harness_agent.world", "WARNING"):

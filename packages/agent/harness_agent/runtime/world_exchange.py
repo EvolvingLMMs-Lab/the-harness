@@ -32,6 +32,7 @@ from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE
 from harness_agent.app.terminal import CONNECT, NAME as TERMINAL
 from harness_agent.memory.state import agents_root
 from harness_agent.places.showcase import SharedShowcase
+from harness_agent.runtime import contents
 from harness_agent.runtime.world_moments import Moments
 from harness_agent.runtime.world_outside import Held, NotDone, Request
 from harness_agent.runtime.world_showcase import ShowcasePlatform
@@ -118,8 +119,11 @@ class Exchange:
 
     def _into_the_world(self, sender: Life, request: Request) -> None:
         value = request.value
-        occurred = self.event(sender.identity.id, value["participant"]["account"], value["component"], value["kind"],
-                              content=value["content"], id=request.id)
+        account, content = value["participant"]["account"], value["content"]
+        receiver = self._running(account)
+        if receiver is not None:
+            content = contents.handed_on(sender, receiver, content)
+        occurred = self.event(sender.identity.id, account, value["component"], value["kind"], content=content, id=request.id)
         if not occurred.entered and not isinstance(occurred, Held):
             raise NotDone(occurred.reason or "it did not enter")
 

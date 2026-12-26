@@ -18,6 +18,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
 from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, READ_AT_MOST, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
+from said import said, words
 from test_agent_app import AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -75,7 +76,7 @@ class ChatCase(AppCase):
 
     def texts(self, **asked):
         found = self.ask("read", **{"participant": ADA} | asked)
-        return [message["content"]["text"] for message in found["messages"]], found["before"]
+        return [words(message["content"]) for message in found["messages"]], found["before"]
 
 
 class ChangedTests(ChatCase):
@@ -91,7 +92,7 @@ class ChangedTests(ChatCase):
         self.w.event_occurred(CLOCK_EVENT, 105)
         self.assertEqual(self.change(path, change="edited", text="tea at 5"), [{"kind": "changed", "object": path, "change": "edited"}])
         own = self.content(path)
-        self.assertEqual((own["content"], own["edited"], own["time"], own["state"]), ({"text": "tea at 5"}, 105, 100, "received"))
+        self.assertEqual((own["content"], own["edited"], own["time"], own["state"]), (said("tea at 5"), 105, 100, "received"))
         self.assertEqual([(one.path, one.program) for one in self.w.executions(before) if one.changed], [(path, "settle")])
         self.assertEqual(self.change(path, change="edited", text="tea at 5"), [None])
         for reaction, removed, there in (("👍", False, ["👍"]), ("🍵", False, ["👍", "🍵"]), ("👍", True, ["🍵"])):
@@ -102,10 +103,10 @@ class ChangedTests(ChatCase):
         self.assertEqual(self.change(path, change="withdrawn"), [{"kind": "changed", "object": path, "change": "withdrawn"}])
         self.assertEqual(self.change(path, change="withdrawn"), [None])
         read = self.ask("read", participant=ADA)["messages"][0]
-        self.assertEqual((read["withdrawn"], read["edited"], len(read["reactions"]), read["content"]["text"]), (105, 105, 1, "tea at 5"))
+        self.assertEqual((read["withdrawn"], read["edited"], len(read["reactions"]), words(read["content"])), (105, 105, 1, "tea at 5"))
         mine = self.say(ADA, "fine")
         self.external("chat", SENT, object=mine, content={"message": {"id": "m9"}})
-        self.assertEqual(self.content(mine)["content"], {"text": "fine", "id": "m9"})
+        self.assertEqual(self.content(mine)["content"], said("fine", id="m9"))
         self.change(mine, change="reaction", reaction="👍")
         self.assertEqual(self.content(mine)["reactions"], [{"participant": ADA, "reaction": "👍"}])
 
@@ -141,7 +142,7 @@ class TakenForAGroupTests(ChatCase):
         self.external("chat", MESSAGE, participant=self.ADA, content=self.handed(number), id=f"m{number}")
 
     def there(self):
-        return [message["content"]["text"] for message in self.ask("read", participant=self.ADA, limit=READ_AT_MOST)["messages"]]
+        return [words(message["content"]) for message in self.ask("read", participant=self.ADA, limit=READ_AT_MOST)["messages"]]
 
     def test_the_next_message_brings_what_was_said_before(self):
         self.begin()
@@ -170,7 +171,7 @@ class TakenForAGroupTests(ChatCase):
         self.old(*range(READ_AT_MOST + 5))
         self.new(500)
         self.assertEqual((len(self.names(self.NEW)), self.there()[-2:]), (READ_AT_MOST + 6, [f"n{READ_AT_MOST + 4}", "n500"]))
-        self.assertEqual(self.content(f"{self.NEW}/1")["content"]["text"], "n0")
+        self.assertEqual(words(self.content(f"{self.NEW}/1")["content"]), "n0")
 
     def test_another_group_is_not_touched(self):
         self.begin()
@@ -187,7 +188,7 @@ class ReceivingTests(ChatCase):
         self.comes(ADA, "hi")
         self.assertEqual((self.names("/App/chat"), self.names("/App/chat/mail:ada")), (["mail:ada"], ["1"]))
         found = self.content("/App/chat/mail:ada/1")
-        self.assertEqual([found[name] for name in ("content", "sender", "time", "state")], [{"text": "hi"}, ADA, 100, "received"])
+        self.assertEqual([found[name] for name in ("content", "sender", "time", "state")], [said("hi"), ADA, 100, "received"])
         app, chat, conversation = self.w.executions(before)
         self.assertEqual([(record.path, record.program) for record in (app, chat, conversation)],
                          [("/App", "receive"), ("/App/chat", "receive"), ("/App/chat/mail:ada", "receive")])
@@ -282,7 +283,7 @@ class ReceivingTests(ChatCase):
         self.begin()
         before = self.last()
         self.comes(ADA, "hi")
-        self.assertEqual(self.w.content(other)["found"], {"text": "hi"})
+        self.assertEqual(self.w.content(other)["found"], said("hi"))
         self.assertEqual([path for path, _ in self.steps(before)],
                          ["/App", "/App/chat", "/App/chat/mail:ada", "/other", "/App/chat/mail:ada/1"])
 
@@ -328,7 +329,7 @@ class SendingTests(ChatCase):
         before = self.last()
         paths = [self.say(ADA, text) for text in ("one", "two", "three")]
         self.assertEqual(paths, [f"/App/chat/mail:ada/{number}" for number in (1, 2, 3)])
-        self.assertEqual(self.sent, [{"component": "chat", "kind": "message", "participant": ADA, "content": {"text": text}, "object": path}
+        self.assertEqual(self.sent, [{"component": "chat", "kind": "message", "participant": ADA, "content": said(text), "object": path}
                                      for text, path in zip(("one", "two", "three"), paths)])
         self.assertEqual([states for states, _ in seen], [["sending"] * count for count in (1, 2, 3)])
         self.assertEqual([number - before for _, number in seen], [3, 6, 9])  # each after its own execution, recorded
@@ -353,7 +354,7 @@ class SendingTests(ChatCase):
 
     def test_a_message_that_is_not_right_is_not_sent(self):
         self.begin()
-        for given in ({"participant": ADA}, {"participant": ADA, "content": "hi"}, {"participant": ADA, "content": {}},
+        for given in ({"participant": ADA}, {"participant": ADA, "content": 7}, {"participant": ADA, "content": [{"type": "text"}]}, {"participant": ADA, "content": {}},
                       {"participant": "ada", "content": {"text": "hi"}}, {"content": {"text": "hi"}}):
             still = self.disk()
             with self.subTest(given), self.assertRaises(WorldError):
@@ -416,8 +417,8 @@ class AboutTests(ChatCase):
         self.comes(ADA, "of nothing")
         self.assertEqual(self.links(), {"1": {"about": about}, "2": {"about": about}, "3": {}})
         self.assertEqual([one["content"] for one in self.ask("read", participant=ADA)["messages"]],
-                         [{"text": "in", "about": ABOUT}, {"text": "out", "about": ABOUT, "more": 1}, {"text": "of nothing"}])
-        self.assertEqual(self.sent[-1]["content"], {"text": "out", "more": 1})
+                         [said("in", about=ABOUT), said("out", about=ABOUT, more=1), said("of nothing")])
+        self.assertEqual(self.sent[-1]["content"], said("out", more=1))
         self.assertEqual([one.path.rpartition("/")[2] for one in self.w.executions() if one.program == "point" and "/chat/" in one.path], ["1", "2"])
         self.assertEqual(sorted(name for name, _ in self.w.linked(self.w.resolve("/App/chat/mail:ada"))), ["1", "2"])
         self.open()
@@ -463,7 +464,7 @@ class ReadingTests(ChatCase):
         self.assertEqual(self.texts(limit=2, since=4, before=6), (["e"], None))
         self.assertEqual(self.texts(limit=3, since=4), (list("efg"), None))
         message = self.ask("read", participant=ADA, limit=1)["messages"][0]
-        self.assertEqual(message, {"number": 7, "sender": ADA, "content": {"text": "g"}, "time": 7, "state": "received"})
+        self.assertEqual(message, {"number": 7, "sender": ADA, "content": said("g"), "time": 7, "state": "received"})
         self.assertEqual(self.ask("read", "/App/chat/mail:ada", limit=1)["messages"], [message])
         for wrong in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"since": "4"}, {"before": 1.5}, {"after": 3}):
             with self.subTest(wrong), self.assertRaises(WorldError):
@@ -477,7 +478,7 @@ class ReadingTests(ChatCase):
             self.store.change(conversation.key, self.w.content(conversation) | {"messages": 5000})
             for number in range(2, 5001):
                 self.store.create(conversation.key, str(number), _message(
-                    {"sender": ADA, "content": {"text": str(number)}, "time": 100 + number, "state": "received"}, chat, conversation.id))
+                    {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, chat, conversation.id, []))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):

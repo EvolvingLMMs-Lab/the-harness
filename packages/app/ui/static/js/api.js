@@ -111,8 +111,8 @@ export const agent = {
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
-    // The person's words: {message_id}, or {queued: id} while the agent is stopped. `more`: {files, client_id}.
-    say: (identity, chat, text, more = {}) => post('/api/agent/say', { identity, ...at(chat), text, ...more }),
+    // What the person says, a text or content blocks (content.js): {message_id}, or {queued: id} while the agent is stopped. `more`: {client_id}.
+    say: (identity, chat, content, more = {}) => post('/api/agent/say', { identity, ...at(chat), content, ...more }),
     // Stop what goes on for the conversation: {stopped, stopping}.
     stop: (identity, chat) => post('/api/agent/stop', { identity, ...at(chat) }),
     // The conversations: [{chat, kind, title, updated, unread, busy, model, effort}]; q finds by title and content.

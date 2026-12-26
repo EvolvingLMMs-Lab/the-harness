@@ -11,6 +11,7 @@ from contextlib import ExitStack, suppress
 import json
 import logging
 import os
+from pathlib import Path
 from queue import Empty, Queue
 import threading
 import time
@@ -22,6 +23,7 @@ from harness.sdk import Preempted, SpendingLimit
 from .acp import CLOSE_SECONDS, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool
 from .acp_runtime import apply_claude_model_env, configure_session, is_claude_agent
 from .codex_config import is_codex_agent, parse_codex_config_env
+from .content import Takes, folder_of_one, for_prompt, only_reads, takes
 from .session import ANSWER_SECONDS
 from .tool_bridge import HostToolServer, session_meta
 
@@ -84,11 +86,12 @@ def _told(tool: dict[str, Any]) -> dict[str, Any]:
 
 
 class _Handler:
-    """What the agent sends in its session goes into a queue; a permission it asks for is asked of `permit` in a thread of its own."""
+    """What the agent sends in its session goes into a queue; a permission it asks for is asked of `permit` in a thread of its own. What only reads the contents that were
+    put into `files` for this execution may, once, and nobody is asked: they are what the agent was given."""
 
-    def __init__(self, permit: Callable[..., str | None] | None) -> None:
+    def __init__(self, permit: Callable[..., str | None] | None, files: Path) -> None:
         self.updates: Queue = Queue()
-        self._permit = permit
+        self._permit, self._files = permit, files
 
     def on_update(self, update: dict, tool: dict | None) -> None:
         self.updates.put((update, tool))
@@ -98,7 +101,7 @@ class _Handler:
 
     def on_permission(self, request: PermissionRequest) -> None:
         once = request.of_kind("allow_once")
-        if once is not None and is_acp_host_bridge_tool(request.tool):
+        if once is not None and (is_acp_host_bridge_tool(request.tool) or only_reads(request.tool, self._files)):
             request.answer(once)  # whether a program may be called is for the world to say
         else:
             threading.Thread(target=self._ask, args=(request,), name="acp-permission", daemon=True).start()
@@ -120,19 +123,20 @@ def complete_acp_with_tool(
     tools: dict[str, Callable[..., str]],
     launch: Callable[[], tuple[list[str], dict[str, str] | None, str | None]],
     *,
-    prompt: Sequence[str],
+    prompt: Sequence[Any] | Callable[[Takes], Sequence[dict[str, Any]]],
     cwd: str | os.PathLike[str],
     world_model: Any,
     on_begin: Callable[[Any], Any],
     charge: Callable[[Any, dict], Any] | None = None,
     on_tool: Callable[[dict[str, Any]], Any] | None = None,
     permit: Callable[..., str | None] | None = None,
+    on_other: Callable[[str], Any] | None = None,
 ) -> str:
     """One prompt, in a process and a session of its own, to an agent that has `tools` besides its own and uses them while it executes. Gives what
     it says.
 
-    `chat` names it (`agent`, `model`, `reasoning_effort`; an AgentChoice). It works in the folder `cwd`, and is told `prompt`, a block of text each, and
-    nothing else of the product.
+    `chat` names it (`agent`, `model`, `reasoning_effort`; an AgentChoice). It works in the folder `cwd`, and is told `prompt`, and
+    nothing else of the product: texts, or a function that gives the content blocks for what the agent takes (`content.Takes`), once that is known.
 
     It is one execution of the model of a world: SpendingLimit when that may not begin, or the quota runs out meanwhile,
     Preempted when it is stopped, each once the agent has said that it is over. `on_begin(execution)` is called before anything that
@@ -143,6 +147,8 @@ def complete_acp_with_tool(
     `on_tool(told)` is given each of its own tools that it says is over, as it says so (`_told`). `permit(told, options, seconds)` is asked, in a thread of
     its own, when it asks for a permission: it gives the id of the option that is chosen, or None if nobody answered in so many seconds. That
     one thing is then refused and the agent goes on. If it raises, or when the prompt is stopped, the agent is told that the request is cancelled.
+
+    `on_other(type)` is called for each content it gives that is no text. Contents that it can only open as files are in a folder that is removed when the process has ended.
 
     An AcpError says in `limited` that a limit of the account is reached."""
     agent, model = str(chat.agent), chat.model if chat.model and chat.model != "default" else None
@@ -161,17 +167,19 @@ def complete_acp_with_tool(
     try:
         on_begin(execution)
         with ExitStack() as after:
+            files = after.enter_context(folder_of_one())  # and so it is removed last, when the process has ended
             go_on()
             argv, environment, auth_method = launch()
             environment = apply_claude_model_env(agent, _whole_results(agent, environment), model)
-            handler = _Handler(permit)
+            handler = _Handler(permit, files)
             connection = Connection(argv, cwd, handler, environment)
             after.callback(connection.close, seconds=CLOSE_SECONDS)
             connection.start(auth_method)
             go_on()
             server = HostToolServer(tools)
             after.callback(server.close)
-            opening = connection.open({"cwd": str(cwd), "mcpServers": [server.mcp_server_spec(timeout=0)],
+            can_have = (connection.capabilities.get("sessionCapabilities") or {}).get("additionalDirectories") is not None
+            opening = connection.open({"cwd": str(cwd), **({"additionalDirectories": [str(files)]} if can_have else {}), "mcpServers": [server.mcp_server_spec(timeout=0)],
                                        "_meta": session_meta(agent, list(tools), kept=False)})
             while not opening.done():
                 go_on()
@@ -182,7 +190,9 @@ def complete_acp_with_tool(
                               effort=chat.reasoning_effort if chat.reasoning_effort != "default" else None,
                               model_options=getattr(chat, "model_options", None))
             go_on()
-            answering = connection.prompt([{"type": "text", "text": text} for text in prompt])
+            content = for_prompt(prompt, takes(agent, connection.capabilities, connection.version, files, lambda: server.protocol))
+            go_on()
+            answering = connection.prompt(content)
             asked, used, reported, cancelled, chunks = True, {}, time.monotonic(), None, []
             while not answering.done() or not handler.updates.empty():
                 now = time.monotonic()
@@ -204,7 +214,10 @@ def complete_acp_with_tool(
                 if tool is not None and on_tool is not None and not is_acp_host_bridge_tool(tool):
                     on_tool(_told(tool))
                 if update.get("sessionUpdate") == "agent_message_chunk":
-                    chunks.append(str((update.get("content") or {}).get("text") or ""))
+                    given = update.get("content") or {}
+                    chunks.append(str(given.get("text") or ""))
+                    if on_other is not None and given.get("type") not in (None, "text"):
+                        on_other(str(given["type"]))
                 amount = update.get("cost") or {}
                 if update.get("sessionUpdate") == "usage_update" and amount.get("currency") == "USD" and amount.get("amount"):
                     used["cost_usd"], reported = float(amount["amount"]), 0.0

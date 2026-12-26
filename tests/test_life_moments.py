@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from said import words
 from test_life_exchange import ExchangeCase, conversation, on_host
 from test_life_world import until  # noqa: I001 - it finds the packages
 
@@ -47,7 +48,7 @@ class MomentsCase(ExchangeCase):
     def inside(self, life, path):
         """Who made which comment, and who likes a post."""
         read = self.call(life, MOMENTS, "read", post=path)
-        return ([(one["participant"], one["content"]["text"]) for one in read["comments"]], [one["participant"] for one in read["likes"]])
+        return ([(one["participant"], words(one["content"])) for one in read["comments"]], [one["participant"] for one in read["likes"]])
 
     def all_taken(self, *lives):
         """These have taken all that came to them: nothing more happens in their worlds."""
@@ -77,7 +78,7 @@ class OutTests(MomentsCase):
         self.assertEqual((post["author_id"], post["author_name"], post["text"]), ("ada", self.ada.identity.name, "sunny"))
         self.assertEqual(self.content(self.ada, path)["id"], post["id"])
         there = self.content(self.bo, self.came(self.bo, post["id"]))
-        self.assertEqual((there["participant"], there["content"]["text"], there["state"]), (on_host("ada"), "sunny", "received"))
+        self.assertEqual((there["participant"], words(there["content"]), there["state"]), (on_host("ada"), "sunny", "received"))
         self.all_taken(self.ada, self.bo)
         self.assertEqual((self.names(self.ada, MOMENTS), len(self.names(self.bo, MOMENTS))), (["1"], 1))
 
@@ -134,7 +135,7 @@ class InTests(MomentsCase):
         id = self.person("publish", text="tea?")["moment_id"]
         in_ada, in_bo = self.came(self.ada, id), self.came(self.bo, id)
         for life, path in ((self.ada, in_ada), (self.bo, in_bo)):
-            self.assertEqual((self.content(life, path)["participant"], self.content(life, path)["content"]["text"]), (on_host(USER), "tea?"))
+            self.assertEqual((self.content(life, path)["participant"], words(self.content(life, path)["content"])), (on_host(USER), "tea?"))
         self.sent(self.bo, "comment", post=in_bo, content={"text": "yes"})
         self.sent(self.bo, "like", post=in_bo)
         self.assertTrue(until(lambda: len(self.names(self.ada, in_ada)) == 2))
@@ -171,11 +172,16 @@ class InTests(MomentsCase):
         mine = self.sent(self.ada, "send", content={"text": "mine"})
         self.assertEqual(self.inside(self.ada, mine)[0], [(on_host(USER), "first!")])
 
-    def test_a_picture_is_named_and_not_brought(self):
+    def test_a_picture_comes_with_the_post(self):
         picture = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
         id = self.person("publish", text="look", media=[{"kind": "image", "uri": picture}, {"kind": "link", "uri": "https://example.org/a"}])["moment_id"]
-        self.assertEqual(self.content(self.ada, self.came(self.ada, id))["content"]["media"],
-                         [{"kind": "image", "mime": "image/gif"}, {"kind": "link", "uri": "https://example.org/a"}])
+        path = self.came(self.ada, id)
+        self.assertEqual(self.content(self.ada, path)["content"]["blocks"], [
+            {"type": "text", "text": "look"},
+            {"type": "resource_link", "uri": f"{path}/attachment-1", "name": f"{id}-0.gif", "mimeType": "image/gif", "size": 42},
+            {"type": "resource_link", "uri": "https://example.org/a", "name": "https://example.org/a"}])
+        there = self.call(self.ada, f"{path}/attachment-1", "read")
+        self.assertEqual((there["type"], there["mimeType"], there["data"]), ("image", "image/gif", picture.partition(",")[2]))
 
     def test_the_same_programs_whoever_it_is_from(self):
         def programs(author, do):
@@ -255,9 +261,9 @@ class CatchingUpTests(MomentsCase):
             bo = self.service.life("bo")
             self.came(bo, self.page()[0]["id"])
             self.all_taken(bo)
-        found = {self.content(bo, f"{MOMENTS}/{name}")["content"]["text"]: self.names(bo, f"{MOMENTS}/{name}") for name in self.names(bo, MOMENTS)}
+        found = {words(self.content(bo, f"{MOMENTS}/{name}")["content"]): self.names(bo, f"{MOMENTS}/{name}") for name in self.names(bo, MOMENTS)}
         self.assertEqual(found, {"old": ["1"], "5": [], "6": [], "7": []})  # with the comment, five
-        self.assertEqual([post["content"]["text"] for post in self.call(bo, MOMENTS, "read")["posts"]], ["old", "5", "6", "7"])
+        self.assertEqual([words(post["content"]) for post in self.call(bo, MOMENTS, "read")["posts"]], ["old", "5", "6", "7"])
         # A post that was left out comes, with all that is in it, once something is done with it.
         left = next(post["id"] for post in self.page() if post["text"] == "1")
         self.person("like", moment_id=left)
@@ -301,7 +307,7 @@ class CatchingUpTests(MomentsCase):
     def test_a_new_agent_gets_what_is_there(self):
         id = self.person("publish", text="welcome")["moment_id"]
         Identity("cy")
-        self.assertEqual(self.content(self.service.life("cy"), self.came(self.service.life("cy"), id))["content"]["text"], "welcome")
+        self.assertEqual(words(self.content(self.service.life("cy"), self.came(self.service.life("cy"), id))["content"]), "welcome")
 
 
 class PlatformTests(MomentsCase):

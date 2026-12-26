@@ -88,9 +88,8 @@ class Client:
     def say(self, text, chat="main", wait=False, timeout=None, files=(), about=None) -> dict:
         said = {"chat": chat, "text": text, **({"about": about} if about else {})}
         if files:
-            # Files of this computer go with the message: attached first, then named by their ids.
-            ids = [self.attach(path, chat)["id"] for path in files]
-            sent = self.post("say", {**said, "files": ids})
+            # Files of this computer go with the message: attached first, then named by where they are.
+            sent = self.post("say", {**said, "content": content_with(text, [self.attach(path, chat) for path in files])})
             if not wait:
                 return sent
             raise ValueError("a message with files is sent without waiting (wait=False); its answer is in the chat")
@@ -155,6 +154,12 @@ class Client:
 
     def channel(self, action, **fields) -> dict:
         return self.post("channels", {"action": action, **{k: v for k, v in fields.items() if v is not None}})
+
+
+def content_with(text: str, attached: list) -> list:
+    """The content of a message: the words, and then what was attached for it, each as `attach` gave it."""
+    return [*([{"type": "text", "text": text}] if text.strip() else []),
+            *({"type": "resource_link", "uri": one["uri"], "name": one["name"]} for one in attached)]
 
 
 def _iso(value):

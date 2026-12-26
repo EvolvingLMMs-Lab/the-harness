@@ -95,8 +95,10 @@ def main() -> int:
         )
         return 2
 
+    agreed: dict = {}  # the version of the protocol, from `initialize` on
+
     def _base_payload(action: str, **extra) -> dict:
-        payload = {"action": action, **extra}
+        payload = {"action": action, **agreed, **extra}
         if server_key:
             payload["server"] = server_key
         return payload
@@ -127,7 +129,7 @@ def main() -> int:
 
         if method == "initialize":
             asked = params.get("protocolVersion")
-            version = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+            version = agreed["protocol"] = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
             _write({
                 "jsonrpc": "2.0",
                 "id": identifier,

@@ -13,6 +13,7 @@ from functools import partial
 from harness.sdk import Problem
 from harness_agent.memory import state
 from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / harness.sdk.Agent)
+from harness_agent.app.attachments import STORED
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.world.model import open_model
@@ -617,18 +618,19 @@ def _said_besides(body: dict) -> dict:
 
 
 def say(server, body):
-    """POST {chat: "main", text, files, client_id?, source_moment_id?, burst_id?, burst_index?, uris?, about?}: a message of the person at the frontend
-    in the chat of the agent. `files`: ids of attachments (attach). What has the same `client_id` as before is the same message.
+    """POST {chat: "main", content or text, client_id?, source_moment_id?, burst_id?, burst_index?, uris?, about?}: a message of the person at the frontend
+    in the chat of the agent. `content`: content blocks of the Agent Client Protocol in the order they were said; an attachment is `{"type": "resource_link", "uri", "name"}`
+    with the `uri` that `attach` gave. A `text` is the same as one block of text. What has the same `client_id` as before is the same message.
     `about`: the path of the object it is about, such as a workspace, to which the message then contains a link.
     Gives its `message_id`, or `queued`, the id by which it waits, if the world of the agent is stopped."""
     from harness_agent.runtime.world_outside import Held
 
     chat_id = _the_conversation(body.get("chat"))
-    found, text, files = _life(server, body), body.get("text"), body.get("files") or ()
-    if not isinstance(text, str) or (not text.strip() and not files):
+    found, content = _life(server, body), body.get("content", body.get("text"))
+    if not content or isinstance(content, str) and not content.strip():
         raise ValueError("say something to the agent")
     besides = _said_besides(body) | ({} if (about := _about(found, body)) is None else {"about": about})
-    occurred, id = found.world_chat.said(_event(server, found), text, files=files, id=str(body.get("client_id") or "").strip() or None, **besides)
+    occurred, id = found.world_chat.said(_event(server, found), content, id=str(body.get("client_id") or "").strip() or None, **besides)
     shared = _collect_shared_uris(body)[2]
     if isinstance(occurred, Held):
         return {"chat": chat_id, "queued": id, "has_shared_artifact": shared}
@@ -637,7 +639,7 @@ def say(server, body):
 
 def attach(server, body):
     """POST {chat, name, type, data}: keep a file (`data`: its content in base64) for a message
-    of the chat: {id, name, size, type}. say's `files` names it."""
+    of the chat: {id, uri, name, size, type}. The content that say is given names it by the `uri`."""
     import base64
     import binascii
 
@@ -648,7 +650,7 @@ def attach(server, body):
         raise Problem("the file did not arrive whole", "attach it again", code="attachment_data") from None
     _the_conversation(body.get("chat"))
     row = found.chats.attach(body.get("name"), content, body.get("type"))
-    return {key: row[key] for key in ("id", "name", "mime", "type", "size", "url")}
+    return {key: row[key] for key in ("id", "name", "mime", "type", "size", "url")} | {"uri": STORED + row["id"]}
 
 
 # Bytes a request to a route of this package may send (the default is 1 MB): a file in base64.

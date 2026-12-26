@@ -2,25 +2,39 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
-for _sub in ("src", "packages/agent", "tests"):
+for _sub in ("src", "packages/agent", "packages/documents", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
+import harness_documents
+import test_world_agent_tick
 from harness.sdk import chat_model
+from harness_agent.world import blocks
 from harness_agent.agent.context import came_of
+from harness_agent.app import exchanged, natives
 from harness_agent.runtime.world_ask import CALL, ask_of, told
 from harness_agent.world import Call
+from harness_documents import Extracted
+from test_world_contents import Store
 from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in
 
 SETTINGS = {"backend": "openai_chat", "base_url": "https://api.example.com/v1", "model": "m", "retries": 0}
 USED = {"prompt_tokens": 100, "completion_tokens": 7, "cost": 0.02}
+
+
+def texts(content):
+    """The texts of content blocks, which are nothing else."""
+    assert {one["type"] for one in content} == {"text"}, content
+    return [one["text"] for one in content]
 
 
 def says(*calls, text=""):
@@ -76,13 +90,13 @@ class RequestTests(HttpCase):
         first, second = self.transport.sent
         for payload, context in zip((first, second), self.given, strict=True):
             [message], [tool] = payload["messages"], payload["tools"]  # and so no system prompt
-            self.assertEqual((message["role"], message["content"]), ("user", "\n\n".join(told(context))))
+            self.assertEqual((message["role"], message["content"]), ("user", "\n\n".join(texts(told(context)))))
             self.assertEqual((tool["type"], tool["function"]["name"], sorted(tool["function"]["parameters"]["properties"])),
                              ("function", "call", ["arguments", "path", "program"]))
-        self.assertEqual(told(self.given[0]), [one["text"] for one in self.given[0]])
+        self.assertEqual(texts(told(self.given[0])), [one["text"] for one in self.given[0]])
         [entry] = calls_in(self.given[1])
-        self.assertEqual(json.loads(told(self.given[1])[-1]), {name: value for name, value in entry.items() if name != "from"})
-        self.assertTrue(told(self.given[1])[-1].endswith(came_of(entry)[1:]))
+        self.assertEqual(json.loads(texts(told(self.given[1]))[-1]), {name: value for name, value in entry.items() if name != "from"})
+        self.assertTrue(texts(told(self.given[1]))[-1].endswith(came_of(entry)[1:]))
         self.assertTrue(second["messages"][0]["content"].startswith(first["messages"][0]["content"]))
         self.assertEqual((entry["result"], self.texts()), ("/App/chat/test:ada/2", ["hi", "hello"]))
         [sent] = self.w.executions(object=self.w.resolve("/App/chat"), program="send")
@@ -138,7 +152,62 @@ class RequestTests(HttpCase):
         [payload] = self.transport.sent
         self.assertNotIn("instructions", payload)
         [message] = payload["input"]
-        self.assertEqual([part["text"] for part in message["content"]], told(self.given[0]))
+        self.assertEqual([part["text"] for part in message["content"]], texts(told(self.given[0])))
+
+
+class ContentTests(HttpCase):
+    """What a model that is asked over HTTP is given of contents: what is recorded of it."""
+
+    PNG, PDF = b"\x89PNG\r\n\x1a\n" + bytes(range(256)), b"%PDF-1.7\n" + bytes(range(256))
+
+    def open(self, go_on=None):
+        files = Store()
+        with mock.patch.object(test_world_agent_tick, "natives", lambda components: natives(components, files)):
+            super().open(go_on)
+
+    def comes(self, **settings):
+        """A picture, a text and a PDF have come. Gives the parts of the message that the model was sent."""
+        self.asks(lambda number, _payload, _cancellation: says(*[call("/App/probe", "ok", n=1)] * (number == 1)), **settings)
+        began = []
+        found = Extracted([blocks.text("read out of it"), {"type": "resource", "resource": {"uri": "x", "text": "its text"}}])
+
+        def reads(*_, **__):
+            began.append(len(self.model._shared.running))  # nobody waits for it any more
+            return found
+
+        content = {"blocks": [blocks.of_bytes(self.PNG, "cat.png", "x:"), blocks.of_bytes(b"tea", "a.txt", "x:"), blocks.of_bytes(self.PDF, "plan.pdf", "x:")]}
+        with mock.patch.object(harness_documents, "extract", reads):
+            self.tick_of(self.w.event_occurred("external event", exchanged("chat", "message", participant=ADA, content=content)))
+            self.settled()
+        self.assertEqual(self.ended[-1].ended, "done")
+        self.assertIn(began, ([1], []))
+        parts = self.transport.sent[0].get("messages", self.transport.sent[0].get("input"))[0]["content"]
+        return parts if isinstance(parts, list) else [{"type": "text", "text": parts}]
+
+    def test_a_picture_only_if_it_is_recorded_that_the_model_reads_images(self):
+        coded = base64.b64encode(self.PNG).decode()
+        for images in (None, False):
+            with self.subTest(images):
+                shown = json.dumps(self.comes(**({} if images is None else {"images": images})))
+                self.assertEqual([part in shown for part in (coded, "does not take", 'The content of \\"a.txt\\"', "its text")], [False, True, True, True])
+        parts = self.comes(images=True)
+        self.assertEqual([one["image_url"]["url"] for one in parts if one["type"] == "image_url"], [f"data:image/png;base64,{coded}"])
+        self.assertNotIn("does not take", json.dumps(parts))
+
+    def test_a_pdf_at_openai_itself(self):
+        coded = "data:application/pdf;base64," + base64.b64encode(self.PDF).decode()
+        parts = self.comes(images=True, base_url="https://api.openai.com/v1")
+        self.assertEqual([one["file"] for one in parts if one["type"] == "file"], [{"filename": "plan.pdf", "file_data": coded}])
+        chat = chat_model(SETTINGS | {"backend": "openai_responses", "base_url": "https://api.openai.com/v1", "images": True})
+        part = {"type": "input_file", "filename": "plan.pdf", "file_data": coded}
+        payload = chat.payload("", [{"role": "user", "content": [part, {"type": "input_image", "image_url": "data:x"}]}])
+        self.assertEqual(payload["input"][0]["content"], [part, {"type": "input_image", "image_url": "data:x"}])
+
+    def test_a_reply_with_something_that_is_no_text(self):
+        body = says()
+        body["choices"][0]["message"]["images"] = [{"type": "image_url", "image_url": {"url": "data:x"}}]
+        self.one_after_another(body)
+        self.assertTrue(self.wake().said)
 
 
 class EndTests(HttpCase):

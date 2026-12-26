@@ -554,6 +554,13 @@ class Own:
                                                                      self._meant(without), together))
         self._did("changed", self._execution.object, self._execution.path)
 
+    @_operation
+    def lets(self, path: str, program: str) -> bool:
+        """Whether the object that called this one may itself call a program of the object at a path. So a program that does something for whoever calls it
+        does not do for one what that one may not. An execution for a startup or an event has no caller, and is not held back by this."""
+        obj, cause = self._at(path), self._execution.cause
+        return not isinstance(cause, Call) or allows(self._world._permissions(obj), cause.object, obj, program)
+
     def _meant(self, object: Any) -> str | None:
         """The id of an object that is given by its path, or by its id as an object that can be gone."""
         if isinstance(object, dict):
@@ -817,6 +824,11 @@ class UnfinishedExecution:
         """What a function does as one step, however many operations that are. It is given what the program was given as `me`, for as long as it
         is executed; what it returns is the result."""
         return self._world._step(self.number, function, changes=True)
+
+    def call_to_its_end(self, path: str, program: str, arguments: dict[str, Any] | None = None, *, stopped: Callable[[], Any] = lambda: False) -> Any:
+        """The same as `call`, but if the execution of that program goes on after it returned (`NativeOwn.go_on`), this waits until it has ended, and gives the
+        result it ended with, whole. The world is not held meanwhile. If `stopped` says so before that, it raises."""
+        return self._world._call_to_its_end(self.number, path, program, {} if arguments is None else arguments, stopped)
 
     def end(self, result: Any = NOT_GIVEN) -> None:
         """The execution ends. A result takes the place, in the record, of what the program returned."""

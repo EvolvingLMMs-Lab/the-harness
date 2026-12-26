@@ -41,11 +41,12 @@ from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import state
 from harness_agent.memory.state import read, save
-from harness_agent.runtime import earlier_files, group_platforms
+from harness_agent.runtime import contents, earlier_files, group_platforms
 from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
+from harness_agent.world.backends import READ_AS_TEXT
 from harness_agent.world.programs import outgoing_text, outgoing_value, shortened
 
 FOLDER = "world"  # in the folder of the identity
@@ -103,6 +104,7 @@ class _LifeWorldMixin:
         self.world: World | None = None  # only from `start` to `close`
         self._world_lock = threading.RLock()
         self._world_storages: list[ObjectStore] = []
+        self.world_folder = self.identity.directory / FOLDER
         self._world_workspace = None
         self._executions: AgentExecutions | None = None
         self._world_stopped = NOT_OPEN  # why it does not go on; "" while it does
@@ -172,7 +174,7 @@ class _LifeWorldMixin:
     def _build_world(self) -> None:
         folder = self.identity.directory / FOLDER
         folder.mkdir(parents=True, exist_ok=True)
-        for name, functions in (("app.db", natives()), ("agent.db", natives([INITIAL_AGENT]))):
+        for name, functions in (("app.db", natives(files=self.chats)), ("agent.db", natives([INITIAL_AGENT]))):
             self._world_storages.append(ObjectStore(folder / name, functions))
         app, agent = self._world_storages
         storages = {"top_level": {AGENT_STORAGE: agent}, "attached": {STORAGE: app}}
@@ -281,6 +283,9 @@ class _LifeWorldMixin:
                 renewed(self.world, self._beginning)
                 self.consent.renew()  # before the Agent goes on with anything
                 self._executions.resume(self.world)
+                for one in self.world.unfinished():
+                    if one.handed_over and one.record.program == READ_AS_TEXT:  # whoever waited for it does not any more
+                        one.end(None)
             self.world.begin()
             self._world_outside.resume({one["answers"] for one in self._entering})
             self._world_taken_up = True
@@ -295,6 +300,7 @@ class _LifeWorldMixin:
         if (aside := read(folder / ASIDE, None, recover=True)) is not None:
             self._bring_from(folder.with_name(aside))
             (folder / ASIDE).unlink()
+        self.world_chat.bring_into_blocks()
         self.world_chat.bring_over()  # before what comes now, which can be about it
         self.world_chat.name_account()
         while self._entering:
@@ -343,6 +349,8 @@ class _LifeWorldMixin:
             if self.consent.renewing:  # it is taken, and gone on with by `resume`, after what is older
                 return
             self._executions(execution)
+        elif execution.record.program == READ_AS_TEXT:
+            threading.Thread(target=contents.read_as_text, args=(execution, self.closing.is_set), name="read-as-text", daemon=True).start()
         else:  # nothing outside goes on with another
             execution.end()
 

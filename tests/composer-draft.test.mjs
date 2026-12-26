@@ -285,7 +285,7 @@ test('restores original draft to originating chat when send fails after switchin
     textarea.value = 'unsent message for chat A'
     const sendPromise = composer.send(app)
     assert.equal(pendingSays.length, 1)
-    assert.deepEqual(pendingSays[0].payload, { identity: 'id1', chat: 'chat-a', text: 'unsent message for chat A' })
+    assert.deepEqual(pendingSays[0].payload, { identity: 'id1', chat: 'chat-a', content: [{ type: 'text', text: 'unsent message for chat A' }] })
     assert.equal(textarea.value, '')
 
     // Switch to chat B while chat A send is still in flight and type in chat B.
@@ -542,7 +542,7 @@ test('draft chat send with image attachment preserves previewUrl, updates adopte
 
     // /api/agent/say carries both uploaded file id and end-to-end client_id
     assert.equal(pendingSays.length, 1)
-    assert.deepStrictEqual(pendingSays[0].payload.files, ['att-1'])
+    assert.deepStrictEqual(pendingSays[0].payload.content.filter((b) => b.type === 'resource_link').map((b) => b.uri), ['attachment:att-1'])
     assert.equal(pendingSays[0].payload.client_id, initialPending.clientId)
 
     pendingSays[0].succeed({ queued: 'q-draft', chat: realChat })
@@ -596,7 +596,7 @@ test('draft chat partial multi-attachment upload failure deletes temp chat and r
     for (let i = 0; i < 20 && pendingSays.length === 0; i++) await new Promise((r) => realSetTimeout(r, 1))
     assert.equal(attachCalls.length - beforeRetryCount, 2, 'both files must be re-uploaded to the new chat')
     assert.equal(pendingSays.length, 1)
-    assert.deepStrictEqual(pendingSays[0].payload.files, ['att-retry-3', 'att-retry-4'])
+    assert.deepStrictEqual(pendingSays[0].payload.content.filter((b) => b.type === 'resource_link').map((b) => b.uri), ['attachment:att-retry-3', 'attachment:att-retry-4'])
     pendingSays[0].succeed()
     await retrySend
 })

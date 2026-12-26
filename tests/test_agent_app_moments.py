@@ -17,6 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.app import NOT_SENT, SENT, exchanged
 from harness_agent.app.moments import COMMENT, LIKE, POST, _comment_or_like, _post, post_name
 from harness_agent.world import CLOCK_EVENT, WorldError
+from said import said, words
 from test_agent_app import AppCase
 from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
@@ -65,7 +66,7 @@ class MomentsCase(AppCase):
 
     def texts(self, **asked):
         found = self.ask("read", **asked)
-        return [post["content"]["text"] for post in found["posts"]], found["before"]
+        return [words(post["content"]) for post in found["posts"]], found["before"]
 
     def named(self, **asked):
         """The names of the comments and of the likes that are read."""
@@ -88,7 +89,7 @@ class ReceivingTests(MomentsCase):
         self.assertEqual(self.steps(before), [("/App", "receive"), (M, "receive")])
         self.assertEqual([(change.how, change.path) for change in list(self.w.executions(before))[1].changed], [("changed", M), ("created", P)])
         found = self.content(P)
-        self.assertEqual([found[name] for name in ("participant", "content", "time", "state")], [ADA, {"text": "sunny"}, 100, "received"])
+        self.assertEqual([found[name] for name in ("participant", "content", "time", "state")], [ADA, said("sunny"), 100, "received"])
         self.posts({"platform": "mail", "account": "ada"}, "p1")  # another platform calls another post so
         self.posts(ADA, "a/b:c")
         self.assertEqual(self.names(M), ["app:p1", "mail:p1", "app:a%2Fb%3Ac"])
@@ -98,7 +99,7 @@ class ReceivingTests(MomentsCase):
     def test_a_comment_and_a_like_that_come_in_are_created_by_the_post(self):
         self.begin()
         self.posts(ADA, "p1")
-        for come, name, content in ((lambda: self.comments(BOB, "nice"), "1", {"text": "nice"}), (lambda: self.likes(BOB), "app:bob", None)):
+        for come, name, content in ((lambda: self.comments(BOB, "nice"), "1", said("nice")), (lambda: self.likes(BOB), "app:bob", None)):
             before = self.last()
             come()
             self.assertEqual(self.steps(before), [("/App", "receive"), (M, "receive"), (P, "receive")])
@@ -202,8 +203,8 @@ class SendingTests(MomentsCase):
         self.begin()
         paths = [self.ask("send", content={"text": text}) for text in ("one", "two")]
         self.assertEqual(paths, [M + "/1", M + "/2"])
-        self.assertEqual(self.sent, [exchanged("moments", POST, content={"text": text}, object=path) for text, path in zip(("one", "two"), paths)])
-        self.assertEqual([self.content(paths[0])[name] for name in ("participant", "content", "time", "state")], [SELF, {"text": "one"}, 100, "sending"])
+        self.assertEqual(self.sent, [exchanged("moments", POST, content=said(text), object=path) for text, path in zip(("one", "two"), paths)])
+        self.assertEqual([self.content(paths[0])[name] for name in ("participant", "content", "time", "state")], [SELF, said("one"), 100, "sending"])
         before = self.last()
         self.became(SENT, paths[0])
         self.assertEqual(self.steps(before), [("/App", "receive"), (M, "receive"), (paths[0], "settle")])
@@ -218,8 +219,8 @@ class SendingTests(MomentsCase):
         comments = [self.ask("comment", post=P, content={"text": "nice"}), self.ask("comment", post="app:p1", content={"text": "very"})]
         like = self.ask("like", post=P)
         self.assertEqual((comments, like), ([P + "/1", P + "/2"], P + "/like"))
-        self.assertEqual(self.sent, [exchanged("moments", COMMENT, participant=ADA, content={"text": "nice"}, object=comments[0]),
-                                     exchanged("moments", COMMENT, participant=ADA, content={"text": "very"}, object=comments[1]),
+        self.assertEqual(self.sent, [exchanged("moments", COMMENT, participant=ADA, content=said("nice"), object=comments[0]),
+                                     exchanged("moments", COMMENT, participant=ADA, content=said("very"), object=comments[1]),
                                      exchanged("moments", LIKE, participant=ADA, object=like)])
         self.assertEqual([(self.state(path), self.content(path)["participant"]) for path in (*comments, like)], [("sending", SELF)] * 3)
         self.became(SENT, comments[0])
@@ -252,7 +253,7 @@ class SendingTests(MomentsCase):
                 self.not_done("comment", post=wrong, content={"text": "hi"})
                 self.not_done("like", post=wrong)
                 self.not_done("read", post=wrong)
-        for wrong in ({}, {"content": "hi"}, {"content": {}}, {"content": {"text": None}}):
+        for wrong in ({}, {"content": 7}, {"content": ["hi"]}, {"content": {}}, {"content": {"text": None}}):
             with self.subTest(wrong):
                 self.not_done("send", **wrong)
                 self.not_done("comment", post=P, **wrong)
@@ -263,7 +264,7 @@ class SendingTests(MomentsCase):
         participant = self.ask("read")["posts"][0]["participant"]
         path = self.ask("send", "/App/chat", participant=participant, content={"text": "need a hand?"})
         self.assertEqual(path, "/App/chat/app:ada/1")
-        self.assertEqual([message["content"]["text"] for message in self.ask("read", "/App/chat", participant=ADA)["messages"]], ["need a hand?"])
+        self.assertEqual([words(message["content"]) for message in self.ask("read", "/App/chat", participant=ADA)["messages"]], ["need a hand?"])
 
 
 class PermissionTests(MomentsCase):
@@ -319,7 +320,7 @@ class ReadingTests(MomentsCase):
         self.assertEqual(self.texts(limit=2, since=4), (list("fg"), "6"))
         self.assertEqual(self.texts(limit=2, since=4, before="6"), (["e"], None))
         self.assertEqual(self.ask("read", limit=1), {"before": "app:g", "posts": [
-            {"name": "app:g", "participant": ADA, "content": {"text": "g"}, "time": 7, "state": "received"}]})
+            {"name": "app:g", "participant": ADA, "content": said("g"), "time": 7, "state": "received"}]})
         for wrong in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"since": "4"}, {"before": 2}, {"before": "none"}, {"before": "../chat"},
                       {"before": M + "/2"}, {"after": 3}):
             with self.subTest(wrong):
@@ -334,9 +335,9 @@ class ReadingTests(MomentsCase):
         self.ask("comment", post=P, content={"text": "two"})
         self.ask("like", post=P)
         self.assertEqual(self.ask("read", post="app:p1"), {
-            "post": {"name": "app:p1", "participant": ADA, "content": {"text": "hi"}, "time": 100, "state": "received"},
-            "comments": [{"name": "1", "participant": BOB, "content": {"text": "one"}, "time": 100, "state": "received"},
-                         {"name": "2", "participant": SELF, "content": {"text": "two"}, "time": 101, "state": "sending"}],
+            "post": {"name": "app:p1", "participant": ADA, "content": said("hi"), "time": 100, "state": "received"},
+            "comments": [{"name": "1", "participant": BOB, "content": said("one"), "time": 100, "state": "received"},
+                         {"name": "2", "participant": SELF, "content": said("two"), "time": 101, "state": "sending"}],
             "likes": [{"name": "app:bob", "participant": BOB, "time": 100, "state": "received"},
                       {"name": "like", "participant": SELF, "time": 101, "state": "sending"}], "before": None})
         self.assertEqual(self.named(limit=3), (["2"], ["app:bob", "like"], "app:bob"))
@@ -350,15 +351,15 @@ class ReadingTests(MomentsCase):
         moments, post = self.w.resolve(M), self.w.resolve(P)
 
         def fields(number, previous):
-            return {"participant": ADA, "content": {"text": str(number)}, "time": 100 + number, "state": "received", "previous": previous}
+            return {"participant": ADA, "content": said(str(number)), "time": 100 + number, "state": "received", "previous": previous}
 
         with mock.patch("os.fsync"), self.w._changing():
             self.store.change(moments.key, self.w.content(moments) | {"posts": 3001, "last": "app:n3000"})
             self.store.change(post.key, self.w.content(post) | {"comments": 3000, "last": "3000"})
             for number in range(1, 3001):
-                self.store.create(moments.key, f"app:n{number}", _post(fields(number, f"app:n{number - 1}" if number > 1 else "app:p1"), moments.id))
+                self.store.create(moments.key, f"app:n{number}", _post(fields(number, f"app:n{number - 1}" if number > 1 else "app:p1"), moments.id, []))
                 self.store.create(post.key, str(number), _comment_or_like(
-                    {"kind": COMMENT} | fields(number, str(number - 1) if number > 1 else None), moments.id, post.id))
+                    {"kind": COMMENT} | fields(number, str(number - 1) if number > 1 else None), moments.id, post.id, []))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every one")):

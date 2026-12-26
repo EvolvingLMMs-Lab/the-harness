@@ -93,6 +93,20 @@ class Chats:
             save(folder / "index.json", [*read(folder / "index.json", []), row])
         return row
 
+    # As the App has them (`app.attachments.Files`).
+
+    def keep(self, name: str, mime_type: str, data: bytes) -> dict:
+        return self.attach(name, data, mime_type)
+
+    def read(self, id: str) -> bytes | None:
+        """What an attachment of the main conversation holds; None if it is not there."""
+        folder = self._files(MAIN)
+        row = next((row for row in read(folder / "index.json", []) if row["id"] == id), None)
+        try:
+            return None if row is None else (folder / row["file"]).read_bytes()
+        except OSError:
+            return None
+
     def attachments(self, ids) -> list:
         """The rows of these attachments of the main conversation; a Problem names one that is not there."""
         rows = {row["id"]: row for row in read(self._files(MAIN) / "index.json", [])}

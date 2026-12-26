@@ -206,7 +206,7 @@ describe('Talk conversations', () => {
         assert.deepEqual(directRoute('astra'),{ chat:'main', reference:null })
         const target = { id:'astra', ...directRoute('astra',receipt) }
         const result = await dispatch({ say:(...args) => args },target,{ text:'hey', files:[{id:'file'}], client:'c', ...target.reference })
-        assert.deepEqual(result,['astra','dm-123','hey',{ files:['file'], client_id:'c', source_moment_id:'123' }])
+        assert.deepEqual(result,['astra','dm-123',[{ type:'text', text:'hey' },{ type:'resource_link', uri:'attachment:file', name:'file' }],{ client_id:'c', source_moment_id:'123' }])
     })
     it('never posts a private attachment, source or excerpt to a shared room', () => {
         const agent = { commonsAct:(...args) => args }

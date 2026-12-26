@@ -23,16 +23,20 @@ class Reply:
 
     calls: Sequence[Mapping[str, Any]] = ()
     text: str = ""
+    other: bool = False  # it gave something besides that is neither a call nor text, such as an image
 
 
 # `ask(context, on_begin=on_begin, call=call)` has the model execute once with the entries of a context (`context`) as its only input, and
 # gives the `Reply`. Before it asks the model it has the execution begin at `harness_agent.world.model`, as `Model.complete` does, and gives
 # `on_begin` what begins there; it reports there what was used. If the model must not execute it raises, without a call of `on_begin`.
+# `context` is a `fitting.Given`. Before anything of it is sent the `ask` says what the model takes and gives it what `context.for_model(takes)` gives; that can take
+# long, so it does that once the execution has begun.
+#
 # Until it has either called that or raised, the event that led to the wake waits, so it does nothing before that takes long, and takes no
 # lock that whoever has the event occur may hold.
 #
 # A model that is given what its calls return while it executes, as an external agent is, asks with `call`: `call({"path", "program",
-# "arguments"})` makes one call and gives the entry that is now in the context, with the `result` or why it `failed`. Any thread can use
+# "arguments"})` makes one call and gives the entry that is now in the context (`context.blocks_of`), of which each content is one that the model takes. Any thread can use
 # it, and there is one call at a time. Once the wake is to stop or is over it calls nothing, and says so in `failed`. Such an `ask` gives a
 # `Reply` without calls in the end. What it does by tools of its own it says with `call.did`, and before `on_begin` it can wait for its turn
 # after `call.waits` (`executions.Calling`).
@@ -67,7 +71,8 @@ class Wake:
     begun: bool = False  # the world let the model execute
     queued: bool = False  # it has to wait for its turn before that, or had to
     answered: bool = False
-    said: bool = False  # the model gave text that is no call
+    said: bool = False  # the model gave something that is no call
+    takes: Any = None  # what the model is given of what its calls return (`fitting.Takes`), once that is known
     stopping: str = ""  # why it is to stop (`AgentExecutions.stop`)
     over: bool = False  # nothing is called any more
     calling: threading.Lock = field(default_factory=threading.Lock, repr=False)  # held for one call
@@ -86,7 +91,9 @@ class Wake:
 
     def told(self) -> dict[str, Any]:
         """The result of the execution, which stays in its record."""
-        return {"tick": self.tick.number, "node": self.node, "ended": self.ended, "reason": self.reason, "calls": self.calls,
+        from harness_agent.agent.context import for_record
+
+        return {"tick": self.tick.number, "node": self.node, "ended": self.ended, "reason": self.reason, "calls": [for_record(one) for one in self.calls],
                 "changed": self.changed, "grown": self.grown, "due": self.due}
 
 
@@ -103,16 +110,3 @@ def given(value: Any) -> Any:
         return {name: given(item) for name, item in value.items()}
     return value
 
-
-def shown(value: Any) -> Any:
-    """A value of the world as a context can hold it: of bytes the text, or how many there are if they are none."""
-    if isinstance(value, bytes):
-        try:
-            return value.decode("utf-8")
-        except UnicodeDecodeError:
-            return f"[{len(value)} bytes]"
-    if isinstance(value, list):
-        return [shown(item) for item in value]
-    if isinstance(value, dict):
-        return {name: shown(item) for name, item in value.items()}
-    return value

@@ -288,6 +288,13 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     return session
 
 
+def background(_server):
+    """The contents that executions of a process before this one have left as files are removed when the host starts."""
+    from .content import Leftovers
+
+    return Leftovers()
+
+
 def complete_with_tool(chat, tools, **given) -> str:
     """One prompt to the ACP agent that `chat` names (an AgentChoice), in a session of its own that has `tools`
     ({name: function}) besides those of the agent. See conversation.complete_acp_with_tool, which takes the rest."""

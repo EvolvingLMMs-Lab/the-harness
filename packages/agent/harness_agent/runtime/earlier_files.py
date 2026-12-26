@@ -30,6 +30,7 @@ from typing import Any
 from harness_agent.app import NOT_SENT, SENT, participant_name
 from harness_agent.app.chat import MESSAGE, RECEIVED
 from harness_agent.app.exchange import event_key
+from harness_agent.world.blocks import text_of
 from harness_agent.memory.state import persona_text, read
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
@@ -137,7 +138,7 @@ def matched(said: list[dict[str, Any]], noted: list[dict[str, Any]]) -> list[int
 
 
 def _what(message: dict[str, Any]) -> tuple[bool, str]:
-    return message["sender"] == AGENT_ITSELF, message["content"]["text"]
+    return message["sender"] == AGENT_ITSELF, text_of(message["content"])
 
 
 @contextmanager

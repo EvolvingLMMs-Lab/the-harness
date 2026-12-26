@@ -4,33 +4,41 @@ the bridge between it and the tool is the real one."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 REPO = Path(__file__).resolve().parents[1]
-for _sub in ("src", "packages/agent", "packages/external-agents", "tests"):
+for _sub in ("src", "packages/agent", "packages/documents", "packages/external-agents", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
+import harness_documents
 import test_world_agent_tick
 from harness.sdk import chat_model
+from harness_agent.world import blocks
 from harness_agent.agent import context
 from harness_agent.agent.context import came_of
-from harness_agent.app import create_initial_objects, exchanged
+from harness_agent.app import create_initial_objects, exchanged, natives
 from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, REFUSE, WITHDRAW
 from harness_agent.app.terminal import BY_MODEL, CONNECT, workspace_name
 from harness_agent.runtime import world_ask
 from harness_agent.world import EXTERNAL_EVENT, Call
 from harness_agent.world.backends import WorkDirectory
-from harness_external_agents import conversation, tool_bridge
+from harness_documents import Extracted
+from harness_external_agents import content, conversation, tool_bridge
 from harness_external_agents.host import complete_with_tool
 from test_world_agent_tick import happens, leaf
+from test_world_contents import Store
 from test_world_objects import execute
 from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in, part
 
@@ -39,9 +47,11 @@ from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in, part
 # A step is {"write": [path, text]}, {"remove": path}, {"read": path}, {"tool": an update}, {"ask": [tool call, options]}, {"spawn": true} or {"calls": [...]}.
 AGENT = r'''
 import json, os, subprocess, sys, threading, time
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 here = os.path.dirname(os.path.abspath(__file__))
 plan = json.load(open(os.path.join(here, "plan.json"), encoding="utf-8"))
-writing, sessions, cancelled, answers = threading.Lock(), {}, {}, {}
+writing, sessions, cancelled, answers, linked = threading.Lock(), {}, {}, {}, []
 
 def log(kind, **what):
     # One file for each process: what two append at once to the same file overwrites each other on Windows.
@@ -60,7 +70,7 @@ class Tools:
         self.process = subprocess.Popen([server["command"], *server["args"]], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.lock, self.number, self.waiting = threading.Lock(), 0, {}
         threading.Thread(target=self.read, daemon=True).start()
-        self.ask("initialize", {"protocolVersion": "2025-11-25"})
+        self.ask("initialize", {"protocolVersion": plan.get("mcp", "2025-11-25")})
         self.offered = self.ask("tools/list", {})["tools"]
     def read(self):
         for line in self.process.stdout:
@@ -79,7 +89,17 @@ class Tools:
         return box[0]["result"]
     def call(self, sid, given):
         result = self.ask("tools/call", {"name": self.offered[0]["name"], "arguments": given})
-        log("result", session=sid, given=given, text=result["content"][0]["text"], error=result["isError"])
+        log("result", session=sid, given=given, text=result["content"][0].get("text"), error=result["isError"], content=result["content"], files=files_in(result["content"]))
+
+def files_in(blocks):
+    """What the files hold that links lead to, in base64."""
+    import base64, urllib.parse, urllib.request
+    found = {}
+    for one in blocks:
+        if one["type"] == "resource_link" and one["uri"].startswith("file://"):
+            with open(urllib.request.url2pathname(urllib.parse.urlparse(one["uri"]).path), "rb") as file:
+                found[one["uri"]] = base64.b64encode(file.read()).decode()
+    return found
 
 def asks(ident, method, params, seconds=20):
     answers[ident] = threading.Event()
@@ -98,6 +118,8 @@ def do(sid, tools, step):
     elif what == "tool":
         send({"method": "session/update", "params": {"sessionId": sid, "update": given}})
     elif what == "ask":
+        for one in given[0].get("locations", []):
+            one["path"] = linked[0] if one["path"] == "THERE" else one["path"]
         asks(1000 + len(answers), "session/request_permission", {"sessionId": sid, "toolCall": given[0], "options": given[1]})
     elif what == "spawn":
         log("spawned", child=subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]).pid)
@@ -106,7 +128,10 @@ def do(sid, tools, step):
             tools.call(sid, one)
 
 def prompt(ident, sid, blocks):
-    text = "\n".join(block["text"] for block in blocks)
+    text = "\n".join(block["text"] for block in blocks if block["type"] == "text")
+    files = files_in(blocks)
+    log("files", session=sid, files=files)
+    linked[:] = [url2pathname(urlparse(one).path) for one in files]
     does = next(what for key, what in plan.items() if isinstance(what, dict) and key in text.partition("What caused this wake")[2])
     tools = Tools(sessions[sid]["mcpServers"][0])
     log("tools", session=sid, offered=tools.offered)
@@ -120,6 +145,9 @@ def prompt(ident, sid, blocks):
     if then == "die":
         time.sleep(0.3)
         os._exit(3)
+    if then == "image":
+        send({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "mimeType": "image/png", "data": "AA=="}}}})
+        return send({"id": ident, "result": {"stopReason": "end_turn"}})
     if then == "ask":
         asks(901, "elicitation/create", {"sessionId": sid, "mode": "form", "message": "Tea or coffee?", "requestedSchema": {"type": "object", "properties": {}}})
     if then == "error":
@@ -153,7 +181,8 @@ for line in sys.stdin:
     method, params, ident = message.get("method"), message.get("params") or {}, message.get("id")
     log("received", method=method, params=params, result=message.get("result"), error=message.get("error"), cwd=os.getcwd())
     if method == "initialize":
-        send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}})
+        send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}, **plan.get("session", {})},
+              "promptCapabilities": plan.get("takes", {})}, "agentInfo": {"name": "stand-in", "version": plan.get("version", "0")}}})
     elif method == "session/new" and plan.get("new") == "fail":
         send({"id": ident, "error": {"code": -32603, "message": "no session today"}})
     elif method == "session/new":
@@ -311,6 +340,130 @@ def alive(pid):
         return kernel.WaitForSingleObject(handle, 0) != 0
     finally:
         kernel.CloseHandle(handle)
+
+
+PNG, PDF, VIDEO = b"\x89PNG\r\n\x1a\n" + bytes(range(256)), b"%PDF-1.7\n" + bytes(range(256)), b"\0\0\0\x18ftypmp42" + bytes(range(256))
+
+
+def coded(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+class ContentTests(ExternalCase):
+    """What an external agent is given of contents: as it declared, and as its adapter was looked up."""
+
+    def comes(self, *files, **plan):
+        """A message with these files has come and its wake is over. Gives what the agent was given in place of them."""
+        self.plays(**{"ada": {"calls": [[call("/App/probe", "ok", n=1)]]}} | plan)  # or nothing would wake it for the next one
+        reads = lambda source, mime_type, *, name, uri, **_: Extracted([blocks.text(f"read out of {name}"), {"type": "resource", "resource": {"uri": uri, "text": "its text"}}])
+        content = {"blocks": [blocks.of_bytes(data, name, "x:") for name, data in files]}
+        with mock.patch.object(harness_documents, "extract", reads):
+            self.tick_of(self.w.event_occurred("external event", exchanged("chat", "message", participant=ADA, content=content)))
+            self.settled()
+        prompt = self.came("received", "session/prompt")[-1]["params"]["prompt"]
+        first = next(number for number, one in enumerate(prompt) if "attachment-1 gives:" in one.get("text", ""))
+        return prompt[first:]
+
+    def open(self, go_on=None):
+        files = Store()
+        with mock.patch.object(test_world_agent_tick, "natives", lambda components: natives(components, files)):
+            super().open(go_on)
+
+    def test_what_it_declared_is_given_as_it_is(self):
+        took = {"image": True, "embeddedContext": True}
+        _, picture, _, note = self.comes(("cat.png", PNG), ("a.txt", b"tea"), takes=took)
+        self.assertEqual((picture["type"], base64.b64decode(picture["data"]), note["resource"]["text"]), ("image", PNG, "tea"))
+
+    def test_a_pdf_only_of_the_adapter_of_which_it_is_known(self):
+        took = {"image": True, "embeddedContext": True}
+        for version, agent, whole in (("0.115.1", CLAUDE, True), ("0.116.0", CLAUDE, False)):
+            with self.subTest(version):
+                given = self.comes(("plan.pdf", PDF), takes=took, version=version, agent=agent)
+                self.assertEqual(coded(PDF) in json.dumps(given), whole)
+                self.assertEqual(["its text" in json.dumps(given), "does not take" in json.dumps(given)], [not whole, False])
+        self.assertEqual(content.KNOWN["codex-acp"].blobs, frozenset())
+
+    def test_what_it_did_not_declare(self):
+        given = self.comes(("cat.png", PNG), ("a.txt", b"tea"), ("plan.pdf", PDF), ("song.mp3", b"ID3" + PNG[8:]))
+        self.assertEqual({one["type"] for one in given}, {"text", "resource_link"})
+        texts = [one["text"] for one in given if one["type"] == "text"]
+        self.assertIn('The content of "a.txt", /App/chat/test:ada/1/attachment-2:\ntea', texts)
+        self.assertIn("its text", texts)
+        self.assertEqual([one["name"] for one in given if one["type"] == "resource_link"], ["cat.png", "plan.pdf", "song.mp3"])
+        self.assertEqual(self.ended[-1].ended, "done")
+
+    def test_a_file_that_it_can_open(self):
+        for name in ("clip.mp4", "..\\..\\x.mp4", "CLAUDE.md.mp4"):
+            with self.subTest(name):
+                _, link, note, *_ = self.comes((name, VIDEO))
+                [row] = self.came("files")[-1:]
+                self.assertEqual(row["files"], {link["uri"]: coded(VIDEO)})
+                self.assertEqual((link["name"], link["uri"].rpartition("/")[2]), (name, "content-1.mp4"))
+                self.assertIn(f'"{name}", ', note["text"])
+                self.assertFalse(Path(url2pathname(urlparse(link["uri"]).path)).exists())  # once it is over
+
+    def test_a_document_is_given_as_text_and_as_a_file(self):
+        note, there, link, where = self.comes(("plan.docx", b"PK\3\4 document"))[1:]
+        self.assertEqual((note["text"], there["text"], self.came("files")[-1]["files"][link["uri"]]), ("read out of plan.docx", "its text", coded(b"PK\3\4 document")))
+        self.assertIn("in the file", where["text"])
+
+    def test_the_folder_is_told(self):
+        self.comes(("clip.mp4", VIDEO), session={"additionalDirectories": {}})
+        [opened] = self.came("received", "session/new")
+        [folder] = opened["params"]["additionalDirectories"]
+        [there] = self.came("files")[-1]["files"]
+        self.assertEqual(Path(url2pathname(urlparse(there).path)).parent, Path(folder))
+        self.assertFalse(Path(folder).exists())  # once it is over
+        self.comes(("clip.mp4", VIDEO))
+        self.assertNotIn("additionalDirectories", self.came("received", "session/new")[-1]["params"])
+
+    def test_what_only_reads_there_is_no_request(self):
+        """Although commands are not allowed, and so anything else is asked of a participant."""
+        options = [{"optionId": "yes", "name": "Yes", "kind": "allow_once"}, {"optionId": "no", "name": "No", "kind": "reject_once"}]
+        self.happens_to(T, WITHDRAW, program="execute")
+        for number, (kind, places, asked) in enumerate((("read", ["THERE"], False), ("edit", ["THERE"], True), ("read", [], True), ("read", ["THERE", str(self.user / "x")], True))):
+            with self.subTest(kind=kind, places=places):
+                before = len(self.requests())
+                tool = {"toolCallId": "t", "title": "x", "kind": kind, "locations": [{"path": one} for one in places]}
+                with mock.patch.object(conversation, "ANSWER_SECONDS", 0.2):
+                    self.comes(("clip.mp4", VIDEO), ada={"steps": [{"ask": [tool, options]}], "calls": [[call("/App/probe", "ok", n=number)]]})
+                self.assertEqual((self.answers()[-1]["optionId"], len(self.requests()) - before), ("no", 1) if asked else ("yes", 0))
+
+    def test_what_a_call_returns(self):
+        five = [blocks.text("one"), blocks.of_bytes(PNG, "a.png", "/p"), blocks.of_bytes(b"ID3" + PNG, "s.mp3", "/p"), blocks.link("https://example.org", "there"),
+                blocks.of_bytes(VIDEO, "a.mp4", "/p")]
+        with self.w._changing():
+            self.w._change(self.w.resolve("/a"), {"permissions": {"*": {"*": True}}, "content": five, "programs": {
+                "give": "def run(me, a):\n    return me.content()['content']"}})
+        for protocol in ("2025-11-25", "2024-11-05"):
+            with self.subTest(protocol):
+                self.plays(ada={"calls": [[call("/a", "give")]]}, mcp=protocol)
+                self.wake()
+                row = self.came("result")[-1]
+                given = row["content"]
+                self.assertEqual((given[0]["text"], base64.b64decode(given[1]["data"])), ("one", PNG))
+                shown = json.dumps(given)
+                self.assertEqual([part in shown for part in ("s.mp3", "https://example.org", "a.mp4", "does not take")], [True] * 4)
+                if protocol == "2025-11-25":
+                    self.assertEqual(sorted(row["files"].values()), sorted([coded(b"ID3" + PNG), coded(VIDEO)]))
+                    self.assertEqual([one["type"] for one in given], ["text", "image", "resource_link", "text", "resource_link", "resource_link", "text"])
+                else:
+                    self.assertEqual({one["type"] for one in given}, {"text", "image"})
+                self.assertEqual([one["type"] for one in context.blocks_of(self.ended[-1].calls[0])], [one["type"] for one in given])  # as it is in the context
+
+    def test_a_picture_is_something_it_gave(self):
+        self.comes(("a.txt", b"tea"), ada={"then": "image"})
+        self.assertTrue(self.ended[-1].said)
+
+    def test_what_is_left_when_the_process_ends_is_removed_by_the_next(self):
+        done = subprocess.run([sys.executable, "-c", "import os\nfrom harness_external_agents import content\nwith content.folder_of_one() as one:\n"
+                               "    (one / 'content-1.mp4').write_bytes(b'x')\n    print(one, flush=True)\n    os._exit(1)"],
+                              capture_output=True, text=True, env=os.environ | {"PYTHONPATH": os.pathsep.join(sys.path)})
+        left = Path(done.stdout.strip())
+        self.assertTrue((left / "content-1.mp4").exists())
+        with content.folder_of_one() as used:
+            content.clear_left()
+            self.assertEqual((left.exists(), used.exists()), (False, True))
 
 
 class SessionTests(ExternalCase):

@@ -23,6 +23,7 @@ from harness_agent.agent.records import Records, did
 from harness_agent.agent.tick import read_tree
 from harness_agent.app import exchanged
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, signals
+from said import words
 from test_world_agent_tick import ADA, FIRST, AgentCase, happens, judged, leaf
 from test_world_agent_wake import BOB, call, calls_in, cause_in, one_after_another
 from test_world_objects import execute
@@ -287,7 +288,7 @@ class ConversationTests(GrowthCase):
             self.world_clock.now += 3600
             counts.append((len(self.ended) - ended, len(self.stand_in.asked)))  # one request to act and one after it, for the answer
         self.assertEqual(counts, [(3, 4)] + [(1, 2)] * 5)
-        self.assertEqual([self.content(f"/App/chat/test:ada/{number}")["content"]["text"] for number in (11, 12)], ["6", "hello"])
+        self.assertEqual([words(self.content(f"/App/chat/test:ada/{number}")["content"]) for number in (11, 12)], ["6", "hello"])
 
 
 class SplitTests(GrowthCase):

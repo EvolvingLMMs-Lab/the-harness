@@ -22,10 +22,13 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
+from harness_agent.world import blocks
 from harness_agent.app import APP, SENT, exchanged, participant_name
+from harness_agent.app.attachments import STORED
 from harness_agent.app.exchange import created_for, event_key
 from harness_agent.app.moments import COMMENT, LIKE, NAME, POST, post_name
 from harness_agent.places.moments import MAX_COMMENT_TEXT_CHARS, MAX_MOMENT_TEXT_CHARS, MomentsStore
+from harness_agent.runtime import contents
 from harness_agent.runtime.world_outside import NotDone, Request
 from harness_agent.world import NoSuchObject
 
@@ -73,12 +76,12 @@ class Moments:
     # Out.
 
     def post(self, sender: Life, request: Request) -> tuple[str, dict[str, Any]]:
-        given = _fields(request.content, MAX_MOMENT_TEXT_CHARS, "media", "source_ref")
+        given = _fields(sender, request.content, MAX_MOMENT_TEXT_CHARS, "media", "source_ref")
         return self._written(sender, request, lambda author, name: self.store().publish(
             author, author_name=name, moment_id=request.id, **given))
 
     def comment(self, sender: Life, request: Request) -> tuple[str, dict[str, Any]]:
-        given = _fields(request.content, MAX_COMMENT_TEXT_CHARS, "reply_to_id")
+        given = _fields(sender, request.content, MAX_COMMENT_TEXT_CHARS, "reply_to_id")
         post = self._post_of(sender, request)
         return self._written(sender, request, lambda author, name: self.store().comment(
             author, post, author_name=name, comment_id=request.id, **given))
@@ -130,6 +133,12 @@ class Moments:
             self._enter(life, one)
 
     def _catch_up(self, life: Life) -> None:
+        if life.world is None or life._world_stopped:  # it catches up when it goes on
+            return
+        try:
+            contents.bring_into_blocks(life, NAME, partial(self._earlier_media, life))
+        except Exception as error:
+            life._world_warning(f"moments are as an earlier version kept them: {type(error).__name__}: {error}")
         self._one_by_one(life, self._lacking(life, [one for post in self.store().posts() for one in _all_of(post)]))
 
     def _one_by_one(self, life: Life, ones: list[One]) -> None:
@@ -146,7 +155,7 @@ class Moments:
             held, (kind, post, _) = _Held(life), one
             path = self._path(held, post)
             if kind == POST if path is None else not self._has(held, path, one):
-                life._world_event(self._event(path, one))
+                life._world_event(self._event(path, one, life))
 
     def _lacking(self, life: Life, ones: list[One]) -> list[One]:
         """Those of the last of these that a world does not have, the earliest first. A comment or a like brings its post along if that
@@ -169,14 +178,31 @@ class Moments:
                 lacking |= needed
         return [ones[number] for number in order if number in lacking]
 
-    def _event(self, path: str | None, new: One) -> dict[str, Any]:
+    def _earlier_media(self, life: Life, path: str, own: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """The pictures of a post that a world of an earlier version only knew to be there, as files of its store."""
+        name = path.removeprefix(f"{MOMENTS}/")
+        platform, _, id = name.partition(":")
+        if not own["content"].get("media") or "/" in name or unquote(platform) != self._platform or (post := self.store().get_moment(unquote(id))) is None:
+            return None
+        rows = [row for row in post.get("media") or () if row.get("media_file")]
+        return [{"id": one["uri"].removeprefix(STORED), "name": one["name"], "type": one["mimeType"], "size": one["size"]}
+                for one in contents.of_media(life, rows, self.store().read_media)]
+
+    def _event(self, path: str | None, new: One, life: Life | None = None) -> dict[str, Any]:
+        """The event for something new. Only with a `life` does it have what the content has besides words: a picture is put into the store of its App."""
         kind, post, one = new
+
+        def content_of(one: dict[str, Any]) -> dict[str, Any]:
+            others = [] if life is None else contents.of_media(life, one.get("media") or (), self.store().read_media)
+            content = blocks.content_of([*([blocks.text(one["text"])] if one["text"] else []), *others]) | {"created_at": one["created_at"]}
+            return content | {name: one[name] for name in ("source_ref", "reply_to_id") if one.get(name)}
+
         participant = self._participant(_by(*new))
         if kind == POST:
-            return exchanged(NAME, POST, participant=participant, content={"id": post["id"], "post": _content_of(post)}, id=post["id"])
+            return exchanged(NAME, POST, participant=participant, content={"id": post["id"], "post": content_of(post)}, id=post["id"])
         if kind == LIKE:
             return exchanged(NAME, LIKE, participant=participant, object=path)
-        return exchanged(NAME, COMMENT, participant=participant, content=_content_of(one) | {"id": one["id"]}, object=path, id=one["id"])
+        return exchanged(NAME, COMMENT, participant=participant, content=content_of(one) | {"id": one["id"]}, object=path, id=one["id"])
 
     def _path(self, held: _Held, post: dict[str, Any]) -> str | None:
         """Where a post of the platform is in a world; None if it is not there."""
@@ -239,19 +265,14 @@ def _all_of(post: dict[str, Any]) -> list[One]:
     return [(POST, post, None), *((COMMENT, post, one) for one in post["comments"]), *((LIKE, post, one) for one in post["likes"])]
 
 
-def _fields(content: dict[str, Any], longest: int, *others: str) -> dict[str, Any]:
-    """The content of a post or a comment, if the platform takes all of it as it is."""
+def _fields(sender: Life, content: dict[str, Any], longest: int, *others: str) -> dict[str, Any]:
+    """The content of a post or a comment as the platform takes it, if it takes all of it."""
+    media = contents.media_of(sender, content)
+    content = {name: value for name, value in content.items() if name != blocks.BLOCKS} | {"text": blocks.text_of(content)}
+    if media:
+        content["media"] = [*(content.get("media") or ()), *media]
     if unknown := set(content) - {"text", *others}:
         raise NotDone(f"moments does not take {', '.join(sorted(unknown))}, only text, {', '.join(others)}")
     if len(content["text"].strip()) > longest:
         raise NotDone(f"the text is longer than {longest} characters")
     return content
-
-
-def _content_of(one: dict[str, Any]) -> dict[str, Any]:
-    """What the world gets of a post or a comment. Of a picture that is only that it is there."""
-    content = {"text": one["text"], "created_at": one["created_at"]}
-    if media := one.get("media"):
-        content["media"] = [{name: value for name, value in row.items() if name in ("kind", "title", "mime")
-                             or name == "uri" and not value.lower().startswith("data:")} for row in media]
-    return content | {name: one[name] for name in ("source_ref", "reply_to_id") if one.get(name)}

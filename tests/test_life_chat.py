@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from said import words
 from test_life_exchange import ExchangeCase, on_host  # first: it finds the packages
 from test_life_world import until
 
@@ -77,7 +78,7 @@ class TalkCase(ExchangeCase):
         """The messages of a conversation or a group: who sent it, the text, the state."""
         path = f"/App/{name}"
         found = [self.content(life, f"{path}/{number}") for number in self.names(life, path)]
-        return [(one["sender"], one["content"]["text"], one["state"]) for one in found]
+        return [(one["sender"], words(one["content"]), one["state"]) for one in found]
 
     def groups(self):
         """The groups of connected platforms; that of this computer has one from the beginning."""
@@ -107,13 +108,15 @@ class MainConversationTests(TalkCase):
 
     def test_with_files(self):
         kept = self.ask("attach", name="shot.png", type="image/png", data="iVBORw==")
-        self.say("look", files=[kept["id"]], burst_id="b", burst_index=0)
+        picture, text = {"type": "resource_link", "uri": kept["uri"], "name": "shot.png"}, {"type": "text", "text": "look"}
+        self.ask("say", content=[picture, text], burst_id="b", burst_index=0)
         files = [{"id": kept["id"], "name": "shot.png", "type": kept["type"], "size": 4}]
         self.assertEqual(self.content(self.ada, f"/App/{PERSON}/1")["content"],
-                         {"text": "look", "burst_id": "b", "burst_index": 0, "files": files})
+                         {"blocks": [{"type": "resource_link", "uri": f"/App/{PERSON}/1/attachment-1", "name": "shot.png", "mimeType": "image/png", "size": 4}, text],
+                          "burst_id": "b", "burst_index": 0})
         self.assertEqual(self.ask("chat")["records"][0]["files"], files)
         with self.assertRaises(Problem):
-            self.say("look", files=["none"])
+            self.ask("say", content=[picture | {"uri": "attachment:none"}])
         with self.assertRaises(ValueError):
             self.say(" ")
         self.assertEqual(self.names(self.ada, f"/App/{PERSON}"), ["1"])
@@ -328,7 +331,7 @@ class ChangesTests(SlackShapeTests):
                 self.comes_in(chat, "at 4", f"{chat} m1")
                 self.changed(chat, f"{chat} m1", "edited", text="at 5", **{"from": "echo:U2"})  # at once
                 self.assertTrue(until(lambda: name.rpartition("/")[2] in self.names(self.ada, f"/App/{name.partition('/')[0]}")
-                                      and self.content(self.ada, path)["content"]["text"] == "at 5"))
+                                      and words(self.content(self.ada, path)["content"]) == "at 5"))
                 by = [one.path for one in self.records(self.ada) if any(change.how == "changed" and change.path == path for change in one.changed)]
                 self.assertEqual(by, [path])
                 self.changed(chat, f"{chat} m1", "reaction", reaction="👍", **{"from": "echo:U2"})

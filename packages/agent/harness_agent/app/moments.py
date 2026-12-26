@@ -14,6 +14,9 @@ the comment, None for a like. External events for moments: `POST`, with what the
 `participant` the one who did it; and `SENT` or `NOT_SENT` for what was sent out. The object of each is the post, the comment or
 the like. `SENT` can have the content `{"id": text}`, what the platform calls it, which the object keeps as its `id`.
 
+The content of a post or a comment is as that of a message (`chat`): named fields with `blocks`, and what is no text is an attachment, an object that the
+post or the comment contains. `IN_BLOCKS` is as in the chat.
+
 A post has the name its platform gave it, so one that comes in again is found by it. A comment or a like that comes in again is
 found by the `id` of the event.
 """
@@ -22,6 +25,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from harness_agent.world import blocks
+from harness_agent.app import attachments
 from harness_agent.app.chat import CONTENT, READ, READ_AT_MOST, RECEIVED, SENDING, _settle
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
@@ -49,15 +54,16 @@ def _moments(app: str) -> dict[str, Any]:
         read=(native("moments.read"), ANYONE), receive=(native("moments.receive"), only(app)))
 
 
-def _post(fields: dict[str, Any], moments: str) -> dict[str, Any]:
+def _post(fields: dict[str, Any], moments: str, given: list[dict[str, Any]]) -> dict[str, Any]:
     return fields | {"comments": 0, "last": None} | having(
+        **attachments.containing(given, only(moments)),
         read=(native("moments.read_one"), ANYONE), read_components=(native("moments.post.read_components"), ANYONE),
         comment=(native("moments.post.comment"), only(moments)), like=(native("moments.post.like"), only(moments)),
         receive=(native("moments.post.receive"), only(moments)), settle=(native("moments.settle"), only(moments)))
 
 
-def _comment_or_like(fields: dict[str, Any], moments: str, post: str) -> dict[str, Any]:
-    programs = {"read": (native("moments.read_one"), ANYONE), "settle": (native("moments.settle"), only(moments))}
+def _comment_or_like(fields: dict[str, Any], moments: str, post: str, given: list[dict[str, Any]]) -> dict[str, Any]:
+    programs = attachments.containing(given, only(post)) | {"read": (native("moments.read_one"), ANYONE), "settle": (native("moments.settle"), only(moments))}
     if fields["kind"] == LIKE:
         programs["send_again"] = (native("moments.like.send_again"), only(post))
     return fields | having(**programs)
@@ -68,10 +74,9 @@ def _comment_or_like(fields: dict[str, Any], moments: str, post: str) -> dict[st
 
 @takes(CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
-    """Send one post: `content`, which is named fields with the `text`. Gives the path of the post."""
-    content = _with_text(arguments["content"])
+    """Send one post: `content`. Gives the path of the post."""
     name = str(me.content()["posts"] + 1)
-    _create_post(me, name, {"participant": {"object": me.caller()["path"]}, "content": content, "state": SENDING})
+    content = _create_post(me, name, {"participant": {"object": me.caller()["path"]}, "content": attachments.embedded(me, arguments["content"]), "state": SENDING})
     me.send(exchanged(NAME, POST, content=content, object=me.path(name)))
     return me.path(name)
 
@@ -80,7 +85,7 @@ def _send(me: Any, arguments: dict[str, Any]) -> str:
 def _comment(me: Any, arguments: dict[str, Any]) -> str:
     """Send one comment on a `post`, given by its name or path: `content`, as of a post. Gives the path of the comment."""
     return me.call(_post_at(me, arguments["post"]), "comment",
-                   {"content": arguments["content"], "participant": {"object": me.caller()["path"]}})
+                   {"content": attachments.embedded(me, arguments["content"]), "participant": {"object": me.caller()["path"]}})
 
 
 @takes(ONE_POST)
@@ -105,18 +110,22 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     """Take what an external event brought. Gives its kind and the post, the comment or the like."""
-    kind, participant, content = value["kind"], value["participant"], value["content"]
+    kind, participant, content, created = value["kind"], value["participant"], value["content"], []
+    if kind == attachments.IN_BLOCKS:
+        return attachments.all_as_now(me, value)
     if kind == POST:
         participant_name(participant)  # it is one
-        name, post = post_name(participant["platform"], content["id"]), _with_text(content["post"])
+        name, post = post_name(participant["platform"], content["id"]), blocks.content_of(content["post"])
         if me.path(name) is None:
             _create_post(me, name, {"participant": participant, "content": post, "state": RECEIVED})
         elif me.call(name, "read")["participant"] != participant:
             raise ValueError(f"the post {name!r} is of another participant")
         path = me.path(name)
+        created = attachments.there(me, path)
     elif kind in (COMMENT, LIKE):
         path = me.call(_post_at(me, value["object"]), "receive",
                        {"kind": kind, "participant": participant, "content": content, "event": event_key(value)})
+        created = attachments.there(me, path)
     elif kind in (SENT, NOT_SENT):
         path = me.path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
@@ -125,13 +134,17 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         me.call(path, "settle", {"state": kind, "reason": said.get("reason"), "id": said.get("id")})
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to moments")
-    return {"kind": kind, "object": path}
+    return attachments.happened(kind, path, created)
 
 
-def _create_post(me: Any, name: str, fields: dict[str, Any]) -> None:
+def _create_post(me: Any, name: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """Create a post. Gives the content it has."""
     own = me.content()
+    content, given = attachments.laid_out(fields["content"], f"{me.path()}/{name}")
     me.change(own | {"posts": own["posts"] + 1, "last": name})
-    me.create(name, _post(fields | {"time": me.time(), "previous": own["last"]}, me.id()))
+    me.create(name, _post(fields | {"content": content, "time": me.time(), "previous": own["last"]}, me.id(), given))
+    attachments.create_in(me, name, given)
+    return content
 
 
 def _post_at(me: Any, post: Any) -> str:
@@ -140,12 +153,6 @@ def _post_at(me: Any, post: Any) -> str:
     if path is None or path.rpartition("/")[0] != me.path():
         raise ValueError(f"there is no post {post!r}")
     return path
-
-
-def _with_text(content: Any) -> dict[str, Any]:
-    if not isinstance(content, dict) or not isinstance(content.get("text"), str):
-        raise ValueError("the content of a post or a comment is named fields, one of them its text")
-    return content
 
 
 # Programs of a post.
@@ -157,14 +164,14 @@ def _receive_in_post(me: Any, arguments: dict[str, Any]) -> str:
     if known := created_for(me.content(), event):
         return me.path(known)
     if arguments["kind"] == COMMENT:
-        name = _create_comment(me, arguments, RECEIVED)
+        name, _ = _create_comment(me, arguments, RECEIVED)
     else:
         _create_in_post(me, name, {"kind": LIKE, "participant": arguments["participant"], "state": RECEIVED}, event)
     return me.path(name)
 
 
 def _comment_on_post(me: Any, arguments: dict[str, Any]) -> str:
-    return _send_from_post(me, COMMENT, _create_comment(me, arguments, SENDING), arguments["content"])
+    return _send_from_post(me, COMMENT, *_create_comment(me, arguments, SENDING))
 
 
 def _like_post(me: Any, arguments: dict[str, Any]) -> str:
@@ -182,19 +189,26 @@ def _send_from_post(me: Any, kind: str, name: str, content: dict[str, Any] | Non
     return path
 
 
-def _create_comment(me: Any, given: dict[str, Any], state: str) -> str:
-    content = _with_text(given["content"])
+def _create_comment(me: Any, given: dict[str, Any], state: str) -> tuple[str, dict[str, Any]]:
+    """Create a comment. Gives its name and the content it has."""
+    content = blocks.content_of(given["content"])
     number = me.content()["comments"] + 1
     me.change(me.content() | {"comments": number})
-    _create_in_post(me, str(number), {"kind": COMMENT, "participant": given["participant"], "content": content, "state": state},
-                    given.get("event"))
-    return str(number)
+    return str(number), _create_in_post(me, str(number), {"kind": COMMENT, "participant": given["participant"], "content": content, "state": state},
+                                        given.get("event"))
 
 
-def _create_in_post(me: Any, name: str, fields: dict[str, Any], event: str | None = None) -> None:
+def _create_in_post(me: Any, name: str, fields: dict[str, Any], event: str | None = None) -> dict[str, Any] | None:
+    """Create a comment or a like. Gives the content it has, None for a like."""
     own = me.content()
     me.change(remembering(own | {"last": name}, event, name))
-    me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(".."), me.id()))
+    given: list[dict[str, Any]] = []
+    if "content" in fields:
+        content, given = attachments.laid_out(fields["content"], f"{me.path()}/{name}")
+        fields = fields | {"content": content}
+    me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(".."), me.id(), given))
+    attachments.create_in(me, name, given)
+    return fields.get("content")
 
 
 @takes(optional=BACK)
@@ -245,7 +259,9 @@ def _read_one(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
             if name in ("kind", "participant", "content", "time", "state", "reason", "previous")}
 
 
-def _settle_and_name(me: Any, arguments: dict[str, Any]) -> None:
+def _settle_and_name(me: Any, arguments: dict[str, Any]) -> Any:
+    if attachments.IN_BLOCKS in arguments:
+        return _settle(me, arguments)
     _settle(me, arguments)
     if (id := arguments["id"]) is not None:
         me.change(me.content() | {"id": id})

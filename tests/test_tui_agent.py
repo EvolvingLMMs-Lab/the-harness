@@ -130,6 +130,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         conversation.send("hi")
         self.assertTrue(until(lambda: client.get("memory")["records"]))
+        self.settled(self.ada)  # a node grows when the wake is over, after there is a record of it
         shown = {}
 
         async def browse(title, rows, **_):
@@ -311,6 +312,23 @@ class AgentChatTests(unittest.TestCase):
         self.assertEqual(life_view.lines({"event": "user", "text": "check these", "files": [
             {"id": "a1", "name": "spec.md", "type": "text/markdown"}, {"id": "a2", "name": "shot.png", "type": "image/png"}]}),
             [("› check these  [file: spec.md] [image: shot.png]", "bold")])
+
+    def test_what_is_said_is_content_blocks_in_their_order(self):
+        posted = []
+
+        class Host:
+            def post(self, path, body):
+                posted.append(body)
+                return {"id": "f1", "uri": "attachment:f1", "name": body["name"]} if path.endswith("/attach") else {}
+
+        conversation = life_view.AgentChat(Host(), {"id": "default", "name": "default"})
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "notes.txt").write_text("hello", encoding="utf-8")
+        file = {"type": "resource_link", "uri": "attachment:f1", "name": "notes.txt"}
+        conversation.send("read this", [str(folder / "notes.txt")])
+        self.assertEqual(posted[-1]["content"], [{"type": "text", "text": "read this"}, file])
+        conversation.send("", [str(folder / "notes.txt")])
+        self.assertEqual(posted[-1]["content"], [file])
 
 
 class CoreCommandTests(unittest.TestCase):

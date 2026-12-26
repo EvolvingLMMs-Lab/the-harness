@@ -189,7 +189,7 @@ class Model:
                  **options: Any) -> Any:
         """The reply of `chat` to `messages`, its `complete(system, messages, **options)`: the only way to have it
         execute. SpendingLimit when an execution is not let begin or is stopped for the quota. `on_begin(execution)`
-        is given each execution, one for every request that is sent."""
+        is given each execution, one for every request that is sent. `messages` can be a function that gives them, which is called once the execution has begun."""
         takes = _parameters(chat.complete)
         cancellation = options.get("cancellation")
         if cancellation is None and takes("cancellation"):
@@ -222,7 +222,7 @@ class Model:
         if takes("request"):
             options["request"] = request
         try:
-            reply = chat.complete(system, messages, **options)
+            reply = chat.complete(system, messages() if callable(messages) else messages, **options)
         except BaseException as error:
             if not execution.finished:
                 self._take(execution, _of_failure(error), True)

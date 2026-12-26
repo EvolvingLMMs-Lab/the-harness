@@ -1,0 +1,5 @@
+[package]
+name = "documents"
+version = "0.1.0"
+summary = "The text of documents: PDF, Word, PowerPoint, spreadsheets, HTML, mail, EPUB, RTF, and text in other encodings"
+harness = ">=0.93.0,<2"

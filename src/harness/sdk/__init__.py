@@ -36,7 +36,7 @@ version. Its names, by what they are for:
     Paths          ROOT, CHECKOUT_ROOT, home, active_packages, import_roots, python_path, third_party, find,
                    atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O),
                    user_env, hydrate_user_env, refresh_user_path (login-shell/registry PATH SSOT)
-    Packages       load_package_manifest, library_places, scrub_library_value, library_package_name,
+    Packages       Packages, load_package_manifest, library_places, scrub_library_value, library_package_name,
                    send_library
     Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations),
                    SpaceEnvironment (a space reached as an environment: connect, local, for_worker),
@@ -219,6 +219,7 @@ _NAMES = {
     # Services.
     "ensure": "harness.services.broker:ensure",
     "ensure_package": "harness.packages:ensure",
+    "Packages": "harness.packages:Packages",
     "StdioServer": "harness.services.mcp_stdio:StdioServer",
     "McpClient": "harness.services.mcp:McpClient",
     "McpError": "harness.services.mcp:McpError",

@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from harness_agent.world import blocks
 from harness_agent.agent import adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
@@ -23,6 +24,7 @@ from harness_agent.app.component import NOBODY, InitialAgent, having, native, on
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
+from harness_agent.world.backends import held_by
 from harness_agent.world.programs import shortened
 
 START = "start"
@@ -144,6 +146,14 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
 
     Without a `result` nothing is over: a wake is about to begin, and what the node read for its context of what came goes into the record."""
     number = only_in(me, me.id(), TICK, WAKE)
+    if "read" in arguments:  # what a program read out of contents that came: the beginning of each goes to where the record has that content
+        came = me.call(arguments["record"], "read").get("came", [])
+        for one in came:
+            one["content"] = blocks.replaced(one.get("content", []), lambda block: [block, *(
+                [{"type": "resource", "resource": {"uri": block["uri"], "mimeType": "text/plain", "text": arguments["read"][block["uri"]]}}]
+                if block["type"] == "resource_link" and arguments["read"].get(block["uri"]) else [])])
+        me.call(arguments["record"], "complete", {"came": shortened(came)})
+        return None
     if "result" not in arguments:
         if came := me.content().get(TICKS, {}).get(str(number), {}).get("came"):
             me.call(arguments["record"], "complete", {"came": shortened(came)})
@@ -228,14 +238,18 @@ def _gain(me: Any, program: str) -> None:
 
 
 @takes({"name": "of the object, which is at the top level then"},
-       {"content": "named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
+       {"object": "the path of an object, in place of `content`: what is created is a file in the work directory that holds what the program `read` of that object gives, such as "
+                  "an attachment of a message",
+        "content": "named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
                    "defines `run(me, arguments)`, and `parameters` says what they take. `permissions` says who may call them, "
                    '`{program: {id of an object, "." for the object itself, or "*" for all others: true or false}}`; without it every object may call all of them'})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create an object. Gives its path."""
     if unknown := set(arguments) - set(_create.parameters):
         raise ValueError(f"an object is not created with {', '.join(sorted(unknown))}")
-    me.create_at_top_level(arguments["name"], arguments.get("content"))
+    if "object" in arguments and "content" in arguments:
+        raise ValueError("what an object is to hold is given as `content` or as `object`, not as both")
+    me.create_at_top_level(arguments["name"], held_by(me, arguments["object"]) if "object" in arguments else arguments.get("content"))
     return me.path(f"/{arguments['name']}")
 
 

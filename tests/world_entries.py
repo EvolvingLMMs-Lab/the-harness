@@ -37,7 +37,7 @@ class StandIn:
 
     def texts(self, records=True):
         """What the nodes wrote for each wake whose first context this was, as one text; or without the records, which have what was there earlier."""
-        return ["\n".join(entry["text"] for entry in context if records or not entry["text"].startswith("The memory contains ")) for context in self.asked if all(entry["from"] == "node" for entry in context)]
+        return ["\n".join(entry["text"] for entry in context if "text" in entry and (records or not entry["text"].startswith("The memory contains "))) for context in self.asked if all(entry["from"] == "node" for entry in context)]
 
 
 def asked(path, program, **arguments):
