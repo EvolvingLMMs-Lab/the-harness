@@ -36,7 +36,7 @@ def fill(server):
         messages = [{"sender": person if n % 2 else {"object": "/Agent"}, "content": {"text": SAID[n % len(SAID)]}, "time": now - (count - n) * 60,
                      "state": "received" if n % 2 else "sent"} for n in range(count)]
         for first in range(0, count, 100):
-            lives.life(name).world_event(exchanged("chat", "kept", content={"participant": person, "messages": messages[first:first + 100]}), wait=60)
+            lives.life(name).world_event(exchanged("chat", "kept", content={"conversations": [{"participant": person, "messages": messages[first:first + 100]}]}), wait=60)
     soon = (time.time() // 1800 + 1) * 1800
     for account, text, after in (("@user", SAID[0], 0), ("j", SAID[1], 1), ("solid", LONG * 2, 2), ("@user", "J", 26)):
         lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600})
