@@ -35,14 +35,19 @@ from harness_agent.app.connected import message_called
 from harness_agent.memory.state import read
 from harness_agent.places import channels
 from harness_agent.runtime.world_outside import EVERY
+from harness_dingtalk import space as dingtalk
 from harness_dingtalk.space import DingTalkSpace
 from harness_discord import space as discord
+from harness_email import space as email
 from harness_email.mailbox import Mailbox
 from harness_email.space import EmailSpace
 from harness_feishu import space as feishu
 from harness_github import space as github
+from harness_matrix import space as matrix
 from harness_matrix.space import MatrixChannel
+from harness_qq import space as qq
 from harness_qq.space import QQSpace
+from harness_slack import space as slack
 from harness_slack.space import SlackChannel
 from harness_telegram import space as telegram
 from harness_watch import feed
@@ -498,6 +503,18 @@ class WatchTests(PlatformCase):
 
 
 class DeclaredTests(unittest.TestCase):
+    def test_what_can_be_done_there_is_a_program_of_what_it_is_done_with(self):
+        """By the vocabularies that the spaces have: what is for the login, for a frontend, or for sending a message is no program of its own."""
+        kinds = channels.kinds()[0]
+        spaces = {"slack": slack, "telegram": telegram, "discord": discord, "feishu": feishu, "qq": qq, "dingtalk": dingtalk, "matrix": matrix, "email": email}
+        found = {kind: {of: sorted(programs) for of, programs in channels.for_the_world(kinds[kind], space.VOCABULARY)["programs"].items()} for kind, space in spaces.items()}
+        found["github"] = {of: sorted(programs) for of, programs in channels.for_the_world(kinds["github"], github.build_vocabulary())["programs"].items()}
+        self.assertEqual(found, {
+            "slack": {"chat": ["read_history"], "message": ["react"]}, "telegram": {}, "discord": {"message": ["react"]}, "qq": {}, "dingtalk": {}, "matrix": {},
+            "feishu": {"chat": ["send_card", "stream_start"], "message": ["react", "reply_card", "unreact"], "card": ["stream_finish", "stream_update"]},
+            "email": {"": ["create_draft", "list_folders", "send_email"], "folder": ["search_mailbox"], "message": ["mark_read", "move_folder", "read_message"]},
+            "github": {"repository": ["file", "search", "tree"], "thread": ["comment", "mark_read", "read", "reply"]}})
+
     def test_strangers_are_asked_about_at_first_on_every_platform(self):
         """As it was before there were objects of the App for them: whoever writes first waits for a participant. On those with lists, only those come in who are on them, or ask."""
         kinds, problems = channels.kinds()
