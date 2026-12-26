@@ -25,7 +25,7 @@ from harness_agent.app.consent import RENEWED
 from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
 from harness_agent.world.backends import held_by
-from harness_agent.world.programs import shortened
+from harness_agent.world.programs import shortened, sizes_for_bytes
 
 START = "start"
 RENEW = "renew"
@@ -101,7 +101,7 @@ def _tick(me: Any, arguments: dict[str, Any]) -> int:
                 me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
             elif one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
                 _gain(me, CREATE)
-        event = next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None)
+        event = sizes_for_bytes(next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None))
         received = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
         # By these it is found what of it a wake in progress brought about (`executions`). There is a context of each until it ends.
         created = [one["value"]["object"]["path"] for one in events if one["event"] == SIGNAL and one["value"].get("created")]
