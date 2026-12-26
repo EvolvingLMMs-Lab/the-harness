@@ -1761,7 +1761,11 @@ class TaskHandler(Handler):
             row = next((item for item in app.models() if item["id"] == body.get("id")), None)
             migrated = None
             try:
-                found = onboarding.offered(app.directory, row["provider"], row["model"]) if row else None
+                if row:
+                    offered_kwargs = {"base_url": row["base_url"]} if row.get("base_url") else {}
+                    found = onboarding.offered(app.directory, row["provider"], row["model"], **offered_kwargs)
+                else:
+                    found = None
             except Exception:  # noqa: BLE001 - the entry stays as it is
                 found = None
             if found and row:
@@ -1852,8 +1856,27 @@ class TaskHandler(Handler):
         app = self.server.app
         app.credentials.load()
         refresh = (query.get("refresh") or [""])[0] in ("1", "true", "yes")
+        raw_base = (query.get("base_url") or [""])[0].strip().rstrip("/") or None
+        base_url = None
+        if raw_base:
+            saved_bases = {
+                str(item.get("base_url") or "").strip().rstrip("/")
+                for item in app.models()
+                if item.get("provider") == identifier and item.get("base_url")
+            }
+            try:
+                chosen_cfg = providers.load(app.directory)
+                if chosen_cfg.get("provider") == identifier and chosen_cfg.get("base_url"):
+                    saved_bases.add(str(chosen_cfg["base_url"]).strip().rstrip("/"))
+            except (ValueError, OSError):
+                pass
+            if raw_base not in saved_bases:
+                raise ValueError("base_url must match a saved model endpoint")
+            base_url = raw_base
+        offered_kwargs = {"base_url": base_url} if base_url else {}
         self._json(onboarding.offered(app.directory, identifier,
-                                      (query.get("model") or [""])[0] or None, refresh=refresh))
+                                      (query.get("model") or [""])[0] or None,
+                                      refresh=refresh, **offered_kwargs))
 
     def post_app_models_catalog(self, body):
         """List models offered by `provider`, optionally using transient `base_url` / `key`
@@ -1870,6 +1893,7 @@ class TaskHandler(Handler):
             app.directory, identifier, model,
             base_url=str(body.get("base_url") or "").strip() or None,
             key=str(body.get("key") or "").strip() or None,
+            cache=False,
         ))
 
     def post_app_model(self, body):
