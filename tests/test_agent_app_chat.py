@@ -8,6 +8,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
@@ -16,7 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
-from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, READ_AT_MOST, _message
+from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from said import said, words
 from test_agent_app import AppCase
@@ -121,64 +122,6 @@ class ChangedTests(ChatCase):
                 (ADA, "/App/chat/mail:ada", {"change": "withdrawn"}), (ADA, "/caller", {"change": "withdrawn"})):
             with self.subTest(content, participant=participant, object=object):
                 self.refused(exchanged("chat", CHANGED, participant=participant, object=object, content=content))
-
-
-class TakenForAGroupTests(ChatCase):
-    """A private conversation that an earlier App had in the group chat, as a group with one other in it."""
-
-    ADA = {"platform": "slack", "account": "U2"}
-    GROUP, OLD, NEW = {"platform": "slack", "group": "dm:U2"}, "/App/group_chat/slack:dm%3AU2", "/App/chat/slack:U2"
-
-    def handed(self, number, chat="dm:U2"):
-        return {"text": f"n{number}", "entry": {"type": "slack.message", "data": {"chat": chat, "message": f"m{number}"}}}
-
-    def old(self, *numbers):
-        for number in numbers:
-            self.w.event_occurred(CLOCK_EVENT, self.w.time() + 1)
-            self.external("group_chat", MESSAGE, participant=self.ADA, content={"group": self.GROUP, "message": self.handed(number)}, id=f"m{number}")
-
-    def new(self, number):
-        self.w.event_occurred(CLOCK_EVENT, self.w.time() + 1)
-        self.external("chat", MESSAGE, participant=self.ADA, content=self.handed(number), id=f"m{number}")
-
-    def there(self):
-        return [words(message["content"]) for message in self.ask("read", participant=self.ADA, limit=READ_AT_MOST)["messages"]]
-
-    def test_the_next_message_brings_what_was_said_before(self):
-        self.begin()
-        self.old(1, 2)
-        answer = self.ask("send", "/App/group_chat", group=self.GROUP, content={"text": "yes", "about": 7})
-        self.old(3)
-        self.new(4)
-        self.assertEqual(self.there(), ["n4"])  # one of them is being sent, and what becomes of it is told to the group
-        self.external("group_chat", SENT, object=answer)
-        before, still = self.last(), self.content(self.OLD)
-        self.new(5)
-        self.assertEqual(self.there(), ["n1", "n2", "yes", "n3", "n4", "n5"])
-        self.assertEqual({one.path for one in self.w.executions(before, program="read")} & {self.OLD}, {self.OLD})
-        self.assertEqual({change.path.rpartition("/")[0] for one in self.w.executions(before) for change in one.changed if change.how == "created"}, {self.NEW})
-        read = self.ask("read", participant=self.ADA)["messages"]
-        self.assertEqual([message["sender"] for message in read], [self.ADA, self.ADA, {"object": "/caller"}, *[self.ADA] * 3])
-        self.assertEqual([message["state"] for message in read], ["received", "received", "sent", *["received"] * 3])
-        self.assertEqual(self.content(self.OLD), still)
-        self.open()  # the world is opened again
-        for number in (6, 6, 2, 5):  # and the platform repeats what it had handed over
-            self.new(number)
-        self.assertEqual(self.there(), ["n1", "n2", "yes", "n3", "n4", "n5", "n6"])
-
-    def test_more_than_are_read_at_once(self):
-        self.begin()
-        self.old(*range(READ_AT_MOST + 5))
-        self.new(500)
-        self.assertEqual((len(self.names(self.NEW)), self.there()[-2:]), (READ_AT_MOST + 6, [f"n{READ_AT_MOST + 4}", "n500"]))
-        self.assertEqual(words(self.content(f"{self.NEW}/1")["content"]), "n0")
-
-    def test_another_group_is_not_touched(self):
-        self.begin()
-        self.old(1)
-        self.external("chat", MESSAGE, participant={"platform": "mail", "account": "U2"}, content=self.handed(4))
-        self.external("chat", MESSAGE, participant=self.ADA, content=self.handed(5, "dm:other"))
-        self.assertEqual((self.names("/App/chat/mail:U2"), self.there()), (["1"], ["n5"]))
 
 
 class ReceivingTests(ChatCase):
@@ -474,11 +417,12 @@ class ReadingTests(ChatCase):
         self.begin()
         self.comes(ADA, "1")
         conversation, chat = self.w.resolve("/App/chat/mail:ada"), self.w.resolve("/App/chat").id
+        inside = SimpleNamespace(id=lambda path=".": chat if path == ".." else conversation.id)
         with mock.patch("os.fsync"), self.w._changing():
             self.store.change(conversation.key, self.w.content(conversation) | {"messages": 5000})
             for number in range(2, 5001):
                 self.store.create(conversation.key, str(number), _message(
-                    {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, chat, conversation.id, []))
+                    inside, {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, []))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):

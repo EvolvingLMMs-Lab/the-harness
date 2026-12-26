@@ -1,29 +1,13 @@
 """A QQ account as an Agent Space Protocol space, over OneBot 11.
 
-The account's chats are the space's state: the groups the owner let it into and the private
-chats of the owner and of the people paired with it. A OneBot 11 implementation (NapCat,
+The account's chats are the space's state. A OneBot 11 implementation (NapCat,
 LLOneBot, Lagrange...) logs in to QQ and serves a forward WebSocket; this space is its client.
 It is a space of its own, written on the SDK's space skeleton, not a worker behind the
 translation layer.
 
-What the agent plan asks of a channel, here:
-
-  identity     The account belongs to one identity of the agent (`identity` in its
-               configuration), chosen with the policies before the QR code is scanned.
-  groups       The account enters no group by default. The owner lets it into one
-               (`qq.enter_group`), with `mention` (it is woken when named) or `all`. A message
-               of a group it is not in is not recorded.
-  owner        The owner's QQ is bound with a one-time code: `qq.owner_code` gives it, the
-               owner sends it to the account in a private message.
-  strangers    With the private-chat policy `pairing` (the default), a stranger's private
-               message is answered with a pairing code, valid for an hour; the request is an
-               event, `qq.pairing_requested`, and the stranger's messages are not kept while
-               it waits. The owner approves it with `qq.pair`, revokes it with `qq.unpair`.
-               `allowlist`: only paired people; `open`: everyone; `off`: nobody.
-  named        A message names the account when it @-mentions it or replies to a message the
-               account sent. Such a message, a private message to it, and any message of a
-               group entered with `all`, is `addressed` (the event's data says so): the agent's
-               reaction "named or addressed: wake it" reads that.
+Every message that reaches the account is handed on, whoever sent it and in whatever group. Whose messages come in, and who is written to, is
+decided by the agent's App, which has the object of this account. A message is `named` when it @-mentions the account or answers a message
+that it sent, and `addressed` when it is that or a private one.
 
 Outcomes of sending (`qq.send`, `qq.reply`): OneBot's receipt `ok` is done (with the message
 ID), `async` (accepted, not confirmed) is unknown with what is known, `failed` is failed with
@@ -39,10 +23,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import os
 import secrets
-import time
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -50,23 +34,19 @@ from typing import Any
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.transport import connect
 from agent_space.util import now
+from harness.sdk import space_media as media
 
 RECEIPT_SECONDS = 20.0
-PAIRING_SECONDS = 3600
-OWNER_CODE_SECONDS = 600
 RECENT = 30
-DM_POLICIES = ("pairing", "allowlist", "open", "off")
-GROUP_MODES = ("mention", "all")
+FILES = {"image": ("image.jpg", "image/jpeg"), "record": ("voice.amr", "audio/amr"), "video": ("video.mp4", "video/mp4"), "file": ("file", "application/octet-stream")}
 
-TEXT = {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4500}},
-        "required": ["text"], "additionalProperties": False}
+TEXT = media.message(4500)
 
 VOCABULARY = {
     "namespaces": {"qq": {"version": "0.1.0", "line": "A QQ account: its groups and private chats (OneBot 11)"}},
     "types": {
         "qq.account": {"line": "The QQ account the agent speaks as: its number, nickname and whether it is online."},
-        "qq.chat": {"line": "A group the account was let into, or a private chat: `kind` group or private, `mode` "
-                            "mention or all for a group."},
+        "qq.chat": {"line": "A group or a private chat in which the account got or sent a message: `kind` group or private."},
         "qq.message": {"line": "A message in a chat: `from`, `name`, `text`, `addressed` (it names the account, or "
                                "is meant for it), `reply_to`."},
     },
@@ -81,89 +61,31 @@ VOCABULARY = {
                     "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
                     "reasons": ["qq.offline", "qq.unknown_chat", "onebot.failed", "onebot.async", "onebot.timeout",
                                 "onebot.closed"]},
-        "qq.owner_code": {"line": "A one-time code that binds the owner's QQ: the owner sends it to the account in "
-                                  "a private message within ten minutes.", "effect": "change",
-                          "default": {"end": "done"}, "stale": "allow"},
-        "qq.pair": {"line": "Approve a stranger's pairing request by its code.",
-                    "params": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
-                    "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
-        "qq.unpair": {"line": "Revoke a person's pairing.",
-                      "params": {"type": "object", "properties": {"user": {"type": "string"}}, "required": ["user"]},
-                      "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
-        "qq.groups": {"line": "The groups the account is in, entered or not.", "effect": "read",
+        "qq.groups": {"line": "The groups the account is in.", "effect": "read",
                       "default": {"end": "done"}, "stale": "allow"},
-        "qq.enter_group": {"line": "Let the account into a group: mode mention (woken when named) or all.",
-                           "params": {"type": "object", "properties": {"group": {"type": "string"},
-                                                                     "mode": {"enum": list(GROUP_MODES)}},
-                                      "required": ["group"]},
-                           "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
-        "qq.leave_group": {"line": "Take the account out of a group (it stays a member on QQ).",
-                           "params": {"type": "object", "properties": {"group": {"type": "string"}},
-                                      "required": ["group"]},
-                           "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
     },
     "events": {
         "qq.message": {"line": "A message arrived in a chat the account is in (not its own).", "perceived": "all"},
         "qq.sent": {"line": "The account sent a message.", "perceived": "all"},
-        "qq.pairing_requested": {"line": "A stranger asked to talk to the account: `user`, `code`, `expires`.",
-                                 "perceived": "all"},
-        "qq.paired": {"line": "A person was paired, or unpaired.", "perceived": "all"},
-        "qq.owner_bound": {"line": "The owner's QQ was bound.", "perceived": "all"},
         "qq.online": {"line": "The account is online, or went offline (`online`).", "perceived": "all"},
     },
     "forms": {"text": {"media": "text/plain", "line": "The recent messages, one per line."}},
     "pages": {"qq": {"line": "How to talk in QQ",
-                     "text": "Reply to the message that named you with qq.reply(message, text), in its chat. "
-                             "qq.send(chat, text) starts a message in a chat; it counts as sending to someone and "
-                             "may need the owner's approval. A message whose outcome is unknown may have arrived: "
+                     "text": "Reply to a message with qq.reply(message, text), in its chat. "
+                             "qq.send(chat, text) starts a message in a chat. A message whose outcome is unknown may have arrived: "
                              "look at the chat before sending it again."}},
 }
 
-OWNER_VERBS = ["qq.owner_code", "qq.pair", "qq.unpair", "qq.groups", "qq.enter_group", "qq.leave_group"]
-MEMBER_VERBS = ["qq.reply", "qq.send"]
-
-
-class Settings:
-    """The channel account's configuration and what it learned (owner, pairings), in one
-    JSON file: identity, dm, groups {group: mode}, owner, paired [users], pending {code: ...}."""
-
-    def __init__(self, path: Path | None):
-        self.path = path
-        data = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
-        self.identity = data.get("identity")
-        self.dm = data.get("dm", "pairing")
-        if self.dm not in DM_POLICIES:
-            raise ValueError(f"dm is one of {DM_POLICIES}, not {self.dm!r}")
-        self.groups: dict[str, str] = {str(k): v for k, v in (data.get("groups") or {}).items()}
-        self.owner: str | None = data.get("owner")
-        self.paired: list[str] = list(data.get("paired") or [])
-        self.pending: dict[str, dict[str, Any]] = dict(data.get("pending") or {})
-        self.owner_codes: dict[str, float] = dict(data.get("owner_codes") or {})
-
-    def save(self) -> None:
-        if not self.path:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"identity": self.identity, "dm": self.dm, "groups": self.groups, "owner": self.owner,
-                "paired": self.paired, "pending": self.pending, "owner_codes": self.owner_codes}
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
-
-    def prune(self) -> None:
-        t = time.time()
-        self.pending = {c: p for c, p in self.pending.items() if p["expires"] > t}
-        self.owner_codes = {c: e for c, e in self.owner_codes.items() if e > t}
+MEMBER_VERBS = ["qq.groups", "qq.reply", "qq.send"]
 
 
 class QQSpace:
     """The space and its OneBot client."""
 
-    def __init__(self, onebot: str, *, settings: Settings, token: str | None = None, data: Path | None = None,
+    def __init__(self, onebot: str, *, token: str | None = None, data: Path | None = None,
                  owner_identity: str | None = None):
         self.onebot = onebot
         self.token = token
-        self.settings = settings
         self.owner_identity = owner_identity
         self.conn = None
         self.online = False
@@ -172,24 +94,21 @@ class QQSpace:
         self.sent_ids: deque[str] = deque(maxlen=500)
         self.sent_count: dict[str, int] = {}
         self.messages: dict[str, dict[str, Any]] = {}
+        self._chat_names: dict[str, str] = {}
+        self._group_names: dict[str, str] = {}
+        self._coming = media.InOrder()
         self.order: deque[str] = deque(maxlen=RECENT * 10)
         self._waiting: dict[str, asyncio.Future] = {}
         self._echo = 0
         self._closing = False
         store = SqliteStore(str(data / "record.db")) if data else None
-        # The probes `agent-space check` acts with: sending to the first group it is in.
-        profile: dict[str, Any] = {"role": "member", "owner": "owner",
-                                   "forbidden": {"verb": "qq.owner_code", "role": "member"}}
-        first = next(iter(sorted(settings.groups)), None)
-        if first:
-            probe = {"verb": "qq.send", "object": f"group:{first}", "args": {"text": "check"}}
-            profile.update(done=probe, counter={**probe, "property": "sent"})
+        profile: dict[str, Any] = {"role": "member", "owner": "owner"}
         self.space = Space(
             capabilities={
                 "state": "external", "lifetime": "lasting",
                 "participants": {
                     "roles": {
-                        "owner": {"line": "The account's owner, through the host: every verb.", "verbs": ["*"],
+                        "owner": {"line": "The host that has the account: every verb.", "verbs": ["*"],
                                   "consent": True},
                         "member": {"line": "The agent in the chats: reply and send.", "verbs": MEMBER_VERBS},
                         "guest": {"line": "Reads only.", "verbs": []},
@@ -203,9 +122,7 @@ class QQSpace:
         h = self.space.handlers
         h.observe = self._observe
         h.admit = self._admit
-        h.verbs.update({"qq.reply": self._reply, "qq.send": self._send, "qq.owner_code": self._owner_code,
-                        "qq.pair": self._pair, "qq.unpair": self._unpair, "qq.groups": self._groups,
-                        "qq.enter_group": self._enter_group, "qq.leave_group": self._leave_group})
+        h.verbs.update({"qq.reply": self._reply, "qq.send": self._send, "qq.groups": self._groups})
 
     # -- The space --------------------------------------------------------------------------
 
@@ -215,13 +132,8 @@ class QQSpace:
         return request["role"]
 
     def _chats(self) -> list[dict[str, Any]]:
-        chats = [{"id": f"group:{g}", "type": "qq.chat", "kind": "group", "group": g, "mode": m,
-                  "sent": self.sent_count.get(f"group:{g}", 0)} for g, m in sorted(self.settings.groups.items())]
-        people = ([self.settings.owner] if self.settings.owner else []) + self.settings.paired
-        chats += [{"id": f"private:{u}", "type": "qq.chat", "kind": "private", "user": u,
-                   "owner": u == self.settings.owner, "sent": self.sent_count.get(f"private:{u}", 0)}
-                  for u in dict.fromkeys(people)]
-        return chats
+        return [{"id": chat, "type": "qq.chat", "kind": chat.partition(":")[0], "name": name, "sent": self.sent_count.get(chat, 0)}
+                for chat, name in sorted(self._chat_names.items())]
 
     def _observe(self, ctx):
         account = {"id": "account", "type": "qq.account", "user": self.self_id, "nickname": self.nickname,
@@ -235,32 +147,49 @@ class QQSpace:
         return out
 
     async def _reply(self, ctx):
+        # What it is called says where it is only as long as it is known here: OneBot has one number for a message, whatever chat it is in.
         message = self.messages.get(ctx.object or "")
         if message is None:
-            raise Refused("qq.unknown_message", f"no message {ctx.object} in the chats it is in")
-        segments = [{"type": "reply", "data": {"id": message["message_id"]}},
-                    {"type": "text", "data": {"text": ctx.args["text"]}}]
-        return await self._deliver(ctx, message["chat"], segments, ctx.args["text"])
+            raise Refused("qq.unknown_message", f"it is not known any more in which chat {ctx.object} is")
+        return await self._deliver(ctx, message["chat"], message["message_id"])
 
     async def _send(self, ctx):
         chat = ctx.object or ""
-        known = {c["id"] for c in self._chats()}
-        if self.settings.dm == "open":  # who wrote to it is answered as whoever is paired
-            known |= {m["chat"] for m in self.messages.values() if m["chat"].startswith("private:")}
-        if chat not in known:
-            raise Refused("qq.unknown_chat", f"{chat} is not a chat the account is in")
-        return await self._deliver(ctx, chat, [{"type": "text", "data": {"text": ctx.args["text"]}}], ctx.args["text"])
+        kind, _, target = chat.partition(":")
+        if kind not in ("group", "private") or not target.isdecimal():
+            raise Refused("qq.unknown_chat", f"{chat} is not a chat")
+        return await self._deliver(ctx, chat)
 
-    async def _deliver(self, ctx, chat: str, segments, text: str):
+    async def _deliver(self, ctx, chat: str, reply_to: str | None = None):
+        try:
+            given = media.parts(ctx.args)
+        except ValueError as error:
+            raise Refused("qq.nothing", str(error)) from None
         kind, target = chat.split(":", 1)
         action = "send_group_msg" if kind == "group" else "send_private_msg"
-        params = {"group_id": int(target)} if kind == "group" else {"user_id": int(target)}
-        receipt = await self._call(action, {**params, "message": segments})
-        message_id = str((receipt.get("data") or {}).get("message_id"))
-        self.sent_ids.append(message_id)
-        self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
-        ctx.emit("qq.sent", {"chat": chat, "message_id": message_id, "text": text}, things=[chat])
-        return {"result": {"message_id": message_id, "chat": chat}}
+        where = {"group_id": int(target)} if kind == "group" else {"user_id": int(target)}
+        answers = [] if reply_to is None else [{"type": "reply", "data": {"id": reply_to}}]
+
+        async def send(segment, first):
+            receipt = await self._call(action, {**where, "message": [*(answers if first else []), segment]})
+            return str((receipt.get("data") or {}).get("message_id"))
+
+        async def words(text, first):
+            return await send({"type": "text", "data": {"text": text}}, first)
+
+        async def file(one, first):
+            coded = "base64://" + base64.b64encode(one.data).decode("ascii")
+            kind = {"image": "image", "audio": "record", "video": "video"}.get(one.mime_type.partition("/")[0], "file")
+            return await send({"type": kind, "data": {"file": coded, **({"name": one.name} if kind == "file" else {})}}, first)
+
+        ids = await media.deliver(given, words, file)
+        self.sent_ids.extend(ids)
+        for one in ids:
+            self._known({"id": f"msg:{one}", "type": "qq.message", "chat": chat, "message_id": one, "name": self.nickname, "text": ctx.args["text"]})
+        self.sent_count[chat] = self.sent_count.get(chat, 0) + len(ids)
+        self._chat_names.setdefault(chat, target)
+        ctx.emit("qq.sent", {"chat": chat, "message_id": ids[0], "text": ctx.args["text"]}, things=[chat])
+        return {"result": {"message": f"msg:{ids[0]}", "message_id": ids[0], "chat": chat}}
 
     async def _call(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         """One OneBot action and its receipt, as an outcome."""
@@ -291,51 +220,11 @@ class QQSpace:
                                       f"{receipt.get('wording') or receipt.get('msg') or ''}".strip(),
                      data={"retcode": receipt.get("retcode")})
 
-    def _owner_code(self, ctx):
-        code = f"{secrets.randbelow(10 ** 6):06d}"
-        self.settings.prune()
-        self.settings.owner_codes[code] = time.time() + OWNER_CODE_SECONDS
-        self.settings.save()
-        return {"result": {"code": code, "expires": int(self.settings.owner_codes[code]),
-                           "how": "send this code to the account in a private QQ message"}}
-
-    def _pair(self, ctx):
-        self.settings.prune()
-        request = self.settings.pending.pop(ctx.args["code"].strip().upper(), None)
-        if request is None:
-            raise Refused("qq.no_request", "no pairing request has that code (it may have expired)")
-        if request["user"] not in self.settings.paired:
-            self.settings.paired.append(request["user"])
-        self.settings.save()
-        ctx.emit("qq.paired", {"user": request["user"], "paired": True}, things=[f"private:{request['user']}"])
-        return {"result": {"user": request["user"]}}
-
-    def _unpair(self, ctx):
-        user = str(ctx.args["user"])
-        if user not in self.settings.paired:
-            raise Refused("qq.not_paired", f"{user} is not paired")
-        self.settings.paired.remove(user)
-        self.settings.save()
-        ctx.emit("qq.paired", {"user": user, "paired": False})
-        return {"result": {"user": user}}
-
     async def _groups(self, ctx):
         receipt = await self._call("get_group_list", {})
-        groups = [{"group": str(g.get("group_id")), "name": g.get("group_name"),
-                   "entered": self.settings.groups.get(str(g.get("group_id")))} for g in receipt.get("data") or []]
+        groups = [{"group": str(g.get("group_id")), "name": g.get("group_name")} for g in receipt.get("data") or []]
+        self._group_names.update({one["group"]: one["name"] for one in groups if one["name"]})
         return {"result": {"groups": groups}}
-
-    def _enter_group(self, ctx):
-        mode = ctx.args.get("mode", "mention")
-        self.settings.groups[str(ctx.args["group"])] = mode
-        self.settings.save()
-        return {"result": {"group": str(ctx.args["group"]), "mode": mode}}
-
-    def _leave_group(self, ctx):
-        if self.settings.groups.pop(str(ctx.args["group"]), None) is None:
-            raise Refused("qq.not_entered", "the account is not in that group here")
-        self.settings.save()
-        return {"result": {"group": str(ctx.args["group"])}}
 
     # -- OneBot -----------------------------------------------------------------------------
 
@@ -412,60 +301,32 @@ class QQSpace:
         named = mentioned or (reply_to is not None and reply_to in self.sent_ids)
         sender = msg.get("sender") or {}
         name = sender.get("card") or sender.get("nickname") or user
+        # What OneBot names with an address is got from there.
+        files = [(kind, one["data"]) for one in segments if (kind := FILES.get(one.get("type"))) and isinstance(one.get("data"), dict) and str(one["data"].get("url") or "").startswith(("https://", "http://"))]
+        if not text and not files and not mentioned:
+            return
         if msg.get("message_type") == "group":
             group = str(msg.get("group_id"))
-            mode = self.settings.groups.get(group)
-            if mode is None:
-                return  # a group it was not let into: nothing is recorded
-            self._record(f"group:{group}", msg, user, name, text, reply_to, named, named or mode == "all")
-            return
-        # A private chat.
-        if self.settings.owner is None or user != self.settings.owner:
-            self.settings.prune()
-            if text in self.settings.owner_codes:
-                del self.settings.owner_codes[text]
-                self.settings.owner = user
-                self.settings.save()
-                self.space.emit("qq.owner_bound", {"user": user}, things=["account"], source="outside")
-                self._spawn(self._call("send_private_msg", {"user_id": int(user), "message": "You are bound as the owner."}))
-                return
-        if user == self.settings.owner or user in self.settings.paired or self.settings.dm == "open":
-            self._record(f"private:{user}", msg, user, name, text, reply_to, named, True)
-            return
-        if self.settings.dm == "pairing":
-            request = next((c for c, p in self.settings.pending.items() if p["user"] == user), None)
-            if request is None:
-                request = secrets.token_hex(3).upper()
-                expires = int(time.time() + PAIRING_SECONDS)
-                self.settings.pending[request] = {"user": user, "name": name, "expires": expires}
-                self.settings.save()
-                self.space.emit("qq.pairing_requested", {"user": user, "name": name, "code": request, "expires": expires},
-                                source="outside")
-            self._spawn(self._call("send_private_msg", {"user_id": int(user), "message":
-                        f"Pairing code {request}: the owner approves it within an hour; until then messages are not kept."}))
-        # allowlist / off: a stranger's message is not kept.
-
-    def _record(self, chat, msg, user, name, text, reply_to, named, addressed) -> None:
+            chat, group_name = f"group:{group}", str(msg.get("group_name") or self._group_names.get(group) or group)
+        else:
+            chat, group_name = f"private:{user}", None
+        self._chat_names[chat] = group_name or name
         mid = str(msg.get("message_id"))
         thing = {"id": f"msg:{mid}", "type": "qq.message", "chat": chat, "message_id": mid, "from": f"qq:{user}",
-                 "name": name, "text": text, "time": now(), **({"reply_to": f"msg:{reply_to}"} if reply_to else {})}
+                 "name": name, "text": text, "time": now(), **({"group_name": group_name} if group_name else {}), **({"reply_to": f"msg:{reply_to}"} if reply_to else {})}
+        self._known(thing)
+        self._coming.tell(lambda blocks: self.space.emit(
+            "qq.message", {**{k: v for k, v in thing.items() if k not in ("id", "type")}, **media.in_blocks(text, blocks),
+                           "message": thing["id"], "named": named, "addressed": named or group_name is None},
+            things=[thing["id"], chat], source="outside"), [media.Coming(
+                str(data.get("name") or data.get("file") or kind[0]).rpartition("/")[2][:120], kind[1], lambda url=data["url"]: media.fetch(url),
+                int(data["file_size"]) if str(data.get("file_size") or "").isdecimal() else None) for kind, data in files])
+
+    def _known(self, thing) -> None:
         self.messages[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.messages) > self.order.maxlen:
             self.messages.pop(next(iter(self.messages)))
-        self.space.emit("qq.message", {**{k: v for k, v in thing.items() if k not in ("id", "type")},
-                                       "message": thing["id"], "named": named, "addressed": addressed,
-                                       "owner": user == self.settings.owner},
-                        things=[thing["id"], chat], source="outside")
-
-    def _spawn(self, coro) -> None:
-        async def quietly():
-            try:
-                await coro
-            except Exception:
-                pass
-
-        asyncio.get_running_loop().create_task(quietly())
 
     async def serve(self, listen: str, ready=None) -> None:
         task = asyncio.get_running_loop().create_task(self.run_onebot())
@@ -476,6 +337,7 @@ class QQSpace:
             await self.space.wait_closed()
         finally:
             self._closing = True
+            self._coming.stop()
             task.cancel()
             if self.conn:
                 self.conn.close()
@@ -485,26 +347,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="the-harness space qq", description="A QQ account (OneBot 11) as a space")
     parser.add_argument("--onebot", default=os.environ.get("HARNESS_QQ_ONEBOT", "ws://127.0.0.1:3001"),
                         help="the OneBot 11 implementation's forward WebSocket")
-    parser.add_argument("--config", help="the account's settings and pairings (JSON)")
+    parser.add_argument("--config", help="the account's settings (JSON)")
     parser.add_argument("--data", help="a folder for the record (in memory without)")
     parser.add_argument("--listen", default="ws://127.0.0.1:0")
     parser.add_argument("--owner", help="the identity (ed25519:...) that may take the owner role")
-    parser.add_argument("--init", action="store_true", help="write --config with --identity, --dm and exit")
-    parser.add_argument("--identity", help="the identity this account belongs to (with --init)")
-    parser.add_argument("--dm", choices=DM_POLICIES, default="pairing", help="the private-chat policy (with --init)")
     args = parser.parse_args(argv)
-    settings = Settings(Path(args.config) if args.config else None)
-    if args.init:
-        if not args.config:
-            parser.error("--init needs --config")
-        settings.identity, settings.dm = args.identity or settings.identity, args.dm
-        settings.save()
-        print(json.dumps({"config": args.config, "identity": settings.identity, "dm": settings.dm}))
-        return 0
     data = Path(args.data) if args.data else None
     if data:
         data.mkdir(parents=True, exist_ok=True)
-    space = QQSpace(args.onebot, settings=settings, token=os.environ.get("HARNESS_QQ_TOKEN"), data=data,
+    space = QQSpace(args.onebot, token=os.environ.get("HARNESS_QQ_TOKEN"), data=data,
                     owner_identity=args.owner)
 
     def ready(address):

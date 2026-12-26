@@ -207,7 +207,7 @@ class OutTests(ExchangeCase):
         post = self.call(ada, "/App/moments", "send", content={"text": "hi"})
         self.assertEqual(self.settled_message(ada, post)["state"], "sent")
         self.assertEqual(seen, ["ada"])
-        self.assertLessEqual({"chat", "group_chat", "moments", "showcase"}, set(world_outside.IN_ORDER))
+        self.assertFalse({"chat", "group_chat", "moments", "showcase"} & set(world_outside.IN_NO_ORDER))
 
 
 class RouteTests(ExchangeCase):

@@ -27,10 +27,7 @@ from typing import Any
 from harness.sdk import ssh
 from harness_agent.app import NOT_SENT, exchanged
 from harness_agent.app.browser import NAME as BROWSER, NOT_OPENED, OPENED
-from harness_agent.app.chat import NAME as CHAT
-from harness_agent.app.group_chat import NAME as GROUP_CHAT
-from harness_agent.app.moments import NAME as MOMENTS
-from harness_agent.app.showcase import NAME as SHOWCASE
+from harness_agent.app.connected import ACT
 from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL, STARTED
 from harness_agent.memory.state import read, save
 from harness_agent.world import Occurred
@@ -38,9 +35,10 @@ from harness_agent.world.programs import outgoing_text, outgoing_value
 
 _LOG = logging.getLogger(__name__)
 
+EVERY = "*"  # in place of a component: whatever else sends something of a kind, as what participants connected does
 AT_ONCE = 8  # values of one component that are worked on at the same time; the others wait their turn
-# Of these it is one: messages arrive in the order they were sent, and a post or a work before its comments.
-IN_ORDER = (CHAT, GROUP_CHAT, MOMENTS, SHOWCASE)
+# Those of these, and what is asked for by `ACT`. Of everything else it is one: messages arrive in the order they were sent, and a post or a work before its comments.
+IN_NO_ORDER = (BROWSER, TERMINAL)
 CLOSING = 8.0  # seconds that closing waits for what was stopped to be over
 INTERRUPTED = "interrupted before it ended"
 
@@ -81,7 +79,7 @@ def not_done(value: dict[str, Any], reason: str, **more: Any) -> dict[str, Any]:
     """The event that says of a value that it was not sent, opened or executed."""
     component, content = value["component"], {"reason": reason} | more
     kind = {BROWSER: NOT_OPENED, TERMINAL: FAILED}.get(component, NOT_SENT)
-    if component == TERMINAL:
+    if "number" in (value["content"] or {}):
         content["number"] = value["content"]["number"]
     return exchanged(component, kind, object=value["object"], content=content)
 
@@ -104,9 +102,12 @@ class Outside:
         self._left = list(self._unanswered)
 
     def register(self, component: str, kind: str, performer: Performer, *, repeatable: bool = True) -> None:
-        """From now on `performer` does what a component sends of a kind. `repeatable`: it may be done again after a
+        """From now on `performer` does what a component sends of a kind; for `EVERY`, what those send that have none of their own. `repeatable`: it may be done again after a
         restart, when it is not known what became of it."""
         self._performers[component, kind] = performer, repeatable
+
+    def _performer(self, value: dict[str, Any]) -> tuple[Performer, bool] | None:
+        return self._performers.get((value["component"], value["kind"])) or self._performers.get((EVERY, value["kind"]))
 
     def _save(self) -> None:
         save(self._file, {"last": self._last, "unanswered": {str(number): row for number, row in self._unanswered.items()}})
@@ -168,13 +169,14 @@ class Outside:
     def _start(self, number: int, row: dict[str, Any]) -> None:
         value = outgoing_value(row["value"])
         component = value["component"]
-        if (component, value["kind"]) not in self._performers:
+        if self._performer(value) is None:
             self._answer(not_done(value, f"nothing here sends what {component} asks for: {value['kind']}"), number)
             return
+        acts, component = value["kind"] == ACT, f"{component} {ACT}" if value["kind"] == ACT else component  # these wait for no message, and no message for them
         with self._lock:
             waiting = self._waiting.setdefault(component, deque())
             waiting.append((number, row))
-            at_once = 1 if component in IN_ORDER else AT_ONCE
+            at_once = AT_ONCE if acts or component in IN_NO_ORDER else 1
             if self._closing.is_set() or sum(name == component for name in self._threads.values()) >= at_once:
                 return
             thread = threading.Thread(target=self._work, args=(component,), name=f"world-{component}", daemon=True)
@@ -195,7 +197,7 @@ class Outside:
 
     def _perform(self, number: int, row: dict[str, Any]) -> dict[str, Any]:
         value = outgoing_value(row["value"])
-        performer, repeatable = self._performers[value["component"], value["kind"]]
+        performer, repeatable = self._performer(value)
 
         def begin() -> None:
             if not repeatable:
@@ -216,8 +218,9 @@ class Outside:
         """Stop. What is not over stays noted. Waits for what may not be done twice, which holds the work directory."""
         with self._lock:
             self._closing.set()
-            once = {component for (component, _), (_, repeatable) in self._performers.items() if not repeatable}
-            threads = [thread for thread, component in self._threads.items() if component in once]
+            again = {component for (component, _), (_, repeatable) in self._performers.items() if repeatable} - {
+                component for (component, _), (_, repeatable) in self._performers.items() if not repeatable}
+            threads = [thread for thread, component in self._threads.items() if component not in again]
         for thread in threads:
             thread.join(CLOSING)
 

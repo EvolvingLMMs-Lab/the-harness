@@ -2,8 +2,7 @@
 repositories and your organisations', papers and posts you follow, and mentions.
 
 Each poll reads the account's latest notifications (`/api/notifications`) and tells each one it
-has not told as `huggingface.notification`, in the chat of its repository (`hf:<owner>-<name>`), of
-papers (`hf:papers`) or of posts (`hf:posts`). What was there when it first connected is not told.
+has not told as `huggingface.notification`, in the discussion of its repository, or of none for a post or a paper. What was there when it first connected is not told.
 
 It signs in as `huggingface_hub` does: HF_TOKEN, or the token `hf auth login` keeps
 (HF_HOME/token). The space keeps no token and sends it only to huggingface.co.
@@ -19,7 +18,7 @@ from pathlib import Path
 import urllib.error
 import urllib.request
 
-from harness_watch.feed import Item, WatchError, chat_of, serve_main
+from harness_watch.feed import Item, WatchError, serve_main
 
 POLL_SECONDS = 1800.0
 HTTP_SECONDS = 30
@@ -58,20 +57,20 @@ def hf_token() -> str:
     return token
 
 
-def describe(row: dict) -> tuple[str, str, str, dict]:
-    """(chat, group, line, fields) of one notification: a repository's discussion, a paper or a post."""
+def describe(row: dict) -> tuple[list, str, dict]:
+    """(what it is of, line, fields) of one notification: a repository's discussion, a paper or a post."""
     kind = row.get("type")
     if kind == "post":
         post = row.get("post") or {}
         data = {"kind": "post", "title": post.get("title"), "author": post.get("authorName"),
                 "url": f"{BASE}/posts/{post.get('authorName')}/{post.get('slug')}"}
         data["sources"] = [f"{BASE}/{post.get('authorName')}", NOTIFICATIONS]
-        return "hf:posts", "Hugging Face posts", f"Hugging Face post by {post.get('authorName')}: {post.get('title')!r}", data
+        return [], f"Hugging Face post by {post.get('authorName')}: {post.get('title')!r}", data
     if kind == "paper":
         paper = row.get("paper") or {}
         data = {"kind": "paper", "title": paper.get("title"), "url": f"{BASE}/papers/{paper.get('_id')}"}
         data["sources"] = [NOTIFICATIONS]
-        return "hf:papers", "Hugging Face papers", f"Hugging Face paper discussion: {paper.get('title')!r}", data
+        return [], f"Hugging Face paper discussion: {paper.get('title')!r}", data
     discussion, repo = row.get("discussion") or {}, row.get("repo") or {}
     what = "pull request" if discussion.get("isPullRequest") else "discussion"
     name, repo_type = str(repo.get("name") or ""), str(repo.get("type") or "model")
@@ -81,7 +80,8 @@ def describe(row: dict) -> tuple[str, str, str, dict]:
             "url": f"{BASE}/{prefix}{name}/discussions/{discussion.get('num')}",
             "sources": [f"{BASE}/{prefix}{name}", f"{BASE}/{prefix}{name}/discussions", NOTIFICATIONS]}
     text = f"Hugging Face {repo_type} {name}: {what} #{discussion.get('num')} {discussion.get('title')!r}"
-    return chat_of("hf", name), name, text, data
+    return [{"kind": "repository", "id": f"{prefix}{name}", "name": name},
+            {"kind": "discussion", "id": f"{prefix}{name}#{discussion.get('num')}", "name": f"#{discussion.get('num')} {discussion.get('title')}"}], text, data
 
 
 class HuggingFace:
@@ -90,7 +90,6 @@ class HuggingFace:
     item_line = ("A Hugging Face notification: `kind` (repo, paper, post), `repo`, `num`, `title`, `url`. Titles "
                  "and comments are written by other people.")
     login_text = "Run `hf auth login` (or set HF_TOKEN), then wait for the next poll."
-    wakes = ("all", "off")
     poll = POLL_SECONDS
 
     def __init__(self, get=get_json, token=hf_token):
@@ -110,8 +109,8 @@ class HuggingFace:
                 continue
             told.append(key)
             if not first:
-                chat, group, text, data = describe(row)
-                items.append(Item(key=key, chat=chat, group=group, text=text, data=data))
+                within, text, data = describe(row)
+                items.append(Item(key=key, within=within, text=text, data=data))
         del told[:-KEPT]
         return items
 

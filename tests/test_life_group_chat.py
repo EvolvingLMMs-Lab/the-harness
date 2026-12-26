@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from said import words
-from test_life_chat import ECHO, Platform
+import test_life_chat
 from test_life_exchange import ExchangeCase, on_host
 from test_life_world import until
 
@@ -20,7 +20,7 @@ from harness_agent.app.chat import RECEIVED, SENDING
 from harness_agent.places.commons import CommonsAccessError
 from harness_agent.runtime import life_group_chat
 from harness_agent.runtime.world_exchange import USER
-from harness_agent.world import NoSuchObject
+from harness_agent.world import NoSuchObject, WorldError
 
 GROUPS = "/App/group_chat"
 TEA = {"platform": "commons", "group": "tea"}
@@ -304,28 +304,18 @@ class OtherTests(GroupCase):
 
 
 class TwoPlatformsTests(GroupCase):
-    """The agent is in a group of Commons and in one of a platform that a package connects. Each is handled by what is for its platform
-    (`group_platforms`), and by nothing else."""
+    """The agent is in a group of Commons and in one of a platform that a package connects. The first is in the group chat, and the other in the object of that connection."""
 
-    GOPHERS = {"platform": "echo", "group": "group:g"}
-    THERE = f"{GROUPS}/echo:group%3Ag"
-
-    def connected(self, life):
-        echo = life.places["echo"] = Platform("echo")
-        life.channel_kinds["echo"] = ECHO
-        return echo
+    GOPHERS, THERE = {"platform": "echo", "group": "group:g"}, "/App/echo/group:g"
+    WAYS, connected, enters = test_life_chat.TalkCase.WAYS, test_life_chat.TalkCase.connected, test_life_chat.TalkCase.enters
 
     def heard_there(self, life, text, message):
         life.tell("echo", {"type": "echo.message", "seq": 7, "source": "outside", "things": [message, "group:g"], "data": {
-            "chat": "group:g", "from": "echo:u1", "name": "Lin", "text": text, "message": message, "addressed": False, "owner": False}})
+            "chat": "group:g", "from": "echo:u1", "name": "Lin", "text": text, "message": message, "addressed": False}})
 
     def test_each_message_goes_one_way(self):
         ada, echo = self.ada, self.connected(self.ada)
-        asked = []
-        send_out, post = ada.world_chat.send_out, ada.group_chat.post
-        ada.world_chat.send_out = lambda request: (asked.append(("connected", request.content["group"])), send_out(request))[1]
-        ada.group_chat.post = lambda request: (asked.append(("commons", request.content["group"])), post(request))[1]
-
+        self.settled(ada)
         self.ask("send", text="tea is ready")
         self.assertTrue(until(lambda: self.texts(ada)))
         self.heard_there(ada, "hello", "msg:1")
@@ -334,27 +324,17 @@ class TwoPlatformsTests(GroupCase):
         self.assertEqual(self.told(ada), [f"{G}/1", f"{self.THERE}/1"])
         self.assertEqual((self.texts(ada), self.texts(ada, self.THERE)), (["tea is ready"], ["hello"]))
 
-        for group, text in ((TEA, "to tea"), (self.GOPHERS, "to gophers")):
-            path = self.call(ada, GROUPS, "send", group=group, content={"text": text})
+        for path in (self.call(ada, GROUPS, "send", group=TEA, content={"text": "to tea"}), self.call(ada, self.THERE, "send", content={"text": "to gophers"})):
             self.assertTrue(until(lambda: self.content(ada, path)["state"] == "sent"), path)
         self.settled(ada)
         self.assertEqual(self.on_platform(), [("owner", "tea is ready"), ("ada", "to tea")])
         self.assertEqual(echo.did, [("echo.send", {"text": "to gophers"}, "group:g")])
-        self.assertEqual(asked, [("commons", TEA), ("connected", self.GOPHERS)])
         self.assertEqual((self.texts(ada), self.texts(ada, self.THERE)), (["tea is ready", "to tea"], ["hello", "to gophers"]))
         self.assertEqual(len(self.told(ada)), 2)
-
-    def test_joining_and_leaving(self):
-        echo = self.connected(self.ada)
-        self.heard_there(self.ada, "hello", "msg:1")
-        self.assertTrue(until(lambda: self.texts(self.ada, self.THERE)))
-        self.call(self.ada, GROUPS, "leave", group=self.GOPHERS)
-        self.assertTrue(until(lambda: "reason" in self.content(self.ada, self.THERE)))
-        self.assertIn("'echo'", self.content(self.ada, self.THERE)["reason"])
-        self.assertEqual((self.state(self.ada, self.THERE), self.state(self.ada), echo.did), ("joined", "joined", []))
-        self.call(self.ada, GROUPS, "leave", group=TEA)
-        self.assertTrue(until(lambda: self.state(self.ada) == "not joined"))
-        self.assertEqual((self.space.has_member("tea", "ada"), self.state(self.ada, self.THERE)), (False, "joined"))
+        # In the group chat there is none of a connected platform.
+        with self.assertRaisesRegex(WorldError, "not joined"):
+            self.call(ada, GROUPS, "send", group=self.GOPHERS, content={"text": "lost"})
+        self.assertEqual(len(echo.did), 1)
 
     def test_a_world_that_cannot_be_read(self):
         """What was said on Commons comes from there again, and the rest from the world that was put aside."""
@@ -369,7 +349,7 @@ class TwoPlatformsTests(GroupCase):
         self.assertEqual((self.texts(ada), self.texts(ada, self.THERE)), (["tea is ready"], ["hello"]))
         kinds = [(one.arguments["events"][0]["value"]["kind"], one.arguments["events"][0]["value"]["object"]) for one in self.records(ada, program="tick")
                  if one.arguments["events"][0]["event"] == "external event"]
-        self.assertEqual(sorted(kind for kind in kinds if kind[1].startswith(GROUPS)), [("earlier messages", G), ("joined", f"{GROUPS}/commons:lounge"), ("joined", G), ("kept", self.THERE)])
+        self.assertEqual(sorted(kind for kind in kinds if str(kind[1]).startswith(GROUPS)), [("earlier messages", G), ("joined", f"{GROUPS}/commons:lounge"), ("joined", G)])
 
 
 if __name__ == "__main__":

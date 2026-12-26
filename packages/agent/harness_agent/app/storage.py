@@ -19,7 +19,8 @@ class ObjectStore(WorldStore):
     """The same storage as the world's own, in another file, as a backend to attach.
 
     A program in a content is source, as in every object, or `{"native": name}`: the function registered with this
-    storage under that name. A name nothing is registered under is no program.
+    storage under that name. A name nothing is registered under is no program. A function can also be registered under a source, that of a program which it
+    takes the place of. The object whose components this storage gives can have such programs too, wherever it is stored itself (`function`).
 
     What a change of the world does here is one SQLite transaction, open until the world has decided. The
     world commits its own file first, so a crash in between would lose this part. Each step is therefore noted in
@@ -48,12 +49,13 @@ class ObjectStore(WorldStore):
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
 
     def programs(self, key: str) -> Mapping[str, Any]:
-        return {name: self._function(found) for name, found in super().programs(key).items()}
+        return {name: self.function(found) for name, found in super().programs(key).items()}
 
-    def _function(self, found: Any) -> Any:
+    def function(self, found: Any) -> Any:
+        """The function that a program is, or the program as it is written."""
         if isinstance(found, dict) and set(found) == {"native"} and isinstance(found["native"], str):
             return self._natives.get(found["native"], found)
-        return found
+        return self._natives.get(found, found) if isinstance(found, str) else found
 
     # A change of the world. The lock keeps other threads from reading what is not decided yet.
 

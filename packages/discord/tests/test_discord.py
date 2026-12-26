@@ -38,6 +38,7 @@ class MockDiscordServer:
         self.bot_id = bot_id
         self.username = username
         self.sent: list[dict] = []
+        self.files: dict[str, bytes] = {}
         self.reactions: list[tuple[str, str, str]] = []
         self.heartbeats: int = 0
         self.identifies: list[dict] = []
@@ -74,13 +75,20 @@ class MockDiscordServer:
                     return
 
             def _handle(self, method: str) -> None:
+                if (held := parent.files.get(self.path.lstrip("/"))) is not None:  # as at the address of an attachment, which takes no token
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(held)))
+                    self.end_headers()
+                    self.wfile.write(held)
+                    return
                 if self.headers.get("Authorization") != f"Bot {parent.token}":
                     self._reply_json(401, {"code": 0, "message": "401: Unauthorized"})
                     return
                 path = urlparse(self.path).path
                 length = int(self.headers.get("Content-Length") or 0)
                 raw_body = self.rfile.read(length) if length else b""
-                body = json.loads(raw_body.decode("utf-8")) if raw_body else None
+                form = (self.headers.get("Content-Type") or "").startswith("multipart/")
+                body = {"raw": raw_body} if form else json.loads(raw_body.decode("utf-8")) if raw_body else None
 
                 if method == "GET" and path.endswith("/gateway/bot"):
                     self._reply_json(200, {"url": parent.gateway_url})
@@ -108,7 +116,7 @@ class MockDiscordServer:
                     cid = path.split("/channels/")[1].split("/messages")[0]
                     rec = {"id": mid, "channel_id": cid, **(body or {})}
                     parent.sent.append(rec)
-                    self._reply_json(200, rec)
+                    self._reply_json(200, {name: value for name, value in rec.items() if name != "raw"})
                     return
                 if method == "PUT" and "/reactions/" in path:
                     parts = path.split("/")
@@ -220,10 +228,9 @@ class MockDiscordServer:
 
 
 class World:
-    def __init__(self, *, dm: str = "pairing", groups: dict[str, str] | None = None,
-                 owner: str | None = None, paired: list[str] | None = None):
-        self.initial = {"identity": "default", "dm": dm, "groups": groups or {},
-                        "owner": owner, "paired": paired or []}
+    def __init__(self, **earlier):
+        """`earlier`: what a file has that an earlier version wrote."""
+        self.initial = {"identity": "default", **earlier}
 
     async def __aenter__(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -234,13 +241,11 @@ class World:
         self.initial["gateway_url"] = gw_url
         self.config_path.write_text(json.dumps(self.initial), encoding="utf-8")
         self.settings = discord.Settings(self.config_path)
-        self.owner_key = generate_key()
         self.channel = discord.DiscordSpace(
             self.server.token,
             settings=self.settings,
             api_base=api_base,
             gateway_url=gw_url,
-            owner_identity=self.owner_key.identity,
         )
         self.listening = asyncio.Event()
         self.task = asyncio.create_task(self.channel.serve("ws://127.0.0.1:0", self._ready))
@@ -251,18 +256,11 @@ class World:
         self.events: list[dict] = []
         self.member.on("event", self.events.append)
         await self.member.subscribe()
-        self.owners: list[Participant] = []
         return self
 
     def _ready(self, address: str) -> None:
         self.address = address
         self.listening.set()
-
-    async def owner(self) -> Participant:
-        p = await Participant.connect(self.address, key=self.owner_key)
-        await p.join("owner")
-        self.owners.append(p)
-        return p
 
     async def until(self, ready, seconds: float = 10.0) -> bool:
         for _ in range(int(seconds / 0.02)):
@@ -275,8 +273,6 @@ class World:
         return [e for e in self.events if e["type"] == "discord.message"]
 
     async def __aexit__(self, *exc) -> None:
-        for p in self.owners:
-            await p.close()
         await self.member.close()
         await self.channel.space.close()
         await asyncio.wait_for(self.task, 10)
@@ -305,10 +301,9 @@ class DeclarationAndChunkingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "dc.json"
             with redirect_stdout(io.StringIO()):
-                rc = discord.main(["--init", "--config", str(cfg), "--identity", "default", "--dm", "open"])
+                rc = discord.main(["--init", "--config", str(cfg), "--identity", "default"])
             self.assertEqual(rc, 0)
             saved = json.loads(cfg.read_text(encoding="utf-8"))
-            self.assertEqual(saved["dm"], "open")
             self.assertNotIn("token", saved)
             with redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
@@ -329,7 +324,7 @@ class DeclarationAndChunkingTests(unittest.TestCase):
             self.assertEqual(chunk.count("```") % 2, 0, f"unbalanced fence in chunk: {chunk!r}")
 
 
-class GatewayOwnerAndPairingTests(unittest.TestCase):
+class GatewayTests(unittest.TestCase):
     def test_heartbeat_and_reconnect_recovery(self):
         async def go():
             async with World() as w:
@@ -340,46 +335,34 @@ class GatewayOwnerAndPairingTests(unittest.TestCase):
 
         run(go())
 
-    def test_owner_binding_and_dm_pairing_policies(self):
+    def test_every_message_is_handed_on_whoever_sent_it(self):
         async def go():
-            async with World(dm="pairing") as w:
-                owner = await w.owner()
-                code = (await owner.act("discord.owner_code")).result["code"]
-                w.server.push_dm("u_owner", code, username="owner")
-                await w.until(lambda: any(e["type"] == "discord.owner_bound" for e in w.events))
-                self.assertEqual(w.settings.owner, "u_owner")
-
-                w.server.push_dm("u_stranger", "hi", username="stranger")
-                await w.until(lambda: any(e["type"] == "discord.pairing_requested" for e in w.events))
-                req = next(e for e in w.events if e["type"] == "discord.pairing_requested")["data"]
-                await owner.act("discord.pair", args={"code": req["code"]})
-
-                w.server.push_dm("u_stranger", "paired now", attachments=[
-                    {"id": "att1", "filename": "log.txt", "size": 42, "content_type": "text/plain",
-                     "url": "https://cdn.example/log.txt"},
-                ])
-                await w.until(lambda: len(w.messages()) == 1)
-                msg = w.messages()[0]["data"]
-                self.assertEqual(msg["chat"], "private:u_stranger")
-                self.assertEqual(msg["attachments"][0]["filename"], "log.txt")
-
-                await owner.act("discord.unpair", args={"user": "u_stranger"})
-                w.server.push_dm("u_stranger", "blocked")
-                await asyncio.sleep(0.1)
-                self.assertEqual(len(w.messages()), 1)
+            async with World(dm="off", owner="u_owner", groups={}) as w:
+                w.server.files["log.txt"] = b"line"
+                w.server.push_dm("u_stranger", "hi", username="stranger", attachments=[
+                    {"id": "att1", "filename": "log.txt", "size": 4, "content_type": "text/plain", "url": f"{w.server.api_base}/log.txt"}])
+                w.server.push_dm("u_owner", "hello")
+                w.server.push_guild_msg("t1", "u2", "in a thread")
+                await w.until(lambda: len(w.messages()) == 3)
+                stranger, known, thread = (one["data"] for one in w.messages())
+                self.assertEqual((stranger["chat"], stranger["from"], stranger["addressed"]), ("private:u_stranger", "discord:u_stranger", True))
+                self.assertEqual(stranger["blocks"][1]["resource"]["mimeType"], "text/plain")
+                self.assertEqual(set(stranger) - {"blocks"}, set(known))
+                self.assertEqual(thread["in"], [{"kind": "server", "id": "g1", "name": "Dev Server"}, {"kind": "chat", "id": "group:t1", "name": "#issue-584"}])
+                self.assertEqual((thread["group_name"], thread["addressed"]), ("Dev Server / #issue-584", False))
+                self.assertEqual(w.server.sent, [])
+                self.assertEqual(json.loads(w.config_path.read_text(encoding="utf-8"))["owner"], "u_owner")
 
         run(go())
 
 
 class GuildChunkingAndOutcomesTests(unittest.TestCase):
-    def test_guild_mention_all_chunked_reply_and_react(self):
+    def test_guild_mention_chunked_reply_and_react(self):
         async def go():
             async with World() as w:
-                owner = await w.owner()
-                groups = (await owner.act("discord.groups")).result["groups"]
+                groups = (await w.member.act("discord.groups")).result["groups"]
                 self.assertEqual({g["group"] for g in groups}, {"c1", "t1"})
 
-                await owner.act("discord.enter_group", args={"group": "c1", "mode": "mention"})
                 w.server.push_guild_msg("c1", "u1", "ambient chat")
                 await w.until(lambda: len(w.messages()) == 1)
                 self.assertFalse(w.messages()[0]["data"]["addressed"])
@@ -401,21 +384,17 @@ class GuildChunkingAndOutcomesTests(unittest.TestCase):
                 self.assertIs(react_out.end, End.DONE)
                 self.assertEqual(len(w.server.reactions), 1)
 
-                await owner.act("discord.enter_group", args={"group": "t1", "mode": "all"})
-                w.server.push_guild_msg("t1", "u2", "thread msg")
-                await w.until(lambda: len(w.messages()) == 3)
-                self.assertTrue(w.messages()[2]["data"]["addressed"])
-
-                await owner.act("discord.leave_group", args={"group": "c1"})
-                w.server.push_guild_msg("c1", "u1", "after leave", mention_bot=True)
-                await asyncio.sleep(0.1)
-                self.assertEqual(len(w.messages()), 3)
+                sent = await w.member.act("discord.send", "group:t1", {"text": "look", "blocks": [
+                    {"type": "text", "text": "look"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw=="}]})
+                self.assertIs(sent.end, End.DONE)
+                self.assertIn(b"image/png", w.server.sent[-1]["raw"])
+                self.assertEqual(sent.result["message"], f"msg:{sent.result['message_ids'][0]}")
 
         run(go())
 
     def test_send_outcomes(self):
         async def go():
-            async with World(groups={"c1": "mention"}) as w:
+            async with World() as w:
                 send = lambda: w.member.act("discord.send", "group:c1", {"text": "hi"})  # noqa: E731
                 self.assertIs((await send()).end, End.DONE)
 
@@ -428,7 +407,7 @@ class GuildChunkingAndOutcomesTests(unittest.TestCase):
                     out = await send()
                     self.assertEqual((out.end, out.reason.code), (End.UNKNOWN, "discord.delivery_unknown"), mode)
 
-                refused = await w.member.act("discord.send", "group:unknown", {"text": "hi"})
+                refused = await w.member.act("discord.send", "unknown", {"text": "hi"})
                 self.assertEqual((refused.end, refused.reason.code), (End.REFUSED, "discord.unknown_chat"))
 
         run(go())

@@ -176,7 +176,8 @@ class Backend(Protocol):
         """What the content holds to be executed, by name: source or `Native`."""
 
     def parameters(self, key: str) -> Mapping[str, Any]:
-        """What the content says that its programs take, by the name of the program (`said_to_take`). A `Native` says it itself."""
+        """What the content says that its programs take, by the name of the program (`said_to_take`). A `Native` says it itself, unless it is one for programs that
+        take different things: then the content does."""
 
     def permissions(self, key: str) -> Any:
         """Who may call the programs of an object (`programs.allows`): what its content says. Of an object whose content has no place for that,

@@ -6,6 +6,7 @@ places.json in the identity folder lists them:
     {"id": "chat-2", "kind": "space", "title": "Example chat", "channel": "chat",
      "serve": ["chat", "--config", "channels/chat-2.json"], "values": {"dm": "pairing"},
      "secrets": {"CHAT_TOKEN": "HARNESS_CHANNEL_CHAT_2_TOKEN"}}
+    {"id": "mcp-notes", "kind": "mcp", "title": "Notes", "server": "notes"}
     {"id": "browser", "kind": "browser", "title": "browser"}
     {"id": "desktop", "kind": "desktop", "title": "desktop"}
 
@@ -13,7 +14,8 @@ A space is entered through the Agent Space Protocol at its address (a space a pa
 serves, `serve`, is started by the life and entered at the address it prints); what it
 pushes reaches the life as events. A chat channel's account is such a space (`channel`: its
 kind, channels.py): `values` are its settings, and `secrets` names the credentials it is
-given in its environment ({variable: the name it is kept under}), never kept here.
+given in its environment ({variable: the name it is kept under}), never kept here. One that is `disconnected` is not opened. An `mcp` is a server of tools
+of the host (`harness mcp`), connected for this identity (places/servers.py).
 
 The folders and machines that an earlier version listed here are workspaces of the Terminal now (runtime/life_terminal.py); what the file has of
 them stays, and none of it is opened."""
@@ -28,7 +30,7 @@ from pathlib import Path
 
 from harness_agent.memory.state import identifier, read, save
 
-KINDS = ("space", "browser", "desktop")
+KINDS = ("space", "browser", "desktop", "mcp")
 # Environments with one body: one chat at a time.
 SINGLE_BODY = ("desktop",)
 
@@ -58,6 +60,12 @@ def add(identity, kind, *, id=None, title=None, **fields) -> dict:
     rows.append(row)
     store(identity, rows)
     return row
+
+
+def put(identity, row) -> None:
+    """Keep what is known of a place, in place of what was."""
+    rows = load(identity)
+    store(identity, [row if one["id"] == row["id"] else one for one in rows] + ([] if any(one["id"] == row["id"] for one in rows) else [row]))
 
 
 def remove(identity, place) -> None:
@@ -361,6 +369,11 @@ class SpacePlace(Place):
     def vocabulary(self) -> dict:
         return self.environment.vocabulary() if self.environment is not None else {}
 
+    def account(self) -> dict:
+        """What the space says of the account it is for, `online` among it; nothing if it does not."""
+        things = self.environment.things() if self.environment is not None else []
+        return next((one for one in things if str(one.get("type")).endswith(".account")), {})
+
     def act(self, verb, args=None, object=None) -> dict:
         """One action in the space: its outcome as the space gave it (id, end, result, reason
         with code, text and data, effects, known, unconfirmed, seq). When none comes within
@@ -404,4 +417,8 @@ class TaskPlace(Place):
 def open_place(row, tell, *, key=None, folder=None) -> Place:
     if row["kind"] == "space":
         return SpacePlace(row, tell, key=key, folder=folder)
+    if row["kind"] == "mcp":
+        from harness_agent.places.servers import ServerPlace
+
+        return ServerPlace(row, tell, folder=folder)
     return TaskPlace(row, tell)

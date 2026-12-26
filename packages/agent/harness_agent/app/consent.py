@@ -17,14 +17,15 @@ workspace. The kinds, each with its content:
 - `REFUSE`, `{"request": number}`: it is not done.
 - `CHOOSE`, `{"request": number, "option": id}`: of a request that has `options`, one of these is chosen. No other kind answers such a one.
 - `CONSENTING`, `{"add": [participant, ...], "remove": [participant, ...]}`: whose consent counts. One always stays.
-- `ADMIT` and `ADMISSION` are for who may come in by a platform. No object takes them yet.
+- `ADMIT` and `ADMISSION` are for who may come in (`harness_agent.app.admission`).
 
 If the consent of the participant does not count, the program fails and the event does not enter. What is so already changes nothing, and nobody is
 told of it. Else the App tells the others the kind and the object, with the `program`, the `request` or both.
 
 An object whose program nobody may call can have one, `request`, that every object may call. It writes down what is asked for among its `requests`
 and returns at once: the `number` of the request, the `program` and the `arguments`, `where` that would be done, `by` whom it was asked and when,
-`time`, and its `state`. One that is `WAITING` stays until a participant answers it, however long that is. Then it has who did, `answered_by`, and
+`time`, and its `state`. Where it is for any of the programs of an object and of what that contains (`requesting_any`), it also has the `object`, and the program is
+written as participants decide on it. One that is `WAITING` stays until a participant answers it, however long that is. Then it has who did, `answered_by`, and
 when, `answered`, and of one that was allowed the `result` of the program. The last `ANSWERED` of those that are answered stay.
 
 A model that does something by tools of its own, as an external agent does, can ask for a permission itself. That is written among the `requests` too, by
@@ -35,8 +36,8 @@ that it was answered is told to nobody: whoever asked has the answer.
 
 CHOICES, REPLACEABLE: which programs a participant can decide on (`Component.open`): those that the components of the App and the workspaces have for
 other objects, and not those of what these contain. So whoever takes from the Agent the program `read` of the chat does not keep it from reading a
-message by the program of that message. Only commands can be requested; what else a participant disallows is refused. What was allowed before a
-participant withdraws it, and has begun for the object, goes on.
+message by the program of that message. Of what a participant connected it is all programs that act (`connected`). Of the components only commands can be requested; what
+else a participant disallows there is refused. What was allowed before a participant withdraws it, and has begun for the object, goes on.
 """
 
 from __future__ import annotations
@@ -70,7 +71,14 @@ CONSENT = "consent"  # the program that answers a request
 REQUEST = "request"  # the program that writes one down
 ASK = "model_asks"  # that writes down what a model asks itself
 ASK_NO_MORE = "model_asks_no_more"  # and says that it waits for no answer any more
-_TAKES = {PERMIT: (ALLOW, WITHDRAW, CONSENTING, DECIDED), CONSENT: (ALLOW_ONCE, REFUSE, CHOOSE)}
+ANSWERING = "answering"  # the field of a content with the participant who answers, while what was asked for by `requesting_any` is done
+ADMITTING = "admitting"  # the program that has who may come in
+_TAKES = {PERMIT: (ALLOW, WITHDRAW, CONSENTING, DECIDED), CONSENT: (ALLOW_ONCE, REFUSE, CHOOSE), ADMITTING: (ADMIT, ADMISSION)}
+
+# Who may call a program, in the words that participants are told it with.
+NO_OBJECT = "nobody"
+THE_AGENT = "agent"
+ANY_OBJECT = "anyone"
 
 WAITING = "waiting"
 ALLOWED = "allowed"
@@ -82,27 +90,61 @@ ANSWERED = 50  # requests that are kept after they were answered
 AGENT = f"/{InitialAgent.name}"
 
 
-def closed(container: str) -> dict[str, bool]:
-    """Who may call a program that no other object may: the object itself, and the one with this id, which contains it."""
-    return NOBODY | {".": True, container: True}
+def closed(container: str | None) -> dict[str, bool]:
+    """Who may call a program that no other object may: the object itself, and the one with this id, which contains it. The App is contained in none."""
+    return NOBODY | {".": True} | ({} if container is None else {container: True})
 
 
-def for_the_agent(container: str, agent: str) -> dict[str, bool]:
+def container_of(me: Any) -> str | None:
+    """The id of the object that contains this one, None if it is at the top level."""
+    return None if me.path().count("/") == 1 else me.id("..")
+
+
+def who_may(allowed: Any, agent: str | None) -> str:
+    """Which of the three it is, by what the permissions of an object say of a program."""
+    allowed = allowed if isinstance(allowed, dict) else {}
+    return ANY_OBJECT if allowed.get("*") is True else THE_AGENT if agent is not None and allowed.get(agent) is True else NO_OBJECT
+
+
+def as_permission(who: str, container: str | None, agent: str | None) -> dict[str, bool]:
+    """What the permissions say for one of the three."""
+    return ANYONE if who == ANY_OBJECT else closed(container) if who == NO_OBJECT or agent is None else for_the_agent(container, agent)
+
+
+class Permissions:
+    """Which programs of an object participants decide on, and how it has what they decide: here its permissions say it themselves."""
+
+    def __init__(self, open: Iterable[str]) -> None:
+        self._open = tuple(open)
+
+    def open(self, own: dict[str, Any]) -> list[str]:
+        return [name for name in self._open if name in own["programs"]]
+
+    def who(self, me: Any, own: dict[str, Any], program: str) -> str:
+        return who_may(own["permissions"].get(program), me.id(AGENT))
+
+    def let(self, me: Any, own: dict[str, Any], decided: dict[str, str]) -> dict[str, Any]:
+        """The content with what was decided, and that done in whatever else has it."""
+        return own | {"permissions": own["permissions"] | {program: as_permission(who, container_of(me), me.id(AGENT)) for program, who in decided.items()}}
+
+
+def for_the_agent(container: str | None, agent: str) -> dict[str, bool]:
     """The same, and the Agent, by its id: as if a participant had allowed it."""
     return closed(container) | {agent: True}
 
 
-def consented(content: dict[str, Any], name: str, container: str, consenting: Iterable[dict[str, str]]) -> dict[str, Any]:
+def consented(content: dict[str, Any], name: str, container: str | None, consenting: Iterable[dict[str, str]]) -> dict[str, Any]:
     """The initial content of an object on which participants decide, whose native programs are registered as `<name>.<program>`."""
     return content | {CONSENTING: list(consenting), "programs": content["programs"] | {PERMIT: native(f"{name}.{PERMIT}")},
                       "permissions": content["permissions"] | {PERMIT: closed(container)}}
 
 
-def requested(content: dict[str, Any], name: str, container: str) -> dict[str, Any]:
-    """The same with the programs for requests. `ASK` and `ASK_NO_MORE` look themselves at who calls (`by_a_wake`): the Agent can have no id yet."""
-    return content | {"requests": [], "last_request": 0,
-                      "programs": content["programs"] | {program: native(f"{name}.{program}") for program in (REQUEST, CONSENT, ASK, ASK_NO_MORE)},
-                      "permissions": content["permissions"] | {REQUEST: ANYONE, CONSENT: closed(container), ASK: ANYONE, ASK_NO_MORE: ANYONE}}
+def requested(content: dict[str, Any], name: str, container: str | None, by_models: bool = True) -> dict[str, Any]:
+    """The same with the programs for requests, and with those for what a model asks itself. `ASK` and `ASK_NO_MORE` look themselves at who calls (`by_a_wake`): the
+    Agent can have no id yet."""
+    who = {REQUEST: ANYONE, CONSENT: closed(container)} | ({ASK: ANYONE, ASK_NO_MORE: ANYONE} if by_models else {})
+    return content | {"requests": [], "last_request": 0, "programs": content["programs"] | {program: native(f"{name}.{program}") for program in who},
+                      "permissions": content["permissions"] | who}
 
 
 def by_a_wake(me: Any) -> int:
@@ -127,15 +169,20 @@ def receive_consent(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     return me.call(path, program, {name: value[name] for name in ("kind", "participant", "content")})
 
 
+def lacking(own: Mapping[str, Any], fresh: Mapping[str, Any]) -> list[str]:
+    """The programs that a fresh object has now and one of an earlier version does not."""
+    return [name for name in fresh["programs"] if name not in own["programs"]]
+
+
 def renew(me: Any, fresh: Mapping[str, Any], open: Iterable[str]) -> bool:
     """An object of an earlier version gets what a `fresh` one has now: the programs it lacks, each with who may call it, the fields that go with
     them, and the permissions of the `open` programs that nobody may call at first, if participants could not decide on them yet. All else of it
     stays. False if it has that already."""
     own = me.content()
-    if not (new := [name for name in fresh["programs"] if name not in own["programs"]]):
+    if not (new := lacking(own, fresh)):
         return False
     changed = [*new, *(name for name in open if PERMIT in new and fresh["permissions"][name] != ANYONE)]
-    me.change({name: value for name, value in fresh.items() if name in (CONSENTING, "requests", "last_request")} | own
+    me.change({name: value for name, value in fresh.items() if name != "startup"} | own
               | {"programs": own["programs"] | {name: fresh["programs"][name] for name in new},
                  "permissions": own["permissions"] | {name: fresh["permissions"][name] for name in changed}})
     return True
@@ -144,16 +191,18 @@ def renew(me: Any, fresh: Mapping[str, Any], open: Iterable[str]) -> bool:
 # The programs.
 
 
-def permitting(open: tuple[str, ...]) -> Callable[[Any, dict[str, Any]], dict[str, Any] | None]:
+def permitting(open: tuple[str, ...] | Permissions) -> Callable[[Any, dict[str, Any]], dict[str, Any] | None]:
     """The program `PERMIT` of an object whose `open` programs participants decide on."""
+    rules = Permissions(open) if isinstance(open, tuple) else open
+
     def permit(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         kind, given, own = arguments["kind"], arguments["content"], me.content()
         if kind == DECIDED:
-            _decided(me, own, given, open)
+            _decided(me, own, given, rules)
             return None
-        _counts(me, own, arguments["participant"])
+        counts(me, own, arguments["participant"])
         if kind == CONSENTING:
-            _only(given, "add", "remove")
+            only_these(given, "add", "remove")
             found = {participant_name(one): one for one in own[CONSENTING]} | {participant_name(one): one for one in given.get("add", [])}
             for one in given.get("remove", []):
                 found.pop(participant_name(one), None)
@@ -163,17 +212,12 @@ def permitting(open: tuple[str, ...]) -> Callable[[Any, dict[str, Any]], dict[st
                 return None
             me.change(own | {CONSENTING: new})
             return {"kind": kind, "object": me.path()}
-        _only(given, "program", *(("anyone", "request") if kind == ALLOW else ()))
+        only_these(given, "program", *(("anyone", "request") if kind == ALLOW else ()))
         program, anyone = given["program"], given.get("anyone", False)
-        if program not in open or program not in own["programs"] or type(anyone) is not bool:
+        if program not in rules.open(own) or type(anyone) is not bool:
             raise ValueError(f"whether {me.path()!r} lets others call {program!r} is not for a participant to say")
-        who, agent = own["permissions"].get(program, {}), me.id(AGENT)
-        if kind == WITHDRAW:
-            new = closed(me.id(".."))
-        elif anyone:
-            new = ANYONE
-        else:
-            new = who if who.get(agent, who.get("*")) is True else who | {agent: True}
+        who = rules.who(me, own, program)
+        new = NO_OBJECT if kind == WITHDRAW else ANY_OBJECT if anyone or who == ANY_OBJECT else THE_AGENT
         told = {"kind": kind, "object": me.path(), "program": program}
         if "request" in given:
             asked = _request(me, own, given["request"], ALLOWED)
@@ -184,19 +228,18 @@ def permitting(open: tuple[str, ...]) -> Callable[[Any, dict[str, Any]], dict[st
                 told |= _of_request(asked) | done
         if new == who and "request" not in told:
             return None
-        me.change(own | {"permissions": own["permissions"] | {program: new}})
+        me.change(rules.let(me, own, {program: new}))
         return told
 
     return permit
 
 
-def _decided(me: Any, own: dict[str, Any], given: dict[str, Any], open: tuple[str, ...]) -> None:
-    nobody = closed(me.id(".."))
+def _decided(me: Any, own: dict[str, Any], given: dict[str, Any], rules: Permissions) -> None:
     if "requests" in given:  # the wake that waited for an answer was of the other world
         given = given | {"requests": [one | {"state": CANCELLED, "answered": me.time()} if one["state"] == WAITING and "options" in one else one for one in given["requests"]]}
-    may = {"nobody": nobody, "agent": for_the_agent(me.id(".."), me.id(AGENT)), "anyone": ANYONE}
-    me.change(own | {name: given[name] for name in (CONSENTING, "requests", "last_request") if name in own}
-              | {"permissions": own["permissions"] | {name: may[who] for name, who in given["programs"].items() if name in open}})
+    open = rules.open(own)
+    me.change(rules.let(me, own | {name: given[name] for name in (CONSENTING, "requests", "last_request") if name in own and name in given},
+                        {name: who for name, who in given["programs"].items() if name in open}))
 
 
 def requesting(program: str, about: Any, check: Callable[[dict[str, Any]], Any], where: Callable[[dict[str, Any]], Any]) -> Any:
@@ -205,24 +248,51 @@ def requesting(program: str, about: Any, check: Callable[[dict[str, Any]], Any],
     def request(me: Any, arguments: dict[str, Any]) -> int:
         own, caller = me.content(), me.caller()
         check(arguments)
-        number = own["last_request"] + 1
-        asked = {"number": number, "program": program, "arguments": arguments, "where": where(own), "by": caller, "time": me.time(), "state": WAITING}
-        me.change(own | {"last_request": number, "requests": [*own["requests"], asked]})
-        return number
+        return ask_for(me, own, program=program, arguments=arguments, where=where(own), by=caller)
 
     request.parameters = about.parameters
     return request
 
 
+def ask_for(me: Any, own: dict[str, Any], **asked: Any) -> int:
+    """Write a request down. Gives its number."""
+    number = own["last_request"] + 1
+    me.change(own | {"last_request": number, "requests": [*own["requests"], {"number": number} | asked | {"time": me.time(), "state": WAITING}]})
+    return number
+
+
+def requesting_any(check: Callable[[Any, dict[str, Any], str, dict[str, Any], str], str], asker: Callable[[Any, Any], Any] = lambda me, _by: me.caller()) -> Any:
+    """The program `REQUEST` for any program of an object that participants decide on. `check(me, own, program, arguments, path)` raises if that is none, or these are not
+    such arguments as it takes, and gives the program as participants decide on it. `asker` gives who asks, from what is given as `by`."""
+    @takes({"program": "the name of a program that participants decide on"},
+           {"arguments": "what it takes, by their names", "object": "the path of the object whose program it is, if it is one that this object contains",
+            "by": "only of an object that hands a request on: who asked it"})
+    def request(me: Any, arguments: dict[str, Any]) -> int:
+        _known(arguments, request)
+        given, own = arguments.get("arguments", {}), me.content()
+        path = me.path(arguments.get("object", "."))
+        if path is None or path != me.path() and not path.startswith(me.path() + "/") or not isinstance(given, dict):
+            raise ValueError(f"{me.path()!r} contains no {arguments.get('object')!r}" if isinstance(given, dict) else "the arguments are given by their names")
+        program = check(me, own, arguments["program"], given, path)
+        return ask_for(me, own, program=program, arguments=given, object=path, where=None, by=asker(me, arguments.get("by")))
+
+    return request
+
+
+def _known(arguments: dict[str, Any], program: Any) -> None:
+    if unknown := set(arguments) - set(program.parameters):
+        raise ValueError(f"not among {', '.join(program.parameters)}: {', '.join(sorted(unknown))}")
+
+
 def answer(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """The program `CONSENT`: a request is allowed, and done by the object itself, or it is refused; or an option of it is chosen. A request is answered once."""
     kind, given, own = arguments["kind"], arguments["content"], me.content()
-    _counts(me, own, arguments["participant"])
+    counts(me, own, arguments["participant"])
     if kind == CHOOSE:
-        _only(given, "request", "option")
+        only_these(given, "request", "option")
         _choose(me, own, given, arguments["participant"])
         return None
-    _only(given, "request")
+    only_these(given, "request")
     asked = _request(me, own, given["request"], state := ALLOWED if kind == ALLOW_ONCE else REFUSED)
     if asked["state"] == state:
         return None
@@ -295,8 +365,16 @@ def _of_request(asked: dict[str, Any]) -> dict[str, Any]:
 
 def _answered(me: Any, asked: dict[str, Any], state: str, participant: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Do what was asked for if it is allowed. Gives the content of the object with the answer, and the `result`."""
-    done = {"result": me.call(".", asked["program"], asked["arguments"])} if state == ALLOWED else {}
-    own = me.content()
+    if state == ALLOWED:  # what is done for one is written in it if it is not the program with these arguments
+        path, program, arguments = asked.get("calls") or [asked.get("object", "."), asked["program"].rpartition("/")[2], asked["arguments"]]
+        if "object" in asked:
+            me.change(me.content() | {ANSWERING: participant})
+        done = {"result": me.call(path if path != me.path() else ".", program, arguments)}
+    else:
+        done = {}
+        if (instead := asked.get("refused")) is not None:
+            me.call(*instead)
+    own = {name: value for name, value in me.content().items() if name != ANSWERING}
     return _kept(own, asked["number"], {"state": state, "answered_by": participant, "answered": me.time()} | done), done
 
 
@@ -306,12 +384,12 @@ def _kept(own: dict[str, Any], number: int, answer: dict[str, Any]) -> dict[str,
     return own | {"requests": [one for one in requests if one["number"] not in over]}
 
 
-def _counts(me: Any, own: dict[str, Any], participant: Any) -> None:
+def counts(me: Any, own: dict[str, Any], participant: Any) -> None:
     name = participant_name(participant)
     if name not in map(participant_name, own[CONSENTING]):
         raise ValueError(f"the consent of {name} does not count for {me.path()!r}")
 
 
-def _only(given: Any, *known: str) -> None:
+def only_these(given: Any, *known: str) -> None:
     if not isinstance(given, dict) or not set(given) <= set(known):
         raise ValueError(f"a consent of this kind has no more than {', '.join(known)}")

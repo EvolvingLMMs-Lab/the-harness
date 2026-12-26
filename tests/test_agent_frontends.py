@@ -128,11 +128,14 @@ class FrontendTests(Base):
         from harness_agent.frontends import showcase_main, tasks_main
 
         life = self.life()
-        self.assertEqual(run(showcase_main, "publish", "Rain", "--content", "It rains.")[:2], (0, "published 1: Rain\n"))
-        self.assertEqual(run(showcase_main, "list")[1], "1 · Rain [markdown] · owner\n")
-        self.assertEqual(run(showcase_main, "comment", "1", "still raining")[0], 0)
-        self.assertEqual(run(showcase_main, "read", "1")[1], "Rain · owner\n\nIt rains.\n\nowner: still raining\n")
-        self.assertEqual(run(showcase_main, "remove", "1")[0], 0)
+        status, out, _ = run(showcase_main, "publish", "Rain", "--content", "It rains.")
+        self.assertEqual(status, 0)
+        self.assertRegex(out, r"^published \d+: Rain\n$")  # what can be installed is there too, and not in this list
+        work = out.split(":")[0].split()[1]
+        self.assertEqual(run(showcase_main, "list")[1], f"{work} · Rain [markdown] · owner\n")
+        self.assertEqual(run(showcase_main, "comment", work, "still raining")[0], 0)
+        self.assertEqual(run(showcase_main, "read", work)[1], "Rain · owner\n\nIt rains.\n\nowner: still raining\n")
+        self.assertEqual(run(showcase_main, "remove", work)[0], 0)
         self.assertEqual(run(showcase_main)[1], "(empty)\n")
 
         self.assertEqual(run(tasks_main, "create", "water the plants")[:2], (0, "created water the plants\n"))
@@ -160,10 +163,9 @@ class FrontendTests(Base):
 
 
 class QQAccount:
-    """The OneBot simulator and the qq package's space on a loop of their own, keeping its
-    settings in `config` (the channel's file in the identity folder)."""
+    """The OneBot simulator and the qq package's space on a loop of their own."""
 
-    def __init__(self, config):
+    def __init__(self):
         from harness_qq import space as qq
         from harness_qq.simulator import Simulator
 
@@ -175,7 +177,7 @@ class QQAccount:
         async def start():
             holder["sim"] = Simulator()
             await holder["sim"].start()
-            holder["space"] = qq.QQSpace(holder["sim"].address, settings=qq.Settings(config))
+            holder["space"] = qq.QQSpace(holder["sim"].address)
             ready = asyncio.Event()
             self.loop.create_task(holder["space"].serve("ws://127.0.0.1:0",
                                                         lambda a: (holder.update(address=a), ready.set())))
@@ -196,57 +198,57 @@ class QQAccount:
 
 
 class ChannelTests(Base):
-    def test_a_channel_is_added_with_identity_and_policy_first_then_groups_owner_and_pairing(self):
+    def test_a_channel_is_added_and_who_comes_in_is_decided(self):
         from harness_agent.frontends import channels_main
         from harness_agent.sdk import Agent
-        from harness_agent.memory.state import Identity
 
-        config = Identity("default").directory / "channels" / "qq.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"identity": "default", "dm": "pairing"}), encoding="utf-8")
-        account = QQAccount(config)
+        account = QQAccount()
         self.addCleanup(account.close)
         life = self.life()
         # The kind and what it asks for come from the package's declaration.
         status, out, _ = run(channels_main, "kinds")
         self.assertIn("--dm", out)
-        self.assertIn("steps: policies → login → groups → owner", out)
-        # The policy first; the account logs in through its own service (here, at once).
+        # The account logs in through its own service (here, at once).
         status, out, err = run(channels_main, "add", "qq", "--dm", "pairing", "--address", account.address, "--no-wait")
         self.assertEqual(status, 0, err)
-        wait_for(lambda: life.places["qq"].online)
-        row = wait_for(lambda: next((r for r in Agent().channels() if r["state"] == "logged_in"), None))
-        self.assertEqual((row["account"], row["kind"], row["values"]["dm"], row["entered"]), ("qq", "qq", "pairing", {}))
-        # The groups the account is in, joined none by default; the owner ticks one.
-        listed = self.host.get("/api/agent/channels?identity=default&account=qq")["channels"][0]["groups"]
-        self.assertEqual({g["id"] for g in listed}, {"123", "456"})
-        self.assertEqual(Agent().channel_groups("qq", ["456"])["result"], {"entered": ["456"], "mode": "mention"})
-        self.assertEqual(Agent().channels()[0]["entered"], {"456": "mention"})
-        # Binding the owner: a one-time code, sent from their own account.
-        code = Agent().channel_owner_code("qq")
-        account.private(555, code)
-        wait_for(lambda: Agent().channels()[0]["owner"] == "555")
-        # A stranger gets a pairing code, and the owner approves the request on the command line.
+        row = wait_for(lambda: next((r for r in Agent().channels() if r["state"] == "connected"), None))
+        self.assertEqual((row["account"], row["object"], row["admission"]["people"], row["people"], "dm" in row["values"]), ("qq", "/App/qq", "ask first", [], False))
+        listed = self.host.get("/api/agent/channels?identity=default&account=qq")["channels"][0]["known_groups"]
+        self.assertEqual({g["id"] for g in listed}, {"group:123", "group:456"})
+        # A stranger asks to come in: the command line shows it with what was said, and the person decides at a frontend.
         account.private(777, "hello?")
-        request = wait_for(lambda: (Agent().channels()[0]["pending"] or [None])[0])
-        self.assertEqual(request["user"], "777")
-        status, out, _ = run(channels_main, "pair")
-        self.assertIn(request["code"], out)
-        status, out, err = run(channels_main, "pair", "approve", "qq", request["code"])
-        self.assertEqual(status, 0, err)
-        self.assertIn("paired qq 777", out)
-        self.assertEqual(Agent().channels()[0]["paired"], ["777"])
+        request = wait_for(lambda: (Agent().channels()[0]["asking"] or [None])[0])
+        self.assertEqual((request["said"], request["words"][0]["text"]), (1, "hello?"))
         status, out, _ = run(channels_main, "list")
-        self.assertRegex(out, r"qq +qq +online +1 entered +bound 555")
+        self.assertRegex(out, r"request-1 · qq · .* · 1 message\(s\) · asks to come in")
+        self.assertIn("hello?", out)
+
+        def decide(kind, **content):
+            self.assertTrue(self.host.post("/api/agent/consent", {"identity": "default", "object": "/App/qq", "kind": kind, "content": content})["entered"])
+
+        decide("admit", request=request["request"])
+        decide("admit", groups=["group:456"])
+        decide("admission", people="only those listed", hears={"group:456": "addressed"})
+        row = Agent().channels()[0]
+        self.assertEqual((row["asking"], [one["participant"]["account"] for one in row["people"]]), ([], ["777"]))
+        status, out, err = run(channels_main, "who", "qq")
+        self.assertRegex(out, r"people listed · groups ask")
+        self.assertRegex(out, r"group +group:456 .* · addressed")
+        self.assertRegex(out, r"group +group:123 .* · not admitted")
+        status, _, err = run(channels_main, "set", "qq", "--dm", "open")
+        self.assertEqual(status, 1)
+        self.assertIn("who comes in is decided in", err)
+        status, out, _ = run(channels_main, "disconnect", "qq")
+        self.assertEqual((status, Agent().channels()[0]["state"]), (0, "disconnected"))
+        wait_for(lambda: "qq" not in life.places)
         status, out, _ = run(channels_main, "remove", "qq")
         self.assertEqual((status, Agent().channels()), (0, []))
-        self.assertNotIn("qq", life.places)
 
-    def test_owner_verbs_need_a_connected_channel(self):
+    def test_what_is_decided_needs_an_account(self):
         from harness_agent.frontends import channels_main
 
         self.life()
-        status, _, err = run(channels_main, "pair", "approve", "qq", "ABC")
+        status, _, err = run(channels_main, "remove", "qq")
         self.assertEqual(status, 1)
         self.assertIn("no channel account 'qq'", err)
         self.assertIn("the-harness channels lists the accounts", err)
@@ -294,7 +296,7 @@ class DeclarationTests(TestCase):
                    {"id": "server", "label": "Server", "default": "wss://chat.example"},
                    {"id": "token", "kind": "secret", "env": "EXAMPLE_TOKEN", "required": True}],
         "login": {"text": {"en": "Scan the code ({server})."}, "online": "example.online"},
-        "owner": {"code": "example.owner_code", "bound": "example.owner_bound", "text": "Send it this code."},
+        "admission": {"way": "dm"},
         "messages": {"event": "example.message", "reply": "example.reply", "send": "example.send"}}}
 
     def test_a_declaration_gives_names_fields_steps_and_verbs(self):
@@ -302,8 +304,8 @@ class DeclarationTests(TestCase):
 
         found = channels.checked("example", "example-chat", self.SPACE)
         self.assertEqual((found["name"], found["package"]), ({"en": "Example chat", "zh": "示例聊天"}, "example-chat"))
-        # No groups declared: the step is not there. One language given: it stands for both.
-        self.assertEqual(found["steps"], ["policies", "login", "owner"])
+        # One language given: it stands for both.
+        self.assertEqual((found["groups"], found["admission"]), (None, {"way": "dm"}))
         self.assertEqual(found["login"]["text"], {"en": "Scan the code ({server}).", "zh": "Scan the code ({server})."})
         dm, server, token = found["fields"]
         self.assertEqual((dm["default"], dm["choices"][0]), ("pairing", {"value": "pairing", "en": "Pairing code",
@@ -330,6 +332,5 @@ class DeclarationTests(TestCase):
         with self.assertRaises(ValueError) as error:
             channels.checked("x", "x", broken)
         said = str(error.exception)
-        for part in ("a secret names the environment variable", "serve names {token}", "messages.event is missing",
-                     "groups.enter is missing"):
+        for part in ("a secret names the environment variable", "serve names {token}", "messages.event is missing"):
             self.assertIn(part, said)

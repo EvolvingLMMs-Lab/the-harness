@@ -1,6 +1,7 @@
 """Offline Slack Socket Mode checks with a real local ASP participant."""
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 import sys
@@ -37,8 +38,8 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.api = AsyncMock()
         self.channel = self.create()
 
-    def create(self, allowed=("C1", "C2", "U2")):
-        channel = SlackChannel(self.api, "T1", "U1", allowed, self.owner.identity, self.data)
+    def create(self):
+        channel = SlackChannel(self.api, "T1", "U1", self.owner.identity, self.data)
         self.addAsyncCleanup(channel.space.close)
         return channel
 
@@ -52,33 +53,25 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({v: d["effect"] for v, d in VOCABULARY["verbs"].items()}, {
             "slack.send": "send", "slack.reply": "send", "slack.react": "send", "slack.read_history": "read",
         })
-        args = ["--owner", self.owner.identity, "--config", str(self.data / "account.json"), "--allow"]
+        self.assertEqual({channel["admission"][name] for name in ("people", "groups")}, {"allow"})
+        args = ["--owner", self.owner.identity, "--config", str(self.data / "account.json")]
         with patch.dict("os.environ", {}, clear=True), patch("sys.stderr"):
             with self.assertRaises(SystemExit):
-                main(args + ["C1"])
-        with patch.dict("os.environ", {"SLACK_APP_TOKEN": "a", "SLACK_BOT_TOKEN": "b"}), patch("sys.stderr"):
-            for bad in ("", "*", "C1,*", "C1,wrong", "D1"):
-                with self.subTest(bad=bad), self.assertRaises(SystemExit):
-                    main(args + [bad])
+                main(args)
 
     async def test_team_sender_and_thread_boundaries_survive_restart(self):
         channel = self.channel
         for rejected in (
             None, {}, callback() | {"team_id": "T2"}, callback() | {"authorizations": []},
             callback() | {"authorizations": [{"is_bot": True, "team_id": "T1", "user_id": "U3"}]},
-            callback(channel="C3"), callback(user="U1"), callback(bot_id="B1"),
+            callback(user="U1"), callback(bot_id="B1"),
             callback(subtype="message_changed"), callback(text=None), callback(ts=[]),
-            callback(type="message", text="not addressed"),
-            callback(type="message", channel="D2", channel_type="im", user="U9"),
             callback(type="message", channel="D2", channel_type="mpim"),
-            callback(type="message", text="unrelated", thread_ts="9.99"),
         ):
             channel.receive(rejected)
         self.assertFalse(channel.recent)
         channel.receive(callback())
         channel.receive(callback(type="message"))
-        channel.receive(callback(channel="C2", type="message", text="another room",
-                                 thread_ts="100.00", ts="101.00"))
         self.assertEqual(len(channel.recent), 1)
         space_id = channel.space.id
         await channel.space.close()
@@ -86,14 +79,12 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channel.space.id, space_id)
         channel.receive(callback())
         channel.receive(callback(type="message", text="reply", thread_ts="100.00", ts="101.00"))
-        channel.receive(callback(type="message", channel="D2", channel_type="im", owner=True))
-        self.assertEqual([m["kind"] for m in channel.recent], ["mention", "thread", "dm"])
-        self.assertEqual([m["chat"] for m in channel.recent], ["group:C1", "group:C1", "dm:U2"])
-        for msg in channel.recent:
-            self.assertTrue(msg["others"] and msg["addressed"])
-            self.assertFalse(msg["owner"])
-        narrower = self.create(("C2",))
-        self.assertFalse(narrower.recent)
+        channel.receive(callback(type="message", channel="D2", channel_type="im"))
+        # Whoever says something, and wherever, it is handed on; whether it comes in is not decided here.
+        channel.receive(callback(type="message", channel="D9", channel_type="im", user="U9"))
+        channel.receive(callback(channel="C2", type="message", text="to the others", thread_ts="100.00", ts="102.00"))
+        self.assertEqual([(m["kind"], m["chat"], m["addressed"]) for m in channel.recent], [
+            ("mention", "group:C1", True), ("thread", "group:C1", True), ("dm", "dm:U2", True), ("dm", "dm:U9", True), ("channel", "group:C2", False)])
 
     def told(self, kind="slack.changed"):
         return [entry["data"] for entry in self.channel.space.store.read() if entry["type"] == kind]
@@ -138,11 +129,10 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(refused.end, End.REFUSED)
         self.channel.online = True
         for verb, target, fields in (
-            ("send", "group:C3", {"text": "outside"}),
-            ("send", "dm:U2", {"text": "unknown DM"}),
+            ("send", "group:none", {"text": "no chat"}),
+            ("send", "dm:none", {"text": "no person"}),
             ("reply", "msg:C1:33.44", {"text": "forged"}),
             ("react", "msg:C3:100.00", {"emoji": "eyes"}),
-            ("read_history", "group:C3", {}),
             ("read_history", "group:C1", {"channel": "C3"}),
         ):
             result = await owner.act(f"slack.{verb}", target, fields)
@@ -170,6 +160,27 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history.end, End.DONE, history)
         self.assertEqual(history.result["messages"][0]["text"], "你好")
         self.api.call.assert_awaited_with("conversations.history", channel="D2", limit=5)
+
+    async def test_who_never_wrote_can_be_written_to_and_files_go_both_ways(self):
+        self.channel.online = True
+        owner = await self.participant()
+        picture = base64.b64encode(b"\x89PNG").decode()
+        answers = {"conversations.open": {"channel": {"id": "D7"}}, "chat.postMessage": {"channel": "D7", "ts": "5.00"},
+                   "files.getUploadURLExternal": {"upload_url": "https://files.slack.com/upload/v1/x", "file_id": "F1"}, "files.completeUploadExternal": {"files": [{"id": "F1"}]}}
+        self.api.call.side_effect = lambda method, **_fields: {"ok": True} | answers[method]
+        sent = await owner.act("slack.send", "dm:U7", {"text": "look", "blocks": [
+            {"type": "text", "text": "look"}, {"type": "resource", "resource": {"uri": "a.png", "mimeType": "image/png", "blob": picture}}]})
+        self.assertEqual((sent.end, sent.result["message"]), (End.DONE, "slack:D7:5.00"))
+        self.assertEqual([call.args[0] for call in self.api.call.await_args_list], ["conversations.open", "chat.postMessage", "files.getUploadURLExternal", "files.completeUploadExternal"])
+        self.assertEqual(self.api.upload.await_args.args[1].data, b"\x89PNG")
+        self.api.file.return_value = b"\x89PNG"
+        self.channel.receive(callback(type="message", subtype="file_share", channel="D7", channel_type="im", user="U7", text="and this", ts="6.00",
+                                      files=[{"name": "b.png", "mimetype": "image/png", "url_private": "https://files.slack.com/b.png", "size": 4}]))
+        self.channel.receive(callback(type="message", channel="D7", channel_type="im", user="U7", text="after it", ts="7.00"))
+        await self.channel.coming.over()
+        first, second = self.told("slack.message")
+        self.assertEqual([one["type"] for one in first["blocks"]], ["text", "image"])
+        self.assertEqual((first["blocks"][1]["data"], second["text"]), (picture, "after it"))
 
     async def test_ambiguous_send_is_never_retried(self):
         self.channel.online = True

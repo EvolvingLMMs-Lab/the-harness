@@ -1,10 +1,8 @@
 """Weights & Biases runs as a space: runs of your projects that finish, fail, crash or are killed.
 
 Each poll reads the latest runs of each project of the entity (the account's own by default, or
-`entity`) through W&B's GraphQL API, and tells a run once when it ends, as `wandb.run` in the
-project's chat (`wandb:<project>`). A run that ended before it first connected is not told. By
-default only a failed or crashed run wakes the agent (`wake = failed`); `all` wakes it for every
-ended run, `off` for none.
+`entity`) through W&B's GraphQL API, and tells a run once when it ends, as `wandb.run`. A run that
+ended before it first connected is not told.
 
 It signs in as `wandb login` does: WANDB_API_KEY, or the key `wandb login` keeps for api.wandb.ai
 in ~/.netrc (~/_netrc on Windows). The space keeps no key and sends it only to W&B.
@@ -19,7 +17,7 @@ import netrc
 import os
 from pathlib import Path
 
-from harness_watch.feed import Item, WatchError, chat_of, serve_main
+from harness_watch.feed import Item, WatchError, serve_main
 from harness_watch.huggingface import get_json
 
 POLL_SECONDS = 1800.0
@@ -60,7 +58,6 @@ class WandB:
     event_line = "Weights & Biases runs that finished, failed, crashed or were killed"
     item_line = "A run that ended: `entity`, `project`, `run`, `name`, `state`, `url`."
     login_text = "Run `wandb login` (or set WANDB_API_KEY), then wait for the next poll."
-    wakes = ("failed", "all", "off")
     poll = POLL_SECONDS
     problem = None
 
@@ -107,8 +104,8 @@ class WandB:
                     continue
                 name = run.get("displayName") or run.get("name")
                 items.append(Item(
-                    key=f"{path}|{state}", chat=chat_of("wandb", project), group=project,
-                    text=f"W&B {project}: run {name} {state}", important=state in FAILED,
+                    key=f"{path}|{state}", within=[{"kind": "project", "id": f"{entity}/{project}", "name": project}, {"kind": "run", "id": f"{entity}/{project}/{run.get('name')}", "name": str(name)}],
+                    text=f"W&B {project}: run {name} {state}",
                     data={"entity": entity, "project": project, "run": run.get("name"), "name": name, "state": state,
                           "url": f"https://wandb.ai/{entity}/{project}/runs/{run.get('name')}",
                           "sources": [f"https://wandb.ai/{entity}/{project}", f"https://wandb.ai/{entity}"]}))

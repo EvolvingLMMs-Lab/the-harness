@@ -4,7 +4,7 @@ entry = "harness_email.space:main"
 [channel]
 name = { en = "Email", zh = "电子邮件" }
 about = { en = "IMAP and SMTP over TLS", zh = "通过 TLS 连接 IMAP 和 SMTP" }
-serve = ["--config", "{config}", "--folders", "{folders}", "--drafts", "{drafts}", "--wake", "{wake}"]
+serve = ["--config", "{config}", "--folders", "{folders}", "--drafts", "{drafts}"]
 
 [[channel.fields]]
 id = "folders"
@@ -18,23 +18,26 @@ kind = "text"
 label = { en = "Drafts folder", zh = "草稿箱" }
 default = "Drafts"
 
-[[channel.fields]]
-id = "wake"
-kind = "choice"
-label = { en = "New mail", zh = "新邮件" }
-default = "off"
-choices = [
-    { value = "off", en = "Record only", zh = "仅记录" },
-    { value = "all", en = "Wake on every message", zh = "每封邮件都唤醒" },
-]
-
 [channel.login]
 online = "email.online"
 
 # A mail that has only one other person on it is in the private chat with their address, and what is said there is mailed to
-# them. Any other is in the chat of its folder, to which nothing is sent.
+# them. Any other is in its folder, to which nothing is sent.
 [channel.messages]
 event = "email.message"
 send = "email.send"
 reply = "email.reply"
 private = "private:"
+media = true
+any_case = true
+
+[channel.things.chat]
+
+[channel.things.folder]
+acts = "email.folder"
+
+[channel.things.message]
+acts = "email.message"
+
+[channel.programs."email.send_email"]
+to = "to"

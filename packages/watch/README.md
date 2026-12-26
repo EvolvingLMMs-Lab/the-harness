@@ -1,9 +1,9 @@
 # watch
 
 Services an agent should hear about, read by polling with the logins their own tools already keep.
-Each is a space and a chat channel of an agent identity, like `github`: a new thing is an event in
-its own chat, the account's `wake` policy says whether it wakes the model, and what was there before
-the account was connected is never replayed. No model is called to read them.
+Each is a space and a channel of an agent identity, like `github`: the account is an object of the agent's
+App, and what is new is news of the project, the run or the repository it is about, which that object
+contains. What was there before the account was connected is never replayed. No model is called to read them.
 
 | Space | What becomes an event | Signs in with | Polls |
 | --- | --- | --- | --- |
@@ -27,15 +27,14 @@ python -m harness.space.serve huggingface --config huggingface.json --listen ws:
 ```
 
 Every space takes `--config FILE` (the account's file: it keeps what it has told under `seen`),
-`--wake`, `--poll SECONDS`, `--data FOLDER` (a lasting record; in memory without) and `--owner`.
+`--poll SECONDS`, `--data FOLDER` (a lasting record; in memory without) and `--owner`.
 
 ## Settings
 
 **overleaf**
 
 - `projects` (required): project ids or links, separated by commas; `name=id` names one. The name
-  is the project's chat (`paper:<name>`) and the start of its events' text.
-- `wake`: `all` (every new commit, the default) or `off`.
+  is the start of its events' text.
 
 Each poll asks every project for its head with `git ls-remote`, which downloads nothing. When a
 head moves, the space keeps a shallow bare copy of the project (30 commits, in a folder next to
@@ -44,21 +43,12 @@ copies and never pushes. Overleaf's git integration needs a git token as the pas
 project once with `git clone https://git@git.overleaf.com/<project id>` so your credential helper
 keeps it.
 
-**huggingface**
-
-- `wake`: `all` (the default) or `off`.
-
-A repository's notifications arrive in its chat (`hf:<owner>-<name>`); papers in `hf:papers`,
-posts in `hf:posts`.
-
 **wandb**
 
 - `entity`: the user or team whose projects to watch; empty for the key's own.
-- `wake`: `failed` (a run that failed or crashed, the default), `all` (every run that ends) or
-  `off`.
 
 Each poll reads the latest 20 runs of each of the entity's first 50 projects. A run is told once
-when it reaches an ended state, in its project's chat (`wandb:<project>`).
+when it reaches an ended state.
 
 ## Acting on them
 

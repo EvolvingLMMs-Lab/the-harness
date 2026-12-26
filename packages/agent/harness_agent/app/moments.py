@@ -27,7 +27,7 @@ from typing import Any
 
 from harness_agent.world import blocks
 from harness_agent.app import attachments
-from harness_agent.app.chat import CONTENT, READ, READ_AT_MOST, RECEIVED, SENDING, _settle
+from harness_agent.app.conversations import CONTENT, READ, READ_AT_MOST, RECEIVED, SENDING, settle
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
@@ -261,8 +261,8 @@ def _read_one(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _settle_and_name(me: Any, arguments: dict[str, Any]) -> Any:
     if attachments.IN_BLOCKS in arguments:
-        return _settle(me, arguments)
-    _settle(me, arguments)
+        return settle(me, arguments)
+    settle(me, arguments)
     if (id := arguments["id"]) is not None:
         me.change(me.content() | {"id": id})
 

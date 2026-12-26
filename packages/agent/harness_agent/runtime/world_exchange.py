@@ -12,9 +12,8 @@ What participants say on who may call the programs of the App, on the requests t
 `Exchange.consent`, and `event` takes none of it: so none is given by what was meant to have something else occur. In the world it is an external event
 like the others, and the object that takes it only looks at who the participant is.
 
-Out: `Exchange.connect` has a life give the performers here what its world sends out (`Life.register_outside`). What is for a
-platform that a package connects to the life goes out there (`LifeChat.send_out`). For what another component sends to a
-participant there is one more line in `Exchange.__init__`.
+Out: `Exchange.connect` has a life give the performers here what its world sends out (`Life.register_outside`). What goes out by something that was connected is sent there
+(`LifeConnected`). For what another component sends to a participant there is one more line in `Exchange.__init__`.
 """
 
 from __future__ import annotations
@@ -69,8 +68,7 @@ class Exchange:
     def connect(self, life: Life) -> None:
         """From now on what the world of this life sends to participants here is sent by this."""
         for (component, kind), performer in self._performers.items():
-            # A message may be for a platform that a package connects, which does it twice if asked twice (`LifeChat.send_out`).
-            life.register_outside(component, kind, partial(performer, life), repeatable=kind != MESSAGE)
+            life.register_outside(component, kind, partial(performer, life))
         self.moments.connect(life)
         self.showcase.connect(life)
 
@@ -88,6 +86,8 @@ class Exchange:
         if kind not in CONSENTS:
             raise Problem(f"{kind!r} is no consent", f"it is one of {', '.join(CONSENTS)}", code="no_consent")
         root, app, component, *_ = [*str(object).split("/"), "", "", ""]
+        if object == f"/{APP}":
+            component = APP
         if (root, app) != ("", APP) or not component:
             raise Problem(f"{object!r} is no object of the App", f"give a path such as /{APP}/{TERMINAL}", code="no_object")
         return self._enter(account, agent, component, kind, content=content, object=object, id=id)
@@ -113,7 +113,7 @@ class Exchange:
         """What is for one participant, which the value names."""
         participant = request.value["participant"]
         if participant["platform"] != PLATFORM:
-            return sender.world_chat.send_out(request)
+            raise NotDone(f"nothing here sends to the platform {participant['platform']!r}")
         self._ways.get(participant["account"], self._into_the_world)(sender, request)
         return SENT, {}
 

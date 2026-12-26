@@ -1,5 +1,5 @@
 """The watch spaces against local git repositories and canned API answers: what is new, what is
-told once, what wakes the agent, and how a service that does not answer is told."""
+told once, and how a service that does not answer is told."""
 
 import asyncio
 import json
@@ -57,7 +57,7 @@ class OverleafTest(unittest.TestCase):
         self.commit("sec/intro.tex", "intro")
         self.commit("sec/method.tex", "method")
         [item] = self.source.take(seen)
-        self.assertEqual((item.chat, item.data["commits"], item.data["authors"]), ("paper:paint", 2, ["Ana"]))
+        self.assertEqual((item.within, item.data["commits"], item.data["authors"]), ([{"kind": "project", "id": PROJECT, "name": "paint"}], 2, ["Ana"]))
         self.assertEqual(sorted(item.data["files"]), ["sec/intro.tex", "sec/method.tex"])
         self.assertTrue(item.text.startswith("Overleaf paint: 2 new commit(s) by Ana; changed sec/"))
         self.assertEqual(self.source.take(seen), [])
@@ -134,9 +134,9 @@ class HuggingFaceTest(unittest.TestCase):
         source, seen = HuggingFace(get=get, token=lambda: "t0k"), {}
         self.assertEqual(source.take(seen), [])
         repo, paper, post = source.take(seen)
-        self.assertEqual((repo.chat, repo.text), ("hf:me-d", "Hugging Face dataset me/d: discussion #3 'Broken split'"))
+        self.assertEqual(([one["id"] for one in repo.within], repo.text), (["datasets/me/d", "datasets/me/d#3"], "Hugging Face dataset me/d: discussion #3 'Broken split'"))
         self.assertEqual(repo.data["url"], "https://huggingface.co/datasets/me/d/discussions/3")
-        self.assertEqual((paper.chat, paper.data["url"]), ("hf:papers", "https://huggingface.co/papers/2612.00001"))
+        self.assertEqual((paper.within, paper.data["url"]), ([], "https://huggingface.co/papers/2612.00001"))
         self.assertEqual(post.data["url"], "https://huggingface.co/posts/bo/123")
         self.assertEqual(sent, ["Bearer t0k", "Bearer t0k"])
 
@@ -162,8 +162,8 @@ class WandBTest(unittest.TestCase):
         source, seen = WandB(entity="ji", get=get, key=lambda: "k"), {}
         self.assertEqual(source.take(seen), [], "runs that ended before are not told")
         r3, r2 = source.take(seen)
-        self.assertEqual((r2.text, r2.important, r2.chat), ("W&B paint: run r2 crashed", True, "wandb:paint"))
-        self.assertEqual((r3.important, r3.data["url"]), (False, "https://wandb.ai/ji/paint/runs/r3"))
+        self.assertEqual((r2.text, [one["id"] for one in r2.within]), ("W&B paint: run r2 crashed", ["ji/paint", "ji/paint/r2"]))
+        self.assertEqual(r3.data["url"], ("https://wandb.ai/ji/paint/runs/r3"))
         self.assertEqual(source.take(seen), [])
         self.assertEqual(bodies[1]["variables"], {"entity": "ji", "project": "paint"})
 
@@ -223,7 +223,6 @@ class WandBTest(unittest.TestCase):
 class FakeSource:
     namespace, event, poll = "fake", "fake.thing", 0.05
     event_line = item_line = login_text = "fake"
-    wakes = ("failed", "all", "off")
 
     def __init__(self):
         self.next, self.error, self.problem = [], None, None
@@ -237,7 +236,7 @@ class FakeSource:
 
 
 class SpaceTest(unittest.TestCase):
-    def test_items_arrive_as_events_and_the_wake_policy_decides_addressed(self):
+    def test_items_arrive_as_events(self):
         async def go():
             with tempfile.TemporaryDirectory() as folder:
                 config = Path(folder) / "fake.json"
@@ -270,12 +269,10 @@ class SpaceTest(unittest.TestCase):
                     return [e["data"] for e in events if e["type"] == kind]
 
                 await until(lambda: space.online)
-                source.next = [feed.Item("a", "x:one", "one", "A failed", important=True),
-                               feed.Item("b", "x:one", "one", "B finished", {"state": "finished"}, important=False)]
+                source.next = [feed.Item("a", one := [{"kind": "x", "id": "one", "name": "one"}], "A failed"), feed.Item("b", one, "B finished", {"state": "finished"})]
                 await until(lambda: len(of("fake.thing")) == 2)
                 failed, finished = of("fake.thing")
-                self.assertEqual((failed["addressed"], finished["addressed"]), (True, False))
-                self.assertEqual((finished["chat"], finished["state"], finished["owner"]), ("x:one", "finished", False))
+                self.assertEqual((failed["text"], finished["in"], finished["state"]), ("A failed", one, "finished"))
                 self.assertTrue(failed["message"].startswith("msg:fake-"))
                 self.assertGreater(json.loads(config.read_text())["seen"]["n"], 0)
                 self.assertEqual(json.loads(config.read_text())["identity"], "default")
@@ -285,27 +282,20 @@ class SpaceTest(unittest.TestCase):
                 source.error = feed.WatchError("watch.missing", "not signed in")
                 await until(lambda: of("fake.online") and of("fake.online")[-1]["online"] is False)
                 self.assertIn("not signed in", of("fake.online")[-1]["reason"])
+                self.assertIs(of("fake.online")[-1]["login"], False)
                 await agent.close()
                 await space.space.close()
                 await asyncio.wait_for(task, 10)
 
         asyncio.run(go())
 
-    def test_an_unknown_wake_is_refused(self):
-        with self.assertRaises(ValueError):
-            feed.WatchSpace(FakeSource(), settings=feed.Settings(None), wake="involved")
-
-
 class DeclarationTest(unittest.TestCase):
-    def test_each_space_names_its_entry_and_wakes(self):
+    def test_each_space_names_its_entry(self):
         sources = {"overleaf": Overleaf, "huggingface": HuggingFace, "wandb": WandB}
         for name, source in sources.items():
             space = tomllib.loads((PACKAGE / "spaces" / f"{name}.toml").read_text(encoding="utf-8"))
             self.assertEqual(space["entry"], f"harness_watch.{name}:main")
-            wake = next(f for f in space["channel"]["fields"] if f["id"] == "wake")
-            self.assertEqual([c["value"] for c in wake["choices"]], list(source.wakes))
-            self.assertEqual(wake["default"], source.wakes[0])
-            self.assertEqual(space["channel"]["messages"]["event"], source.event)
+            self.assertEqual(space["channel"]["notifications"]["event"], source.event)
             self.assertEqual(space["channel"]["login"]["online"], f"{name}.online")
 
 

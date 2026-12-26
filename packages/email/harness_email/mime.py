@@ -9,6 +9,8 @@ from email.utils import formatdate, make_msgid
 from html.parser import HTMLParser
 import re
 
+from harness.sdk import space_media as media
+
 # MIME parsing is lazy. A broken header, part or HTML fragment must not stall polling.
 _PARSE_ERRORS = (MessageError, ValueError, LookupError, TypeError, AttributeError,
                  AssertionError, RecursionError, OverflowError)
@@ -58,6 +60,22 @@ def _body(message: EmailMessage) -> str:
     return _safe_text(text.strip()[:16000])
 
 
+def _files(message: EmailMessage) -> list[dict]:
+    """The attachments, as content blocks. One that is larger than a file may be, or cannot be read, is a text that says so."""
+    found = []
+    for part in message.iter_attachments() if message.is_multipart() else ():
+        name = _safe_text(" ".join(str(part.get_filename() or "attachment").split()))[:120]
+        try:
+            data = part.get_payload(decode=True) if not part.is_multipart() else part.get_payload(0).as_bytes()
+        except _PARSE_ERRORS:
+            data = None
+        if not data or len(data) > media.LARGEST:
+            found.append({"type": "text", "text": media.NOT_GOT.format(name=name, why="it is too large" if data else "it is empty or cannot be read")})
+        else:
+            found.append(media.block(media.File(name, part.get_content_type() if not part.is_multipart() else "message/rfc822", data)))
+    return found
+
+
 def _people(message: EmailMessage, *names: str) -> list[tuple[str, str]] | None:
     """The address, in lower case, and the name of everybody in these headers; None if not all of them can be read."""
     try:
@@ -95,7 +113,12 @@ def parse_message(raw: bytes, me: str = "") -> dict:
         body = _body(message)
     except _PARSE_ERRORS:
         body = ""
+    try:
+        files = _files(message)
+    except _PARSE_ERRORS:
+        files = []
     return {
+        **({"files": files} if files else {}),
         "message_id": header("Message-ID"), "from": header("From"), "to": header("To"), "cc": header("Cc"),
         "writer": dict(zip(("address", "name"), (_people(message, "From") or [("", "")])[0])), **_only_other(message, me),
         "subject": header("Subject"), "date": header("Date"),
@@ -124,7 +147,7 @@ def answering(message: dict) -> dict:
             **({"in_reply_to": id, "references": " ".join(ids)} if id in ids else {})}
 
 
-def compose(sender: str, to: str, subject: str, body: str, in_reply_to: str = "", references: str = "") -> EmailMessage:
+def compose(sender: str, to: str, subject: str, body: str, in_reply_to: str = "", references: str = "", files=()) -> EmailMessage:
     """Build the same message for IMAP APPEND and explicit SMTP submission."""
     origin = _address(sender)
     message = EmailMessage(policy=policy.SMTP.clone(cte_type="7bit"))
@@ -139,4 +162,7 @@ def compose(sender: str, to: str, subject: str, body: str, in_reply_to: str = ""
     if in_reply_to:
         message["In-Reply-To"], message["References"] = in_reply_to, references
     message.set_content(body)
+    for file in files:
+        kind, _, what = file.mime_type.partition("/")
+        message.add_attachment(file.data, maintype=kind, subtype=what or "octet-stream", filename=file.name)
     return message

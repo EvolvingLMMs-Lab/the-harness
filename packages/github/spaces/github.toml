@@ -9,7 +9,7 @@ entry = "harness_github.space:main"
 [channel]
 name = { en = "GitHub", zh = "GitHub" }
 about = { en = "GitHub notifications and watched repositories through gh", zh = "通过 gh 接入 GitHub 通知与所关注仓库" }
-serve = ["--config", "{config}", "--wake", "{wake}", "--scope", "{scope}", "--reply-policy", "{reply_policy}"]
+serve = ["--config", "{config}", "--scope", "{scope}"]
 
 [[channel.fields]]
 id = "repos"
@@ -18,37 +18,11 @@ label = { en = "Repositories", zh = "仓库" }
 help = { en = "owner/repo, comma-separated; watches issues and pull requests directly", zh = "owner/repo，用逗号分隔；直接跟进这些仓库的 Issue 和 PR" }
 
 [[channel.fields]]
-id = "reply_policy"
-kind = "choice"
-label = { en = "Replies", zh = "回复方式" }
-default = "local"
-choices = [
-    { value = "local", en = "Local chat only", zh = "仅本地对话" },
-    { value = "approve", en = "Ask before posting in watched repositories", zh = "在所填仓库发布前询问" },
-    { value = "auto", en = "Post automatically in watched repositories", zh = "在所填仓库自动发布" },
-]
-
-[[channel.fields]]
 id = "token"
 kind = "secret"
 env = "HARNESS_GITHUB_TOKEN"
 label = { en = "Token", zh = "Token" }
 help = { en = "Optional bot or fine-grained token; uses gh auth login when empty", zh = "可选的机器人或细粒度 Token；留空则使用 gh auth login" }
-
-[[channel.fields]]
-id = "wake"
-kind = "choice"
-label = { en = "Wake the agent for", zh = "哪些通知唤醒 agent" }
-help = { en = "Every notification is recorded; only these wake the model", zh = "每条通知都会记录，只有这些会唤醒模型" }
-default = "involved"
-choices = [
-    { value = "involved", en = "What asks you: review requests, mentions, assignments, activity on yours, CI, security alerts, and watched repositories", zh = "需要你处理的：请你 review、@ 你、指派给你、你发起的动态、CI、安全告警及所填仓库" },
-    { value = "pulls_and_issues", en = "Pull requests and issues", zh = "Pull Request 和 Issue" },
-    { value = "pulls", en = "Pull requests", zh = "仅 Pull Request" },
-    { value = "issues", en = "Issues", zh = "仅 Issue" },
-    { value = "all", en = "Every notification", zh = "每条通知" },
-    { value = "off", en = "None: record only", zh = "都不唤醒，只记录" },
-]
 
 [[channel.fields]]
 id = "scope"
@@ -65,12 +39,36 @@ text = { en = "It reads your notifications through gh: run `gh auth login` once 
 verb = "github.login"
 online = "github.online"
 
-# No `reply`: the agent's answer to a notification stays in the repository's chat for the
-# owner; posting to GitHub is github.comment, which asks the owner first.
+# What is written on GitHub is a program of an issue or a pull request, and who may have it done is decided in the object of the account.
 [channel.messages]
 event = "github.notification"
+any_case = true
 
-# A comment is what somebody said, and is a message in the repository's chat. The others are news of what they are about.
+# A comment is what somebody said, and is a message in what it is on. The others are news of what they are about.
 [channel.notifications]
 event = "github.notification"
 said = ["comment"]
+
+[channel.admission]
+groups = "repos"
+
+[channel.things.repository]
+programs = ["github.tree", "github.file", "github.search"]
+admits = true
+
+[channel.things.thread]
+in = "repository"
+programs = ["github.read", "github.mark_read", "github.reply", "github.comment"]
+
+[channel.things.file]
+in = "repository"
+
+[channel.programs."github.file"]
+gives = "file"
+
+# An earlier version had a setting for these: "local", "approve" or "auto".
+[channel.programs."github.reply"]
+before = { field = "reply_policy", values = ["auto"] }
+
+[channel.programs."github.comment"]
+before = { field = "reply_policy", values = ["auto"] }

@@ -2724,7 +2724,7 @@ def _completion(words) -> int:
     args = parser.parse_args(words)
     second = {"config": CONFIG_COMMANDS, "host": ("status", "start", "stop", "restart", "install", "uninstall"),
               "mcp": (*MCP_COMMANDS, "serve"), "agents": ("list", "add", "get", "remove", "test", "update"),
-              "channels": ("list", "kinds", "add", "set", "groups", "owner-code", "pair", "test", "remove"),
+              "channels": ("list", "kinds", "add", "set", "who", "test", "disconnect", "remove"),
               "calendar": ("list", "add", "update", "move", "remove", "restore"),
               "sessions": ("list", "ls", "show", "stop", "resume", "attach"),
               "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",

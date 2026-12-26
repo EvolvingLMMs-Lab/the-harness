@@ -751,6 +751,8 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .ld { flex-basis: 100%; margin: 2px 0 6px 18px; padding-left: 12px; border-left: 1px solid var(--line-soft); font-size: var(--fs-13); color: var(--ar-muted); min-width: 0; }
 .ld pre { margin: 6px 0; padding: 8px 10px; max-height: 320px; overflow: auto; background: var(--ar-surface); color: var(--ar-fg); font: 400 var(--fs-12)/1.5 var(--ar-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ld .la { margin: 6px 0 0; justify-content: flex-start; }
+.ld.ch-said { max-height: 140px; overflow: auto; }
+.ld.ch-said p { margin: 0 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tools { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-13); color: var(--ar-muted); } .tools li { margin: 2px 0; overflow-wrap: anywhere; } .tools code { color: var(--ar-fg); }
 /* the MCP page: search, the two halves, adding; a server's icon (the service's own, else its
    initial); a connected server; the directory's cards in two columns */

@@ -1,30 +1,18 @@
-"""The conversations of an agent's world, in the chat and in the group chat, and what is outside it: the person at the frontends and the
-platforms that packages connect (`places.channels`).
+"""The conversations of an agent's world, and what is outside it: the person at the frontends. What participants connected is in `life_connected`.
 
-In: what a participant sends is a message in the world, whoever it is and however it comes (`said`, `handed_over`). Nothing else is done
+In: what the person sends is a message in the world, whoever it is and however it comes (`said`). Nothing else is done
 with it here: the Agent is ticked by the event.
 
-Out: what the Agent sends is a message in the world too, and `send_out` has the platform send it.
-
-The frontends read the conversations in the world, and nothing is executed for it. A conversation is known to them by a short id, `MAIN` for the
+The frontends read the conversations in the world, those of the chat, of the group chat and of all that is connected, and nothing is executed for it. A conversation is known to them by a short id, `MAIN` for the
 one with the person at a frontend. A message is a record as they draw it: `event` is "reply" if the Agent sent it and "user" if anybody
-else did, `seq` which one it is in the order they were said (`app.chat.place_of`), `id` its path and `state` what
+else did, `seq` which one it is in the order they were said (`app.conversations.place_of`), `id` its path and `state` what
 became of it. What is kept outside the world is only up to where the person has read each conversation, and by what a frontend called what it
 sent.
 
-A message can be about an object, such as a workspace: it contains a link to it (`app.chat`). Where a function here takes `about`, the path of
+A message can be about an object, such as a workspace: it contains a link to it (`app.conversations`). Where a function here takes `about`, the path of
 an object, it is only for the messages that contain a link to that, with the numbers they have in the conversation.
 
-On a connected platform a participant is known as `{"platform": the id of the place, "account": account}` and a group as
-`{"platform": the id of the place, "group": what the platform calls the chat}`. A platform calls a private chat by what its package declares, "private:"
-if it declares nothing, and the account (`LifeChat._private`). What came from there is kept whole: the message is the text and, as `entry`, the
-rest of what the platform handed over.
-
-What a platform tells later of a message, and that the agent is in a group now or no longer, are external events too, if its package declares
-which events of it these are (`places.channels`). The App knows a message by its path and the platform by a name of its own, so `located` looks it up.
-
-What was said before the world had it is in files of an earlier version, or in a world that was put aside. It comes in by events for the
-chat, as few as can hold it (`bring_over`, `bring_from`).
+What was said before the world had it is in files of an earlier version, or in a world that was put aside. It comes in by events, as few as can hold it (`bring_over`, `bring_from`).
 """
 
 from __future__ import annotations
@@ -42,18 +30,17 @@ from harness_agent.world import blocks
 from harness_agent.agent.nodes import TICK
 from harness_agent.agent.situation import came
 from harness_agent.agent.wake import FAILED, STOPPED, Wake
-from harness_agent.app import AGENT, APP, NOT_SENT, SENT, ObjectStore, exchanged, natives, participant_name
-from harness_agent.app.chat import (ABOUT as OBJECT, CHANGED, EDITED, KEPT, MESSAGE, NAME as CHAT, NAMED, REACTION, READABLE, SENDING, WITHDRAWN, number_at,
-                                    place_of)
+from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
+from harness_agent.app.chat import NAME as CHAT, NAMED, NOW_IN
+from harness_agent.app.conversations import ABOUT as OBJECT, KEPT, MESSAGE, READABLE, SENDING, number_at, place_of
 from harness_agent.app.attachments import STORED, stored
-from harness_agent.app.group_chat import JOINED, NAME as GROUP_CHAT, NOT_JOINED, group_name
+from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.memory.state import read, save
-from harness_agent.places.channels import PRIVATE
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime import contents, earlier_files
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_exchange import PLATFORM
-from harness_agent.runtime.world_outside import INTERRUPTED, Held, NotDone, Request
+from harness_agent.runtime.world_outside import INTERRUPTED, Held
 from harness_agent.world import NoSuchObject, Occurred, WorldError
 from harness_agent.world.objects import TOGETHER
 from harness_agent.world.programs import VALUE_SIZE, size_of
@@ -71,13 +58,6 @@ CHANGES = ("edited", "withdrawn", "reactions")  # what became of a message where
 DRAWN = ("source_moment_id", "burst_id", "burst_index", "uris", "source_ref", "reply_to", OBJECT)
 
 
-def _reason(outcome: dict[str, Any]) -> str:
-    """Why a platform did not do what it was asked for."""
-    reason = outcome.get("reason")
-    said = (reason.get("code"), reason.get("text")) if isinstance(reason, dict) else (reason,)
-    return ": ".join(str(part) for part in (outcome.get("end"), *said) if part)
-
-
 def _handed_over(content: dict[str, Any]) -> dict[str, Any]:
     """What the platform said of a message."""
     data = content["entry"].get("data") if isinstance(content.get("entry"), dict) else None
@@ -88,7 +68,7 @@ def _on_one_line(text: Any) -> str:
     return " ".join(str(text or "").split())
 
 
-def _parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+def parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
     """Conversations with their messages, in parts that one event can bring: one value holds each, and the signals of all that it has created
     are given to one execution. A conversation that is too long goes on in the next part."""
     signal = VALUE_SIZE // TOGETHER  # as much of a value as one signal may take
@@ -219,8 +199,8 @@ class LifeChat:
 
     def entered(self, id: str, occurred: Occurred) -> None:
         """The event of a message with this id has entered, if it has: the frontend that sent it knows it by that."""
-        if occurred.entered:
-            self._called[self._life.world_happened(occurred)["object"]] = id
+        if occurred.entered and (happened := self._life.world_happened(occurred)) is not None:  # else it was not let in
+            self._called[happened["object"]] = id
             while len(self._called) > CALLED:
                 del self._called[next(iter(self._called))]
 
@@ -240,121 +220,6 @@ class LifeChat:
             if not occurred.entered:
                 life._world_warning(f"the App does not have the name of the agent: {occurred.reason}")
 
-    def handed_over(self, place: str | None, entry: dict[str, Any]) -> tuple:
-        """The item for the loop of the life for what a place pushed: a message that a participant sent is an external event."""
-        value = self._as_event(place, entry)
-        if value is None:
-            return "event", place, entry
-        of_another = value["kind"] in (CHANGED, NOT_JOINED)  # which may never have come here, and then this is nothing to be warned of
-
-        def became(occurred: Occurred) -> None:
-            if not (occurred.entered or of_another or isinstance(occurred, Held) or self._life.closing.is_set()):
-                self._life._world_warning(f"what came from {place} is not in the world: {value['kind']}: {occurred.reason}")
-
-        return "world_event", lambda: self._life._world_event(value), became
-
-    def _private(self, platform: str) -> str:
-        """What the name of a private chat begins with on a platform, as its package declares it; the account follows."""
-        return ((self._life.channel_kinds.get(platform) or {}).get("messages") or {}).get("private") or PRIVATE
-
-    def _with(self, platform: str, thing: str) -> tuple[str, dict[str, Any]]:
-        """The component that a chat of a connected platform belongs to, and the participant or the group it is with."""
-        if thing.startswith(private := self._private(platform)):
-            return CHAT, {"participant": {"platform": platform, "account": thing.removeprefix(private)}}
-        return GROUP_CHAT, {"group": {"platform": platform, "group": thing}}
-
-    def _as_event(self, place: str | None, entry: dict[str, Any]) -> dict[str, Any] | None:
-        """The external event for what came by a connected platform. None if the entry is something else: not what the platform declares as the
-        event of a message, of a change of one or of being in a group, or a message without anybody who sent it, as a notification is, or
-        the agent's own."""
-        declared, data, type = self._life.channel_kinds.get(place), entry.get("data"), entry.get("type")
-        if not declared or place == PLATFORM or not type or not isinstance(data, dict) or self._life._own(place, entry):
-            return None
-        if not isinstance(thing := data.get("chat"), str) or not thing or thing == self._private(place):
-            return None
-        component, who = self._with(place, thing)
-        if type == (declared.get("groups") or {}).get("member"):
-            if component != GROUP_CHAT or not isinstance(data.get("member"), bool):
-                return None
-            return exchanged(GROUP_CHAT, JOINED if data["member"] else NOT_JOINED, content=who)
-        messages, notifications = declared["messages"], declared.get("notifications") or {}
-        account = data["from"].removeprefix(f"{declared.get('kind') or place}:") if isinstance(data.get("from"), str) else ""
-        by = {"participant": {"platform": place, "account": account}} if account else {}
-        id = data["message"] if isinstance(data.get("message"), str) and data["message"] else None
-        if type == messages.get("changed"):
-            change = {name: data[name] for name in ("change", "text", "reaction", "removed") if name in data}
-            if id is None or change.get("change") not in (EDITED, WITHDRAWN, REACTION):
-                return None
-            content = {"message": id} | change
-            who, content = (who, content) if component == CHAT else (by, who | content)
-            return exchanged(component, CHANGED, content=content, **who)
-        if type == notifications.get("event"):
-            if data.get("what") not in notifications["said"]:
-                return None
-        elif type != messages["event"]:
-            return None
-        text = data.get("text") if isinstance(data.get("text"), str) else ""
-        content = blocks.content_of(text) | {"entry": entry | {"data": data | ({"text": None} if text else {})}}  # it is there once
-        if component == GROUP_CHAT:
-            if not by:
-                return None
-            who, content = by, who | {"message": content}
-        return exchanged(component, MESSAGE, content=content, id=id, **who)
-
-    def located(self, value: Any) -> Any:
-        """The value of an external event as it can enter: one that says of a message that it changed, and names it as its platform does, with the path
-        of that message. A `WorldError` if that is not here. When the event occurs, and not when it came: the message can be one that came
-        just before. With the lock of the world."""
-        if not isinstance(value, dict) or value.get("kind") != CHANGED or value.get("component") not in (CHAT, GROUP_CHAT) or value.get("object"):
-            return value
-        content = value.get("content") or {}
-        try:
-            name = participant_name(value.get("participant")) if value["component"] == CHAT else group_name(content.get("group"))
-        except ValueError as error:
-            raise WorldError(str(error)) from None
-        path, id = f"/{APP}/{value['component']}/{name}", content.get("message")
-        with self._reading():
-            last = (self._content(path) or {}).get("messages", 0)
-            for _, message, own in self._messages(path, range(last, max(0, last - SEARCHED), -1)) if id else ():
-                if id in (own["content"].get("id"), _handed_over(own["content"]).get("message")):
-                    return value | {"object": message}
-        raise WorldError(f"the message that the platform calls {id!r} is not here")
-
-    # Out.
-
-    def send_out(self, request: Request) -> tuple[str, dict[str, Any]]:
-        """Have the platform of the participant or the group send a message (`Performer`)."""
-        value, life = request.value, self._life
-        if value["component"] == GROUP_CHAT:
-            group, content = request.content["group"], request.content["message"]
-            platform, thing = group["platform"], group["group"]
-            if self._with(platform, thing)[0] == CHAT:  # which an earlier version took for a group
-                raise NotDone(f"this is a private conversation: what is for {thing.removeprefix(self._private(platform))!r} is sent by the chat")
-        else:
-            content, platform = request.content, value["participant"]["platform"]
-            thing = self._private(platform) + value["participant"]["account"]
-        content = contents.only_text(life, content, platform)
-        place, action = life.places.get(platform), self._action(platform, thing, content)
-        if place is None or action is None:
-            raise NotDone(f"nothing here sends to the platform {platform!r}")
-        request.begin()  # it is not known whether a platform tells two apart
-        verb, obj, args = action
-        outcome = place.act(verb, args, obj)
-        if outcome.get("end") != "done":
-            raise NotDone(_reason(outcome))
-        called = outcome["result"].get("message") if isinstance(outcome.get("result"), dict) else None
-        return SENT, {"message": {"id": called}} if isinstance(called, str) and called else {}
-
-    def _action(self, platform: str, thing: str, content: dict[str, Any]) -> tuple[str, Any, dict[str, Any]] | None:
-        """The verb, the object and the arguments by which a platform sends a message; None if it has none. With `reply_to`, what the
-        platform calls a message, it is a reply to that one if the platform has replies."""
-        names = (self._life.channel_kinds.get(platform) or {}).get("messages") or {}
-        args = dict(content)
-        message = args.pop("reply_to", None)
-        if message is not None and names.get("reply"):
-            return names["reply"], message, args
-        return (names["send"], thing, args) if names.get("send") else None
-
     # The conversations as the frontends have them. Reading executes nothing.
 
     @staticmethod
@@ -370,9 +235,19 @@ class LifeChat:
         for component in [] if world is None else (CHAT, GROUP_CHAT):
             container = f"/{APP}/{component}"
             for name, held in world.components(world.resolve(container)):
-                if component == CHAT or not platform_of(world.content(held)["group"]).has_messages:
+                if ":" not in name or component == GROUP_CHAT and platform_of(world.content(held)["group"]).has_messages:  # a request to be let in is no conversation
+                    continue
+                if not self._goes_on(world.links(held)):
                     found.setdefault(self.chat_of(f"{container}/{name}"), f"{container}/{name}")
+        for name in [] if world is None else self._life.connected.names():
+            for path, own in self._life.connected.conversations(name):
+                if own["messages"]:
+                    found[self.chat_of(path)] = path
         return found
+
+    def _goes_on(self, links: Any) -> bool:
+        """Whether what was said in a conversation of an earlier version is by now in the object of the platform that it was on."""
+        return any(name == NOW_IN and (self._life.world.content(leads_to) or {}).get("messages") for name, leads_to in links)
 
     def path(self, chat: str) -> str:
         """The path of the conversation that the frontends call this. A Problem if there is none."""
@@ -414,6 +289,12 @@ class LifeChat:
         for place in places:
             name = str(number_at(own, place))
             yield place, f"{path}/{name}", world.content(world.resolve(name, conversation))
+
+    def latest(self, path: str) -> list[tuple[str, dict[str, Any]]]:
+        """The last messages of a conversation, the latest first, each with its path."""
+        with self._reading():
+            last = (self._content(path) or {}).get("messages", 0)
+            return [(message, own) for _, message, own in self._messages(path, range(last, max(0, last - SEARCHED), -1))]
 
     def _record(self, place: int, path: str, own: dict[str, Any]) -> dict[str, Any]:
         """A message as the frontends draw it, from what `_messages` gives."""
@@ -474,26 +355,25 @@ class LifeChat:
 
     def _called_there(self, path: str) -> dict[str, Any]:
         """The platform and the name of a participant or a group."""
-        own = self._content(path) or {}
-        if (group := own.get("group")) is not None:
-            platform, thing, name = group["platform"], group["group"], "group_name"
+        own, place = self._content(path) or {}, path.split("/")[2]
+        if place in (CHAT, GROUP_CHAT):
+            who = own.get("participant") or own.get("group") or {"platform": "", "account": path.rpartition("/")[2]}
+            place, called = who["platform"], who.get("account") or who.get("group")
+            thing = f"private:{called}" if "account" in who else called
+            title = next((said for _, _, message in self._messages(path, range(own.get("messages", 0), 0, -1)[:50])
+                          if (said := _handed_over(message["content"]).get("name" if "account" in who else "group_name"))), None) or called
         else:
-            platform, name = own["participant"]["platform"], "name"
-            thing = self._private(platform) + own["participant"]["account"]
-        last = next((said for _, _, message in self._messages(path, range(own["messages"], 0, -1)[:50])
-                     if (entry := message["content"].get("entry")) and (said := (entry.get("data") or {}).get(name))), None)
-        title = str(last or thing.removeprefix(self._private(platform)))
-        place = self._life.places.get(platform)
-        return {"place": platform, "thing": thing, "title": f"{place.row.get('title') or platform} · {title}" if place is not None else title}
+            thing, title = own.get("id"), own.get("name")
+        connection = (self._life.connected.content(place) or {}).get("title") if place not in (CHAT, GROUP_CHAT) else None
+        return {"place": place, "thing": thing, "title": f"{connection} · {title}" if connection else str(title)}
 
     def _unread(self, path: str, about: str | None = None) -> list[int]:
         """What the Agent sent, or anybody in a conversation that is not with the person, since the person last read there: which messages of it
         these are, as `seq`."""
         whole = self._content(path) or {"messages": 0}
         last, read = whole["messages"], self._read.get(path)
-        if read is None:  # what the person read when it was taken for a group is read
-            was = whole.get("was_group")
-            read = was["after"] + self._read.get(was["path"], 0) if was else 0
+        if read is None:  # of what was brought from where it was said before the person has read what they had there
+            read = self._read.get(whole["was"], 0) if whole.get("was") else 0
         first = max(place_of(whole, read), last - 100) + 1
         return [place for place, _, own in self._messages(path, self._places(path, first, last, about)) if own["sender"] != PERSON]
 
@@ -567,10 +447,18 @@ class LifeChat:
         """The conversations to which wakes that go on belong, with these: something that caused one is the conversation, or is in it."""
         executions, found = self._life._executions, {}
         for wake in [] if executions is None else executions.wakes:
-            chats = {"/".join(path.split("/")[:4]) for path in self._caused_by(wake) if path.startswith((f"/{APP}/{CHAT}/", f"/{APP}/{GROUP_CHAT}/"))}
+            chats = {conversation for path in self._caused_by(wake) if (conversation := self._conversation_of(path)) is not None}
             for chat in dict.fromkeys(map(self.chat_of, sorted(chats))):
                 found.setdefault(chat, []).append(wake)
         return found
+
+    def _conversation_of(self, path: str) -> str | None:
+        """The path of the conversation that an object is or is in: the innermost with a name of somebody or of a thing in it."""
+        steps = path.split("/")
+        if len(steps) < 4 or steps[1] != APP or steps[2] not in (CHAT, GROUP_CHAT) and steps[2] not in self._life.connected.names():
+            return None
+        last = max((place for place, step in enumerate(steps) if place > 2 and ":" in step), default=0)
+        return "/".join(steps[:last + 1]) if last else None
 
     @staticmethod
     def _caused_by(wake: Wake) -> list[str]:
@@ -635,7 +523,9 @@ class LifeChat:
         """What the Agent sent in a conversation until the wakes were over that a message there led to: the `answer`, which is None if it was
         nothing, and `interrupted` if a wake was stopped. A Problem if the model could not execute, or did not answer in time."""
         life = self._life
-        path, _, number = life.world_happened(occurred)["object"].rpartition("/")
+        if (happened := life.world_happened(occurred)) is None or happened["kind"] != MESSAGE:
+            raise Problem("what was said waits until a participant lets it in", code="not_received")
+        path, _, number = happened["object"].rpartition("/")
         until, ends = time.monotonic() + timeout, None
         while ends is None:
             seen = life.chats.version
@@ -697,7 +587,9 @@ class LifeChat:
             if not (found := earlier_files.conversations(life.identity.directory)):
                 return
             brought, there = [], []
-            for one in found:
+            by_platforms = [one for one in found if one["participant"]["platform"] != PLATFORM]
+            life.connected.bring_over(by_platforms)
+            for one in [one for one in found if one not in by_platforms]:
                 new, known = self._not_here(one["participant"], one["messages"], also=one["also"])
                 brought += [{"participant": one["participant"], "messages": new}] if new else []
                 there.append((one, known))
@@ -736,7 +628,7 @@ class LifeChat:
         self._read[path] = max([self._read.get(path, 0), *numbers], key=lambda number: place_of(own, number))
 
     def _keep(self, conversations: list[dict[str, Any]]) -> None:
-        for part in _parts(conversations):
+        for part in parts(conversations):
             became = self._life._world_event(exchanged(CHAT, KEPT, content={"conversations": part}))
             if not became.entered:
                 raise WorldError(became.reason)
@@ -752,16 +644,18 @@ class LifeChat:
             key = store.component(store.top, component)
             for _, held in [] if key is None else list(store.components(key)):
                 own = store.content(held)
+                if "messages" not in own:  # a request to be let in
+                    continue
                 events = {name: event for event, name in own.get("events", ())}
                 yield own, [self._as_it_was(store.content(message), events.get(name), dict(store.components(message)), store)
-                            for name, message in sorted(store.components(held), key=lambda one: int(one[0]))]
+                            for name, message in sorted((one for one in store.components(held) if one[0].isdecimal()), key=lambda one: int(one[0]))]
 
         try:
             brought = []  # what is here already came before this was cut short
             for own, messages in held_in(CHAT):
                 new, known = self._not_here(own["participant"], messages)
                 if new or not known:
-                    brought.append({"participant": own["participant"], "messages": new, "was_group": own.get("was_group")})
+                    brought.append({"participant": own["participant"], "messages": new})
             self._keep(brought)
             for own, messages in held_in(GROUP_CHAT):
                 for first in range(0, max(len(messages), 1), AT_ONCE) if not comes_again(own["group"]) else ():

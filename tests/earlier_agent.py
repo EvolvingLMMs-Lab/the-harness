@@ -8,16 +8,22 @@ from unittest import mock
 
 from harness_agent.app import AGENT, AGENT_STORAGE, NOBODY, STORAGE, InitialAgent, ObjectStore, create_initial_objects, having, native, natives
 from harness_agent.agent import initial
-from harness_agent.app import ANYONE, initial_state, terminal
+from harness_agent.app import ANYONE, admission, initial_state, installing, terminal
 from harness_agent.app.consent import CONSENT, CONSENTING, PERMIT, REQUEST
 from harness_agent.world import EXTERNAL_EVENT, open_world
 
 
 def without_consent(content):
     """The content of an object of the App as versions had it before participants decided who may call its programs."""
-    new = (PERMIT, REQUEST, CONSENT, *terminal.OF_A_WAKE)
-    fields = {name: value for name, value in content.items() if name not in (CONSENTING, "requests", "last_request", "here")}
+    new = (PERMIT, REQUEST, CONSENT, admission.ADMITTING, *admission.OPEN, *terminal.OF_A_WAKE)
+    fields = {name: value for name, value in content.items() if name not in (CONSENTING, "requests", "last_request", "here", *admission.fields())}
     return fields | {name: {program: value for program, value in content[name].items() if program not in new} for name in ("programs", "permissions")}
+
+
+EARLIER_START = """
+def run(me, arguments):
+    me.wait("external event", "receive")
+"""
 
 
 @contextmanager
@@ -29,7 +35,9 @@ def before_consent():
         content = without_consent(content)
         return content | {"permissions": content["permissions"] | ({"execute": ANYONE} if "execute" in content["permissions"] else {})}
 
-    with (mock.patch.object(initial_state, "_content", lambda *given: open_to_all(content(*given))),
+    with (mock.patch.object(installing, "content", lambda receive, *_: {"startup": "start", "receive": dict(receive)} | having(
+              start=(EARLIER_START, NOBODY), receive=(installing.EARLIER_RECEIVE, NOBODY))),
+          mock.patch.object(initial_state, "_content", lambda *given: open_to_all(content(*given))),
           mock.patch.object(terminal, "_workspace", lambda *given: open_to_all(workspace(*given))),
           mock.patch.dict(initial._PROGRAMS)):
         del initial._PROGRAMS[initial.CREATE]

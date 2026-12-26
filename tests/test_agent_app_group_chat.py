@@ -7,6 +7,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
@@ -77,7 +78,7 @@ class GroupTests(GroupCase):
         self.begin()
         self.assertIn("group_chat", self.names("/App"))
         self.assertEqual(self.names(GROUPS), [])
-        self.assertEqual(self.w.programs(self.w.resolve(GROUPS)), ["send", "read", "join", "leave", "receive", "permit"])
+        self.assertEqual(self.w.programs(self.w.resolve(GROUPS)), ["send", "read", "join", "leave", "receive", "admitting", "admit", "read_request", "permit"])
 
     def test_a_group_is_joined_and_left(self):
         self.begin()
@@ -415,11 +416,12 @@ class ReadingTests(GroupCase):
     def test_a_few_of_thousands_of_messages_are_read_without_the_others(self):
         self.begin(HERE)
         group, groups = self.w.resolve(G), self.w.resolve(GROUPS).id
+        inside = SimpleNamespace(id=lambda path=".": groups if path == ".." else group.id)
         with mock.patch("os.fsync"), self.w._changing():
             self.store.change(group.key, self.w.content(group) | {"messages": 5000})
             for number in range(1, 5001):
                 self.store.create(group.key, str(number), _message(
-                    {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, groups, group.id, []))
+                    inside, {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, []))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):

@@ -6,6 +6,11 @@ either a body, which is text or bytes, or an object of this world that is the wo
 `/App/showcase/<number>/link` to that object. It can have a summary, the name of a file it would be, and tags. Who
 published a work, and nobody else, can publish another in its place, which keeps its path and its comments, and can remove it.
 
+What can be installed is a work too, which whoever makes it published: its program `request_install` asks the App for it (`installing`), and `read` gives what it `installs` and which connections
+of that there are, `installed`. Those that come with the App are created when the world begins, or by the event `OFFERED` in one that has begun, which no participant can bring about: `{"works": [work, ...]}`,
+each with what it `installs`, `{"what", "title", "declared", "settings", "needs"}`. The same `what` is one work, however often it is offered. They are of this world alone and are shared with nobody, and
+neither is a comment on one.
+
 The programs `publish`, `comment`, `remove` and `read` of the showcase are for every object. The others are steps of these and
 of what the App hands in, and only the object that needs a step may call it.
 
@@ -25,7 +30,7 @@ import binascii
 from typing import Any
 
 from harness_agent.world import blocks
-from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 from harness_agent.world.backends import READ_AS_TEXT
 
@@ -34,6 +39,9 @@ WORK = "work"
 COMMENT = "comment"
 REMOVE = "remove"
 KEPT = "kept"
+OFFERED = "offered"
+INSTALLS = "installs"  # the field of a work with what it installs, and the program of the showcase that gives it to the App
+REQUEST_INSTALL = "request_install"
 LINK = "link"  # the name of the link in a work
 
 # The states of a work: one of somebody else is `PUBLISHED` when it comes in.
@@ -52,7 +60,7 @@ _SETTLED = {PUBLISHING: {SENT: PUBLISHED, NOT_SENT: NOT_PUBLISHED}, SENDING: {SE
 # What a work can have besides its title, its kind, and its body or the object it is.
 MORE = ("summary", "name", "tags")
 # What is another once another work is published in its place. The bytes of a body are kept as base64, in `bytes`.
-_OF_A_WORK = ("title", "kind", "body", "bytes", "object", *MORE, "reason")
+_OF_A_WORK = ("title", "kind", "body", "bytes", "object", *MORE, "reason", INSTALLS)
 
 READ = 20  # works or comments at once, if the reader does not say
 READ_AT_MOST = 100
@@ -67,14 +75,21 @@ def _showcase(app: str) -> dict[str, Any]:
     return {"works": 0} | having(
         publish=(native("showcase.publish"), ANYONE), comment=(native("showcase.comment"), ANYONE),
         remove=(native("showcase.remove"), ANYONE), read=(native("showcase.read"), ANYONE),
-        receive=(native("showcase.receive"), only(app)))
+        receive=(native("showcase.receive"), only(app)), **{INSTALLS: (native(f"showcase.{INSTALLS}"), only(app))})
+
+
+def offering(content: dict[str, Any], works: list[dict[str, Any]]) -> dict[str, Any]:
+    """The initial content of the showcase of a world that begins with these works."""
+    start = having(start=(native("showcase.start"), NOBODY))
+    return content | {"startup": "start", OFFERED: works} | {field: content[field] | start[field] for field in start} if works else content
 
 
 def _work(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
     return fields | {"comments": 0} | having(
         read=(native("showcase.work.read"), ANYONE), **{READ_AS_TEXT: (native(f"showcase.work.{READ_AS_TEXT}"), ANYONE)}, summary=(native("showcase.work.summary"), ANYONE),
         point=(native("showcase.work.point"), only(showcase)), comment=(native("showcase.work.comment"), only(showcase)),
-        change=(native("showcase.work.change"), only(showcase)), receive=(native("showcase.work.receive"), only(showcase)), settle=(native("showcase.settle"), only(showcase)))
+        change=(native("showcase.work.change"), only(showcase)), receive=(native("showcase.work.receive"), only(showcase)), settle=(native("showcase.settle"), only(showcase)),
+        **({REQUEST_INSTALL: (native(f"showcase.work.{REQUEST_INSTALL}"), ANYONE)} if INSTALLS in fields else {}))
 
 
 def _comment(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
@@ -173,6 +188,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     elif kind == REMOVE:
         me.remove(_own_work(me, value["object"], participant))
         path = None
+    elif kind == OFFERED and participant is None:
+        return _offer(me, content["works"])
     elif kind == KEPT and participant is None:
         path = _keep(me, dict(content), value["object"])
     elif kind in (SENT, NOT_SENT):
@@ -183,6 +200,33 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the showcase")
     return {"kind": kind, "object": path}
+
+
+def _start(me: Any, _arguments: dict[str, Any]) -> None:
+    own = me.content()
+    works = own.pop(OFFERED)
+    me.change(own)
+    _offer(me, works)
+
+
+def _offer(me: Any, works: list[dict[str, Any]]) -> None:
+    """What can be installed now. One that is here already becomes what it is now. Nobody is told of it."""
+    offers = {what: name for what, name in me.content().get("offers", {}).items() if me.path(name) is not None}
+    for one in works:
+        what, content = one[INSTALLS]["what"], {name: value for name, value in one.items() if name != "publisher"}
+        if (name := offers.get(what)) is None:
+            offers[what] = _create_work(me, content, one["publisher"], PUBLISHED)
+        else:
+            _replace_work(me, name, content, PUBLISHED)
+    me.change(me.content() | {"offers": offers, "offered": [one[INSTALLS]["what"] for one in works]})
+
+
+def _installs(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """What a work installs, by what that is called or by the path of the work; None if it is not offered."""
+    own, what = me.content(), arguments["what"]
+    if isinstance(what, str) and (path := me.path(what) if what.startswith("/") else None) is not None:
+        what = next((one for one, name in own.get("offers", {}).items() if me.path(name) == path), None)
+    return me.call(own["offers"][what], "read", {"limit": 1})["work"][INSTALLS] if what in own.get("offered", ()) else None
 
 
 def _keep(me: Any, kept: dict[str, Any], work: str | None) -> str:
@@ -291,6 +335,8 @@ def _change_work(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
+    if INSTALLS in me.content():  # only this world has the work
+        return _create_comment(me, arguments, SENT)
     path = _create_comment(me, arguments, SENDING)
     me.send(exchanged(NAME, COMMENT, content={"text": arguments["text"]}, object=path))
     return path
@@ -321,10 +367,20 @@ def _summary(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
 @takes(optional=LAST)
 def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     comments, before = _last(me, COMMENT, me.content()["comments"], arguments, "read")
-    work = {WORK: me.path()} | _fields(me, "title", "kind", *MORE, "body", "object", "publisher", "time", "changed", "state", "reason")
+    work = {WORK: me.path()} | _fields(me, "title", "kind", *MORE, "body", "object", "publisher", "time", "changed", "state", "reason", INSTALLS)
+    if INSTALLS in work:
+        connections = (me.reads("../..", "connections") or {}).get("connections", [])
+        work["installed"] = [one["connection"] for one in connections if one.get("what") == work[INSTALLS]["what"] and one.get("state") != "disconnected"]
     if "bytes" in (own := me.content()):
         work["body"] = body_of(own)
     return {"work": work, "comments": comments, "before": before}
+
+
+@takes(optional={"settings": "named fields, of the `settings` that it installs with"})
+def _request_install(me: Any, arguments: dict[str, Any]) -> int:
+    """Ask for it to be installed. Gives the number of the request, which the App has; a participant answers it, and gives what it `needs`."""
+    _check(arguments, ("settings",))
+    return me.call("../..", "request", {"program": "install", "arguments": {"what": me.content()[INSTALLS]["what"]} | arguments, "by": me.caller()})
 
 
 @takes()
@@ -401,6 +457,9 @@ SHOWCASE = Component(NAME, _showcase, "receive", {
     "showcase.read": _read,
     "showcase.receive": _receive,
     "showcase.settle": _settle,
+    "showcase.start": _start,
+    f"showcase.{INSTALLS}": _installs,
+    f"showcase.work.{REQUEST_INSTALL}": _request_install,
     "showcase.work.read": _read_work,
     f"showcase.work.{READ_AS_TEXT}": _read_work_as_text,
     "showcase.work.summary": _summary,

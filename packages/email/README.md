@@ -17,7 +17,7 @@ Set these variables in the environment of the process serving the space. In chan
 | `EMAIL_USERNAME` | One full email address used for login and as the sender |
 | `EMAIL_PASSWORD` | Account or app password shared by both servers |
 
-Choose **Email** in the identity's channels. Specify the comma-separated IMAP folders to monitor and allow for actions (default `INBOX`) and an existing drafts folder (default `Drafts`). New mail is recorded by default. You can opt into waking the agent on each message.
+Choose **Email** in the identity's channels. Specify the comma-separated IMAP folders to monitor and allow for actions (default `INBOX`) and an existing drafts folder (default `Drafts`). New mail is handed on whoever wrote it. The agent gets the mail of an address once you admit it (Settings › Channels, or `/channels` in the terminal chat), and that of a folder once you admit the folder. Attachments come with the mail and can be sent, up to 20 MB each.
 
 For a standalone space, provide the owning identity's ASP public key and a private directory for the record.
 
@@ -29,7 +29,7 @@ python -m harness.space.serve email --owner 'ed25519:YOUR_IDENTITY' --data ./ema
 
 Only the owning identity can join. After it joins, the first poll establishes a baseline at each folder's next UID. Subsequent polls run every minute, with backoff on errors. Each folder emits up to 20 new messages per poll in UID order. A SQLite transaction saves the events and their UID watermark together. A change of IMAP UIDVALIDITY invalidates old message handles and processes the new UID namespace from the start. Moving mail into another monitored folder can generate another event with its new UID.
 
-The local ASP record contains private message previews, action arguments and results. Protect it like the mailbox. Its scope includes the identity, IMAP host, account and selected folders. When you change the folder selection, only the UID cursors carry over. Re-enabling a folder resumes at its previous cursor. The space treats all headers and bodies as outside content, even when the From address matches the owner. A mail with only one other person among sender, recipients and copies is in the private chat with their address, and what the agent says there is mailed to them, as an answer to their last mail. Every other mail is in the chat of its folder, to which nothing can be sent; so is one that the account wrote itself. Mail that came before this was so stays in the folder.
+The local ASP record contains private message previews, action arguments and results. Protect it like the mailbox. Its scope includes the identity, IMAP host, account and selected folders. When you change the folder selection, only the UID cursors carry over. Re-enabling a folder resumes at its previous cursor. A mail with only one other person among sender, recipients and copies is in the private chat with their address, and what the agent says there is mailed to them, as an answer to their last mail. Every other mail is in the chat of its folder, to which nothing can be sent; so is one that the account wrote itself. Mail that came before this was so stays in the folder.
 
 Use the account and folder objects from the ASP observation. Their IDs are scoped to the IMAP account. A mail in the chat of a folder has the folder ID in `chat`; every mail has the folder's name in `folder`.
 

@@ -130,10 +130,11 @@ class BroughtTests(EarlierFilesCase):
         page = self.ask("chat", identity="cy")
         self.assertEqual((page["records"][0]["files"], page["meta"]["unread"]), ([{"id": "f1", "name": "a.txt", "type": "text/plain", "size": 5}], 0))
         self.assertEqual(life.chats.attachments(["f1"])[0]["file"], "f1-a.txt")
-        self.assertEqual(self.names(life, "/App/chat"), [PERSON.removeprefix("chat/"), "echo:u1"])
-        self.assertEqual(self.talk(life, "chat/echo:u1"), [(LIN, "hi", "received"), (AGENT, "hello", "not sent"), (AGENT, "again", "sent"),
+        self.assertEqual(self.names(life, "/App/chat"), [PERSON.removeprefix("chat/")])  # and what was said by way of a platform is in what is there for it, though nothing connects it now
+        self.assertEqual(self.content(life, "/App/echo")["state"], "disconnected")
+        self.assertEqual(self.talk(life, "echo/private:u1"), [(LIN, "hi", "received"), (AGENT, "hello", "not sent"), (AGENT, "again", "sent"),
                                                            (AGENT, "from elsewhere", "sent")])
-        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Lin"])
+        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin"])
 
         about = (self.folder / "USER.md").stat().st_mtime
         now = self.remembered(life)[-1][1]
@@ -148,7 +149,8 @@ class BroughtTests(EarlierFilesCase):
         [kept] = self.ticks_for(life, "external event chat/kept")
         self.assertEqual(sum("chat/kept" in cause_in(context) for context in life.given_ask.asked), 1)
         # With the signals of the conversations and the messages; what a message contains comes with it.
-        self.assertEqual(len(kept.arguments["came"]) + len(kept.arguments["rest"]), 1 + 2 + 4 + 4)
+        [there] = self.ticks_for(life, "external event echo/kept")
+        self.assertEqual([len(one.arguments["came"]) + len(one.arguments["rest"]) for one in (kept, there)], [1 + 1 + 4, 1 + 4])  # the second event is about the conversation itself
 
         life.given_ask.answer = lambda context, *more: answers("new")([context[0], next(one for one in context if "What caused" in one.get("text", "")),
                                                                        *(one for one in context if one["from"] == "call")], *more)
@@ -169,7 +171,7 @@ class BroughtTests(EarlierFilesCase):
         life.tell("echo", self.entry("private:u1", "hi", "m1"))
         life.tell("echo", self.entry("private:u1", "more", "m2"))
         self.settled(life)
-        self.assertEqual([text for _, text, _ in self.talk(life, "chat/echo:u1")], ["hi", "hello", "again", "from elsewhere", "more"])
+        self.assertEqual([text for _, text, _ in self.talk(life, "echo/private:u1")], ["hi", "hello", "again", "from elsewhere", "more"])
 
     def test_only_a_part_of_it_or_nothing(self):
         for name, there in (("nothing", lambda: None), ("SOUL.md", lambda: self.persona("SOUL.md", "Dry humour.")),
@@ -227,7 +229,7 @@ class OnceTests(EarlierFilesCase):
         self.service.close_life("cy")
         self.assertEqual(len([one for one in said() if "what was said before" in one]), 2)
         life = self.opened()
-        self.assertEqual((self.main(), len(self.names(life, "/App/chat/echo:u1"))), (self.TEXTS, 4))
+        self.assertEqual((self.main(), len(self.names(life, "/App/echo/private:u1"))), (self.TEXTS, 4))
         self.assertEqual((len(self.ticks_for(life, "external event chat/kept")), self.ask("chat", identity="cy")["meta"]["unread"]), (1, 0))
 
     def test_more_than_one_event_can_bring(self):
@@ -246,20 +248,23 @@ class OnceTests(EarlierFilesCase):
             occurs = _LifeWorldMixin._world_event
             return mock.patch.object(_LifeWorldMixin, "_world_event", event)
 
+        def brought():
+            return sum(len(one["messages"]) for value in entered for one in value["content"].get("conversations", [value["content"]]))
+
         small = mock.patch.multiple(life_chat, VALUE_SIZE=120, TOGETHER=12)
         with small, parts(cut=2):
             life = self.opened()
-        self.assertEqual((len(entered), len(self.ticks_for(life, "external event chat/kept"))), (2, 2))
+        self.assertEqual((len(entered), len(self.ticks_for(life, "external event echo/kept"))), (2, 2))
         self.assertTrue(any("cut" in one for one in said()))
-        there = sum(len(one["messages"]) for value in entered for one in value["content"]["conversations"])
+        there = brought()
         self.assertTrue(0 < there < 8, there)
         self.service.close_life("cy")
         with small, parts():
             life = self.opened()
-        self.assertEqual((self.main(), [text for _, text, _ in self.talk(life, "chat/echo:u1")]), (self.TEXTS, ["hi", "hello", "again", "from elsewhere"]))
+        self.assertEqual((self.main(), [text for _, text, _ in self.talk(life, "echo/private:u1")]), (self.TEXTS, ["hi", "hello", "again", "from elsewhere"]))
         self.assertGreater(len(entered), 2)
-        self.assertEqual(sum(len(one["messages"]) for value in entered for one in value["content"]["conversations"]), 8)
-        self.assertEqual(len(self.ticks_for(life, "external event chat/kept")), len(entered))
+        self.assertEqual(brought(), 8)
+        self.assertEqual(sum(len(self.ticks_for(life, f"external event {where}/kept")) for where in ("chat", "echo")), len(entered))
         self.assertTrue(all(size_of(value) <= 120 for value in entered))
         self.assertEqual(self.ask("chat", identity="cy")["meta"]["unread"], 0)
 
@@ -271,7 +276,7 @@ class OnceTests(EarlierFilesCase):
         self.service.close_life("cy")
         with small, parts():
             life = self.opened()
-        self.assertEqual((self.main(), len(self.names(life, "/App/chat/echo:u1"))), (self.TEXTS, 4))
+        self.assertEqual((self.main(), len(self.names(life, "/App/echo/private:u1"))), (self.TEXTS, 4))
 
     def test_a_world_that_has_the_last_messages_already(self):
         """The version before this one had what was said both in its files and in the world, whose Agent becomes the present one."""
@@ -308,7 +313,8 @@ class OnceTests(EarlierFilesCase):
             said = exchanged("chat", "message", participant={"platform": "echo", "account": "own"}, content={"text": "from my phone"})
             world.event_occurred("external event", said)
         life = self.opened()
-        self.assertEqual(([row[2] for row in self.main()], len(self.names(life, "/App/chat/echo:own"))), (["hi"], 1))
+        self.assertEqual([row[2] for row in self.main()], ["hi"])
+        self.assertEqual((len([one for one in self.names(life, "/App/chat/echo:own") if one.isdecimal()]), self.names(life, "/App/echo/private:own")), (1, []))  # which goes on here with the next word
 
     def test_it_waits_with_what_comes_while_the_world_is_stopped(self):
         self.all_of_it()

@@ -35,6 +35,7 @@ from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.feeds import DEFAULT_INTERVAL_SECONDS
 from harness_agent.runtime.life_calendar import LifeCalendar
 from harness_agent.runtime.life_chat import LifeChat
+from harness_agent.runtime.life_connected import LifeConnected
 from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_feeds import LifeFeeds
 from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
@@ -170,8 +171,6 @@ class Life(_LifeWorldMixin):
         (self.world_model.pause if self.paused else self.world_model.resume)()
         self.inbox: queue.Queue[tuple | None] = queue.Queue()
         self.places: dict[str, Any] = {}
-        self.channel_kinds: dict[str, Any] = {}  # place -> what its channel declares (channels.py)
-        self.logged_in: dict[str, bool] = {}  # channel account -> whether its login stands
         self.closing = threading.Event()
         self.alive = False
         self._loop_thread_ident: int | None = None
@@ -186,6 +185,7 @@ class Life(_LifeWorldMixin):
         self.world_terminal = LifeTerminal(self)
         self.consent = LifeConsent(self)
         self._init_world()
+        self.connected = LifeConnected(self)
         self.when_world_goes_on(self.group_chat.catch_up)
         self.when_world_goes_on(self._bring_over)
         self.when_world_goes_on(self._look_at_shared_feeds)
@@ -198,8 +198,8 @@ class Life(_LifeWorldMixin):
         self.alive = True
         self._open_world()
         for row in places_module.load(self.identity):
-            if row.get("kind") in places_module.KINDS:
-                self._open_place(row)
+            if row.get("kind") in places_module.KINDS and not row.get("disconnected"):
+                self._open_place(channels_module.current(self, row))
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
 
@@ -365,9 +365,7 @@ class Life(_LifeWorldMixin):
             key = None
         place = places_module.open_place(row, self.tell, key=key, folder=str(self.identity.directory))
         self.places[row["id"]] = place
-        if row.get("channel"):
-            # The verbs and events of its channel, as the package that provides it declares them.
-            self.channel_kinds[row["id"]] = channels_module.declared(row["channel"])
+        self.connected.opens(row)
         place.start()
 
     def connect(self, kind: str, **fields: Any) -> dict[str, Any]:
@@ -381,30 +379,12 @@ class Life(_LifeWorldMixin):
         found = self.places.pop(place, None)
         if found is not None:
             found.close()
-        self.channel_kinds.pop(place, None)
-        self.logged_in.pop(place, None)
         places_module.remove(self.identity, place)
         self.chats.notify()
 
-    def reconnect(self, place, **changes) -> dict:
-        """Connect a place again with `changes` to what is kept of it (a channel account
-        whose settings changed: its space starts again and reads them)."""
-        rows = places_module.load(self.identity)
-        row = next((row for row in rows if row["id"] == place), None)
-        if row is None:
-            raise ValueError(f"no place {place!r}")
-        row.update(changes)
-        places_module.store(self.identity, rows)
-        found = self.places.pop(place, None)
-        if found is not None:
-            found.close()
-        self.logged_in.pop(place, None)
-        self._open_place(row)
-        return row
-
     def tell(self, place: str | None, entry: dict[str, Any]) -> None:
         """What a place pushed (a space's record entry, an outcome)."""
-        self.inbox.put(self.world_chat.handed_over(place, entry))
+        self.inbox.put(self.connected.handed_over(place, entry))
 
     def _own(self, place, entry) -> bool:
         """Its own messages and what its own actions caused never trigger its reactions."""
@@ -413,29 +393,12 @@ class Life(_LifeWorldMixin):
         return presence is not None and entry.get("source") == f"presence/{presence}"
 
     def _event(self, place: str | None, entry: dict[str, Any]) -> None:
-        """What a place pushed that the chat and the group chat have nothing to do with. A notification is a new item of the subscription to what
-        it is about, if there is one (`LifeFeeds.notified`). No component of the App has that a platform is there or not or asks for a
-        login: it does not reach the world."""
-        kind, data = entry.get("type") or "", entry.get("data") if isinstance(entry.get("data"), dict) else {}
-        if place == COMMONS and self.commons_space is not None:
+        """What a place told that is no connection of the App: the Commons, or one of which no object is told anything."""
+        kind, commons = entry.get("type") or "", self.commons_space
+        if place == COMMONS and commons is not None:
             if kind == "place.online" and (presence := getattr(self.places.get(COMMONS), "presence", None)):
-                self.commons_space.bind_presence(presence, self.identity.id, self.identity.name)
+                commons.bind_presence(presence, self.identity.id, self.identity.name)
             self.group_chat.takes(entry)
-        channel = self.channel_kinds.get(place) or {}
-        if kind and kind == (channel.get("notifications") or {}).get("event") and not self._own(place, entry):
-            self.feeds.notified(place, data)
-        if channel.get("owner") and kind == channel["owner"]["bound"] and place in self.places:
-            rows = places_module.load(self.identity)
-            for row in rows:
-                if row["id"] == place:
-                    row["owner"] = self.places[place].row["owner"] = str(data.get("user"))
-            places_module.store(self.identity, rows)
-        if isinstance(login := channel.get("login"), dict) and kind == login.get("online"):
-            self.logged_in[place] = bool(data.get("online"))
-        elif kind == "place.offline" and "login" in str(data.get("reason") or "").lower():
-            self.logged_in[place] = False
-        if channel:
-            self.chats.notify()
 
     # The loop: a thread that sleeps until something comes in or is due.
 
