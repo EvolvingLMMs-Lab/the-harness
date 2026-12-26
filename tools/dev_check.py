@@ -162,6 +162,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_contents",
     "test_world_large_texts",
     "test_life_contents",
+    "test_life_channel_attachments",
     "test_documents",
     "test_world_ask_external",
     "test_workspace",

@@ -12,9 +12,11 @@ import asyncio
 import importlib.util
 import json
 import os
+import re
 import secrets
 import signal
 import sys
+import tempfile
 import time
 from collections import deque
 from pathlib import Path
@@ -27,9 +29,11 @@ from .transport import (
     CARD_HEADER_TEMPLATES,
     DEFAULT_STREAM_ELEMENT_ID,
     DOMAINS,
+    MAX_IMAGE_BYTES,
     FeishuAPI,
     WebSocketEvents,
     build_markdown_card,
+    detect_image_format,
 )
 
 PAIRING_SECONDS = 3600
@@ -37,9 +41,11 @@ OWNER_CODE_SECONDS = 600
 RECENT = 30
 DEDUP_LIMIT = 4096
 STREAM_CARD_LIMIT = 100
+MEDIA_CACHE_LIMIT = 200
 CARD_TEXT_MAX = 30000
 DM_POLICIES = ("pairing", "allowlist", "open", "off")
 GROUP_MODES = ("mention", "all")
+_SAFE_TOKEN = re.compile(r"[^A-Za-z0-9_-]+")
 
 TEXT = {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4500}},
         "required": ["text"], "additionalProperties": False}
@@ -67,6 +73,15 @@ STREAM_START = {"type": "object",
 STREAM_UPDATE = {"type": "object",
                  "properties": {"text": {"type": "string", "maxLength": CARD_TEXT_MAX}},
                  "required": ["text"], "additionalProperties": False}
+IMAGE_UPLOAD = {"type": "object",
+                "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 4096}},
+                "required": ["path"], "additionalProperties": False}
+IMAGE_SEND = {"type": "object",
+              "properties": {
+                  "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+                  "image_key": {"type": "string", "minLength": 1, "maxLength": 256},
+              },
+              "additionalProperties": False}
 STREAM_FINISH = {"type": "object",
                  "properties": {
                      "text": {"type": "string", "maxLength": CARD_TEXT_MAX},
@@ -80,8 +95,8 @@ VOCABULARY = {
         "feishu.account": {"line": "The Feishu/Lark account the agent speaks as: its open ID, name and whether it is online."},
         "feishu.chat": {"line": "A group the account was let into, or a private chat: `kind` group or private, `mode` "
                             "mention or all for a group."},
-        "feishu.message": {"line": "A message in a chat: `from`, `name`, `text`, `addressed` (it names the account, or "
-                               "is meant for it), `reply_to`."},
+        "feishu.message": {"line": "A message in a chat: `from`, `name`, `text`, `attachments`, `addressed` (it names "
+                                   "the account, or is meant for it), `reply_to`."},
         "feishu.card": {"line": "A CardKit streaming card in a chat: `card_id`, `message_id`, `chat`, `element_id`, "
                             "`streaming`."},
     },
@@ -120,6 +135,24 @@ VOCABULARY = {
                               "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
                               "reasons": ["feishu.unknown_message", "feishu.invalid_card", "feishu.auth_failed",
                                           "feishu.api_error", "feishu.delivery_unknown"]},
+        "feishu.upload_image": {"line": "Upload a local image file (PNG/JPEG/WEBP/GIF/BMP/ICO/TIFF, <= 10 MB) and return its `image_key`.",
+                                "object": "feishu.account", "params": IMAGE_UPLOAD, "effect": "send",
+                                "default": {"end": "refused", "reason": {"code": "feishu.invalid_image"}},
+                                "stale": "allow", "outcomes": ["done", "refused", "failed"],
+                                "reasons": ["feishu.invalid_image", "feishu.auth_failed", "feishu.api_error",
+                                            "feishu.transport"]},
+        "feishu.send_image": {"line": "Send an image to a chat by local file `path` or uploaded `image_key`.",
+                              "object": "feishu.chat", "params": IMAGE_SEND, "effect": "send",
+                              "default": {"end": "refused", "reason": {"code": "feishu.unknown_chat"}},
+                              "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
+                              "reasons": ["feishu.unknown_chat", "feishu.invalid_image", "feishu.auth_failed",
+                                          "feishu.api_error", "feishu.transport", "feishu.delivery_unknown"]},
+        "feishu.reply_image": {"line": "Reply to a message with an image by local file `path` or uploaded `image_key`.",
+                               "object": "feishu.message", "params": IMAGE_SEND, "effect": "change",
+                               "default": {"end": "refused", "reason": {"code": "feishu.unknown_message"}},
+                               "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
+                               "reasons": ["feishu.unknown_message", "feishu.invalid_image", "feishu.auth_failed",
+                                           "feishu.api_error", "feishu.transport", "feishu.delivery_unknown"]},
         "feishu.stream_start": {"line": "Create and send a CardKit streaming card to a chat (optionally replying to a message).",
                                 "object": "feishu.chat", "params": STREAM_START, "effect": "send",
                                 "default": {"end": "refused", "reason": {"code": "feishu.unknown_chat"}},
@@ -176,11 +209,12 @@ VOCABULARY = {
     "pages": {"feishu": {"line": "How to talk in Feishu/Lark",
                      "text": "Reply to the message that named you with feishu.reply(message, text), in its chat. "
                              "feishu.send(chat, text) starts a message in a chat; it counts as sending to someone and "
-                             "may need the owner's approval. Use feishu.react / feishu.unreact for emoji acknowledgements, "
-                             "feishu.send_card / feishu.reply_card for Card JSON 2.0 messages, and "
-                             "feishu.stream_start / feishu.stream_update / feishu.stream_finish for progressive CardKit "
-                             "streaming updates. A message whose outcome is unknown may have arrived: "
-                             "look at the chat before sending it again."}},
+                             "may need the owner's approval. Use feishu.send_image / feishu.reply_image (with local "
+                             "file `path` or `image_key`) and feishu.upload_image for images, feishu.react / "
+                             "feishu.unreact for emoji acknowledgements, feishu.send_card / feishu.reply_card for "
+                             "Card JSON 2.0 messages, and feishu.stream_start / feishu.stream_update / "
+                             "feishu.stream_finish for progressive CardKit streaming updates. A message whose outcome "
+                             "is unknown may have arrived: look at the chat before sending it again."}},
 }
 
 OWNER_VERBS = ["feishu.owner_code", "feishu.pair", "feishu.unpair", "feishu.groups", "feishu.enter_group", "feishu.leave_group"]
@@ -191,6 +225,9 @@ MEMBER_VERBS = [
     "feishu.unreact",
     "feishu.send_card",
     "feishu.reply_card",
+    "feishu.upload_image",
+    "feishu.send_image",
+    "feishu.reply_image",
     "feishu.stream_start",
     "feishu.stream_update",
     "feishu.stream_finish",
@@ -263,16 +300,16 @@ def _dictionary(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _text(message: dict, self_id: str | None) -> tuple[str | None, bool]:
-    """Render supported text/post content; mentions use platform IDs, never text alone."""
+def _extract_message(message: dict, self_id: str | None) -> tuple[str | None, list[dict[str, str]], bool]:
+    """Extract text, image refs, and mention flag from supported text/post/image messages."""
     content = message.get("content")
     if isinstance(content, str):
         try:
             content = json.loads(content)
         except (ValueError, TypeError):
-            return None, False
+            return None, [], False
     if not isinstance(content, dict):
-        return None, False
+        return None, [], False
     mentions = message.get("mentions")
     mentions = [m for m in mentions if isinstance(m, dict)] if isinstance(mentions, list) else []
     mentioned = bool(self_id) and any(_dictionary(m.get("id")).get("open_id") == self_id for m in mentions)
@@ -288,16 +325,23 @@ def _text(message: dict, self_id: str | None) -> tuple[str | None, bool]:
     kind = message.get("message_type")
     if kind == "text":
         value = content.get("text")
-        return (replace(value).strip(), mentioned) if isinstance(value, str) else (None, False)
+        return (replace(value).strip(), [], mentioned) if isinstance(value, str) else (None, [], False)
+    if kind == "image":
+        image_key = content.get("image_key")
+        if isinstance(image_key, str) and image_key.strip():
+            return "", [{"kind": "image", "image_key": image_key.strip()}], mentioned
+        return None, [], False
     if kind != "post":
-        return None, False
+        return None, [], False
     # Received posts may be flattened; localized send-shaped fixtures are also valid.
     if "content" not in content:
         content = next((v for v in content.values() if isinstance(v, dict) and "content" in v), {})
     title, rows = content.get("title"), content.get("content")
     if not isinstance(rows, list):
-        return None, False
+        return None, [], False
     lines = [title] if isinstance(title, str) and title else []
+    images: list[dict[str, str]] = []
+    seen_keys: set[str] = set()
     for row in rows:
         if not isinstance(row, list):
             continue
@@ -305,22 +349,61 @@ def _text(message: dict, self_id: str | None) -> tuple[str | None, bool]:
         for node in row:
             if not isinstance(node, dict):
                 continue
-            if node.get("tag") in ("text", "a", "code_block", "md"):
+            tag = node.get("tag")
+            if tag in ("text", "a", "code_block", "md"):
                 text = node.get("text", "")
                 if isinstance(text, str):
                     href = node.get("href")
-                    if node.get("tag") == "a" and isinstance(href, str) and href and href != text:
+                    if tag == "a" and isinstance(href, str) and href and href != text:
                         text = f"{text} ({href})" if text else href
                     parts.append(text)
-            elif node.get("tag") == "at":
+            elif tag == "at":
                 user = node.get("user_id")
                 if not isinstance(user, str):
                     continue
                 if self_id and user == self_id:
                     mentioned = True
                 parts.append(replacements.get(user, "@" + str(node.get("user_name") or user or "user")))
-        lines.append("".join(parts))
-    return replace("\n".join(lines)).strip(), mentioned
+            elif tag == "img":
+                image_key = node.get("image_key")
+                if isinstance(image_key, str) and image_key.strip() and image_key.strip() not in seen_keys:
+                    seen_keys.add(image_key.strip())
+                    images.append({"kind": "image", "image_key": image_key.strip()})
+        if parts:
+            lines.append("".join(parts))
+    return replace("\n".join(lines)).strip(), images, mentioned
+
+
+def _text(message: dict, self_id: str | None) -> tuple[str | None, bool]:
+    """Render supported text/post content; mentions use platform IDs, never text alone."""
+    text, _images, mentioned = _extract_message(message, self_id)
+    return text, mentioned
+
+
+def _read_local_image(raw_path: Any) -> tuple[bytes, str, str, str]:
+    """Read and validate a local image file for Feishu upload."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise Refused("feishu.invalid_image", "path must be a non-empty file path")
+    try:
+        resolved = Path(raw_path.strip()).expanduser().resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise Refused("feishu.invalid_image", f"image file not found: {raw_path}") from None
+    if not resolved.is_file():
+        raise Refused("feishu.invalid_image", f"not a regular file: {raw_path}")
+    try:
+        with resolved.open("rb") as handle:
+            data = handle.read(MAX_IMAGE_BYTES + 1)
+    except OSError as error:
+        raise Refused("feishu.invalid_image", f"cannot read image file: {error}") from None
+    if not data:
+        raise Refused("feishu.invalid_image", "image file is empty")
+    if len(data) > MAX_IMAGE_BYTES:
+        raise Refused("feishu.invalid_image", f"image exceeds Feishu {MAX_IMAGE_BYTES // (1024 * 1024)} MB limit")
+    fmt = detect_image_format(data)
+    if fmt is None:
+        raise Refused("feishu.invalid_image", "unsupported image format (expected PNG/JPEG/WEBP/GIF/BMP/ICO/TIFF)")
+    mime, ext = fmt
+    return data, resolved.name or f"image{ext}", mime, ext
 
 
 class FeishuSpace:
@@ -348,6 +431,12 @@ class FeishuSpace:
         self._ack_reactions: dict[str, str | None] = {}
         self._background: set[asyncio.Task] = set()
         self._closing = False
+        self._temp_media_dir: tempfile.TemporaryDirectory | None = None
+        if data is not None:
+            self._media_dir = Path(data) / "media"
+        else:
+            self._temp_media_dir = tempfile.TemporaryDirectory(prefix="harness_feishu_media_")
+            self._media_dir = Path(self._temp_media_dir.name)
         store = SqliteStore(str(data / "record.db")) if data else None
         self.space = Space(
             capabilities={
@@ -356,7 +445,7 @@ class FeishuSpace:
                     "roles": {
                         "owner": {"line": "The account's owner, through the host: every verb.",
                                   "verbs": ["*"], "consent": True},
-                        "member": {"line": "The agent in the chats: reply, send, react, cards and streaming.",
+                        "member": {"line": "The agent in the chats: reply, send, images, react, cards and streaming.",
                                    "verbs": MEMBER_VERBS},
                         "guest": {"line": "Reads only.", "verbs": []},
                     },
@@ -373,6 +462,8 @@ class FeishuSpace:
         h.verbs.update({"feishu.reply": self._reply, "feishu.send": self._send,
                         "feishu.react": self._react, "feishu.unreact": self._unreact,
                         "feishu.send_card": self._send_card, "feishu.reply_card": self._reply_card,
+                        "feishu.upload_image": self._upload_image,
+                        "feishu.send_image": self._send_image, "feishu.reply_image": self._reply_image,
                         "feishu.stream_start": self._stream_start, "feishu.stream_update": self._stream_update,
                         "feishu.stream_finish": self._stream_finish,
                         "feishu.owner_code": self._owner_code, "feishu.pair": self._pair,
@@ -414,7 +505,14 @@ class FeishuSpace:
                  for card in self._cards.values() if self._allowed(card["chat"])]
         out = {"structure": {"things": [account, *self._chats(), *cards, *recent]}, "confirmed": account["confirmed"]}
         if "text" in ctx.forms:
-            lines = [f"[{m['chat']}] {m['name']}: {m['text']}" for m in recent]
+            lines = []
+            for m in recent:
+                body = m["text"]
+                atts = m.get("attachments") or []
+                if atts:
+                    tag = "[image]" if len(atts) == 1 else f"[{len(atts)} images]"
+                    body = f"{body} {tag}".strip() if body else tag
+                lines.append(f"[{m['chat']}] {m['name']}: {body}")
             out["forms"] = {"text": {"media": "text/plain", "data": "\n".join(lines) or "(no messages)"}}
         return out
 
@@ -510,6 +608,72 @@ class FeishuSpace:
         card, summary_text = self._resolve_card(ctx.args)
         return await self._deliver_card(ctx, message["chat"], card, summary_text,
                                         reply_to=message["message_id"], in_thread=bool(message.get("thread_id")))
+
+    async def _upload_image(self, ctx):
+        data, filename, mime, _ext = await asyncio.to_thread(_read_local_image, ctx.args.get("path"))
+        receipt = await self.api.upload_image(data, filename)
+        return {"result": {"image_key": receipt["image_key"], "mime": mime, "size": len(data)}}
+
+    async def _resolve_image_key(self, args: dict[str, Any]) -> tuple[str, bool]:
+        has_path = "path" in args and args["path"] is not None
+        has_key = "image_key" in args and args["image_key"] is not None
+        if has_path == has_key:
+            raise Refused("feishu.invalid_image", "pass exactly one of `path` or `image_key`")
+        if has_key:
+            key = str(args["image_key"]).strip()
+            if not key:
+                raise Refused("feishu.invalid_image", "image_key must not be empty")
+            return key, False
+        data, filename, _mime, _ext = await asyncio.to_thread(_read_local_image, args["path"])
+        receipt = await self.api.upload_image(data, filename)
+        return receipt["image_key"], True
+
+    async def _deliver_image(self, ctx, chat: str, image_key: str, *, uploaded: bool, reply_to=None, in_thread=False):
+        effects = [{"kind": "image_uploaded", "image_key": image_key}] if uploaded else []
+        try:
+            receipt = await self.api.send_image(chat, image_key, reply_to=reply_to, in_thread=in_thread)
+        except Failed as err:
+            if effects:
+                raise Failed(
+                    err.code,
+                    err.text,
+                    effects=[*effects, *(err.effects or [])],
+                    data={**(err.data or {}), "image_key": image_key},
+                ) from None
+            raise
+        except Uncertain as err:
+            if effects:
+                raise Uncertain(
+                    err.code,
+                    err.text,
+                    known={**(err.known or {}), "uploaded": True, "image_key": image_key},
+                    unconfirmed=list(err.unconfirmed or ["delivered"]),
+                    effects=[*effects, *(err.effects or [])],
+                ) from None
+            raise
+        mid = receipt["message_id"]
+        self.sent_ids.append(mid)
+        self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
+        if reply_to:
+            self._clear_ack(reply_to)
+        ctx.emit("feishu.sent", {"chat": chat, "message_id": mid, "image_key": image_key,
+                                 "text": "[image]", "msg_type": "image"}, things=[chat])
+        return {"result": {"message_id": mid, "chat": chat, "image_key": image_key}}
+
+    async def _send_image(self, ctx):
+        chat = ctx.object or ""
+        if not self._allowed(chat):
+            raise Refused("feishu.unknown_chat", f"{chat} is not a chat the account is in")
+        image_key, uploaded = await self._resolve_image_key(ctx.args)
+        return await self._deliver_image(ctx, chat, image_key, uploaded=uploaded)
+
+    async def _reply_image(self, ctx):
+        message = self.messages.get(ctx.object or "")
+        if message is None or not self._allowed(message["chat"]):
+            raise Refused("feishu.unknown_message", f"no message {ctx.object} in the chats it is in")
+        image_key, uploaded = await self._resolve_image_key(ctx.args)
+        return await self._deliver_image(ctx, message["chat"], image_key, uploaded=uploaded,
+                                         reply_to=message["message_id"], in_thread=bool(message.get("thread_id")))
 
     def _register_card(self, card_id: str, message_id: str, chat: str, element_id: str) -> str:
         key = f"card:{card_id}"
@@ -698,9 +862,10 @@ class FeishuSpace:
             return
         if message.get("chat_type") not in ("p2p", "group"):
             return
-        text, mentioned = _text(message, self.self_id)
-        if text is None:
+        text, images, mentioned = _extract_message(message, self.self_id)
+        if text is None and not images:
             return
+        text = text or ""
         keys = [f"message:{mid}"]
         eid = header.get("event_id")
         if isinstance(eid, str) and eid:
@@ -718,10 +883,11 @@ class FeishuSpace:
         if message["chat_type"] == "group":
             mode = self.settings.groups.get(group)
             if mode is not None:
-                self._record(f"group:{group}", message, user, name, text, named, named or mode == "all")
+                self._dispatch_incoming(f"group:{group}", message, user, name, text, images, named,
+                                        named or mode == "all")
             return
         self.settings.prune()
-        if text in self.settings.owner_codes:
+        if text and text in self.settings.owner_codes:
             self.settings.owner_codes.clear()
             self.settings.owner = user
             self.settings.pending = {c: p for c, p in self.settings.pending.items() if p["user"] != user}
@@ -731,7 +897,7 @@ class FeishuSpace:
             return
         if user == self.settings.owner or user in self.settings.paired or self.settings.dm == "open":
             self._private.add(user)
-            self._record(f"private:{user}", message, user, name, text, named, True)
+            self._dispatch_incoming(f"private:{user}", message, user, name, text, images, named, True)
             return
         if self.settings.dm == "pairing":
             code = next((c for c, p in self.settings.pending.items() if p["user"] == user), None)
@@ -745,10 +911,71 @@ class FeishuSpace:
                 self._spawn(self.api.send_text(f"private:{user}", f"Pairing code {code}: the owner approves it "
                                                "within an hour; until then messages are not kept."))
 
-    def _record(self, chat, message, user, name, text, named, addressed) -> None:
+    def _dispatch_incoming(self, chat, message, user, name, text, images, named, addressed) -> None:
+        if images:
+            self._spawn(self._record_with_media(chat, message, user, name, text, images, named, addressed))
+            return
+        self._record(chat, message, user, name, text, named, addressed)
+
+    async def _download_image(self, message_id: str, image_key: str) -> dict[str, Any]:
+        entry: dict[str, Any] = {"kind": "image", "image_key": image_key}
+        try:
+            raw, _ctype = await self.api.download_message_resource(message_id, image_key, resource_type="image")
+            fmt = detect_image_format(raw)
+            if fmt is None:
+                entry["error"] = "downloaded resource is not a supported image"
+                return entry
+            mime, ext = fmt
+            self._media_dir.mkdir(parents=True, exist_ok=True)
+            safe_mid = _SAFE_TOKEN.sub("_", message_id).strip("_")[:64] or "msg"
+            safe_key = _SAFE_TOKEN.sub("_", image_key).strip("_")[:64] or "img"
+            target = (self._media_dir / f"{safe_mid}_{safe_key}{ext}").resolve()
+            if self._media_dir.resolve() not in target.parents:
+                entry["error"] = "invalid media target path"
+                return entry
+            await asyncio.to_thread(target.write_bytes, raw)
+            await asyncio.to_thread(self._prune_media_cache)
+            entry.update({"path": str(target), "name": target.name, "mime": mime, "size": len(raw)})
+        except Exception as error:
+            entry["error"] = str(error)
+        return entry
+
+    def _prune_media_cache(self) -> None:
+        try:
+            entries = list(self._media_dir.iterdir())
+        except OSError:
+            return
+        dated: list[tuple[float, Path]] = []
+        for path in entries:
+            try:
+                if not path.is_file():
+                    continue
+                dated.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        if len(dated) <= MEDIA_CACHE_LIMIT:
+            return
+        dated.sort(key=lambda pair: pair[0])
+        for _mtime, old in dated[:len(dated) - MEDIA_CACHE_LIMIT]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+    async def _record_with_media(self, chat, message, user, name, text, images, named, addressed) -> None:
+        mid = message["message_id"]
+        if len(images) == 1:
+            attachments = [await self._download_image(mid, images[0]["image_key"])]
+        else:
+            attachments = list(await asyncio.gather(*(self._download_image(mid, item["image_key"]) for item in images)))
+        self._record(chat, message, user, name, text, named, addressed, attachments=attachments)
+
+    def _record(self, chat, message, user, name, text, named, addressed, *, attachments=None) -> None:
         mid = message["message_id"]
         thing = {"id": f"msg:{mid}", "type": "feishu.message", "chat": chat, "message_id": mid,
                  "from": f"feishu:{user}", "name": name, "text": text, "time": now()}
+        if attachments:
+            thing["attachments"] = attachments
         for key in ("parent_id", "root_id", "thread_id"):
             value = message.get(key)
             if isinstance(value, str) and value:
@@ -840,6 +1067,9 @@ class FeishuSpace:
             for pending in list(self._background):
                 pending.cancel()
             await asyncio.gather(*self._background, return_exceptions=True)
+            if self._temp_media_dir is not None:
+                self._temp_media_dir.cleanup()
+                self._temp_media_dir = None
 
 
 def main(argv=None) -> int:

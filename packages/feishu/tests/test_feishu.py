@@ -47,12 +47,16 @@ class Platform:
     def __init__(self):
         self.sent = []
         self.cards_sent = []
+        self.images_sent = []
+        self.uploaded_images = []
+        self.resources = {}
         self.reactions = []
         self.deleted_reactions = []
         self.created_cards = []
         self.card_updates = []
         self.card_settings = []
         self.failure = None
+        self.send_image_failure = None
 
     async def bot_info(self):
         return {"open_id": "ou_bot", "app_name": "Test bot"}
@@ -72,6 +76,34 @@ class Platform:
         self.cards_sent.append({"chat": chat, "card": card, "reply_to": reply_to,
                                 "in_thread": in_thread, "message_id": message_id})
         return {"message_id": message_id}
+
+    async def upload_image(self, data, filename="image.png", *, image_type="message"):
+        if self.failure:
+            raise self.failure
+        image_key = f"img_up_{len(self.uploaded_images)}"
+        self.uploaded_images.append({"data": data, "filename": filename, "image_type": image_type,
+                                     "image_key": image_key})
+        return {"image_key": image_key}
+
+    async def send_image(self, chat, image_key, *, reply_to=None, in_thread=False):
+        if self.send_image_failure:
+            raise self.send_image_failure
+        if self.failure:
+            raise self.failure
+        message_id = f"om_img_{len(self.images_sent)}"
+        self.images_sent.append({"chat": chat, "image_key": image_key, "reply_to": reply_to,
+                                 "in_thread": in_thread, "message_id": message_id})
+        return {"message_id": message_id}
+
+    async def download_message_resource(self, message_id, file_key, *, resource_type="image", max_bytes=10 * 1024 * 1024):
+        if self.failure:
+            raise self.failure
+        item = self.resources.get((message_id, file_key))
+        if isinstance(item, Exception):
+            raise item
+        if item is None:
+            raise Failed("feishu.api_error", f"resource not found: {file_key}")
+        return item
 
     async def add_reaction(self, message_id, emoji):
         if self.failure:
@@ -835,6 +867,181 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((bad_emoji.end, bad_emoji.reason.code), (End.REFUSED, "feishu.invalid_emoji"))
             bad_rx = await w.member.act("feishu.unreact", msg_id, {"reaction_id": " "})
             self.assertEqual((bad_rx.end, bad_rx.reason.code), (End.REFUSED, "feishu.invalid_reaction"))
+
+    async def test_inbound_image_message_downloads_and_attaches(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+        async with World(owner="ou_owner") as w:
+            w.api.resources[("om_img_in", "img_v3_abc")] = (png_bytes, "image/png")
+            w.events.push(event("om_img_in", user="ou_owner", chat="oc_dm", kind="p2p",
+                                message_type="image", content={"image_key": "img_v3_abc"}))
+            await w.until(lambda: len(w.messages()) == 1)
+            msg = w.messages()[0]
+            self.assertTrue(msg["addressed"])
+            self.assertEqual(msg["text"], "")
+            self.assertEqual(len(msg["attachments"]), 1)
+            att = msg["attachments"][0]
+            self.assertEqual(att["kind"], "image")
+            self.assertEqual(att["image_key"], "img_v3_abc")
+            self.assertEqual(att["mime"], "image/png")
+            self.assertEqual(att["size"], len(png_bytes))
+            saved = Path(att["path"])
+            self.assertTrue(saved.is_file())
+            self.assertEqual(saved.suffix, ".png")
+            self.assertEqual(saved.read_bytes(), png_bytes)
+            view = await w.member.observe(forms=["text"])
+            self.assertIn("[image]", view["forms"]["text"]["data"])
+
+    async def test_inbound_post_with_embedded_images_and_download_error_fallback(self):
+        jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 20
+        post_content = {
+            "title": "Bug screenshot",
+            "content": [
+                [{"tag": "text", "text": "See below"}],
+                [{"tag": "img", "image_key": "img_ok"}, {"tag": "img", "image_key": "img_missing"}],
+            ],
+        }
+        async with World(owner="ou_owner") as w:
+            w.api.resources[("om_post_img", "img_ok")] = (jpeg_bytes, "image/jpeg")
+            w.events.push(event("om_post_img", user="ou_owner", chat="oc_dm", kind="p2p",
+                                message_type="post", content=post_content))
+            await w.until(lambda: len(w.messages()) == 1)
+            msg = w.messages()[0]
+            self.assertIn("Bug screenshot", msg["text"])
+            self.assertIn("See below", msg["text"])
+            self.assertEqual(len(msg["attachments"]), 2)
+            ok_att, fail_att = msg["attachments"]
+            self.assertEqual(ok_att["mime"], "image/jpeg")
+            self.assertTrue(Path(ok_att["path"]).is_file())
+            self.assertEqual(fail_att["image_key"], "img_missing")
+            self.assertIn("error", fail_att)
+            self.assertNotIn("path", fail_att)
+
+    async def test_upload_send_and_reply_image_lifecycle(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = Path(tmp) / "chart.png"
+            img_path.write_bytes(png_bytes)
+            async with World(groups={"oc_group": "all"}, ack_emoji="Typing") as w:
+                up = await w.member.act("feishu.upload_image", "account", {"path": str(img_path)})
+                self.assertIs(up.end, End.DONE)
+                self.assertEqual(up.result["image_key"], "img_up_0")
+                self.assertEqual(up.result["mime"], "image/png")
+                self.assertEqual(up.result["size"], len(png_bytes))
+
+                sent_key = await w.member.act("feishu.send_image", "group:oc_group",
+                                              {"image_key": up.result["image_key"]})
+                self.assertIs(sent_key.end, End.DONE)
+                self.assertEqual(sent_key.result["image_key"], "img_up_0")
+                self.assertEqual(w.api.images_sent[0]["chat"], "group:oc_group")
+
+                w.events.push(event("om_topic_img", text="show me", thread_id="omt_1"))
+                await w.until(lambda: len(w.messages()) == 1 and len(w.api.reactions) == 1)
+                replied = await w.member.act("feishu.reply_image", w.messages()[0]["message"],
+                                             {"path": str(img_path)})
+                self.assertIs(replied.end, End.DONE)
+                self.assertEqual(replied.result["image_key"], "img_up_1")
+                self.assertEqual(w.api.images_sent[1]["reply_to"], "om_topic_img")
+                self.assertTrue(w.api.images_sent[1]["in_thread"])
+                await w.until(lambda: len(w.api.deleted_reactions) == 1)
+
+    async def test_image_validation_and_partial_upload_uncertain_delivery(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = Path(tmp) / "secret.txt"
+            txt_path.write_text("not an image", encoding="utf-8")
+            img_path = Path(tmp) / "ok.png"
+            img_path.write_bytes(png_bytes)
+            async with World(groups={"oc_group": "all"}) as w:
+                bad_fmt = await w.member.act("feishu.send_image", "group:oc_group", {"path": str(txt_path)})
+                self.assertEqual((bad_fmt.end, bad_fmt.reason.code), (End.REFUSED, "feishu.invalid_image"))
+                both = await w.member.act("feishu.send_image", "group:oc_group",
+                                          {"path": str(img_path), "image_key": "img_x"})
+                self.assertEqual((both.end, both.reason.code), (End.REFUSED, "feishu.invalid_image"))
+                neither = await w.member.act("feishu.send_image", "group:oc_group", {})
+                self.assertEqual((neither.end, neither.reason.code), (End.REFUSED, "feishu.invalid_image"))
+                missing = await w.member.act("feishu.upload_image", "account",
+                                             {"path": str(Path(tmp) / "missing.png")})
+                self.assertEqual((missing.end, missing.reason.code), (End.REFUSED, "feishu.invalid_image"))
+
+                w.api.send_image_failure = Uncertain("feishu.delivery_unknown", "no receipt",
+                                                     known={"handed_to_http": True}, unconfirmed=["delivered"])
+                uncertain = await w.member.act("feishu.send_image", "group:oc_group", {"path": str(img_path)})
+                self.assertIs(uncertain.end, End.UNKNOWN)
+                self.assertEqual(uncertain.reason.code, "feishu.delivery_unknown")
+                self.assertTrue(uncertain.known.get("uploaded"))
+                self.assertEqual(uncertain.known.get("image_key"), "img_up_0")
+                self.assertIn({"kind": "image_uploaded", "image_key": "img_up_0"}, uncertain.effects or [])
+
+    async def test_transport_upload_and_download_image_http_loopback(self):
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x01\x02\x03\x04" * 8
+        seen_requests = []
+
+        class RawHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                seen_requests.append(("POST", self.path, dict(self.headers), body))
+                if self.path == "/open-apis/auth/v3/tenant_access_token/internal":
+                    resp = json.dumps({"code": 0, "tenant_access_token": f"tok_{len(seen_requests)}", "expire": 7200}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(resp)
+                    return
+                if self.path == "/open-apis/im/v1/images":
+                    if len([r for r in seen_requests if r[1] == "/open-apis/im/v1/images"]) == 1:
+                        resp = json.dumps({"code": 99991663, "msg": "token expired"}).encode()
+                        self.send_response(401)
+                    else:
+                        resp = json.dumps({"code": 0, "data": {"image_key": "img_live_1"}}).encode()
+                        self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(resp)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_GET(self):
+                seen_requests.append(("GET", self.path, dict(self.headers), b""))
+                if self.path.startswith("/open-apis/im/v1/messages/om_1/resources/img_live_1"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.end_headers()
+                    self.wfile.write(png_bytes)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RawHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            with mock.patch.dict(transport.DOMAINS, {"feishu": base}):
+                api = FeishuAPI("cli_test", "secret")
+                uploaded = await api.upload_image(png_bytes, "demo.png")
+                self.assertEqual(uploaded["image_key"], "img_live_1")
+                upload_reqs = [r for r in seen_requests if r[1] == "/open-apis/im/v1/images"]
+                self.assertEqual(len(upload_reqs), 2)
+                self.assertIn(b'name="image_type"', upload_reqs[1][3])
+                self.assertIn(b'filename="demo.png"', upload_reqs[1][3])
+                self.assertIn(png_bytes, upload_reqs[1][3])
+
+                raw, ctype = await api.download_message_resource("om_1", "img_live_1")
+                self.assertEqual(raw, png_bytes)
+                self.assertIn("image/png", ctype)
+
+                with self.assertRaises(Failed) as oversized_exc:
+                    await api.download_message_resource("om_1", "img_live_1", max_bytes=8)
+                self.assertEqual(oversized_exc.exception.code, "feishu.invalid_image")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 class ChannelDeclaration(unittest.TestCase):
