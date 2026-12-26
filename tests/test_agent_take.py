@@ -2,6 +2,8 @@
 preview lists every public text; adopting gives a new identity that begins with that text; a backup restored into another data directory
 carries on, a wrong passphrase is refused; a retired identity says it moved; OpenClaw and Hermes agents come over without tokens."""
 import base64
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -229,7 +231,9 @@ class Take(TestCase):
 
         identity, _ = self.identity()
         take.retire(identity, notify_host=False)
-        self.assertEqual(cli.main(["unretire", "yu"]), 0)
+        console = io.TextIOWrapper(io.BytesIO(), encoding="gbk")  # its code page lacks ✓
+        with contextlib.redirect_stdout(console):
+            self.assertEqual(cli.main(["unretire", "yu"]), 0)
         self.assertEqual(Agent("yu").id, "yu")
 
         take.retire(identity, notify_host=False)

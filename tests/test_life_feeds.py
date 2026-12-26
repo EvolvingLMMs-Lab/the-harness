@@ -74,20 +74,19 @@ class FeedsCase(LifeWorldCase):
 
     def later(self, life, seconds=901):
         """So much later, and the loop has looked at the time and the sources, and has nothing to do."""
+        asked = len(self.web.asked)  # before the time is another: the loop can look at any moment after that
         self.now += seconds
-        asked = len(self.web.asked)
         life._rearm_loop()
         self.assertTrue(until(lambda: len(self.web.asked) > asked))
         self.quiet(life)
 
     def quiet(self, life):
-        calm = 0
-        for _ in range(400):
-            calm = calm + 1 if life.inbox.empty() and not life.executing() and not life.feeds._looking else 0
-            if calm == 6:
-                return
-            time.sleep(0.05)
-        self.fail("it does not settle")
+        """It is settled, and nobody looks at a source."""
+        def still():
+            self.settled(life)
+            return not life.feeds._looking
+
+        self.assertTrue(until(still, 60))
 
 
 class SubscribingTests(FeedsCase):
@@ -192,14 +191,25 @@ class SourceTests(FeedsCase):
         self.assertEqual([(item["link"], item["summary"]) for item in life.feeds.read_items(path)], [(SITE, "two")])
 
     def test_one_that_was_subscribed_to_in_the_world_is_looked_at(self):
+        self.web.at[SITE] = ["x"]
         life = self.life()
         self.assertEqual(self.call(life, BROWSER, "subscribe", url=NEWS), PATH)
-        self.later(life, 1)
+        life._rearm_loop()  # as after each call in a wake
+        self.assertTrue(until(lambda: life.feeds.list()[0]["last_checked"]))
         self.assertEqual((self.content(life, PATH)["type"], told(life)), ("rss", []))
         self.assertEqual(self.subscribe(life, SITE, seed_existing=False)["subscribed"]["last_checked"], None)
-        self.web.at[SITE] = ["x"]
-        self.later(life, 1)
+        self.assertTrue(until(lambda: told(life)))  # the loop looks at it by itself
         self.assertEqual(told(life), ["x"])
+
+    def test_another_interval_holds_at_once(self):
+        life = self.life()
+        self.subscribe(life, NEWS)
+        self.quiet(life)
+        due = []
+        real = life._next_due
+        life._next_due = lambda: due.append(real()) or due[-1]
+        self.subscribe(life, NEWS, interval_seconds=60)
+        self.assertTrue(until(lambda: due and due[-1] == START + 60), due)
 
     def test_the_world_is_not_held_meanwhile(self):
         life = self.life()

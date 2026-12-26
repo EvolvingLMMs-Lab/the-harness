@@ -180,6 +180,9 @@ def _parser(prog: str = "the-harness ghost"):
 
 
 def main(arguments=None, *, prog: str = "the-harness ghost"):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # a console whose code page lacks ✓: what was done is done, and is no failure
     words = list(sys.argv[1:] if arguments is None else arguments)
     parser, chat = _parser(prog=prog)
     at = _first_positional(words)

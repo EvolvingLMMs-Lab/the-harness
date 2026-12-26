@@ -77,12 +77,20 @@ class LifeWorldCase(unittest.TestCase):
 
     def settled(self, life):
         """The loop has nothing to do and sleeps, and no wake goes on."""
-        since = time.monotonic()
+        def came_round():
+            """The loop has done all that came before this. While it does the last of it nothing waits for it either."""
+            reached = threading.Event()
+            life.in_turn(reached.set)
+            self.assertTrue(reached.wait(60))
+
+        since, version = time.monotonic(), None
 
         def still():
-            nonlocal since
-            if not life.inbox.empty() or life.executing():
-                since = time.monotonic()
+            nonlocal since, version
+            came_round()
+            now = life.chats.version  # it moves with whatever is done in the world
+            if now != version or life.executing():
+                since, version = time.monotonic(), now
             return time.monotonic() - since > 0.3
 
         self.assertTrue(until(still, 60))

@@ -101,8 +101,14 @@ class AgentCase(TalkCase):
 class SaidTests(AgentCase):
     def test_a_message_is_answered_by_the_agent(self):
         mind, before = self.ada.given_ask, self.old_side(self.ada)
-        mind.answer = answers("hello back")
-        handler = Handler()
+        answer, handler = answers("hello back"), Handler()
+
+        def shown_first(context, *given):
+            # The frontend is given how it is and not each change: the wake goes on until it was shown that it does.
+            until(lambda: any(payload["busy"] for payload in handler.payloads))
+            return answer(context, *given)
+
+        mind.answer = shown_first
         thread = threading.Thread(target=host.api["stream"](self.server, {"identity": "ada"}), args=(handler,), daemon=True)
         thread.start()
         self.assertTrue(until(lambda: handler.payloads))
@@ -235,8 +241,7 @@ class SaidTests(AgentCase):
         for _ in range(8):
             now[0] += 900
             life._rearm_loop()
-            self.assertTrue(until(lambda: (life._next_due() or now[0] + 1) > now[0]))
-            self.settled(life)
+            self.settled(life)  # not before a clock event that is due has occurred: the next wait is from its time on
         ticks = self.records(life, program="tick")[ticks:]
         self.assertEqual([one.arguments["events"][0]["event"] for one in ticks], ["clock event"] * 2)
         self.assertLessEqual(len(self.begun), len(ticks))

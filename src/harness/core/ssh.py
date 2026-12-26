@@ -475,7 +475,7 @@ def _digest(path):
 
 _DEFAULT_READ_LIMIT = 48000
 _DEFAULT_OUTPUT_LIMIT = 32000
-_MAX_READ_LIMIT = 64000
+_MAX_READ_LIMIT = 256000
 _LINE_COUNT_MAX_BYTES = 20 * 1024 * 1024
 
 def _count_newlines(stream, start, length):

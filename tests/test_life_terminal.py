@@ -172,9 +172,10 @@ class CommandsCase:
 
     def test_too_long(self):
         path = self.connect(self.folder(), self.far)["workspace"]
-        told = self.executed(path, python("import time; print('begun', flush=True); time.sleep(60)"), seconds=2)
+        # The time includes the start of the shell, and is given before it: there is no signal to wait for.
+        told = self.executed(path, "echo begun; sleep 60", seconds=10)
         self.assertEqual((told["state"], told["output"]), ("failed", "begun\n"))
-        self.assertIn("2 seconds", told["reason"])
+        self.assertIn("10 seconds", told["reason"])
         told = self.executed(path, python("print('a' * 150000 + 'x' * 50000)"))
         self.assertEqual(told["state"], "ended")
         self.assertEqual((told["output"][-10:], told["left_out"]), ("x" * 9 + "\n", 200_001 - 30_000))
