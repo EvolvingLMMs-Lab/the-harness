@@ -1,14 +1,15 @@
 """The context: what the model is given in one wake, and nothing else.
 
 A context is a value in the content of the Agent and no object: `contexts` has one for each wake that goes on, by the number of its
-execution. It is a list of entries from two sources. A node writes, before it wakes the model: `{"from": "node", "text": text}`. And
+execution. It is a list of entries from two sources. A node writes, before it wakes the model: `{"from": "node", "text": text}`, with the `kind` of
+what it wrote if it is one of `ORDER`. And
 each call the model asks for is written there with what came of it, `{"from": "call", "path", "program", "arguments", "result"}`, or in
 place of the result `"failed"`, the reason why there is none.
 
 Of a wake in which something the model put out was received the number is also in the field `answered`, until the context is dropped.
 
 What the nodes of a tick write is kept by the number of the tick until that is over, whichever of them writes it. A wake begins with a copy of
-what was written until then (`take`), so that what one node writes is there when another wakes the model, and each wake has a context of its own.
+what was written until then, in the order of `ORDER` (`take`), whichever node wrote it, so that what one node writes is there when another wakes the model, and each wake has a context of its own.
 `drop` ends a context, and what was written in a tick.
 
 What a node can write besides what the objects have is in the field `ticks`, by the number of the tick, for as long: the `event`, all that the
@@ -42,6 +43,12 @@ ANSWERED = "answered"
 TICKS = "ticks"
 CHAT = "/App/chat"  # what has the names of the accounts
 
+# The kinds of what nodes write, in the order they have in a context when a wake begins: what always holds, a record of its own, the programs, what the object that
+# contains what came gives, the records, the wakes in progress, then what is of none of these, and what is of each thing that came. What is of one kind is in
+# the order it was written. CHOICE, REPLACEABLE: this order.
+FACTS_KIND, RECORD_KIND, PROGRAMS_KIND, CONTAINER_KIND, RECORDS_KIND, WAKES_KIND, CAME_KIND = "facts", "record", "programs", "container", "records", "wakes", "came"
+ORDER = (FACTS_KIND, RECORD_KIND, PROGRAMS_KIND, CONTAINER_KIND, RECORDS_KIND, WAKES_KIND, None, CAME_KIND)
+
 FACTS = """\
 This is a wake of the object {name}, whose path is {path}, in a world of objects. Its current location is {location}.
 {name} contains the objects {components}.
@@ -69,8 +76,8 @@ OWN_INSTRUCTIONS = "The instructions of {path} itself:\n{text}"
 INSTRUCTED = "The instructions of {path}, to which {object} contains a link:\n{text}"
 
 
-def written_by_node(text: str) -> dict[str, Any]:
-    return {"from": "node", "text": text}
+def written_by_node(text: str, kind: str | None = None) -> dict[str, Any]:
+    return {"from": "node", "text": text} | ({} if kind is None else {"kind": kind})
 
 
 def of_call(call: dict[str, Any], **outcome: Any) -> dict[str, Any]:
@@ -118,7 +125,9 @@ def add(content: dict[str, Any], number: int, entry: dict[str, Any]) -> dict[str
 
 
 def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
-    return content | {CONTEXTS: content[CONTEXTS] | {str(wake): content[CONTEXTS].get(str(tick), [])}}
+    """The context of a wake begins with what was written in the tick, in the order of `ORDER`. What is added later comes after that."""
+    written = sorted(content[CONTEXTS].get(str(tick), []), key=lambda entry: ORDER.index(entry.get("kind")))
+    return content | {CONTEXTS: content[CONTEXTS] | {str(wake): written}}
 
 
 def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
@@ -146,20 +155,21 @@ class _Page:
         self.me, self.number, self.texts = me, only_in(me, me.id(), TICK), []
         self.kept = dict(me.content().get(TICKS, {}).get(str(self.number), {}))
 
-    def write(self, *texts: str) -> None:
-        self.texts += [text for text in texts if text]
+    def write(self, kind: str | None, text: str) -> None:
+        if text:
+            self.texts.append((kind, text))
 
     def written(self) -> str:
         content = of_tick(self.me.content(), self.number, **self.kept)
-        for text in self.texts:
-            content = add(content, self.number, written_by_node(text))
+        for kind, text in self.texts:
+            content = add(content, self.number, written_by_node(text, kind))
         self.me.change(content)
-        return "\n".join(self.texts)
+        return "\n".join(text for _, text in self.texts)
 
 
-def _write_text(me: Any, text: str) -> str:
+def _write_text(me: Any, kind: str | None, text: str) -> str:
     page = _Page(me)
-    page.write(text)
+    page.write(kind, text)
     return page.written()
 
 
@@ -168,7 +178,7 @@ def _write(me: Any, arguments: dict[str, Any]) -> str:
     text = arguments.get("text")
     if set(arguments) != {"text"} or not isinstance(text, str):
         raise ValueError("what is written is a text")
-    return _write_text(me, text)
+    return _write_text(me, None, text)
 
 
 @takes()
@@ -177,7 +187,7 @@ def _write_facts(me: Any, _arguments: dict[str, Any]) -> str:
     name = path.rpartition("/")[2]
     facts = FACTS.format(name=name, path=path, location=me.location(), components=", ".join(me.components()), clock=_clock(me.time()))
     called = _called(me)
-    return _write_text(me, "\n".join([facts, *([CALLED.format(name=name, called=" and ".join(called))] if called else [])]))
+    return _write_text(me, FACTS_KIND, "\n".join([facts, *([CALLED.format(name=name, called=" and ".join(called))] if called else [])]))
 
 
 def _called(me: Any) -> list[str]:
@@ -199,7 +209,7 @@ def _write_record(me: Any, arguments: dict[str, Any]) -> str:
         return ""
     record = me.call("memory", "read", {"record": path})
     page.kept["records"] = [*before, path]
-    page.write(RECORDED.format(path=path, text=record["text"]) if "text" in record else TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
+    page.write(RECORD_KIND, RECORDED.format(path=path, text=record["text"]) if "text" in record else TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
     return page.written()
 
 
@@ -234,7 +244,7 @@ def _programs(page: _Page, paths: Iterable[str]) -> None:
     before, said = page.kept.get("programs", []), _Said(page.kept.get("said", ()))
     programs = {path: adjacent.programs_of(page.me, path, said) for path in dict.fromkeys(paths) if path not in before and page.me.path(path) is not None}
     if programs:
-        page.write(PROGRAMS_THERE.format(programs=_cut("\n".join(f"{_json(path)}: {_json(has)}" for path, has in programs.items()))))
+        page.write(PROGRAMS_KIND, PROGRAMS_THERE.format(programs=_cut("\n".join(f"{_json(path)}: {_json(has)}" for path, has in programs.items()))))
         page.kept |= {"programs": [*before, *programs], "said": sorted(said)}
 
 
@@ -257,7 +267,7 @@ def _write_container(me: Any, _arguments: dict[str, Any]) -> str:
     """Write what the object that contains what the tick is about gives by its program `read`. So of a message it is the conversation. If it gives nothing,
     as when it has no such program, or one that has to be told more, nothing is written, and the wake follows all the same."""
     page = _Page(me)
-    page.write("\n".join(_containers(page, _came(me))))
+    page.write(CONTAINER_KIND, "\n".join(_containers(page, _came(me))))
     return page.written()
 
 
@@ -331,7 +341,7 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
     latest = sorted(found, key=lambda one: int(one.rpartition("/")[2]), reverse=True)
     page.kept["records"] = [*before, *latest]
     lines = _cut("\n".join(_json(found[one]) for one in latest))
-    page.write(RELATED.format(path=path, count=len(me.components(memory.NAME)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
+    page.write(RECORDS_KIND, RELATED.format(path=path, count=len(me.components(memory.NAME)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
     return page.written()
 
 
@@ -352,7 +362,7 @@ def _write_wakes(me: Any, _arguments: dict[str, Any]) -> str:
         wakes.append(GOES_ON.format(clock=_clock(one["time"]), what="; ".join(f"{came['what']}{_about(came)}" for came in one["came"])))
         if one["about_this"]:
             wakes.append(CALLS.format(calls=_json(_cut(one["calls"]))))
-    return _write_text(me, GO_ON.format(path=me.path(), wakes="\n".join(wakes))) if wakes else ""
+    return _write_text(me, WAKES_KIND, GO_ON.format(path=me.path(), wakes="\n".join(wakes))) if wakes else ""
 
 
 def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
@@ -374,7 +384,7 @@ def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     """Write what caused the tick, of each thing that came: all that the App gave of it if it was an external event, what the object it is about gives by its program `read`, and
     the instructions that come with that object (`_instructions`). An object that gives nothing, or is gone, adds nothing."""
     page = _Page(me)
-    page.write("\n".join(_what_came(page, one) for one in _not_written(page, _came(me))))
+    page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, _came(me))))
     return page.written()
 
 
@@ -387,7 +397,8 @@ def _write_came(me: Any, arguments: dict[str, Any]) -> str:
     page = _Page(me)
     came = situation.found({"items": _came(me)}, arguments["what"], arguments.get("object"), arguments.get("in"))
     _programs(page, [path for one in came for path in _outwards(one["object"])])
-    page.write("\n".join(_containers(page, came)), "\n".join(_what_came(page, one) for one in _not_written(page, came)))
+    page.write(CONTAINER_KIND, "\n".join(_containers(page, came)))
+    page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, came)))
     return page.written()
 
 
