@@ -438,3 +438,10 @@ api = {
     "transcribe": api_transcribe,
     "unload": api_unload,
 }
+
+# Bytes a request to a voice route may send (default HttpServer cap is 1 MB):
+# up to 5 min of 16 kHz float32 base64 PCM (~26 MB) for one-shot transcribe/cloud upload.
+api_limits = {
+    "transcribe": 32 * 1024 * 1024,
+    "stream": 8 * 1024 * 1024,
+}

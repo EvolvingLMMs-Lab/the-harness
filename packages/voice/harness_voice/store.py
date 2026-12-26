@@ -42,7 +42,7 @@ def voice_environment_spec(*, cuda: bool = False) -> dict:
     ver = engine_version()
     requirement = f"transcribe-cpp[cu12]=={ver}" if cuda else f"transcribe-cpp=={ver}"
     return {
-        "python": "3.11",
+        "python": f"{sys.version_info[0]}.{sys.version_info[1]}",
         "requirements": [requirement],
         "imports": ["transcribe_cpp"],
     }

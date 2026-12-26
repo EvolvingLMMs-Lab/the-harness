@@ -27,8 +27,8 @@ _ZH_ONLY_FILLER_RE = re.compile(r"^[嗯呃啊哦唉嘿哈\s，,、。！？!?…
 # Pure punctuation / whitespace hallucinations produced by ASR on background noise.
 _PUNCT_ONLY_RE = re.compile(r"^[\s\.,!?;:\"'`~…·—\-_/\\()\[\]{}<>|，。！？；：、“”‘’（）【】《》]+$")
 
-# Tokenization for fuzzy word snapping: keep ASCII/Latin words and numbers as units, separate CJK runs.
-_WORD_SPAN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+# Tokenization for fuzzy word snapping: keep ASCII/Latin words and identifiers as units without swallowing trailing punctuation.
+_WORD_SPAN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._+-]*[A-Za-z0-9+])?")
 _CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z0-9]")
 
@@ -40,6 +40,7 @@ FUZZY_DISTANCE_THRESHOLD = 0.18
 class DictionaryEntry:
     term: str
     aliases: tuple[str, ...] = ()
+    allow_fuzzy: bool = True
 
     def as_dict(self) -> dict:
         return {"term": self.term, "aliases": ", ".join(self.aliases)}
@@ -112,12 +113,15 @@ def coerce_dictionary(raw: Iterable | None) -> tuple[DictionaryEntry, ...]:
         if isinstance(item, DictionaryEntry):
             term = item.term.strip()
             aliases = item.aliases
+            allow_fuzzy = item.allow_fuzzy
         elif isinstance(item, str):
             term = item.strip()
             aliases = ()
+            allow_fuzzy = True
         elif isinstance(item, dict):
             term = str(item.get("term") or "").strip()
             aliases = _parse_aliases(item.get("aliases"))
+            allow_fuzzy = bool(item.get("allow_fuzzy", True))
         else:
             continue
         if not term:
@@ -126,7 +130,7 @@ def coerce_dictionary(raw: Iterable | None) -> tuple[DictionaryEntry, ...]:
         if key in seen:
             continue
         seen.add(key)
-        entries.append(DictionaryEntry(term=term, aliases=aliases))
+        entries.append(DictionaryEntry(term=term, aliases=aliases, allow_fuzzy=allow_fuzzy))
     return tuple(entries)
 
 
@@ -159,7 +163,9 @@ def merge_vocabulary(
         if key in seen:
             continue
         seen.add(key)
-        merged.append(DictionaryEntry(term=term))
+        # Auto-collected public context (folder/bot names) participates in ASR hotwords and exact
+        # casing, but never fuzzy Soundex rewriting of ordinary words (e.g. agent -> agents).
+        merged.append(DictionaryEntry(term=term, allow_fuzzy=False))
         if len(merged) >= limit:
             break
     return tuple(merged)
@@ -243,20 +249,22 @@ def _normalized_distance(a: str, b: str) -> float:
 
 
 def _replace_exact_boundary(text: str, needle: str, replacement: str) -> str:
-    """Replace `needle` with `replacement` respecting Latin word boundaries while allowing CJK neighbors."""
+    """Replace `needle` with `replacement` respecting identifier boundaries while allowing CJK neighbors."""
     if not needle:
         return text
     first_latin = _is_latin_word_char(needle[0])
     last_latin = _is_latin_word_char(needle[-1])
     pattern_parts: list[str] = []
     if first_latin:
-        pattern_parts.append(r"(?<![A-Za-z0-9_])")
+        # Guard hyphens and dotted identifiers (e.g. do not match "harness" inside "the-harness"
+        # or "cpp" inside "transcribe.cpp"), while still allowing sentence punctuation.
+        pattern_parts.append(r"(?<![A-Za-z0-9_-])(?<![A-Za-z0-9_]\.)")
     # Allow flexible whitespace/hyphens inside multi-word ASCII aliases.
     escaped = re.escape(needle)
     escaped = re.sub(r"\\ ", r"[\\s\\-]+", escaped)
     pattern_parts.append(escaped)
     if last_latin:
-        pattern_parts.append(r"(?![A-Za-z0-9_])")
+        pattern_parts.append(r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9_])")
     flags = re.IGNORECASE if needle.isascii() else 0
     pattern = re.compile("".join(pattern_parts), flags)
     return pattern.sub(lambda _m: replacement, text)
@@ -279,9 +287,11 @@ def apply_dictionary(text: str, entries: Sequence[DictionaryEntry]) -> str:
     for needle, replacement in exact_pairs:
         result = _replace_exact_boundary(result, needle, replacement)
 
-    # Pass 2: fuzzy Soundex + edit distance <= 0.18 for single-word Latin/ASCII terms (len >= 5).
+    # Pass 2: fuzzy Soundex + edit distance <= 0.18 for explicit user/project Latin terms (len >= 5).
     fuzzy_targets: list[tuple[str, str, str]] = []
     for entry in entries:
+        if not entry.allow_fuzzy:
+            continue
         term = entry.term
         if term.isascii() and " " not in term and len(term) >= 5 and any(ch.isalpha() for ch in term):
             compact = re.sub(r"[^a-z0-9]", "", term.lower())

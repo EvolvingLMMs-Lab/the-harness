@@ -36,6 +36,34 @@
       "supports_language_detection": true,
       "supports_translation": false,
       "supports_context_prompt": false,
+      "supports_vocabulary": false,
+      "recommended": true
+    },
+    {
+      "id": "qwen3-asr-0.6b",
+      "role": "asr",
+      "family": "qwen3_asr",
+      "name": "Qwen3-ASR 0.6B",
+      "title_en": "Qwen3-ASR 0.6B (ZH/EN technical, 850 MB)",
+      "title_zh": "Qwen3-ASR 0.6B（中英技术混说高精，850 MB）",
+      "repo": "handy-computer/Qwen3-ASR-0.6B-gguf",
+      "revision": "7e7c69a577fa2725dfedbe34b5e999336e30a19b",
+      "filename": "Qwen3-ASR-0.6B-Q8_0.gguf",
+      "size": 850423456,
+      "sha256": "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8",
+      "license": "apache-2.0",
+      "sample_rate": 16000,
+      "languages": [
+        "zh", "yue", "en", "ja", "ko", "ar", "de", "es", "fr", "it",
+        "pt", "ru", "th", "vi", "hi", "id", "tr", "ms", "nl", "pl",
+        "sv", "da", "fi", "cs", "el", "hu", "ro", "mk", "fa", "fil"
+      ],
+      "suggested_for": [],
+      "supports_streaming": false,
+      "supports_language_detection": true,
+      "supports_translation": false,
+      "supports_context_prompt": true,
+      "supports_vocabulary": true,
       "recommended": true
     },
     {
@@ -62,6 +90,7 @@
       "supports_language_detection": true,
       "supports_translation": false,
       "supports_context_prompt": false,
+      "supports_vocabulary": false,
       "recommended": true
     },
     {

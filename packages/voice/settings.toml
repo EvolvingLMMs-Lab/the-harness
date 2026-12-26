@@ -16,12 +16,12 @@ labels = { local = { en = "Local (on-device)", zh = "本地离线" }, cloud = { 
 [voice.model]
 default = "sensevoice-small"
 kind = "choice"
-choices = ["sensevoice-small", "parakeet-tdt-0.6b-v3", "parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-0.6b", "whisper-large-v3-turbo", "whisper-tiny"]
+choices = ["sensevoice-small", "qwen3-asr-0.6b", "parakeet-tdt-0.6b-v3", "parakeet-unified-en-0.6b", "nemotron-3.5-asr-streaming-0.6b", "whisper-large-v3-turbo", "whisper-tiny"]
 options = "harness_voice.catalog:model_setting_options"
 about = "local transcribe.cpp GGUF model id used for on-device dictation"
 title = { en = "Local voice model", zh = "本地语音模型" }
 about_zh = "本机离线听写使用的 transcribe.cpp 单文件 GGUF 模型。"
-labels = { "sensevoice-small" = { en = "SenseVoice Small (ZH/EN/JA/KO, 253 MB)", zh = "SenseVoice Small（中英日韩粤，253 MB）" }, "parakeet-tdt-0.6b-v3" = { en = "Parakeet TDT v3 (25 languages, 740 MB)", zh = "Parakeet TDT v3（英文/欧洲 25 语，740 MB）" }, "parakeet-unified-en-0.6b" = { en = "Parakeet Unified EN (Streaming, 731 MB)", zh = "Parakeet Unified EN（英文流式，731 MB）" }, "nemotron-3.5-asr-streaming-0.6b" = { en = "Nemotron 3.5 Streaming (28 languages, 751 MB)", zh = "Nemotron 3.5（多语流式，751 MB）" }, "whisper-large-v3-turbo" = { en = "Whisper Large v3 Turbo (100 languages, 886 MB)", zh = "Whisper Large v3 Turbo（100 语种，886 MB）" }, "whisper-tiny" = { en = "Whisper Tiny (Lightweight, 46 MB)", zh = "Whisper Tiny（轻量 99 语种，46 MB）" } }
+labels = { "sensevoice-small" = { en = "SenseVoice Small (ZH/EN/JA/KO, 253 MB)", zh = "SenseVoice Small（中英日韩粤，253 MB）" }, "qwen3-asr-0.6b" = { en = "Qwen3-ASR 0.6B (ZH/EN technical, 850 MB)", zh = "Qwen3-ASR 0.6B（中英技术混说高精，850 MB）" }, "parakeet-tdt-0.6b-v3" = { en = "Parakeet TDT v3 (25 languages, 740 MB)", zh = "Parakeet TDT v3（英文/欧洲 25 语，740 MB）" }, "parakeet-unified-en-0.6b" = { en = "Parakeet Unified EN (Streaming, 731 MB)", zh = "Parakeet Unified EN（英文流式，731 MB）" }, "nemotron-3.5-asr-streaming-0.6b" = { en = "Nemotron 3.5 Streaming (28 languages, 751 MB)", zh = "Nemotron 3.5（多语流式，751 MB）" }, "whisper-large-v3-turbo" = { en = "Whisper Large v3 Turbo (100 languages, 886 MB)", zh = "Whisper Large v3 Turbo（100 语种，886 MB）" }, "whisper-tiny" = { en = "Whisper Tiny (Lightweight, 46 MB)", zh = "Whisper Tiny（轻量 99 语种，46 MB）" } }
 
 [voice.language]
 default = "auto"

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from array import array
 import base64
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import queue
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -97,9 +97,14 @@ class SttWorkerSupervisor:
         self._lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
         self._reader_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
+        self._writer_thread: threading.Thread | None = None
+        self._write_queue: queue.Queue[dict | None] | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=64)
         self._stall_timer: threading.Timer | None = None
         self._idle_timer: threading.Timer | None = None
 
+        self._generation = 0
         self._cpu_only = False
         self._ready = False
         self._exit_requested = False
@@ -110,6 +115,7 @@ class SttWorkerSupervisor:
         self._ready_event = threading.Event()
         self._init_error: str | None = None
         self._last_activity = 0.0
+        self._replay_after_ready: list[dict] = []
 
         self._streams: dict[str, _StreamBacklog] = {}
         self._pending_rpcs: dict[str, _PendingRpc] = {}
@@ -152,49 +158,60 @@ class SttWorkerSupervisor:
         resolved_vad = str(Path(vad_model_path).resolve()) if vad_model_path else None
         threads = int(n_threads or recommended_threads())
         want_cpu_only = acceleration == "cpu" or not self.gpu_policy.allow_gpu()
-        config_key = (resolved_model, resolved_vad, language, acceleration, streaming, filter_silence, threads)
+        # Per-request language is supplied on open_stream / transcribe, so omit it from config_key
+        # to prevent hover warm-up and dictation start from restarting the same loaded model.
+        config_key = (resolved_model, resolved_vad, acceleration, streaming, filter_silence, threads)
 
         with self._lock:
             self._cancel_idle_timer()
-            if (
-                self._proc is not None
-                and self._proc.poll() is None
-                and self._ready
-                and self._init_key == config_key
-            ):
-                self._last_activity = time.monotonic()
-                return dict(self._ready_info)
-
-            # Configuration changed or process dead: restart cleanly.
-            self._kill_locked()
-            self._exit_requested = False
-            self._cpu_only = want_cpu_only
-            self._ready = False
-            self._init_error = None
-            self._mark_on_cpu_ready = False
-            self._ready_event = threading.Event()
-            self._init_key = config_key
-            self._init_config = {
-                "type": "init",
-                "id": f"init-{uuid.uuid4().hex[:8]}",
-                "model_path": resolved_model,
-                "vad_model_path": resolved_vad,
-                "language": language,
-                "backend": "cpu" if want_cpu_only else "auto",
-                "streaming": streaming,
-                "filter_silence": filter_silence,
-                "n_threads": threads,
-            }
-            self._spawn_locked(cpu_only=self._cpu_only)
-            self._send_locked(self._init_config)
-            self._watch_for_stall_locked(progressed=False)
-            ready_ev = self._ready_event
+            alive = self._proc is not None and self._proc.poll() is None
+            if alive and self._init_key == config_key:
+                if self._ready:
+                    self._last_activity = time.monotonic()
+                    return dict(self._ready_info)
+                # Single-flight: join an in-flight load (e.g. hover warm-up) instead of killing it.
+                ready_ev = self._ready_event
+                gen = self._generation
+            else:
+                # Configuration changed or process dead: restart cleanly.
+                self._kill_locked()
+                self._generation += 1
+                gen = self._generation
+                self._exit_requested = False
+                self._cpu_only = want_cpu_only
+                self._ready = False
+                self._init_error = None
+                self._mark_on_cpu_ready = False
+                self._replay_after_ready = []
+                self._ready_event = threading.Event()
+                self._init_key = config_key
+                self._init_config = {
+                    "type": "init",
+                    "id": f"init-{uuid.uuid4().hex[:8]}",
+                    "model_path": resolved_model,
+                    "vad_model_path": resolved_vad,
+                    "language": language,
+                    "backend": "cpu" if want_cpu_only else "auto",
+                    "streaming": streaming,
+                    "filter_silence": filter_silence,
+                    "n_threads": threads,
+                }
+                self._spawn_locked(cpu_only=self._cpu_only)
+                self._send_locked(self._init_config)
+                self._watch_for_stall_locked(progressed=False)
+                ready_ev = self._ready_event
 
         if not ready_ev.wait(timeout=self.request_timeout_sec):
-            self.unload()
+            with self._lock:
+                # Only unload if this exact loading generation is still stalled (never kill a newer worker).
+                if self._generation == gen and not self._ready:
+                    self._exit_requested = True
+                    self._kill_locked()
             raise TimeoutError(f"voice worker timed out while loading model ({self.request_timeout_sec:.0f}s)")
 
         with self._lock:
+            if self._generation != gen:
+                raise RuntimeError("voice worker was restarted while loading")
             if self._init_error is not None:
                 err = self._init_error
                 self._kill_locked()
@@ -433,24 +450,70 @@ class SttWorkerSupervisor:
             env=env,
             **hidden_window_kwargs(),
         )
+        write_q: queue.Queue[dict | None] = queue.Queue()
         self._proc = proc
+        self._write_queue = write_q
+        self._stderr_tail.clear()
+
         reader = threading.Thread(
             target=self._reader_loop,
             args=(proc,),
             name=f"voice-worker-reader-{proc.pid}",
             daemon=True,
         )
+        writer = threading.Thread(
+            target=self._writer_loop,
+            args=(proc, write_q),
+            name=f"voice-worker-writer-{proc.pid}",
+            daemon=True,
+        )
+        stderr_drain = threading.Thread(
+            target=self._stderr_loop,
+            args=(proc,),
+            name=f"voice-worker-stderr-{proc.pid}",
+            daemon=True,
+        )
         self._reader_thread = reader
+        self._writer_thread = writer
+        self._stderr_thread = stderr_drain
         reader.start()
+        writer.start()
+        stderr_drain.start()
+
+    def _writer_loop(self, proc: subprocess.Popen, write_q: queue.Queue[dict | None]) -> None:
+        """Drain framed requests to proc.stdin off-lock so large payloads never block self._lock."""
+        stdin = proc.stdin
+        if stdin is None:
+            return
+        while True:
+            msg = write_q.get()
+            if msg is None:
+                return
+            try:
+                write_frame(stdin, msg)
+            except (OSError, ValueError):
+                # Worker exited or pipe broke; _reader_loop handles cleanup and CPU fallback.
+                return
+
+    def _stderr_loop(self, proc: subprocess.Popen) -> None:
+        """Continuously drain worker stderr so 64 KB OS pipe buffers never deadlock native logs."""
+        stderr = proc.stderr
+        if stderr is None:
+            return
+        try:
+            for raw_line in iter(stderr.readline, b""):
+                text = raw_line.decode("utf-8", errors="replace").rstrip()
+                if text:
+                    self._stderr_tail.append(text[:500])
+        except (OSError, ValueError):
+            pass
 
     def _send_locked(self, msg: dict) -> None:
         proc = self._proc
-        if proc is None or proc.stdin is None or proc.poll() is not None:
+        write_q = self._write_queue
+        if proc is None or write_q is None or proc.stdin is None or proc.poll() is not None:
             raise RuntimeError("voice worker process is not running")
-        try:
-            write_frame(proc.stdin, msg)
-        except OSError as error:
-            raise RuntimeError(f"failed writing to voice worker: {error}") from error
+        write_q.put(msg)
 
     def _send_rpc_locked(self, msg: dict) -> _PendingRpc:
         req_id = str(msg["id"])
@@ -526,6 +589,12 @@ class SttWorkerSupervisor:
             self._ready = True
             self._init_error = None
             self._ready_event.set()
+            if self._replay_after_ready:
+                replay = self._replay_after_ready
+                self._replay_after_ready = []
+                for frame in replay:
+                    with suppress(RuntimeError):
+                        self._send_locked(frame)
             self._watch_for_stall_locked(progressed=True)
             return
 
@@ -580,7 +649,9 @@ class SttWorkerSupervisor:
 
         err = f"voice worker exited unexpectedly (code {code})"
         self._proc = None
+        self._write_queue = None
         self._ready = False
+        self._replay_after_ready = []
         if not self._ready_event.is_set():
             self._init_error = err
             self._ready_event.set()
@@ -594,10 +665,14 @@ class SttWorkerSupervisor:
             st.done_event.set()
 
     def _fallback_to_cpu_locked(self, *, persist: bool) -> None:
-        """Kill the failed GPU worker, spawn a CPU-only worker, and replay undecoded audio."""
+        """Kill the failed GPU worker, spawn a CPU-only worker, and queue backlog replay for ready."""
         self._cancel_stall_timer_locked()
         old = self._proc
+        old_q = self._write_queue
         self._proc = None
+        self._write_queue = None
+        if old_q is not None:
+            old_q.put(None)
         if old is not None:
             self._terminate_process(old)
 
@@ -606,29 +681,24 @@ class SttWorkerSupervisor:
         self._cpu_only = True
         self._ready = False
 
-        self._spawn_locked(cpu_only=True)
-        if self._init_config is not None:
-            cpu_init = {**self._init_config, "backend": "cpu"}
-            self._init_config = cpu_init
-            self._send_locked(cpu_init)
-
-        # Replay active streams (skipping discarded ones), reusing pending RPC IDs to avoid duplicates.
+        # Build replay frames before spawning; they are flushed via the off-lock writer once ready.
+        replay: list[dict] = []
         replayed_rpc_ids: set[str] = set()
         for st in list(self._streams.values()):
             if st.pending == "discard":
-                self._send_locked({"type": "discard", "id": f"rdisc-{uuid.uuid4().hex[:6]}", "stream_id": st.stream_id})
+                replay.append({"type": "discard", "id": f"rdisc-{uuid.uuid4().hex[:6]}", "stream_id": st.stream_id})
                 continue
             open_id = str(st.open_msg.get("id") or f"ropen-{uuid.uuid4().hex[:6]}")
             if open_id in self._pending_rpcs:
                 replayed_rpc_ids.add(open_id)
             else:
                 open_id = f"ropen-{uuid.uuid4().hex[:6]}"
-            self._send_locked({**st.open_msg, "id": open_id})
+            replay.append({**st.open_msg, "id": open_id})
             for feed in st.feeds:
                 fid = feed.req_id if feed.req_id in self._pending_rpcs else f"rfeed-{uuid.uuid4().hex[:6]}"
                 if fid in self._pending_rpcs:
                     replayed_rpc_ids.add(fid)
-                self._send_locked({
+                replay.append({
                     "type": "feed",
                     "id": fid,
                     "stream_id": st.stream_id,
@@ -636,14 +706,21 @@ class SttWorkerSupervisor:
                     "pcm_f32_b64": feed.pcm_f32_b64,
                 })
             if st.pending == "stop":
-                self._send_locked({"type": "stop", "id": f"rstop-{uuid.uuid4().hex[:6]}", "stream_id": st.stream_id})
+                replay.append({"type": "stop", "id": f"rstop-{uuid.uuid4().hex[:6]}", "stream_id": st.stream_id})
 
-        # Replay remaining in-flight RPCs not already replayed as part of stream recovery.
         for req_id, rpc in list(self._pending_rpcs.items()):
             if req_id in replayed_rpc_ids:
                 continue
             if rpc.msg.get("type") in ("transcribe", "open", "feed", "discard"):
-                self._send_locked(rpc.msg)
+                replay.append(rpc.msg)
+
+        self._replay_after_ready = replay
+        self._spawn_locked(cpu_only=True)
+        if self._init_config is not None:
+            cpu_init = {**self._init_config, "backend": "cpu"}
+            self._init_config = cpu_init
+            with suppress(RuntimeError):
+                self._send_locked(cpu_init)
 
     def _trim_backlog_locked(self, st: _StreamBacklog, decoded_samples: int) -> None:
         while st.feeds and st.start_sample < decoded_samples:
@@ -717,10 +794,18 @@ class SttWorkerSupervisor:
         self._cancel_stall_timer_locked()
         self._cancel_idle_timer()
         proc = self._proc
+        write_q = self._write_queue
         self._proc = None
+        self._write_queue = None
         self._ready = False
+        self._replay_after_ready = []
+        if write_q is not None:
+            write_q.put(None)
         if proc is not None:
             self._terminate_process(proc)
+        if not self._ready_event.is_set():
+            self._init_error = self._init_error or "voice worker unloaded"
+            self._ready_event.set()
         for st in list(self._streams.values()):
             st.clear_audio()
             st.error = "voice worker unloaded"

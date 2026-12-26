@@ -8,7 +8,14 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
-from harness.sdk import Problem, cli_output, cli_table, data as default_data_dir
+from harness.sdk import (
+    Problem,
+    call_host,
+    cli_output,
+    cli_table,
+    data as default_data_dir,
+    read_host_address,
+)
 from harness_voice.catalog import get_vad_model
 from harness_voice.host import api_models, api_prepare, api_status, api_transcribe, api_unload
 
@@ -76,7 +83,23 @@ def _cmd_download(args) -> int:
     return 0
 
 
+def _unload_running_host() -> dict | None:
+    """Ask a running Session Host (if any) to unload its voice worker without starting one."""
+    addr = read_host_address()
+    if not addr or not addr.get("url") or not addr.get("token"):
+        return None
+    try:
+        res = call_host(addr["url"], addr["token"], "/api/voice/unload", {}, 5.0)
+        if isinstance(res, dict):
+            return {**res, "host_running": True}
+    except Exception:
+        return None
+    return None
+
+
 def _cmd_delete(args) -> int:
+    # Release any mmap'd model inside a running Session Host before unlinking the GGUF file.
+    _unload_running_host()
     res = api_models(_local_server(), {"action": "delete", "model": args.model})
     if args.json:
         cli_output(res)
@@ -93,7 +116,12 @@ def _cmd_prepare(args) -> int:
     body = {"warm": not args.no_warm, "download": True, "cuda": args.cuda}
     if args.model:
         body["model"] = args.model
-    res = api_prepare(_local_server(), body)
+    server = _local_server()
+    try:
+        res = api_prepare(server, body)
+    finally:
+        # Always SIGKILL-reclaim the temporary warm-up worker instead of relying on stdin EOF.
+        api_unload(server, {})
     if args.json:
         cli_output(res)
     else:
@@ -127,11 +155,13 @@ def _cmd_transcribe(args) -> int:
 
 
 def _cmd_unload(args) -> int:
-    res = api_unload(_local_server(), {})
+    res = _unload_running_host()
+    if res is None:
+        res = {"ok": True, "unloaded": False, "host_running": False}
     if args.json:
         cli_output(res)
     else:
-        print("Voice worker unloaded." if res["unloaded"] else "Voice worker was not running.")
+        print("Voice worker unloaded." if res.get("unloaded") else "Voice worker was not running.")
     return 0
 
 

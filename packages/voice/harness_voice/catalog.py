@@ -15,7 +15,6 @@ CATALOG_PATH = PACKAGE_ROOT / "catalog.json"
 
 _LANGUAGE_RE = re.compile(r"^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 _DEFAULT_HF_ENDPOINT = "https://huggingface.co"
-_DEFAULT_MODELSCOPE_ENDPOINT = "https://modelscope.cn"
 
 
 @dataclass(frozen=True)
@@ -39,6 +38,7 @@ class ModelSpec:
     supports_language_detection: bool = True
     supports_translation: bool = False
     supports_context_prompt: bool = False
+    supports_vocabulary: bool = False
     recommended: bool = False
     frame_samples: int = 0
 
@@ -63,24 +63,25 @@ class ModelSpec:
             "supports_language_detection": self.supports_language_detection,
             "supports_translation": self.supports_translation,
             "supports_context_prompt": self.supports_context_prompt,
+            "supports_vocabulary": self.supports_vocabulary,
             "recommended": self.recommended,
             **({"frame_samples": self.frame_samples} if self.frame_samples else {}),
         }
 
     def download_urls(self) -> list[str]:
-        """Return ordered candidate download URLs (HF mirror/endpoint -> HF -> ModelScope)."""
+        """Return ordered candidate download URLs (configured HF_ENDPOINT / mirror -> Hugging Face)."""
         urls: list[str] = []
         hf_endpoint = (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/")
         if hf_endpoint:
             urls.append(f"{hf_endpoint}/{self.repo}/resolve/{self.revision}/{self.filename}")
+        custom_mirror = (os.environ.get("HARNESS_VOICE_MIRROR_URL") or "").strip().rstrip("/")
+        if custom_mirror:
+            mirror_url = f"{custom_mirror}/{self.repo}/resolve/{self.revision}/{self.filename}"
+            if mirror_url not in urls:
+                urls.append(mirror_url)
         primary = f"{_DEFAULT_HF_ENDPOINT}/{self.repo}/resolve/{self.revision}/{self.filename}"
         if primary not in urls:
             urls.append(primary)
-        ms_mirror = (os.environ.get("HARNESS_MODELSCOPE_MIRROR") or "").strip().rstrip("/")
-        if ms_mirror:
-            urls.append(f"{ms_mirror}/{self.repo}/resolve/master/{self.filename}")
-        else:
-            urls.append(f"{_DEFAULT_MODELSCOPE_ENDPOINT}/models/{self.repo}/resolve/master/{self.filename}")
         return urls
 
 
@@ -105,6 +106,7 @@ def _spec_from_row(row: dict) -> ModelSpec:
         supports_language_detection=bool(row.get("supports_language_detection", True)),
         supports_translation=bool(row.get("supports_translation", False)),
         supports_context_prompt=bool(row.get("supports_context_prompt", False)),
+        supports_vocabulary=bool(row.get("supports_vocabulary", False)),
         recommended=bool(row.get("recommended", False)),
         frame_samples=int(row.get("frame_samples") or 0),
     )

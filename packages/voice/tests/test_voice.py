@@ -66,6 +66,7 @@ from harness_voice.store import (  # noqa: E402
     find_in_external_caches,
     locate_model,
     register_local_model,
+    voice_environment_spec,
 )
 from harness_voice.supervisor import SttWorkerSupervisor  # noqa: E402
 from harness_voice.worker import recommended_threads  # noqa: E402
@@ -114,18 +115,30 @@ class CatalogAndSettingsTests(unittest.TestCase):
 
     def test_catalog_integrity_and_language_mapping(self):
         models = list_models()
-        self.assertGreaterEqual(len(models), 6)
+        self.assertGreaterEqual(len(models), 7)
+        qwen = get_model("qwen3-asr-0.6b")
+        self.assertTrue(qwen.supports_vocabulary)
+        self.assertTrue(qwen.supports_context_prompt)
         vad = get_vad_model()
         self.assertEqual(vad.role, "vad")
         self.assertEqual(vad.frame_samples, 512)
-        for spec in (*models, vad):
-            self.assertRegex(spec.sha256, r"^[0-9a-f]{64}$")
-            self.assertGreater(spec.size, 0)
-            self.assertTrue(spec.filename.endswith(".gguf"))
-            urls = spec.download_urls()
-            self.assertGreaterEqual(len(urls), 2)
-            self.assertTrue(any("huggingface.co" in u for u in urls))
-            self.assertTrue(any("modelscope.cn" in u for u in urls))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HF_ENDPOINT", None)
+            os.environ.pop("HARNESS_VOICE_MIRROR_URL", None)
+            for spec in (*models, vad):
+                self.assertRegex(spec.sha256, r"^[0-9a-f]{64}$")
+                self.assertGreater(spec.size, 0)
+                self.assertTrue(spec.filename.endswith(".gguf"))
+                urls = spec.download_urls()
+                self.assertEqual(len(urls), 1)
+                self.assertTrue(urls[0].startswith("https://huggingface.co/"))
+                self.assertFalse(any("modelscope.cn" in u for u in urls))
+
+        with mock.patch.dict(os.environ, {"HF_ENDPOINT": "https://hf-mirror.example"}):
+            urls = qwen.download_urls()
+            self.assertEqual(len(urls), 2)
+            self.assertTrue(urls[0].startswith("https://hf-mirror.example/"))
+            self.assertTrue(urls[1].startswith("https://huggingface.co/"))
 
         self.assertEqual(default_model_for_language("zh"), "sensevoice-small")
         self.assertEqual(default_model_for_language("ja"), "sensevoice-small")
@@ -136,6 +149,10 @@ class CatalogAndSettingsTests(unittest.TestCase):
         self.assertEqual(check_language("zh-cn"), "zh-CN")
         with self.assertRaises(ValueError):
             check_language("not a valid language tag!!!")
+        self.assertEqual(
+            voice_environment_spec()["python"],
+            f"{sys.version_info[0]}.{sys.version_info[1]}",
+        )
 
 
 class NormalizeTests(unittest.TestCase):
@@ -148,12 +165,25 @@ class NormalizeTests(unittest.TestCase):
 
     def test_cjk_boundary_dictionary_exact_and_fuzzy(self):
         entries = merge_vocabulary(
-            personal=[{"term": "DeepSeek", "aliases": "deep seek, 深度求索"}],
+            personal=[
+                {"term": "DeepSeek", "aliases": "deep seek, 深度求索"},
+                {"term": "Kubernetes"},
+                {"term": "Harness"},
+                {"term": "Transcribe"},
+            ],
             project=[{"term": "the-harness", "aliases": "the harness, 哈尼斯"}],
-            public_context=["Kubernetes"],
+            public_context=["agents", "models", "plugins", "scripts", "server"],
         )
-        text = normalize_transcript("把 deep seek 切到 哈尼斯 并部署到 Kuberntes", language="zh", dictionary=entries)
-        self.assertEqual(text, "把 DeepSeek 切到 the-harness 并部署到 Kubernetes")
+        text = normalize_transcript("把 deep seek 切到 哈尼斯 并部署到 Kuberntes.", language="zh", dictionary=entries)
+        self.assertEqual(text, "把 DeepSeek 切到 the-harness 并部署到 Kubernetes.")
+
+        # Auto-collected public_context folder names must NOT fuzzily rewrite ordinary English words.
+        safe = normalize_transcript(
+            "run agent model plugin script serve on the-harness with transcribe.cpp.",
+            language="en",
+            dictionary=entries,
+        )
+        self.assertEqual(safe, "run agent model plugin script serve on the-harness with transcribe.cpp.")
 
     def test_dictionary_validator_bounds_and_whisper_prompt_order(self):
         too_many = [{"term": f"term{i}"} for i in range(MAX_DICTIONARY_ENTRIES + 1)]
@@ -441,6 +471,62 @@ class WorkerSupervisorE2ETests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertTrue(policy.allow_gpu())
 
+    def test_stderr_flood_native_streaming_fallback_vocabulary_and_single_flight(self):
+        # 1. >160 KB stderr output must not deadlock on OS 64 KB pipe buffers.
+        sup_err, _, _ = self._supervisor("stderr_flood")
+        sup_err.ensure_ready(model_path=self.model_file, vad_model_path=None)
+        res_err = sup_err.transcribe(_tone(0.3))
+        self.assertIn("span:", res_err["text"])
+
+        # 2. Native streaming backend error triggers GPU -> CPU fallback.
+        sup_stream_fb, policy_fb, marker_fb = self._supervisor("streaming_backend_error")
+        sup_stream_fb.ensure_ready(model_path=self.model_file, vad_model_path=None)
+        sid = sup_stream_fb.open_stream()["stream_id"]
+        sup_stream_fb.feed_stream(sid, _tone(0.6))
+        done = sup_stream_fb.stop_stream(sid)
+        self.assertEqual(done["backend"], "cpu")
+        self.assertIn("stream final", done["text"])
+        self.assertTrue(marker_fb.is_file())
+        self.assertFalse(policy_fb.allow_gpu())
+
+        # 3. Models advertising supports("vocabulary") receive vocabulary list directly.
+        sup_vocab, _, _ = self._supervisor("vocabulary_native")
+        info_v = sup_vocab.ensure_ready(model_path=self.model_file, vad_model_path=None)
+        self.assertTrue(info_v["supports_vocabulary"])
+        res_v = sup_vocab.transcribe(_tone(0.3), vocabulary=["DeepSeek", "the-harness"])
+        self.assertIn("{vocab:DeepSeek,the-harness}", res_v["text"])
+
+        # 4. Single-flight ensure_ready: concurrent hover pre-warm + record join the same worker PID.
+        sup_sf, _, _ = self._supervisor("slow_load")
+        results: list[dict] = []
+        errors: list[Exception] = []
+
+        def _call(lang: str) -> None:
+            try:
+                results.append(sup_sf.ensure_ready(model_path=self.model_file, vad_model_path=None, language=lang))
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_call, args=("auto",))
+        t2 = threading.Thread(target=_call, args=("zh",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertTrue(sup_sf.status()["loaded"])
+
+        # 5. Large (>256 KB) GPU crash backlog replays off-lock without deadlocking status().
+        sup_big, _, _ = self._supervisor("gpu_crash_on_decode")
+        sup_big.ensure_ready(model_path=self.model_file, vad_model_path=self.vad_file)
+        sid_big = sup_big.open_stream()["stream_id"]
+        for _ in range(4):
+            sup_big.feed_stream(sid_big, _tone(0.5))
+        stopped_big = sup_big.stop_stream(sid_big)
+        self.assertEqual(stopped_big["backend"], "cpu")
+        self.assertIn("span:", stopped_big["text"])
+
 
 class CloudAndPolishTests(unittest.TestCase):
     def test_cloud_stt_requires_env_key_and_posts_multipart_wav(self):
@@ -580,6 +666,41 @@ class HostApiAndCliTests(unittest.TestCase):
             status_data = json.loads(resp.read().decode("utf-8"))
         self.assertTrue(status_data["model_downloaded"])
         self.assertEqual(status_data["destination"], "local")
+
+        # >1 MB audio payload (~15 s 16 kHz float32 PCM base64 ~= 1.28 MB) succeeds via api_limits.
+        big_pcm_b64 = base64.b64encode(pcm_f32_to_bytes(_tone(15.0))).decode("ascii")
+        big_body = json.dumps({
+            "destination": "local",
+            "sample_rate": SAMPLE_RATE,
+            "pcm_f32_b64": big_pcm_b64,
+        }).encode("utf-8")
+        self.assertGreater(len(big_body), 1024 * 1024)
+        big_req = urllib.request.Request(
+            f"{base}/api/voice/transcribe",
+            data=big_body,
+            headers={
+                "X-Session-API-Key": "secret-session-key",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(big_req, timeout=15) as resp:
+            big_res = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(big_res["ok"])
+        self.assertIn("span:", big_res["text"])
+
+        # CLI unload reaches the running Session Host via host.json and unloads its active worker.
+        host_json = self.data_dir / "host" / "host.json"
+        host_json.parent.mkdir(parents=True, exist_ok=True)
+        host_json.write_text(json.dumps({"url": base, "token": "secret-session-key"}), encoding="utf-8")
+        self.assertTrue(svc.supervisor.status()["alive"])
+        unload_buf = io.StringIO()
+        with redirect_stdout(unload_buf):
+            self.assertEqual(voice_cli_main(["unload", "--json"]), 0)
+        unload_out = json.loads(unload_buf.getvalue())
+        self.assertTrue(unload_out["unloaded"])
+        self.assertTrue(unload_out.get("host_running"))
+        self.assertFalse(svc.supervisor.status()["alive"])
 
         # Full stream open -> feed -> stop -> unload via API helpers.
         opened = api_stream(http_srv, {"action": "open", "public_context": ["the-harness"]})

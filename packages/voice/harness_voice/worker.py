@@ -119,6 +119,49 @@ class _TranscribeVadAdapter:
             close_fn()
 
 
+class _NativeStreamAdapter:
+    """Wraps a transcribe_cpp native stream to translate backend/OOM errors into BackendFailureError."""
+
+    def __init__(self, stream: Any, tc_mod: Any) -> None:
+        self._stream = stream
+        self._tc = tc_mod
+
+    def _call(self, fn: Callable, *args, **kwargs):
+        tc = self._tc
+        try:
+            return fn(*args, **kwargs)
+        except Exception as error:
+            if tc is not None:
+                if isinstance(error, (tc.BackendError, tc.OutOfMemory)):
+                    raise BackendFailureError(str(error)) from error
+                if isinstance(error, tc.Aborted):
+                    return None
+            raise
+
+    def feed(self, samples: array) -> None:
+        self._call(self._stream.feed, samples)
+
+    def text(self):
+        view = self._call(self._stream.text)
+        if view is None:
+            return type("StreamText", (), {"committed": "", "tentative": ""})()
+        return view
+
+    def finalize(self) -> None:
+        self._call(self._stream.finalize)
+
+    def snapshot(self):
+        snap = self._call(self._stream.snapshot)
+        if snap is None:
+            return type("Result", (), {"text": ""})()
+        return snap
+
+    def close(self) -> None:
+        close_fn = getattr(self._stream, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
 class TranscribeCppEngine:
     """Real transcribe-cpp engine adapter wrapping Model, Session, Stream, and VadSession."""
 
@@ -132,6 +175,7 @@ class TranscribeCppEngine:
         self.sample_rate = SAMPLE_RATE
         self.supports_streaming = False
         self.supports_context_prompt = False
+        self.supports_vocabulary = False
         self.languages: tuple[str, ...] = ()
         self.vad_frame_samples = 512
 
@@ -164,6 +208,7 @@ class TranscribeCppEngine:
         self.languages = tuple(str(x) for x in (getattr(caps, "languages", ()) or ()))
         supports_fn = getattr(self._model, "supports", None)
         self.supports_context_prompt = bool(callable(supports_fn) and supports_fn("context_prompt"))
+        self.supports_vocabulary = bool(callable(supports_fn) and supports_fn("vocabulary"))
 
         device = getattr(self._model, "device", None)
         self.backend = str(getattr(device, "device_type", None) or backend or "cpu")
@@ -197,6 +242,7 @@ class TranscribeCppEngine:
             "sample_rate": self.sample_rate,
             "supports_streaming": self.supports_streaming,
             "supports_context_prompt": self.supports_context_prompt,
+            "supports_vocabulary": self.supports_vocabulary,
             "vad_loaded": self._vad_model is not None,
             "n_threads": n_threads,
         }
@@ -209,21 +255,49 @@ class TranscribeCppEngine:
         except Exception:
             return None
 
-    def open_native_stream(self, *, language: str | None, prompt: str | None) -> Any:
+    def _build_decode_kwargs(
+        self,
+        *,
+        language: str | None,
+        prompt: str | None,
+        vocabulary: Sequence[str] = (),
+    ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"timestamps": "none"}
         if language:
             kwargs["language"] = language
-        if prompt and self.supports_context_prompt:
+        if vocabulary and self.supports_vocabulary:
+            kwargs["vocabulary"] = list(vocabulary)
+        elif prompt and self.supports_context_prompt:
             kwargs["prompt"] = prompt
-        return self._session.stream(**kwargs)
+        return kwargs
 
-    def run(self, samples: array, *, language: str | None, prompt: str | None) -> str:
+    def open_native_stream(
+        self,
+        *,
+        language: str | None,
+        prompt: str | None,
+        vocabulary: Sequence[str] = (),
+    ) -> Any:
         tc = self._tc
-        kwargs: dict[str, Any] = {"timestamps": "none"}
-        if language:
-            kwargs["language"] = language
-        if prompt and self.supports_context_prompt:
-            kwargs["prompt"] = prompt
+        kwargs = self._build_decode_kwargs(language=language, prompt=prompt, vocabulary=vocabulary)
+        try:
+            stream = self._session.stream(**kwargs)
+        except Exception as error:
+            if tc is not None and isinstance(error, (tc.BackendError, tc.OutOfMemory)):
+                raise BackendFailureError(str(error)) from error
+            raise
+        return _NativeStreamAdapter(stream, tc)
+
+    def run(
+        self,
+        samples: array,
+        *,
+        language: str | None,
+        prompt: str | None,
+        vocabulary: Sequence[str] = (),
+    ) -> str:
+        tc = self._tc
+        kwargs = self._build_decode_kwargs(language=language, prompt=prompt, vocabulary=vocabulary)
         try:
             result = self._session.run(samples, **kwargs)
             return str(getattr(result, "text", "") or "").strip()
@@ -248,8 +322,9 @@ class MockVoiceEngine:
         self.backend = "cpu"
         self.version = engine_version()
         self.sample_rate = SAMPLE_RATE
-        self.supports_streaming = scenario == "streaming_native"
-        self.supports_context_prompt = True
+        self.supports_streaming = scenario in ("streaming_native", "streaming_backend_error")
+        self.supports_context_prompt = scenario != "vocabulary_native"
+        self.supports_vocabulary = scenario == "vocabulary_native"
         self.languages: tuple[str, ...] = ("zh-CN", "en-US", "ko-KR", "ja-JP")
         self.vad_frame_samples = 512
         self._truncated_once = False
@@ -272,6 +347,12 @@ class MockVoiceEngine:
             raise BackendFailureError("mock Vulkan device lost during load")
         if not cpu_only and self.scenario == "gpu_stall_on_load":
             time.sleep(60.0)
+        if self.scenario == "slow_load":
+            time.sleep(0.35)
+        if self.scenario == "stderr_flood":
+            # Exceed the 64 KB macOS/Linux pipe buffer to verify supervisor drains stderr.
+            sys.stderr.write(("x" * 1023 + "\n") * 160)
+            sys.stderr.flush()
         self.backend = "cpu" if cpu_only else "vulkan"
         notify_loading()
         return {
@@ -280,6 +361,7 @@ class MockVoiceEngine:
             "sample_rate": self.sample_rate,
             "supports_streaming": self.supports_streaming,
             "supports_context_prompt": self.supports_context_prompt,
+            "supports_vocabulary": self.supports_vocabulary,
             "vad_loaded": bool(vad_model_path),
             "n_threads": n_threads,
         }
@@ -317,13 +399,24 @@ class MockVoiceEngine:
 
         return _MockVad()
 
-    def open_native_stream(self, *, language: str | None, prompt: str | None):
+    def open_native_stream(
+        self,
+        *,
+        language: str | None,
+        prompt: str | None,
+        vocabulary: Sequence[str] = (),
+    ):
+        scenario = self.scenario
+        cpu_only = self.backend == "cpu"
+
         class _MockStream:
             def __init__(self) -> None:
                 self._samples = 0
                 self._finalized = False
 
             def feed(self, samples: array) -> None:
+                if not cpu_only and scenario == "streaming_backend_error":
+                    raise BackendFailureError("mock Metal streaming backend failure")
                 self._samples += len(samples)
 
             def text(self):
@@ -343,9 +436,19 @@ class MockVoiceEngine:
 
         return _MockStream()
 
-    def run(self, samples: array, *, language: str | None, prompt: str | None) -> str:
+    def run(
+        self,
+        samples: array,
+        *,
+        language: str | None,
+        prompt: str | None,
+        vocabulary: Sequence[str] = (),
+    ) -> str:
         self._decode_calls += 1
         cpu_only = self.backend == "cpu"
+        if self.scenario == "stderr_flood":
+            sys.stderr.write(("y" * 1023 + "\n") * 160)
+            sys.stderr.flush()
         if not cpu_only and self.scenario == "gpu_crash_on_decode":
             os._exit(139)
         if not cpu_only and self.scenario == "gpu_stall_on_decode":
@@ -364,7 +467,9 @@ class MockVoiceEngine:
         tag = f"span:{len(samples)}"
         if language:
             tag += f"[{language}]"
-        if prompt:
+        if vocabulary and self.supports_vocabulary:
+            tag += "{vocab:" + ",".join(vocabulary) + "}"
+        elif prompt and self.supports_context_prompt:
             tag += f"<{prompt}>"
         return tag
 
@@ -374,6 +479,7 @@ class _StreamState:
     stream_id: str
     language: str | None
     prompt: str | None
+    vocabulary: tuple[str, ...]
     model_rate: int
     live_stream: Any = None
     segmenter: Any = None
@@ -439,18 +545,35 @@ class VoiceWorkerServer:
             })
         return True
 
-    def _transcribe_with_split(self, chunk: array, *, language: str | None, prompt: str | None) -> str:
+    def _transcribe_with_split(
+        self,
+        chunk: array,
+        *,
+        language: str | None,
+        prompt: str | None,
+        vocabulary: Sequence[str] = (),
+    ) -> str:
         """Run ASR on `chunk`, recursively binary-splitting on OutputTruncated / InputTooLong."""
         if not len(chunk):
             return ""
         try:
-            return self.engine.run(chunk, language=language, prompt=prompt)
+            return self.engine.run(chunk, language=language, prompt=prompt, vocabulary=vocabulary)
         except SplitRetryableError as error:
             if len(chunk) <= MIN_SPLIT_SAMPLES:
                 return error.partial_text
             mid = len(chunk) // 2
-            left = self._transcribe_with_split(array("f", chunk[:mid]), language=language, prompt=prompt)
-            right = self._transcribe_with_split(array("f", chunk[mid:]), language=language, prompt=prompt)
+            left = self._transcribe_with_split(
+                array("f", chunk[:mid]),
+                language=language,
+                prompt=prompt,
+                vocabulary=vocabulary,
+            )
+            right = self._transcribe_with_split(
+                array("f", chunk[mid:]),
+                language=language,
+                prompt=prompt,
+                vocabulary=vocabulary,
+            )
             return append_transcript(left, right)
 
     def _handle_init(self, msg: dict, req_id: Any) -> None:
@@ -502,7 +625,11 @@ class VoiceWorkerServer:
         vad_adapter = None
         segmenter = None
         if use_native_live:
-            live_stream = self.engine.open_native_stream(language=language, prompt=prompt)
+            live_stream = self.engine.open_native_stream(
+                language=language,
+                prompt=prompt,
+                vocabulary=vocabulary,
+            )
         else:
             if self._filter_silence:
                 vad_adapter = self.engine.create_vad()
@@ -520,6 +647,7 @@ class VoiceWorkerServer:
             stream_id=stream_id,
             language=language,
             prompt=prompt,
+            vocabulary=tuple(vocabulary),
             model_rate=model_rate,
             live_stream=live_stream,
             segmenter=segmenter,
@@ -559,7 +687,12 @@ class VoiceWorkerServer:
             text = texts[0]
         else:
             joined = _join_arrays(audio_list)
-            text = self._transcribe_with_split(joined, language=st.language, prompt=st.prompt).strip()
+            text = self._transcribe_with_split(
+                joined,
+                language=st.language,
+                prompt=st.prompt,
+                vocabulary=st.vocabulary,
+            ).strip()
         self._report_chunk(st, text, self._stream_position(st, undecoded))
 
     def _decode_chunks(self, st: _StreamState, chunks: list[array], *, live: bool) -> None:
@@ -573,7 +706,12 @@ class VoiceWorkerServer:
             st.span_samples += len(chunk)
             if not live:
                 continue
-            phrase_text = self._transcribe_with_split(chunk, language=st.language, prompt=st.prompt).strip()
+            phrase_text = self._transcribe_with_split(
+                chunk,
+                language=st.language,
+                prompt=st.prompt,
+                vocabulary=st.vocabulary,
+            ).strip()
             st.span_texts.append(phrase_text)
             partial = ""
             for piece in st.span_texts:
@@ -699,7 +837,12 @@ class VoiceWorkerServer:
 
         text = ""
         for chunk in chunks:
-            piece = self._transcribe_with_split(chunk, language=language, prompt=prompt).strip()
+            piece = self._transcribe_with_split(
+                chunk,
+                language=language,
+                prompt=prompt,
+                vocabulary=vocabulary,
+            ).strip()
             text = append_transcript(text, piece)
 
         self.post({
