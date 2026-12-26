@@ -46,6 +46,7 @@ CLEAN_PACKAGES: tuple[str, ...] = (
     "qq",
     "slack",
     "telegram",
+    "voice",
     "watch",
     "workspace",
 )
@@ -86,6 +87,7 @@ CORE_TESTS: tuple[str, ...] = (
     "test_error_traceback_and_none_content",
     "test_installed_bundle",
     "test_avatar_package",
+    "test_voice_package",
     "test_v2_m2_integration",
     "test_v2_m3_integration",
     "test_maintainer_digest",
@@ -196,6 +198,7 @@ WINDOWS_CORE_TESTS: tuple[str, ...] = (
     "test_ui_plugin_hooks",
     "test_error_traceback_and_none_content",
     "test_avatar_package",
+    "test_voice_package",
     "test_space_processtree_lifecycle",
     "test_space_observe_and_cancel",
     "test_maintainer_digest",

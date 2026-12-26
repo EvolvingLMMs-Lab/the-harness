@@ -160,6 +160,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 | [qq](https://harness.lmms-lab.com/packages/qq/) | A QQ account as a space: its groups and private chats over OneBot 11, through the Agent Space Protocol |
 | [slack](https://harness.lmms-lab.com/packages/slack/) | Slack DMs, mentions and thread replies over Socket Mode in selected conversations |
 | [telegram](https://harness.lmms-lab.com/packages/telegram/) | A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies |
+| [voice](https://harness.lmms-lab.com/packages/voice/) | Local and cloud speech-to-text via transcribe.cpp GGUF models, Silero VAD, GPU-to-CPU fallback, and 0-LLM cleanup |
 | [watch](https://harness.lmms-lab.com/packages/watch/) | Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep |
 | [workspace](https://harness.lmms-lab.com/packages/workspace/) | Operate project files and processes in a bound working directory |
 <!-- /generated: packages -->

@@ -1,0 +1,10 @@
+[package]
+name = "voice"
+version = "0.1.0"
+summary = "Local and cloud speech-to-text via transcribe.cpp GGUF models, Silero VAD, GPU-to-CPU fallback, and 0-LLM cleanup"
+harness = ">=0.93.0,<2"
+platforms = ["windows", "macos", "linux"]
+
+[provides]
+host = "harness_voice.host"
+commands = { voice = "harness_voice.cli:main" }
