@@ -140,7 +140,7 @@ class BroughtTests(EarlierFilesCase):
                                                  ("About the owner:\nLives in Lyon.", about), ("Dry humour.", now)])
         self.assertEqual([one["text"] for one in life.world_gives("/Agent/memory", "find", text="helix")["records"]], ["editor:\nUses Helix."])
         for context in life.given_ask.asked:
-            self.assertIn("Dry humour.", context[0]["text"])  # a node of its own writes it before any other
+            self.assertIn("Dry humour.", context[1]["text"])  # after what always holds
             self.assertEqual(["Helix" in entry["text"] for entry in context if entry["text"].startswith("The memory contains ")], [True])
         for word in ("secret", "salary", "ill.", "tea", "bakery"):
             self.assertEqual(life.world_gives("/Agent/memory", "find", text=word)["records"], [], word)

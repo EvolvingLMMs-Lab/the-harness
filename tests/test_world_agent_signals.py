@@ -15,17 +15,18 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import AgentExecutions, Reply, behavior_tree, initial, nodes, situation, thresholds
+from harness_agent.agent import AgentExecutions, Reply, behavior_tree, context, initial, nodes, situation, thresholds
 from harness_agent.agent.tick import FAILURE, SUCCESS, read_tree, walk
 from harness_agent.app import ANYONE, Component, exchanged, having, native, only
 from harness_agent.app.browser import BROWSER
-from harness_agent.app.chat import CHAT
+from harness_agent.app.chat import CHAT, KEPT
+from harness_agent.app.tasks import TASKS
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, signals
 from test_world_agent_context import programs_in, records_in
 from test_world_agent_growth import LAST, NOTHING, GrowthCase, grown_earlier
 from test_world_agent_tick import ADA, CAUSED, FIRST, PROBE, happens, judged, leaf
-from test_world_agent_wake import call, calls_in, cause_in, one_after_another
+from test_world_agent_wake import BOB, call, calls_in, cause_in, one_after_another
 
 ARRIVED = situation.ARRIVED
 TREE = "/Agent/behavior_tree"
@@ -36,6 +37,10 @@ def make(me, value):
     """The App creates several objects for one event, and says that it was about one of them."""
     for name in value["content"]["names"]:
         me.create(name, having(read=(native("maker.read"), ANYONE)) | {"name": name})
+    if task := value["content"].get("task"):
+        me.call("../tasks", "create", task)
+    if said := value["content"].get("says"):
+        me.call("../chat", "send", said)
     return {"kind": value["kind"], "object": me.path(value["content"]["about"])}
 
 
@@ -173,6 +178,91 @@ class PassingTests(SignalCase):
         [given], _ = self.woken(lambda: (self.w.event_occurred(EXTERNAL_EVENT, event), self.settled()))
         self.assertEqual([self.came(tick) for tick in self.ticks(before)], [["/App/maker/y", "/App/maker/x", "/App/maker/z"]])
         self.assertEqual(sorted(caused(given)), ["/App/maker/x", "/App/maker/y", "/App/maker/z"])
+
+
+class LinkTests(SignalCase):
+    """What an object names by a path in its own content comes with that object."""
+
+    COMPONENTS = (CHAT, BROWSER, TERMINAL, PROBE, MAKER, TASKS)
+    AT, FAR = "/App", "/a/b/c/d/e/f/g/h/i/j/k"
+    HERS = f"{CHATTING}/test:ada"
+
+    def says(self, about, text="look"):
+        return self.enters(exchanged("chat", "message", participant=ADA, content={"text": text, "about": about}))
+
+    def enters(self, event):
+        """Gives what the model was given first in each wake by an external event, and what came in each tick."""
+        before = self.last()
+        given, _ = self.woken(lambda: (self.assertTrue(self.w.event_occurred(EXTERNAL_EVENT, event).entered), self.settled()))
+        return given, [self.came(tick) for tick in self.ticks(before)]
+
+    def test_a_message_with_a_link_is_one_tick_and_one_wake(self):
+        given, came = self.says(PROBING)
+        self.assertEqual((len(given), came), (1, [[f"{self.HERS}/1"]]))
+        self.assertEqual(caused(given[0]), [f"{self.HERS}/1"])
+        [tick] = self.ticks()[-1:]  # its signal is there all the same
+        self.assertIn(f"{self.HERS}/1/about", [one["value"]["object"]["path"] for one in tick.arguments["events"] if one["event"] == SIGNAL])
+
+    def test_the_tree_does_not_grow_with_each_message_with_a_link_that_the_agent_sends(self):
+        self.add(leaf("ok", 1, happens("a")) | {"action": {"kind": "call"} | call(CHATTING, "send", participant=ADA, content={"text": "look", "about": PROBING})})
+        counts = []
+        for _ in range(10):
+            self.happen("a")
+            self.settled()
+            counts.append(len(self.do(TREE, "read")))
+        self.assertEqual(len(self.names(self.HERS)), 10)
+        self.assertEqual(counts, counts[:1] * 10)
+
+    def test_a_task_is_one_and_its_link_is_not_another(self):
+        before = set(self.names("/App/tasks"))
+        _, came = self.enters(exchanged("maker", "made", content={"names": ["x"], "about": "x", "task": {"text": "look at it", "target": PROBING}}))
+        [task] = set(self.names("/App/tasks")) - before
+        self.assertEqual(self.names(f"/App/tasks/{task}"), ["target"])
+        every = [one for each in came for one in each]
+        self.assertEqual((every.count(f"/App/tasks/{task}"), f"/App/tasks/{task}/target" in every), (1, False))
+
+    def test_messages_that_were_brought_together_come_each(self):
+        messages = [{"sender": ADA, "content": {"text": str(number)} | ({"about": PROBING} if number == 2 else {}), "time": float(number), "state": "received"}
+                    for number in range(1, 4)]
+        _, came = self.enters(exchanged("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": messages}]}))
+        every = [one for each in came for one in each]
+        self.assertEqual([every.count(f"{self.HERS}/{number}") for number in (1, 2, 3)], [1, 1, 1])
+        self.assertNotIn(f"{self.HERS}/2/about", every)
+
+    def test_where_the_agent_is_at_what_contains_it_a_link_comes_by_itself(self):
+        self.says(PROBING)
+        before = set(self.names("/App/tasks"))
+        self.enters(exchanged("tasks", "create", participant=ADA, content={"text": "look at it", "target": PROBING}))
+        [task] = [f"/App/tasks/{name}" for name in set(self.names("/App/tasks")) - before]
+        for around, link in ((f"{self.HERS}/1", "about"), (task, "target")):
+            with self.subTest(around):
+                node = self.add({"kind": "leaf", "condition": judged(ARRIVED, f"{around}/{link}"), "action": NOTHING})
+                before = self.last()
+                self.go_to(around)
+                ticks = self.ticks(before)
+                came = [tick for tick in ticks if f"{around}/{link}" in self.came(tick)]
+                self.assertEqual([node in self.triggered(tick) for tick in came], [True])
+                self.assertGreater(len(ticks), 2)  # it was received on the way there too
+                self.do("/Agent", "move", step=link)  # one step from there to what it leads to
+                self.assertEqual(self.w.path(self.w.location(self.agent)), PROBING)
+                self.go_to("/App")
+
+    def test_what_is_received_only_by_a_link_comes(self):
+        """A step to the link in the message leads to where the Agent is, so what is around the message is near then."""
+        self.says(PROBING)
+        self.go_to(self.FAR)
+        chat = self.w.resolve(CHATTING)
+        self.assertEqual(self.w.received(chat, self.w.resolve(self.FAR)), 0)
+        _, came = self.says(self.FAR)
+        self.assertGreater(self.w.received(chat, self.w.resolve(self.FAR)), 0)
+        every = [one for each in came for one in each]
+        self.assertEqual([every.count(path) for path in (f"{self.HERS}/2", self.HERS, CHATTING, f"{self.HERS}/2/about")], [1, 1, 1, 0])
+
+    def test_what_a_link_leads_to_comes_besides_what_contains_the_link(self):
+        said = {"participant": ADA, "content": {"text": "look", "about": "/App/maker/x"}}
+        _, came = self.enters(exchanged("maker", "made", content={"names": ["x", "y"], "about": "y", "says": said}))
+        every = [one for each in came for one in each]
+        self.assertEqual([every.count(path) for path in ("/App/maker/x", f"{self.HERS}/1", f"{self.HERS}/1/about")], [1, 1, 0])
 
 
 class ShareTests(SignalCase):
@@ -325,6 +415,51 @@ class GroupTests(SignalCase):
         self.assertEqual((caused(given), [one["node"] for one in tick.result["triggered"]]), ([BROWSING], [self.of(group)[BROWSING], f"{group}/2"]))
         self.assertNotIn(f"about {WORKING}", cause_in(given))
 
+    def test_what_the_nodes_write_is_in_the_order_of_what_it_is(self):
+        kept = []
+
+        def answer(given, _stopped):
+            kept.append((given, *self.content("/Agent")["contexts"].values()))
+            return Reply([call(PROBING, "ok", n=len(calls_in(given)))] if len(calls_in(given)) < 2 else [])
+
+        self.stand_in.answer = answer
+        self.arrive(*self.THREE)
+        [group] = self.ended[-1].grown
+        kept.clear()
+        [tick] = self.arrive(*self.THREE)
+        self.assertEqual(self.triggered(tick), [group])
+        first, second, third = (given for given, *_ in kept)
+        for given, *contexts in kept:  # what the model is given is the context of the wake
+            self.assertIn(given, contexts)
+        self.assertEqual([one["kind"] for one in first], ["facts", *["programs"] * 4, "records", *["came"] * 3])
+        written = [one.result for one in self.w.executions(tick.number) if one.path == "/Agent" and one.program.startswith("write") and one.result]
+        self.assertEqual(sorted("\n".join(one["text"] for one in first).splitlines()), sorted("\n".join(self.whole(tick)).splitlines()))
+        self.assertEqual(len(written), 6)
+        self.assertEqual((second[:-1], third[:-1]), (first, second))
+        self.assertEqual([one["arguments"] for one in calls_in(third)], [{"n": 0}, {"n": 1}])
+        for _ in range(2):
+            kept.clear()
+            self.message()
+            self.settled()
+        self.assertTrue(self.is_group(self.ended[-1].node.rpartition("/")[0]))
+        self.assertEqual([one["kind"] for one in kept[0][0]], ["facts", "programs", "programs", "container", "records", "came"])
+
+    def whole(self, tick):
+        """The texts that a tick wrote, as they were kept by its number before the wake began."""
+        return self.taken[tick.number]
+
+    def setUp(self):
+        self.taken, take = {}, context.take
+
+        def taking(content, tick, wake):
+            self.taken[tick] = [one["text"] for one in content["contexts"].get(str(tick), [])]
+            return take(content, tick, wake)
+
+        patched = mock.patch.object(context, "take", taking)
+        patched.start()
+        self.addCleanup(patched.stop)
+        super().setUp()
+
     def test_it_does_not_hold_for_anything_else(self):
         group, new = self.three(), PROBING
         self.assertFalse(nodes.holds(self.content(f"{group}/2")["condition"], {"items": [situation.item(ARRIVED, 100, new)]}))
@@ -453,7 +588,7 @@ class TextTests(SignalCase):
         self.assertIn(self.WRITER, easier)
         for _ in range(2):
             [given], [tick] = self.woken(self.arrive, CHATTING)
-            self.assertEqual((str(given).count(TEXT), given[0]["text"].startswith("The record /Agent/memory/1 says")), (1, True))
+            self.assertEqual((str(given).count(TEXT), given[1]["text"].startswith("The record /Agent/memory/1 says")), (1, True))
             [written] = [one for one in self.w.executions(tick.number) if one.program == "write_record"]
             self.assertEqual(tick.result["triggered"][0]["node"], self.WRITER)
             self.assertEqual(written.cause.number, tick.number)
@@ -462,6 +597,24 @@ class TextTests(SignalCase):
             self.assertNotIn("'write_record'", str(self.content(path)["action"]))
         rows = self.do(TREE, "read")
         self.assertEqual([(one["node"], one["kind"]) for one in rows[:3]], [(TREE, "Parallel"), (self.WRITER, "leaf"), (FIRST, "Selector")])
+
+    def test_the_last_node_gives_the_model_what_it_did_before_there_were_others_that_write(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.stand_in.answer = lambda _given, _stopped: release.wait(20) and Reply()
+        with mock.patch.object(self, "settled", lambda: None):
+            self.message()
+            [given], tick = self.woken(self.message, "hi", BOB)
+        self.assertEqual(self.triggered(tick), [LAST])
+        self.assertEqual([one["kind"] for one in given], ["facts", "record", "programs", "container", "records", "wakes", "came"])
+        release.set()
+        self.settled()
+
+    def test_what_is_of_no_kind_comes_before_what_came(self):
+        writes = {"kind": "leaf", "condition": [CAUSED[0]], "action": {"kind": "call"} | call("/Agent", "write", text="of the model")}
+        self.add(writes, under=TREE, position=0)
+        [given], _ = self.woken(self.message)
+        self.assertEqual([one.get("kind") for one in given], ["facts", "record", "programs", "container", "records", None, "came"])
 
     def test_when_it_does_not_hold_the_model_is_woken_without_it(self):
         own = self.content(self.WRITER)

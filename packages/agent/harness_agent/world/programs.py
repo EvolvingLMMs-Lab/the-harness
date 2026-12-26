@@ -811,7 +811,12 @@ class UnfinishedExecution:
     def revise(self, function: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
         """Replace the content of the object by what a function makes of it, in one step: nothing comes between reading and changing
         it. The function does nothing else."""
-        self._world._step(self.number, lambda me: me.change(function(me.content())), changes=True)
+        self.in_one_step(lambda me: me.change(function(me.content())))
+
+    def in_one_step(self, function: Callable[[Own], Any]) -> Any:
+        """What a function does as one step, however many operations that are. It is given what the program was given as `me`, for as long as it
+        is executed; what it returns is the result."""
+        return self._world._step(self.number, function, changes=True)
 
     def end(self, result: Any = NOT_GIVEN) -> None:
         """The execution ends. A result takes the place, in the record, of what the program returned."""

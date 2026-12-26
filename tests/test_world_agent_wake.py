@@ -83,7 +83,8 @@ class ContextTests(WakeCase):
         [given] = self.stand_in.asked
         written = [one for one in self.w.executions(tick.number) if one.program.startswith("write") and one.object == self.agent]
         self.assertEqual([(one.cause.number, one.program) for one in written], [(tick.number, program) for program in ("write_facts", *STEPS, "write_cause")])
-        self.assertEqual([entry | {"text": shortened(entry["text"])} for entry in given], [{"from": "node", "text": one.result} for one in written if one.result])
+        self.assertEqual([(entry["from"], shortened(entry["text"])) for entry in given], [("node", one.result) for one in written if one.result])
+        self.assertEqual([entry["kind"] for entry in given], ["facts", "programs", "container", "records", "came"])
         for fact in ("Agent", "/Agent", self.FAR, "path", "program", "arguments", "reached only by programs that are called with `call`",
                      "reaches no participant", "As this is written the clock of the world shows 1000000 seconds since the epoch, 1970-01-1"):
             self.assertIn(fact, given[0]["text"])
@@ -136,7 +137,7 @@ class ContextTests(WakeCase):
             triggered = self.happen(kind).result["triggered"]
             self.assertEqual((triggered[-2]["result"], triggered[-1]["result"]), ("failure", "success"))
             self.settled()
-            self.assertEqual(self.stand_in.asked[-1][0], {"from": "node", "text": "of a node"})
+            self.assertEqual(self.stand_in.asked[-1][-2], {"from": "node", "text": "of a node"})  # it is of no kind: just before what came
         asked = len(self.stand_in.asked)
         self.assertEqual([one["result"] for one in self.happen("c").result["triggered"]], ["success"])
         self.assertEqual((self.contexts(), self.content("/Agent")["ticks"], len(self.stand_in.asked)), ({}, {}, asked))

@@ -16,7 +16,8 @@ signals that are left: all that are received where it is now arrive anew. An ext
 All of these ticks are judged by the tree as it was when the first of them began: what came at the same time is judged by the same thresholds. Else the node that was triggered for some
 of it, and is easier to hold by that, could take what it did not handle a moment before, and wake the model twice for one change.
 
-CHOICE, REPLACEABLE: which of it is for one tick. Only `_share` says that. The rules of the walk and what is recorded do not depend on it.
+CHOICES, REPLACEABLE: which of it is for one tick, which only `_share` says; and which signals are not one more thing that came, which only `_came`
+says. These are on the blackboard all the same. The rules of the walk and what is recorded do not depend on either.
 
 A node that is triggered is recorded, and its thresholds change, before anything is done for it, in one step (`trigger`). When that is over,
 one more step puts the result into the record (`conclude`); for a wake that is at its end, however it ends. If the model has executed, which is
@@ -41,7 +42,7 @@ from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, MEASURE, SPLIT
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
 from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, Tree, handled_in, handler, read_tree, signals_asked_for, walk
 from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given, shown
-from harness_agent.world import Call, Event, ModelExecution, Refused, UnfinishedExecution, World, WorldError
+from harness_agent.world import Call, Event, ModelExecution, NoSuchObject, Refused, UnfinishedExecution, World, WorldError
 from harness_agent.world.programs import shortened
 
 if TYPE_CHECKING:
@@ -193,7 +194,7 @@ class AgentExecutions:
                 return None
 
             # After an action that concerns others the walk is gone through again as far as it came, with what was returned.
-            while (node := _in_one_step(execution, go)) is not None:
+            while (node := execution.in_one_step(go)) is not None:
                 done[node.path] = self._triggered(tick, execution, node)
             with self._changing:
                 self._review(execution, {told["node"] for told in tick.triggered}, tick.records)
@@ -213,17 +214,42 @@ class AgentExecutions:
         return execution.content().get(TICKS, {}).get(str(execution.number), {})
 
     def _came(self, execution: UnfinishedExecution) -> list[dict[str, Any]]:
-        """What came, without the signals that came with an external event and are of the object that the event names already, or of one that contains that
-        and was created by the same change, as the conversation is with a new participant."""
+        """What came, without these signals, which are no other thing that came:
+        - of the object that the external event names already with which they came;
+        - of one that contains that and was created by the same change, as the conversation is with a new participant;
+        - of an object that the one which contains it names by a path in its own content, as a message does what it is about, if that one came too or is
+          named by the event (`_goes_with`)."""
         came, event = execution.value, next((one for one in execution.value if one["what"].startswith(situation.EXTERNAL)), None)
-        if event is None or event["object"] is None or len(came) == 1 or isinstance(execution.record.cause, Call):
+        if len(came) == 1 or isinstance(execution.record.cause, Call):
             return came
-        named = {event["object"]}
-        for one in execution.world.executions(before=execution.number, latest_first=True):
-            named |= {change.path for change in one.changed if change.how == "created" and f"{event['object']}/".startswith(f"{change.path}/")}
-            if isinstance(one.cause, Event) and f"{one.path}/" == memory.APP:  # the first of that change
-                break
-        return [one for one in came if one["what"] != situation.ARRIVED or one["object"] not in named]
+        named = set()
+        if event is not None and event["object"] is not None:
+            named.add(event["object"])
+            for one in execution.world.executions(before=execution.number, latest_first=True):
+                named |= {change.path for change in one.changed if change.how == "created" and f"{event['object']}/".startswith(f"{change.path}/")}
+                if isinstance(one.cause, Event) and f"{one.path}/" == memory.APP:  # the first of that change
+                    break
+        arrived = {one["object"] for one in came if one["what"] == situation.ARRIVED}
+        left_out = named | self._goes_with(execution, arrived, arrived | named)
+        return [one for one in came if one["what"] != situation.ARRIVED or one["object"] not in left_out]
+
+    @staticmethod
+    def _goes_with(execution: UnfinishedExecution, arrived: set[str], there: set[str]) -> set[str]:
+        """Which of the objects that `arrived` the one that contains them has a path to in its own content, or to what they are a link to, if that one is `there`
+        and the Agent is not at it. All that such an object is, is said with the one that contains it. Where the Agent is at that one it is an adjacent
+        object, and comes by itself."""
+        world, here, inside = execution.world, execution.location(), {}
+        for path in arrived:
+            inside.setdefault(situation.container(path), []).append(path)
+        found = set()
+        with world.reading():
+            for container in (inside.keys() & there) - {here}:
+                leads_to = _paths_in(world, _content_at(world, container)[1])
+                for path in inside[container] if leads_to else ():
+                    id, content = _content_at(world, path)
+                    if id in leads_to or isinstance(link := content.get("link"), str) and link in leads_to:
+                        found.add(path)
+        return found
 
     def _has_moved(self, execution: UnfinishedExecution) -> bool:
         """Whether the Agent has moved since that came which a tick is for."""
@@ -391,7 +417,7 @@ class AgentExecutions:
             return None
 
         try:
-            failed = _in_one_step(tick.execution, prepare)
+            failed = tick.execution.in_one_step(prepare)
         except WorldError as err:
             failed = err
         if failed is None:
@@ -640,11 +666,6 @@ class _Outward(Exception):
         self.node = node
 
 
-def _in_one_step(execution: UnfinishedExecution, do: Callable[[Own], Any]) -> Any:
-    """Several calls of an execution that goes on as one change of the world: `do` is given the Agent as in a program that is executed."""
-    return execution.world._step(execution.number, do, changes=True)
-
-
 def _from_here(execution: UnfinishedExecution | Own, path: Any) -> str:
     """The path from the top level. One that does not begin with `/` goes from the current location of the Agent."""
     if not isinstance(path, str) or not path:
@@ -659,6 +680,28 @@ def _whole_path(execution: UnfinishedExecution | Own, path: Any) -> Any:
         return execution.path(path) or path
     except WorldError:
         return path
+
+
+def _paths_in(world: World, content: Any) -> set[str]:
+    """The paths from the top level that are values in a content, and the ids of the objects that are there."""
+    if isinstance(content, (dict, list)):
+        return set().union(*(_paths_in(world, one) for one in (content.values() if isinstance(content, dict) else content)))
+    if not isinstance(content, str) or not content.startswith("/"):
+        return set()
+    try:
+        obj = world.resolve(content)
+    except WorldError:  # a link to what is not there holds the path itself
+        return {content}
+    return set() if obj is None else {content, obj.id}
+
+
+def _content_at(world: World, path: str) -> tuple[str | None, dict[str, Any]]:
+    """The id of the object at a path and its content; None and nothing if it is gone."""
+    try:
+        obj = world.resolve(path)
+        return obj.id, world.content(obj)
+    except NoSuchObject:
+        return None, {}
 
 
 def _open_records(execution: UnfinishedExecution) -> list[str]:

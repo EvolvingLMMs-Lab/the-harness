@@ -58,12 +58,6 @@ class ContextCase(WakeCase):
         self.settled()
         return next(iter(self.stand_in.asked[before:]), None)
 
-    def allowed(self, path, program):
-        """The Agent may call this, as if a participant had allowed it before."""
-        with self.w._changing():
-            own = self.w.content(obj := self.w.resolve(path))
-            self.w._change(obj, own | {"permissions": own["permissions"] | {program: own["permissions"][program] | {self.w.resolve("/Agent").id: True}}})
-
     def says(self, text, participant=ADA, *calls):
         """A participant sends a message, and the model asks for these calls. Gives what it was given first."""
         self.stand_in.answer = one_after_another(*calls)
@@ -300,7 +294,6 @@ class RecordTests(ContextCase):
         self.assertEqual((found["record"], found["cause"]["what"]), (self.ended[0].record, CLOCK_EVENT))
 
     def test_the_wake_that_executed_a_command_when_it_is_over(self):
-        self.allowed(TERMINAL, "execute")
         self.says("run it", ADA, call(TERMINAL, "execute", command="make"))
         self.many_records(2 * memory.FOUND, self.done("/App/chat/test:cy/1", OPERATOR))
         given = self.enters("terminal", "ended", object=TERMINAL, content={"number": 1, "exit_code": 0, "output": "made"})
@@ -320,7 +313,6 @@ class RecordTests(ContextCase):
             return Reply()
 
         self.stand_in.answer = answer
-        self.allowed(TERMINAL, "execute")
         self.message("run it")
         self.assertTrue(done.wait(20))
         self.w.event_occurred(EXTERNAL_EVENT, exchanged("terminal", "ended", object=TERMINAL, content={"number": 1, "exit_code": 0, "output": "made"}))
@@ -508,7 +500,7 @@ class RelatedTests(ContextCase):
     def test_a_record_has_all_that_came_together(self):
         def each(me, _arguments):  # a node that writes what came, one after another
             page = context._Page(me)
-            page.write("\n".join(context._what_came(page, situation.item("signal that arrived", 1, path)) for path in (f"{CHAT}/1", CHAT)))
+            page.write("came", "\n".join(context._what_came(page, situation.item("signal that arrived", 1, path)) for path in (f"{CHAT}/1", CHAT)))
             return page.written()
 
         with mock.patch.dict(self.agents._natives, {"Agent.write_cause": each}):

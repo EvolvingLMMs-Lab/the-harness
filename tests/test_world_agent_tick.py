@@ -453,8 +453,7 @@ class NewWorldTests(AgentCase):
     def test_what_a_new_world_begins_with_is_one_tick(self):
         [tick] = self.ticks()
         arrived = [one for one in tick.result["situation"]["items"] if one["what"] == "signal that arrived"]
-        self.assertEqual((len(arrived), len(self.stand_in.asked)), (16, 1))
-        self.assertTrue(all(one["object"].startswith("/App/tasks/") for one in arrived))
+        self.assertEqual((sorted(one["object"] for one in arrived), len(self.stand_in.asked)), ([f"/App/tasks/{name}" for name in sorted(self.names("/App/tasks"))], 1))
 
 
 class ExampleTests(AgentCase):

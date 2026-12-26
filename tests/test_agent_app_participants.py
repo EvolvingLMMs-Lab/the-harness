@@ -59,7 +59,8 @@ class ParticipantTests(ContextCase):
         place = {"place": {"folder": "/home/ada"}, "title": "ada", "system": "Linux", "shell": "/bin/sh", "instructions": None}
         folder, connected_by = self.told("terminal", "connect", participant=ADA, content=place)
         self.assertEqual(connected_by, ADA)  # that is what Ada did, and nothing that goes on there is
-        self.assertEqual(self.told("terminal", "allow", participant=ADA, content={"program": "execute"}, object=folder), (folder, ADA))
+        for kind in ("withdraw", "allow"):
+            self.assertEqual(self.told("terminal", kind, participant=ADA, content={"program": "execute"}, object=folder), (folder, ADA))
         self.by_agent(folder, "execute", command="make")
         self.assertNotIn("participants", self.content(self.ended[-1].record)["result"])
         self.assertEqual(self.told("terminal", "ended", object=folder, content={"number": 1, "exit_code": 0, "output": ""}), (folder, None))
@@ -68,7 +69,7 @@ class ParticipantTests(ContextCase):
         self.assertNotIn(self.ended[-1].record, about)
         self.assertNotIn(self.ended[-2].record, about)
         self.assertIn(self.ended[-3].record, about)  # that Ada allowed it
-        self.assertIn(self.ended[-4].record, about)  # that Ada connected it
+        self.assertIn(self.ended[-5].record, about)  # that Ada connected it
         expected = {"/App/chat/test:ada/1": ADA, sent: ADA, "/App/chat/test:ada": ADA, "/App/group_chat/test:g/1": ADA, in_group: None, "/App/group_chat/test:g": None,
                     post: ADA, liked: ADA, commented: ADA, own_post: None, work: BOB, entry: ADA, f"{entry}/due": ADA, own_entry: None, feed: BOB, folder: None,
                     "/App/chat": None, "/App/terminal": None}
