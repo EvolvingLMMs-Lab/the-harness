@@ -666,7 +666,9 @@ class ClockTests(GrowthCase):
         self.assertEqual(len(self.children()), 2)
 
     def left(self, value):
-        return mock.patch.object(type(self.model.remaining()), "left", value)
+        """So much of the quota is there, however the world reads it."""
+        remaining = self.model.remaining
+        return mock.patch.object(self.model, "remaining", lambda: remaining()._replace(left=value))
 
     def acts(self, *calls):
         self.stand_in.answer = one_after_another(*calls)
