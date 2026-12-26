@@ -18,6 +18,11 @@ _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 _LOCAL_CODEX_VERSION_CACHE: dict[tuple[str, int, int], tuple[str | None, tuple | None]] = {}
 
 
+# Of the options that Codex gives for a permission two have the kind `reject_once`. With `decline`, "continue without running it", it goes on. With this one, "tell Codex
+# what to do differently", the turn ends. Which of them it gives is for Codex to say, and it can be this one alone (codex-acp, src/permissions/options.ts).
+ENDS_THE_TURN = "cancel"
+
+
 def is_codex_agent(agent: str | None) -> bool:
     """True when the ACP adapter identifier targets Codex."""
     return "codex" in str(agent or "").lower()

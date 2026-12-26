@@ -16,11 +16,14 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.app import AGENT, ANYONE, COMPONENTS, Component, create_initial_objects, having, native
-from harness_agent.app.chat import CHAT, MESSAGE
+from harness_agent.app import AGENT, ANYONE, COMPONENTS, NOT_SENT, SENT, Component, create_initial_objects, having, native
+from harness_agent.app.browser import NOT_OPENED, OPENED
+from harness_agent.app.chat import CHAT, MESSAGE, NAMED
+from harness_agent.app.consent import ALLOW
+from harness_agent.app.terminal import ENDED, FAILED
 from harness_agent.app.tasks import TASKS, defaults, programs
 from harness_agent.world import CLOCK_EVENT, WorldError
-from test_agent_app import AppCase
+from test_agent_app import OWNER, AppCase
 from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -71,7 +74,10 @@ class TasksCase(AppCase):
 
     def use(self, name, program=None):
         given = {"participant": ADA, "content": {"text": "hi"}} if name == "chat" else {"text": "mine"} if name == "tasks" else {}
-        return self.ask(program or defaults.COMPONENTS[name][2][0], path=f"/App/{name}", **given)
+        made = self.ask(program or defaults.COMPONENTS[name][2][0], path=f"/App/{name}", **given)
+        if name == "chat":
+            self.external("chat", SENT, object=made)
+        return made
 
     def use_group(self, group):
         for name in defaults.COMPONENTS:
@@ -232,6 +238,70 @@ class IntroductionTests(TasksCase):
     def add_later(self, name, content):
         with self.w._changing():
             return self.w._create(None, name, content)
+
+
+class WhatCameAboutTests(TasksCase):
+    """With all components as they are: a call begins what is done outside of the world, and what became of it is told later."""
+
+    COMPONENTS = COMPONENTS
+
+    def begin(self):
+        super().begin()
+        self.external("chat", NAMED, participant=BOB, content={"name": "the agent"})  # who the App is there
+        self.external("terminal", ALLOW, participant=OWNER, object="/App/terminal", content={"program": "execute"})
+
+    def sends(self, name, to=ADA):
+        given = {"chat": {"participant": to, "content": "hi"}, "browser": {"url": "https://example.com/"}, "moments": {"content": "hi"}, "terminal": {"command": "date"},
+                 "showcase": {"title": "a poem", "kind": "text", "body": "snow"}}[name]
+        return self.ask(defaults.COMPONENTS[name][2][0], path=f"/App/{name}", **given)
+
+    def became(self, name, made, done):
+        """It is known what became of what was sent out."""
+        if name == "terminal":
+            self.external(name, ENDED if done else FAILED, object="/App/terminal",
+                          content={"number": made, "exit_code": 0, "output": "snow"} if done else {"number": made, "reason": "no shell"})
+        elif name == "browser":
+            self.external(name, OPENED if done else NOT_OPENED, object=made, content={"title": None, "text": "snow"} if done else {"reason": "no answer"})
+        else:
+            self.external(name, SENT if done else NOT_SENT, object=made, content={} if done else {"reason": "no"})
+
+    def test_what_was_not_done_completes_no_task(self):
+        self.begin()
+        self.clock(4, 4)  # all have appeared
+        for name in ("chat", "browser", "moments", "terminal", "showcase"):
+            with self.subTest(name):
+                task = list(defaults.COMPONENTS).index(name) + 1
+                failed, made = self.sends(name), self.sends(name)
+                self.assertEqual(self.state(task), "claimed")  # nothing is known yet
+                self.became(name, failed, False)
+                self.assertEqual((self.state(task), self.all_of(task)["done"]), ("claimed", None))
+                self.became(name, made, True)
+                self.assertEqual((self.state(task), self.all_of(task)["done"]["path"]), ("completed", f"/App/{name}"))
+                self.became(name, self.sends(name), False)  # and so it stays
+                self.assertEqual(self.state(task), "completed")
+
+    def test_what_is_said_to_oneself_completes_no_task(self):
+        self.begin()
+        self.became("chat", self.sends("chat", BOB), True)
+        self.assertEqual((self.state(1), self.all_of(1)["done"]), ("claimed", None))
+        self.became("chat", self.sends("chat", ADA), True)
+        self.assertEqual(self.state(1), "completed")
+
+    def test_the_same_for_a_task_of_a_participant(self):
+        self.begin()
+        made = self.ask("create", "/other", text="say hi", done_when={"object": "/App/chat", "program": "send"}, attached={"name": "prize", "content": {}})
+        self.ask("claim", task=made)
+        self.became("chat", self.sends("chat", BOB), True)
+        self.became("chat", self.sends("chat"), False)
+        self.assertEqual((self.state(made), "prize" in self.names()), ("claimed", False))
+        self.became("chat", self.sends("chat"), True)
+        self.assertEqual((self.state(made), "prize" in self.names()), ("completed", True))
+
+    def test_a_request_is_all_that_can_be_done(self):
+        self.begin()
+        self.clock(4, 4)
+        self.ask("request", path="/App/terminal", command="date")
+        self.assertEqual(self.state(4), "completed")
 
 
 class TaskOfTheDayTests(TasksCase):

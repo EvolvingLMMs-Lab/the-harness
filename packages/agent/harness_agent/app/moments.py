@@ -27,7 +27,7 @@ from typing import Any
 
 from harness_agent.world import blocks
 from harness_agent.app import attachments
-from harness_agent.app.conversations import CONTENT, READ, READ_AT_MOST, RECEIVED, SENDING, settle
+from harness_agent.app.conversations import READ, READ_AT_MOST, RECEIVED, SENDING, settle
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
@@ -38,6 +38,11 @@ LIKE = "like"  # also the name of the like that is sent out from here, which a p
 
 # What the programs take that several have.
 ONE_POST = {"post": "the name or the path of a post"}
+# What the platform of moments takes (`harness_agent.runtime.world_moments`). That is less than a message can have.
+OF_A_POST = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol: {"type": "text", "text": text}, and for a picture that an object of the world '
+                        'gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is sent as it is then, or for a link that '
+                        'with the address as "uri"; or named fields with these as "blocks" or with "text". A post has no other files and no other fields'}
+OF_A_COMMENT = {"content": 'a text; or {"text": text}. A comment has nothing else'}
 BACK = {"since": "only what came after this time, in seconds since the epoch",
         "before": "what the result before this one gave as `before`",
         "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
@@ -72,7 +77,7 @@ def _comment_or_like(fields: dict[str, Any], moments: str, post: str, given: lis
 # Programs of moments.
 
 
-@takes(CONTENT)
+@takes(OF_A_POST)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one post: `content`. Gives the path of the post."""
     name = str(me.content()["posts"] + 1)
@@ -81,9 +86,9 @@ def _send(me: Any, arguments: dict[str, Any]) -> str:
     return me.path(name)
 
 
-@takes(ONE_POST | CONTENT)
+@takes(ONE_POST | OF_A_COMMENT)
 def _comment(me: Any, arguments: dict[str, Any]) -> str:
-    """Send one comment on a `post`, given by its name or path: `content`, as of a post. Gives the path of the comment."""
+    """Send one comment on a `post`, given by its name or path: `content`. Gives the path of the comment."""
     return me.call(_post_at(me, arguments["post"]), "comment",
                    {"content": attachments.embedded(me, arguments["content"]), "participant": {"object": me.caller()["path"]}})
 
