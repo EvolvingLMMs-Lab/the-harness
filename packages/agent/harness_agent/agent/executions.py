@@ -18,7 +18,7 @@ them began, but for those of nodes that were rewritten since (`Tree.judged_as`):
 of it, and is easier to hold by that, could take what it did not handle a moment before, and wake the model twice for one change.
 
 CHOICES, REPLACEABLE: which of it is for one tick, which only `_share` says; and which signals are not one more thing that came, which only `_came`
-says. These are on the blackboard all the same. The rules of the walk and what is recorded do not depend on either.
+says. These are on the blackboard all the same. What a call of a wake in progress brought about is there as an item of a kind of its own (`_as_own`). The rules of the walk and what is recorded do not depend on either.
 
 A node that is triggered is recorded, and its thresholds change, before anything is done for it, in one step (`trigger`). When that is over,
 one more step puts the result into the record (`conclude`); for a wake that is at its end, however it ends. If the model has executed, which is
@@ -47,6 +47,7 @@ from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, MEASURE, SPLIT
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
 from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, Tree, handled_in, handler, read_tree, signals_asked_for, walk
 from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given
+from harness_agent.app import SENT
 from harness_agent.app.consent import ASK, ASK_NO_MORE, CANCELLED, WAITING
 from harness_agent.app.terminal import NOTE, OF_A_WAKE, PATH as TERMINAL
 from harness_agent.world import Call, Event, ModelExecution, NoSuchObject, Refused, UnfinishedExecution, World, WorldError
@@ -190,7 +191,7 @@ class AgentExecutions:
                     quantities = blackboard.quantities(me, asked, received)
                     now_for = self._share(tree, came, quantities) if len(came) > 1 else came
                     # What came to this tick is not there as received besides, but where a condition asks for that.
-                    here = {one["object"] for one in now_for if one["what"] == situation.ARRIVED} - set(asked)
+                    here = {one["object"] for one in now_for if one["what"] in (situation.ARRIVED, situation.OWN)} - set(asked)
                     quantities = [one for one in quantities if one["what"] != situation.RECEIVED or one["object"] not in here]
                     tick.situation = me.call(".", MEASURE, {"came": now_for, "quantities": quantities, "wakes": wakes, "rest": [one for one in came if one not in now_for]})
                 try:
@@ -229,8 +230,10 @@ class AgentExecutions:
         - of an object that the one which contains it names by a path in its own content, as a message does what it is about, if that one came too or is
           named by the event (`_goes_with`)."""
         came, event = execution.value, next((one for one in execution.value if one["what"].startswith(situation.EXTERNAL)), None)
-        if len(came) == 1 or isinstance(execution.record.cause, Call):
+        if isinstance(execution.record.cause, Call):  # that was done for all that came by the change
             return came
+        if len(came) == 1:
+            return self._as_own(execution, came)
         named = set()
         if event is not None and event["object"] is not None:
             named.add(event["object"])
@@ -240,7 +243,40 @@ class AgentExecutions:
                     break
         arrived = {one["object"] for one in came if one["what"] == situation.ARRIVED}
         left_out = named | self._goes_with(execution, arrived, arrived | named)
-        return [one for one in came if one["what"] != situation.ARRIVED or one["object"] not in left_out]
+        return self._as_own(execution, [one for one in came if one["what"] != situation.ARRIVED or one["object"] not in left_out])
+
+    def _as_own(self, execution: UnfinishedExecution, came: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """What came, with an item of the kind `situation.OWN` for each that a call of a wake brought about which was in progress when it came:
+        - the signal of an object that the call created, if it arrives because of that;
+        - the event which says that what the call sent out was done, and gives nothing besides. That is what `SENT` says, of whichever component (`harness_agent.app.exchange`).
+        What failed, and what has a result, has another kind of event: that the model does not know yet.
+
+        A file in the work directory that no execution created was written by a tool of the model itself, or by a command: only the Agent changes what is there."""
+        kept, world = self._kept(execution), execution.world
+        during, created = set(kept.get("during", ())), set(kept.get("created", ()))
+        sent = next((one for one in came if one["what"].startswith(situation.EXTERNAL) and one["what"].endswith(f"/{SENT}")), None)
+        if not during or not created and sent is None:
+            return came
+        wakes, by, made, about = set(), set(), {}, None
+        for one in world.executions(min(during) - 1, before=execution.number):
+            if one.number in during and one.program == WAKE and one.object == execution.object:
+                wakes.add(one.number)
+                by.add(one.number)
+            elif isinstance(one.cause, Call):
+                if one.cause.number in by:
+                    by.add(one.number)
+            elif sent is not None and f"{one.path}/" == memory.APP and isinstance(one.cause, Event) and (value := one.arguments.get("value") or {}).get("kind") == SENT:
+                about = value["object"]  # the event does not say that of an object which is gone by it
+            for change in one.changed:
+                if change.how == "created" or one.number in by:
+                    made[change.path] = one.number in by
+
+        def is_own(one: dict[str, Any]) -> bool:
+            if one is sent:
+                return made.get(one["object"] or about, False)
+            return one["what"] == situation.ARRIVED and one["object"] in created and made.get(one["object"], bool(wakes) and _is_file(world, one["object"]))
+
+        return [situation.item(situation.OWN, one["value"], one["object"]) if is_own(one) else one for one in came]
 
     @staticmethod
     def _goes_with(execution: UnfinishedExecution, arrived: set[str], there: set[str]) -> set[str]:
@@ -296,12 +332,19 @@ class AgentExecutions:
         - what the first node wrote of the record there was at the beginning, a node of its own writes;
         - the first node, and those that grew and wake the model, write all else that the first node writes now. One that the model added stays as it is;
         - no condition says of an item that it has to be the only one that caused the tick;
-        - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once."""
+        - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
+        - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others."""
         if self._brought:
             return
-        if execution.content().get(BROUGHT, 0) >= VERSION:
-            self._brought = True
-            return
+        brought = execution.content().get(BROUGHT, 0)
+        if brought < 1:
+            self._bring_to_the_first(execution)
+        if brought < VERSION:
+            execution.call(".", DETERMINE, {BROUGHT: VERSION, "under": self._tree(execution).selector.path})
+        self._brought = True
+
+    def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
+        """All that `_bring` does but for the last, which was for the version before."""
         tree = self._tree(execution)
         record = next((call["arguments"]["record"] for call in tree.last.action["before"] if call["program"] == "write_record"), None) if tree.root is tree.selector else None
         execution.call(".", DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
@@ -316,8 +359,6 @@ class AgentExecutions:
             node.condition, lambda place, path=node.path: execution.world.drawn(f"{path} anew {place}"))) is not None}
         for path in self._begun_harder(execution, tree.selector.path, set(anew)) if anew else ():
             execution.call(".", DETERMINE, {"node": path, "condition": anew[path]})
-        execution.call(".", DETERMINE, {BROUGHT: VERSION})
-        self._brought = True
 
     @staticmethod
     def _begun_harder(execution: UnfinishedExecution, first: str, among: set[str]) -> set[str]:
@@ -815,6 +856,14 @@ def _whole_path(execution: UnfinishedExecution | Own, path: Any) -> Any:
         return execution.path(path) or path
     except WorldError:
         return path
+
+
+def _is_file(world: World, path: str) -> bool:
+    """Whether an object is a file or a folder of the work directory."""
+    try:
+        return world.resolve(path).backend == "workspace"
+    except WorldError:
+        return False
 
 
 def _paths_in(world: World, content: Any) -> set[str]:

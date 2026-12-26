@@ -67,10 +67,11 @@ from typing import Any
 
 from harness_agent.agent import behavior_tree, nodes, situation, thresholds
 from harness_agent.agent.initial import CLOCK_INTERVAL
+from harness_agent.agent.nodes import TICK
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Point, Records, deciding
 from harness_agent.agent.tick import Node, Reach, Tree, handler, reaches
 from harness_agent.agent.wake import DONE, Wake
-from harness_agent.world import CLOCK_EVENT, NoSuchObject, World
+from harness_agent.world import CLOCK_EVENT, SIGNAL, NoSuchObject, World
 
 JUST_CREATED = 600.0  # seconds before the tick
 ENOUGH = 4  # situations with the same outcome, on each side of one more judgment
@@ -205,26 +206,35 @@ def _clock(now: dict[str, Any]) -> float:
     return situation.found(now, situation.CLOCK)[0]["value"]
 
 
-def action_after(world: World, wake: Wake, last: Node, points: list[Point]) -> dict[str, Any]:
-    """What a node does that grows from a wake and covers these situations.
+def action_after(world: World, wake: Wake, last: Node, points: list[Point], condition: list[dict[str, Any]]) -> dict[str, Any]:
+    """What a node does that grows from a wake by this condition and covers these situations.
 
     What the model did by tools of its own, as an external agent does, counts as calls do: whether it changed something, only read, or failed.
 
-    CHOICE, REPLACEABLE: it does nothing if the model gave nothing at all, neither a call nor text, and ended the wake itself. If the model called something and nothing changed,
-    or gave text that is no call, which reached no object, this one wake does not show that there is nothing to do. The node wakes the model
+    It does nothing if the model called nothing and ended the wake itself, and the condition names the signal of an object that was there before (`_names_one`): when that comes again it is
+    the same situation. Text that is no call reached no object, and makes no difference. A condition that names whatever is in an object, or an external event, covers more than was there
+    this once: the next message is another one. So for such a one, and if the model called something and nothing changed, this one wake does not show that there is nothing to do.
+
+    CHOICE, REPLACEABLE: for a clock event it is so only if there was no text either; and what follows. The node wakes the model
     again, and if that goes on to come to nothing its thresholds rise until it is not triggered any more. When the last node is triggered for such
     a situation then, and nothing changes once more, the records show it, and the node that grows does nothing. What was before the last
     situation in which the model changed an object, or a wake was in vain, and that situation itself do not count: the node does not cover it (`_times`). If one takes this for nothing to do at
     once, no wake would ever show that it was wrong; the other way round one does."""
     let_be = wake.ended == DONE and not wake.changed and not any("failed" in one for one in wake.made)
-    rests = let_be and (not wake.made and not wake.said or _nothing_to_do(world, _since_the_last(points)[1], last.path))
+    called_nothing = not wake.made and (_names_one(condition) or _for_clock_events(condition) and not wake.said)
+    rests = let_be and (called_nothing or _nothing_to_do(world, _since_the_last(points)[1], last.path))
     return {"kind": nodes.NOTHING} if rests else last.action
+
+
+def _names_one(condition: list[dict[str, Any]]) -> bool:
+    """Whether a condition judges the signal of one certain object that arrives."""
+    return any(judgment["item"] != nodes.CAUSE and judgment["item"]["what"] == situation.ARRIVED and judgment["item"].get("object") is not None for judgment in condition)
 
 
 def _rests(world: World, wake: Wake, last: Node, records: Records, condition: list[dict[str, Any]], name: Any) -> list[dict[str, Any]] | None:
     """The judgments of the clock with which a leaf by this condition, which has none, does nothing from now on (`_times`). None if it is to wake the model."""
     points, now = list(records.covered(condition)), wake.tick.situation
-    if action_after(world, wake, last, points)["kind"] != nodes.NOTHING:
+    if action_after(world, wake, last, points, condition)["kind"] != nodes.NOTHING:
         return None
     draw = lambda which: world.drawn(f"{wake.record} {name} {which}")
     times = _times(condition, *_since_the_last(points), lambda: until(_clock(now), draw("until")), world.time(), draw)
@@ -334,11 +344,15 @@ def named(created: set[str], path: str | None) -> dict[str, Any]:
 
 
 def _just_created(world: World, wake: Wake) -> set[str]:
+    """The paths of what was created, by an execution, or as the signal said that arrived because of that: no execution creates a file that a tool of the model writes."""
     tick, created = wake.tick.execution.record, set()
-    for execution in world.executions(before=tick.number, latest_first=True):
+    for execution in world.executions(before=tick.number + 1, latest_first=True):
         if execution.time < tick.time - JUST_CREATED:
             break
         created |= {change.path for change in execution.changed if change.how == "created"}
+        if execution.program == TICK and execution.object == tick.object:
+            values = [one.get("value") or {} for one in execution.arguments.get("events", ()) if isinstance(one, dict) and one.get("event") == SIGNAL]  # of very many the record has the first
+            created |= {one["object"].get("path") for one in values if one.get("created")}
     return created
 
 

@@ -476,7 +476,7 @@ class EarlierWorldTests(LifeWorldCase):
         self.assertEqual(before["at"], "/App/calendar")
         self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory"])
         self.assertEqual(self.names(life, "/Agent/behavior_tree"), ["1"])
-        self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1"])
+        self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1", "2"])
         first = next(iter(self.records(life, after=start - 1)))
         self.assertEqual((first.program, first.number), ("start", start))
         self.assertIsNotNone(first.ended)
@@ -536,7 +536,7 @@ class EarlierWorldTests(LifeWorldCase):
             life.close()
         life = self.opened_now()
         self.assertEqual(life.world.unfinished(), [])
-        self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1"])
+        self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1", "2"])
 
 
 

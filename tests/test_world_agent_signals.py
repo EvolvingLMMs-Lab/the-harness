@@ -144,8 +144,7 @@ class PassingTests(SignalCase):
     def test_what_the_agent_sent_does_not_take_what_a_participant_sends(self):
         self.stand_in.answer = one_after_another(call(CHATTING, "send", participant=ADA, content={"text": "good morning"}))
         self.clock_comes()
-        rests = [path for path in self.children() if self.items(path) == [{"what": ARRIVED, "in": f"{CHATTING}/test:ada"}]]
-        self.assertEqual([self.action(path) for path in rests], ["nothing"])
+        self.assertNotIn({"what": ARRIVED, "in": f"{CHATTING}/test:ada"}, [self.items(path)[0] for path in self.children()])
         for number in (2, 3):
             [given], tick = self.woken(self.comes_from_ada)
             self.assertEqual((caused(given), self.came(tick)), ([f"{CHATTING}/test:ada/{number}"],) * 2)
@@ -530,8 +529,8 @@ class GroupTests(SignalCase):
         with mock.patch.object(signals, "received", lambda whole, _distance: whole):
             self.w.event_occurred(EXTERNAL_EVENT, event)
             self.settled()
-        self.assertEqual(sorted(str(self.items(path)) for path in self.ended[-1].grown), sorted(
-            str([{"what": what, "in": "/App/maker"}]) for what in (ARRIVED, "external event maker/made")))
+        [group] = self.ended[-1].grown
+        self.assertEqual([self.content(path)["condition"][0]["item"] for path in self.parts(f"{group}/1")], [{"what": what, "in": "/App/maker"} for what in ("external event maker/made", ARRIVED)])
 
     def test_of_a_tick_there_is_one_record_in_what_is_written(self):
         self.three()
@@ -826,6 +825,7 @@ class EarlierTests(SignalCase):
 
         def earlier(*given):
             first = planted(*given)
+            first["children"] = first["children"][-1:]  # there was no other
             first["children"][0]["action"]["before"].insert(1, call("/Agent", "write_record", record="/Agent/memory/1"))
             return first
 

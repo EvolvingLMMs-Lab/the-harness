@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import Reply, growth, nodes, thresholds
+from harness_agent.agent import Reply, growth, nodes, situation, thresholds
 from harness_agent.agent.tick import read_tree
 from harness_agent.agent.thresholds import NOT_ABOVE, NOT_BELOW
 from harness_agent.app import exchanged
@@ -208,7 +208,7 @@ class OperationTests(unittest.TestCase):
 
     def test_how_many_wakes_for_nothing_it_takes(self):
         counts = {value: [not_due_until_it_rests(thresholds.initial(NAMED, NOT_BELOW, draw), NAMED, value) for draw in (0.0, 0.5, 0.999)] for value in (43, 100)}
-        self.assertEqual(counts, {43: [15] * 3, 100: [59] * 3})
+        self.assertEqual(counts, {43: [9] * 3, 100: [35] * 3})
 
     def test_no_operation_knows_which_node_it_is_for(self):
         for name in ("initial", "holds", "triggered", "after_wake", "passed", "inherited"):
@@ -294,7 +294,7 @@ class TriggerTests(ThresholdCase):
                     self.assertLess(hard(three), MOST)
 
     def test_only_a_tick_lets_the_time_pass(self):
-        self.happened("a")
+        self.signal_of("/App/terminal")
         still, before = self.disk(), self.last()
         self.pass_days(40)
         self.w.begin()
@@ -305,8 +305,8 @@ class TriggerTests(ThresholdCase):
         self.assertTrue(all(read[path][0]["threshold"] == self.threshold(path) > begun[path]["condition"][0]["threshold"] for path in begun))
         self.assertEqual({path: self.content(path) for path in begun}, begun)  # what is read is computed, and not written
         raised = self.threshold(self.children()[0])
-        [node] = self.happened("a")
-        self.assertEqual(self.threshold(node), thresholds.triggered(raised, "external event probe/a", NOT_BELOW))
+        [node] = self.signal_of("/App/terminal")
+        self.assertEqual(self.threshold(node), thresholds.triggered(raised, "signal that arrived", NOT_BELOW))
         self.assertEqual(self.content(node)["computed_until"], self.world_clock.now)
         self.assertEqual({path: self.content(path) for path in begun if path != node}, {path: one for path, one in begun.items() if path != node})
         changes = [one for one in self.w.executions(before) if one.path in begun and one.changed]
@@ -362,10 +362,11 @@ class TriggerTests(ThresholdCase):
 
     def test_a_grown_node_inherits(self):
         begun = self.threshold(LAST)
-        self.happened("a")
+        self.signal_of("/App/terminal")
         [wake] = self.ended[-1:]
+        strength = situation.came(self.content(wake.record)["situation"])[0]["value"]
         new = self.threshold(self.grew(wake))
-        self.assertEqual(new, thresholds.inherited(begun, (None, NOT_BELOW), ("external event probe/a", NOT_BELOW), self.w.drawn(f"{wake.record} 0"), [100]))
+        self.assertEqual(new, thresholds.inherited(begun, (None, NOT_BELOW), ("signal that arrived", NOT_BELOW), self.w.drawn(f"{wake.record} 0"), [strength]))
         self.assertNotEqual(new, begun)
         self.assertLessEqual(abs(new - begun), 0.1 * begun + 1e-9)
 

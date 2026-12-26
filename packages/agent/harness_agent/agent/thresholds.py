@@ -56,12 +56,12 @@ NOT_BELOW = "not below"
 NOT_ABOVE = "not above"
 DIRECTIONS = (NOT_BELOW, NOT_ABOVE)
 
-# What can be tuned, all of it here. None of the numbers was measured.
+# What can be tuned, all of it here. `DUE` and `NOT_DUE` were chosen by replaying what came in a real run of three hours; none of the others was measured.
 INITIAL = 0.5  # hardness, before the random perturbation, as a share of the least strength there is
 NAMED_HARDEST = 1.2  # hardness, as a share of the greatest value there is; more than 1, so that no value holds
 TRIGGERED = 0.10  # share of the hardness that each trigger takes away
-DUE = 0.10  # and once more, when the model was due to be woken
-NOT_DUE = 0.03  # share of the way to the hard end when it was not, after what the trigger did is taken back
+DUE = 0.50  # and once more, when the model was due to be woken
+NOT_DUE = 0.05  # share of the way to the hard end when it was not, after what the trigger did is taken back
 HALF_WAY = 60 * 86400.0  # seconds in which half of the way to the hard end is gone
 INITIAL_PERTURBATION = 0.20  # at most, up or down, as a share of the hardness
 INHERITED_PERTURBATION = 0.10

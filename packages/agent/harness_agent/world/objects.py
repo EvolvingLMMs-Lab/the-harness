@@ -660,7 +660,7 @@ class World:
                     self._held.add(number)
 
     def _told(self, one: Arrival) -> dict[str, Any]:
-        return {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength}
+        return {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength} | ({"created": True} if one.created else {})
 
     def _begin_change(self) -> None:
         number = self._own.changes() + 1

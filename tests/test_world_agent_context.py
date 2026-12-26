@@ -23,7 +23,7 @@ from harness_agent.agent.wake import DONE
 from harness_agent.app import COMPONENTS, exchanged
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldStore
 from said import said, words
-from test_world_agent_tick import ADA, FIRST, PROBE, happens, leaf
+from test_world_agent_tick import ADA, FIRST, PROBE, happens, judged, leaf
 from test_world_agent_wake import BOB, WakeCase, call, calls_in, cause_in, one_after_another, part
 
 OPERATOR = {"platform": "test", "account": "cy"}
@@ -785,8 +785,8 @@ class NothingCalledTests(ContextCase):
     def test_nothing_at_all(self):
         self.enters("chat", "message", participant=ADA, content={"text": "hi"})
         wake = self.ended[-1]
-        self.assertEqual((self.content(wake.grown[0])["action"], self.content(wake.record)["result"]["said"]), ({"kind": "nothing"}, False))
-        self.assertIsNone(self.enters("chat", "message", participant=ADA, content={"text": "again"}))
+        self.assertEqual((self.content(f"{wake.grown[0]}/2")["action"]["kind"], self.content(wake.record)["result"]["said"]), ("wake", False))
+        self.assertIsNotNone(self.enters("chat", "message", participant=ADA, content={"text": "again"}))
 
     def test_what_a_node_does_by_what_is_recorded(self):
         last = SimpleNamespace(path=LAST, action={"kind": "wake", "before": []})
@@ -803,10 +803,13 @@ class NothingCalledTests(ContextCase):
                 (False, [{"path": "/p"}], [rested | {"changed_by": [made]}, rested], "nothing"), (True, [], [rested | {"failed": 1}, rested], "nothing"),
                 (False, [{"path": "/p"}], [rested, rested | {"ended": "stopped"}], "wake"),
                 (False, [{"path": "/p"}], [rested, {"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "wake")):  # another node changes it
-            with self.subTest(said=said, calls=calls, results=results):
-                points = [SimpleNamespace(by={FIRST: did(result)}) for result in results]
-                wake = SimpleNamespace(ended=DONE, changed=[], calls=[one for one in calls if "own_tool" not in one], made=calls, said=said)
-                self.assertEqual(growth.action_after(self.w, wake, last, points)["kind"], kind)
+            # `kind` is for a clock event. Without a call the signal of an object that was there is enough, with a text or without; whatever is in an object is more than was there this once.
+            for condition, kind in ((judged("clock event"), kind), (judged("signal that arrived", "/App/terminal"), kind if calls else "nothing"),
+                                    ([{"item": {"what": "external event chat/message", "in": "/App/chat/test:ada"}, "direction": "not below", "threshold": 0}], kind if calls or said else "wake")):
+                with self.subTest(said=said, calls=calls, results=results, condition=condition):
+                    points = [SimpleNamespace(by={FIRST: did(result)}) for result in results]
+                    wake = SimpleNamespace(ended=DONE, changed=[], calls=[one for one in calls if "own_tool" not in one], made=calls, said=said)
+                    self.assertEqual(growth.action_after(self.w, wake, last, points, condition)["kind"], kind)
 
 
 if __name__ == "__main__":

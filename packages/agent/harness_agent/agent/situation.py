@@ -2,7 +2,7 @@
 
 An item is `{"what": text, "object": path or None, "value": number}`. What it is of is one of three: a signal, an event that came
 into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event, a clock
-event or a signal that arrived (`arrives`). Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
+event or a signal that arrived (`arrives`). What came by what the Agent does in a wake that is still in progress is an item of a kind of its own, `OWN`. Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
 world brings can be for several ticks (`executions`). A signal that arrived by the same change and is for another tick is there as one that is
 received, which is another item. The strongest signal received at the current location, but for those of the Agent itself and of what it contains,
 is always one more item.
@@ -19,6 +19,9 @@ from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL
 from harness_agent.world.signals import MOST
 
 ARRIVED = "signal that arrived"
+# What a call of a wake that is in progress brought about: the signal of an object that it created, which arrives because that was created, or the event that says that the call was done
+# and gives nothing besides (`executions`). The value is that of the signal or of the event.
+OWN = "done in a wake that goes on"
 RECEIVED = "signal received"  # at the current location of the Agent
 STRONGEST = "strongest signal received"  # at the same place; there is one at most, about the object that emits it
 CLOCK = "clock"  # seconds since the epoch
@@ -48,6 +51,8 @@ def time_of_day(clock: float) -> float:
 
 def of_event(event: str, value: Any) -> dict[str, Any]:
     """The item for an event, from what the program that waits for it is given."""
+    if event == OWN:
+        return item(OWN, value["value"], value["object"])
     if event == SIGNAL:
         return item(ARRIVED, value["strength"], value["object"]["path"])
     if event == CLOCK_EVENT:
@@ -59,12 +64,14 @@ def as_event(item: dict[str, Any], event: Any, time: float) -> dict[str, Any]:
     """What a program that waits for it is given, from an item that came (`of_event`), all that the App gave of an external `event`, and the time."""
     if item["what"] == ARRIVED:
         return {"event": SIGNAL, "value": {"object": {"path": item["object"]}, "strength": item["value"]}}
+    if item["what"] == OWN:  # that it was so when it came stays, however long it is until its tick
+        return {"event": OWN, "value": {"object": item["object"], "value": item["value"]}}
     return {"event": CLOCK_EVENT, "value": time} if item["what"] == CLOCK_EVENT else {"event": EXTERNAL_EVENT, "value": event}
 
 
 def arrives(what: str) -> bool:
     """Whether an item of this came to the Agent, and is not a quantity that is there all the time."""
-    return what in (ARRIVED, CLOCK_EVENT) or what.startswith(EXTERNAL)
+    return what in (ARRIVED, OWN, CLOCK_EVENT) or what.startswith(EXTERNAL)
 
 
 def read(situation: dict[str, Any]) -> dict[str, Any]:
@@ -103,7 +110,7 @@ def known(what: Any) -> bool:
     if not isinstance(what, str):
         return False
     component, separate, kind = what.removeprefix(EXTERNAL).partition("/")
-    return what in (ARRIVED, RECEIVED, STRONGEST, *WITHOUT_OBJECT) or what.startswith(EXTERNAL) and bool(component and separate and kind)
+    return what in (ARRIVED, OWN, RECEIVED, STRONGEST, *WITHOUT_OBJECT) or what.startswith(EXTERNAL) and bool(component and separate and kind)
 
 
 def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None) -> list[dict[str, Any]]:

@@ -376,7 +376,7 @@ class ArrivalTests(SignalCase):
         self.do("/a", "wait")
         self.assertEqual(self.seen("/a"), [])  # what was there when it began to wait has not arrived
         self.do("/b", "make", name="n")
-        self.assertEqual(self.values("/a"), [{"object": {"id": self.w.resolve("/b/n").id, "path": "/b/n"}, "strength": self.received("/b/n", "/")}])
+        self.assertEqual(self.values("/a"), [{"object": {"id": self.w.resolve("/b/n").id, "path": "/b/n"}, "strength": self.received("/b/n", "/"), "created": True}])
         record = self.records()[-1]
         self.assertEqual((record.path, record.program, record.cause, record.arguments["value"]["object"]["path"]), ("/a", "note", Event(SIGNAL), "/b/n"))
         self.assertEqual(record.arguments["event"], SIGNAL)
