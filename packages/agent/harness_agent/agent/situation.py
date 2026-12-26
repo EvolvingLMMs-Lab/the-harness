@@ -1,15 +1,14 @@
-"""What is on the blackboard: items, each a measured value. A situation is all of them at the time of a trigger, and which of them
-caused the tick.
+"""What is on the blackboard: items, each a measured value. A situation is all of them at the time of a trigger.
 
 An item is `{"what": text, "object": path or None, "value": number}`. What it is of is one of three: a signal, an event that came
-into the world through the App, or a quantity of the world itself. What one change of the world has come to the Agent is in one
-tick: an external event with the signals of what it had the App create, or all signals that arrive by one step to another location. Each is
-an item, and is there only in that tick. A signal that arrived can also be there as one that is received at the current location, which is
-another item. The strongest signal received there, but for those of the Agent itself and of what it contains, is always one more item.
+into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event, a clock
+event or a signal that arrived (`arrives`). Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
+world brings can be for several ticks (`executions`). A signal that arrived by the same change and is for another tick is there as one that is
+received, which is another item. The strongest signal received at the current location, but for those of the Agent itself and of what it contains,
+is always one more item.
 
-CHOICE, REPLACEABLE: that all this is one tick and not one for each, and which of it `caused` the tick.
-
-A situation is `{"items": [item, ...], "cause": the number of one of them}`, as the content of the blackboard is."""
+A situation is `{"items": [item, ...]}`, as the content of the blackboard is. In one of an earlier version there is also `cause`, the number of the only
+item that a condition could judge as what came. It is read as if nothing else had come then (`read`)."""
 
 from __future__ import annotations
 
@@ -43,15 +42,44 @@ def of_event(event: str, value: Any) -> dict[str, Any]:
     return item(f"{EXTERNAL}{value['component']}/{value['kind']}", EVENT, value["object"])
 
 
-def caused(came: list[dict[str, Any]]) -> int:
-    """Which of the items that came together caused the tick, by its number: the external event if there is one, else the clock event if
-    there is one, and else the signal that is received the strongest, of several that are the one whose object was created first. They
-    are given in the order the world gives them, in which that is the first."""
-    def rank(number: int) -> tuple[int, float]:
-        what = came[number]["what"]
-        return 2 if what.startswith(EXTERNAL) else 1 if what == CLOCK_EVENT else 0, came[number]["value"]
+def as_event(item: dict[str, Any], event: Any, time: float) -> dict[str, Any]:
+    """What a program that waits for it is given, from an item that came (`of_event`), all that the App gave of an external `event`, and the time."""
+    if item["what"] == ARRIVED:
+        return {"event": SIGNAL, "value": {"object": {"path": item["object"]}, "strength": item["value"]}}
+    return {"event": CLOCK_EVENT, "value": time} if item["what"] == CLOCK_EVENT else {"event": EXTERNAL_EVENT, "value": event}
 
-    return max(range(len(came)), key=rank)
+
+def arrives(what: str) -> bool:
+    """Whether an item of this came to the Agent, and is not a quantity that is there all the time."""
+    return what in (ARRIVED, CLOCK_EVENT) or what.startswith(EXTERNAL)
+
+
+def read(situation: dict[str, Any]) -> dict[str, Any]:
+    """A situation as it was recorded, in the way they are now."""
+    if situation.get("cause") is None:
+        return {"items": situation["items"]}
+    return {"items": [one for number, one in enumerate(situation["items"]) if number == situation["cause"] or not arrives(one["what"])]}
+
+
+def came(situation: dict[str, Any]) -> list[dict[str, Any]]:
+    """The items that came, in the order they came."""
+    return [one for one in read(situation)["items"] if arrives(one["what"])]
+
+
+def alone(situation: dict[str, Any], came: dict[str, Any]) -> dict[str, Any]:
+    """The situation as if nothing but this had come."""
+    return {"items": [came, *(one for one in situation["items"] if not arrives(one["what"]))]}
+
+
+def cause(situation: dict[str, Any]) -> dict[str, Any]:
+    """What came, in short: the item, or if there are several one for all of them, with the greatest value there is, and `each` of them."""
+    every = came(situation)
+    return every[0] if len(every) == 1 else item(together(one["what"] for one in every), max((one["value"] for one in every), default=0)) | {"each": every}
+
+
+def together(whats: Any) -> str:
+    """What several items are of, each once."""
+    return " or ".join(dict.fromkeys(whats))
 
 
 def known(what: Any) -> bool:
@@ -62,17 +90,12 @@ def known(what: Any) -> bool:
     return what in (ARRIVED, RECEIVED, STRONGEST, *WITHOUT_OBJECT) or what.startswith(EXTERNAL) and bool(component and separate and kind)
 
 
-def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None, caused: bool = False) -> list[dict[str, Any]]:
-    """The items of this about an object, about any that is contained `inside` one, or about whatever object if neither is given. With
-    `caused`, only the one that caused the tick."""
-    return [one for one in ([cause(situation)] if caused else situation["items"]) if one["what"] == what and object in (None, one["object"])
+def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None) -> list[dict[str, Any]]:
+    """The items of this about an object, about any that is contained `inside` one, or about whatever object if neither is given."""
+    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"])
             and (inside is None or one["object"] is not None and container(one["object"]) == inside)]
 
 
 def container(path: str) -> str:
     """The path of what contains the object at a path."""
     return path.rpartition("/")[0] or "/"
-
-
-def cause(situation: dict[str, Any]) -> dict[str, Any]:
-    return situation["items"][situation["cause"]]

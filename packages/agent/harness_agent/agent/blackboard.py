@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from harness_agent.agent import situation
+from harness_agent.agent.adjacent import LISTED
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.nodes import MEASURE
 from harness_agent.app.component import having, native, only, takes
@@ -14,19 +16,37 @@ NAME = "blackboard"
 
 
 def content(agent: str) -> dict[str, Any]:
-    return {"items": [], "cause": None} | having(write=(native("Agent.blackboard.write"), only(agent)),
+    return {"items": []} | having(write=(native("Agent.blackboard.write"), only(agent)),
                                                  read=(native("Agent.blackboard.read"), only(agent)))
 
 
 def _write(me: Any, arguments: dict[str, Any]) -> None:
     only_in(me, me.id(".."), MEASURE)
-    me.change(me.content() | {"items": arguments["items"], "cause": arguments["cause"]})
+    me.change({name: value for name, value in me.content().items() if name != "cause"} | {"items": arguments["items"]})
 
 
 @takes()
 def _read(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
-    own = me.content()
-    return {"items": own["items"], "cause": own["cause"]}
+    return situation.read(me.content())
+
+
+# What there is besides what came. `me` is the Agent, while it executes a program or as an execution of it that goes on.
+
+
+def quantities(me: Any, asked: list[str], received: dict[str, float]) -> list[dict[str, Any]]:
+    """The clock, the remaining quota, the strongest signal at the current location that is not of the Agent itself or of what it contains, the signals that are
+    `asked` for by the paths of their objects, those of them that are received there, and those that were `received` there when they were measured."""
+    items = [situation.item(situation.CLOCK, me.time())]
+    if (quota := me.quota()) is not None:
+        items.append(situation.item(situation.QUOTA, quota["left"]))
+    here, own, offset = me.location(), me.path(), 0
+    while page := me.signals(limit=LISTED, offset=offset):
+        if one := next((one for one in page if not f"{one['object']['path']}/".startswith(f"{own}/")), None):
+            items.append(situation.item(situation.STRONGEST, one["strength"], one["object"]["path"]))
+            break
+        offset += len(page)
+    received = received | {path: me.received(path, here) for path in asked if me.path(path) is not None}
+    return items + [situation.item(situation.RECEIVED, strength, path) for path, strength in received.items() if strength > 0]
 
 
 NATIVES = {"Agent.blackboard.write": _write, "Agent.blackboard.read": _read}

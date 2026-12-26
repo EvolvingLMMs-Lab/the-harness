@@ -172,8 +172,7 @@ class AgentCase(AppCase):
         return self.content("/App/probe")["log"]
 
     def blackboard(self):
-        own = self.content("/Agent/blackboard")
-        return [(one["what"], one["object"], one["value"]) for one in own["items"]], own["cause"]
+        return [(one["what"], one["object"], one["value"]) for one in self.content("/Agent/blackboard")["items"]]
 
     def go_to(self, path):
         for step in [".."] * (self.w.path(self.w.location(self.agent)).rstrip("/").count("/")) + path.strip("/").split("/"):
@@ -269,7 +268,7 @@ class WalkTests(AgentCase):
         self.assertIn("it fails", tick["triggered"][1]["reason"])
 
     def test_a_path_that_leads_nowhere_and_a_call_that_is_not_allowed_fail(self):
-        for number, (path, program) in enumerate((("/App/nothing", "read"), ("/App/chat", "receive"), ("/App/chat", "nothing"), ("/Agent", "tick"))):
+        for number, (path, program) in enumerate((("/App/nothing", "read"), ("/App/chat", "receive"), ("/App/chat", "nothing"), ("/Agent/../Agent/memory", "record"))):
             self.add(leaf("ok", 0) | {"action": {"kind": "call", "path": path, "program": program}}, position=number)
         self.add(leaf("ok", "last"))
         self.assertEqual([one["result"] for one in self.happen("a").result["triggered"]], ["failure"] * 4 + ["success"])
@@ -343,20 +342,24 @@ class ConditionTests(AgentCase):
             self.go_to(path)
             here[path] = self.w.received(browser, self.w.resolve(path))
             self.happen("a", "/App/chat")
-            self.assertEqual(self.blackboard(), ([
+            self.assertEqual(self.blackboard(), [
                 ("external event probe/a", "/App/chat", MOST), ("clock", None, 1_000_000.0), ("remaining quota", None, 100),
-                ("strongest signal received", *self.strongest()), ("signal received", "/App/browser", here[path])], 0))
+                ("strongest signal received", *self.strongest()), ("signal received", "/App/browser", here[path])])
         self.assertGreater(here["/App"], here["/App/terminal"])
         self.model.change(limit=6)
         self.model.report(self.model.begin(None), {"cost_usd": 1.0}, finished=True)
         self.world_clock.now += 5
         self.happen("b")
-        self.assertEqual(self.blackboard()[0][:3], [("external event probe/b", None, MOST), ("clock", None, 1_000_005.0), ("remaining quota", None, 50)])
+        self.assertEqual(self.blackboard()[:3], [("external event probe/b", None, MOST), ("clock", None, 1_000_005.0), ("remaining quota", None, 50)])
         self.settled()
         self.go_to("/App")  # by which its signal arrives, and is also received
-        arrived = self.ticks()[-1].result["situation"]
+        arrived = next(one.result["situation"] for one in reversed(self.ticks()) if ("signal that arrived", "/App/browser") in self.names_of(one))
         self.assertEqual([one["value"] for one in arrived["items"] if one["object"] == "/App/browser"], [here["/App"]] * 2)
         self.assertEqual({one["what"] for one in arrived["items"] if one["object"] == "/App/browser"}, {"signal that arrived", "signal received"})
+
+    @staticmethod
+    def names_of(tick):
+        return [(one["what"], one["object"]) for one in tick.result["situation"]["items"]]
 
     def strongest(self):
         found = ((self.w.path(obj), strength) for obj, strength in self.w.signals(self.w.location(self.agent)))
@@ -364,7 +367,7 @@ class ConditionTests(AgentCase):
 
     def test_only_a_tick_writes_the_blackboard(self):
         before = self.blackboard()
-        for path, program, arguments in (("/Agent/blackboard", "write", {"items": [], "cause": 0}), ("/Agent", "measure", {"came": [], "signals": []})):
+        for path, program, arguments in (("/Agent/blackboard", "write", {"items": []}), ("/Agent", "measure", {"came": [], "signals": []})):
             with self.assertRaisesRegex(Failed, "of the Agent calls this"):
                 self.do(path, program, **arguments)
         self.assertEqual(self.blackboard(), before)
@@ -391,12 +394,13 @@ class EventTests(AgentCase):
         self.assertEqual([one.result["situation"]["items"][0]["what"] for one in (external, clock, signal)],
                          ["external event probe/a", "clock event", "signal that arrived"])
 
-    def test_which_item_caused_the_tick(self):
-        signal = lambda value, object="/a": situation.item(situation.ARRIVED, value, object)
-        external, clock = situation.item("external event chat/message", 1, "/b"), situation.item("clock event", 1)
-        for came, expected in (([signal(99), external], 1), ([signal(99), clock], 1), ([clock, external, signal(99)], 1), ([signal(5), signal(7), signal(6)], 1),
-                               ([signal(5), signal(7, "/first"), signal(7, "/second")], 1), ([signal(5)], 0)):
-            self.assertEqual(situation.caused(came), expected)
+    def test_a_situation_of_an_earlier_version_is_read_as_if_only_what_was_said_to_have_caused_it_had_come(self):
+        signal = lambda value, object: situation.item(situation.ARRIVED, value, object)
+        items = [signal(9, "/a"), situation.item("clock", 5), signal(7, "/b"), situation.item("strongest signal received", 9, "/a")]
+        before = {"items": items, "cause": 2}
+        self.assertEqual((situation.came(before), situation.came({"items": items})), ([items[2]], [items[0], items[2]]))
+        self.assertEqual(situation.read(before), {"items": items[1:]})
+        self.assertEqual((situation.cause(before), situation.cause({"items": items})), (items[2], {"what": situation.ARRIVED, "object": None, "value": 9, "each": [items[0], items[2]]}))
 
     def test_nothing_of_the_agent_itself_causes_one(self):
         before = self.last()
@@ -423,21 +427,24 @@ class EventTests(AgentCase):
 class StepTests(AgentCase):
     FAR = "/a/b/c/d/e/f/g/h/i/j/k"
 
-    def test_a_step_is_one_tick_with_all_that_arrives(self):
-        before, steps = self.last(), self.FAR.strip("/").split("/")
-        for number, step in enumerate(steps, 1):
+    def test_all_that_arrives_by_a_step_is_for_one_of_its_ticks(self):
+        before, steps, counts = self.last(), self.FAR.strip("/").split("/"), []
+        for step in steps:
             self.do("/Agent", "move", step=step)
             self.settled()
             ticks, here = self.ticks(before), self.w.location(self.agent)
-            self.assertEqual(len(ticks), number)
+            before = self.last()
             there = {self.w.path(obj): strength for obj, strength in self.w.signals(here) if not self.w.path(obj).startswith("/Agent")}
-            now = ticks[-1].result["situation"]
-            arrived = [one for one in now["items"] if one["what"] == "signal that arrived"]
-            self.assertEqual({one["object"]: one["value"] for one in arrived}, there)
-            self.assertEqual(len(arrived), len(there))
-            self.assertEqual(now["items"][now["cause"]]["value"], max(there.values()))
-            [node] = ticks[-1].result["triggered"]
-        self.assertGreaterEqual(len(self.stand_in.asked), len(steps) - 1)  # the strongest signal can be of the same object twice
+            arrived = [(one["object"], one["value"]) for tick in ticks for one in situation.came(tick.result["situation"])]
+            self.assertEqual((dict(arrived), len(arrived)), (there, len(there)))
+            for tick in ticks:  # the others are there as they are received
+                received = [(one["object"], one["value"]) for one in tick.result["situation"]["items"] if one["what"] == "signal received"]
+                came = [(one["object"], one["value"]) for one in situation.came(tick.result["situation"])]
+                self.assertEqual((dict(came + received), len(came + received)), (there, len(there)))
+            self.assertEqual([one.result.get("rest") for one in ticks], [*(one.number for one in ticks[1:]), None])
+            counts.append(len(ticks))
+        self.assertEqual(counts[0], 1)  # nothing handles any of it
+        self.assertGreater(max(counts), 1)
 
 
 class NewWorldTests(AgentCase):

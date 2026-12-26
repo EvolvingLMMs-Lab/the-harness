@@ -33,8 +33,7 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
-from harness_agent.agent.context import TICK
-from harness_agent.agent.nodes import WAKE
+from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
 from harness_agent.app.chat import MESSAGE, NAME as CHAT

@@ -1254,20 +1254,20 @@ def _read_there(server, body, path: str, program: str, **asked) -> tuple[str, ob
 def behavior_tree(server, body):
     """GET {identity}: {identity, nodes}: the nodes of the behavior tree in the order they are walked, the root first. A node is {node: its path, kind:
     "leaf" | "Selector" | "Sequence" | "Parallel", condition: [{item, direction, threshold}], and action or children: names}. The thresholds are as
-    they are now. `item` is "cause", or {what, object | in, cause?}; the threshold for the clock is {at, given}, else it is a number."""
+    they are now. `item` is "cause", or {what, object | in}, or {what, any: [{what, object | in}]}; the threshold for the clock is {at, given}, else it is a number."""
     identity, nodes = _read_there(server, body, "/Agent/behavior_tree", "read")
     return {"identity": identity, "nodes": nodes}
 
 
 def blackboard(server, body):
-    """GET {identity}: {identity, items: [{what, object, value}], cause}: what the last tick measured; `cause` is the number of the item that caused it."""
+    """GET {identity}: {identity, items: [{what, object, value}]}: what the last tick measured, what caused it first."""
     identity, read = _read_there(server, body, "/Agent/blackboard", "read")
     return {"identity": identity, **read}
 
 
 def memory(server, body):
     """GET {identity, text?, node?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
-    {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value}, result} of a trigger;
+    {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
     the result is None until it is over. `text`: only those that hold it. `before` is what to give for those that follow, None if there are none."""
     asked = {name: value for name in ("text", "node") if (value := _one(body.get(name)))}
     try:

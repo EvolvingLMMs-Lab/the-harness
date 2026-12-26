@@ -6,8 +6,8 @@ It creates them by `start`, which is executed when the world begins. The Agent o
 
 Its programs are for itself, whether a node calls them or the model does, and no other object may call them. `tick` is executed for the
 events the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
-Agent itself and of what it contains. What comes by one change of the world has it executed once
-(`situation`). It only says that it goes on; the walk is done by whoever is handed the execution
+Agent itself and of what it contains. What comes by one change of the world has it executed once, and it calls itself for what of that is for another
+tick (`executions`). It only says that it goes on; the walk is done by whoever is handed the execution
 (`executions`). `measure`, `trigger`, `wake`, `conclude`, `determine` and `split` are steps of that."""
 
 from __future__ import annotations
@@ -17,9 +17,8 @@ from typing import Any
 
 from harness_agent.agent import adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.adjacent import LISTED
-from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK, TICKS
-from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TRIGGER, WAKE
+from harness_agent.agent.context import ANSWERED, CONTEXTS, TICKS
+from harness_agent.agent.nodes import CONCLUDE, DETERMINE, FIRST, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.participants import participant_of
@@ -47,7 +46,7 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     if earlier:
         me.call(memory.NAME, "keep", {"records": earlier})
     me.call(behavior_tree.NAME, "plant", {} if text is None else {"record": me.call(memory.NAME, "create", {"text": text})})
-    permissions = {name: rule if name in (START, TICK) else rule | {me.id(): True} for name, rule in own["permissions"].items()}
+    permissions = {name: rule if name == START else rule | {me.id(): True} for name, rule in own["permissions"].items()}
     me.change(own | {"permissions": permissions})
     me.wait(EXTERNAL_EVENT, TICK, together=True)
     me.wait(SIGNAL, TICK, without=".", together=True)
@@ -82,36 +81,37 @@ def renewed(world: World, given: Callable[[], dict[str, Any]] = dict) -> bool:
     return earlier
 
 
-def _tick(me: Any, arguments: dict[str, Any]) -> None:
-    for one in arguments["events"]:
-        if one["event"] == CLOCK_EVENT:
-            me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
-        elif one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
-            _gain(me, CREATE)
-    event = next((one["value"] for one in arguments["events"] if one["event"] == EXTERNAL_EVENT), None)
-    me.change(context.of_tick(me.content(), me.execution()["number"], event=event))
-    me.go_on([situation.of_event(one["event"], one["value"]) for one in arguments["events"]])
+def _tick(me: Any, arguments: dict[str, Any]) -> int:
+    """What came goes on as a tick, an item for each. The Agent calls this in a tick for the rest of what came by one change (`executions`); then the external event is as the
+    first of these ticks was given it. Gives the number of the execution."""
+    events, number, cause = arguments["events"], me.execution()["number"], me.execution()["cause"]
+    if cause["kind"] == "call":
+        before = me.content()[TICKS][str(only_in(me, me.id(), TICK))]
+        # From now on this one has the rest, however the other ends.
+        me.change(context.of_tick(context.of_tick(me.content(), cause["number"], rest=[]), number, **{name: before.get(name) for name in ("event", "since", "received")}))
+    else:
+        for one in events:
+            if one["event"] == CLOCK_EVENT:
+                me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
+            elif one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
+                _gain(me, CREATE)
+        event = next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None)
+        received = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
+        me.change(context.of_tick(me.content(), number, event=event, since=number, received=received))
+    me.go_on([situation.of_event(one["event"], one["value"]) for one in events])
+    return number
 
 
 def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Measure, and write all of it to the blackboard: all that
-    `came` and led to the tick, the clock, the remaining quota, the strongest signal at the current location, and the `signals` that are asked
-    for by the paths of their objects, those of them that are received there. Gives what is on the blackboard. The calls that each of the `wakes`
-    in progress has made so far, and the participant that the cause is of, are kept beside it, for what is written to a context and to the records."""
-    number, caused = only_in(me, me.id(), TICK), situation.caused(arguments["came"])
+    """Write all that is measured to the blackboard: what `came` and this tick is for, and the `quantities` there are besides (`blackboard.quantities`), as they were measured in
+    this step. Gives what is on the blackboard. The calls that each of the `wakes` in progress has made so far, and the participants that what came is of, are kept beside it, for
+    what is written to a context and to the records; and the `rest` of what came, for when this tick is cut short."""
+    number, came = only_in(me, me.id(), TICK), arguments["came"]
     event = me.content().get(TICKS, {}).get(str(number), {}).get("event") or {}
-    of = event.get("participant") or _participant(me, arguments["came"][caused]["object"])
-    me.change(context.of_tick(me.content(), number, wakes=arguments.get("wakes", {}), participant=of))
-    items = [*arguments["came"], situation.item(situation.CLOCK, me.time())]
-    if (left := me.remaining()) is not None:
-        items.append(situation.item(situation.QUOTA, left))
-    here = me.location()
-    if (strongest := _strongest(me)) is not None:
-        items.append(situation.item(situation.STRONGEST, strongest["strength"], strongest["object"]["path"]))
-    for path in arguments["signals"]:
-        if me.path(path) is not None and (strength := me.received(path, here)) > 0:
-            items.append(situation.item(situation.RECEIVED, strength, path))
-    found = {"items": items, "cause": caused}
+    of = [(one["what"].startswith(situation.EXTERNAL) and event.get("participant")) or _participant(me, one["object"]) for one in came]
+    me.change(context.of_tick(me.content(), number, wakes=arguments.get("wakes", {}), rest=arguments.get("rest", []),
+                              participants=[one for place, one in enumerate(of) if one is not None and one not in of[:place]]))
+    found = {"items": [*came, *arguments.get("quantities", [])]}
     me.call(blackboard.NAME, "write", found)
     return found
 
@@ -121,28 +121,18 @@ def _participant(me: Any, path: str | None) -> dict[str, str] | None:
     return participant_of(me, path) if path is not None and path.startswith(memory.APP) else None
 
 
-def _strongest(me: Any) -> dict[str, Any] | None:
-    """The strongest signal received at the current location that is not of the Agent itself or of what it contains."""
-    own, offset = me.path(), 0
-    while page := me.signals(limit=LISTED, offset=offset):
-        for one in page:
-            if not f"{one['object']['path']}/".startswith(f"{own}/"):
-                return one
-        offset += len(page)
-    return None
-
-
 def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """A `node` is triggered: it is recorded, and its thresholds change. Gives the path of the `record`, and the `condition` as it was."""
     tick = only_in(me, me.id(), TICK)
+    of = me.content().get(TICKS, {}).get(str(tick), {}).get("participants") or [None]
     record = me.call(memory.NAME, "record", {"node": arguments["node"], "tick": tick, "situation": me.call(blackboard.NAME, "read"),
-                                             "participant": me.content().get(TICKS, {}).get(str(tick), {}).get("participant")})
+                                             "participant": of[0] if len(of) == 1 else of})
     return {"record": record, "condition": me.call(arguments["node"], "trigger", {"record": record})}
 
 
 def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
-    """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` a node grows
-    (`behavior_tree`), or if it names a node as `again`, that one has the given `condition` from now on; with `settled` it is judged whether
+    """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` its `nodes` grow
+    (`behavior_tree`), and those that are to be determined `again` have the given `condition` from now on; with `settled` it is judged whether
     the model was due to be woken, and the thresholds of the `node` that woke it change; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
     All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None.
@@ -153,13 +143,16 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         if came := me.content().get(TICKS, {}).get(str(number), {}).get("came"):
             me.call(arguments["record"], "complete", {"came": shortened(came)})
         return None
-    result, grown = arguments["result"], None
-    if arguments.get("grown") is not None:
-        grown = _again(me, **arguments["grown"]) if "again" in arguments["grown"] else me.call(behavior_tree.NAME, "grow", arguments["grown"])
-        if grown is None:
+    result, grown, grows = arguments["result"], [], arguments.get("grown")
+    if grows is not None:
+        # Which grow was found by reading the tree. If there are other nodes in it now, it is found again.
+        if me.call(f"{behavior_tree.NAME}/{FIRST}", "read")["children"] != grows["beside"]:
             return None
+        for one in grows["again"]:
+            me.call(one["node"], "determine", {"condition": one["condition"]})
+        grown = [*(one["node"] for one in grows["again"]), *(me.call(behavior_tree.NAME, "grow", {"nodes": grows["nodes"]}) if grows["nodes"] else ())]
     if arguments.get("settled"):
-        due = arguments["changed"] or grown is not None
+        due = arguments["changed"] or bool(grown)
         me.call(arguments["node"], "settle", {"due": due})
         result = result | {"due": due}
     changed = dict.fromkeys(path for one in result.get("changed_by", ()) for how in memory.CHANGES for path in one.get(how, ()))
@@ -173,34 +166,27 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     return {"grown": grown, "due": result.get("due")}
 
 
-def _again(me: Any, again: str, condition: list[dict[str, Any]], beside: list[str]) -> str | None:
-    """As `grow` of the behavior tree, for a node that is there."""
-    [root] = me.components(behavior_tree.NAME)
-    if me.call(f"{behavior_tree.NAME}/{root}", "read")["children"] != beside:
-        return None
-    me.call(again, "determine", {"condition": condition})
-    return again
-
-
 def _determine(me: Any, arguments: dict[str, Any]) -> None:
     """The `condition` of a `node` is determined anew. Or it is of a world that began with an earlier version, and gets the calls `before` it wakes
-    the model that it has now; this Agent gets the programs that these call."""
+    the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, and the node that writes the `record` it had at the
+    beginning."""
     only_in(me, me.id(), TICK, WAKE)
-    if "before" in arguments:
-        own = me.content()
-        new = {call["program"] for call in arguments["before"]} & set(context.PROGRAMS) - set(own["programs"])
-        if new:
-            me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
-                             "permissions": own["permissions"] | {name: only(me.id()) for name in new}})
-        me.call(arguments["node"], "determine", {"before": arguments["before"]})
+    if "node" in arguments:
+        me.call(arguments["node"], "determine", {name: arguments[name] for name in ("before", "condition") if name in arguments})
         return
-    me.call(arguments["node"], "determine", {"condition": arguments["condition"]})
+    own = me.content()
+    new = set(context.PROGRAMS) - set(own["programs"])
+    me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
+                     "permissions": own["permissions"] | {name: only(me.id()) for name in (*new, TICK)}})
+    if arguments.get("record") is not None:
+        me.call(behavior_tree.NAME, "plant", {"record": arguments["record"]})
 
 
-def _split(me: Any, arguments: dict[str, Any]) -> None:
-    """A `node` is split into the given `children`."""
+def _split(me: Any, arguments: dict[str, Any]) -> list[str]:
+    """A `node` is split into the given `nodes`. Gives their paths."""
     only_in(me, me.id(), TICK, WAKE)
-    me.call(arguments["node"], "split", {"children": arguments["children"]})
+    me.call(arguments["node"], "split")
+    return me.call(behavior_tree.NAME, "grow", {"under": arguments["node"], "nodes": [{"node": one, "position": place} for place, one in enumerate(arguments["nodes"])]})
 
 
 def _wake(me: Any, arguments: dict[str, Any]) -> None:
@@ -249,7 +235,7 @@ INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, progr
 
 
 def beginning(text: str | None = None, records: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
-    """What an Agent begins with. A `text` becomes a record of its memory, and the node there is at the beginning writes that record to the
+    """What an Agent begins with. A `text` becomes a record of its memory, and a node of its own there is at the beginning writes that record to the
     context of each wake. The `records`, each with a `text` and a `time`, are what it had recorded before: of
     these a node writes only what `write_records` finds, as of all others."""
     records = list(records)
