@@ -12,6 +12,7 @@ item that a condition could judge as what came. It is read as if nothing else ha
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL
@@ -21,9 +22,10 @@ ARRIVED = "signal that arrived"
 RECEIVED = "signal received"  # at the current location of the Agent
 STRONGEST = "strongest signal received"  # at the same place; there is one at most, about the object that emits it
 CLOCK = "clock"  # seconds since the epoch
+TIME_OF_DAY = "time of day"  # hours since midnight, 0 to 24
 QUOTA = "remaining quota"  # 0 to 100
 EXTERNAL = EXTERNAL_EVENT + " "  # followed by the component of the App, `/` and the kind, as in "external event chat/message"
-WITHOUT_OBJECT = (CLOCK_EVENT, CLOCK, QUOTA)
+WITHOUT_OBJECT = (CLOCK_EVENT, CLOCK, TIME_OF_DAY, QUOTA)
 
 # CHOICE, REPLACEABLE: an event is not measured. It has the value of the strongest signal there can be.
 EVENT = MOST
@@ -31,6 +33,17 @@ EVENT = MOST
 
 def item(what: str, value: float, object: str | None = None) -> dict[str, Any]:
     return {"what": what, "object": object, "value": value}
+
+
+def greatest(what: str | None) -> float:
+    """The end of the range that a value of this is in, which begins at 0. The clock has none."""
+    return 24.0 if what == TIME_OF_DAY else MOST
+
+
+def time_of_day(clock: float) -> float:
+    """From what the clock shows. CHOICE, REPLACEABLE: in the time zone of the computer that the world is on."""
+    there = datetime.fromtimestamp(clock)
+    return there.hour + there.minute / 60 + (there.second + there.microsecond / 1e6) / 3600
 
 
 def of_event(event: str, value: Any) -> dict[str, Any]:
@@ -55,10 +68,13 @@ def arrives(what: str) -> bool:
 
 
 def read(situation: dict[str, Any]) -> dict[str, Any]:
-    """A situation as it was recorded, in the way they are now."""
-    if situation.get("cause") is None:
-        return {"items": situation["items"]}
-    return {"items": [one for number, one in enumerate(situation["items"]) if number == situation["cause"] or not arrives(one["what"])]}
+    """A situation as it was recorded, in the way they are now. In one of an earlier version the clock says what the time of day was."""
+    items = situation["items"]
+    if situation.get("cause") is not None:
+        items = [one for number, one in enumerate(items) if number == situation["cause"] or not arrives(one["what"])]
+    if not any(one["what"] == TIME_OF_DAY for one in items):
+        items = [also for one in items for also in ([one, item(TIME_OF_DAY, time_of_day(one["value"]))] if one["what"] == CLOCK else [one])]
+    return {"items": items}
 
 
 def came(situation: dict[str, Any]) -> list[dict[str, Any]]:

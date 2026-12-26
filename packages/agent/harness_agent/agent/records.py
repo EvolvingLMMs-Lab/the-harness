@@ -28,7 +28,8 @@ class Did(NamedTuple):
     """What the trigger of a leaf came to. `outcome` is that as two are compared (`did`), None if it is not known. `changed` is whether an object changed,
     also if the rest is not known. `let_be` is whether it was a wake that the model ended itself, without having changed an object and without
     a call that failed. `acted` is whether the model changed an object in a wake. `in_vain` is whether it was a wake that was cut short, or in which a call failed: it is not known what the model would have
-    changed. `wrote` is whether all it did was to write to the context."""
+    changed. `wrote` is whether all it did was to write to the context.
+    `record` is the number of the record."""
 
     outcome: Outcome | None = None
     changed: bool = False
@@ -36,6 +37,7 @@ class Did(NamedTuple):
     in_vain: bool = False
     acted: bool = False
     wrote: bool = False
+    record: int = 0
 
 
 def did(result: dict[str, Any] | None) -> Did:
@@ -72,6 +74,11 @@ class Point:
     by: dict[str, Did] = field(default_factory=dict)
 
     @property
+    def last_record(self) -> int:
+        """The number of the last record there is of it."""
+        return max(one.record for one in self.by.values())
+
+    @property
     def outcome(self) -> Outcome | None:
         """All that was done in the tick, None if it is not known of each."""
         every = [one.outcome for one in deciding(self.by).values()]
@@ -96,14 +103,14 @@ class Records:
         self._points: dict[int, Point] = {}
         self._rows: dict[Name, Rows] = {}
         self._nodes: dict[str, Outcome] = {}
-        for _, record in world.components(memory):
-            self._take(world.content(record))
+        for name, record in world.components(memory):
+            self._take(name, world.content(record))
 
     def add(self, name: str) -> Point | None:
         """Take a record as it is now, by its name in the memory. Gives the situation if all that was done in it is known."""
-        return self._take(self._world.content(self._world.resolve(name, self._memory)))
+        return self._take(name, self._world.content(self._world.resolve(name, self._memory)))
 
-    def _take(self, found: dict[str, Any]) -> Point | None:
+    def _take(self, name: str, found: dict[str, Any]) -> Point | None:
         if "node" not in found or found["result"] is not None and "calls" not in found["result"]:
             return None  # what the model recorded, or of a node that is no leaf
         point = self._points.get(found["tick"])
@@ -114,7 +121,7 @@ class Records:
             for rows, row in self._places(found["tick"], self._rows):
                 rows[point.outcome].remove(row)
         node = sys.intern(found["node"])
-        point.by[node] = did(found["result"])._replace(wrote=only_wrote(found["result"] or {}, self._agent))
+        point.by[node] = did(found["result"])._replace(wrote=only_wrote(found["result"] or {}, self._agent), record=int(name))
         if point.by[node].outcome is not None:
             self._nodes[node] = self._nodes.get(node, CHANGED_NOTHING) | point.by[node].outcome
         for rows, row in self._places(found["tick"], self._rows):

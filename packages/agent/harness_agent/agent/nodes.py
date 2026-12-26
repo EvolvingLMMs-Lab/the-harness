@@ -4,7 +4,8 @@ There is one kind of object. Its content says how it is walked, `kind`: a `LEAF`
 Sequence and a Parallel have `children`, the names of the nodes they contain in the order they are walked, and can have a `condition`.
 Besides its programs there is one more field in it, `computed_until`: the time up to which its thresholds have been computed. What the time
 since then does to them is computed whenever they are needed (`up_to`), and is written when they change for another reason. What changes in a
-leaf is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`). A Parallel can have `succeeds`:
+leaf by itself is its condition, with that time, each time by a program of its own; and it can become a Selector (`split`). All of a node can change when the
+tree is rewritten (`behavior_tree`), and then `REWRITTEN` says what it covered at that moment. A Parallel can have `succeeds`:
 `ONE` if it succeeds as soon as one of its nodes does; else all have to.
 
 A condition is a list of judgments, and holds if each of them does. A judgment is `{"item": item, "direction": direction, "threshold":
@@ -46,6 +47,9 @@ ANY = "any"
 
 SUCCEEDS = "succeeds"
 ONE = "one"
+FIELDS = ("kind", "condition", "action", SUCCEEDS, "children")
+REWRITTEN = "rewritten"  # {"records": the number of the last record then, "covered": what it was triggered for then (`tick.Reach`)}
+LAST_NAME = "last_name"  # the greatest number that named a node in this one, if one was removed: none is used again
 
 AGENT = "/Agent"
 WRITES = "write"  # what the names of the programs of the Agent begin with that write to a context
@@ -67,12 +71,16 @@ FIRST = "1"  # the name of the Selector that a tree begins with, in the behavior
 
 def content(node: dict[str, Any], tree: str, agent: str, time: float) -> dict[str, Any]:
     """The content of a node object from its fields, the ids of the behavior tree and of the Agent, and the time it is created."""
-    who = {"read": ANYONE, "insert": only(tree)} | dict.fromkeys(("trigger", "settle", "determine", "split"), only(agent))
-    return node | {"computed_until": time} | having(**{name: (native(f"Agent.behavior_tree.node.{name}"), may) for name, may in who.items()})
+    return node | {"computed_until": time} | programs(tree, agent)
+
+
+def programs(tree: str, agent: str) -> dict[str, Any]:
+    who = {"read": ANYONE} | dict.fromkeys(("insert", "change", "remove"), only(tree)) | dict.fromkeys(("trigger", "settle", "determine", "split"), only(agent))
+    return having(**{name: (native(f"Agent.behavior_tree.node.{name}"), may) for name, may in who.items()})
 
 
 def fields(content: dict[str, Any]) -> dict[str, Any]:
-    return {name: content[name] for name in ("kind", "condition", "action", SUCCEEDS, "children") if name in content}
+    return {name: content[name] for name in FIELDS if name in content}
 
 
 def wakes(node: dict[str, Any]) -> bool:
@@ -84,11 +92,26 @@ def only_writes(node: dict[str, Any]) -> bool:
     return node["kind"] == LEAF and node["action"]["kind"] == CALL and node["action"]["path"] == AGENT and node["action"]["program"].startswith(WRITES)
 
 
-def in_order(children: Iterable[dict[str, Any]]) -> bool:
-    """Whether the leaves of a Selector are in an order in which waking the model is left to the last: one that does handles only what no
-    other does. What a Selector, a Sequence or a Parallel among them does is not looked at."""
-    waking = [wakes(child) for child in children if child["kind"] == LEAF]
-    return waking == sorted(waking)
+def way_to_the_rest(start: Any, look: Callable[[Any], dict[str, Any]], inside: Callable[[Any, dict[str, Any]], Iterable[Any]]) -> list[Any] | None:
+    """From the root to the node that handles what no other does, each node on the way; None if there is no such node. It is known by how it is and
+    how the walk comes to it: a leaf that wakes the model and has one judgment only, of whatever came and not below a threshold; it is the last of a
+    Selector, which contains it; and what else contains it are Selectors, of which the way is the last, and Parallels, all without a condition. If there
+    are several it is the first that the walk comes to. `look` gives the fields of a node, and `inside` those that it contains, in their order."""
+    def find(node: Any, container: str | None) -> list[Any] | None:
+        own = look(node)
+        if own["kind"] == LEAF:
+            condition = own["condition"]
+            handles = wakes(own) and len(condition) == 1 and (condition[0]["item"], condition[0]["direction"]) == (CAUSE, thresholds.NOT_BELOW)
+            return [node] if handles and container == SELECTOR else None
+        if own["condition"] or own["kind"] == SEQUENCE:
+            return None
+        ahead = list(inside(node, own))
+        for child in ahead[-1:] if own["kind"] == SELECTOR else ahead:
+            if (found := find(child, own["kind"])) is not None:
+                return [node, *found]
+        return None
+
+    return find(start, None)
 
 
 def kind_of(judgment: dict[str, Any]) -> tuple[str | None, str]:
@@ -127,47 +150,49 @@ def any_of(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {"what": situation.together(one["what"] for one in items), ANY: items}
 
 
-# A node that is to be added.
+# A node that is to be added or changed.
 
 
-def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Callable[[], float], depth: int = 1) -> dict[str, Any]:
-    """The fields of a new node as they are kept, with whole nodes as its `children`. `path` gives the path from the top level of what a
-    path names, None if there is nothing, `agent` is the path of the Agent, and `draw` gives another number of the world each time."""
+def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Callable[[], float], depth: int = 1, was: dict[str, Any] | None = None,
+            child: Callable[[Any, int], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The fields of a node as they are kept, with whole nodes as its `children`. `path` gives the path from the top level of what a
+    path names, None if there is nothing, `agent` is the path of the Agent, and `draw` gives another number of the world each time. Of a node that is
+    there already `was` has the fields, and what is not given stays as it was. `child` gives a node that this one contains, if that can be one that is
+    there already."""
     if depth > DEPTH:
         raise ValueError(f"more than {DEPTH} nodes inside one another")
-    kind = given.get("kind") if isinstance(given, dict) else None
+    was = was or {}
+    kind = given.get("kind", was.get("kind")) if isinstance(given, dict) else None
     if kind != LEAF and kind not in COMPOSITES:
         raise ValueError(f"the kind of a node is {LEAF}, {', '.join(COMPOSITES)}, not {kind!r}")
     _only(given, {"kind", "condition", "action" if kind == LEAF else "children", *([SUCCEEDS] if kind == PARALLEL else [])}, "a node of this kind")
-    condition = given.get("condition", [])
+    before = was.get("condition", [])
+    condition = given.get("condition", before)
     if not isinstance(condition, list) or kind == LEAF and not condition:
         raise ValueError("a condition is a list of judgments, and that of a leaf has one at least")
-    node = {"kind": kind, "condition": [_judgment(one, path, draw) for one in condition]}
+    node = {"kind": kind, "condition": [_judgment(one, path, draw, before) for one in condition] if "condition" in given else before}
     if kind == LEAF:
-        return node | {"action": _action(given.get("action"), path, agent)}
-    if SUCCEEDS in given:
-        if given[SUCCEEDS] not in (ONE, "all"):
+        return node | {"action": _action(given["action"], path, agent) if "action" in given or "action" not in was else was["action"]}
+    if kind == PARALLEL and SUCCEEDS in (given | was):
+        node[SUCCEEDS] = given.get(SUCCEEDS, was.get(SUCCEEDS))
+        if node[SUCCEEDS] not in (ONE, "all"):
             raise ValueError(f"a {PARALLEL} succeeds when {ONE} or all of its nodes do")
-        node[SUCCEEDS] = given[SUCCEEDS]
-    children = given.get("children")
+    children = given.get("children", was.get("children"))
     if not isinstance(children, list) or not children:
-        raise ValueError(f"a {kind} is added with the nodes it contains, one at least")
-    children = [checked(one, path, agent, draw, depth + 1) for one in children]
-    if kind == SELECTOR and not in_order(children):
-        raise ValueError(LAST)
-    return node | {"children": children}
+        raise ValueError(f"a {kind} has the nodes it contains, one at least")
+    return node | {"children": [child(one, depth + 1) if child else checked(one, path, agent, draw, depth + 1) for one in children]}
 
 
-LAST = "in a Selector a node that wakes the model has none to the right of it that does not"
-
-
-def _judgment(given: Any, path: Callable[[str], str | None], draw: Callable[[], float]) -> dict[str, Any]:
+def _judgment(given: Any, path: Callable[[str], str | None], draw: Callable[[], float], before: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """One that is given without a threshold keeps that which the same judgment had `before`, if there was one."""
     _only(given, {"item", "direction", "threshold"}, "a judgment")
     item, direction = given.get("item"), given.get("direction")
     if direction not in thresholds.DIRECTIONS:
         raise ValueError(f"a direction is {' or '.join(map(repr, thresholds.DIRECTIONS))}, not {direction!r}")
     if item != CAUSE:
         item = _item(item, path)
+    if given.get("threshold") is None and (same := next((one for one in before if (one["item"], one["direction"]) == (item, direction)), None)):
+        return same
     threshold = thresholds.initial(None if item == CAUSE else item["what"], direction, draw(), given.get("threshold"))
     return {"item": item, "direction": direction, "threshold": threshold}
 
@@ -177,8 +202,8 @@ def _item(item: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
         _only(item, {"what", ANY}, "an item for several")
         if not isinstance(item[ANY], list) or not item[ANY]:
             raise ValueError("the items for several are a list of them, one at least")
-        if any(isinstance(each, dict) and (ANY in each or each.get("what") == situation.CLOCK) for each in item[ANY]):
-            raise ValueError("among the items for several there is neither the clock nor another one for several")
+        if any(isinstance(each, dict) and (ANY in each or each.get("what") in (situation.CLOCK, situation.TIME_OF_DAY)) for each in item[ANY]):
+            raise ValueError("among the items for several there is neither the clock, nor the time of day, nor another one for several")
         return any_of(_item(each, path) for each in item[ANY])
     _only(item, {"what", "object", "in"}, "an item")
     what, field = item.get("what"), "in" if item.get("in") is not None else "object"

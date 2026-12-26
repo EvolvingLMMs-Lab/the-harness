@@ -1,0 +1,601 @@
+"""The behavior tree of the Agent is rewritten by programs that the model and the nodes call (harness_agent.agent): what can change, what stays as it is, what
+the tree does with a node after that, and who may do it. A stand-in takes the place of the model."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+for _sub in ("src", "packages/agent", "tests"):
+    if str(REPO / _sub) not in sys.path:
+        sys.path.insert(0, str(REPO / _sub))
+
+from harness_agent.agent import Reply, growth, initial, situation, thresholds
+from harness_agent.agent.thresholds import NOT_ABOVE, NOT_BELOW
+from harness_agent.world import Failed, WorldError
+from test_world_agent_growth import LAST, NOTHING, TerminalCase
+from test_world_agent_signals import CHATTING, PROBING, TEXT, TREE, WORKING, SignalCase, TextTests
+from test_world_agent_tick import CAUSED, FIRST, happens, judged, leaf
+from test_world_agent_wake import call, calls_in, cause_in
+from test_world_objects import execute
+
+MEMORY = "/Agent/memory"
+ACT = call(PROBING, "ok", n=1)
+RECORDS = {"kind": "call"} | call(MEMORY, "create", text="it was so")
+
+
+def change(node, **parts):
+    return call(TREE, "change", node=node, **parts)
+
+
+def remove(node):
+    return call(TREE, "remove", node=node)
+
+
+def add(node, **where):
+    return call(TREE, "add", **node, **where)
+
+
+def nothing(condition):
+    return {"kind": "leaf", "condition": condition, "action": NOTHING}
+
+
+def without_threshold(condition):
+    return [{name: value for name, value in one.items() if name != "threshold"} for one in condition]
+
+
+class RewriteCase(TerminalCase):
+    """The model does for each event of the probe what `on` says of its kind, one call after another; and for the signal of the Terminal what `acts` says."""
+
+    def setUp(self):
+        self.on = {}
+        super().setUp()
+        self.answers()
+
+    def answers(self):
+        def answer(given, _stopped):
+            cause = cause_in(given)
+            asked = next((calls for kind, calls in self.on.items() if f"probe/{kind}," in cause), None)
+            if asked is None:
+                asked = [self.acts[self.strength]] if "about /App/terminal" in cause and self.strength in self.acts else []
+            return Reply(asked[len(calls_in(given)):][:1])
+
+        self.stand_in.answer = answer
+
+    def asks(self, *calls):
+        """The model makes these calls in a wake for something new. Gives what came of them."""
+        self.number = getattr(self, "number", 0) + 1
+        self.on[f"new{self.number}"] = list(calls)
+        self.happen(f"new{self.number}")
+        self.settled()
+        made = calls_in(self.stand_in.asked[-1])
+        self.assertEqual(len(made), len(calls))
+        for one in made:
+            self.assertNotIn("failed", one)
+        return [one["result"] for one in made]
+
+    def refused(self, asked, why=""):
+        """It is refused, and the tree is as it was."""
+        before = self.tree()
+        with self.assertRaisesRegex(Failed, why):
+            self.do(asked["path"], asked["program"], **asked["arguments"])
+        self.assertEqual(self.tree(), before)
+
+    def tree(self):
+        return self.do(TREE, "read")
+
+    def wakes(self, condition):
+        """A node that wakes the model as the first one does."""
+        return {"kind": "leaf", "condition": condition, "action": self.content(LAST)["action"]}
+
+    def acted_at_40_and_not_at_60(self):
+        """The model acted on the signal of the Terminal when it was 40, and not when it was 60. Gives the node that wakes it for both."""
+        self.acts = {40: ACT}
+        self.assertEqual(self.arrives(40), (LAST, True))
+        acting = self.grew()
+        self.assertEqual(self.arrives(60), (acting, True))
+        return acting
+
+    def with_a_quota(self):
+        self.quota, real = 90, self.model.remaining
+        patch = mock.patch.object(self.model, "remaining", lambda: real()._replace(left=self.quota))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class ChangeTests(RewriteCase):
+    def one_among_others(self):
+        """A node that woke the model for an event three times each with much and with little left of the quota."""
+        self.with_a_quota()
+        self.others = [self.add(nothing(happens(kind))) for kind in "xy"]
+        node = self.add(self.wakes(judged("external event probe/c", threshold=40)))
+        self.on["c"] = [ACT]
+        for self.quota in (90, 10) * 3:
+            self.assertEqual(self.happened("c"), [node])
+            self.assertTrue(self.ended[-1].due)
+        return node
+
+    def wrapped(self, node, **parts):
+        """It becomes a Selector of two in one call: with little left of the quota a program of the memory is called, and else it is as it was."""
+        left = {"kind": "leaf", "condition": [*happens("c"), *judged("remaining quota", threshold=30, direction=NOT_ABOVE)], "action": RECORDS}
+        return change(node, kind="Selector", children=[left, {"node": node} | parts])
+
+    def alternate(self, left, right, rounds):
+        for _ in range(rounds):
+            for self.quota, expected in ((10, left), (90, right)):
+                texts, asked, log = len([one for one in self.records() if "text" in one]), len(self.stand_in.asked), len(self.log())
+                self.assertEqual(self.happened("c"), [expected])
+                here = expected == left
+                self.assertEqual((len([one for one in self.records() if "text" in one]) - texts, len(self.stand_in.asked) > asked, len(self.log()) - log),
+                                 (1, False, 0) if here else (0, True, 1))
+
+    def test_a_leaf_becomes_a_small_tree_in_its_place_by_one_call(self):
+        node = self.one_among_others()
+        before, others = self.content(node), [self.content(path) for path in self.others]
+        threshold, order = self.threshold(node), self.children()
+        given = [one["text"][:18] for one in self.stand_in.asked[-2] if one["from"] == "node"]
+        [created] = self.asks(self.wrapped(node))
+        left, right = self.parts(node)
+        self.assertEqual((created, self.content(node)["kind"], self.content(node)["condition"], set(order) <= set(self.children())), ([left, right], "Selector", [], True))
+        self.assertEqual([self.content(path) for path in self.others], others)
+        self.assertEqual(self.content(left)["condition"], [*happens("c"), *judged("remaining quota", threshold=30, direction=NOT_ABOVE)])  # also after the wake
+        self.assertEqual((self.content(right)["action"], without_threshold(self.content(right)["condition"])), (before["action"], without_threshold(before["condition"])))
+        inherited = self.threshold(right)
+        self.assertNotEqual(inherited, threshold)
+        self.assertLessEqual(abs(inherited - threshold), 0.1 * threshold)
+        self.quota = 90
+        self.assertEqual(self.happened("c"), [right])
+        self.assertEqual([one["text"][:18] for one in self.stand_in.asked[-2] if one["from"] == "node"], given)
+        self.alternate(left, right, 8)
+        self.assertEqual(self.happened("y"), [self.others[1]])
+        self.assertEqual(self.parts(node), [left, right])
+
+    def test_a_threshold_that_is_given_is_that_number(self):
+        node = self.one_among_others()
+        self.asks(self.wrapped(node, condition=judged("external event probe/c", threshold=17)))
+        self.assertEqual(self.threshold(self.parts(node)[1]), 17)
+
+    def test_a_node_that_wraps_the_one_that_woke_the_model_leaves_the_wake_to_end(self):
+        node = self.one_among_others()
+        self.on["c"] = [self.wrapped(node)]
+        there = self.children()
+        self.assertEqual(self.happened("c")[0], node)
+        wake = self.ended[-1]
+        self.assertEqual((wake.ended, wake.due, self.content(wake.record)["result"]["due"], self.content("/Agent")["contexts"]), ("done", True, True, {}))
+        self.assertEqual((self.w.unfinished(), self.children(), len(self.parts(node))), ([], there, 2))
+
+    def test_what_is_no_node_is_refused_as_when_one_is_added(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        for parts in ({"condition": []}, {"action": {"kind": "start"}}, {"action": {"kind": "call", "path": "/Agent", "program": "wake"}}, {"fixed": True},
+                      {"condition": [happens("a")[0] | {"fixed": True}]}, {"condition": judged("weather")}, {"kind": "Selector"}, {"kind": "Selector", "children": []},
+                      {"kind": "Selector", "children": [nothing([])]}, {"children": [nothing(CAUSED)]}, {"kind": "Selector", "children": [{"node": LAST}]},
+                      {"kind": "Selector", "children": [{"node": node}, {"node": node}]}, {"kind": "Selector", "children": [{"node": FIRST}]}):
+            with self.subTest(str(parts)):
+                self.refused(change(node, **parts))
+        self.refused(change(f"{FIRST}/99", action=NOTHING), "no such node")
+        self.refused(add(nothing([happens("a")[0] | {"fixed": True}])))
+
+    def test_a_number_is_a_threshold_that_changes_as_any_other(self):
+        self.acted_at_40_and_not_at_60()
+        node = self.of_terminal(70, NOTHING)
+        self.asks(change(node, condition=judged("signal that arrived", WORKING, 30)))
+        self.assertEqual(self.threshold(node), 30)
+        self.assertEqual(self.arrives(40), (node, False))
+        now = self.threshold(node)
+        self.assertLess(now, 30)
+        self.asks(change(node, action={"kind": "call"} | ACT))
+        self.assertEqual(self.threshold(node), now)
+        self.do(TREE, "change", node=node, condition=without_threshold(self.content(node)["condition"]))  # nor when it is not said what it is to be
+        self.assertEqual((self.threshold(node), self.action(node)), (now, "call"))
+
+    def test_a_node_moves_with_its_habits(self):
+        node, other = self.of_terminal(50, NOTHING), self.add({"kind": "Selector", "children": [leaf("ok", 1, happens("a")), leaf("ok", 2, happens("b"))]})
+        self.assertEqual(self.arrives(60)[0], node)
+        threshold, [first, second] = self.threshold(node), self.parts(other)
+        self.do(TREE, "change", node=other, children=[{"node": second}, {"node": node}, {"node": first}])
+        moved = self.parts(other)[1]
+        self.assertEqual((self.parts(other), self.threshold(moved), self.content(moved)["action"]), ([second, moved, first], threshold, NOTHING))
+        self.assertNotIn(node, self.children())
+        self.assertEqual(self.arrives(60), (moved, False))
+
+
+class EvidenceTests(RewriteCase):
+    """What was recorded before a node was rewritten."""
+
+    def test_an_added_node_is_not_put_right_by_what_was_before(self):
+        self.acted_at_40_and_not_at_60()
+        [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, 30))))
+        self.assertEqual((self.threshold(node), len(self.content(node)["condition"])), (30, 1))
+        self.assertEqual(self.arrives(40), (node, False))
+
+    def test_an_older_record_that_is_covered_only_later_counts(self):
+        acting = self.acted_at_40_and_not_at_60()
+        [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, 50))))
+        self.assertEqual(self.threshold(node), 50)
+        self.assertEqual(self.until_moved(node, 60)[-1], 50)
+        self.assertEqual(self.arrives(40), (acting, True))
+
+    def test_when_what_contains_a_node_changes_it_is_for_something_else_too(self):
+        self.acted_at_40_and_not_at_60()
+        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": 10}])]})
+        [inner] = self.parts(outer)
+        self.asks(change(outer, condition=judged("signal that arrived", WORKING)))
+        self.assertEqual(self.threshold(inner), 10)
+        self.assertEqual(self.arrives(40), (inner, False))
+
+    def test_what_a_node_covers_is_what_the_walk_comes_to_it_for(self):
+        """Only the browser is what it is for, and only the signal of the Terminal came."""
+        acting = self.acted_at_40_and_not_at_60()
+        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": 10}])]})
+        [inner] = self.parts(outer)
+        self.acts = {41: ACT}
+        for strength in (41, 61):  # after it was added
+            self.assertEqual(self.arrives(strength), (acting, True))
+        self.assertEqual((self.threshold(inner), len(self.content(inner)["condition"])), (10, 1))
+
+    def test_a_node_in_another_is_still_determined_anew(self):
+        self.acts = {40: ACT}
+        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", WORKING), "children": [nothing([CAUSED[0] | {"threshold": 50}])]})
+        [inner] = self.parts(outer)
+        self.assertEqual((self.arrives(40), self.arrives(60)), ((LAST, True), (inner, False)))
+        self.assertGreater(self.until_moved(inner, 60)[-1], 40)
+        self.assertNotIn(outer, self.determined())
+
+    def test_the_last_of_a_group_covers_what_one_of_its_writers_does(self):
+        self.acts = {60: ACT}
+        self.assertEqual(self.arrives(60), (LAST, True))
+        group = self.grew()
+        self.do(TREE, "change", node=f"{group}/2", condition=[CAUSED[0] | {"threshold": 0.05}])  # it is not as one that grew any more
+        self.assertEqual(self.arrives(60), (group, True))
+        now, before = self.threshold(group), self.last()
+        for _ in range(2):  # the model does nothing for this
+            self.happened("b")
+        self.assertEqual([one.path for one in self.w.executions(before) if one.program in ("determine", "split") and one.path.startswith(group)], [])
+        self.assertEqual((self.threshold(group), len(self.content(f"{group}/2")["condition"]), self.arrives(60)), (now, 1, (group, True)))
+
+    def test_only_another_order_leaves_everything_as_it_was(self):
+        node, other = self.of_terminal(50, NOTHING), self.add(nothing(happens("a")))
+        self.do(TREE, "change", node=FIRST, children=[{"node": path} for path in (other, node, LAST)])
+        self.assertEqual(self.children(), [other, node, LAST])
+        self.assertEqual(self.arrives(60)[0], node)
+        before = self.content(node)
+        self.do(TREE, "change", node=FIRST, children=[{"node": path} for path in (node, other, LAST)])
+        self.assertEqual((self.children(), self.content(node)), ([node, other, LAST], before))
+
+    def test_the_same_grows_again_when_it_was_removed(self):
+        self.assertEqual(self.happened("a"), [LAST])
+        rests = self.grew()
+        self.assertEqual(self.action(rests), "nothing")
+        self.do(TREE, "remove", node=rests)
+        self.assertEqual(self.happened("a"), [LAST])
+        self.assertEqual((self.action(self.grew()), self.happened("a")), ("nothing", [self.grew()]))
+
+
+class RemoveTests(RewriteCase):
+    def test_the_node_that_woke_the_model_is_removed_in_the_wake(self):
+        self.on["a"] = [ACT]
+        self.happened("a")
+        node = self.grew()
+        self.assertEqual(self.children(), [node, LAST])
+        self.on["a"] = [remove(node)]
+        self.assertEqual([one["node"] for one in self.happen("a").result["triggered"]][-1], f"{node}/2")
+        self.settled()
+        wake, new = self.ended[-1], self.grew()
+        self.assertEqual((wake.ended, wake.due, self.content(wake.record)["result"]["ended"], self.content("/Agent")["contexts"], self.w.unfinished()), ("done", True, "done", {}, []))
+        self.assertNotEqual(new, node)
+        self.assertEqual(self.children(), [new, LAST])
+        self.assertEqual(self.do(MEMORY, "find", node=f"{new}/2")["records"], [])
+        found = self.do(MEMORY, "find", node=f"{node}/2")["records"]
+        self.assertEqual([one["record"] for one in found], [wake.record])
+        self.do(TREE, "remove", node=new)
+        self.assertNotIn(self.add(nothing(happens("b"))), (node, new))
+
+    def refuse_all(self):
+        rest = {"node": LAST}
+        for asked in (remove(LAST), remove(FIRST), change(LAST, action=NOTHING), change(LAST, condition=[*self.content(LAST)["condition"], *judged("remaining quota")]),
+                      change(FIRST, condition=happens("a")), change(FIRST, kind="Sequence"), change(FIRST, kind="Parallel"),
+                      change(FIRST, children=[{"kind": "Sequence", "children": [nothing(happens("a")), {"kind": "Selector", "children": [rest]}]}]),
+                      change(FIRST, children=[rest, nothing(happens("a"))]), change(FIRST, children=[nothing(happens("a"))])):
+            with self.subTest(str(asked)):
+                self.refused(asked, "no node that handles what no other does")
+
+    def test_there_is_always_a_node_that_handles_the_rest(self):
+        self.add(leaf("ok", 1, happens("b")))
+        self.refuse_all()
+        self.on["a"] = [ACT]
+        self.happened("a")
+        self.assertTrue(self.is_group(self.grew()))
+        self.refuse_all()
+
+    def test_a_selector_without_nodes_is_refused(self):
+        outer = self.add({"kind": "Selector", "condition": happens("a"), "children": [leaf("ok", 1)]})
+        self.refused(remove(self.parts(outer)[0]), f"no node in {outer}")
+        self.do(TREE, "remove", node=outer)
+        self.assertNotIn(outer, self.children())
+
+    def test_another_node_can_take_the_place_of_the_one_that_handles_the_rest(self):
+        self.asks(change(FIRST, children=[nothing(happens("a")), self.wakes([{"item": "cause", "direction": NOT_BELOW}])]))
+        rests, *_, last = self.children()
+        self.assertNotIn(LAST, self.children())
+        self.assertEqual((self.happened("a"), self.happened("b")), ([rests], [last]))
+        self.assertEqual((self.children()[-1], self.happened("b")), (last, [self.grew()]))
+
+    def test_wakes_of_a_node_that_is_gone_or_rewritten_do_not_show_that_there_is_nothing_to_do(self):
+        read = call("/App/chat", "read", participant={"platform": "test", "account": "ada"})
+        for kind, rewrite in (("a", remove), ("b", lambda node: change(node, condition=happens("other")))):
+            with self.subTest(kind):
+                self.on[kind] = [read]
+                self.assertEqual(self.happened(kind), [LAST])
+                node = self.grew()
+                self.do(TREE, "remove", node=node)
+                node = self.add(self.wakes(happens(kind)))
+                self.assertEqual([self.happened(kind) for _ in range(3)], [[node]] * 3)
+                asked = rewrite(node)
+                self.do(asked["path"], asked["program"], **asked["arguments"])
+                self.assertEqual(self.happened(kind), [LAST])
+                self.assertEqual(self.action(self.grew()), "wake")
+
+
+class ByNodeTests(RewriteCase):
+    def test_a_node_rewrites_the_tree_for_the_next_tick(self):
+        both = self.add({"kind": "Parallel", "condition": happens("a"), "children": [nothing(happens("a")), leaf("ok", "before", happens("a"))]})
+        first, node = self.parts(both)
+        wrap = change(node, kind="Selector", children=[leaf("ok", "after", happens("a")), {"node": node}])
+        self.do(TREE, "change", node=first, action={"kind": "call"} | wrap)
+        self.happened("a")
+        self.assertEqual((self.log(), self.content(node)["kind"]), (["before"], "Selector"))
+        self.do(TREE, "remove", node=first)
+        self.happened("a")
+        self.assertEqual(self.log(), ["before", "after"])
+
+    def test_a_node_that_wakes_the_model_is_wrapped_just_before(self):
+        both = self.add({"kind": "Parallel", "condition": happens("a"), "children": [nothing(happens("a")), self.wakes(happens("a"))]})
+        first, node = self.parts(both)
+        self.do(TREE, "change", node=first, action={"kind": "call"} | change(node, kind="Selector", children=[leaf("ok", "after", happens("a")), {"node": node}]))
+        self.happened("a")
+        wake = self.ended[-1]
+        self.assertEqual((wake.node, wake.ended, self.log(), self.content(node)["kind"], self.w.unfinished()), (node, "done", [], "Selector", []))
+
+    def test_a_node_removes_itself(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        self.do(TREE, "change", node=node, action={"kind": "call"} | remove(node))
+        tick = self.happen("a")
+        self.assertEqual((tick.result["result"], self.children(), self.w.unfinished()), ("success", [LAST], []))
+        [record] = [one for one in self.records() if one.get("node") == node]
+        self.assertEqual((record["result"]["returned"], record["result"]["failed"]), ("success", 0))
+
+    def test_a_node_removes_what_contains_it(self):
+        outer = self.add({"kind": "Sequence", "condition": happens("a"), "children": [leaf("ok", 1), leaf("ok", 2)]})
+        self.add(leaf("ok", 3, happens("a")))
+        self.do(TREE, "change", node=self.parts(outer)[0], action={"kind": "call"} | remove(outer))
+        first, second = self.parts(outer)
+        tick = self.happen("a")
+        self.assertEqual((self.log(), tick.result["result"], self.w.unfinished()), ([3], "success", []))
+        self.assertEqual({one["node"]: one["result"]["returned"] for one in self.records() if one.get("node") in (outer, first, second)}, {outer: "failure", first: "success"})
+        self.assertNotIn(outer, self.children())
+        self.assertNotIn(second, [one["node"] for one in tick.result["triggered"]])
+
+
+class MeanwhileTests(RewriteCase):
+    """The tree is rewritten between when it is found what changes by itself and when that is done."""
+
+    def once_found(self, name, do, of=lambda *_given: True):
+        """When this function of `growth` has found something for the first time, for what it is given, it is done."""
+        find, done = getattr(growth, name), []
+
+        def found(*given):
+            result = find(*given)
+            if result is not None and not done and of(*given):
+                done.append(True)
+                do()
+            return result
+
+        patch = mock.patch.object(growth, name, found)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_what_grows_is_found_again(self):
+        node = self.add(nothing(happens("b")))
+        self.once_found("grown", lambda: self.do(TREE, "change", node=node, condition=happens("a")))
+        self.assertEqual(self.happened("a"), [LAST])
+        self.assertEqual((self.ended[-1].grown, self.children()), ([], [node, LAST]))
+
+    def test_what_is_determined_anew_is_found_again(self):
+        self.acts = {40: ACT}
+        self.arrives(40)
+        node = self.of_terminal(50, NOTHING)
+        self.once_found("determined", lambda: self.do(TREE, "remove", node=node), lambda _world, _tree, unit, *_: unit.path == node)
+        for _ in range(4):
+            if node in self.children():
+                self.assertEqual(self.arrives_at_the_node(60), node)
+        self.assertEqual((node in self.children(), self.w.unfinished()), (False, []))
+
+    def arrives_at_the_node(self, strength):
+        [tick] = self.ticks(self.arrives_only(strength))
+        return tick.result["triggered"][-1]["node"]
+
+    def arrives_only(self, strength):
+        before = self.last()
+        with mock.patch.object(self, "triggered", lambda _tick: [None]):
+            self.arrives(strength)
+        return before
+
+
+class ShapeTests(RewriteCase):
+    """The Selector in which nodes grow and the node that handles the rest are known by how they are, not by their paths."""
+
+    def test_the_selector_is_put_into_another(self):
+        self.on["a"] = [ACT]
+        self.do(TREE, "change", node=FIRST, children=[self.wakes(happens("a")), {"node": FIRST}])
+        first, inner = self.children()
+        self.assertEqual((self.content(inner)["kind"], len(self.parts(inner))), ("Selector", 1))
+        [last] = self.parts(inner)
+        count = len(self.tree())
+        for _ in range(2):
+            self.assertEqual(self.happened("a"), [first])
+        self.assertEqual((len(self.tree()), self.ended[-1].grown), (count, []))
+        self.assertEqual(self.arrives(60)[0], last)
+        self.assertEqual(self.parts(inner), [self.grew(), last])
+        self.assertEqual((self.arrives(60)[0], self.children()), (self.parts(inner)[0], [first, inner]))
+        self.assertEqual(self.add(nothing(happens("b"))).rpartition("/")[0], inner)
+
+
+class ShareTests(SignalCase):
+    def test_what_is_left_is_judged_by_the_tree_that_is_then(self):
+        rests = nothing(judged("signal that arrived", WORKING))
+        self.add(leaf("ok", 1, judged("signal that arrived", CHATTING)) | {"action": {"kind": "call"} | add(rests)})
+        tick = {"events": [{"event": "signal", "value": {"object": {"path": path}, "strength": 50}} for path in (CHATTING, WORKING)]}
+        before = self.last()
+        given, _ = self.woken(lambda: (self.do("/Agent", "tick", **tick), self.settled()))
+        first, second = self.ticks(before)
+        [added] = [path for path in self.children() if self.action(path) == "nothing"]
+        self.assertEqual((self.came(first), self.came(second), self.triggered(second), given), ([CHATTING], [WORKING], [added], []))
+
+
+class PermissionTests(RewriteCase):
+    def test_who_may_rewrite_the_tree(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        asked = change(node, action=NOTHING)
+        by_the_probe = lambda path, program, arguments: execute(self.w, self.w.resolve(PROBING), "ask", {"path": path, "program": program, "with": arguments})
+        before = self.tree()
+        with self.assertRaisesRegex(WorldError, "does not let"):
+            by_the_probe(**asked)
+        self.assertEqual(self.tree(), before)
+        self.asks(call(TREE, "permit", object=PROBING, allowed=True))
+        by_the_probe(**asked)
+        self.assertEqual(self.content(node)["action"], NOTHING)
+        for path, program in ((TREE, "grow"), (TREE, "permit"), (node, "change"), (node, "remove"), (node, "trigger")):
+            with self.assertRaisesRegex(WorldError, "does not let"):
+                by_the_probe(path, program, {})
+        self.do(TREE, "permit", object=PROBING, allowed=False)
+        with self.assertRaisesRegex(WorldError, "does not let"):
+            by_the_probe(**asked)
+
+    def test_the_model_does_not_change_a_node_but_by_the_tree(self):
+        node = self.add(leaf("ok", 1, happens("a")))
+        self.on["b"] = [call(node, "change", fields={"kind": "leaf"}, time=0), call(FIRST, "remove", name="1"), call(FIRST, "insert", content={}, position=0)]
+        self.happened("b")
+        self.assertTrue(all("does not let" in one["failed"] for one in calls_in(self.stand_in.asked[-1])))
+        self.assertEqual((self.content(node)["action"]["kind"], LAST in self.children()), ("call", True))
+
+
+class TimeOfDayTests(RewriteCase):
+    HOUR, WHAT = 3600.0, "time of day"
+
+    def at(self, day, hour):
+        """The clock shows this hour of a day, as the computer that the world is on has it."""
+        self.world_clock.now = datetime(2027, 1, 1 + day, int(hour), int(hour % 1 * 60)).timestamp()
+
+    def test_what_it_is(self):
+        self.at(0, 6.5)
+        self.assertEqual(situation.time_of_day(self.world_clock.now), 6.5)
+        self.happened("a")
+        self.assertIn((self.WHAT, None, 6.5), self.blackboard())
+
+    def test_a_threshold_stays_in_the_range(self):
+        early = thresholds.initial(self.WHAT, NOT_ABOVE, 0.5, 6)
+        self.assertAlmostEqual(thresholds.triggered(early, self.WHAT, NOT_ABOVE), 7.8)
+        late = thresholds.initial(self.WHAT, NOT_BELOW, 0.5, 23)
+        for days in (60, 10_000):
+            self.assertTrue(23 < thresholds.passed(late, self.WHAT, NOT_BELOW, days * 86400.0) < 24)
+            self.assertTrue(0 < thresholds.passed(early, self.WHAT, NOT_ABOVE, days * 86400.0) < 6)
+        for _ in range(300):
+            early, late = thresholds.triggered(early, self.WHAT, NOT_ABOVE), thresholds.triggered(late, self.WHAT, NOT_BELOW)
+        self.assertTrue(0 < late < early < 24)
+        at_noon = thresholds.initial(self.WHAT, NOT_BELOW, 0.5, 10)  # a node that only judges this and wakes the model for nothing stops
+        for _ in range(300):
+            at_noon = thresholds.after_wake(thresholds.triggered(at_noon, self.WHAT, NOT_BELOW), self.WHAT, NOT_BELOW, False)
+        self.assertFalse(thresholds.holds(at_noon, self.WHAT, NOT_BELOW, 24))
+
+    def of_a_part_of_the_day(self, node):
+        """Two nodes for a part of the day that goes over midnight, and the node as it was."""
+        def part(hour, direction):
+            return {"kind": "leaf", "condition": [*happens("c"), *judged(self.WHAT, threshold=hour, direction=direction)], "action": RECORDS}
+
+        return change(node, kind="Selector", children=[part(23, NOT_BELOW), part(5, NOT_ABOVE), {"node": node}])
+
+    def test_the_night_for_thirty_days(self):
+        self.on["c"] = [ACT]
+        self.at(0, 0)
+        node = self.add(self.wakes(happens("c")))
+        for day in range(2):
+            for hour in (2, 9, 14, 20, 23.5):
+                self.at(day, hour)
+                self.assertEqual(self.happened("c"), [node])
+        self.asks(self.of_a_part_of_the_day(node))
+        for path in self.parts(node):  # what was recorded in the day before this version has no time of day
+            self.assertEqual(self.content(path)["kind"], "leaf")
+        for day in range(2, 30):
+            for hour in (2, 9, 14, 20, 23.5):
+                self.at(day, hour)
+                asked = len(self.stand_in.asked)
+                self.happened("c")
+                self.assertEqual(len(self.stand_in.asked) > asked, 5 < hour < 23, (day, hour, [self.content(path)["condition"] for path in self.parts(node)]))
+        late, early = ([one["threshold"] for one in self.content(path)["condition"]][1] for path in self.parts(node)[:2])
+        self.assertTrue(20 < late <= 23.5 and 2 <= early < 9, (late, early))
+
+    def test_the_records_of_an_earlier_version_keep_the_night_from_the_morning(self):
+        self.on["c"] = [ACT]
+        self.at(0, 0)
+        node = self.add(self.wakes(happens("c")))
+        items = situation.item
+        with mock.patch.object(situation, "item", lambda what, value, object=None: items(what if what != self.WHAT else "remaining quota", value, object)):
+            for hour in (2, 9, 14):
+                self.at(0, hour)
+                self.happened("c")
+        self.assertNotIn(self.WHAT, str([one["situation"] for one in self.records() if "situation" in one]))
+        self.go._records = None
+        self.do(TREE, "change", node=node, kind="Selector", children=[
+            {"kind": "leaf", "condition": [*happens("c"), *judged(self.WHAT, threshold=5, direction=NOT_ABOVE)], "action": RECORDS}, {"node": node}])
+        early, right = self.parts(node)
+        for day in range(1, 12):
+            self.at(day, 2)
+            self.assertEqual(self.happened("c"), [early])
+        self.assertLess(self.content(early)["condition"][1]["threshold"], 9)
+        self.at(12, 9)
+        self.assertEqual(self.happened("c"), [right])
+
+
+class OnceTests(TextTests):
+    """What an earlier version did not have is brought to a world once."""
+
+    def setUp(self):
+        super().setUp()
+        self.as_of_an_earlier_version()
+        with self.w._changing():
+            for path in (TREE, FIRST, LAST):
+                own = self.content(path)
+                self.w._change(self.w.resolve(path), own | {"programs": {name: value for name, value in own["programs"].items() if name not in ("change", "remove", "permit")}})
+
+    def opened(self):
+        self.open()
+        self.answers()
+        self.w.begin()
+
+    def test_what_was_removed_is_not_put_back(self):
+        self.opened()
+        self.happened("a")
+        self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
+        action = self.content(LAST)["action"]
+        less = [one for one in action["before"] if one["program"] != "write_wakes"]
+        self.do(TREE, "change", node=LAST, action=action | {"before": less})
+        self.do(TREE, "remove", node=self.WRITER)
+        self.assertEqual(self.do(MEMORY, "find", text=TEXT)["records"][0]["text"], TEXT)
+        for _ in range(2):
+            self.opened()
+            [given], _ = self.woken(self.happened, f"b{_}")
+            self.assertNotIn(TEXT, given[0]["text"])
+            self.assertEqual((self.content(TREE)["children"], self.content(LAST)["action"]["before"]), (["1"], less))
+
+
+for _name in [name for name in dir(TextTests) if name.startswith("test_")]:
+    setattr(OnceTests, _name, None)
+del TextTests
+
+
+if __name__ == "__main__":
+    unittest.main()

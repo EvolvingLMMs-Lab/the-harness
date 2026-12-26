@@ -90,7 +90,7 @@ class ContextTests(WakeCase):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
         self.assertEqual(self.contexts(), {})
-        self.assertEqual([one[0] for one in self.blackboard()], ["external event chat/message", "clock", "remaining quota", "strongest signal received"])
+        self.assertEqual([one[0] for one in self.blackboard()], ["external event chat/message", "clock", "time of day", "remaining quota", "strongest signal received"])
 
     def test_the_model_reads_and_sends_a_message(self):
         wake = self.woken(call("/App/chat", "read", participant=ADA), call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
@@ -211,9 +211,9 @@ class CallTests(WakeCase):
             ("/App", "receive"), ("/App/probe", "receive"), ("/Agent", "tick"), ("/Agent", "measure"), ("/Agent/blackboard", "write"),
             ("/Agent", "trigger"), ("/Agent/blackboard", "read"), ("/Agent/memory", "record"), (FIRST + "/1", "trigger"),
             ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_programs"), ("/Agent/blackboard", "read"), ("/Agent", "write_container"),
-            ("/Agent/blackboard", "read"), ("/Agent", "write_records"), ("/Agent/blackboard", "read"), *[("/Agent/memory", "find")] * 4,
+            ("/Agent/blackboard", "read"), ("/Agent", "write_records"), ("/Agent/blackboard", "read"), *[("/Agent/behavior_tree", "read"), (FIRST, "read"), ("/Agent/behavior_tree", "read"), (FIRST + "/1", "read")], *[("/Agent/memory", "find")] * 4,
             ("/Agent", "write_wakes"), ("/Agent/blackboard", "read"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "conclude"), ("/Agent/memory/1", "complete"), ("/Agent", "wake"),
-            ("/Agent", "conclude"), (FIRST, "read"), ("/Agent/behavior_tree", "grow"), (FIRST, "insert"), *[(FIRST + "/2", "insert")] * 2, (FIRST + "/2/1", "insert"),
+            ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), ("/Agent/behavior_tree", "grow"), (FIRST, "insert"), *[(FIRST + "/2", "insert")] * 2, (FIRST + "/2/1", "insert"),
             (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete"), ("/Agent/memory", "record"), ("/Agent/memory/1", "read")])
         self.assertEqual(self.sent, [])
         self.assertFalse(any(b"hello Ada" in file.read_bytes() for file in (self.base / "world").rglob("*") if file.is_file()))
@@ -262,7 +262,7 @@ class TopLevelTests(WakeCase):
         self.settled()
         [tick], [given] = self.ticks(before), self.stand_in.asked
         self.assertEqual([one[:2] for one in self.blackboard()], [
-            ("external event chat/message", "/App/chat/test:ada/1"), ("clock", None), ("remaining quota", None), ("strongest signal received", "/App"),
+            ("external event chat/message", "/App/chat/test:ada/1"), ("clock", None), ("time of day", None), ("remaining quota", None), ("strongest signal received", "/App"),
             ("signal received", "/App/chat/test:ada"), ("signal received", "/App/chat/test:ada/1")])
         self.assertNotIn("rest", tick.result)
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
@@ -604,7 +604,7 @@ class LeftTests(WakeCase):
         [wake] = self.ended
         self.assertEqual(wake.tick.situation, {"items": [
             {"what": "external event probe/a", "object": "/App/chat", "value": 100.0}, {"what": "clock", "object": None, "value": 1_000_000.0},
-            {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": self.FAR, "value": 35.0}]})
+            {"what": "time of day", "object": None, "value": situation.time_of_day(1_000_000.0)}, {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": self.FAR, "value": 35.0}]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/2/1", "success"), (FIRST + "/2/2", "success")])
         self.assertEqual(([(one["path"], one["program"], "failed" in one) for one in wake.calls], wake.changed),
                          ([("/App/chat", "send", False), ("/App/probe", "fail", True), ("/App/chat", "read", False)],

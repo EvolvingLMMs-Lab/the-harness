@@ -51,7 +51,7 @@ Something that comes from outside, such as your message, the result of a command
 **event**. What an event changes sends out signals, which are weaker the farther away they are received. Each time,
 the Agent is ticked once:
 
-1. It measures what there is now: the event, the signals it receives, the clock, and how much of its model's quota is
+1. It measures what there is now: the event, the signals it receives, the clock, the time of day, and how much of its model's quota is
    left. These values are its **blackboard**.
 2. It walks its **behavior tree**. A node has a condition, a few judgments that compare a value with a
    threshold. A node whose condition holds does one of three things: it calls a program, it
@@ -63,7 +63,8 @@ answers without a call, the wake is over.
 
 The tree changes by itself. A threshold is easier to pass after each trigger, and
 harder as time goes by without one. After a wake a node can grow for the situation there was, so that the
-next time the same thing happens it is handled without being asked anew. Nobody edits the tree: the app and the terminal show it as it is.
+next time the same thing happens it is handled without being asked anew. The model can also add, change and remove
+nodes, and so can a program that a node calls. The app and the terminal show the tree as it is.
 
 ## Memory
 

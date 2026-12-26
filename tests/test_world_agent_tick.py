@@ -215,7 +215,8 @@ class CompositionTests(AgentCase):
         [judgment] = leaf["condition"]
         self.assertEqual((set(judgment), judgment["item"], judgment["direction"]), ({"item", "direction", "threshold"}, "cause", "not below"))
         self.assertEqual({name: sorted(self.content(path)["programs"]) for name, path in (("tree", "/Agent/behavior_tree"), ("node", FIRST), ("leaf", FIRST + "/1"))},
-                         {"tree": ["add", "grow", "plant", "read"]} | dict.fromkeys(("node", "leaf"), ["determine", "insert", "read", "settle", "split", "trigger"]))
+                         {"tree": ["add", "change", "grow", "permit", "plant", "read", "remove"]}
+                         | dict.fromkeys(("node", "leaf"), ["change", "determine", "insert", "read", "remove", "settle", "split", "trigger"]))
 
 
 class WalkTests(AgentCase):
@@ -343,14 +344,15 @@ class ConditionTests(AgentCase):
             here[path] = self.w.received(browser, self.w.resolve(path))
             self.happen("a", "/App/chat")
             self.assertEqual(self.blackboard(), [
-                ("external event probe/a", "/App/chat", MOST), ("clock", None, 1_000_000.0), ("remaining quota", None, 100),
+                ("external event probe/a", "/App/chat", MOST), ("clock", None, 1_000_000.0), ("time of day", None, situation.time_of_day(1_000_000.0)), ("remaining quota", None, 100),
                 ("strongest signal received", *self.strongest()), ("signal received", "/App/browser", here[path])])
         self.assertGreater(here["/App"], here["/App/terminal"])
         self.model.change(limit=6)
         self.model.report(self.model.begin(None), {"cost_usd": 1.0}, finished=True)
         self.world_clock.now += 5
         self.happen("b")
-        self.assertEqual(self.blackboard()[:3], [("external event probe/b", None, MOST), ("clock", None, 1_000_005.0), ("remaining quota", None, 50)])
+        self.assertEqual(self.blackboard()[:4], [("external event probe/b", None, MOST), ("clock", None, 1_000_005.0),
+                                                 ("time of day", None, situation.time_of_day(1_000_005.0)), ("remaining quota", None, 50)])
         self.settled()
         self.go_to("/App")  # by which its signal arrives, and is also received
         arrived = next(one.result["situation"] for one in reversed(self.ticks()) if ("signal that arrived", "/App/browser") in self.names_of(one))
@@ -399,7 +401,7 @@ class EventTests(AgentCase):
         items = [signal(9, "/a"), situation.item("clock", 5), signal(7, "/b"), situation.item("strongest signal received", 9, "/a")]
         before = {"items": items, "cause": 2}
         self.assertEqual((situation.came(before), situation.came({"items": items})), ([items[2]], [items[0], items[2]]))
-        self.assertEqual(situation.read(before), {"items": items[1:]})
+        self.assertEqual(situation.read(before), {"items": [items[1], situation.item("time of day", situation.time_of_day(5)), *items[2:]]})
         self.assertEqual((situation.cause(before), situation.cause({"items": items})), (items[2], {"what": situation.ARRIVED, "object": None, "value": 9, "each": [items[0], items[2]]}))
 
     def test_nothing_of_the_agent_itself_causes_one(self):
@@ -501,9 +503,8 @@ class AddTests(AgentCase):
             leaf("ok", 1, [CAUSED[0] | {"strength": 1}]), leaf("ok", 1, [CAUSED[0] | {"threshold": "low"}]), leaf("ok", 1, [CAUSED[0] | {"direction": "is"}]),
             leaf("ok", 1, judged("weather")), leaf("ok", 1, judged("signal received")), leaf("ok", 1, judged("clock", "/App")),
             leaf("ok", 1, judged("signal received", "browser")),
-            {"kind": "Selector", "children": [leaf("ok", 1) | {"action": wake}, leaf("ok", 2)]},
             leaf("ok", 1) | {"under": "/App"}, leaf("ok", 1) | {"under": FIRST + "/1"}, leaf("ok", 1) | {"position": 9},
-            leaf("ok", 1) | {"position": 1}, leaf("ok", 1) | {"action": wake, "position": 1},  # after the node that wakes the model
+            leaf("ok", 1) | {"position": 1}, leaf("ok", 1, happens("a")) | {"action": wake, "position": 1},  # after the node that handles what no other does
             leaf("ok", 1, judged("signal that arrived", "/App") + [CAUSED[0] | {"item": {"what": "clock event", "cause": 1}}]),
             leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal that arrived", "object": "/App", "in": "/App"}}]),
             leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal received", "in": "/App"}}])]

@@ -6,12 +6,16 @@ it. A Sequence returns what the first returns that does not succeed; if all succ
 if one of them does, else it is running if one of them is, and else it succeeds. One that needs only one to succeed does if one does, else it is running if
 one of them is, and else it fails.
 
-The Selector that all situations come to is the one that the tree began with (`Tree`): what the others in it do not handle comes to its last node, which
-wakes the model. A node handles something that came if the walk of this Selector would end before its last node if nothing else had come (`handler`). What
-is not in this Selector handles nothing.
+What no other node handles comes to one that wakes the model. It is not a certain node, but known by how it is and how the walk comes to it
+(`nodes.way_to_the_rest`), and the Selector that contains it is the one in which nodes grow (`Tree`). A node handles something that came if it is, in a Selector on the way
+from the root to that node, before that way, and would not fail if nothing else had come (`handler`). What is beside the way in a Parallel handles nothing.
 
-All conditions of a tick are judged by one situation, which is measured when it begins, and with the thresholds as they are then, or as they were for the first tick
-for what came by the same change (`executions`). What the tick does to the thresholds, and a node that is added meanwhile, is there for the next change."""
+What a leaf is triggered for is more than its own condition says (`Reach`): that of each node that contains it has to hold too, and in a Sequence what comes
+before has to succeed. What comes before it in a Selector is not counted.
+
+All conditions of a tick are judged by one situation, which is measured when it begins, and by the tree as it is then, with the thresholds as they were for the first tick
+for what came by the same change (`executions`). What the tick does to the thresholds is there for the next change, and what is done to the tree meanwhile for the
+next tick: CHOICE, REPLACEABLE, this one is walked to its end as it began. Only a node that is gone when the walk comes to it is not triggered, and counts as one that failed."""
 
 from __future__ import annotations
 
@@ -40,6 +44,7 @@ class Node:
     action: dict[str, Any] | None
     children: tuple[Node, ...]
     succeeds: str | None = None  # of a Parallel
+    rewritten: dict[str, Any] | None = None  # `nodes.REWRITTEN`
 
     def each(self) -> Iterator[Node]:
         yield self
@@ -59,15 +64,90 @@ class Node:
 @dataclass(frozen=True)
 class Tree:
     root: Node
-    selector: Node  # the root, or a node of the root
+    rewrites: int = 0  # how often the tree was rewritten (`behavior_tree`)
 
     def each(self) -> Iterator[Node]:
         return self.root.each()
 
+    @functools.cached_property
+    def way(self) -> list[Node]:
+        """The nodes from the root to the one that handles what no other does; none if there is no such node."""
+        return nodes.way_to_the_rest(self.root, lambda node: {"kind": node.kind, "condition": node.condition, "action": node.action}, lambda node, _: node.children) or []
+
     @property
     def last(self) -> Node:
         """The node that handles what no other does."""
-        return self.selector.children[-1]
+        return self.way[-1]
+
+    @property
+    def selector(self) -> Node:
+        """The Selector that contains it."""
+        return self.way[-2]
+
+    def before(self) -> Iterator[Node]:
+        """What comes before the way in the Selectors on it, in the order in which that is walked."""
+        for node, on_the_way in zip(self.way, self.way[1:]):
+            if node.kind == nodes.SELECTOR:
+                yield from node.children[:node.children.index(on_the_way)]
+
+    def judged_as(self, earlier: Tree) -> Tree:
+        """This tree with the thresholds that its nodes had in an earlier one, but for nodes that were rewritten since, or judge something else."""
+        there = {node.path: node for node in earlier.each()}
+
+        def judged(node: Node) -> Node:
+            was, condition = there.get(node.path), node.condition
+            if was is not None and was.rewritten == node.rewritten and _judges(was) == _judges(node):
+                condition = was.condition
+            return replace(node, condition=condition, children=tuple(map(judged, node.children)))
+
+        return replace(self, root=judged(self.root))
+
+
+def _judges(node: Node) -> list[tuple[Any, str]]:
+    return [(judgment["item"], judgment["direction"]) for judgment in node.condition]
+
+
+@dataclass(frozen=True)
+class Reach:
+    """What a node is triggered for: a situation for which the `condition` holds, its own with those of all that contain it, and in which each of the nodes
+    `before` it in a Sequence succeeds, if all that is done does."""
+
+    condition: list[dict[str, Any]]
+    before: tuple[Node, ...] = ()
+
+    def holds(self, situation: dict[str, Any]) -> bool:
+        return nodes.holds(self.condition, situation) and self.is_come_to(situation)
+
+    def is_come_to(self, situation: dict[str, Any]) -> bool:
+        return all(walk(node, situation, _succeeds) == SUCCESS for node in self.before)
+
+    def written(self) -> dict[str, Any]:
+        def shape(node: Node) -> dict[str, Any]:
+            return {"kind": node.kind, "condition": node.condition, "children": [shape(child) for child in node.children], nodes.SUCCEEDS: node.succeeds}
+
+        return {"condition": self.condition, "before": [shape(node) for node in self.before]}
+
+    @staticmethod
+    def read(written: dict[str, Any]) -> Reach:
+        def node(shape: dict[str, Any]) -> Node:
+            return Node("", shape["kind"], shape["condition"], None, tuple(map(node, shape["children"])), shape[nodes.SUCCEEDS])
+
+        return Reach(written["condition"], tuple(map(node, written["before"])))
+
+
+def _succeeds(_node: Node, inside: Callable[[], str] | None) -> str:
+    return SUCCESS if inside is None else inside()
+
+
+def reaches(root: Node) -> Iterator[tuple[Node, Reach]]:
+    """Each node, in the order they are walked, with its reach."""
+    def within(node: Node, above: Reach) -> Iterator[tuple[Node, Reach]]:
+        own = replace(above, condition=[*above.condition, *node.condition])
+        yield node, own
+        for place, child in enumerate(node.children):
+            yield from within(child, replace(own, before=(*own.before, *node.children[:place])) if node.kind == nodes.SEQUENCE else own)
+
+    return within(root, Reach([]))
 
 
 @dataclass
@@ -100,7 +180,7 @@ def read_tree(world: World, tree: WorldObject) -> Tree:
     def read(obj: WorldObject, path: str) -> Node:
         node = world.content(obj)
         return Node(path, node["kind"], nodes.up_to(node["condition"], now - node["computed_until"]), node.get("action"),
-                    within(obj, path, node.get("children", ())), node.get(nodes.SUCCEEDS))
+                    within(obj, path, node.get("children", ())), node.get(nodes.SUCCEEDS), node.get(nodes.REWRITTEN))
 
     def within(obj: WorldObject, path: str, names: Iterable[str]) -> tuple[Node, ...]:
         return tuple(read(world.resolve(name, obj), f"{path}/{name}") for name in names)
@@ -109,9 +189,9 @@ def read_tree(world: World, tree: WorldObject) -> Tree:
         own, path = world.content(tree), world.path(tree)
         if "children" not in own:
             [root] = within(tree, path, [name for name, _ in world.components(tree)])
-            return Tree(root, root)
-        root = Node(path, own["kind"], own["condition"], None, within(tree, path, own["children"]))
-        return Tree(root, next(one for one in root.children if one.path == f"{path}/{nodes.FIRST}"))
+        else:
+            root = Node(path, own["kind"], own["condition"], None, within(tree, path, own["children"]), own.get(nodes.SUCCEEDS))
+        return Tree(root, own.get("rewrites", 0))
 
 
 def signals_asked_for(tree: Tree) -> list[str]:
@@ -148,8 +228,8 @@ def _walk_inside(node: Node, situation: dict[str, Any], trigger: Callable[[Node,
     return goes_on
 
 
-def handler(selector: Node, situation: dict[str, Any]) -> str | None:
-    """Which leaf before the last node of the Selector handles a situation, by its path, None if none does: the one with which the walk would end if all that
+def handler(tree: Tree, situation: dict[str, Any]) -> str | None:
+    """Which leaf handles a situation, by its path, None if it comes to the node that handles the rest: the one with which the walk would end if all that
     is done succeeded. Nothing is done, and nothing changes."""
     triggered = [""]  # for a node without a leaf, which there is none of
 
@@ -159,8 +239,7 @@ def handler(selector: Node, situation: dict[str, Any]) -> str | None:
         triggered.append(node.path)
         return SUCCESS
 
-    others = replace(selector, children=selector.children[:-1])
-    return triggered[-1] if walk(others, situation, trigger) != FAILURE else None
+    return next((triggered[-1] for node in tree.before() if walk(node, situation, trigger) != FAILURE), None)
 
 
 def handled_in(tree: Tree, situation: dict[str, Any], returned: dict[str, str]) -> list[dict[str, Any]]:
@@ -168,7 +247,7 @@ def handled_in(tree: Tree, situation: dict[str, Any], returned: dict[str, str]) 
     conditions looked at of the node that did not fail, whether its action is over or goes on: the items that they name, or without such a name whatever they hold for.
     If they looked at nothing that came it is all of it."""
     every = came(situation)
-    done = next((node for node in tree.selector.children[:-1] if returned.get(node.path, FAILURE) != FAILURE), None)
+    done = next((node for node in tree.before() if returned.get(node.path, FAILURE) != FAILURE), None)
     if done is None:
         return every
     named: list[dict[str, Any]] = []

@@ -34,7 +34,7 @@ CHOICE, REPLACEABLE: that lines are put away there. A content is written as a wh
 but records.
 
 CHOICE, REPLACEABLE: a record is never removed and never joined with another. The records of one node are found by the executions of its
-program `trigger`, which the world gives without looking at others."""
+program `trigger`, which the world gives without looking at others, unless the node was removed."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = No
 
 
 @takes(optional={"text": "only records that say this, in upper or lower case",
-                 "node": "the path of a node, for only the records of its triggers",
+                 "node": "the path of a node, also of one that was removed, for only the records of its triggers",
                  "since": "only what was recorded at this time or later, in seconds since the epoch",
                  "until": "only what was recorded at this time or earlier",
                  "before": "only records with a lower number than this",
@@ -156,7 +156,7 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     limit = arguments.get("limit", FOUND)
     if text is not None and not isinstance(text, str):
         raise ValueError("the text is text")
-    if node is not None and me.path(node) is None:
+    if node is not None and me.path(node) is None and not str(node).startswith(f"{me.path('..')}/behavior_tree/"):  # there one can have been removed
         raise ValueError(f"there is no node {node!r}")
     if any(time is not None and type(time) not in (int, float) for time in (since, until)):
         raise ValueError("since and until are times")
@@ -203,12 +203,13 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def _of_node(me: Any, node: str) -> Iterator[int]:
-    """The numbers of the records of a node, the latest first."""
-    before = None
-    while page := me.executions(node, "trigger", before=before, latest_first=True, limit=LOOKED_AT):
+    """The numbers of the records of a node, the latest first. Those of one that was removed are found by the triggers of all nodes."""
+    before, gone = None, me.path(node) is None
+    while page := me.executions(*(("..", TRIGGER) if gone else (node, "trigger")), before=before, latest_first=True, limit=LOOKED_AT, failed=False if gone else None):
         for one in page:
             before = one["number"]
-            yield int(one["arguments"]["record"].rpartition("/")[2])
+            if not gone or one["arguments"]["node"] == node:
+                yield int((one["result"] if gone else one["arguments"])["record"].rpartition("/")[2])
 
 
 def _in_both(numbers: Iterable[int], others: Iterator[int]) -> Iterator[int]:

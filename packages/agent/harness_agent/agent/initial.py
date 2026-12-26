@@ -18,7 +18,7 @@ from typing import Any
 from harness_agent.agent import adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, TICKS
-from harness_agent.agent.nodes import CONCLUDE, DETERMINE, FIRST, MEASURE, SPLIT, TICK, TRIGGER, WAKE
+from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.participants import participant_of
@@ -32,6 +32,10 @@ CREATE = "create"
 # text that a node of its own writes to the context of each wake, and what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`.
 FIRST_RECORD = "first_record"
 EARLIER_RECORDS = "earlier_records"
+# In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
+# is changed or removed after that is not put back. A world begins with all of it.
+BROUGHT = "brought"
+VERSION = 1
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -135,7 +139,8 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     (`behavior_tree`), and those that are to be determined `again` have the given `condition` from now on; with `settled` it is judged whether
     the model was due to be woken, and the thresholds of the `node` that woke it change; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
-    All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None.
+    All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None. If the `node` is gone, or contains others now and has no
+    condition, there is no threshold of it to change, and all else is done.
 
     Without a `result` nothing is over: a wake is about to begin, and what the node read for its context of what came goes into the record."""
     number = only_in(me, me.id(), TICK, WAKE)
@@ -144,16 +149,19 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
             me.call(arguments["record"], "complete", {"came": shortened(came)})
         return None
     result, grown, grows = arguments["result"], [], arguments.get("grown")
+    # What grows, or that nothing does, was found by reading the tree. If that was rewritten since, or there are other nodes in it now, it is found again.
+    if not _is_as_read(me, arguments):
+        return None
     if grows is not None:
-        # Which grow was found by reading the tree. If there are other nodes in it now, it is found again.
-        if me.call(f"{behavior_tree.NAME}/{FIRST}", "read")["children"] != grows["beside"]:
+        if me.call(grows["under"], "read")["children"] != grows["beside"]:
             return None
         for one in grows["again"]:
             me.call(one["node"], "determine", {"condition": one["condition"]})
-        grown = [*(one["node"] for one in grows["again"]), *(me.call(behavior_tree.NAME, "grow", {"nodes": grows["nodes"]}) if grows["nodes"] else ())]
+        grown = [*(one["node"] for one in grows["again"]), *(me.call(behavior_tree.NAME, "grow", {"nodes": grows["nodes"], "under": grows["under"]}) if grows["nodes"] else ())]
     if arguments.get("settled"):
         due = arguments["changed"] or bool(grown)
-        me.call(arguments["node"], "settle", {"due": due})
+        if me.path(arguments["node"]) is not None:
+            me.call(arguments["node"], "settle", {"due": due})
         result = result | {"due": due}
     changed = dict.fromkeys(path for one in result.get("changed_by", ()) for how in memory.CHANGES for path in one.get(how, ()))
     participants = [of for path in changed if (of := _participant(me, path)) is not None]
@@ -166,25 +174,40 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     return {"grown": grown, "due": result.get("due")}
 
 
-def _determine(me: Any, arguments: dict[str, Any]) -> None:
+def _is_as_read(me: Any, arguments: dict[str, Any]) -> bool:
+    """Whether the behavior tree was not rewritten since it was read, when that had been done as many times as `rewrites` says."""
+    rewrites = arguments.get(behavior_tree.REWRITES)
+    return rewrites is None or me.call(behavior_tree.NAME, "grow", {"nodes": [], behavior_tree.REWRITES: rewrites}) is not None
+
+
+def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     """The `condition` of a `node` is determined anew. Or it is of a world that began with an earlier version, and gets the calls `before` it wakes
-    the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, and the node that writes the `record` it had at the
-    beginning."""
+    the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
+    writes the `record` it had at the beginning; or it is written up to which version all was `brought`. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
+    if not _is_as_read(me, arguments):
+        return False
     if "node" in arguments:
         me.call(arguments["node"], "determine", {name: arguments[name] for name in ("before", "condition") if name in arguments})
-        return
+        return True
     own = me.content()
+    if BROUGHT in arguments:
+        me.change(own | {BROUGHT: arguments[BROUGHT]})
+        return True
     new = set(context.PROGRAMS) - set(own["programs"])
     me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
                      "permissions": own["permissions"] | {name: only(me.id()) for name in (*new, TICK)}})
-    if arguments.get("record") is not None:
-        me.call(behavior_tree.NAME, "plant", {"record": arguments["record"]})
+    for node in arguments.get("nodes", ()):
+        me.call(node, "determine", {"programs": True})
+    me.call(behavior_tree.NAME, "plant", {"programs": True} | ({"record": arguments["record"]} if arguments.get("record") is not None else {}))
+    return True
 
 
-def _split(me: Any, arguments: dict[str, Any]) -> list[str]:
-    """A `node` is split into the given `nodes`. Gives their paths."""
+def _split(me: Any, arguments: dict[str, Any]) -> list[str] | None:
+    """A `node` is split into the given `nodes`. Gives their paths; None if it is not, as the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
+    if not _is_as_read(me, arguments):
+        return None
     me.call(arguments["node"], "split")
     return me.call(behavior_tree.NAME, "grow", {"under": arguments["node"], "nodes": [{"node": one, "position": place} for place, one in enumerate(arguments["nodes"])]})
 
@@ -227,7 +250,7 @@ _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, W
 
 def _content(_app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
-    return {"startup": START, CONTEXTS: {}, ANSWERED: [], TICKS: {}} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
+    return {"startup": START, CONTEXTS: {}, ANSWERED: [], TICKS: {}, BROUGHT: VERSION} | having(**{name: (native(f"Agent.{name}"), NOBODY) for name in _PROGRAMS})
 
 
 INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in (_PROGRAMS | {RENEW: _renew}).items()}

@@ -17,13 +17,14 @@ whatever came that began without a number holds for all that can come, whatever 
 
 A `draw` is a number at least 0 and below 1, from the world.
 
-A threshold is a number on the scale of the value it is compared with. A strength, an event and the remaining quota are from 0 to `signals.MOST`.
+A threshold is a number on the scale of the value it is compared with. A strength, an event and the remaining quota are from 0 to `signals.MOST`,
+and the time of day from 0 to 24 (`situation.greatest`). All hardness is in hundredths of that scale.
 The clock shows seconds since the epoch, which have no scale: a threshold for it is `{"at": time, "given": time}`, and its scale is a stretch of
 `CLOCK_RANGE` around the time that was given, or of the `seconds` that were given with it, which are then in it too. The easiest end of a scale
 is `CLOCK_INITIAL` hundredths of it away from the time that was given, so the threshold stays within these seconds.
 
 How it changes is one rule for both directions. Its hardness is how far it is on the scale from where every value holds: for "not below" the
-threshold, for "not above" the greatest value less that. A new one is below the least strength there is, `signals.LEAST_RECEIVED`, so a node
+threshold, for "not above" the greatest value less that, in hundredths of the scale. A new one is below the least strength there is, `signals.LEAST_RECEIVED`, so a node
 that judges whatever came by it is triggered by everything. Every change goes a share of the way that is left to one of two ends: to 0, where
 it is easy to hold, or to a hard one. It never gets to an end, so each trigger makes a difference, and so does what is drawn. That time passes
 goes on all the while, so a node that is triggered often stays near the easy end, and one that is not gets harder to trigger; nothing counts how
@@ -34,7 +35,8 @@ Where the hard end is depends on what is judged, and on nothing else (`_hard_end
   is not triggered for very long, holds for nothing in the end. What it handled is then left to a node that judges whatever came.
 - One of whatever came: the least strength there is. So it goes on to hold for all that can come, and still changes as every other does. If it
   is not below that, as whoever adds a condition can give it: the greatest there is. If it is beyond that too, it does not get harder.
-- One of the clock: `NAMED_HARDEST` when the model was not due, and `CLOCK_HARDEST` as the time passes; what is beyond that stays.
+- One of the clock or of the time of day: `NAMED_HARDEST` when the model was not due, and `WITHIN_HARDEST` as the time passes; what is beyond that stays. So neither a
+  trigger nor the time takes the time of day out of its range.
 
 After a trigger the threshold is always easier to hold, and after a wake for which the model was due easier once more. After one for which it was
 not due it is harder than before the trigger. The exceptions: a hardness of 0 or less, which only whoever adds a condition can give, for
@@ -47,7 +49,7 @@ import math
 from collections.abc import Iterable
 from typing import Any
 
-from harness_agent.agent.situation import CLOCK
+from harness_agent.agent.situation import CLOCK, TIME_OF_DAY, greatest
 from harness_agent.world import signals
 
 NOT_BELOW = "not below"
@@ -65,7 +67,7 @@ INITIAL_PERTURBATION = 0.20  # at most, up or down, as a share of the hardness
 INHERITED_PERTURBATION = 0.10
 CLOCK_RANGE = 7 * 86400.0  # seconds
 CLOCK_INITIAL = 22.0  # hardness of the time that is given for a threshold for the clock, in hundredths of its scale as all hardness there
-CLOCK_HARDEST = 100.0  # as the time passes
+WITHIN_HARDEST = 100.0  # as the time passes, of the clock and the time of day
 
 ROUNDING = 1e-9  # share of a number; more than all errors of computing with it
 
@@ -75,14 +77,14 @@ def initial(what: str | None, direction: str, draw: float, number: Any = None, s
     if number is None:
         if what == CLOCK:
             raise ValueError("a threshold for the clock is a time, and has to be given")
-        return _threshold(_perturbed(INITIAL * signals.LEAST_RECEIVED, INITIAL_PERTURBATION, draw), None, direction)
+        return _threshold(_perturbed(INITIAL * signals.LEAST_RECEIVED, INITIAL_PERTURBATION, draw), what, None, direction)
     if type(number) not in (int, float) or not math.isfinite(number):
         raise ValueError(f"a threshold is a finite number, not {number!r}")
     if what == CLOCK:
         if seconds is None:
             return {"at": number, "given": number}
-        return _threshold(_perturbed(CLOCK_INITIAL, INITIAL_PERTURBATION, draw), {"given": number, "seconds": seconds}, direction)
-    return number if _hardness(number, what, direction) <= signals.MOST else _threshold(signals.MOST, None, direction)
+        return _threshold(_perturbed(CLOCK_INITIAL, INITIAL_PERTURBATION, draw), what, {"given": number, "seconds": seconds}, direction)
+    return number if _hardness(number, what, direction) <= signals.MOST else _threshold(signals.MOST, what, None, direction)
 
 
 def holds(threshold: Any, what: str | None, direction: str, value: float) -> bool:
@@ -106,7 +108,7 @@ def after_wake(threshold: Any, what: str | None, direction: str, due: bool) -> A
 
 def passed(threshold: Any, what: str | None, direction: str, seconds: float) -> Any:
     def moved(hardness: float) -> float:
-        end = CLOCK_HARDEST if what == CLOCK else _hard_end(what, hardness)
+        end = WITHIN_HARDEST if what in (CLOCK, TIME_OF_DAY) else _hard_end(what, hardness)
         return hardness if seconds <= 0 else _harder(hardness, hardness, 1 - 2.0 ** (-seconds / HALF_WAY), end)
 
     return _moved(threshold, what, direction, moved)
@@ -125,7 +127,7 @@ def inherited(threshold: Any, source: tuple[str | None, str], target: tuple[str 
     if what is None and hardness < signals.LEAST_RECEIVED:  # it stays below that, whatever is drawn
         most.append(_short_of(signals.LEAST_RECEIVED))
     hardness = min([hardness, *(one / (1 + INHERITED_PERTURBATION) for one in most)])
-    new = _threshold(_perturbed(hardness, INHERITED_PERTURBATION, draw), given, direction)
+    new = _threshold(_perturbed(hardness, INHERITED_PERTURBATION, draw), what, given, direction)
     for value, exactly in zip(values, as_thresholds):
         if not holds(new, what, direction, value):
             new = exactly
@@ -155,23 +157,24 @@ def _perturbed(hardness: float, most: float, draw: float) -> float:
     return hardness * (1 + most * (2 * draw - 1))
 
 
-def _scale(given: dict[str, float] | None, direction: str) -> tuple[float, float]:
+def _scale(what: str | None, given: dict[str, float] | None, direction: str) -> tuple[float, float]:
     """Where the hardness is 0, and what one more of it adds to the threshold. Of the clock a threshold is `given` that has the same scale."""
     sign = 1.0 if direction == NOT_BELOW else -1.0
     if given is None:
-        return (0.0 if direction == NOT_BELOW else signals.MOST), sign
+        most = greatest(what)
+        return (0.0 if direction == NOT_BELOW else most), sign * (most / 100)
     one = sign * given.get("seconds", CLOCK_RANGE) / 100
     return given["given"] - CLOCK_INITIAL * one, one
 
 
 def _hardness(threshold: Any, what: str | None, direction: str) -> float:
     at, given = (threshold["at"], threshold) if what == CLOCK else (threshold, None)
-    zero, one = _scale(given, direction)
+    zero, one = _scale(what, given, direction)
     return (at - zero) / one
 
 
-def _threshold(hardness: float, given: dict[str, float] | None, direction: str) -> Any:
-    zero, one = _scale(given, direction)
+def _threshold(hardness: float, what: str | None, given: dict[str, float] | None, direction: str) -> Any:
+    zero, one = _scale(what, given, direction)
     at = zero + hardness * one
     return at if given is None else given | {"at": at}
 
@@ -180,4 +183,4 @@ def _moved(threshold: Any, what: str | None, direction: str, move: Any) -> Any:
     hardness = _hardness(threshold, what, direction)
     if (moved := move(hardness)) == hardness:
         return threshold
-    return _threshold(moved, threshold if what == CLOCK else None, direction)
+    return _threshold(moved, what, threshold if what == CLOCK else None, direction)
