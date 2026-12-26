@@ -100,7 +100,7 @@ class OutTests(MomentsCase):
         self.assertEqual(len(self.page()), 2)
 
     def test_what_the_program_says_it_takes(self):
-        """Of a post a text, blocks with pictures and links, and named fields with these; of a comment a text. It says nothing of a field `about`, as the chat has one."""
+        """Of a post a text, blocks with pictures and links, and named fields with these; of a comment a text. It says nothing of a field `about`, as the chat and the group chat have one."""
         (self.ada.identity.workspace_dir() / "cat.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
         (self.ada.identity.workspace_dir() / "cat.txt").write_bytes(b"a cat")
         said, picture, link, file = ({"type": "text", "text": "a block"}, *({"type": "resource_link", "uri": uri, "name": uri} for uri in ("/cat.png", "https://example.com/", "/cat.txt")))
@@ -113,7 +113,7 @@ class OutTests(MomentsCase):
         programs = {path: self.ada.world.programs(self.ada.world.resolve(path), parameters=True) for path in (MOMENTS, "/App/group_chat", "/App/chat")}
         says = {(path, program): '"about"' in programs[path][program]["content"]["about"] for path, program in (
             (MOMENTS, "send"), (MOMENTS, "comment"), ("/App/group_chat", "send"), ("/App/chat", "send"))}
-        self.assertEqual([one for one, about in says.items() if about], [("/App/chat", "send")])
+        self.assertEqual([one for one, about in says.items() if about], [("/App/group_chat", "send"), ("/App/chat", "send")])
         there = len(self.page())
         for program, content, reason in (("send", {"text": "x", "about": mine}, "does not take about"), ("send", [said, file], "'/cat.txt', text/plain"),
                                          ("comment", [said, picture], "does not take media")):
