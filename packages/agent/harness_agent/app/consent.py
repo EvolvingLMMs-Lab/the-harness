@@ -154,7 +154,7 @@ def permitting(open: tuple[str, ...]) -> Callable[[Any, dict[str, Any]], dict[st
                 raise ValueError(f"the request {given['request']} is for {asked['program']!r}")
             if asked["state"] == WAITING:
                 own, done = _answered(me, asked, ALLOWED, arguments["participant"])
-                told |= {"request": given["request"]} | done
+                told |= _of_request(asked) | done
         if new == who and "request" not in told:
             return None
         me.change(own | {"permissions": own["permissions"] | {program: new}})
@@ -195,7 +195,7 @@ def answer(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         return None
     own, done = _answered(me, asked, state, arguments["participant"])
     me.change(own)
-    return {"kind": kind, "object": me.path(), "request": asked["number"]} | done
+    return {"kind": kind, "object": me.path()} | _of_request(asked) | done
 
 
 def _request(me: Any, own: dict[str, Any], number: Any, state: str) -> dict[str, Any]:
@@ -206,6 +206,11 @@ def _request(me: Any, own: dict[str, Any], number: Any, state: str) -> dict[str,
     if asked["state"] not in (WAITING, state):
         raise ValueError(f"the request {number} was answered: it is {asked['state']}")
     return asked
+
+
+def _of_request(asked: dict[str, Any]) -> dict[str, Any]:
+    """What others are told of the request that was answered. It is no object, so also what `read` of the object takes to give it."""
+    return {"request": asked["number"], "read": {"request": asked["number"]}}
 
 
 def _answered(me: Any, asked: dict[str, Any], state: str, participant: Any) -> tuple[dict[str, Any], dict[str, Any]]:

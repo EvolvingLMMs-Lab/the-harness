@@ -18,11 +18,13 @@ from earlier_agent import earlier_world, without_consent
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.agent import Reply
+from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life_world import NO_MODEL, UNFIT_MODEL
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import Model
+from harness_agent.world.programs import shortened
 from test_world_agent_wake import calls_in, cause_in
 from world_entries import add, asked
 
@@ -118,9 +120,9 @@ class SaidTests(AgentCase):
         self.settled(self.ada)
 
         first = next(context for context in mind.asked if "external event chat/message" in context[-1]["text"])
-        written = {one.result for one in self.records(self.ada, program="write_facts")} | {one.result for one in self.records(self.ada, program="write_cause")}
-        self.assertEqual([entry["from"] for entry in first], ["node", "node"])
-        self.assertLessEqual({entry["text"] for entry in first}, written)  # all of it was written by nodes
+        written = {one.result for program in ("write_facts", *STEPS, "write_cause") for one in self.records(self.ada, program=program)}
+        self.assertEqual({entry["from"] for entry in first}, {"node"})
+        self.assertLessEqual({shortened(entry["text"]) for entry in first}, written)  # all of it was written by nodes
         self.assertIn(f"/App/{PERSON}/1", first[-1]["text"])
 
         shown = self.ask("chat")
@@ -159,7 +161,9 @@ class SaidTests(AgentCase):
         self.say("the second")
         self.assertTrue(until(lambda: sum(len(calls_in(context)) == 1 for context in mind.asked) == 2))
         self.assertEqual(self.ask("chat")["busy"], True)
-        first, second = sorted((json.dumps(context) for context in mind.asked if len(calls_in(context)) == 1), key=lambda text: "the first" not in text)
+        # What each was woken for, and what came of the call it made. The conversation that both have goes on, so the second also has the first message.
+        first, second = sorted((json.dumps([cause_in(context), *calls_in(context)]) for context in mind.asked if len(calls_in(context)) == 1),
+                               key=lambda text: "the first" not in text)
         self.assertTrue("the first" in first and "the second" not in first)
         self.assertTrue("the second" in second and "the first" not in second)
         go.set()
@@ -241,7 +245,9 @@ class SaidTests(AgentCase):
         for _ in range(8):
             now[0] += 900
             life._rearm_loop()
-            self.settled(life)  # not before a clock event that is due has occurred: the next wait is from its time on
+            # The clock event that is due has occurred. `_next_due` does not say that: what is past is due at once, so later than now.
+            self.assertTrue(until(lambda: life._world_due is not None and life._world_due > now[0]))
+            self.settled(life)
         ticks = self.records(life, program="tick")[ticks:]
         self.assertEqual([one.arguments["events"][0]["event"] for one in ticks], ["clock event"] * 2)
         self.assertLessEqual(len(self.begun), len(ticks))
@@ -392,7 +398,7 @@ class DueTests(LifeWorldCase):
                     self.assertTrue(until(lambda: self.content(life, entry)["due"] == now[0]))
                     self.settled(life)
                     self.assertEqual(self.names(life, entry), ["due"])
-                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"entry": entry, "due": now[0]})
+                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"participant": self.content(life, entry)["creator"], "entry": entry, "due": now[0]})
                     causes = [event["value"]["object"]["path"] for tick in self.records(life, program="tick")[ticks:]
                               for event in tick.arguments["events"] if event["event"] == "signal"]
                     self.assertEqual(causes.count(f"{entry}/due"), 1)

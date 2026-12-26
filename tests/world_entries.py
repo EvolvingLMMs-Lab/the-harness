@@ -35,9 +35,9 @@ class StandIn:
         finally:
             self.model.report(execution, {"cost_usd": 0.01}, finished=True)
 
-    def texts(self):
-        """What the nodes wrote for each wake whose first context this was, as one text."""
-        return ["\n".join(entry["text"] for entry in context) for context in self.asked if all(entry["from"] == "node" for entry in context)]
+    def texts(self, records=True):
+        """What the nodes wrote for each wake whose first context this was, as one text; or without the records, which have what was there earlier."""
+        return ["\n".join(entry["text"] for entry in context if records or not entry["text"].startswith("The memory contains ")) for context in self.asked if all(entry["from"] == "node" for entry in context)]
 
 
 def asked(path, program, **arguments):
@@ -64,6 +64,17 @@ def as_agent(life, path, program, **arguments):
         world._arrive()
         life._world_changed()
         return result
+
+
+def not_by_the_agent(records):
+    """The executions but those the Agent called, as a wake has what is there read, with all that these called."""
+    left_out, found = set(), []
+    for one in records:
+        if isinstance(one.cause, Call) and (one.cause.path == "/Agent" or one.cause.number in left_out):
+            left_out.add(one.number)
+        else:
+            found.append(one)
+    return found
 
 
 def opened(life):

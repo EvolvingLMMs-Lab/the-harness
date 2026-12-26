@@ -27,6 +27,7 @@ from harness_agent.runtime.world_exchange import USER
 from harness_agent.runtime.world_outside import Outside
 from harness_agent.world import Refused, WorldError
 from harness_agent.world.programs import outgoing_text, outgoing_value
+from test_world_agent_wake import cause_in
 from world_entries import allow, asked
 
 T = "/App/terminal"
@@ -412,16 +413,15 @@ class PutAsideTests(ConsentCase):
 
 class ModelTests(ConsentCase):
     def answers(self, *calls):
-        """The model makes these calls, one after another, in the wake that a message leads to."""
+        """The model makes these calls, one after another, in the wake that a message leads to. What it creates there is new to the Agent, and
+        wakes the model too: such a wake has none of them, though what is written for it says that the other goes on."""
         seen, left = [], list(calls)
 
         def answer(context, call, stopped):
-            if left and "external event chat/message" in "".join(entry["text"] for entry in context if entry["from"] == "node"):
-                seen.append(context)
-                return Reply([left.pop(0)])
-            if seen and not left and len(seen) == len(calls):
-                seen.append(context)
-            return something(context, call, stopped) if len(seen) == 0 else Reply()
+            if "external event chat/message" not in cause_in(context):
+                return Reply() if seen else something(context, call, stopped)
+            seen.append(context)
+            return Reply([left.pop(0)] if left else [])
 
         self.ada.given_ask.answer = answer
         return seen
@@ -517,8 +517,9 @@ class EarlierWorldTests(ConsentCase):
             elif path.startswith("/Agent/behavior_tree/"):  # but for the thresholds of what the tick triggered
                 self.assertEqual([now[path].get(name) for name in ("kind", "action", "programs")], [own.get(name) for name in ("kind", "action", "programs")])
             elif path == "/Agent/memory":
-                self.assertEqual(now[path] | {"records": 0}, own | {"records": 0})
+                self.assertEqual(now[path] | {"records": 0, "lines": ""}, own | {"records": 0, "lines": ""})
                 self.assertGreater(now[path]["records"], own["records"])  # what the tick recorded
+                self.assertTrue(now[path]["lines"].startswith(own["lines"]))
             elif path not in ("/Agent/blackboard", "/Agent/behavior_tree"):
                 self.assertEqual(now[path], own, path)
         for path in (T, self.papers):

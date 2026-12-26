@@ -64,6 +64,11 @@ def remembering(content: dict[str, Any], key: str | None, name: str) -> dict[str
     return content if key is None else content | {"events": [*content.get("events", ()), [key, name]][-EVENTS_KEPT:]}
 
 
+def is_participant(value: Any) -> bool:
+    """Whether a value names a participant. An object of the world, `{"object": path}`, is none."""
+    return isinstance(value, dict) and set(value) == {"platform", "account"} and all(isinstance(part, str) and part for part in value.values())
+
+
 def participant_name(participant: Any) -> str:
     """The name an object about a participant has: `platform:account`, with `%`, `:` and `/` inside either
     written as `%25`, `%3A` and `%2F`. Two participants never have the same one."""

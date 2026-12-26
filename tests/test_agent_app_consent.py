@@ -116,7 +116,7 @@ class WhoCountsTests(ConsentCase):
         for kind in set(CONSENTS) - set(asked):  # no object takes these yet
             self.refused(self.value(kind, program="read"))
         self.refused(exchanged("terminal", ALLOW, content={"program": "execute"}))  # of nobody
-        self.assertEqual(self.consent(CONSENTING, add=[BO]), {"kind": CONSENTING, "object": T, "component": "terminal"})
+        self.assertEqual(self.consent(CONSENTING, add=[BO]), {"kind": CONSENTING, "object": T, "participant": self.OWNER, "component": "terminal"})
         self.assertEqual(self.content(P)[CONSENTING], [ADA])
         for kind, content in asked.items():  # the same events of the same participant
             self.consent(kind, participant=BO, **content)
@@ -158,7 +158,7 @@ class PermissionTests(ConsentCase):
             for program in open:
                 with self.subTest(path, program=program):
                     self.assertEqual(self.may(path, program), (program != "execute",) * 2)
-                    told = {"kind": ALLOW, "object": path, "program": program, "component": path.split("/")[2]}
+                    told = {"kind": ALLOW, "object": path, "program": program, "participant": self.counting(path), "component": path.split("/")[2]}
                     self.assertEqual(self.consent(ALLOW, path, program=program), told if program == "execute" else None)
                     self.assertEqual(self.consent(WITHDRAW, path, program=program), told | {"kind": WITHDRAW})
                     self.assertEqual(self.may(path, program), (False, False))
@@ -227,7 +227,7 @@ class CommandTests(ConsentCase):
         for command in ("one", "two"):
             self.call("/Agent", REQUEST, command=command)
         chosen = self.value(ALLOW, program="execute", request=1) | {"id": "e1"}
-        told = {"kind": ALLOW, "object": T, "program": "execute", "request": 1, "result": 1, "component": "terminal"}
+        told = {"kind": ALLOW, "object": T, "program": "execute", "request": 1, "read": {"request": 1}, "result": 1, "participant": self.OWNER, "component": "terminal"}
         first, again = [self.w.event_occurred(EXTERNAL_EVENT, chosen) for _ in range(2)]
         for occurred in (first, again):  # the same event comes twice
             self.assertTrue(occurred.entered)
@@ -237,13 +237,13 @@ class CommandTests(ConsentCase):
         self.assertIsNone(self.consent(ALLOW, program="execute", request=1))  # another event for the same: nothing is left to do
         self.assertIsNone(self.consent(ALLOW, program="execute"))  # and one for none answers none
         self.assertEqual(self.commands(), [("one", "started")])
-        self.assertEqual(self.consent(ALLOW, program="execute", request=2), told | {"request": 2, "result": 2})  # though it is allowed already
+        self.assertEqual(self.consent(ALLOW, program="execute", request=2), told | {"request": 2, "read": {"request": 2}, "result": 2})  # though it is allowed already
         self.assertEqual(self.commands(), [("one", "started"), ("two", "started")])
 
     def test_one_that_was_allowed_already_changes_only_the_permission(self):
         self.call("/Agent", REQUEST, command="one")
         self.consent(ALLOW_ONCE, request=1)
-        self.assertEqual(self.consent(ALLOW, program="execute", request=1), {"kind": ALLOW, "object": T, "program": "execute", "component": "terminal"})
+        self.assertEqual(self.consent(ALLOW, program="execute", request=1), {"kind": ALLOW, "object": T, "program": "execute", "participant": self.OWNER, "component": "terminal"})
         self.assertEqual((self.commands(), self.may_execute()), ([("one", "started")], True))
 
     def test_if_the_request_cannot_be_done_nothing_is_allowed(self):
@@ -267,7 +267,7 @@ class CommandTests(ConsentCase):
 
     def test_a_request_that_is_refused(self):
         self.call("/Agent", REQUEST, command="ls")
-        self.assertEqual(self.consent(REFUSE, request=1), {"kind": REFUSE, "object": T, "request": 1, "component": "terminal"})
+        self.assertEqual(self.consent(REFUSE, request=1), {"kind": REFUSE, "object": T, "request": 1, "read": {"request": 1}, "participant": self.OWNER, "component": "terminal"})
         self.assertEqual((self.call("/Agent", "read", request=1)["state"], self.sent), ("refused", []))
         self.refused(self.value(ALLOW_ONCE, request=1))
         for wrong in ({"request": 2}, {"request": True}, {"request": "1"}, {}, {"request": 1, "command": "rm"}):

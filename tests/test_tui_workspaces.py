@@ -23,6 +23,7 @@ from harness_agent.runtime.world_exchange import USER
 from test_life_chat import on_host
 from test_tui_agent import Following, Routes
 from test_tui_recovery import chat as bare_chat
+from test_world_agent_wake import cause_in
 from world_entries import asked
 
 
@@ -61,7 +62,7 @@ class FrontendCase(life_terminal.ConnectingTests.__base__):
                  asked("/App/chat", "send", participant=on_host(USER), content={"text": "by the way"})]
 
         def answer(context, call, stopped):
-            if "external event chat/message" not in "".join(entry["text"] for entry in context if entry["from"] == "node") or not steps:
+            if "external event chat/message" not in cause_in(context) or not steps:
                 return life_terminal.something(context, call, stopped)
             return Reply([steps.pop(0)])
 

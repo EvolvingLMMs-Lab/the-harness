@@ -140,7 +140,7 @@ class BroughtTests(EarlierFilesCase):
         self.assertEqual([one["text"] for one in life.world_gives("/Agent/memory", "find", text="helix")["records"]], ["editor:\nUses Helix."])
         for context in life.given_ask.asked:
             self.assertIn("Dry humour.", context[1]["text"])
-            self.assertNotIn("Helix", str(context))
+            self.assertEqual(["Helix" in entry["text"] for entry in context if entry["text"].startswith("The memory contains ")], [True])
         for word in ("secret", "salary", "ill.", "tea", "bakery"):
             self.assertEqual(life.world_gives("/Agent/memory", "find", text=word)["records"], [], word)
         [kept] = self.ticks_for(life, "external event chat/kept")

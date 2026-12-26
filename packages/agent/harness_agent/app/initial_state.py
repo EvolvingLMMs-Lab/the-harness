@@ -13,6 +13,7 @@ from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, RENEWED, consen
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
 from harness_agent.app.moments import MOMENTS
+from harness_agent.app.participants import reading, receiving
 from harness_agent.app.calendar import CALENDAR
 from harness_agent.app.showcase import SHOWCASE
 from harness_agent.app.tasks import TASKS
@@ -23,6 +24,8 @@ APP = "App"
 AGENT = InitialAgent.name
 STORAGE = "app"  # what the storage of the components is attached to a world as
 AGENT_STORAGE = "agent"  # the storage of the top level that holds an `InitialAgent`
+
+READS = ("read", "read_one")  # the last part of the name of a function that is the program `read` of an object
 
 # The components of the App, in the order they are created. One is added by its file and a line here.
 COMPONENTS: tuple[Component, ...] = (
@@ -60,10 +63,13 @@ def natives(components: Iterable[Component | InitialAgent] = COMPONENTS) -> dict
         for name, function in component.natives.items():
             if not name.startswith(component.name + "."):
                 raise ValueError(f"the native program {name!r} is one of {component.name!r}, but is not named so")
+            if isinstance(component, Component) and name.rpartition(".")[2] in READS:
+                function = reading(function, name in component.brought_in)
             found[name] = function
-        if isinstance(component, Component) and component.open:
-            found[f"{component.name}.{PERMIT}"] = permitting(component.open)
-            found[f"{component.name}.{component.receive}"] = _receiving(component)
+        if isinstance(component, Component):
+            if component.open:
+                found[f"{component.name}.{PERMIT}"] = permitting(component.open)
+            found[f"{component.name}.{component.receive}"] = receiving(_receiving(component) if component.open else component.natives[f"{component.name}.{component.receive}"])
     return found
 
 

@@ -20,6 +20,7 @@ from harness_agent.places.moments import MomentsStore
 from harness_agent.runtime import world_moments
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.runtime.world_moments import MOMENTS
+from world_entries import not_by_the_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -185,7 +186,7 @@ class InTests(MomentsCase):
             self.came(self.ada, id)
             self.all_taken(self.ada)
             found = [(one.path, one.program, one.arguments, one.result, [(change.how, change.path) for change in one.changed])
-                     for one in self.records(self.ada) if one.number > before and one.path.startswith("/App") and one.caller != self.ada.world.resolve("/Agent")]  # which reads it for the wake
+                     for one in not_by_the_agent(self.records(self.ada)) if one.number > before and one.path.startswith("/App")]
             self.assertGreaterEqual(len(found), 2)
             shown = json.dumps(found, sort_keys=True)
             self.assertIn(author, shown)

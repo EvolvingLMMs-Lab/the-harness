@@ -30,10 +30,10 @@ ABOUT = "/App/terminal"
 
 
 def gave(case, component, happen):
-    """What the program of a component that takes external events gave when this happened."""
+    """What the program of a component that takes external events gave when this happened, without the participant (`test_agent_app_participants`)."""
     before = case.last()
     happen()
-    return [record.result for record in case.w.executions(before)
+    return [record.result and {name: value for name, value in record.result.items() if name != "participant"} for record in case.w.executions(before)
             if record.path == f"/App/{component}" and record.program == "receive"]
 
 

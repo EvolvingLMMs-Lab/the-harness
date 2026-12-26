@@ -86,8 +86,9 @@ class CommandTests(TerminalCase):
         before = self.last()
         self.became(ENDED, 2, exit_code=3, output="no such file\n")
         self.assertEqual(self.steps(before), [("/App", "receive"), (T, "receive")])
-        app, terminal = self.w.executions(before)
-        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2})
+        app, terminal, *_ = self.w.executions(before)
+        self.assertEqual(terminal.result, {"kind": ENDED, "object": T, "command": 2, "read": {"number": 2}})
+        self.assertEqual(self.ask("read", **terminal.result["read"])["output"], "no such file\n")
         self.assertEqual([(change.how, change.path) for change in terminal.changed], [("changed", T)])
         self.assertEqual([one["state"] for one in self.content(T)["commands"]], ["started", "ended"])
         self.became(ENDED, 1, exit_code=0, output="done\n")
@@ -103,7 +104,7 @@ class CommandTests(TerminalCase):
             self.ask("execute", command="sleep 9", seconds=2)
             before = self.last()
             self.became(FAILED, number, **content)
-            self.assertEqual(list(self.w.executions(before))[-1].result, {"kind": FAILED, "object": T, "command": number})
+            self.assertEqual(list(self.w.executions(before))[1].result, {"kind": FAILED, "object": T, "command": number, "read": {"number": number}})
             found = self.ask("read", number=number)
             self.assertEqual([found[name] for name in ("state", "exit_code", "output", "reason")],
                              ["failed", None, content.get("output", ""), content["reason"]])
@@ -252,7 +253,7 @@ class WorkspaceTests(TerminalCase):
 
     def test_a_place_that_is_connected_is_a_workspace(self):
         self.begin()
-        self.assertEqual(self.told(self.connect), [{"kind": CONNECT, "object": P, "component": "terminal"}])
+        self.assertEqual(self.told(self.connect), [{"kind": CONNECT, "object": P, "participant": ADA, "component": "terminal"}])
         self.connect(FAR, BOB, system="Linux", shell="/bin/sh", title="100% @ far", instructions="Be brief.")
         self.assertEqual(self.names(T), [P.rpartition("/")[2], F.rpartition("/")[2]])
         known = {"place": PAPERS, "title": "Papers", "creator": ADA, "time": 100, "state": "connected", "since": 100, "system": "Windows",
@@ -270,7 +271,7 @@ class WorkspaceTests(TerminalCase):
         self.ask("execute", P, command="ls")
         self.assertEqual(self.told(self.connect), [None])  # it was
         self.assertEqual(self.told(lambda: self.external("terminal", DISCONNECT, participant=BOB, object=P)),
-                         [{"kind": DISCONNECT, "object": P, "component": "terminal"}])
+                         [{"kind": DISCONNECT, "object": P, "participant": BOB, "component": "terminal"}])
         self.assertEqual(self.told(lambda: self.external("terminal", DISCONNECT, participant=BOB, object=P)), [None])
         with self.assertRaisesRegex(WorldError, "disconnected"):
             self.ask("execute", P, command="ls")
@@ -279,7 +280,7 @@ class WorkspaceTests(TerminalCase):
         self.w.begin()
         self.assertEqual(self.ask("read", P)["state"], "disconnected")
         self.assertEqual(self.told(lambda: self.connect(participant=BOB, title="Mine", instructions="New.")),
-                         [{"kind": CONNECT, "object": P, "component": "terminal"}])
+                         [{"kind": CONNECT, "object": P, "participant": BOB, "component": "terminal"}])
         again = self.ask("read", P)
         self.assertEqual([again[name] for name in ("state", "title", "creator", "instructions")], ["connected", "Mine", ADA, "New."])
         self.assertEqual((self.ask("read", P, number=1)["output"], self.names(T)), ("late", [P.rpartition("/")[2]]))
@@ -297,7 +298,7 @@ class WorkspaceTests(TerminalCase):
             (P, given | {"number": 1, "command": f"in {P}", "place": PAPERS}), (F, given | {"number": 1, "command": f"in {F}", "place": FAR}),
             (T, given | {"number": 1, "command": f"in {T}"}), (P, given | {"number": 2, "command": f"in {P}", "place": PAPERS})])
         self.assertEqual(self.told(lambda: self.became(ENDED, 1, F, exit_code=3, output="far")),
-                         [{"kind": ENDED, "object": F, "command": 1, "component": "terminal"}])
+                         [{"kind": ENDED, "object": F, "command": 1, "read": {"number": 1}, "component": "terminal"}])
         self.became(FAILED, 1, P, reason="no")
         self.assertEqual({path: [one["state"] for one in self.ask("read", path)["commands"]] for path in (P, F, T)},
                          {P: ["failed", "started"], F: ["ended"], T: ["started"]})

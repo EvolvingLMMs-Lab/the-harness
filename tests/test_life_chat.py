@@ -22,6 +22,7 @@ from harness_agent import host
 from harness_agent.places import channels
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.world_exchange import USER
+from world_entries import not_by_the_agent
 
 ECHO = {"kind": "echo", "login": {"online": "echo.online", "verb": None, "text": {}}, "owner": None, "pairing": None, "groups": None,
         "messages": {"event": "echo.message", "reply": "echo.reply", "send": "echo.send"}}
@@ -451,7 +452,7 @@ class AnyParticipantTests(TalkCase):
             self.assertTrue(until(lambda: name in self.names(self.ada, "/App/chat")))
             self.settled(self.ada)
             return [(one.path.replace(name, "WHO"), one.program, [(change.how, change.path.replace(name, "WHO")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App/chat") and one.caller != self.ada.world.resolve("/Agent")]  # which reads it for the wake
+                    for one in not_by_the_agent(self.records(self.ada, after=last)) if one.path.startswith("/App/chat")]
 
         person = programs(f"harness:{USER}", lambda: self.say("hi"))
         agent = programs("harness:bo", lambda: self.send(self.bo, "ada", "hi"))

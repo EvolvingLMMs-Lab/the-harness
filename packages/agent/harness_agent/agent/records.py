@@ -26,13 +26,14 @@ CHANGED_NOTHING: Outcome = frozenset()
 class Did(NamedTuple):
     """What the trigger of a leaf came to. `outcome` is that as two are compared (`did`), None if it is not known. `changed` is whether an object changed,
     also if the rest is not known. `let_be` is whether it was a wake that the model ended itself, without having changed an object and without
-    a call that failed. `in_vain` is whether it was a wake that was cut short, or in which a call failed: it is not known what the model would have
+    a call that failed. `acted` is whether the model changed an object in a wake. `in_vain` is whether it was a wake that was cut short, or in which a call failed: it is not known what the model would have
     changed."""
 
     outcome: Outcome | None = None
     changed: bool = False
     let_be: bool = False
     in_vain: bool = False
+    acted: bool = False
 
 
 def did(result: dict[str, Any] | None) -> Did:
@@ -51,7 +52,7 @@ def did(result: dict[str, Any] | None) -> Did:
         failed = sum(not isinstance(call, dict) or "failed" in call for call in calls)
     ended, outcome = result.get("ended"), frozenset((one.get("path"), one.get("program")) for one in by)
     in_vain = ended not in (None, NOT_BEGUN) and bool(ended != DONE or failed)
-    return Did(outcome if ended in (None, DONE) else None, bool(outcome), ended == DONE and not outcome and not failed, in_vain)
+    return Did(outcome if ended in (None, DONE) else None, bool(outcome), ended == DONE and not outcome and not failed, in_vain, ended is not None and bool(outcome))
 
 
 @dataclass

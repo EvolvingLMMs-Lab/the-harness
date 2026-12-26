@@ -15,11 +15,12 @@ from test_life_world import until
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.agent import Reply
+from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.memory import LOOKED_AT
 from harness_agent.memory.state import Identity
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import Model, WorldError
-from harness_agent.world.programs import ExecutionTree
+from harness_agent.world.programs import ExecutionTree, shortened
 from world_entries import asked
 
 GONE = ("tree", "state", "learned", "access", "summary", "optimize", "approvals", "steer", "queue", "commands", "skill_sources", "compact", "context",
@@ -161,16 +162,16 @@ class BeginningTests(AgentCase):
         self.assertEqual(made.cause.program, "start")
         self.assertNotIn("first_record", self.content(life, "/Agent"))
         context = self.said_to(life)
-        self.assertEqual([entry["from"] for entry in context], ["node"] * 3)
+        self.assertEqual({entry["from"] for entry in context}, {"node"})
         self.assertEqual(context[1]["text"], f"The record /Agent/memory/1 says:\n{self.TEXT}")
-        written = {one.result for name in ("write_facts", "write_record", "write_cause") for one in self.records(life, program=name)}
-        self.assertLessEqual({entry["text"] for entry in context}, written)
+        written = {one.result for name in ("write_facts", "write_record", *STEPS, "write_cause") for one in self.records(life, program=name)}
+        self.assertLessEqual({shortened(entry["text"]) for entry in context}, written)
 
     def test_without_a_text_there_is_nothing_more(self):
         life = self.begun_as("cy")
         self.assertEqual([row for row in self.ask("memory", identity="cy", limit=100)["records"] if "text" in row], [])
-        self.assertEqual([call["program"] for call in self.ask("behavior_tree", identity="cy")["nodes"][-1]["action"]["before"]], ["write_facts", "write_wakes", "write_cause"])
-        self.assertEqual(len(self.said_to(life)), 2)
+        self.assertEqual([call["program"] for call in self.ask("behavior_tree", identity="cy")["nodes"][-1]["action"]["before"]], ["write_facts", *STEPS, "write_cause"])
+        self.assertNotIn("The record ", "\n".join(entry["text"] for entry in self.said_to(life)))
 
     def test_a_record_that_is_not_there_keeps_nobody_from_waking(self):
         life = self.begun_as("cy", text=self.TEXT)
@@ -180,7 +181,7 @@ class BeginningTests(AgentCase):
             return resolve("/nothing" if path == "/Agent/memory/1" else path, start)
 
         with mock.patch.object(life.world, "resolve", gone):
-            self.assertEqual(len(self.said_to(life)), 2)
+            self.assertNotIn("The record ", "\n".join(entry["text"] for entry in self.said_to(life)))
 
     def test_the_first_agent_is_set_up(self):
         Identity("default")

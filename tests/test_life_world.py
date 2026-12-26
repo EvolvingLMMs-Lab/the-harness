@@ -326,7 +326,7 @@ class EventTests(LifeWorldCase):
         me = life.world.resolve(f"/{AGENT}")
         tick, = self.records(life, object=me, program="tick")[before:]
         self.assertEqual(tick.arguments["events"][0], {"event": "external event", "value": {
-            "component": "chat", "kind": "message", "object": "/App/chat/test:ada/1"}})
+            "component": "chat", "kind": "message", "object": "/App/chat/test:ada/1", "participant": ADA}})
         self.assertEqual(len(life.given_ask.asked), asked + 1)
 
         with self.assertLogs("harness_agent.world", "WARNING"):
