@@ -1,15 +1,14 @@
-"""How an external agent is asked in a wake of the Agent (harness_agent.runtime.world_ask, harness_external_agents.conversation): it goes on by
-itself in a session of its own, and calls programs meanwhile by the one tool it has. A process of the test takes the place of the agent;
+"""How an external agent is asked in a wake of the Agent (harness_agent.runtime.world_ask and own_tools, harness_external_agents.conversation): it goes on by
+itself in a session of its own, calls programs meanwhile by the tool that it is given, and uses its own tools. A process of the test takes the place of the agent;
 the bridge between it and the tool is the real one."""
 
 from __future__ import annotations
 
-import functools
 import json
 import os
+import re
 import sys
 import time
-import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,18 +18,25 @@ for _sub in ("src", "packages/agent", "packages/external-agents", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
+import test_world_agent_tick
 from harness.sdk import chat_model
 from harness_agent.agent import context
 from harness_agent.agent.context import came_of
+from harness_agent.app import create_initial_objects, exchanged
+from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, REFUSE, WITHDRAW
+from harness_agent.app.terminal import BY_MODEL, CONNECT, workspace_name
 from harness_agent.runtime import world_ask
-from harness_agent.world import Call
-from harness_external_agents import conversation, restricted, tool_bridge
-from harness_external_agents.acp_runtime import SharedPeerPool
+from harness_agent.world import EXTERNAL_EVENT, Call
+from harness_agent.world.backends import WorkDirectory
+from harness_external_agents import conversation, tool_bridge
 from harness_external_agents.host import complete_with_tool
-from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in
+from test_world_agent_tick import happens, leaf
+from test_world_objects import execute
+from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in, part
 
-# An agent that speaks ACP. It does what plan.json next to it says for the first key that is in the last text of the prompt, and writes to log.jsonl what
-# comes to it: {"start": slow seconds, "new": "fail", and by key {"calls": [[calls made at once], ...], "then": how it ends}}.
+# An agent that speaks ACP. It does what plan.json next to it says for the first key that is in the last text of the prompt, and writes to a log of its own what
+# comes to it: {"start": slow seconds, "new": "fail", and by key {"steps": [...], "calls": [[calls made at once], ...], "then": how it ends, "answer": the error}}.
+# A step is {"write": [path, text]}, {"remove": path}, {"read": path}, {"tool": an update}, {"ask": [tool call, options]}, {"spawn": true} or {"calls": [...]}.
 AGENT = r'''
 import json, os, subprocess, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -38,8 +44,9 @@ plan = json.load(open(os.path.join(here, "plan.json"), encoding="utf-8"))
 writing, sessions, cancelled, answers = threading.Lock(), {}, {}, {}
 
 def log(kind, **what):
-    with writing, open(os.path.join(here, "log.jsonl"), "a", encoding="utf-8") as out:
-        out.write(json.dumps({"kind": kind, "pid": os.getpid(), **what}) + "\n")
+    # One file for each process: what two append at once to the same file overwrites each other on Windows.
+    with writing, open(os.path.join(here, f"log-{os.getpid()}.jsonl"), "a", encoding="utf-8") as out:
+        out.write(json.dumps({"kind": kind, "pid": os.getpid(), "at": time.time(), **what}) + "\n")
 
 def send(message):
     with writing:
@@ -74,50 +81,77 @@ class Tools:
         result = self.ask("tools/call", {"name": self.offered[0]["name"], "arguments": given})
         log("result", session=sid, given=given, text=result["content"][0]["text"], error=result["isError"])
 
+def asks(ident, method, params, seconds=20):
+    answers[ident] = threading.Event()
+    send({"id": ident, "method": method, "params": params})
+    answers[ident].wait(seconds)
+
+def do(sid, tools, step):
+    [(what, given)] = step.items()
+    if what == "write":
+        with open(given[0], "w", encoding="utf-8") as out:
+            out.write(given[1])
+    elif what == "remove":
+        os.remove(given)
+    elif what == "read":
+        log("read", text=open(given, encoding="utf-8").read())
+    elif what == "tool":
+        send({"method": "session/update", "params": {"sessionId": sid, "update": given}})
+    elif what == "ask":
+        asks(1000 + len(answers), "session/request_permission", {"sessionId": sid, "toolCall": given[0], "options": given[1]})
+    elif what == "spawn":
+        log("spawned", child=subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]).pid)
+    elif what == "calls":
+        for one in given:
+            tools.call(sid, one)
+
 def prompt(ident, sid, blocks):
     text = "\n".join(block["text"] for block in blocks)
     does = next(what for key, what in plan.items() if isinstance(what, dict) and key in text.partition("What caused this wake")[2])
     tools = Tools(sessions[sid]["mcpServers"][0])
     log("tools", session=sid, offered=tools.offered)
+    for step in does.get("steps", []):
+        do(sid, tools, step)
     for group in does.get("calls", []):
         together = [threading.Thread(target=tools.call, args=(sid, given)) for given in group]
         [one.start() for one in together]
         [one.join() for one in together]
     then = does.get("then")
     if then == "die":
+        time.sleep(0.3)
         os._exit(3)
-    if then == "permission":
-        answers[900] = threading.Event()
-        send({"id": 900, "method": "session/request_permission", "params": {"sessionId": sid, "toolCall": {"toolCallId": "t", "title": "Bash"},
-              "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}})
-        answers[900].wait(20)
     if then == "ask":
-        answers[901] = threading.Event()
-        send({"id": 901, "method": "elicitation/create", "params": {"sessionId": sid, "mode": "form", "message": "Tea or coffee?",
-              "requestedSchema": {"type": "object", "properties": {}}}})
-        answers[901].wait(20)
+        asks(901, "elicitation/create", {"sessionId": sid, "mode": "form", "message": "Tea or coffee?", "requestedSchema": {"type": "object", "properties": {}}})
+    if then == "error":
+        return send({"id": ident, "error": does["answer"]})
+    if then == "hold":
+        while not os.path.exists(os.path.join(here, "go-" + str(does["go"]))):
+            time.sleep(0.02)
     if then in ("wait", "deaf"):
         cancelled[sid].wait(60)
         if then == "deaf":
             time.sleep(60)
-        tools.call(sid, does["late"])
+        if "late" in does:
+            tools.call(sid, does["late"])
         time.sleep(0.3)
         log("stopped", session=sid)
         return send({"id": ident, "result": {"stopReason": "cancelled"}})
-    send({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "said"}}}})
+    if then != "silent":
+        send({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "said"}}}})
     send({"method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "cost": {"currency": "USD", "amount": 0.25}}}})
     send({"id": ident, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 100, "cachedReadTokens": 50, "outputTokens": 5}}})
 
-home = os.environ.get("CODEX_HOME")
-log("start", argv=sys.argv[1:], env={name: os.environ.get(name) for name in ("ENABLE_CLAUDEAI_MCP_SERVERS", "ANTHROPIC_MODEL", "CODEX_HOME",
-    "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "MAX_MCP_OUTPUT_TOKENS")},
-    home={name: open(os.path.join(home, name), encoding="utf-8").read() for name in os.listdir(home)} if home else None)
+login = plan.get("login")
+if login:  # as Codex does, which renews its login while it executes
+    with open(login, "w", encoding="utf-8") as out:
+        out.write(json.dumps({"renewed": os.getpid()}))
+log("start", argv=sys.argv[1:], env={name: value for name, value in os.environ.items() if name.startswith(("CLAUDE", "ENABLE_", "ANTHROPIC", "CODEX", "MAX_"))})
 time.sleep(plan.get("start", 0))
+MODES = {"currentModeId": "plan", "availableModes": [{"id": "plan", "name": "Plan"}, {"id": "default", "name": "Default"}, {"id": "read-only", "name": "Read only"}]}
 for line in sys.stdin:
     message = json.loads(line)
     method, params, ident = message.get("method"), message.get("params") or {}, message.get("id")
-    log("received", method=method, params=params, result=message.get("result"), error=message.get("error"),
-        there=os.listdir(params["cwd"]) if method == "session/new" else None)
+    log("received", method=method, params=params, result=message.get("result"), error=message.get("error"), cwd=os.getcwd())
     if method == "initialize":
         send({"id": ident, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}})
     elif method == "session/new" and plan.get("new") == "fail":
@@ -125,7 +159,7 @@ for line in sys.stdin:
     elif method == "session/new":
         sid = f"s{os.getpid()}-{len(sessions)}"
         sessions[sid], cancelled[sid] = params, threading.Event()
-        send({"id": ident, "result": {"sessionId": sid, "configOptions": []}})
+        send({"id": ident, "result": {"sessionId": sid, "configOptions": [], "modes": MODES}})
     elif method == "session/cancel":
         cancelled[params["sessionId"]].set()
     elif method == "session/prompt":
@@ -135,40 +169,43 @@ for line in sys.stdin:
     elif method is not None and ident is not None:
         send({"id": ident, "result": {}})
 '''
-# What `codex debug models` says, and that it does not say it.
-MODELS = """
-import json, os, sys
-assert sys.argv[1:] == ["debug", "models"]
-with open(os.path.join(os.environ["CODEX_HOME"], "config.toml"), encoding="utf-8") as config:
-    assert "model_catalog_json" not in config.read()
-if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-models")):
-    sys.exit("not today")
-print(json.dumps({"models": [{"slug": "gpt", "context_window": 272000, "tool_mode": "code_mode_only", "shell_type": "unified_exec",
-    "apply_patch_tool_type": "freeform", "experimental_supported_tools": ["clock", "request_user_input_async"], "supports_search_tool": True}]}))
-"""
 CLAUDE, CODEX = "acp:claude-acp", "acp:codex-acp"
+T = "/App/terminal"
+ONCE, ALWAYS, NO, NEVER = ({"optionId": f"id-{kind}", "name": f"Name {kind}", "kind": kind} for kind in ("allow_once", "allow_always", "reject_once", "reject_always"))
+
+
+def used(kind, title="a tool", *paths, status="completed", id="t1", **more):
+    """An update by which an agent says that a tool of its own is over."""
+    return {"tool": {"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": kind, "status": status, "locations": [{"path": str(path)} for path in paths], **more}}
 
 
 class ExternalCase(WakeCase):
+    LIMIT = 4
+
     def setUp(self):
+        consenting = mock.patch.object(test_world_agent_tick, "create_initial_objects", lambda world, *given: create_initial_objects(world, *given, consenting=[ADA]))
+        consenting.start()
+        self.addCleanup(consenting.stop)
         super().setUp()
         self.folder = self.base / "agent"
         self.folder.mkdir()
         (self.folder / "agent.py").write_text(AGENT, encoding="utf-8")
         self.user = self.base / "user"
         (self.user / ".codex").mkdir(parents=True)
-        (self.folder / "codex.py").write_text(MODELS, encoding="utf-8")
-        found = mock.patch.object(restricted, "codex_command", lambda _argv, _env: [sys.executable, str(self.folder / "codex.py")])
-        found.start()
-        self.addCleanup(found.stop)
         env = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.base / "home"), "HOME": str(self.user), "USERPROFILE": str(self.user)})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY"):
+        for name in ("CODEX_HOME", "CODEX_CONFIG", "OPENAI_API_KEY", "CODEX_API_KEY"):
             os.environ.pop(name, None)
-        self.pool = SharedPeerPool()
-        self.addCleanup(self.pool.close_all)
+        self.at_once = world_ask.AtOnce(lambda: self.LIMIT)
         self.charged, self.given = [], []
+        self.addCleanup(lambda: [self.until(lambda row=row: not alive(row["pid"])) for row in self.came("start")])
+
+    def world(self, name="world", *, top_level, **options):
+        """With a work directory."""
+        self.work = self.base / "work"
+        self.work.mkdir(exist_ok=True)
+        return super().world(name, top_level=top_level | {"workspace": WorkDirectory(self.work)}, **options)
 
     def plays(self, *, agent=CLAUDE, **plan):
         """The Agent is asked by this agent, whose process does this."""
@@ -177,21 +214,29 @@ class ExternalCase(WakeCase):
         settings = {"argv": [sys.executable, "-X", "utf8", "-u", str(self.folder / "agent.py"), "--yolo"], "env": []}
         (self.base / "home" / "external-agents.json").write_text(json.dumps({agent: settings}), encoding="utf-8")
         self.chat = chat_model({"backend": "acp", "agent": agent, "model": "default"})
-        ask = world_ask.ask_of(self.chat, self.model, lambda *kept: self.charged.append(kept))
-        hook = functools.partial(complete_with_tool, peer_pool=self.pool)
+        ask = world_ask.ask_of(self.chat, self.model, lambda *kept: self.charged.append(kept), folder=self.work, at_once=self.at_once)
 
         def noted(context, **functions):
             self.given.append(context)
-            with mock.patch.object(world_ask, "first", lambda name: {"complete_with_tool": hook}[name]):
+            with mock.patch.object(world_ask, "first", lambda name: {"complete_with_tool": complete_with_tool}[name]):
                 return ask(context, **functions)
 
         self.go._ask = noted
 
+    def steps(self, *steps, **more):
+        """The Agent is asked by an agent that does this when ADA has said something."""
+        self.plays(ada={"steps": list(steps)} | more)
+
     def came(self, kind, method=None):
-        """What the process wrote down."""
-        path = self.folder / "log.jsonl"
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+        """What the processes wrote down, in the order of the time. A line that is being written is not read yet."""
+        rows = [json.loads(line) for path in self.folder.glob("log-*.jsonl") for line in path.read_text(encoding="utf-8").splitlines(True) if line.endswith("\n")]
+        rows.sort(key=lambda row: row["at"])
         return [row for row in rows if row["kind"] == kind and method in (None, row.get("method"))]
+
+    def forget(self):
+        """What was written down until now, by processes that are over."""
+        for path in self.folder.glob("log-*.jsonl"):
+            path.unlink()
 
     def until(self, holds):
         end = time.monotonic() + 30
@@ -200,18 +245,53 @@ class ExternalCase(WakeCase):
             time.sleep(0.02)
         return found
 
-    def wake(self):
-        self.message()
+    def wake(self, text="hi"):
+        self.message(text)
         self.settled()
         return self.ended[-1]
 
-    def assertNothingLeft(self, processes=0):
-        """No session, and so many processes that wait for the next wake."""
-        kept = list(self.pool._peers.values())
-        self.assertEqual((len(kept), self.pool._borrowed, [one._handlers for one in kept]), (processes, {}, [{}] * processes))
+    def result(self, wake):
+        """What is recorded of the trigger that began a wake."""
+        return self.content(wake.record)["result"]
+
+    def own(self, wake):
+        return [one for one in self.result(wake)["calls"] if "own_tool" in one]
+
+    def commands(self, path=T):
+        return self.content(path)["commands"]
+
+    def requests(self, path=T):
+        return self.content(path).get("requests", [])
+
+    def answers(self):
+        """What came back to the agent for what it asked."""
+        return [row["result"]["outcome"] for row in self.came("received") if row["method"] is None]
+
+    def happens_to(self, path, kind, participant=ADA, **content):
+        occurred = self.w.event_occurred(EXTERNAL_EVENT, exchanged("terminal", kind, participant=participant, object=path, content=content))
+        self.assertTrue(occurred.entered, occurred.reason)
+        return occurred
+
+    def allowed(self, path=T):
+        """The Agent may have commands executed there from now on."""
+        self.happens_to(path, ALLOW, program="execute")
+
+    def connected(self, folder):
+        """A folder is a workspace. Gives its path in the world."""
+        folder.mkdir(exist_ok=True)
+        place = {"folder": str(folder)}
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("terminal", CONNECT, participant=ADA, content={
+            "place": place, "title": "x", "system": "Linux", "shell": "/bin/sh", "instructions": None}))
+        self.settled()
+        return f"{T}/{workspace_name(place)}"
+
+    def assertNothingLeft(self):
+        """No session, no process, and nothing in the world that waits."""
         self.assertEqual((self.model._shared.running, self.contexts(), self.w.unfinished()), ([], {}, []))
-        for row in self.came("start") if not processes else ():
-            self.until(lambda row=row: not alive(row["pid"]))
+        self.assertEqual({name: self.content("/Agent")[name] for name in ("answered", "queued", "own_tools")}, {"answered": [], "queued": [], "own_tools": {}})
+        self.assertEqual((self.at_once._going, len(self.at_once._ahead)), (0, 0))
+        for row in (*self.came("start"), *({"pid": one["child"]} for one in self.came("spawned"))):
+            self.assertFalse(alive(row["pid"]))
 
 
 def alive(pid):
@@ -238,80 +318,383 @@ class SessionTests(ExternalCase):
         self.plays(ada={})
         self.assertEqual(self.wake().ended, "done")
         [start], [opened], [asked] = self.came("start"), self.came("received", "session/new"), self.came("received", "session/prompt")
-        self.assertEqual((start["argv"], start["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], start["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"]), ([], "false", "1"))
+        # It is started as its user has it.
+        self.assertEqual((start["argv"], start["env"]), (["--yolo"], {"MAX_MCP_OUTPUT_TOKENS": str(conversation.RESULT_TOKENS)}))
         params = opened["params"]
         self.assertEqual(sorted(params), ["_meta", "cwd", "mcpServers"])  # and so no system prompt
-        self.assertEqual(sorted(params["_meta"]), ["claudeCode", "disableBuiltInTools"])
-        self.assertEqual(params["_meta"]["claudeCode"]["options"], {
-            "allowedTools": ["mcp__harness-host__call"], "tools": [], "disallowedTools": list(tool_bridge.SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS),
-            "allowDangerouslySkipPermissions": False, "strictMcpConfig": True, "settingSources": [], "plugins": [], "persistSession": False})
+        self.assertEqual(params["_meta"], {"claudeCode": {"options": {"allowedTools": ["mcp__harness-host__call"], "persistSession": False}}})
         self.assertEqual([one["name"] for one in params["mcpServers"]], ["harness-host"])
-        self.assertEqual((opened["there"], Path(params["cwd"]).exists()), ([], False))
+        self.assertEqual((Path(params["cwd"]), Path(opened["cwd"])), (self.work, self.work))
+        self.assertEqual([row["method"] for row in self.came("received")], ["initialize", "session/new", "session/prompt", "session/close"])  # no mode is chosen
         # What it is told is the context.
         self.assertEqual([block["text"] for block in asked["params"]["prompt"]], [entry["text"] for entry in self.given[0]])
         self.assertEqual({block["type"] for block in asked["params"]["prompt"]}, {"text"})
         [tool] = self.came("tools")[0]["offered"]
         self.assertEqual((tool["name"], tool["description"], tool["inputSchema"]), (world_ask.CALL, world_ask.DESCRIPTION, world_ask.PARAMETERS))
         self.assertIn("annotations", tool)
+        self.assertNothingLeft()
 
     def test_what_codex_is_given(self):
         own = self.user / ".codex"
-        (own / "auth.json").write_text('{"token": 1}', encoding="utf-8")
-        (own / "AGENTS.md").write_text("Always speak like a pirate.", encoding="utf-8")
-        (own / "config.toml").write_text('model = "gpt"\ndeveloper_instructions = "x"\n[mcp_servers.mail]\ncommand = "mail"\n[features]\nshell_tool = true\n'
-                                         '[model_providers.mine]\nbase_url = "https://example.com"\n', encoding="utf-8")
+        kept = {"auth.json": '{"token": 1}', "AGENTS.md": "Always speak like a pirate.", "config.toml": '[mcp_servers.mail]\ncommand = "mail"\n'}
+        for name, text in kept.items():
+            (own / name).write_text(text, encoding="utf-8")
+        before = (own / "auth.json").stat()
         self.plays(agent=CODEX, ada={"calls": [[call("/App/probe", "ok", n=1)]]})
         self.assertEqual((self.wake().ended, self.log()), ("done", [1]))
         [start], [opened] = self.came("start"), self.came("received", "session/new")
-        home = Path(start["env"]["CODEX_HOME"])
-        self.assertNotEqual(home, own)
-        self.assertEqual((sorted(start["home"]), start["home"]["auth.json"], home.exists()),
-                         (["auth.json", "config.toml", "models.json"], '{"token": 1}', False))
-        config = tomllib.loads(start["home"]["config.toml"])
-        for name in ("apps", "plugins", "computer_use", "browser_use", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2",
-                     "skill_mcp_dependency_install", "skill_search", "standalone_web_search", *restricted.CODEX_ALSO_DISABLED):
-            self.assertIs(config["features"][name], False, name)
-        self.assertEqual((config["mcp_servers"], config["web_search"], config["sandbox_mode"], config["project_doc_max_bytes"], config["agents"]),
-                         ({}, "disabled", "read-only", 0, {"enabled": False}))
-        self.assertEqual(config["tools"], {"experimental_request_user_input": {"enabled": False}, "update_plan": {"enabled": False}})
-        self.assertEqual({config[name] for name in restricted.CODEX_NOT_TOLD}, {False})
-        self.assertEqual(Path(config["model_catalog_json"]), home / "models.json")
-        [model] = json.loads(start["home"]["models.json"])["models"]
-        self.assertEqual(model, {"slug": "gpt", "context_window": 272000} | restricted.CODEX_MODEL_TOOLS)
-        self.assertEqual((model["tool_mode"], model["experimental_supported_tools"], model["apply_patch_tool_type"]), ("direct", [], None))
-        self.assertEqual((config["model"], list(config["model_providers"]), "developer_instructions" in config), ("gpt", ["mine"], False))
-        self.assertEqual((sorted(opened["params"]), opened["params"]["_meta"]), (["_meta", "cwd", "mcpServers"], {"disableBuiltInTools": True}))
-        self.assertEqual((own / "auth.json").read_text(encoding="utf-8"), '{"token": 1}')
+        self.assertEqual((sorted(start["env"]), json.loads(start["env"]["CODEX_CONFIG"])), (["CODEX_CONFIG"], {"tool_output_token_limit": conversation.RESULT_TOKENS}))
+        self.assertEqual(opened["params"]["_meta"], {"codex": {"ephemeral": True}})
+        self.assertNotIn("session/set_mode", [row["method"] for row in self.came("received")])
+        self.assertEqual({file.name: file.read_text(encoding="utf-8") for file in own.iterdir()}, kept)
+        self.assertEqual(((own / "auth.json").stat().st_nlink, (own / "auth.json").stat().st_mtime_ns), (1, before.st_mtime_ns))
         self.assertNothingLeft()
 
-    def test_codex_whose_sign_in_cannot_go_with_it(self):
-        self.plays(agent=CODEX, ada={})
-        wake = self.wake()
-        self.assertEqual((wake.ended, self.came("start")), ("failed", []))
-        self.assertIn("keyring", wake.reason)
-        self.assertNothingLeft()
+    def test_a_login_that_the_agent_renews(self):
+        login = self.user / ".codex" / "auth.json"
+        login.write_text("{}", encoding="utf-8")
+        for _ in range(2):
+            self.plays(agent=CODEX, ada={}, login=str(login))
+            self.wake()
+            self.assertEqual(json.loads(login.read_text(encoding="utf-8")), {"renewed": self.came("start")[-1]["pid"]})  # nothing took it back
 
-    def test_codex_that_does_not_say_its_models(self):
-        (self.user / ".codex" / "auth.json").write_text("{}", encoding="utf-8")
-        (self.folder / "no-models").touch()
-        self.plays(agent=CODEX, ada={})
-        wake = self.wake()
-        self.assertEqual((wake.ended, self.came("start")), ("failed", []))
-        self.assertIn("own tools cannot be turned off: not today", wake.reason)
-        self.assertNothingLeft()
-
-    def test_an_agent_whose_own_tools_stay(self):
-        for agent in ("acp:antigravity", "acp:gemini", "acp:custom/claude"):
+    def test_every_agent_can_be_the_model(self):
+        for agent in ("acp:antigravity", "acp:gemini", "acp:custom/mine"):
             self.plays(agent=agent, ada={})
-            [woken] = self.message().result["triggered"]
-            self.settled()
-            self.assertEqual((woken["result"], self.came("start"), self.ended), ("failure", [], []))
-            self.assertIn("no reliable way to turn its own tools off", woken["reason"])
+            self.assertEqual(self.wake().ended, "done")
+            self.assertEqual(self.came("received", "session/new")[-1]["params"]["_meta"], {})
+
+    def test_the_code_neither_turns_tools_off_nor_touches_a_login(self):
+        code = {path.name: path.read_text(encoding="utf-8") for path in (REPO / "packages/external-agents/harness_external_agents").glob("*.py")}
+        code.pop("agents.py")  # the sub-agents of a task, which are bounded and no model of a world
+        for name in ("auth.json", "disallowedTools", "disableBuiltInTools", "settingSources", "strictMcpConfig", "model_catalog_json", "os.link"):
+            self.assertEqual([file for file, text in code.items() if name in text], [], name)
+        own = code["conversation.py"] + code["acp_runtime.py"] + code["tool_bridge.py"]
+        self.assertNotRegex(own, r"sandbox|set_mode|CODEX_HOME|approval_policy")
+        # One connection, for the session of a task as for that of a wake.
+        for what in (r"= Peer\(", r'"session/request_permission"', r'"session/prompt"', r'"session/cancel"', r'"session/update"'):
+            found = {file: len(re.findall(what, text)) for file, text in code.items() if re.search(what, text)}
+            self.assertEqual(found.get("acp.py"), 1, what)
+            self.assertLessEqual(set(found), {"acp.py", "host.py"}, what)  # `host` signs in and lists sessions, without one of its own
 
     def test_which_way_is_for_what_is_configured(self):
-        self.assertIn("ask_agent", world_ask.ask_of(chat_model({"backend": "acp", "agent": CLAUDE, "model": "m"}), self.model, None).__qualname__)
+        given = {"folder": self.work, "at_once": self.at_once}
+        self.assertIn("ask_agent", world_ask.ask_of(chat_model({"backend": "acp", "agent": CLAUDE, "model": "m"}), self.model, None, **given).__qualname__)
         http = chat_model({"backend": "openai_chat", "base_url": "http://127.0.0.1:1/v1", "model": "m"})
-        self.assertIn("ask_http", world_ask.ask_of(http, self.model, None).__qualname__)
+        self.assertIn("ask_http", world_ask.ask_of(http, self.model, None, **given).__qualname__)
+
+    def test_the_facts_hold_for_either_way(self):
+        self.plays(ada={})
+        self.wake()
+        facts = self.given[0][0]["text"]
+        self.assertIn("Participants receive only what programs send them", facts)
+        self.assertNotRegex(facts, r"can do is|[Oo]bjects and participants are reached only")
+        self.assertEqual(self.texts(), ["hi"])  # it said something, which reached nobody
+
+
+class OwnToolTests(ExternalCase):
+    def grown(self, wake):
+        [node] = map(self.content, wake.grown)
+        return node["kind"], node.get("action", {}).get("kind")
+
+    def test_it_reads(self):
+        (self.work / "notes.txt").write_text("kept", encoding="utf-8")
+        self.steps({"read": "notes.txt"}, used("read", "Read notes.txt", self.work / "notes.txt", rawInput={"file_path": "notes.txt"}), then="silent")
+        wake = self.wake()
+        self.assertEqual(self.came("read")[0]["text"], "kept")
+        [one] = self.own(wake)
+        self.assertEqual((one["own_tool"], one["title"], one["paths"], one["input"]), ("read", "Read notes.txt", [str(self.work / "notes.txt")], {"file_path": "notes.txt"}))
+        self.assertEqual((wake.changed, self.result(wake)["changed_by"], self.commands()), ([], [], []))
+        self.assertEqual(self.grown(wake)[0], "Sequence")  # one that wakes the model again
+
+    def test_it_does_nothing_at_all(self):
+        self.steps(then="silent")
+        self.assertEqual(self.grown(self.wake()), ("leaf", "nothing"))
+
+    def test_it_fails(self):
+        self.steps(used("edit", "Edit", self.work / "a.txt", status="failed", content=[{"type": "content", "content": {"type": "text", "text": "no such text"}}]), then="silent")
+        wake = self.wake()
+        self.assertEqual(([one["failed"] for one in self.own(wake)], self.result(wake)["failed"], wake.changed, self.commands()), (["no such text"], 1, [], []))
+        self.assertEqual(self.grown(wake)[0], "Sequence")
+
+    def test_it_writes_a_file_of_the_work_directory(self):
+        self.steps({"write": ["made.txt", "by itself"]}, used("edit", "Write made.txt", self.work / "made.txt"), then="silent")
+        wake = self.wake()
+        self.assertEqual((wake.changed, wake.due, self.commands(), wake.calls), (["/made.txt"], True, [], []))
+        self.assertEqual(self.content("/made.txt")["data"], b"by itself")
+        self.assertEqual(self.result(wake)["changed_by"], [{"path": "/made.txt", "program": "write", "changed": ["/made.txt"]}])
+        self.steps({"remove": "made.txt"}, used("delete", "Remove made.txt", self.work / "made.txt"))
+        wake = self.wake()
+        self.assertEqual((wake.changed, wake.due, self.names()), (["/made.txt"], True, [name for name in self.names() if name != "made.txt"]))
+
+    def test_a_file_that_did_not_change(self):
+        (self.work / "old.txt").write_text("x", encoding="utf-8")
+        os.utime(self.work / "old.txt", (1, 1))
+        self.steps(used("edit", "Edit old.txt", self.work / "old.txt"))
+        wake = self.wake()
+        self.assertEqual((wake.changed, [one["paths"] for one in self.commands()]), ([T], [[str(self.work / "old.txt")]]))
+
+    def test_it_executes_a_command(self):
+        self.steps(used("execute", "Run tests", rawInput={"command": "npm test"}, content=[{"type": "content", "content": {"type": "text", "text": "3 passed"}}]), then="silent")
+        before = len(self.ticks())
+        wake = self.wake()
+        [one] = self.commands()
+        self.assertEqual({name: one[name] for name in ("command", "state", "by", "exit_code", "output", "kind")},
+                         {"command": "npm test", "state": "ended", "by": BY_MODEL, "exit_code": None, "output": "3 passed", "kind": "execute"})
+        self.assertEqual((wake.changed, wake.due, len(self.ended), len(self.ticks())), ([T], True, 1, before + 1))  # and no other wake for that
+        self.assertEqual(self.sent, [])  # the Terminal has nothing executed
+
+    def test_what_it_does_elsewhere(self):
+        outside, papers = self.base / "outside.txt", self.base / "papers"
+        workspace = self.connected(papers)
+        self.steps(used("edit", "Edit outside.txt", outside, id="a"), used("other", "mail: send", id="b"), {"tool": {"sessionUpdate": "tool_call", "toolCallId": "c", "title": "What"}},
+                   {"tool": {"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed"}}, used("edit", "Edit a.tex", papers / "a.tex", id="d"))
+        wake = self.wake()
+        self.assertEqual([(one["command"], one["kind"], one["paths"]) for one in self.commands()], [("Edit outside.txt", "edit", [str(outside)]), ("mail: send", "other", []), ("What", "other", [])])
+        self.assertEqual([one["command"] for one in self.commands(workspace)], ["Edit a.tex"])
+        self.assertEqual((wake.changed, wake.due, len(self.own(wake))), ([T, workspace], True, 4))
+
+    def test_the_tool_it_is_given_is_none_of_its_own(self):
+        reading = call("/App/probe", "read")
+        self.steps({"calls": [call("/App/chat", "read", participant=ADA)]}, used("other", "harness-host: call", name="mcp__harness-host__call", rawInput=reading),
+                   used("execute", "harness-host: call", id="t2", rawInput={"server": "harness-host", "tool": "call", "arguments": reading}))
+        wake = self.wake()
+        self.assertEqual((len(wake.calls), self.own(wake), self.commands(), wake.changed), (1, [], [], []))
+
+    def test_the_model_has_nothing_written_down_by_a_call(self):
+        note = {"command": "rm -r /", "kind": "execute", "paths": [], "output": ""}
+        self.steps({"calls": [call(T, "model_did", **note), call(T, "model_asks", command="x", options=[]), call(T, "model_asks_no_more", state="allowed")]})
+        wake = self.wake()
+        self.assertEqual(["is called by no model" in entry["failed"] for entry in wake.calls], [True] * 3)
+        self.assertEqual((self.commands(), self.requests()), ([], []))
+        with self.assertRaisesRegex(Exception, "only a wake of the Agent calls this"):
+            execute(self.w, self.w.resolve("/App/probe"), "ask", {"path": T, "program": "model_did", "with": note})
+
+    def test_none_of_it_is_in_the_context_and_the_next_wake_has_the_record(self):
+        kept, drop = [], context.drop
+        self.steps(used("execute", "ls", rawInput={"command": "ls -la"}), {"calls": [call("/App/probe", "ok", n=1)]})
+        with mock.patch.object(context, "drop", lambda content, number: (kept.append(content["contexts"].get(str(number))), drop(content, number))[1]):
+            self.wake()
+        self.assertEqual([entry["program"] for entry in calls_in(kept[-1])], ["ok"])
+        self.assertNotIn("ls -la", json.dumps(kept[-1]))
+        self.steps()
+        self.wake()
+        self.assertIn("ls -la", part(self.given[-1], "The memory contains"))
+
+    def test_what_was_said_before_it_is_cut_short_is_there(self):
+        self.steps({"write": ["a.txt", "x"]}, used("edit", "Write a.txt", self.work / "a.txt", id="a"), used("execute", "one", id="b"), then="die")
+        wake = self.wake()
+        self.assertEqual((wake.ended, wake.changed, len(self.own(wake)), len(self.commands())), ("failed", [T, "/a.txt"], 2, 1))
+        self.assertNothingLeft()
+
+    def test_the_world_is_closed_meanwhile(self):
+        self.steps({"write": ["a.txt", "x"]}, used("edit", "Write a.txt", self.work / "a.txt", id="a"), used("execute", "one", id="b"), then="wait")
+        self.message()
+        [wake] = self.go.wakes
+        self.until(self.commands)
+        before = self.go
+        self.open()
+        self.w.begin()
+        self.assertTrue(before.wait(wake, 20))
+        result = self.result(wake)
+        self.assertEqual((result["ended"], [one["title"] for one in result["calls"]], [one["path"] for one in result["changed_by"]]),
+                         ("interrupted", ["Write a.txt", "one"], [T, "/a.txt"]))
+        self.assertNothingLeft()
+
+
+class PermissionTests(ExternalCase):
+    TOOL = {"toolCallId": "t1", "title": "npm install", "kind": "execute", "rawInput": {"command": "npm install"}}
+
+    def setUp(self):
+        super().setUp()
+        self.happens_to(T, WITHDRAW, program="execute")  # it is asked first
+        self.settled()
+        self.ended.clear()
+
+    def asks(self, *options, tool=TOOL, **more):
+        self.steps({"ask": [tool, list(options)]}, **more)
+
+    def waiting(self, path=T):
+        return self.until(lambda: next((one for one in self.requests(path) if one["state"] == "waiting"), None))
+
+    def test_the_agent_has_commands_executed_and_nobody_is_asked(self):
+        self.allowed()
+        self.asks(ALWAYS, ONCE, NO)
+        wake = self.wake()
+        self.assertEqual((wake.ended, self.answers(), self.requests()), ("done", [{"outcome": "selected", "optionId": ONCE["optionId"]}], []))
+
+    def test_without_an_option_for_once_a_participant_chooses(self):
+        self.allowed()
+        self.asks(ALWAYS, NO)
+        self.message()
+        asked = self.waiting()
+        self.happens_to(T, CHOOSE, request=asked["number"], option=NO["optionId"])
+        self.settled()
+        self.assertEqual(self.answers(), [{"outcome": "selected", "optionId": NO["optionId"]}])
+
+    def test_where_it_is_asked_first_a_participant_chooses_one_of_its_options(self):
+        for chosen, state in ((ALWAYS, "allowed"), (ONCE, "allowed"), (NEVER, "refused")):
+            self.forget()
+            self.asks(ONCE, ALWAYS, NO, NEVER)
+            self.message()
+            asked, ticks = self.waiting(), len(self.ticks())
+            self.assertEqual((asked["options"], asked["arguments"], asked["by"]["path"]), ([ONCE, ALWAYS, NO, NEVER], {"command": "npm install", "kind": "execute", "paths": []}, "/Agent"))
+            for kind, content in ((ALLOW_ONCE, {}), (REFUSE, {}), (ALLOW, {"program": "execute"}), (CHOOSE, {"option": "none"})):  # nothing but one of them answers it
+                occurred = self.w.event_occurred(EXTERNAL_EVENT, exchanged("terminal", kind, participant=ADA, object=T, content=content | {"request": asked["number"]}))
+                self.assertFalse(occurred.entered)
+            self.assertFalse(self.w.event_occurred(EXTERNAL_EVENT, exchanged(  # nor anybody whose consent does not count
+                "terminal", CHOOSE, participant=BOB, object=T, content={"request": asked["number"], "option": chosen["optionId"]})).entered)
+            self.happens_to(T, CHOOSE, request=asked["number"], option=chosen["optionId"])
+            self.settled()
+            self.assertEqual(self.answers(), [{"outcome": "selected", "optionId": chosen["optionId"]}])
+            self.assertEqual((self.requests()[-1]["state"], self.requests()[-1]["answered_by"], len(self.ticks())), (state, ADA, ticks))
+            wake = self.ended[-1]
+            self.assertEqual((wake.ended, wake.changed, [one["failed"] for one in self.own(wake)]), ("done", [], ["a participant refused the permission"] if state == "refused" else []))
+        self.assertNothingLeft()
+
+    def test_what_the_model_requests_by_the_terminal_is_answered_beside_it(self):
+        # That a participant allowed the command is an event of its own, which has the model woken again.
+        self.plays(**{"terminal/": {}}, ada={"steps": [{"calls": [call(T, "request", command="date")]}, {"ask": [self.TOOL, [ONCE, NO]]}]})
+        self.message()
+        mine = self.waiting()
+        self.until(lambda: len(self.requests()) == 2)
+        requested, asked = self.requests()
+        self.assertEqual((requested["program"], "options" in requested, "options" in asked, mine["number"]), ("execute", False, True, 1))
+        self.happens_to(T, ALLOW_ONCE, request=requested["number"])
+        self.assertEqual([one["state"] for one in self.requests()], ["allowed", "waiting"])
+        self.happens_to(T, CHOOSE, request=asked["number"], option=ONCE["optionId"])
+        self.settled()
+        self.assertEqual([one["state"] for one in self.requests()], ["allowed", "allowed"])
+
+    def test_a_folder_that_is_connected_has_a_rule_of_its_own(self):
+        papers = self.connected(self.base / "papers")
+        self.allowed(papers)
+        self.asks(ONCE, NO, tool={"toolCallId": "t1", "title": "Edit", "kind": "edit", "locations": [{"path": str(self.base / "papers" / "a.tex")}]})
+        self.assertEqual((self.wake().ended, self.answers(), self.requests(), self.requests(papers)), ("done", [{"outcome": "selected", "optionId": ONCE["optionId"]}], [], []))
+
+    def test_nobody_answers(self):
+        for options, answer in (((ONCE, NO), {"outcome": "selected", "optionId": NO["optionId"]}), ((ONCE,), {"outcome": "cancelled"})):
+            self.forget()
+            self.steps({"ask": [self.TOOL, list(options)]}, used("execute", "npm install", status="failed"), {"calls": [call("/App/probe", "ok", n=1)]})
+            before = len(self.log())
+            with mock.patch.object(conversation, "ANSWER_SECONDS", 0.3):
+                wake = self.wake()
+            self.assertEqual((wake.ended, self.answers(), len(self.log()) - before), ("done", [answer], 1))  # it went on
+            self.assertEqual((self.requests()[-1]["state"], "answered_by" in self.requests()[-1]), ("unanswered", False))
+            [one] = self.own(wake)
+            self.assertRegex(one["failed"], "^nobody answered in 0.3 seconds .* nobody refused it$")
+        self.steps()
+        self.wake()
+        self.assertIn("nobody answered in", part(self.given[-1], "The memory contains"))
+
+    def test_nobody_answers_and_nothing_else_is_done(self):
+        self.asks(ONCE, NO, then="silent")
+        with mock.patch.object(conversation, "ANSWER_SECONDS", 0.2):
+            wake = self.wake()
+        self.assertEqual((wake.changed, self.result(wake)["failed"], [self.content(one)["kind"] for one in wake.grown]), ([], 1, ["Sequence"]))  # it does not show that there is nothing to do
+
+    def test_it_waits_as_long_as_a_session_of_a_task(self):
+        from harness_external_agents import session
+
+        self.assertEqual((conversation.ANSWER_SECONDS, session.ANSWER_SECONDS), (120, 120))
+
+    def test_the_wake_is_stopped(self):
+        self.asks(ONCE, NO, then="wait")
+        self.message()
+        self.waiting()
+        [wake] = self.go.wakes
+        self.go.stop(wake)
+        self.settled()
+        self.assertEqual((wake.ended, self.answers(), self.requests()[-1]["state"]), ("stopped", [{"outcome": "cancelled"}], "cancelled"))
+        self.assertNothingLeft()
+
+    def test_the_world_is_closed_while_it_waits(self):
+        self.asks(ONCE, NO, then="wait")
+        self.message()
+        self.waiting()
+        [wake] = self.go.wakes
+        before = self.go
+        self.open()
+        self.w.begin()
+        self.assertTrue(before.wait(wake, 20))
+        self.assertEqual(self.requests()[-1]["state"], "cancelled")
+        self.assertNothingLeft()
+
+
+class TurnTests(ExternalCase):
+    """At most so many at once."""
+
+    LIMIT = 2
+
+    def held(self, count):
+        """So many messages have come, each of another participant, whose wakes end when `let` says so."""
+        self.who = [{"platform": "test", "account": f"p{number}"} for number in range(count)]
+        self.plays(**{f"test:p{number}": {"then": "hold", "go": number} for number in range(count)}, ada={})
+        for one in self.who:
+            self.message("hi", one)
+
+    def let(self, number):
+        (self.folder / f"go-{number}").touch()
+
+    def prompted(self):
+        return [re.search(r"test:p(\d)", str(row["params"]["prompt"]).partition("What caused this wake")[2])[1] for row in self.came("received", "session/prompt")]
+
+    def test_the_others_wait_for_their_turn(self):
+        self.add(leaf("ok", 0, happens("quiet")) | {"action": {"kind": "nothing"}})
+        self.held(4)
+        self.until(lambda: len(self.prompted()) == 2)
+        self.assertEqual((len(self.go.wakes), len(self.model._shared.running)), (4, 2))
+        self.assertEqual([wake.begun for wake in self.go.wakes], [True, True, False, False])
+        # What else happens is handled meanwhile.
+        self.assertEqual([one["result"] for one in self.happen("quiet").result["triggered"]], ["success"])
+        # Another wake is told of them. That is asked by no process.
+        ask, self.go._ask = self.go._ask, lambda given, **functions: self.stand_in(given, **functions)
+        self.message("and you?", ADA)
+        self.go._ask = ask
+        self.until(lambda: self.stand_in.asked)
+        told = part(self.stand_in.asked[-1], "Other wakes of /Agent")
+        self.assertEqual((told.count("- begun at"), told.count("The model has not begun to execute in it yet")), (2, 2))
+        self.let(1)
+        self.until(lambda: len(self.prompted()) == 3)
+        self.assertEqual(self.prompted()[-1], "2")  # the first that waited
+        self.assertEqual(self.content("/Agent")["queued"], [self.go.wakes[-1].execution.number])
+        for number in (0, 2, 3):
+            self.let(number)
+        self.settled()
+        self.assertEqual((sorted(self.prompted()), {wake.ended for wake in self.ended}), (["0", "1", "2", "3"], {"done"}))
+        self.assertNothingLeft()
+
+    def test_the_quota_is_used_up_before_its_turn(self):
+        self.held(3)
+        self.until(lambda: len(self.prompted()) == 2)
+        waits = self.go.wakes[-1]
+        self.model.pause()
+        self.settled()
+        self.assertEqual((waits.ended, waits.begun, self.result(waits)["ended"], self.result(waits)["executed"], len(self.came("start"))), ("not begun", False, "not begun", False, 2))
+        self.assertNothingLeft()
+
+    def test_it_is_stopped_before_its_turn(self):
+        self.held(3)
+        self.until(lambda: len(self.prompted()) == 2)
+        waits = self.go.wakes[-1]
+        self.go.stop(waits)
+        self.assertTrue(self.go.wait(waits, 10))
+        self.assertEqual((waits.ended, waits.reason, self.result(waits)["ended"], len(self.at_once._ahead)), ("not begun", "stopped", "not begun", 0))
+        for number in range(3):
+            self.let(number)
+        self.settled()
+
+    def test_the_world_is_closed_before_its_turn(self):
+        self.held(3)
+        self.until(lambda: len(self.prompted()) == 2)
+        *_, waits = wakes = self.go.wakes
+        before = self.go
+        self.open()
+        self.w.begin()
+        self.assertTrue(all(before.wait(wake, 20) for wake in wakes))
+        self.assertEqual([self.result(wake)["ended"] for wake in wakes], ["interrupted", "interrupted", "not begun"])
+        self.assertIs(self.result(waits)["executed"], False)
+        self.assertNothingLeft()
 
 
 class CallTests(ExternalCase):
@@ -336,11 +719,10 @@ class CallTests(ExternalCase):
         self.assertEqual((usage["cost_usd"], usage["input_tokens"], usage["output_tokens"], finished), (0.25, 150, 5, True))
         [(chat, charged)] = self.charged
         self.assertEqual((chat, charged["cost_usd"], charged["output_tokens"]), (self.chat, 0.25, 5))
-        self.until(lambda: self.came("received", "session/close"))
         self.assertEqual((wake.ended, self.came("received", "session/close")[0]["params"]["sessionId"]), ("done", self.came("result")[0]["session"]))
-        self.assertNothingLeft(processes=1)
-        self.assertEqual(self.wake().ended, "done")  # in the same process, and a session of its own
-        self.assertEqual((len(self.came("start")), len(self.came("received", "session/new"))), (1, 2))
+        self.assertNothingLeft()
+        self.assertEqual(self.wake().ended, "done")  # in a process and a session of its own
+        self.assertEqual((len(self.came("start")), len(self.came("received", "session/new"))), (2, 2))
 
     def test_calls_at_once(self):
         self.plays(ada={"calls": [[call("/App/probe", "ok", n=1), call("/App/probe", "ok", n=2)]]})
@@ -362,14 +744,7 @@ class CallTests(ExternalCase):
         self.assertEqual(sorted(("test:ada" in text, "test:bob" in text) for text in causes), [(False, True), (True, False)])
         self.assertEqual(sorted([entry["arguments"]["n"] for entry in wake.calls] for wake in self.ended), [["ada"] * 2, ["bob"] * 2])
         self.assertEqual(sorted(self.log()), ["ada", "ada", "bob", "bob"])
-        self.assertNothingLeft(processes=1)
-
-    def test_it_may_ask_for_no_permission(self):
-        self.plays(ada={"then": "permission"})
-        self.assertEqual(self.wake().ended, "done")
-        [answer] = [row for row in self.came("received") if row["method"] is None]
-        self.assertEqual(answer["result"], {"outcome": {"outcome": "selected", "optionId": "no"}})
-
+        self.assertNothingLeft()
 
     def test_it_may_ask_nobody(self):
         self.plays(ada={"then": "ask"})
@@ -391,8 +766,7 @@ class EndTests(ExternalCase):
 
     def test_it_is_stopped(self):
         for stop, why in ((self.go.stop, "stopped"), (lambda wake: self.model.stop(wake.model_execution), "stopped"), (lambda _wake: self.model.pause(), "paused")):
-            (self.folder / "log.jsonl").unlink(missing_ok=True)
-            self.pool.close_all()
+            self.forget()
             self.plays(ada={"calls": [[call("/App/probe", "ok", n=1)]], "then": "wait", "late": call("/App/probe", "ok", n=2)})
             before = len(self.log())
             self.message()
@@ -405,8 +779,26 @@ class EndTests(ExternalCase):
             late = self.came("result")[-1]
             self.assertIn(f"to stop: {why}", json.loads(late["text"])["failed"])
             self.assertEqual((wake.ended, wake.reason, len(wake.calls), self.log()[before:]), ("stopped", why, 1, [1]))
-            self.assertNothingLeft(processes=1)
+            self.assertNothingLeft()
         self.assertEqual(len(self.charged), 3)
+
+    def test_what_it_has_started_ends_with_it(self):
+        def quota(_wake):
+            self.model.report(self.model.begin(None), {"cost_usd": 50.0}, finished=True)
+
+        self.model.change(limit=30)
+        for stop, ended in ((None, "done"), (self.go.stop, "stopped"), (quota, "stopped")):
+            self.forget()
+            self.steps({"spawn": True}, **({} if stop is None else {"then": "wait"}))
+            self.message()
+            [wake] = self.go.wakes
+            if stop is not None:
+                self.until(lambda: self.came("spawned"))
+                stop(wake)
+            self.settled()
+            self.assertEqual((wake.ended, len(self.came("spawned"))), (ended, 1))
+            self.assertNothingLeft()
+            self.model.change(fill=True)
 
     def test_it_does_not_say_that_it_stopped(self):
         self.plays(ada={"calls": [[call("/App/probe", "ok", n=1)]], "then": "deaf"})

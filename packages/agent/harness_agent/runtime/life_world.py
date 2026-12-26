@@ -33,6 +33,7 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
+from harness_agent.agent.executions import Calling
 from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
@@ -42,7 +43,7 @@ from harness_agent.memory import state
 from harness_agent.memory.state import read, save
 from harness_agent.runtime import earlier_files, group_platforms
 from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.runtime.world_ask import ask_of
+from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
 from harness_agent.world.programs import outgoing_text, outgoing_value, shortened
@@ -60,7 +61,6 @@ SHOWN_FILE = 1_000_000  # bytes; of a larger file only the size is shown
 # Why the world is stopped. The names are what a frontend is given as the state.
 PAUSED = "paused"
 NO_MODEL = "no model"  # none is configured, or what it needs to be asked is missing
-UNFIT_MODEL = "model unusable"  # an external agent whose own tools cannot be turned off
 NOT_OPEN = "not open"
 
 # What SQLite says when it is the computer and not the file that is the reason.
@@ -114,6 +114,9 @@ class _LifeWorldMixin:
         self._when_world_goes_on: list[Callable[[], Any]] = []
         self._entering_file = self.identity.directory / ENTERING
         self._entering: list[dict[str, Any]] = read(self._entering_file, [], recover=True)
+        self._at_once = AtOnce(self.identity.wakes_at_once)
+        # An external agent said that a limit of the account is reached: the entry of the model list, None for the default one, and until when.
+        self._limited: tuple[str | None, float] | None = None
         self.problem: dict[str, Any] | None = None  # why the model did not execute the last time it was to, or broke off
         self.register_outside(CHAT, MESSAGE, self.world_chat.send_out, repeatable=False)  # until an `Exchange` is connected
         group_platforms.register(self)
@@ -343,7 +346,18 @@ class _LifeWorldMixin:
         else:  # nothing outside goes on with another
             execution.end()
 
-    def _ask(self, context: Any, *, on_begin: Callable[[Any], Any], call: Callable[[Any], dict[str, Any]]) -> Reply:
+    def limited_until(self) -> float | None:
+        """Until when the model that is chosen now does not execute, since it said that a limit of the account is reached; None if it can. It has nothing to do with the
+        quota of the world."""
+        if self._limited is None or self._limited[1] <= self.clock() or self._limited[0] != self._chosen_model()[0]:
+            return None
+        return self._limited[1]
+
+    def _check_limited(self) -> None:
+        if (until := self.limited_until()) is not None:
+            raise SpendingLimit(f"the account of the model has reached its limit, until {time.strftime('%Y-%m-%d %H:%M', time.localtime(until))}")
+
+    def _ask(self, context: Any, *, on_begin: Callable[[Any], Any], call: Calling) -> Reply:
         """Have the model that is configured now execute in a wake (`harness_agent.agent.wake.Ask`)."""
         begun: list[Any] = []
 
@@ -351,25 +365,28 @@ class _LifeWorldMixin:
             begun.append(execution)
             on_begin(execution)
 
-        def made(asked: Any) -> dict[str, Any]:
-            entry = call(asked)
-            self._world_touched()
-            return entry
-
         self._world_touched()  # it can have made calls just now
         try:
             if self._world_stopped:
                 raise SpendingLimit(f"the world is stopped: {self._world_stopped}")
-            ask = self.given_ask or ask_of(self._model(), self.world_model, self.identity.account().charge)
-            reply = ask(context, on_begin=begins, call=made)
+            self._check_limited()
+            chosen = self._chosen_model()[0]
+            ask = self.given_ask or ask_of(self._model(), self.world_model, self.identity.account().charge, folder=self._world_workspace, at_once=self._at_once,
+                                           check=self._check_limited)
+            call.touched = self._world_touched
+            reply = ask(context, on_begin=begins, call=call)
         except (Preempted, SpendingLimit):  # it was stopped, or may not execute: that is no problem of the model
             raise
         except BaseException as error:
             if begun and begun[-1].stopped:
                 raise
             self.problem = {"state": "failed" if begun else "not begun", "time": self.clock(), **self._explained(error)}
+            if (until := getattr(error, "limited_until", None)) is not None and until > self.clock():
+                self._limited, self.problem["until"] = (chosen, until), until
+                self._rearm_loop()
             raise
-        self.problem = None
+        if self.limited_until() is None:  # else another one that executed meanwhile said so
+            self.problem = None
         return reply
 
     def _world_touched(self) -> None:
@@ -461,7 +478,7 @@ class _LifeWorldMixin:
     def _next_world_due(self, now: float) -> float | None:
         """The time at which the world is to be looked at. One that is past already is still to be."""
         if self._world_stopped:
-            return now + LOOK_FOR_MODEL if self._world_stopped in (NO_MODEL, UNFIT_MODEL) else None
+            return now + LOOK_FOR_MODEL if self._world_stopped == NO_MODEL else None
         due = self._world_due
         return due if due is None or due > now else math.nextafter(now, math.inf)
 

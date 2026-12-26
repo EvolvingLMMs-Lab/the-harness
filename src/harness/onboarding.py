@@ -852,6 +852,11 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
     low = text.lower()
     if providers.is_agent(entry["provider"]):
         known = providers.AGENTS.get(entry["provider"].removeprefix("acp:"))
+        if getattr(error, "limited", False):  # it says so by the code of the protocol
+            return Problem(f"{name} has reached its plan's limit ({text[:200]})", "wait until it resets, or pick another source", code="plan_limit")
+        if "extra usage" in low:
+            return Problem(f"{name} says that this use is not part of the plan but extra usage ({text[:300]})",
+                           "see the usage settings of your account, or pick another source", code="extra_usage")
         if any(word in low for word in ("auth", "log in", "login", "sign in", "signed in", "credential", "401")):
             # one whose command line is here is signed in to with that; any other through the agent itself
             here = known is not None and providers.which_agent(known.executable) is not None

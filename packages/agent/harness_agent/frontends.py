@@ -725,7 +725,7 @@ def window_lines(messages, commands) -> list:
     """What was said about a workspace and what was executed there, by time."""
     rows = [(row["time"], f"{'you' if row['event'] == 'user' and row.get('from_owner', True) else row.get('name') or 'it'}: {row['text']}") for row in messages]
     for one in commands:
-        state = "running" if one["state"] == "started" else f"exit {one['exit_code']}" if one["state"] == "ended" else f"{one['state']}: {one['reason']}"
+        state = f"by {one['by']}" if one.get("by") else "running" if one["state"] == "started" else f"exit {one['exit_code']}" if one["state"] == "ended" else f"{one['state']}: {one['reason']}"
         rows.append((one["time"], f"$ {one['command']}  · {state}"))
     return [f"  {day_name(when)} {clock(when)}  {text}" for when, text in sorted(rows, key=lambda row: row[0])]
 

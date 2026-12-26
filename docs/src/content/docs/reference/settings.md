@@ -216,6 +216,7 @@ The `agent` package's settings, one value for each identity, kept in its folder:
 | `agent.reasoning_effort` | a level (default: empty) | the reasoning effort of its model; empty: as the default model's; `default`: the model's own |
 | `agent.model_options` | options of the model (default: none) | such as a context window; what the model does not have is ignored |
 | `agent.workspace_path` | a folder (default: empty) | its work directory; empty: `workspace` in its folder. Two identities cannot have the same one, or one inside the other |
+| `agent.wakes_at_once` | 1 to 32 (default 4) | how many external agents (Claude Code, Codex, ...) execute at once as its model; the others wait for their turn |
 | `access.capabilities` | `web_search`, `browser` (default: both on) | whether it may search the web and open pages |
 | `agent.autostart` | `true`, `false` (default `true`) | for all identities: start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
 

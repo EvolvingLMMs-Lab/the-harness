@@ -377,7 +377,30 @@ class DecidedTests(ConsentCase):
             self.assertEqual((self.content(path)[CONSENTING], self.content(path)["permissions"]["execute"]), ([BO], {"*": True}))
 
 
+    def test_what_a_model_asked_in_an_earlier_world_waits_no_more(self):
+        asked = {"number": 3, "program": "model_asks", "arguments": {"command": "x", "kind": "execute", "paths": []}, "options": [], "wake": 9, "state": "waiting"}
+        requested = {"number": 4, "program": "execute", "arguments": {"command": "x"}, "state": "waiting"}
+        self.external("terminal", DECIDED, object=T, content={CONSENTING: [BO], "programs": {}, "requests": [asked, requested], "last_request": 4})
+        self.assertEqual([(one["number"], one["state"]) for one in self.content(T)["requests"]], [(3, "cancelled"), (4, "waiting")])
+
+
 class RenewedTests(ConsentCase):
+    def test_a_terminal_that_lacks_only_what_is_for_the_tools_of_a_model(self):
+        lacks = {"model_did", "model_asks", "model_asks_no_more"}
+        self.consent(ALLOW, program="execute")
+        for path in (T, P):
+            own = self.content(path)
+            with self.w._changing():
+                self.w._change(self.w.resolve(path), own | {part: {name: value for name, value in own[part].items() if name not in lacks} for part in ("programs", "permissions")})
+        before = {path: self.content(path) for path in (T, P)}
+        self.external("terminal", RENEWED, content={"consenting": [BO], "here": []})
+        for path, own in before.items():
+            now = self.content(path)
+            self.assertEqual(set(now["programs"]) - set(own["programs"]), lacks)
+            self.assertEqual({name: now["permissions"][name] for name in own["permissions"]}, own["permissions"])  # what was decided stays
+            self.assertEqual({name: value for name, value in now.items() if name not in ("programs", "permissions")},
+                             {name: value for name, value in own.items() if name not in ("programs", "permissions")})
+
     def test_no_participant_renews_and_a_new_object_has_all_already(self):
         self.refused(exchanged("terminal", RENEWED, participant=self.OWNER, content={"consenting": [BO]}))
         still = {component.name: self.content(f"/App/{component.name}") for component in COMPONENTS}

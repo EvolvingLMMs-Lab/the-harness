@@ -27,7 +27,7 @@ from harness.sdk import script_python
 DEFAULT_MAX_SCHEMA_BYTES = 24_000
 DEFAULT_MAX_TOOL_SCHEMA_BYTES = 1_450
 MAX_REQUEST_BYTES = 1024 * 1024
-# Codex and Claude Code are set to hand on that much whole (`restricted.RESULT_TOKENS`). CONFIRMED for Codex: codex-acp 2.18.0, codex 0.180.0.
+# Codex and Claude Code are set to hand on that much whole (`conversation.RESULT_TOKENS`). CONFIRMED for Codex: codex-acp 2.18.0, codex 0.180.0.
 MAX_RESULT_CHARS = 120_000
 MAX_IMAGE_B64_CHARS = 8_000_000
 _ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
@@ -246,84 +246,17 @@ def _flatten_tools(host_tools: dict | None) -> dict[str, tuple[str, str, Callabl
     return flat
 
 
-SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS: tuple[str, ...] = (
-    "Bash",
-    "PowerShell",
-    "Edit",
-    "Write",
-    "MultiEdit",
-    "NotebookEdit",
-    "Read",
-    "Glob",
-    "Grep",
-    "Agent",
-    "Task",
-    "WebFetch",
-    "WebSearch",
-)
+def session_meta(agent: str, names, *, kept: bool = True) -> dict[str, Any]:
+    """The `_meta` of a session that has host tools, for the ACP adapters that read it.
 
-
-def session_meta(
-    agent: str,
-    names,
-    *,
-    restrict_builtin_tools: bool = False,
-    disallowed_tools=(),
-    claude_settings: str | None = None,
-    claude_env: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """The `_meta` of a session that has host tools, for ACP adapters.
-
-    For Claude Code's adapter: `names` (tools of this bridge, or "*") are pre-allowed
-    there, since the host authorizes their calls itself and the agent's own classifier
-    would refuse some before they arrive. When `restrict_builtin_tools=True` (shared
-    rooms or `authority == "other"`), built-in local shell/file tools AND user/project/
-    plugin external MCP configurations are explicitly stripped (`tools: []`,
-    `disallowedTools`, `allowDangerouslySkipPermissions: False`, `strictMcpConfig: True`,
-    `settingSources: []`, `plugins: []`, and `_meta.disableBuiltInTools: True`) so only
-    `mcpServers` passed in `session/new` (`harness-host`) are loaded in shared rooms.
-    When `disallowed_tools` is provided (e.g. per-bot access policy disabling `web_search`
-    or `subagents`), those built-in tools are passed in `disallowedTools`.
-    When `claude_settings` is given (Tier 2B session-isolated 0-LLM pre-tool hook),
-    forwards it via `options.settings` (and optional `options.env`) without touching
-    `settingSources` or user `~/.claude` configs.
-    """
-    allowed = [f"mcp__harness-host__{name}" for name in names]
-    extra_disallowed = tuple(dict.fromkeys(str(t).strip() for t in (disallowed_tools or ()) if str(t or "").strip()))
-    is_claude = "claude" in str(agent or "").lower()
-    if is_claude:
-        has_hook_settings = bool(claude_settings and not restrict_builtin_tools)
-        if not allowed and not restrict_builtin_tools and not extra_disallowed and not has_hook_settings:
-            return {}
-        options: dict[str, Any] = {}
-        if allowed:
-            options["allowedTools"] = allowed
-        if restrict_builtin_tools:
-            options["tools"] = []
-            options["disallowedTools"] = list(dict.fromkeys((*SHARED_ROOM_DISALLOWED_BUILTIN_TOOLS, *extra_disallowed)))
-            options["allowDangerouslySkipPermissions"] = False
-            options["strictMcpConfig"] = True
-            options["settingSources"] = []
-            options["plugins"] = []
-        else:
-            if extra_disallowed:
-                options["disallowedTools"] = list(extra_disallowed)
-            if has_hook_settings:
-                options["settings"] = str(claude_settings)
-                if isinstance(claude_env, dict) and claude_env:
-                    options["env"] = dict(claude_env)
-        meta: dict[str, Any] = {"claudeCode": {"options": options}}
-        if restrict_builtin_tools:
-            meta["disableBuiltInTools"] = True
-        if extra_disallowed:
-            meta["disallowedTools"] = list(extra_disallowed)
-        return meta
-    meta_out: dict[str, Any] = {}
-    if restrict_builtin_tools:
-        meta_out["disableBuiltInTools"] = True
-    if extra_disallowed:
-        meta_out["disallowedTools"] = list(extra_disallowed)
-    return meta_out
+    `names` (tools of this bridge, or "*") are allowed there before Claude Code asks: the host authorizes their calls itself. A session that is not to be
+    `kept` stays out of the history that the user has in the agent: for Claude Code by the option of its Agent SDK that is `--no-session-persistence`,
+    for Codex as the documentation of its adapter says (docs/ephemeral-sessions.md)."""
+    low = str(agent or "").lower()
+    if "claude" in low:
+        options = {"allowedTools": [f"mcp__harness-host__{name}" for name in names]} | ({} if kept else {"persistSession": False})
+        return {"claudeCode": {"options": options}}
+    return {"codex": {"ephemeral": True}} if "codex" in low and not kept else {}
 
 
 def _write_bridge_file(path: Path, url: str, token: str) -> None:
@@ -407,6 +340,10 @@ class HostToolServer:
                         "Bearer " + server_ref.token,
                     )
                 ):
+                    # What was sent is read before the answer: a connection that is closed with it unread is reset, and the answer can be lost.
+                    size = self.headers.get("Content-Length", "")
+                    if size.isdecimal():
+                        self.rfile.read(min(int(size), MAX_REQUEST_BYTES))
                     self.send_error(403)
                     return
                 try:

@@ -41,9 +41,9 @@ let click = null
 wireActions({ addEventListener: (_, run) => { click = run }, contains: () => true })
 consent.actions(app)
 // Presses what is drawn with `act` in the row of a request.
-function press(act, one, id = 'ada') {
+function press(act, one, id = 'ada', arg = undefined) {
     const row = { dataset: { ask: consent.keyOf(one), identity: id } }
-    const node = { dataset: { act }, attrs: {}, getAttribute: (n) => node.attrs[n], setAttribute: (n, v) => { node.attrs[n] = v }, removeAttribute: (n) => { delete node.attrs[n] }, closest: (s) => (s === '[data-act]' ? node : row) }
+    const node = { dataset: { act, arg }, attrs: {}, getAttribute: (n) => node.attrs[n], setAttribute: (n, v) => { node.attrs[n] = v }, removeAttribute: (n) => { delete node.attrs[n] }, closest: (s) => (s === '[data-act]' ? node : row) }
     click({ target: node, preventDefault() {} })
     return new Promise((done) => setTimeout(done, 5))
 }
@@ -63,6 +63,22 @@ test('a request shows the whole command, where it is executed, and who requests 
     assert.ok(first.includes('echo &quot;&lt;b&gt;&quot;\nrm x</pre>') && first.includes('/a &lt;b&gt; · 9 s') && first.includes('Ada · '))
     assert.ok(second.includes('Work directory') && second.includes('/tool · '))
     assert.deepEqual([...first.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['ask-once', 'ask-always', 'ask-refuse'])
+})
+
+test('what the model asks itself is answered by one of the options it gives', async (t) => {
+    const options = [['a"1', 'Allow'], ['s', 'Allow <all>'], ['n', 'Reject']].map(([optionId, name], n) => ({ optionId, name, kind: ['allow_once', 'allow_always', 'reject_once'][n] }))
+    const one = ask(4, { program: 'model_asks', arguments: { command: 'Edit files', kind: 'edit', paths: ['/x/a.txt'] }, options }), given = shown({ requests: [ask(3), one] })
+    const sent = await host(t, given)
+    const [command, permission] = html()
+    assert.ok(command.includes('Run command') && !command.includes('ask-choose'))
+    assert.ok(permission.includes('Permission request') && permission.includes('Edit files\n/x/a.txt</pre>') && permission.includes('>Allow &lt;all&gt;</button>') && !permission.includes('ask-cost'))
+    assert.deepEqual([...permission.matchAll(/data-act="([^"]+)" data-arg="([^"]+)"/g)].map((m) => m.slice(1)), [['ask-choose', 'a&quot;1'], ['ask-choose', 's'], ['ask-choose', 'n']])
+    await press('ask-choose', one, 'ada', 's')
+    assert.deepEqual(sent, [['ada', T, 'choose', { request: 4, option: 's' }]])
+    await host(t, { ...given, held: [{ object: T, kind: 'choose', content: { request: 4, option: 'n' } }] })
+    assert.ok(html()[1].includes('Reject · Takes effect on resume'))
+    await host(t, shown({ answered: [over(4, 'unanswered', { options, answered_by: null }), over(5, 'cancelled', { options, answered_by: null })] }))
+    assert.ok(html()[0].includes('Nobody answered') && html()[1].includes('Cancelled'))
 })
 
 test('nothing in a command is left unseen', () => {

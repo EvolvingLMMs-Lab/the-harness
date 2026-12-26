@@ -103,12 +103,12 @@ function said(r, ctx) {
 
 // A command in the window of its workspace. `opened`: null while it is closed, else all that is known of it, or {} until that is read.
 // One that was requested (consent.js) has the `name` of what was answered, and `more` that is shown with it opened; its state is "refused" or
-// "allowed" if there is no command, or it is not known any more.
+// "allowed" if there is no command, or it is not known any more; "unanswered" or "cancelled" if nobody answered. One with `by` the model did by itself.
 export function commandRow(command, opened = null, { attrs = `data-command="${command.number}"`, act = 'command-toggle', name: answer = '', more = '' } = {}) {
-    const { number, state, exit_code: code, reason } = command, executed = state !== 'refused' && state !== 'allowed'
-    const failed = state === 'failed' || (state === 'ended' && code !== 0)
-    const became = !executed ? '' : state === 'started' ? tt('运行中', 'Running') : state === 'failed' ? tt('失败', 'Failed') : tt(`退出码 ${code}`, `Exit ${code}`)
-    const mark = state === 'started' ? '<span class="spin"></span>' : icon(failed ? 'alert' : state === 'refused' ? 'close' : 'check', 13)
+    const { number, state, exit_code: code, reason } = command, executed = !['refused', 'allowed', 'unanswered', 'cancelled'].includes(state)
+    const failed = state === 'failed' || (state === 'ended' && !command.by && code !== 0)
+    const became = !executed ? '' : command.by ? tt('由模型自己执行', 'By the model itself') : state === 'started' ? tt('运行中', 'Running') : state === 'failed' ? tt('失败', 'Failed') : tt(`退出码 ${code}`, `Exit ${code}`)
+    const mark = state === 'started' ? '<span class="spin"></span>' : icon(failed ? 'alert' : !executed && state !== 'allowed' ? 'close' : 'check', 13)
     const name = [answer, became].filter(Boolean).join(' · ')
     const output = !opened || !executed || state === 'started' ? '' : opened.problem ? `<p class="c-failed">${esc(opened.problem)}</p>`
         : opened.output === undefined ? '<p><span class="spin"></span></p>'

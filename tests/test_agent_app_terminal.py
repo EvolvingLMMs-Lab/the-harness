@@ -63,8 +63,8 @@ class CommandTests(TerminalCase):
     def test_the_app_has_a_terminal_with_two_programs_for_every_object(self):
         self.assertIn("terminal", self.names("/App"))
         content = self.content(T)
-        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["read", "request"])
-        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "read", "receive", "request", "consent", "permit"])
+        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["model_did", "read", "request", "model_asks", "model_asks_no_more"])
+        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "model_did", "read", "receive", "request", "consent", "model_asks", "model_asks_no_more", "permit"])
         self.assertEqual((content["commands"], self.names(T)), ([], []))
 
     def test_a_command_is_started_and_nothing_waits_for_it(self):
@@ -262,7 +262,7 @@ class WorkspaceTests(TerminalCase):
         self.assertEqual(self.ask("read")["workspaces"], [{"workspace": P} | known, {"workspace": F} | far])
         self.assertEqual(self.ask("read", P), known | {"commands": [], "before": None})
         self.assertEqual(self.ask("read", F), far | {"instructions": "Be brief.", "instructions_time": 100, "commands": [], "before": None})
-        self.assertEqual(self.w.programs(self.w.resolve(P)), ["execute", "read", "describe", "receive", "request", "consent", "permit"])
+        self.assertEqual(self.w.programs(self.w.resolve(P)), ["execute", "model_did", "read", "describe", "receive", "request", "consent", "model_asks", "model_asks_no_more", "permit"])
         self.assertEqual(self.w.programs(self.w.resolve(P), parameters=True)["execute"], self.w.programs(self.w.resolve(T), parameters=True)["execute"])
 
     def test_the_same_place_is_the_same_workspace(self):

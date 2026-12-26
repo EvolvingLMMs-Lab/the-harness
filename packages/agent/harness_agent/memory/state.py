@@ -730,6 +730,10 @@ class Identity:
         raw = str(self.effective().get("agent.reasoning_effort") or "").strip()
         return raw or None
 
+    def wakes_at_once(self) -> int:
+        """How many external agents execute at once as the model of this identity (agent.wakes_at_once)."""
+        return int(self.effective().get("agent.wakes_at_once"))
+
     def model_options(self) -> dict[str, str]:
         """This identity's own default model options (agent.model_options)."""
         raw = self.effective().get("agent.model_options")

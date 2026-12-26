@@ -1,5 +1,5 @@
-"""One prompt to an external agent over ACP, for the model of a world: `complete_acp_with_tool`, in a session whose only tools are those that are
-given (`tool_bridge.HostToolServer`). The agent's own tools are off (`restricted`).
+"""One prompt to an external agent over ACP, for the model of a world: `complete_acp_with_tool`. The agent is as its user has it, with its own tools,
+settings, instructions and mode; what is given (`tool_bridge.HostToolServer`) is there besides.
 
 Standard library only.
 """
@@ -7,41 +7,33 @@ Standard library only.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
+import json
+import logging
+import os
 from queue import Empty, Queue
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 
-from .acp import AcpError
-from .acp_runtime import (
-    PEERS,
-    SharedAcpPeer,
-    SharedPeerPool,
-    apply_claude_model_env,
-    configure_session,
-    is_claude_agent,
-    merge_session_meta,
-)
-from .folders import HOME, folder_of_one
-from .restricted import check_own_tools, one_tool_launch
-from .tool_bridge import (
-    HostToolServer,
-    session_meta,
-)
+from .acp import CLOSE_SECONDS, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool
+from .acp_runtime import apply_claude_model_env, configure_session, is_claude_agent
+from .codex_config import is_codex_agent, parse_codex_config_env
+from .session import ANSWER_SECONDS
+from .tool_bridge import HostToolServer, session_meta
 
 
+LOG = logging.getLogger(__name__)
 # While a prompt goes on without the agent telling its cost, what it used is estimated this often.
 REPORT_SECONDS = 5.0
-
-
-# Never map non-owner (`authority == "other"`) or shared-room sessions into a vendor "plan"
-# workflow mode (e.g. Claude Code's plan mode) or permissive mode (`auto`/`full`/`yolo`).
-# Select the strictest non-plan asking/read-only mode advertised by the ACP adapter
-# (`read-only` on Codex ACP, `ask` where offered, `default` on AGY & Claude Code ACP).
-RESTRICTED_MODES = ("read-only", "readonly", "ask", "default")
+# Seconds for an agent to say that a prompt it was told to cancel is over. Then its process is ended.
+CANCEL_SECONDS = 8.0
+# Tokens of one result that the agent hands to its model whole. What a call returns is cut before it gets there, to
+# `tool_bridge.MAX_RESULT_CHARS`; no character is more tokens than this counts.
+RESULT_TOKENS = 480_000
 
 
 def _begin_execution(world_model: Any, chat: Any, agent: str, model: str | None) -> Any:
@@ -62,40 +54,65 @@ def _prompt_tokens(answer: dict | None) -> dict[str, int]:
             "output_tokens": int(usage.get("outputTokens") or 0)}
 
 
-class _BlankAcpCollector:
-    """Minimal fail-closed ACP handler for zero-context, zero-tool single-turn blank completion."""
+def _whole_results(agent: str, environment: dict[str, str] | None) -> dict[str, str] | None:
+    """The environment with which the agent hands to its model all that a call returns."""
+    environment = dict(os.environ if environment is None else environment)
+    if is_claude_agent(agent):
+        environment["MAX_MCP_OUTPUT_TOKENS"] = str(RESULT_TOKENS)
+    elif is_codex_agent(agent):
+        environment["CODEX_CONFIG"] = json.dumps(parse_codex_config_env(environment) | {"tool_output_token_limit": RESULT_TOKENS}, ensure_ascii=False)
+    return environment
 
-    def __init__(self, shared: SharedAcpPeer) -> None:
-        self._shared = shared
-        self._updates: Queue = Queue()
 
-    def on_acp_update(self, update: dict) -> None:
-        self._updates.put(update)
+def _text_of(tool: dict[str, Any]) -> str:
+    """What a tool call gave, as text."""
+    said = [str(inner.get("text") or "") for one in tool.get("content") or () if isinstance(one, dict) and one.get("type") == "content"
+            and isinstance(inner := one.get("content"), dict) and inner.get("type") == "text"]
+    raw = tool.get("rawOutput")
+    return "\n".join(said) or (raw if isinstance(raw, str) else "" if raw is None else json.dumps(raw, ensure_ascii=False))
 
-    def on_acp_permission(self, identifier, _params: dict) -> None:
-        # Fail-closed: blank maintenance never grants tool, file, or shell permissions.
+
+def _told(tool: dict[str, Any]) -> dict[str, Any]:
+    """What is known of a tool call of the agent, for whoever asked it: `id`, `title`, `kind`, the `paths` it is about, `input`, and of one that is over
+    the `output`, or in `failed` why it did not succeed."""
+    paths = [one.get("path") for one in (*(tool.get("locations") or ()), *(tool.get("content") or ())) if isinstance(one, dict)]
+    told = {"id": tool.get("toolCallId"), "title": str(tool.get("title") or tool.get("name") or tool.get("kind") or "tool"), "kind": str(tool.get("kind") or "other"),
+            "paths": list(dict.fromkeys(path for path in paths if isinstance(path, str) and path)), "input": tool.get("rawInput")}
+    if tool.get("status") == "completed":
+        return told | {"output": _text_of(tool)}
+    return told | ({"failed": _text_of(tool) or "it failed"} if tool.get("status") == "failed" else {})
+
+
+class _Handler:
+    """What the agent sends in its session goes into a queue; a permission it asks for is asked of `permit` in a thread of its own."""
+
+    def __init__(self, permit: Callable[..., str | None] | None) -> None:
+        self.updates: Queue = Queue()
+        self._permit = permit
+
+    def on_update(self, update: dict, tool: dict | None) -> None:
+        self.updates.put((update, tool))
+
+    def on_lost(self, _reason: str) -> None:
+        """The prompt, or what else was asked, ends with the reason."""
+
+    def on_permission(self, request: PermissionRequest) -> None:
+        once = request.of_kind("allow_once")
+        if once is not None and is_acp_host_bridge_tool(request.tool):
+            request.answer(once)  # whether a program may be called is for the world to say
+        else:
+            threading.Thread(target=self._ask, args=(request,), name="acp-permission", daemon=True).start()
+
+    def _ask(self, request: PermissionRequest) -> None:
         try:
-            self._shared.reply(identifier, result={"outcome": {"outcome": "cancelled"}})
-        except Exception:
-            pass
-
-    def on_acp_lost(self, problem: str) -> None:
-        self._updates.put({"_lost": str(problem or "connection lost")})
-
-
-# Seconds for an agent to say that a prompt it was told to cancel is over. Then its process is ended.
-CANCEL_SECONDS = 8.0
-
-
-class _OneToolCollector(_BlankAcpCollector):
-    """The handler of a session whose only tool needs no permission: whatever asks for one is told no, and the prompt goes on."""
-
-    def on_acp_permission(self, identifier, params: dict) -> None:
-        no = next((row.get("optionId") for row in params.get("options") or () if row.get("kind") == "reject_once"), None)
-        try:
-            self._shared.reply(identifier, result={"outcome": {"outcome": "selected", "optionId": no} if no else {"outcome": "cancelled"}})
-        except Exception:
-            pass
+            chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
+            if chosen is None:  # only this is not done: the agent goes on
+                chosen = request.of_kind("reject_once")
+        except Exception as error:
+            LOG.info("a permission is not given: %s", error)
+            chosen = None
+        with suppress(OSError, RuntimeError):
+            request.answer(chosen)
 
 
 def complete_acp_with_tool(
@@ -104,23 +121,31 @@ def complete_acp_with_tool(
     launch: Callable[[], tuple[list[str], dict[str, str] | None, str | None]],
     *,
     prompt: Sequence[str],
+    cwd: str | os.PathLike[str],
     world_model: Any,
     on_begin: Callable[[Any], Any],
     charge: Callable[[Any, dict], Any] | None = None,
-    peer_pool: SharedPeerPool | None = None,
+    on_tool: Callable[[dict[str, Any]], Any] | None = None,
+    permit: Callable[..., str | None] | None = None,
 ) -> str:
-    """One prompt in a session of its own to an agent whose only `tools` are these, which it uses while it executes. Gives what
+    """One prompt, in a process and a session of its own, to an agent that has `tools` besides its own and uses them while it executes. Gives what
     it says.
 
-    `chat` names it (`agent`, `model`, `reasoning_effort`; an AgentChoice). It is told `prompt`, a block of text each, and nothing
-    else of the product or its user. ValueError if its own tools cannot be turned off (`restricted.OWN_TOOLS`).
+    `chat` names it (`agent`, `model`, `reasoning_effort`; an AgentChoice). It works in the folder `cwd`, and is told `prompt`, a block of text each, and
+    nothing else of the product.
 
     It is one execution of the model of a world: SpendingLimit when that may not begin, or the quota runs out meanwhile,
     Preempted when it is stopped, each once the agent has said that it is over. `on_begin(execution)` is called before anything that
     takes long: only then `launch()` gives the command, the environment and the way to sign in, and the process starts.
-    `charge(chat, usage)` is given what it used, once, if the agent was asked. There is no limit of time."""
+    `charge(chat, usage)` is given what it used, once, if the agent was asked. There is no limit of time. When this returns or raises, the process
+    has ended with all that it started.
+
+    `on_tool(told)` is given each of its own tools that it says is over, as it says so (`_told`). `permit(told, options, seconds)` is asked, in a thread of
+    its own, when it asks for a permission: it gives the id of the option that is chosen, or None if nobody answered in so many seconds. That
+    one thing is then refused and the agent goes on. If it raises, or when the prompt is stopped, the agent is told that the request is cancelled.
+
+    An AcpError says in `limited` that a limit of the account is reached."""
     agent, model = str(chat.agent), chat.model if chat.model and chat.model != "default" else None
-    check_own_tools(agent)
     execution = _begin_execution(world_model, chat, agent, chat.model)
     used: dict[str, Any] = {"cost_usd": 0.0}
     asked = False
@@ -136,40 +161,30 @@ def complete_acp_with_tool(
     try:
         on_begin(execution)
         with ExitStack() as after:
-            folder = after.enter_context(folder_of_one())  # and so it is removed last, the sign-in in it first
-            (folder / "cwd").mkdir()
             go_on()
             argv, environment, auth_method = launch()
-            argv, environment = one_tool_launch(agent, argv, environment, folder / HOME)
-            environment = apply_claude_model_env(agent, environment, model)
-            pool = peer_pool if peer_pool is not None else PEERS
-            shared = pool.borrow(agent, argv, environment, auth_method, scope_key="one_tool")
-            keep = False
-            after.callback(lambda: pool.give_back(shared, keep=keep))
-            peer = shared.ensure_peer()
+            environment = apply_claude_model_env(agent, _whole_results(agent, environment), model)
+            handler = _Handler(permit)
+            connection = Connection(argv, cwd, handler, environment)
+            after.callback(connection.close, seconds=CLOSE_SECONDS)
+            connection.start(auth_method)
             go_on()
             server = HostToolServer(tools)
             after.callback(server.close)
-            meta = session_meta(agent, list(tools), restrict_builtin_tools=True)
-            if is_claude_agent(agent):
-                # The option of the Agent SDK for `--no-session-persistence`; its adapter hands it on.
-                meta = merge_session_meta(meta, {"claudeCode": {"options": {"persistSession": False}}})
-            opening = peer.request("session/new", {"cwd": str(folder / "cwd"), "mcpServers": [server.mcp_server_spec(timeout=0)], "_meta": meta})
+            opening = connection.open({"cwd": str(cwd), "mcpServers": [server.mcp_server_spec(timeout=0)],
+                                       "_meta": session_meta(agent, list(tools), kept=False)})
             while not opening.done():
                 go_on()
                 time.sleep(0.02)
             session = opening.result()
-            sid = str(session["sessionId"])
-            collector = _OneToolCollector(shared)
-            shared.register(sid, collector)
-            after.callback(shared.unregister, sid, close_remote=True)
-            configure_session(peer, sid, session, agent=agent, model=model,
+            connection.session_is(str(session["sessionId"]))
+            configure_session(connection.peer, connection.session_id, session, agent=agent, model=model,
                               effort=chat.reasoning_effort if chat.reasoning_effort != "default" else None,
-                              model_options=getattr(chat, "model_options", None), asking_modes=RESTRICTED_MODES)
+                              model_options=getattr(chat, "model_options", None))
             go_on()
-            answering = peer.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text} for text in prompt]})
+            answering = connection.prompt([{"type": "text", "text": text} for text in prompt])
             asked, used, reported, cancelled, chunks = True, {}, time.monotonic(), None, []
-            while not answering.done() or not collector._updates.empty():
+            while not answering.done() or not handler.updates.empty():
                 now = time.monotonic()
                 if report := now - reported >= REPORT_SECONDS:
                     reported = now
@@ -178,14 +193,16 @@ def complete_acp_with_tool(
                 except (SpendingLimit, Preempted):
                     if cancelled is None:
                         cancelled = now
-                        peer.notify("session/cancel", {"sessionId": sid})
+                        connection.cancel()
                     elif now - cancelled >= CANCEL_SECONDS:
-                        pool.release(shared, close=True)
+                        connection.close()  # at once: it answers nothing
                         raise
                 try:
-                    update = collector._updates.get(timeout=0.05)
+                    update, tool = handler.updates.get(timeout=0.05)
                 except Empty:
                     continue
+                if tool is not None and on_tool is not None and not is_acp_host_bridge_tool(tool):
+                    on_tool(_told(tool))
                 if update.get("sessionUpdate") == "agent_message_chunk":
                     chunks.append(str((update.get("content") or {}).get("text") or ""))
                 amount = update.get("cost") or {}
@@ -198,8 +215,6 @@ def complete_acp_with_tool(
                     asked, used = False, {"cost_usd": 0.0}
                 raise
             used.update(_prompt_tokens(answer))
-            # A process keeps nothing of a session that was closed. Codex writes it to its home, which is only for this one.
-            keep = is_claude_agent(agent) and (shared.capabilities.get("sessionCapabilities") or {}).get("close") is not None
             go_on()
             if answer.get("stopReason") == "cancelled":
                 raise RuntimeError(f"{agent} cancelled the prompt itself")

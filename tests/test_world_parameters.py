@@ -15,6 +15,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent import host
 from harness_agent.app import AGENT, COMPONENTS
+from harness_agent.app.terminal import OF_A_WAKE
 from harness_agent.world import WorldError
 from harness_agent.world.backends import said_to_take, takes
 from harness_agent.world.programs import allows
@@ -77,11 +78,12 @@ class AppTests(AppCase):
         super().setUp()
         self.world_clock.now = NOW
         with self.w._changing():
-            self.w._change(self.w.resolve(f"/{AGENT}"), {"programs": {"call": CALL}})
+            self.w._change(self.w.resolve(f"/{AGENT}"), {"programs": {"call": CALL, "wake": CALL}})
         self.w.begin()
 
     def ask(self, path, program, given):
-        return execute(self.w, self.w.resolve(f"/{AGENT}"), "call", {"path": path, "program": program, "with": given})
+        by = "wake" if program in OF_A_WAKE else "call"  # these are called only by the program of the Agent that is a wake
+        return execute(self.w, self.w.resolve(f"/{AGENT}"), by, {"path": path, "program": program, "with": given})
 
     def for_others(self, obj):
         """What the programs of an object take that the Agent may call."""
@@ -121,6 +123,9 @@ class AppTests(AppCase):
             ("allowed",),
             ("/App/terminal", "execute", {"command": "ls"}, {"command": "ls", "seconds": 3}),
             ("/App/terminal", "read", {}, {"number": 1}, {"before": 2, "limit": 1}, {"request": 1}),
+            ("/App/terminal", "model_did", {"command": "ls", "kind": "execute", "paths": [], "output": "a"}),
+            ("/App/terminal", "model_asks", {"command": "ls", "kind": "execute", "paths": [], "options": []}),
+            ("/App/terminal", "model_asks_no_more", {"state": "cancelled"}, {"state": "cancelled", "request": 3}),
             ("/App/group_chat", "join", {"group": GROUP}),
             ("joined",),
             ("/App/group_chat", "send", {"group": GROUP, "content": text}),

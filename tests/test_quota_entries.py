@@ -26,7 +26,6 @@ from harness_agent.memory import state
 from harness_agent.runtime.life import Life
 from harness_agent.world import Model, open_model
 from harness_external_agents.acp import AcpSession
-from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.agents import ExternalAgent
 from quota_helper import use_up
 
@@ -205,8 +204,6 @@ class AcpTests(Entries):
         super().setUp()
         self.agent, self.log = self.root / "agent.py", self.root / "prompts.jsonl"
         self.agent.write_text(AGENT, encoding="utf-8")
-        self.pool = SharedPeerPool()
-        self.addCleanup(self.pool.close_all)
         self.model = Model(self.root / "world", clock=time.time)
         self.argv = [sys.executable, "-X", "utf8", "-u", str(self.agent), str(self.log)]
 

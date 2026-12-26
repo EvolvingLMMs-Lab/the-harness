@@ -41,7 +41,7 @@ from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
 from harness_agent.runtime.life_showcase import LifeShowcase
 from harness_agent.runtime.life_tasks import LifeTasks
 from harness_agent.runtime.life_terminal import LifeTerminal
-from harness_agent.runtime.life_world import NO_MODEL, UNFIT_MODEL, _LifeWorldMixin
+from harness_agent.runtime.life_world import NO_MODEL, _LifeWorldMixin
 from harness_agent.runtime.world_exchange import Exchange
 from harness_agent.world.model import open_model
 
@@ -153,7 +153,7 @@ class Life(_LifeWorldMixin):
     """One identity's life (see the module).
 
     `model(name, effort=, model_options=)` gives the model of an entry of the model list, None for the default one. `model_state(name)` says
-    why it cannot execute in a world, `NO_MODEL` or `UNFIT_MODEL`, and "" if it can. `ask` is asked in place of the model that is configured
+    why it cannot execute in a world, `NO_MODEL`, and "" if it can. `ask` is asked in place of the model that is configured
     (`harness_agent.agent.wake.Ask`)."""
 
     def __init__(self, identity: Identity, *, model: Callable[..., Any] | None = None, model_state: Callable[[str | None], str] | None = None,
@@ -317,6 +317,7 @@ class Life(_LifeWorldMixin):
     def model_changed(self) -> None:
         """Another model may be configured: the world is looked at, and the frontends."""
         self.problem = None
+        self._limited = None
         self._rearm_loop()
         self.chats.notify()
 
@@ -332,10 +333,10 @@ class Life(_LifeWorldMixin):
         return self._executions is not None and bool(self._executions.wakes)
 
     def state(self) -> str:
-        """In one word how it is: `why_stopped`, "out of quota", "not open", or "running"."""
+        """In one word how it is: `why_stopped`, "out of quota", "plan limit", "not open", or "running"."""
         if self.world is None:
             return "not open"
-        return self.why_stopped() or ("running" if self.world_model.remaining().left else "out of quota")
+        return self.why_stopped() or ("out of quota" if not self.world_model.remaining().left else "plan limit" if self.limited_until() else "running")
 
     def status(self) -> dict[str, Any]:
         budget_ok = self.identity.budget_available()
@@ -458,6 +459,9 @@ class Life(_LifeWorldMixin):
     def _look(self) -> None:
         try:
             self._world_look()
+            if self.problem is not None and self.limited_until() is None and "until" in self.problem:
+                self.problem = None  # the limit is over, whatever comes next is a new try
+                self.chats.notify()
             if not self._world_stopped:
                 if self.commons_space is not None:
                     self.commons_space.poll_feeds_if_due(self.clock())
@@ -488,7 +492,7 @@ class Life(_LifeWorldMixin):
 
     def _next_due(self) -> float | None:
         now = self.clock()
-        found = [self._next_world_due(now)]
+        found = [self._next_world_due(now), self.limited_until()]
         if not self._world_stopped:
             found += [due for due in self.feeds.next_due() if due > now]
             for feed in [] if self.commons_space is None else self.commons_space.feeds.list():
@@ -562,7 +566,7 @@ class Service:
         return life if life is not None and life.alive else None
 
     def make(self, identity) -> Life:
-        from harness.sdk import chat_model as named, first as provided
+        from harness.sdk import chat_model as named
         from harness_agent.cli import model_config, model_ready
 
         models = {}
@@ -581,11 +585,7 @@ class Service:
             name = name or identity.model_entry()
             if not model_ready(name):
                 return NO_MODEL
-            config = model_config(name)
-            if config.get("backend") != "acp":
-                return ""
-            has_only_ours = provided("has_only_given_tools")
-            return "" if has_only_ours is not None and has_only_ours(config.get("agent")) else UNFIT_MODEL
+            return ""
 
         life = Life(identity, model=chat_model, model_state=model_state, commons_space=self.get_commons())
         self.exchange.connect(life)

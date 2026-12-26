@@ -147,17 +147,19 @@ def _clock(now: dict[str, Any]) -> float:
 def action_after(world: World, wake: Wake, last: Node, records: Records, condition: list[dict[str, Any]]) -> dict[str, Any]:
     """What a node does that grows from a wake.
 
+    What the model did by tools of its own, as an external agent does, counts as calls do: whether it changed something, only read, or failed.
+
     CHOICE, REPLACEABLE: it does nothing if the model gave nothing at all, neither a call nor text, and ended the wake itself; but not if the model
     changed an object in one of the wakes that are recorded for the situations the node covers. If the model called something and nothing changed,
     or gave text that is no call, which reached no object, this one wake does not show that there is nothing to do. The node wakes the model
     again, and if that goes on to come to nothing its thresholds rise until it is not triggered any more. When the last node is triggered for such
     a situation then, and nothing changes once more, the records show it, and the node that grows does nothing; but not if one of them is of a wake
     that was in vain. If one takes this for nothing to do at once, no wake would ever show that it was wrong; the other way round one does."""
-    let_be = wake.ended == DONE and not wake.changed and not any("failed" in call for call in wake.calls)
+    let_be = wake.ended == DONE and not wake.changed and not any("failed" in one for one in wake.made)
     if not let_be:
         return last.action
     points = records.covered(condition)
-    rests = _nothing_to_do(world, points, last.path) if wake.calls or wake.said else not any(one.acted for point in points for one in point.by.values())
+    rests = _nothing_to_do(world, points, last.path) if wake.made or wake.said else not any(one.acted for point in points for one in point.by.values())
     return {"kind": nodes.NOTHING} if rests else last.action
 
 

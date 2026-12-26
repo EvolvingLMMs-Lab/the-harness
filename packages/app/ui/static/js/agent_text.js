@@ -48,6 +48,7 @@ const argumentText = (value) => (typeof value === 'string' ? value : JSON.string
 // A call in one line: the object, the program and what it is given.
 export function callText(call) {
     if (!call || typeof call !== 'object') return String(call ?? '')
+    if (call.own_tool) return [tt('自带工具', 'Own tool'), call.title, ...(call.paths || []).filter((path) => !String(call.title).includes(path))].join(' · ')
     const given = Object.entries(call.arguments || {}).map(([name, value]) => `${name}: ${argumentText(value)}`).join(', ')
     return `${call.path} ${call.program}${given ? `(${given})` : ''}`
 }

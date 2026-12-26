@@ -14,6 +14,11 @@ in its own content, `commands`: the `number` of the command, counted from 1, the
 characters were left out of the middle of the output, and the `reason` why it was not executed to its end. Of those that are over
 only as many are there as make `KEPT_COMMANDS` with the others. One that is not over stays, however many there are.
 
+A model that executes in the world as an external agent has tools of its own. What it did with these outside the world, or is not known what it was, is written
+down here among the `commands` by the program `NOTE`: with `by`, `BY_MODEL`, as no command that the Terminal had executed, with the `kind` and the `paths` that the
+agent gave, and without an exit code. No event is sent for it and nobody is told. It is written in the workspace of a folder if it was about what is there. Only
+a wake of the Agent calls that program, and no model.
+
 The files of the work directory are themselves objects of the top level. A command that reads or writes one does at that
 moment what the programs of that object do, by way of the file system, and a file it makes is an object as soon as it is
 there. What is in the folder of a workspace is not in the world.
@@ -43,10 +48,12 @@ import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
-from harness_agent.app.consent import AGENT, PERMIT, RENEWED, answer, closed, consented, for_the_agent, permitting, renew, requested, requesting
+from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, RENEWED, answer, ask_no_more, asking, by_a_wake, closed, consented, for_the_agent, permitting,
+                                       renew, requested, requesting)
 from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
+PATH = f"/App/{NAME}"
 EXECUTE = "execute"
 ENDED = "ended"
 FAILED = "failed"
@@ -54,6 +61,9 @@ CONNECT = "connect"
 DISCONNECT = "disconnect"
 INSTRUCTIONS = "instructions"
 KEPT = "kept"
+NOTE = "model_did"  # the program that writes down what a model did by itself
+BY_MODEL = "the model itself"
+OF_A_WAKE = (NOTE, ASK, ASK_NO_MORE)  # programs that are called for a wake, and that its model does not ask for
 
 # The state of a command, besides `ENDED` and `FAILED`.
 STARTED = "started"
@@ -99,13 +109,13 @@ def workspace_name(place: Any) -> str:
 
 def _terminal(app: str) -> dict[str, Any]:
     return requested({"last": 0, "commands": []} | having(
-        execute=(native("terminal.execute"), closed(app)), read=(native("terminal.read"), ANYONE),
+        execute=(native("terminal.execute"), closed(app)), **{NOTE: (native(f"terminal.{NOTE}"), ANYONE)}, read=(native("terminal.read"), ANYONE),
         receive=(native("terminal.receive"), only(app))), NAME, app)
 
 
 def _workspace(fields: dict[str, Any], terminal: str, agent: str, consenting: list[dict[str, str]]) -> dict[str, Any]:
     return consented(requested(having(
-        execute=(native("terminal.workspace.execute"), for_the_agent(terminal, agent)), read=(native("terminal.workspace.read"), ANYONE),
+        execute=(native("terminal.workspace.execute"), for_the_agent(terminal, agent)), **{NOTE: (native(f"{WORKSPACE}.{NOTE}"), ANYONE)}, read=(native("terminal.workspace.read"), ANYONE),
         describe=(native("terminal.workspace.describe"), ANYONE), receive=(native("terminal.workspace.receive"), only(terminal))),
         WORKSPACE, terminal), WORKSPACE, terminal, consenting) | fields
 
@@ -120,14 +130,28 @@ def _execute(me: Any, arguments: dict[str, Any]) -> int:
     own = me.content()
     if own.get("state") == DISCONNECTED:
         raise ValueError(f"the workspace {me.path()!r} is disconnected")
-    number, commands = own["last"] + 1, own["commands"]
-    over = [one["number"] for one in commands if one["state"] != STARTED][:max(0, len(commands) + 1 - KEPT_COMMANDS)]
-    commands = [one for one in commands if one["number"] not in over]
-    started = {"number": number, "command": command, "seconds": seconds, "time": me.time(), "state": STARTED}
-    me.change(own | {"last": number, "commands": [*commands, started]})
+    number = _written(me, own, {"command": command, "seconds": seconds, "state": STARTED})
     where = {"place": own["place"]} if "place" in own else {}
     me.send(exchanged(NAME, EXECUTE, content={"number": number, "command": command, "seconds": seconds} | where, object=me.path()))
     return number
+
+
+def _written(me: Any, own: dict[str, Any], command: dict[str, Any]) -> int:
+    """Write down one more command. Gives its number."""
+    number, commands = own["last"] + 1, own["commands"]
+    over = [one["number"] for one in commands if one["state"] != STARTED][:max(0, len(commands) + 1 - KEPT_COMMANDS)]
+    me.change(own | {"last": number, "commands": [*(one for one in commands if one["number"] not in over), {"number": number, "time": me.time()} | command]})
+    return number
+
+
+@takes({"command": "what a model did by a tool of its own. A wake itself calls this, and its model cannot", "kind": "of tool", "paths": "a list of those it was about",
+        "output": "what that gave, as text"})
+def _note(me: Any, arguments: dict[str, Any]) -> int:
+    """The program `NOTE`: the `command`, or what the agent calls what it did, with the `kind`, the `paths` and the `output`."""
+    by_a_wake(me)
+    output, left_out = _shortened(arguments["output"])
+    return _written(me, me.content(), {"command": arguments["command"][:COMMAND], "state": ENDED, "by": BY_MODEL, "kind": arguments["kind"], "paths": arguments["paths"],
+                                       "exit_code": None, "output": output, "left_out": left_out, "reason": None})
 
 
 def _asked(arguments: dict[str, Any]) -> tuple[str, float]:
@@ -151,6 +175,7 @@ def where_of(own: dict[str, Any]) -> dict[str, Any]:
 
 
 _request = requesting("execute", _execute, _asked, where_of)
+_ask = asking(where_of)
 
 COMMANDS = {
     "number": "of one command, to read all of it with its output; without it the last commands are listed",
@@ -300,7 +325,7 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
         return _became(me, kind, content)
     if kind == RENEWED:
         renew(me, _workspace({}, me.id(".."), me.id(AGENT), [own["creator"]]), OPEN_THERE)
-        me.change(me.content() | {"here": content["here"]})
+        me.change({"here": content["here"]} | me.content())
         return None
     if kind == INSTRUCTIONS:
         me.change(own | _instructions(content["text"], now))
@@ -358,11 +383,17 @@ TERMINAL = Component(NAME, _terminal, "receive", {
     "terminal.execute": _execute,
     "terminal.request": _request,
     "terminal.consent": answer,
+    f"terminal.{NOTE}": _note,
+    f"terminal.{ASK}": _ask,
+    f"terminal.{ASK_NO_MORE}": ask_no_more,
     "terminal.read": _read,
     "terminal.receive": _receive,
     "terminal.workspace.execute": _execute,
     "terminal.workspace.request": _request,
     "terminal.workspace.consent": answer,
+    f"{WORKSPACE}.{NOTE}": _note,
+    f"{WORKSPACE}.{ASK}": _ask,
+    f"{WORKSPACE}.{ASK_NO_MORE}": ask_no_more,
     f"{WORKSPACE}.{PERMIT}": permitting(OPEN_THERE),
     "terminal.workspace.read": _read_workspace,
     "terminal.workspace.describe": _describe,

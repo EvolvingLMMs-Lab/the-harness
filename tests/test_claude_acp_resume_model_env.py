@@ -26,7 +26,6 @@ for _p in (
 from harness_external_agents import host as ext_host
 from harness_external_agents.acp import AcpSession
 from harness_external_agents.acp_runtime import (
-    SharedPeerPool,
     apply_claude_model_env,
     claude_launch_model,
     is_claude_agent,
@@ -51,8 +50,6 @@ class TestClaudeAcpResumeModelEnv(unittest.TestCase):
         )
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
-        self.pool = SharedPeerPool()
-        self.addCleanup(self.pool.close_all)
         self.addCleanup(self._tmp.cleanup)
 
     def test_01_ssot_helpers_pin_only_explicit_non_default_claude_models(self):

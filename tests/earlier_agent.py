@@ -15,7 +15,7 @@ from harness_agent.world import EXTERNAL_EVENT, open_world
 
 def without_consent(content):
     """The content of an object of the App as versions had it before participants decided who may call its programs."""
-    new = (PERMIT, REQUEST, CONSENT)
+    new = (PERMIT, REQUEST, CONSENT, *terminal.OF_A_WAKE)
     fields = {name: value for name, value in content.items() if name not in (CONSENTING, "requests", "last_request", "here")}
     return fields | {name: {program: value for program, value in content[name].items() if program not in new} for name in ("programs", "permissions")}
 

@@ -3,6 +3,7 @@
 from concurrent.futures import Future
 from contextlib import suppress
 from base64 import b64encode
+from datetime import datetime, timezone
 import itertools
 import json
 import mimetypes
@@ -16,7 +17,7 @@ import secrets
 
 from harness.sdk import ProcessTree, SpendingLimit, approval, chat_model, file_lock, home, noninteractive_environment, read_records
 
-from .session import Session
+from .session import ANSWER_SECONDS, Session
 from .scope import ProjectGrant
 from .tool_bridge import HostToolServer, session_meta
 
@@ -24,8 +25,15 @@ from .tool_bridge import HostToolServer, session_meta
 MAX_FRAME = 16 * 1024 * 1024
 
 
-# The error code with which an agent says its user is not signed in to it yet.
+# The error codes with which an agent says that its user is not signed in to it yet, and that a limit of the account is reached. The second
+# has in its data, if the agent knows it, `resetsAt`: when that is over (agentclientprotocol.com/rfds/quotas-and-limits).
 AUTH_REQUIRED = -32000
+QUOTA_EXCEEDED = -32003
+CLOSE_SECONDS = 2.0  # for an agent to say that a session is closed, before its process ends
+
+
+# What an agent is told that asks its user although nobody is there. What it makes of an answer it gives its model as the word of a person.
+NOBODY_ASKED = {"code": -32601, "message": "Not supported: this question has reached no participant"}
 
 
 def client_capabilities(*, questions: bool = True) -> dict:
@@ -125,13 +133,24 @@ def format_acp_notice(update: dict) -> dict:
 class AcpError(RuntimeError):
     """A request the agent answered with an error: its `code` and what it said. With
     AUTH_REQUIRED the agent wants its user signed in first (host.agent_sign_in does that
-    through the ways the agent itself offers)."""
+    through the ways the agent itself offers). `limited` is whether a limit of the account is reached, and
+    `limited_until` when that is over, in seconds since the epoch, None if the agent does not say."""
 
-    def __init__(self, code, said=""):
+    def __init__(self, code, said="", data=None):
         self.code, self.said = code, " ".join(str(said or "").split())[:300]
+        self.limited = code == QUOTA_EXCEEDED
+        self.limited_until = _time_of(data.get("resetsAt")) if self.limited and isinstance(data, dict) else None
         text = f"ACP request failed ({code})" + (f": {self.said}" if self.said else "")
         super().__init__(text + (". The agent wants its user signed in first (authentication required)."
                                  if code == AUTH_REQUIRED else "."))
+
+
+def _time_of(written) -> float | None:
+    try:
+        time_of = datetime.fromisoformat(str(written).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (time_of if time_of.tzinfo else time_of.replace(tzinfo=timezone.utc)).timestamp()
 
 
 class Peer:
@@ -207,7 +226,7 @@ class Peer:
                     if result is not None:
                         if "error" in message:
                             error = message["error"] or {}
-                            result.set_exception(AcpError(error.get("code"), error.get("message")))
+                            result.set_exception(AcpError(error.get("code"), error.get("message"), error.get("data")))
                         else:
                             result.set_result(message.get("result") or {})
         except (ValueError, TypeError, OSError, RuntimeError) as error:
@@ -247,13 +266,160 @@ class Peer:
                 self.process.wait(5)
 
 
+class PermissionRequest:
+    """What an agent asks of the client: a `tool` call, all that is known of it, with the `options` it gives, each `{"optionId", "name", "kind"}`.
+    It is answered once."""
+
+    def __init__(self, connection, identifier, tool, options):
+        self.connection, self.identifier, self.tool, self.options = connection, identifier, tool, options
+
+    def of_kind(self, kind) -> str | None:
+        """The first option of a kind (`allow_once`, `allow_always`, `reject_once`, `reject_always`)."""
+        return next((row["optionId"] for row in self.options if row["kind"] == kind), None)
+
+    def answer(self, option) -> bool:
+        """`option`: the id of the one that is chosen, None to say that the request is cancelled. False if it was answered before."""
+        return self.connection._answered(self, {"outcome": "cancelled"} if option is None else {"outcome": "selected", "optionId": option})
+
+
+class Connection:
+    """One process of an agent that speaks ACP, with one session: that of a task and that of a wake go through here alike. It is started and the
+    session opened, what the agent sends reaches the `handler`, and when it is closed the process has ended, with all that it started.
+
+    The handler has `on_update(update, tool)`, `tool` being all that is known of the tool call if the update is of one that is over now;
+    `on_permission(request)` with a `PermissionRequest`, to be answered then or later from any thread; and `on_lost(reason)`. It can have
+    `on_question(identifier, params)` and `on_question_withdrawn(identifier)`; without, the agent is told from the start that nobody answers one.
+    Each is called with `lock` held, in the thread that reads what the agent sends, so none waits for anything."""
+
+    def __init__(self, argv, cwd, handler, environment=None, *, lock=None):
+        self.cwd, self.handler, self.lock = str(cwd), handler, lock or threading.RLock()
+        self.questions = hasattr(handler, "on_question")
+        self.capabilities, self.auth_methods = {}, []
+        self.session_id = None
+        self._early = {}  # what came of a session before its id was known here
+        self._tools = {}  # what is known of the tool calls that are not over, by their ids
+        self._over = set()  # the ids of the others
+        self._asked = {}  # the permission requests that wait for an answer, by the ids of the messages
+        self._seen = set()  # the ids of all that there were
+        self._cancelling = False
+        self.peer = Peer(argv, self.cwd, self._receive, handler.on_lost, environment)
+
+    def start(self, auth_method=None, *, seconds=30):
+        """Begin to speak with it: its capabilities are known then, and it is signed in the way that is configured."""
+        self.peer.start()
+        answer = self.peer.request("initialize", {"protocolVersion": 1, "clientCapabilities": client_capabilities(questions=self.questions),
+                                                "clientInfo": {"name": "the-harness", "version": "1"}}).result(seconds)
+        if answer.get("protocolVersion") != 1:
+            raise ValueError("the agent did not negotiate ACP v1")
+        self.capabilities, self.auth_methods = answer.get("agentCapabilities") or {}, answer.get("authMethods") or []
+        if auth_method:
+            if auth_method not in {row.get("id") for row in self.auth_methods}:
+                raise ValueError("the configured ACP authentication method was not advertised")
+            self.peer.request("authenticate", {"methodId": auth_method}).result(30)
+
+    def open(self, params, *, method="session/new"):
+        """Ask for a session. Gives the `Future` of the answer; `session_is` has to be called with the id."""
+        return self.peer.request(method, params)
+
+    def session_is(self, session_id):
+        with self.lock:
+            self.session_id = session_id
+            early, self._early = self._early.pop(session_id, ()), {}
+            for update in early:
+                self._update(update)
+
+    def prompt(self, blocks):
+        """Gives the `Future` of its end."""
+        with self.lock:
+            self._cancelling = False
+        return self.peer.request("session/prompt", {"sessionId": self.session_id, "prompt": blocks})
+
+    def cancel(self):
+        """The prompt is to end. What waits for a permission, and what still asks for one, is told that it is cancelled."""
+        with self.lock:
+            self._cancelling = True
+            waiting = list(self._asked.values())
+        for request in waiting:
+            with suppress(OSError, RuntimeError):
+                request.answer(None)
+        self.peer.notify("session/cancel", {"sessionId": self.session_id})
+
+    def close(self, *, seconds=0):
+        """End the process with all that it started. With `seconds` the session is closed before, for which it has so long."""
+        if seconds and self.session_id and not self.peer.closed and (self.capabilities.get("sessionCapabilities") or {}).get("close") is not None:
+            with suppress(OSError, RuntimeError, TimeoutError):  # also what the agent answers with an error
+                self.peer.request("session/close", {"sessionId": self.session_id}).result(seconds)
+        self.peer.close()
+
+    def _receive(self, message):
+        method, params, identifier = message["method"], message.get("params") or {}, message.get("id")
+        with self.lock:
+            session = params.get("sessionId")
+            if method == "session/update" and identifier is None:
+                if session == self.session_id:
+                    self._update(params.get("update") or {})
+                elif self.session_id is None and isinstance(session, str) and session:
+                    early = self._early.setdefault(session, [])
+                    if len(early) < 64:
+                        early.append(params.get("update") or {})
+            elif method == "session/request_permission" and identifier is not None:
+                self._permission(identifier, session, params)
+            elif method == "elicitation/create" and identifier is not None:
+                if self.questions:
+                    self.handler.on_question(identifier, params)
+                else:
+                    self.peer.reply(identifier, error=NOBODY_ASKED)
+            elif method == "$/cancel_request":
+                if self.questions:
+                    self.handler.on_question_withdrawn(params.get("requestId"))
+            elif identifier is not None:
+                self.peer.reply(identifier, error={"code": -32601, "message": "Unsupported client method"})
+
+    def _update(self, update):
+        tool = None
+        if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            known, over = self._known(update), update.get("status") in ("completed", "failed")
+            identifier = update.get("toolCallId")
+            if over and identifier not in self._over:
+                self._over.add(identifier)
+                tool = known
+                self._tools.pop(identifier, None)
+        self.handler.on_update(update, tool)
+
+    def _known(self, given):
+        """What is known of a tool call with what is given now: an update has only what is new."""
+        identifier = given.get("toolCallId")
+        known = self._tools.get(identifier, {}) | {name: value for name, value in given.items() if value is not None and name != "sessionUpdate"}
+        if identifier not in self._over:
+            self._tools[identifier] = known
+        return known
+
+    def _permission(self, identifier, session, params):
+        if type(identifier) not in (int, str) or identifier in self._seen:
+            return
+        self._seen.add(identifier)
+        options = [row for row in params.get("options") or () if isinstance(row, dict) and isinstance(row.get("optionId"), str)]
+        options = [{"optionId": row["optionId"], "name": str(row.get("name") or row["optionId"]), "kind": str(row.get("kind") or "")} for row in options]
+        request = self._asked[identifier] = PermissionRequest(self, identifier, self._known(params.get("toolCall") or {}), options)
+        if session != self.session_id or self._cancelling or not options:
+            request.answer(None)
+        else:
+            self.handler.on_permission(request)
+
+    def _answered(self, request, outcome):
+        with self.lock:
+            if self._asked.pop(request.identifier, None) is None:
+                return False
+            self.peer.reply(request.identifier, result={"outcome": outcome})
+            return True
+
+
 class AcpSession(Session):
     def __init__(self, directory, adapter, cwd, argv, model=None, effort=None, environment=None, *, restore=None):
         super().__init__(directory, adapter, cwd, model, effort, append=restore is not None)
         self.argv, self.environment = argv, environment
-        self.peer = None
+        self.connection = None
         self.external_id = None
-        self.negotiated = {}
         self.options = []
         self.modes = []
         self.commands = []
@@ -261,7 +427,6 @@ class AcpSession(Session):
         self.stopping = False
         self.next_prompt = None
         self.reply_chunks = []
-        self._pending_updates = {}
         self.tools = {}
         self.cancel_timer = None
         self.restore = restore
@@ -271,7 +436,6 @@ class AcpSession(Session):
         self.grant = None
         self.question = None
         self.auth_method = None
-        self.permission_ids = set()
         self.action_guard = None
         # Where it works when that is no folder: the workspace's tools ({namespace: {name: function}}),
         # the line that says so (told with its first message) and what gives the workspace back.
@@ -298,28 +462,18 @@ class AcpSession(Session):
         with self.lock:
             if self.ended:
                 return
-            self.peer = Peer(self.argv, self.cwd, self.receive, self.disconnected, self.environment)
-            self.peer.start()
-        answer = self.peer.request("initialize", {"protocolVersion": 1,
-                                                "clientCapabilities": client_capabilities(),
-                                                "clientInfo": {"name": "the-harness", "version": "1"}}).result(20)
-        if answer.get("protocolVersion") != 1:
-            raise ValueError("the agent did not negotiate ACP v1")
-        self.negotiated = answer.get("agentCapabilities") or {}
-        methods = answer.get("authMethods") or []
-        if methods:
+            connection = self.connection = Connection(self.argv, self.cwd, self, self.environment, lock=self.lock)
+        connection.start(self.auth_method, seconds=20)
+        negotiated = connection.capabilities
+        if connection.auth_methods:
             self.trace.emit("external_auth_methods", methods=[{"id": row.get("id"), "name": row.get("name")}
-                                                              for row in methods])
-        if self.auth_method:
-            if self.auth_method not in {row.get("id") for row in methods}:
-                raise ValueError("the configured ACP authentication method was not advertised")
-            self.peer.request("authenticate", {"methodId": self.auth_method}).result(30)
-        lifecycle = self.negotiated.get("sessionCapabilities") or {}
+                                                              for row in connection.auth_methods])
+        lifecycle = negotiated.get("sessionCapabilities") or {}
         with self.lock:
             if self.ended:
                 return
             if self.mcp_tools:
-                if not (self.negotiated.get("mcpCapabilities") or {}).get("http"):
+                if not (negotiated.get("mcpCapabilities") or {}).get("http"):
                     raise ValueError("the selected ACP agent did not advertise HTTP MCP")
                 self.grant = ProjectGrant(self, self.mcp_tools)
                 self.session_metadata["mcp_tools"] = list(self.mcp_tools)
@@ -335,15 +489,16 @@ class AcpSession(Session):
             with self.lock:
                 self.external_id = identifier
                 self.replay = []
+                connection.session_is(identifier)
             if lifecycle.get("resume"):
                 method = "session/resume"
-            elif self.negotiated.get("loadSession"):
+            elif negotiated.get("loadSession"):
                 method = "session/load"
             else:
                 raise ValueError("this ACP agent did not advertise original session recovery")
-            session = self.peer.request(method, {**params, "sessionId": identifier}).result(45)
+            session = connection.open({**params, "sessionId": identifier}, method=method).result(45)
         else:
-            session = self.peer.request("session/new", params).result(30)
+            session = connection.open(params).result(30)
             identifier = session["sessionId"]
             self._claim(identifier)
         with self.lock:
@@ -351,9 +506,8 @@ class AcpSession(Session):
                 return
             self.external_id = identifier
             self.session_metadata["external_id"] = self.external_id
-            for pending in self._pending_updates.pop(identifier, ()):
-                self.update(pending)
-            self._pending_updates.clear()
+            if not self.restore:
+                connection.session_is(identifier)
             if self.replay is not None:
                 self._merge_replay()
                 self.replay = None
@@ -361,7 +515,7 @@ class AcpSession(Session):
             self.options = session.get("configOptions") or []
             self.modes = (session.get("modes") or {}).get("availableModes") or []
             self.controls.update(send=True, steer=True, cancel_turn=True,
-                                 load=bool(self.negotiated.get("loadSession")), resume=bool(lifecycle.get("resume")),
+                                 load=bool(negotiated.get("loadSession")), resume=bool(lifecycle.get("resume")),
                                  discover=bool(lifecycle.get("list")), attachments=True)
         if any(self.config.main.values()) or self.model_options:
             self.set_model(**self.config.main, model_options=self.model_options)
@@ -441,7 +595,7 @@ class AcpSession(Session):
                 raise ValueError("ACP attachments must be files")
             media = mimetypes.guess_type(path.name)[0]
             media_kind = media.split("/", 1)[0] if media else None
-            supported = self.negotiated.get("promptCapabilities") or {}
+            supported = self.connection.capabilities.get("promptCapabilities") or {}
             if media_kind in ("image", "audio") and supported.get(media_kind):
                 if path.stat().st_size > 4 * 1024 * 1024:
                     raise ValueError("inline ACP attachments are limited to 4 MiB")
@@ -475,7 +629,7 @@ class AcpSession(Session):
             self.began, self.cost_began = time.monotonic(), self.cost
         self.begin(text)
         self.reply_chunks.clear()
-        self.active = self.peer.request("session/prompt", {"sessionId": self.external_id, "prompt": prompt})
+        self.active = self.connection.prompt(prompt)
         threading.Thread(target=self._finish_turn, args=(self.active,), name="acp-turn", daemon=True).start()
 
     def _choice(self):
@@ -519,7 +673,7 @@ class AcpSession(Session):
         self.stopping = True
         self.state("RUNNING", "cancelling")
         self.cancel_permissions()
-        self.peer.notify("session/cancel", {"sessionId": self.external_id})
+        self.connection.cancel()
         self.cancel_timer = threading.Timer(15, self._cancel_timeout, args=(self.active,))
         self.cancel_timer.daemon = True
         self.cancel_timer.start()
@@ -561,7 +715,7 @@ class AcpSession(Session):
             self._report(finished=True)
             self.fail(error)
 
-    def disconnected(self, reason):
+    def on_lost(self, reason):
         self._report(finished=True)
         with self.lock:
             if not self.ended:
@@ -570,8 +724,8 @@ class AcpSession(Session):
         self.stop_transport()
 
     def close_transport(self):
-        if self.peer:
-            self.peer.close()
+        if self.connection:
+            self.connection.close()
         if self.tool_server is not None:
             self.tool_server.close()
         if self.release_tools is not None:
@@ -584,48 +738,21 @@ class AcpSession(Session):
                 self.lease.__exit__(None, None, None)
                 self.lease = None
 
-    def receive(self, message):
-        method, params = message["method"], message.get("params") or {}
-        identifier = message.get("id")
-        with self.lock:
-            if method == "session/update" and identifier is None:
-                if not self.ended:
-                    sid = params.get("sessionId")
-                    if sid == self.external_id:
-                        self.update(params.get("update") or {})
-                    elif self.external_id is None and isinstance(sid, str) and sid:
-                        buf = self._pending_updates.setdefault(sid, [])
-                        if len(buf) < 64:
-                            buf.append(params.get("update") or {})
-            elif method == "session/request_permission" and identifier is not None:
-                self._permission(identifier, params)
-            elif method == "elicitation/create" and identifier is not None:
-                self._elicit(identifier, params)
-            elif method == "$/cancel_request":
-                target = params.get("requestId")
-                if self.question and self.question["peer_id"] == target:
-                    self._dismiss_question("cancel")
-            elif identifier is not None:
-                self.peer.reply(identifier, error={"code": -32601, "message": "Unsupported client method"})
+    def on_update(self, update, _tool):
+        if not self.ended:
+            self.update(update)
 
-    def _permission(self, identifier, params):
-        def reply(choice):
-            outcome = {"outcome": "cancelled"} if choice is None else {"outcome": "selected", "optionId": choice}
-            self.peer.reply(identifier, result={"outcome": outcome})
+    def on_question(self, identifier, params):
+        self._elicit(identifier, params)
 
-        if (self.ended or self.stopping or self.active is None or self.question
-                or params.get("sessionId") != self.external_id):
-            reply(None)
-            return
-        if type(identifier) not in (int, str):
-            return
-        if identifier in self.permission_ids:
-            return
-        self.permission_ids.add(identifier)
-        tool = params.get("toolCall") or {}
-        options = {row["kind"]: row["optionId"] for row in params.get("options", [])
-                   if row.get("kind") in ("allow_once", "reject_once") and isinstance(row.get("optionId"), str)}
-        if not options:
+    def on_question_withdrawn(self, identifier):
+        if self.question and self.question["peer_id"] == identifier:
+            self._dismiss_question("cancel")
+
+    def on_permission(self, request):
+        tool, reply = request.tool, request.answer
+        options = {kind: option for kind in ("allow_once", "reject_once") if (option := request.of_kind(kind)) is not None}
+        if self.ended or self.stopping or self.active is None or self.question or not options:
             reply(None)
             return
         if self.host_tools and "allow_once" in options and is_acp_host_bridge_tool(tool):
@@ -647,7 +774,7 @@ class AcpSession(Session):
                 reason = str(blocked.get("reason") or "blocked by Behavior Tree")
                 self.trace.emit(
                     "action_refused",
-                    id=str(tool.get("toolCallId") or identifier),
+                    id=str(tool.get("toolCallId") or request.identifier),
                     tool=tool_name,
                     reason=reason,
                     node=str(blocked.get("node") or ""),
@@ -657,7 +784,7 @@ class AcpSession(Session):
         description = {"title": tool.get("title"), "kind": tool.get("kind"),
                        "locations": tool.get("locations"), "input": tool.get("rawInput"),
                        "content": tool.get("content")}
-        self.offer(str(tool.get("toolCallId") or identifier), json.dumps(description, ensure_ascii=False), options, reply)
+        self.offer(str(tool.get("toolCallId") or request.identifier), json.dumps(description, ensure_ascii=False), options, reply)
 
     def _elicit(self, identifier, params):
         schema = params.get("requestedSchema") or {}
@@ -667,13 +794,13 @@ class AcpSession(Session):
                 or schema.get("type") != "object" or not isinstance(fields, dict) or len(fields) > 20
                 or any(not isinstance(field, dict) or field.get("type") not in ("string", "number", "integer", "boolean")
                        for field in fields.values())):
-            self.peer.reply(identifier, result={"action": "decline"})
+            self.connection.peer.reply(identifier, result={"action": "decline"})
             return
         local_id = secrets.token_urlsafe(18)
-        timer = threading.Timer(120, self._expire_question, args=(local_id,))
+        timer = threading.Timer(ANSWER_SECONDS, self._expire_question, args=(local_id,))
         timer.daemon = True
         self.question = {"id": local_id, "peer_id": identifier, "turn": self.turn, "schema": schema,
-                         "deadline": time.monotonic() + 120, "timer": timer}
+                         "deadline": time.monotonic() + ANSWER_SECONDS, "timer": timer}
         self.trace.emit("external_question", id=local_id, text=str(params.get("message") or ""), schema=schema)
         self.state("WAITING_FOR_INPUT", "agent question")
         timer.start()
@@ -690,7 +817,7 @@ class AcpSession(Session):
         item["timer"].cancel()
         self.trace.emit("external_question_resolved", id=item["id"], action=action)
         try:
-            self.peer.reply(item["peer_id"], result={"action": action, **({"content": content} if content else {})})
+            self.connection.peer.reply(item["peer_id"], result={"action": action, **({"content": content} if content else {})})
         except (OSError, RuntimeError):
             pass
         if self.status == "WAITING_FOR_INPUT" and not self.ended:
@@ -806,7 +933,7 @@ class AcpSession(Session):
                 method, changes = "session/set_mode", {"modeId": value}
             else:
                 raise ValueError("the agent did not advertise this configuration option")
-            response = self.peer.request(method, {"sessionId": self.external_id, **changes})
+            response = self.connection.peer.request(method, {"sessionId": self.external_id, **changes})
         answer = response.result(20)
         if "configOptions" in answer:
             self.options = answer["configOptions"]

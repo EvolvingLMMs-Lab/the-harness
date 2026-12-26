@@ -205,6 +205,7 @@ agent 何时可以使用你真实的鼠标和键盘。发送给后台窗口的�
 | `agent.reasoning_effort` | 一个档位（默认：空） | 它的模型的思考强度；空：和默认模型一样；`default`：模型自己的默认 |
 | `agent.model_options` | 模型的选项（默认：无） | 比如上下文窗口；模型没有的选项会被忽略 |
 | `agent.workspace_path` | 一个文件夹（默认：空） | 它的工作目录；空：身份文件夹里的 `workspace`。两个身份不能用同一个，也不能一个在另一个里面 |
+| `agent.wakes_at_once` | 1 到 32（默认 4） | 它的模型是外部智能体（Claude Code、Codex 等）时同时运行几个；多出来的排队 |
 | `access.capabilities` | `web_search`、`browser`（默认都打开） | 它能不能搜索和打开网页 |
 | `agent.autostart` | `true`、`false`（默认 `true`） | 对所有身份：登录时启动会话宿主；它的值就是登录项是否存在，改它就是装上或移除登录项 |
 

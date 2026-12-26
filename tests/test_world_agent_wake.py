@@ -85,7 +85,7 @@ class ContextTests(WakeCase):
         self.assertEqual([(one.cause.number, one.program) for one in written], [(tick.number, program) for program in ("write_facts", *STEPS, "write_cause")])
         self.assertEqual([(entry["from"], shortened(entry["text"])) for entry in given], [("node", one.result) for one in written if one.result])
         self.assertEqual([entry["kind"] for entry in given], ["facts", "programs", "container", "records", "came"])
-        for fact in ("Agent", "/Agent", self.FAR, "path", "program", "arguments", "reached only by programs that are called with `call`",
+        for fact in ("Agent", "/Agent", self.FAR, "path", "program", "arguments", "Participants receive only what programs send them that are called with `call`",
                      "reaches no participant", "As this is written the clock of the world shows 1000000 seconds since the epoch, 1970-01-1"):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
