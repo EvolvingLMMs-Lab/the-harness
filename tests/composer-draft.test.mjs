@@ -37,6 +37,7 @@ class MockElement {
         }
     }
     setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    removeAttribute(k) { this.attrs.delete(k) }
     getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null }
     addEventListener(type, fn) {
         if (!this.listeners.has(type)) this.listeners.set(type, [])
@@ -142,8 +143,6 @@ globalThis.FileReader = class MockFileReader {
 // Controllable /api/agent/* request queues.
 const pendingSays = []
 const attachCalls = []
-const deletedChats = []
-let nextCreatedChatId = 0
 let attachHandler = null
 let modelStatus = null
 globalThis.fetch = (url, opts = {}) => {
@@ -151,34 +150,6 @@ globalThis.fetch = (url, opts = {}) => {
     if (modelStatus && u.startsWith('/api/app')) {
         const data = u === '/api/app' ? { llm: modelStatus.llm } : u === '/api/app/models' ? { models: modelStatus.models } : {}
         return Promise.resolve({ ok: true, json: async () => data })
-    }
-    if (u.startsWith('/api/agent/commands')) {
-        return Promise.resolve({
-            ok: true,
-            status: 200,
-            statusText: 'OK',
-            json: async () => ({ commands: [] }),
-            text: async () => JSON.stringify({ commands: [] }),
-        })
-    }
-    if (u === '/api/agent/new_chat') {
-        const chatId = `chat-created-${++nextCreatedChatId}`
-        return Promise.resolve({
-            ok: true,
-            status: 200,
-            statusText: 'OK',
-            text: async () => JSON.stringify({ chat: chatId }),
-        })
-    }
-    if (u === '/api/agent/chats') {
-        const payload = JSON.parse(opts.body || '{}')
-        if (payload.action === 'delete') deletedChats.push(payload.chat)
-        return Promise.resolve({
-            ok: true,
-            status: 200,
-            statusText: 'OK',
-            text: async () => JSON.stringify({ chats: [] }),
-        })
     }
     if (u === '/api/agent/attach') {
         const payload = JSON.parse(opts.body || '{}')
@@ -231,20 +202,33 @@ function readStoredDrafts() {
     return raw ? JSON.parse(raw) : {}
 }
 
-function makeApp({ identity = 'id1', chat = 'chat-a' } = {}) {
+// What is written in: the conversation with the agent, and the window of a workspace, where a message is about that.
+const MAIN = 'main', WINDOW = '/App/terminal/1'
+
+function makeApp({ identity = 'id1', chat = MAIN } = {}) {
     const app = {
         identity: { id: identity, name: identity },
         chat,
         view: 'chat',
-        life: { places: [] },
+        life: { workspace: { path: '/home/id1' } },
+        workspaces: [{ workspace: WINDOW, title: 'project', place: { folder: '/project' }, state: 'connected' }],
+        workspace(path = this.chat) { return this.workspaces.find((one) => one.workspace === path) || null },
         records: {},
-        queue: {},
+        pending: {},
+        confirmed: [],
         kicks: 0,
-        row() { return { chat: this.chat, kind: this.chat === 'main' ? 'main' : 'new' } },
+        row(chat = this.chat) { return { chat, kind: 'main' } },
+        busy: () => false,
+        isStopping: () => false,
+        addPending(chat, entry) { this.pending[chat] = [...(this.pending[chat] || []), entry] },
+        dropPending(chat, clientId) { this.pending[chat] = (this.pending[chat] || []).filter((p) => p.clientId !== clientId) },
+        confirmPending(chat, clientId, ids) { this.confirmed.push({ chat, clientId, ...ids }) },
         kick() { this.kicks += 1 },
     }
     return app
 }
+
+const settles = async (done) => { for (let i = 0; i < 50 && !done(); i++) await new Promise((r) => realSetTimeout(r, 1)) }
 
 function switchChat(app, nextChat) {
     composer.leave(app)
@@ -262,9 +246,9 @@ function switchIdentity(app, nextIdentity, nextChat = 'main') {
 function resetHarness() {
     pendingSays.length = 0
     attachCalls.length = 0
-    deletedChats.length = 0
     revokedBlobs.length = 0
     attachHandler = null
+    modelStatus = null
     storage.clear()
     textarea.value = ''
     textarea.disabled = false
@@ -279,37 +263,41 @@ function resetHarness() {
 
 test('restores original draft to originating chat when send fails after switching chats', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-a' })
+    const app = makeApp({ identity: 'id1', chat: MAIN })
     composer.show(app)
 
     textarea.value = 'unsent message for chat A'
     const sendPromise = composer.send(app)
     assert.equal(pendingSays.length, 1)
-    assert.deepEqual(pendingSays[0].payload, { identity: 'id1', chat: 'chat-a', content: [{ type: 'text', text: 'unsent message for chat A' }] })
+    const { client_id: clientId, ...payload } = pendingSays[0].payload
+    assert.deepEqual(payload, { identity: 'id1', chat: 'main', content: [{ type: 'text', text: 'unsent message for chat A' }] })
+    assert.deepEqual(app.pending[MAIN].map((p) => [p.clientId, p.text]), [[clientId, 'unsent message for chat A']])
     assert.equal(textarea.value, '')
 
     // Switch to chat B while chat A send is still in flight and type in chat B.
-    switchChat(app, 'chat-b')
+    switchChat(app, WINDOW)
     textarea.value = 'draft in chat B'
 
     // Chat A send fails while user is viewing chat B.
     pendingSays[0].fail('host error')
     await sendPromise
 
+    assert.deepEqual(app.pending[MAIN], [])
+
     // Chat B's live composer must stay intact; chat A's draft must be restored in storage.
     assert.equal(textarea.value, 'draft in chat B')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'unsent message for chat A')
+    assert.equal(readStoredDrafts()['id1/main'], 'unsent message for chat A')
 
     // Returning to chat A surfaces the restored original draft and keeps chat B's draft.
-    switchChat(app, 'chat-a')
+    switchChat(app, MAIN)
     assert.equal(textarea.value, 'unsent message for chat A')
-    switchChat(app, 'chat-b')
+    switchChat(app, WINDOW)
     assert.equal(textarea.value, 'draft in chat B')
 })
 
 test('preserves a newer draft written in the originating chat after switching away when send fails', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-a' })
+    const app = makeApp({ identity: 'id1', chat: MAIN })
     composer.show(app)
 
     textarea.value = 'first attempt'
@@ -317,28 +305,28 @@ test('preserves a newer draft written in the originating chat after switching aw
     assert.equal(pendingSays.length, 1)
 
     // Switch away, return to chat A, write a newer draft, and switch away again before failure.
-    switchChat(app, 'chat-b')
-    switchChat(app, 'chat-a')
+    switchChat(app, WINDOW)
+    switchChat(app, MAIN)
     assert.equal(textarea.value, '')
     textarea.value = 'newer draft in A'
-    switchChat(app, 'chat-b')
+    switchChat(app, WINDOW)
     textarea.value = 'unrelated draft in B'
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'newer draft in A')
+    assert.equal(readStoredDrafts()['id1/main'], 'newer draft in A')
 
     pendingSays[0].networkError('connection dropped')
     await sendPromise
 
     // Chat B is untouched; chat A keeps both the failed message and the newer draft.
     assert.equal(textarea.value, 'unrelated draft in B')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'first attempt\nnewer draft in A')
+    assert.equal(readStoredDrafts()['id1/main'], 'first attempt\nnewer draft in A')
 
-    switchChat(app, 'chat-a')
+    switchChat(app, MAIN)
     assert.equal(textarea.value, 'first attempt\nnewer draft in A')
 })
 
 test('preserves a newer draft typed in place on both send failure and send success', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-a' })
+    const app = makeApp({ identity: 'id1', chat: MAIN })
     composer.show(app)
 
     // 1. Failure while staying in chat A with a newer draft typed.
@@ -350,7 +338,7 @@ test('preserves a newer draft typed in place on both send failure and send succe
     await failSend
 
     assert.equal(textarea.value, 'failed original\ntyped while sending')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'failed original\ntyped while sending')
+    assert.equal(readStoredDrafts()['id1/main'], 'failed original\ntyped while sending')
 
     // 2. Success while staying in chat A with a newer draft already persisted.
     textarea.value = 'will succeed'
@@ -358,16 +346,16 @@ test('preserves a newer draft typed in place on both send failure and send succe
     assert.equal(pendingSays.length, 2)
     textarea.value = 'follow-up draft'
     // Simulate leave/show or debounced save having stored the newer draft before response arrives.
-    switchChat(app, 'chat-b')
-    switchChat(app, 'chat-a')
+    switchChat(app, WINDOW)
+    switchChat(app, MAIN)
     assert.equal(textarea.value, 'follow-up draft')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'follow-up draft')
+    assert.equal(readStoredDrafts()['id1/main'], 'follow-up draft')
 
     pendingSays[1].succeed()
     await okSend
 
     assert.equal(textarea.value, 'follow-up draft')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'follow-up draft')
+    assert.equal(readStoredDrafts()['id1/main'], 'follow-up draft')
 })
 
 test('respects identity as well as chat when both identities use the same chat id', async () => {
@@ -411,7 +399,7 @@ test('respects identity as well as chat when both identities use the same chat i
 
 test('restores draft to storage when leaving chat view without switching chat id', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-a' })
+    const app = makeApp({ identity: 'id1', chat: MAIN })
     composer.show(app)
 
     textarea.value = 'sent before opening calendar'
@@ -425,7 +413,7 @@ test('restores draft to storage when leaving chat view without switching chat id
     pendingSays[0].fail('host down')
     await sendPromise
 
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'sent before opening calendar')
+    assert.equal(readStoredDrafts()['id1/main'], 'sent before opening calendar')
 
     // Returning to chat view reloads the restored draft.
     app.view = 'chat'
@@ -435,175 +423,136 @@ test('restores draft to storage when leaving chat view without switching chat id
 
 test('allows independent in-flight sends across different chats and restores only failed ones', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-a' })
+    const app = makeApp({ identity: 'id1', chat: MAIN })
     composer.show(app)
 
     textarea.value = 'message A'
     const sendA = composer.send(app)
     assert.equal(pendingSays.length, 1)
 
-    switchChat(app, 'chat-b')
+    switchChat(app, WINDOW)
     textarea.value = 'message B'
     const sendB = composer.send(app)
     assert.equal(pendingSays.length, 2)
+    assert.deepEqual(pendingSays.map(({ payload }) => [payload.chat, payload.about]), [['main', undefined], ['main', WINDOW]])
 
     // Fail A while on B, succeed B.
     pendingSays[0].fail('A failed')
     await sendA
     assert.equal(textarea.value, '')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'message A')
+    assert.equal(readStoredDrafts()['id1/main'], 'message A')
 
     pendingSays[1].succeed()
     await sendB
     assert.equal(textarea.value, '')
-    assert.equal(readStoredDrafts()['id1/chat-b'], undefined)
+    assert.equal(readStoredDrafts()[`id1/${WINDOW}`], undefined)
 
-    switchChat(app, 'chat-a')
+    switchChat(app, MAIN)
     assert.equal(textarea.value, 'message A')
 })
 
 test('programmatic send(app, given) does not overwrite or clear an existing typed draft', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-a' })
+    const app = makeApp({ identity: 'id1', chat: MAIN })
     composer.show(app)
 
     textarea.value = 'my typed draft'
-    switchChat(app, 'chat-b')
-    switchChat(app, 'chat-a')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'my typed draft')
+    switchChat(app, WINDOW)
+    switchChat(app, MAIN)
+    assert.equal(readStoredDrafts()['id1/main'], 'my typed draft')
 
     const failGiven = composer.send(app, 'Continue')
     assert.equal(pendingSays.length, 1)
     pendingSays[0].fail('error')
     await failGiven
     assert.equal(textarea.value, 'my typed draft')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'my typed draft')
+    assert.equal(readStoredDrafts()['id1/main'], 'my typed draft')
 
     const okGiven = composer.send(app, 'Continue')
     assert.equal(pendingSays.length, 2)
     pendingSays[1].succeed()
     await okGiven
     assert.equal(textarea.value, 'my typed draft')
-    assert.equal(readStoredDrafts()['id1/chat-a'], 'my typed draft')
+    assert.equal(readStoredDrafts()['id1/main'], 'my typed draft')
 })
 
-test('draft chat send with image attachment preserves previewUrl, updates adopted pending files, sends client_id, and defers blob revoke to handoff', async () => {
+test('an image is uploaded when it is attached, stays in view while it is sent, and its preview is left to the handoff', async () => {
     resetHarness()
-    const DRAFT = '__draft__'
-    const app = makeApp({ identity: 'id1', chat: DRAFT })
-    app.DRAFT_CHAT = DRAFT
-    app.isDraft = (c = app.chat) => c === DRAFT
-    app.draft = {}
-    app.pending = {}
-    app.addPending = (c, entry) => { app.pending[c] = [...(app.pending[c] || []), entry] }
-    app.dropPending = (c, cid) => { app.pending[c] = (app.pending[c] || []).filter((p) => p.clientId !== cid) }
-    const adoptedCalls = []
-    app.adoptDraft = (realChat, draftSpec, opts = {}) => {
-        adoptedCalls.push({ realChat, opts })
-        const moved = (app.pending[DRAFT] || [])
-            .filter((p) => p.clientId === opts.clientId)
-            .map((p) => (Array.isArray(opts.files) ? { ...p, files: opts.files } : p))
-        delete app.pending[DRAFT]
-        app.pending[realChat] = moved
-        app.chat = realChat
-    }
+    const app = makeApp()
     composer.mount(app)
     composer.show(app)
 
-    // Paste an image into the draft chat (Windows may provide empty file.type for .png)
+    // Windows may provide an empty file.type for .png
     let prevented = false
     textarea.dispatch('paste', {
         clipboardData: { files: [{ name: 'image.png', size: 24332, type: '' }] },
         preventDefault() { prevented = true },
     })
     assert.equal(prevented, true)
-    assert.equal(attachCalls.length, 0, 'draft attachment stays local until first send')
+    const send = buttons.get('.pg-compose .send')
+    await settles(() => !send.disabled)
+    assert.deepEqual(attachCalls.map(({ identity, chat, name }) => [identity, chat, name]), [['id1', 'main', 'image.png']])
 
     textarea.value = '为啥卡住了'
     const sendPromise = composer.send(app)
-    // Immediately after send starts: optimistic bubble already has previewUrl so it renders in the image slot
-    assert.equal(app.pending[DRAFT].length, 1)
-    const initialPending = app.pending[DRAFT][0]
-    assert.ok(initialPending.clientId)
-    assert.equal(initialPending.files.length, 1)
-    assert.match(initialPending.files[0].previewUrl, /^blob:test-/)
+    // Immediately after send starts: the message that is shown has the uploaded file and the preview for the image slot
+    assert.equal(app.pending[MAIN].length, 1)
+    const [{ clientId, files: [file] }] = app.pending[MAIN]
+    assert.equal(file.id, 'att-1')
+    assert.match(file.url, /\/api\/app\/attachments\/att-1/)
+    assert.match(file.previewUrl, /^blob:test-/)
+    assert.equal(attsBox.hidden, true)
 
-    // Wait for newChat + uploadFileToChat + adoptDraft + say request
-    for (let i = 0; i < 20 && pendingSays.length === 0; i++) await new Promise((r) => realSetTimeout(r, 1))
-    assert.equal(attachCalls.length, 1)
-    assert.equal(adoptedCalls.length, 1)
-    const realChat = adoptedCalls[0].realChat
-    assert.equal(app.pending[DRAFT], undefined)
-    assert.equal(app.pending[realChat].length, 1)
-    const adoptedFile = app.pending[realChat][0].files[0]
-    assert.equal(adoptedFile.id, 'att-1', 'adopted pending file must receive uploaded server id')
-    assert.match(adoptedFile.url, /\/api\/app\/attachments\/att-1/)
-    assert.equal(adoptedFile.previewUrl, initialPending.files[0].previewUrl, 'previewUrl stays attached for handoff')
-
-    // /api/agent/say carries both uploaded file id and end-to-end client_id
+    // /api/agent/say carries both the uploaded file id and the client_id of what is shown
     assert.equal(pendingSays.length, 1)
     assert.deepStrictEqual(pendingSays[0].payload.content.filter((b) => b.type === 'resource_link').map((b) => b.uri), ['attachment:att-1'])
-    assert.equal(pendingSays[0].payload.client_id, initialPending.clientId)
+    assert.equal(pendingSays[0].payload.client_id, clientId)
 
-    pendingSays[0].succeed({ queued: 'q-draft', chat: realChat })
+    pendingSays[0].succeed({ message_id: 'm1', chat: 'main' })
     await sendPromise
+    assert.deepEqual(app.confirmed, [{ chat: MAIN, clientId, messageId: 'm1', queuedId: undefined }])
     assert.equal(revokedBlobs.length, 0, 'blob preview must not be revoked prematurely before server image handoff completes')
 })
 
-test('draft chat partial multi-attachment upload failure deletes temp chat and resets uploaded ids for clean retry', async () => {
+test('when one of several uploads fails nothing is sent and nothing is lost, and only that one is uploaded again', async () => {
     resetHarness()
-    const DRAFT = '__draft__'
-    const app = makeApp({ identity: 'id2', chat: DRAFT })
-    app.DRAFT_CHAT = DRAFT
-    app.isDraft = (c = app.chat) => c === DRAFT
-    app.draft = {}
-    app.pending = {}
-    app.addPending = (c, entry) => { app.pending[c] = [...(app.pending[c] || []), entry] }
-    app.dropPending = (c, cid) => { app.pending[c] = (app.pending[c] || []).filter((p) => p.clientId !== cid) }
-    app.adoptDraft = (realChat, _spec, opts = {}) => {
-        delete app.pending[DRAFT]
-        app.chat = realChat
-    }
+    const app = makeApp({ identity: 'id2' })
     composer.mount(app)
     composer.show(app)
-
-    // Attach two images via paste on draft chat
+    let attempt = 0
+    attachHandler = (payload) => {
+        attempt += 1
+        if (attempt === 2) return Promise.resolve({ ok: false, status: 500, statusText: 'Err', text: async () => JSON.stringify({ error: 'disk full' }) })
+        const id = `att-retry-${attempt}`
+        return Promise.resolve({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ id, name: payload.name, mime: payload.type, url: `/api/app/attachments/${id}` }) })
+    }
     textarea.dispatch('paste', {
         clipboardData: { files: [{ name: 'a.png', size: 100, type: 'image/png' }, { name: 'b.png', size: 200, type: 'image/png' }] },
         preventDefault() {},
     })
-    // First upload succeeds, second upload fails
-    let attempt = 0
-    attachHandler = (payload) => {
-        attempt += 1
-        if (attempt === 2) {
-            return Promise.resolve({ ok: false, status: 500, statusText: 'Err', text: async () => JSON.stringify({ error: 'disk full' }) })
-        }
-        const id = `att-retry-${attempt}`
-        return Promise.resolve({ ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ id, name: payload.name, mime: payload.type, url: `/api/app/attachments/${id}` }) })
-    }
+    await settles(() => attsBox.innerHTML.includes('disk full'))
+    const send = buttons.get('.pg-compose .send')
 
     textarea.value = 'two images'
+    textarea.dispatch('input')
+    assert.equal(send.disabled, true)
     await composer.send(app)
-    assert.equal(deletedChats.length, 1, 'temp chat deleted on partial upload failure')
-    assert.equal(app.pending[DRAFT].length, 0, 'optimistic bubble dropped on upload failure')
     assert.equal(pendingSays.length, 0)
+    assert.equal(app.pending[MAIN], undefined)
     assert.equal(textarea.value, 'two images')
 
-    // Retrying now must re-upload BOTH files to the newly created chat (not reuse stale id from deleted chat)
-    const beforeRetryCount = attachCalls.length
+    await composer.attachRetry(app, 1)
+    assert.equal(send.disabled, false)
+    assert.deepEqual(attachCalls.map((one) => one.name), ['a.png', 'b.png', 'b.png'])
     const retrySend = composer.send(app)
-    for (let i = 0; i < 20 && pendingSays.length === 0; i++) await new Promise((r) => realSetTimeout(r, 1))
-    assert.equal(attachCalls.length - beforeRetryCount, 2, 'both files must be re-uploaded to the new chat')
-    assert.equal(pendingSays.length, 1)
-    assert.deepStrictEqual(pendingSays[0].payload.content.filter((b) => b.type === 'resource_link').map((b) => b.uri), ['attachment:att-retry-3', 'attachment:att-retry-4'])
+    assert.deepStrictEqual(pendingSays[0].payload.content.filter((b) => b.type === 'resource_link').map((b) => b.uri), ['attachment:att-retry-1', 'attachment:att-retry-3'])
     pendingSays[0].succeed()
     await retrySend
 })
 
 test('dropping files onto the chat area attaches them and drops outside the chat area do not navigate', async () => {
     resetHarness()
-    const app = makeApp({ identity: 'id1', chat: 'chat-drop' })
+    const app = makeApp({ identity: 'id1', chat: WINDOW })
     composer.mount(app)
     composer.show(app)
 
@@ -657,7 +606,7 @@ test('dropping files onto the chat area attaches them and drops outside the chat
 
 test('Send follows model availability, draft edits, attachments and read-only chats without disabling Stop', async () => {
     resetHarness()
-    const app = makeApp({ chat: 'chat-send' })
+    const app = makeApp()
     const send = buttons.get('.pg-compose .send'), stop = buttons.get('.pg-compose .stop')
     const model = { id: 'local', model: 'local-model', provider: 'ollama', efforts: ['low'] }
     app.busy = () => true
@@ -677,14 +626,14 @@ test('Send follows model availability, draft edits, attachments and read-only ch
     assert.equal(textarea.value, 'save this draft')
     let opened
     app.openSettings = (page) => { opened = page }
-    composer.loadText('/settings')
+    textarea.value = '/settings'
     await composer.send(app)
     assert.equal(opened, 'general', 'local slash actions work without a model')
 
     // A chat or identity can have a working model with no global default.
     modelStatus.models = [model]
     await composer.loadSources()
-    app.row = () => ({ kind: 'new', model: model.id })
+    app.row = () => ({ kind: 'main', model: model.id })
     composer.draw(app)
     assert.equal(send.disabled, true)
     composer.insertText('follow-up')
@@ -693,15 +642,17 @@ test('Send follows model availability, draft edits, attachments and read-only ch
     assert.equal(send.disabled, true)
     pendingSays[0].succeed()
     await sent
-    app.row = () => ({ kind: 'new' })
+    app.row = () => ({ kind: 'main' })
     app.identity.model = model.id
     composer.draw(app)
-    composer.loadText('   ')
+    textarea.value = '   '
+    textarea.dispatch('input')
     assert.equal(send.disabled, true)
-    app.isDraft = () => true
     fileInput.files = [{ name: 'notes.txt', type: 'text/plain', size: 12 }]
     fileInput.dispatch('change')
-    assert.equal(send.disabled, false, 'a local draft attachment can be sent alone')
+    assert.equal(send.disabled, true, 'an attachment is sent once it is uploaded')
+    await settles(() => !send.disabled)
+    assert.equal(send.disabled, false, 'an attachment can be sent alone')
     composer.attachRemove(app, 0)
     assert.equal(send.disabled, true)
     textarea.value = 'message'
@@ -716,7 +667,7 @@ test('Send follows model availability, draft edits, attachments and read-only ch
     await composer.loadSources()
     composer.draw(app)
     assert.equal(send.disabled, false, 'a ready default enables the current draft')
-    app.row = () => ({ kind: 'earlier' })
+    app.chat = 'echo:lin' // a conversation on a connected platform is only read
     composer.draw(app)
     assert.equal(send.disabled, true)
 })
