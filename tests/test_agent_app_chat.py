@@ -17,7 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
-from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, _message
+from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, NAMED, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from said import said, words
 from test_agent_app import AppCase
@@ -294,6 +294,16 @@ class SendingTests(ChatCase):
         self.begin()
         self.say(BOB, "hi")
         self.assertEqual(self.states("/App/chat/mail:bob"), ["sent"])
+
+    def test_nothing_is_sent_to_the_account_of_the_app_itself(self):
+        self.begin()
+        self.external("chat", NAMED, participant=BOB, content={"name": "the agent"})
+        for given in ("hi", {"text": "hi"}):
+            with self.assertRaisesRegex(WorldError, "'mail:bob' is the account of this Agent itself"):
+                self.ask("send", participant=BOB, content=given)
+        self.assertEqual((self.names("/App/chat"), self.sent), ([], []))
+        for other in (ADA, BOB | {"platform": "chatter"}):  # the same account elsewhere is another participant
+            self.assertEqual(self.content(self.say(other, "hi"))["state"], "sending")
 
     def test_a_message_that_is_not_right_is_not_sent(self):
         self.begin()

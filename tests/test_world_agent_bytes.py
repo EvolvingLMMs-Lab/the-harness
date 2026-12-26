@@ -176,6 +176,17 @@ class SizeTests(unittest.TestCase):
             for kept in (value, shortened(value)):
                 self.assertEqual(sizes_for_bytes({"a": [kept, "text", 1]}), {"a": [f"[{len(value)} bytes]", "text", 1]})
 
+    def test_what_was_cut_before_says_how_long_the_whole_is(self):
+        for value in ("x" * 4108, b"x" * 4108, "four... [3 characters]" + "x" * 4000):
+            once = shortened(value)
+            self.assertEqual(once[2000:], f"... [{len(value)} characters]" if isinstance(value, str) else f"... [{len(value)} bytes]".encode())
+            self.assertEqual(shortened([once, {"a": once}]), [once, {"a": once}])
+            least = shortened([*["y" * 2000] * 9, "y" * 1500, once])[-1]  # little is left for it
+            self.assertLess(len(least), 600)
+            self.assertEqual(least[-22:].count(once[2000:][-10:]), 1)
+        ending = "x" * 3000 + "... [3 characters]"  # its own words: nothing that long is cut to that
+        self.assertTrue(shortened(ending).endswith(f"... [{len(ending)} characters]"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -109,6 +110,24 @@ class AcpClientTests(unittest.TestCase):
                 self.assertNotIn("Done first", trace)
             finally:
                 session.close()
+
+    def test_refusing_one_thing_does_not_end_the_turn_of_codex(self):
+        """Codex gives two options of the kind `reject_once`: with `cancel` the turn ends, with `decline` it goes on."""
+        cancel, decline = {"kind": "reject_once", "optionId": "cancel"}, {"kind": "reject_once", "optionId": "decline"}
+        for agent, given, chosen in (("acp:codex-acp", [cancel, decline], "decline"), ("acp:codex-acp", [cancel], "cancel"), ("acp:test", [cancel, decline], "cancel")):
+            with (self.subTest(agent=agent, given=len(given)), tempfile.TemporaryDirectory() as temporary,
+                  patch("harness_external_agents.acp.home", return_value=Path(temporary))):
+                peer = PEER.replace('{"kind": "reject_once", "optionId": "deny"}', ", ".join(map(json.dumps, given))).replace(
+                    '"Done " + text', '"Chose " + message["result"]["outcome"]["optionId"]')
+                session = AcpSession(Path(temporary) / "trace", agent, Path(temporary), [sys.executable, "-u", "-c", peer])
+                try:
+                    session.start("first", ())
+                    self.wait_for(lambda: session.approval_id)
+                    session.confirm(False, request_id=session.approval_id)
+                    self.wait_for(lambda: session.status == "IDLE")
+                    self.assertIn(f"Chose {chosen}", (session.directory / "events.jsonl").read_text(encoding="utf-8"))
+                finally:
+                    session.close()
 
     def test_host_starts_acp_without_a_harness_model_and_routes_approval(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",

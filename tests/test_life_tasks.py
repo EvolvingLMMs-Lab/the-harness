@@ -106,7 +106,8 @@ class NotedTests(ExchangeCase):
 
     def test_a_task_is_noted_once_what_was_asked_for_is_done(self):
         before = self.noted()
-        self.settled_message(self.ada, self.call(self.ada, "/App/chat", "send", participant=on_host("ada"), content="hi, me"))
+        with self.assertRaisesRegex(Exception, "the account of this Agent itself"):
+            self.call(self.ada, "/App/chat", "send", participant=on_host("ada"), content="hi, me")
         self.assertEqual(self.noted(), before)
         self.settled_message(self.ada, self.call(self.ada, "/App/chat", "send", participant=on_host(USER), content="hi"))
         self.assertTrue(until(lambda: "1" in self.noted()))

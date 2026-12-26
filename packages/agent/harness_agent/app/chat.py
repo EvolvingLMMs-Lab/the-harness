@@ -3,7 +3,8 @@
 A conversation is `/App/chat/<participant>` (`exchange.participant_name`), a message in it `/App/chat/<participant>/<number>` (`conversations`). What is said by way of something
 that a participant connected is in the object of that (`connected`), and not here.
 
-The program `send` of the chat sends a message and `read` reads messages; both are for every object. A message whose content names an object
+The program `send` of the chat sends a message and `read` reads messages; both are for every object. Nothing is sent to the account that this App itself is of: that is no other
+participant. A message whose content names an object
 in the field `ABOUT`, by its path, contains a link to that object, `about`, which the message itself creates. The path is one of this world, so
 it is not sent out with the message. Who may write here is decided by the chat itself (`admission`): at first it is everyone. The other programs are steps of these and
 of what the App hands in, and only the object that needs a step may call it.
@@ -66,6 +67,7 @@ def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> di
 @takes(PARTICIPANT | CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message: `participant`, `content`. Gives the path of the message."""
+    _another(me, arguments["participant"])
     name = _conversation_with(me, arguments["participant"])
     return me.call(name, "send", {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
 
@@ -145,6 +147,13 @@ def _conversation_with(me: Any, participant: Any) -> str:
         elsewhere(me, participant)
         me.create(name, _conversation(participant, me.id()))
     return name
+
+
+def _another(me: Any, participant: Any) -> None:
+    """Refuse the account that this App itself is of."""
+    name = participant_name(participant)
+    if me.content().get("accounts", {}).get(participant["platform"], {}).get("account") == participant["account"]:
+        raise ValueError(f"{name!r} is the account of this Agent itself: a message is for another participant")
 
 
 def elsewhere(me: Any, one: dict[str, str]) -> None:

@@ -289,7 +289,7 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
 
 
 def background(_server):
-    """The contents that executions of a process before this one have left as files are removed when the host starts."""
+    """What executions of a process before this one have left in folders of their own is removed when the host starts."""
     from .content import Leftovers
 
     return Leftovers()

@@ -482,6 +482,7 @@ class RouteTests(LifeWorldCase):
         life = self.life()
         life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "long " * 1000}), wait=20)
         (life.identity.workspace_dir() / "picture").write_bytes(b"\xff\x00\xfe")
+        (life.identity.workspace_dir() / "photo").write_bytes(b"\xff\x00\xfe" * 2000)
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
 
         def get(**asked):
@@ -490,7 +491,7 @@ class RouteTests(LifeWorldCase):
         self.settled(life)
         still, records = self.disk(life), len(self.records(life))
         top = get()
-        self.assertEqual((top["path"], top["objects"], top["content"], top["next"]), ("/", [APP, AGENT, "picture"], {}, None))
+        self.assertEqual((top["path"], top["objects"], top["content"], top["next"]), ("/", [APP, AGENT, "photo", "picture"], {}, None))
         app = get(path="/App", limit="3")
         self.assertEqual((app["objects"], app["next"]), ([component.name for component in COMPONENTS][:3], 3))
         self.assertEqual(app["programs"], ["start", "receive", "connections", "install", "disconnect", "remove", "permit", "request", "consent"])
@@ -501,6 +502,7 @@ class RouteTests(LifeWorldCase):
         text = words(get(path="/App/chat/test:ada/1")["content"]["content"])
         self.assertTrue(text.startswith("long long") and text.endswith("... [5000 characters]") and len(text) < 2100, text[-40:])
         self.assertEqual(get(path="/picture")["content"], {"data": "[3 bytes]"})
+        self.assertEqual(get(path="/photo")["content"], {"data": "[6000 bytes]"})
         for wrong in ({"path": "/App/none"}, {"limit": "0"}, {"offset": "x"}):
             with self.subTest(wrong), self.assertRaises(Problem):
                 get(**wrong)

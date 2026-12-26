@@ -281,8 +281,10 @@ class WhatCameAboutTests(TasksCase):
                 self.assertEqual(self.state(task), "completed")
 
     def test_what_is_said_to_oneself_completes_no_task(self):
-        self.begin()
-        self.became("chat", self.sends("chat", BOB), True)
+        super().begin()
+        said = self.sends("chat", BOB)  # as in a world of an earlier version, where it could be sent
+        self.external("chat", NAMED, participant=BOB, content={"name": "the agent"})
+        self.became("chat", said, True)
         self.assertEqual((self.state(1), self.all_of(1)["done"]), ("claimed", None))
         self.became("chat", self.sends("chat", ADA), True)
         self.assertEqual(self.state(1), "completed")
@@ -291,7 +293,6 @@ class WhatCameAboutTests(TasksCase):
         self.begin()
         made = self.ask("create", "/other", text="say hi", done_when={"object": "/App/chat", "program": "send"}, attached={"name": "prize", "content": {}})
         self.ask("claim", task=made)
-        self.became("chat", self.sends("chat", BOB), True)
         self.became("chat", self.sends("chat"), False)
         self.assertEqual((self.state(made), "prize" in self.names()), ("claimed", False))
         self.became("chat", self.sends("chat"), True)

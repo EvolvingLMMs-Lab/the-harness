@@ -28,6 +28,7 @@ from .tool_bridge import MAX_IMAGE_B64_CHARS, PICTURES, kinds_of
 
 LOG = logging.getLogger(__name__)
 PREFIX = "harness-contents-"  # of the folder of one execution; then comes the process of the product whose it is
+EARLIER = "harness-one-tool-"  # the same of an earlier version, which had the sign-in of the user in it, as a copy or as another name of the same file
 REMOVING = 1.0  # seconds to go on trying: what a process that has just ended had open Windows does not remove at once
 OVERHEAD = 64 * 1024  # characters of a frame besides the blocks
 
@@ -133,11 +134,12 @@ def folder_of_one() -> Iterator[Path]:
 
 
 def clear_left() -> None:
-    """Remove the folders of processes that are over."""
-    for folder in Path(tempfile.gettempdir()).glob(PREFIX + "*"):
-        whose = folder.name.removeprefix(PREFIX).partition("-")[0]
-        if whose.isdigit() and not pid_alive(int(whose)):
-            shutil.rmtree(folder, ignore_errors=True)
+    """Remove the folders of processes that are over. Of a file that has another name elsewhere only the name in the folder goes."""
+    for prefix in (PREFIX, EARLIER):
+        for folder in Path(tempfile.gettempdir()).glob(prefix + "*"):
+            whose = folder.name.removeprefix(prefix).partition("-")[0]
+            if whose.isdigit() and not pid_alive(int(whose)):
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 class Leftovers:
