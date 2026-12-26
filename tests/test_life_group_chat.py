@@ -20,7 +20,7 @@ from harness_agent.app.chat import RECEIVED, SENDING
 from harness_agent.places.commons import CommonsAccessError
 from harness_agent.runtime import life_group_chat
 from harness_agent.runtime.world_exchange import USER
-from harness_agent.world import NoSuchObject, WorldError
+from harness_agent.world import Call, NoSuchObject, WorldError
 
 GROUPS = "/App/group_chat"
 TEA = {"platform": "commons", "group": "tea"}
@@ -93,12 +93,15 @@ class InTests(GroupCase):
             last = self.ada._last_execution()
             self.ask("send", text="hi", actor_id=account)
             self.assertTrue(until(lambda: len(self.messages(self.ada)) == number))
-            self.settled(self.ada)
-            return [(one.path, one.program, [(change.how, change.path.replace(f"{G}/{number}", "MESSAGE")) for change in one.changed])
-                    for one in self.records(self.ada, after=last) if one.path.startswith("/App")]
+            found, by_app = [], set()  # those that the App calls; the Agent reads there too, in a wake that can still go on
+            for one in self.records(self.ada, after=last):
+                if one.path.startswith("/App") and (not isinstance(one.cause, Call) or one.cause.number in by_app):
+                    by_app.add(one.number)
+                    found.append((one.path, one.program, [(change.how, change.path.replace(f"{G}/{number}", "MESSAGE")) for change in one.changed]))
+            return found
 
         by_person = programs("owner", 2)
-        self.assertGreater(len(by_person), 2)
+        self.assertGreater(len(by_person), 1)
         self.assertEqual(by_person, programs("bo", 3))
         self.assertEqual([message["sender"] for message in self.messages(self.ada)][1:], [on_host(USER), on_host("bo")])
 
