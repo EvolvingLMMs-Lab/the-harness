@@ -197,7 +197,7 @@ def _gain(me: Any, program: str) -> None:
 @takes({"name": "of the object, which is at the top level then"},
        {"content": "named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
                    "defines `run(me, arguments)`, and `parameters` says what they take. `permissions` says who may call them, "
-                   '`{program: {id of an object, or "*" for all others: true or false}}`; without it every object may call all of them'})
+                   '`{program: {id of an object, "." for the object itself, or "*" for all others: true or false}}`; without it every object may call all of them'})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create an object. Gives its path."""
     if unknown := set(arguments) - set(_create.parameters):

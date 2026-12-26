@@ -1363,14 +1363,14 @@ def exchange(server, body):
 
 
 def consent(server, body):
-    """GET {identity}: {identity, requests, answered, objects, held}, what participants decide on in the App of the agent. `requests`: those that wait, the earliest first,
+    """GET {identity}: {identity, requests, answered, objects, held, not_entered}, what participants decide on in the App of the agent. `requests`: those that wait, the earliest first,
     each {object: the path of whom it was asked of, number, program, arguments, where, by: {id, path}, time}; for a command `arguments` is {command, seconds?}
     and `where` {here: whether it is executed on this computer, folder: its path or null for the work directory, machine?, port?}. `objects`: each
     {object, consenting: the participants whose consent counts, programs: {name: "anyone" | "agent" | "nobody"}, where: of the Terminal and the workspaces}.
     `answered`: the requests that were, the last ones, each also with state: "allowed" | "refused", answered_by, answered: the time, and command: {number,
-    state, exit_code, reason} or null. `held`: what was decided while the world is stopped and enters when it goes on, {object, kind, content}.
+    state, exit_code, reason} or null. `not_entered`: what of `held` did not enter then, with its reason and time. `held`: what was decided while the world is stopped and enters when it goes on, {object, kind, content}.
     POST {identity, object, kind, content, id?}: the person at the frontend decides something; `object` is a path such as /App/terminal. The kinds:
-    "allow once" and "refuse", content {request: number}; "allow", {program, anyone?: true}, from now on for the Agent or for all objects; "withdraw", {program};
+    "allow once" and "refuse", content {request: number}; "allow", {program, anyone?: true, request?: number}, from now on for the Agent or for all objects, and that request is allowed too; "withdraw", {program};
     "consenting", {add?: [participant], remove?: [participant]}. Gives {identity, entered, waits: whether it enters when the world goes on, reason} and what GET gives."""
     from harness_agent.runtime.world_exchange import USER
     from harness_agent.runtime.world_outside import Held

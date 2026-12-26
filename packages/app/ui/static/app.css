@@ -1549,6 +1549,7 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .pe.card.ask pre { margin: 8px 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--ar-bg); font: 400 var(--fs-12)/1.55 var(--ar-mono); color: var(--ar-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .pe.card.ask :is(.ask-where, .ask-held) { display: flex; align-items: center; gap: 6px; font-size: var(--fs-12); }
 .pe.card.ask :is(.ask-where, .ask-held) svg { flex: none; }
+.pe.card.ask p.c-failed { color: var(--ar-outcome-failed); }
 .pe.card.ask .ask-cost { color: var(--ar-fg); }
 .pe.card.ask .na button { border-radius: var(--r-sm); font: 500 var(--fs-12) var(--ar-body); min-height: 28px; }
 .pe.card.ask .na button[aria-busy="true"] { opacity: .5; }

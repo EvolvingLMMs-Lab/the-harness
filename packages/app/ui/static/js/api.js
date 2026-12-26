@@ -156,7 +156,7 @@ export const agent = {
     showcase: (identity, id = '') => get('/api/agent/showcase', id ? { identity, id } : { identity }),
     showcaseAct: (identity, action, body = {}) => post('/api/agent/showcase', { identity, action, ...body }),
     tasks: (identity) => get('/api/agent/tasks', { identity }),
-    // What the person decides on: {requests, answered, objects, held}; and deciding one of the host's kinds: the same, and {entered, waits, reason}.
+    // What the person decides on: {requests, answered, objects, held, not_entered}; and deciding one of the host's kinds: the same, and {entered, waits, reason}.
     consent: (identity) => get('/api/agent/consent', { identity }),
     decide: (identity, object, kind, content) => post('/api/agent/consent', { identity, object, kind, content }),
     exchange: (identity, component, kind, more = {}) => post('/api/agent/exchange', { identity, component, kind, ...more }),

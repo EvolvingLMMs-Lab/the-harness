@@ -11,8 +11,8 @@ when its place is connected again.
 A command is executed outside the world, and several can be at the same time. What the Terminal, or a workspace, knows of each is a value
 in its own content, `commands`: the `number` of the command, counted from 1, the `command`, the `seconds` it is given, the
 `time` it was started, its `state`, and once that is `ENDED` or `FAILED` the `exit_code`, the `output`, as `left_out` how many
-characters were left out of the middle of the output, and the `reason` why it was not executed to its end. Only the last
-`KEPT_COMMANDS` are there.
+characters were left out of the middle of the output, and the `reason` why it was not executed to its end. Of those that are over
+only as many are there as make `KEPT_COMMANDS` with the others. One that is not over stays, however many there are.
 
 The files of the work directory are themselves objects of the top level. A command that reads or writes one does at that
 moment what the programs of that object do, by way of the file system, and a file it makes is an object as soon as it is
@@ -33,7 +33,7 @@ there is some. What `receive` gives also has the number, as `command`.
 Events about a workspace: `CONNECT`, a participant connected a place, with the content `{"place", "title", "system", "shell", "instructions"}`; and
 `DISCONNECT`, a participant disconnected the workspace that is the `object`. No program does either for an object of the world.
 `INSTRUCTIONS`, with `{"text": text or None}`: the instructions were read again. `KEPT` has a workspace of an earlier world, with its fields as they
-were. These two and what became of a command no participant can bring about. What changes nothing, and `INSTRUCTIONS`, is told to nobody.
+were, or without a `place` the commands of the Terminal itself. These two and what became of a command no participant can bring about. What changes nothing, and `INSTRUCTIONS`, is told to nobody.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
-from harness_agent.app.consent import PERMIT, RENEWED, answer, closed, consented, kept, permitting, renew, requested, requesting
+from harness_agent.app.consent import PERMIT, RENEWED, answer, closed, consented, permitting, renew, requested, requesting
 from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
@@ -120,9 +120,8 @@ def _execute(me: Any, arguments: dict[str, Any]) -> int:
     if own.get("state") == DISCONNECTED:
         raise ValueError(f"the workspace {me.path()!r} is disconnected")
     number, commands = own["last"] + 1, own["commands"]
-    if len(commands) >= KEPT_COMMANDS:  # one that is not over is kept for what will become of it, unless there are no others
-        oldest = next((one for one in commands if one["state"] != STARTED), commands[0])
-        commands = [one for one in commands if one is not oldest]
+    over = [one["number"] for one in commands if one["state"] != STARTED][:max(0, len(commands) + 1 - KEPT_COMMANDS)]
+    commands = [one for one in commands if one["number"] not in over]
     started = {"number": number, "command": command, "seconds": seconds, "time": me.time(), "state": STARTED}
     me.change(own | {"last": number, "commands": [*commands, started]})
     where = {"place": own["place"]} if "place" in own else {}
@@ -230,10 +229,12 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         participant_name(value["participant"])  # it is one
     elif value["participant"] is not None:
         raise ValueError(f"no participant brings about what is {kind!r}")
+    if kind == KEPT and "place" not in content:
+        me.change(me.content() | {name: content[name] for name in ("last", "commands")})
+        return None
     if kind == KEPT:
         name = workspace_name(content["place"])
-        me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content} | kept(content), me.id(),
-                                   [content["creator"]]))
+        me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content}, me.id(), [content["creator"]]))
         return {"kind": kind, "object": me.path(name)}
     path = me.path(value["object"])
     if path == me.path() and kind in (ENDED, FAILED):

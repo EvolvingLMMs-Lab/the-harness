@@ -7,8 +7,9 @@ import unittest
 
 from test_agent_app import OWNER, AppCase  # first: it finds the packages
 
+from harness_agent.agent.initial import _create as CREATE
 from harness_agent.app import AGENT_STORAGE, COMPONENTS, STORAGE, InitialAgent, ObjectStore, create_initial_objects, exchanged, natives
-from harness_agent.app.consent import (ALLOW, ALLOW_ONCE, ANSWERED, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, REQUEST, WITHDRAW)
+from harness_agent.app.consent import (ALLOW, ALLOW_ONCE, ANSWERED, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, REQUEST, WITHDRAW)
 from harness_agent.app.terminal import CONNECT, ENDED, workspace_name
 from harness_agent.world import EXTERNAL_EVENT, NoSuchProgram, Refused, WorldError
 from test_world_objects import execute
@@ -222,6 +223,48 @@ class CommandTests(ConsentCase):
         self.refused(self.value(REFUSE, request=2))
         self.assertEqual([one.caller for one in self.w.executions(program="execute")], [self.w.resolve(T)])
 
+    def test_one_request_is_allowed_with_all_that_come(self):
+        for command in ("one", "two"):
+            self.call("/Agent", REQUEST, command=command)
+        chosen = self.value(ALLOW, program="execute", request=1) | {"id": "e1"}
+        told = {"kind": ALLOW, "object": T, "program": "execute", "request": 1, "result": 1, "component": "terminal"}
+        first, again = [self.w.event_occurred(EXTERNAL_EVENT, chosen) for _ in range(2)]
+        for occurred in (first, again):  # the same event comes twice
+            self.assertTrue(occurred.entered)
+            self.assertEqual((self.commands(), self.may_execute()), ([("one", "started")], True))
+        self.assertEqual(next(iter(self.w.executions(first.executions[0] - 1))).result, told)
+        self.assertEqual([self.call("/Agent", "read", request=number)["state"] for number in (1, 2)], ["allowed", "waiting"])
+        self.assertIsNone(self.consent(ALLOW, program="execute", request=1))  # another event for the same: nothing is left to do
+        self.assertIsNone(self.consent(ALLOW, program="execute"))  # and one for none answers none
+        self.assertEqual(self.commands(), [("one", "started")])
+        self.assertEqual(self.consent(ALLOW, program="execute", request=2), told | {"request": 2, "result": 2})  # though it is allowed already
+        self.assertEqual(self.commands(), [("one", "started"), ("two", "started")])
+
+    def test_one_that_was_allowed_already_changes_only_the_permission(self):
+        self.call("/Agent", REQUEST, command="one")
+        self.consent(ALLOW_ONCE, request=1)
+        self.assertEqual(self.consent(ALLOW, program="execute", request=1), {"kind": ALLOW, "object": T, "program": "execute", "component": "terminal"})
+        self.assertEqual((self.commands(), self.may_execute()), ([("one", "started")], True))
+
+    def test_if_the_request_cannot_be_done_nothing_is_allowed(self):
+        for path, command in ((T, "no"), (P, "there")):
+            self.call("/Agent", REQUEST, path, command=command)
+        self.consent(REFUSE, request=1)
+        self.external("terminal", "disconnect", participant=BO, object=P)
+        for path, content, why in ((T, {"request": 1}, "it is refused"), (P, {"request": 1}, "is disconnected"), (T, {"request": 9}, "has no request 9"),
+                                   (T, {"request": None}, "has no request None"), (T, {"request": 1, "program": "read"}, "refused")):
+            still = self.content(path)
+            occurred = self.w.event_occurred(EXTERNAL_EVENT, self.value(ALLOW, path, **{"program": "execute"} | content))
+            self.assertEqual((occurred.entered, self.content(path)), (False, still))
+            self.assertIn(why, occurred.reason)
+        self.refused(self.value(WITHDRAW, program="execute", request=1))
+        self.assertEqual((self.may_execute(), self.may_execute(P), self.sent), (False, False, []))
+        self.call("/Agent", REQUEST, command="yes")
+        self.refused(self.value(ALLOW, program="read", request=2))  # it is for another program
+
+    def may_execute(self, path=T):
+        return self.w._permissions(self.w.resolve(path))["execute"].get(self.w.resolve("/Agent").id, False)
+
     def test_a_request_that_is_refused(self):
         self.call("/Agent", REQUEST, command="ls")
         self.assertEqual(self.consent(REFUSE, request=1), {"kind": REFUSE, "object": T, "request": 1, "component": "terminal"})
@@ -268,11 +311,28 @@ class CommandTests(ConsentCase):
             self.call("/Agent", REQUEST, path, command="ls")
             self.assertEqual(self.call("/Agent", "read", path, request=1)["where"], where)
 
+    def test_the_agent_is_told_how_an_object_lets_only_itself_call_a_program(self):
+        self.assertIn('"." for the object itself', CREATE.parameters["content"]["about"])
+        own = {"programs": {"in": source("return 7"), "go": source("return me.call('.', 'in')")}, "permissions": {"in": {"*": False, ".": True}, "go": {"*": True}}}
+        self.call("/Agent", "make", ".", name="tool", content=own)
+        self.assertEqual(self.call("/Agent", "go", "/tool"), 7)
+        self.denied("/Agent", "in", "/tool")
+
     def test_what_the_agent_does_itself_needs_no_consent(self):
         self.call("/Agent", "make", ".", name="tool", content={"programs": {"go": source("return 7")}})
         self.assertEqual(self.call("/Agent", "go", "/tool"), 7)
         self.call("/Agent", "make", ".", name="shut", content={"programs": {"go": source("return 7")}, "permissions": {"go": {"*": False}}})
         self.denied("/Agent", "go", "/shut")
+
+
+class DecidedTests(ConsentCase):
+    def test_no_participant_brings_what_was_decided_in_an_earlier_world(self):
+        content = {CONSENTING: [BO], "programs": {"execute": "anyone"}, "requests": [], "last_request": 0}
+        for path in (T, P):
+            for participant in (self.OWNER, ADA):
+                self.refused(exchanged("terminal", DECIDED, participant=participant, object=path, content=content))
+            self.external("terminal", DECIDED, object=path, content=content)
+            self.assertEqual((self.content(path)[CONSENTING], self.content(path)["permissions"]["execute"]), ([BO], {"*": True}))
 
 
 class RenewedTests(ConsentCase):

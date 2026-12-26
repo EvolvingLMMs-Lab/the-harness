@@ -112,11 +112,11 @@ class RequestTests(ChatCase):
         self.assertIn("Refuse", self.options())
         self.pick("Always allow")
         self.pick("Always allow")
-        self.assertEqual(self.decided(), [(T, "allow", {"program": "execute"})])
-        self.assertEqual(self.options(), ["Allow once", "Refuse", "Later"])  # this one still waits
-        self.pick("Refuse")
-        self.assertEqual(self.call(self.ada, T, "execute", command="echo free"), 1)
-        self.assertEqual(self.over()["output"], "free\n")
+        self.assertEqual(self.decided(), [(T, "allow", {"program": "execute", "request": 1})])
+        self.assertIsNone(self.chat.ask)
+        self.until(lambda: any("exit 0" in line for line in self.printed))  # this one is allowed with it
+        self.assertEqual(self.call(self.ada, T, "execute", command="echo free"), 2)
+        self.assertEqual(self.over(2)["output"], "free\n")
         self.assertIsNone(self.chat.ask)
         self.listed("Work directory", 0)
         self.assertEqual(self.decided()[-1], (T, "withdraw", {"program": "execute"}))
@@ -138,6 +138,51 @@ class RequestTests(ChatCase):
             self.chat.do_requests("")
             asyncio.run(tasks[0])
         return seen[0]
+
+    def approvers(self, *steps):
+        """`/requests`, the work directory, Who can approve, and then these: the row that is taken of each list, or what is typed. Gives the lists."""
+        tasks, seen, left = [], [], ["Work directory", "Who can approve…", *steps]
+        self.chat.app.create_background_task = tasks.append
+        self.chat._view = lambda view: view
+
+        async def choose(title, lines, *, text="", **_):
+            seen.append((title, [line for line in lines], text))
+            return next(at for at, line in enumerate(lines) if line.startswith(wanted)) if left and (wanted := left.pop(0)) else None
+
+        async def typed(*_, **__):
+            return left.pop(0)
+
+        with mock.patch.object(views, "choose", choose), mock.patch.object(views, "ask", typed):
+            self.chat.do_requests("")
+            asyncio.run(tasks[0])
+        self.assertEqual(left, [])
+        return seen[2:]
+
+    def test_whose_consent_counts_is_added_and_removed(self):
+        bo, eve = {"platform": "harness", "account": "bo"}, {"platform": "mail", "account": "eve@x"}
+        seen = self.approvers("Add…", "bo", "Add…", "mail:eve@x", "Add…", "nobody", "bo", "Remove", "You", "Remove", "Cancel")
+        self.assertEqual(self.decided(), [(T, "consenting", {"add": [bo]}), (T, "consenting", {"add": [eve]}), (T, "consenting", {"remove": [bo]})])
+        self.assertEqual([title for title, *_ in seen][-3:], ["Remove You?", "Remove yourself?", "Who can approve · Work directory"])
+        self.assertEqual(seen[-1][1], ["You", "mail:eve@x", "Add…"])
+        self.assertIn("No such name; write people on a platform as platform:account", [text for *_, text in seen])
+        self.posts.clear()
+        self.approvers("You", "Remove", "Remove")
+        self.assertEqual(self.decided(), [(T, "consenting", {"remove": [requests.ME]})])
+
+    def test_the_last_whose_consent_counts_stays(self):
+        seen = self.approvers("You", "Remove")
+        self.assertEqual(seen[-1][1:], (["You", "Add…"], "there is a participant whose consent counts for '/App/terminal'"))
+
+    def test_what_did_not_enter_when_the_agent_went_on_is_told(self):
+        self.decide("consenting", add=[{"platform": "harness", "account": "bo"}])
+        self.requested("echo hi")
+        self.until(lambda: self.chat.ask is not None)
+        self.ada.pause()
+        self.service.exchange.consent("bo", "ada", T, "refuse", {"request": 1})
+        self.pick("Always allow")
+        self.pick("Always allow")
+        self.ada.resume()
+        self.until(lambda: any("— allow: the request 1 was answered: it is refused" in line for line in self.printed))
 
     def test_later_keeps_it_among_those_that_are_listed(self):
         self.requested("echo hi")

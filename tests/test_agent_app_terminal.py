@@ -187,7 +187,12 @@ class CommandTests(TerminalCase):
         with mock.patch("os.fsync"):
             for number in range(1, KEPT + 3):
                 self.assertEqual(self.ask("execute", command="hang"), number)
-        self.assertEqual([one["number"] for one in self.content(T)["commands"]], list(range(3, KEPT + 3)))
+        self.assertEqual([one["number"] for one in self.content(T)["commands"]], list(range(1, KEPT + 3)))  # none is left out
+        for number in (4, 2):
+            self.became(ENDED, number, exit_code=0, output=str(number))
+        self.assertEqual(self.ask("read", number=2)["output"], "2")
+        self.ask("execute", command="one more")
+        self.assertEqual([one["number"] for one in self.content(T)["commands"]], [1, 3, *range(5, KEPT + 4)])  # but what is over
 
     def test_the_world_is_opened_again(self):
         self.begin()
