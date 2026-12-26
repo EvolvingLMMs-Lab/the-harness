@@ -104,7 +104,7 @@ class ContextCase(WakeCase):
         """The memory as it was when it did not have what each record is about, or had all of that in one text."""
         with self.w._changing():
             obj = self.w.resolve("/Agent/memory")
-            own = {name: value for name, value in self.w.content(obj).items() if name not in ("lines", "first")}
+            own = {name: value for name, value in self.w.content(obj).items() if name not in ("lines", "first", "put_away")}
             self.w._change(obj, own if index is None else own | {"index": index})
 
     def reads(self, after):
@@ -633,6 +633,33 @@ class AboutTests(ContextCase):
             self.assertEqual(self.find(participant=ADA), ["/Agent/memory/2", "/Agent/memory/1"])
             self.assertEqual(self.find(objects=[CHAT], kind="text", before=9), ["/Agent/memory/2"])
             self.assertEqual(len(self.lines()), self.content("/Agent/memory")["records"])
+
+    def test_lines_that_are_not_there_any_more_are_made_of_the_records(self):
+        self.says("I like tea", ADA, call("/Agent/memory", "create", text="Ada likes tea"))
+        for some in range(3):
+            self.many_records(memory.LOOKED_AT, RecordTests.OTHER)
+            self.do("/Agent/memory", "create", text=f"note {some}")
+        own, still = self.content("/Agent/memory"), {number: self.content(f"/Agent/memory/{number}") for number in (1, 2, 300)}
+        self.assertGreaterEqual(own["put_away"], 3)
+        expected = self.find(objects=[CHAT])
+        self.assertEqual(expected, ["/Agent/memory/2", "/Agent/memory/1"])
+        for which in (slice(None), slice(0, 1), slice(1, 2), slice(-1, None)):  # all of them, the first, one between others, the last
+            with self.subTest(which):
+                rows = [one for one in self.w.executions(object=self.w.resolve("/Agent/memory"), program="record") if "lines" in one.arguments]
+                begins = max(place for place, one in enumerate(rows) if one.arguments["first"] == 1)  # those before were made anew
+                gone = [(one.number,) for one in rows[begins:][which]]
+                if which == slice(None):  # and which wake created a record is not in the executions either
+                    gone += [(one.number,) for one in self.w.executions(object=self.w.resolve("/Agent/memory"), program="create")]
+                with self.w._own._lock:
+                    self.w._own._db.executemany("DELETE FROM executions WHERE number = ?", gone)
+                before = self.last()
+                self.assertEqual([one["record"] for one in self.w.given_by("/Agent/memory", "find", {"objects": [CHAT]})["records"]], expected)  # and changes nothing
+                self.assertEqual(self.last(), before)
+                for made_anew in (True, False):
+                    before = self.last()
+                    self.assertEqual(self.find(objects=[CHAT]), expected)
+                    self.assertEqual(self.reads(before) > 600, made_anew)
+        self.assertEqual({number: self.content(f"/Agent/memory/{number}") for number in still}, still)
 
     def test_one_text_becomes_lines_that_give_the_same(self):
         self.says("I like tea", ADA, call("/Agent/memory", "create", text="Ada likes tea"), call("/App/chat", "send", participant=ADA, content={"text": "so do I"}))

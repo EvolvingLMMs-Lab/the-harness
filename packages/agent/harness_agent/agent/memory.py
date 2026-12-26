@@ -22,7 +22,9 @@ before it.
 
 The last lines are in its own content, as `lines`, from the record on whose number is `first`. When there are `LOOKED_AT` of them they are put away: the
 memory calls its own program `record` with them, and there they stay, in the records of its executions (`_segments`). So what is written for one
-record is as much however many there are, and `find` looks at the lines from the latest back until it has enough.
+record is as much however many there are, and `find` looks at the lines from the latest back until it has enough. They are not the only place where
+this is known: how many times lines were put away is in the content, as `put_away`, and if one of these is not found when it is read, all lines are made
+of the records anew, as for an earlier version, and put away again (`Missing`).
 
 A memory of an earlier version has all lines in one text, `index`, or none. That is changed when the next record is created, once. If there were none they
 are made of the records, and then the participants are asked for, with that record and with those that follow, `LOOKED_AT` objects each time;
@@ -51,11 +53,12 @@ from harness_agent.agent.wake import NOT_BEGUN
 from harness_agent.app.component import ANYONE, having, native, only, takes
 from harness_agent.app.exchange import participant_name
 from harness_agent.app.participants import participant_of
-from harness_agent.world.programs import RECORDED_SIZE, RECORDED_TEXT
+from harness_agent.world.programs import RECORDED_SIZE, RECORDED_TEXT, ReadingOwn
 
 NAME = "memory"
 LINES = "lines"
 FIRST = "first"
+PUT_AWAY = "put_away"
 UNASKED = "unasked"
 APP = "/App/"  # where the objects are that are of participants
 WRITES = "write"  # what the names of the programs of the Agent begin with that write to a context
@@ -68,7 +71,7 @@ LOOKED_AT = 200  # records at most, for one `find` that is not told what they ar
 
 
 def content(agent: str) -> dict[str, Any]:
-    return {"records": 0, LINES: "", FIRST: 1} | having(**{name: (native(f"Agent.memory.{name}"), only(agent)) for name in ("create", "find", "keep", "read", "record")})
+    return {"records": 0, LINES: "", FIRST: 1, PUT_AWAY: 0} | having(**{name: (native(f"Agent.memory.{name}"), only(agent)) for name in ("create", "find", "keep", "read", "record")})
 
 
 @takes({"text": "what the record says"})
@@ -117,7 +120,11 @@ def _record(me: Any, arguments: dict[str, Any]) -> str | None:
 
 
 def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = None) -> str:
-    own = _asked_some(me, _with_lines(me, me.content()))
+    own = _with_lines(me, me.content())
+    try:
+        own = _asked_some(me, own)
+    except Missing:
+        own = _asked_some(me, _made_anew(me, own))
     number = own["records"] + 1
     name = str(number)
     _keep_lines(me, own | {"records": number, LINES: own[LINES] + _line(number, about)})
@@ -162,29 +169,38 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     if kind not in (None, TEXT, OF_TRIGGER) or type(acted) is not bool:
         raise ValueError(f"the kind of a record is {TEXT!r} or {OF_TRIGGER!r}, and `acted` is true or false")
     about, without = _scope(arguments), _scope(arguments["without"], only=True) if arguments.get("without") is not None else None
-    own = me.content()
+    own = _with_lines(me, me.content())
     last = own["records"]
     if before is not None:
         last = min(last, before - 1)
     if until is not None:  # the time of the world goes on, so the records are in the order of their times
         last = bisect_right(range(1, last + 1), until, key=lambda number: me.call(str(number), "read", {"brief": True})["time"])
-    found: list[dict[str, Any]] = []
-    numbers = range(last, 0, -1) if node is None else (one for one in _of_node(me, node) if one <= last)
-    lines = Lines(_segments(me, _with_lines(me, own)))
-    if narrowed := bool(about or without or kind or acted):
-        these = lines.numbers(own["records"], about, without, kind, acted, {_number(path) for path in also if path.rpartition("/")[0] == me.path()})
-        numbers = _in_both(numbers, these)
-    for looked_at, number in enumerate(numbers):
-        if len(found) == limit or not narrowed and looked_at == LOOKED_AT:
-            return {"records": found, "before": number + 1}
-        record = me.call(str(number), "read", {"brief": True})
-        if since is not None and record["time"] < since:
-            break
-        if text is None or text.casefold() in (record["text"] if "text" in record else json.dumps(record, ensure_ascii=False)).casefold():
-            if (of := lines.created_in(number)) is not None:
-                record["about"] = _outermost_left_out(of.paths)
-            found.append({"record": me.path(str(number))} | record)
-    return {"records": found, "before": None}
+
+    def found_by(lines: Lines) -> dict[str, Any]:
+        found: list[dict[str, Any]] = []
+        numbers = range(last, 0, -1) if node is None else (one for one in _of_node(me, node) if one <= last)
+        if narrowed := bool(about or without or kind or acted):
+            these = lines.numbers(own["records"], about, without, kind, acted, {_number(path) for path in also if path.rpartition("/")[0] == me.path()})
+            numbers = _in_both(numbers, these)
+        for looked_at, number in enumerate(numbers):
+            if len(found) == limit or not narrowed and looked_at == LOOKED_AT:
+                return {"records": found, "before": number + 1}
+            record = me.call(str(number), "read", {"brief": True})
+            if since is not None and record["time"] < since:
+                break
+            if text is None or text.casefold() in (record["text"] if "text" in record else json.dumps(record, ensure_ascii=False)).casefold():
+                if (of := lines.created_in(number)) is not None:
+                    record["about"] = _outermost_left_out(of.paths)
+                found.append({"record": me.path(str(number))} | record)
+        return {"records": found, "before": None}
+
+    try:
+        return found_by(Lines(_segments(me, own)))
+    except Missing:
+        own = _made_anew(me, own)
+        if not isinstance(me, ReadingOwn):  # what only reads finds the same, and leaves it to the next
+            _keep_lines(me, own)
+        return found_by(Lines(_segments(me, own)))
 
 
 def _of_node(me: Any, node: str) -> Iterator[int]:
@@ -344,19 +360,25 @@ class Lines:
                     yield number
 
 
+class Missing(Exception):
+    """Lines that were put away are not where they were put."""
+
+
 def _segments(me: Any, own: dict[str, Any]) -> Iterator[tuple[int, Iterable[tuple[int, Any]]]]:
     """The lines, the latest first: those in the content of the memory, and then what was put away each time, read as it is asked for. With each the
     number of the first record whose line is in it or in one before."""
-    first, before, pieces = own[FIRST], None, []
+    first, before, time = own[FIRST], None, own.get(PUT_AWAY, 0)
     yield first, _read_lines(own[LINES])
     while first > 1:
-        [one] = me.executions(".", "record", caller=".", before=before, latest_first=True, limit=1)
-        before, given = one["number"], one["arguments"]
-        pieces = [*given["lines"], *pieces]
-        if given["part"] == 0:
-            first = given["first"]
-            yield first, _put_away("".join(pieces))
-            pieces = []
+        pieces, part = [], None
+        while part != 0:
+            given = next((one["arguments"] | {"at": one["number"]} for one in me.executions(".", "record", caller=".", before=before, latest_first=True, limit=1)), None)
+            if given is None or given.get("time") != time or given["part"] != (given["parts"] if part is None else part) - 1:
+                raise Missing
+            before, part = given["at"], given["part"]
+            pieces = [*given["lines"], *pieces]
+        first, time = given["first"], time - 1
+        yield first, _put_away("".join(pieces))
 
 
 def _read_lines(text: str) -> tuple[tuple[int, Any], ...]:
@@ -373,14 +395,16 @@ def _keep_lines(me: Any, own: dict[str, Any]) -> None:
         me.change(own)
         return
     permissions = own["permissions"] | {"record": own["permissions"]["record"] | {me.id(): True}}
-    me.change(own | {LINES: "", FIRST: own["records"] + 1, "permissions": permissions})
-    for place in range(0, len(lines), LOOKED_AT):
+    places, times = range(0, len(lines), LOOKED_AT), own.get(PUT_AWAY, 0)
+    me.change(own | {LINES: "", FIRST: own["records"] + 1, PUT_AWAY: times + len(places), "permissions": permissions})
+    for time, place in enumerate(places, times + 1):
         some = lines[place:place + LOOKED_AT]
         text = "".join(f"{line}\n" for line in some)
         # As much at once as the record of an execution keeps whole.
         pieces, most = [text[start:start + RECORDED_TEXT] for start in range(0, len(text), RECORDED_TEXT)], RECORDED_SIZE // RECORDED_TEXT - 1
-        for part, start in enumerate(range(0, len(pieces), most)):
-            me.call(".", "record", {"lines": pieces[start:start + most], "first": first, "part": part})
+        starts = range(0, len(pieces), most)
+        for part, start in enumerate(starts):
+            me.call(".", "record", {"lines": pieces[start:start + most], "first": first, "time": time, "part": part, "parts": len(starts)})
         first = max(first, *(int(line.partition(" ")[0]) + 1 for line in some))
 
 
@@ -403,12 +427,23 @@ def _with_lines(me: Any, own: dict[str, Any]) -> dict[str, Any]:
         return own
     number, unasked = own["records"], own.get(UNASKED)
     if (text := own.get("index")) is None:
-        wakes, unasked = dict(_created_in_wakes(me)), {"until": number}
-        records = ((one, me.call(str(one), "read", {"brief": True})) for one in range(1, number + 1))
-        text = "".join(_line(one, about_of(record, me.path("..")) if "text" not in record else _began(me, wakes[one]) if one in wakes else None)
-                       for one, record in records)
-    return {name: value for name, value in own.items() if name not in ("about", "index", UNASKED)} | {LINES: text, FIRST: 1} | (
+        # In which wake the model created a record is in what was recorded of that wake; for one of an earlier version only the executions say it.
+        unasked, lines = {"until": number}, {}
+        wakes = {one: of for one, wake in _created_in_wakes(me) if (of := _began(me, wake)) is not None}
+        for one in range(1, number + 1):
+            record = me.call(str(one), "read", {"brief": True})
+            lines[one] = None if "text" in record else about_of(record, me.path(".."))
+            if lines[one] is not None:
+                wakes |= {_number(path): one for path in lines[one].paths if path.rpartition("/")[0] == me.path()}
+        text = "".join(_line(one, wakes.get(one) if of is None else of) for one, of in lines.items())
+    return {name: value for name, value in own.items() if name not in ("about", "index", UNASKED)} | {LINES: text, FIRST: 1, PUT_AWAY: own.get(PUT_AWAY, 0)} | (
         {UNASKED: unasked["until"]} if unasked else {})
+
+
+def _made_anew(me: Any, own: dict[str, Any]) -> dict[str, Any]:
+    """The content of a memory with all lines made of the records, whatever lines there were. The times they were put away
+    are counted on, so what is left of the earlier ones is not taken for one of these."""
+    return _with_lines(me, {name: value for name, value in own.items() if name not in (LINES, FIRST, UNASKED)})
 
 
 def _asked_some(me: Any, own: dict[str, Any]) -> dict[str, Any]:
@@ -432,8 +467,8 @@ def _asked_some(me: Any, own: dict[str, Any]) -> dict[str, Any]:
 
 def _began(me: Any, wake: int) -> int | None:
     """The number of the record of the trigger that began a wake, by the number of its execution."""
-    [begun] = me.executions(after=wake - 1, limit=1)
-    return _number(begun["arguments"]["record"]) if begun["program"] == WAKE else None
+    begun = next(iter(me.executions(after=wake - 1, limit=1)), None)
+    return _number(begun["arguments"]["record"]) if begun is not None and (begun["number"], begun["program"]) == (wake, WAKE) else None
 
 
 def _created_in_wakes(me: Any) -> Iterator[tuple[int, int]]:
