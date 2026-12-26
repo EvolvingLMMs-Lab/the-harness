@@ -376,4 +376,4 @@ BROWSER = Component(NAME, _browser, "receive", {
     "browser.page.settle": _settle,
     "browser.subscription.read": _read_subscription,
     "browser.subscription.receive": _receive_from_source,
-})
+}, open=("open", "search", "read", "subscribe", "unsubscribe"))

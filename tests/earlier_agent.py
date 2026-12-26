@@ -4,9 +4,36 @@ execution of `start`, which went on for good."""
 from __future__ import annotations
 
 from contextlib import contextmanager
+from unittest import mock
 
 from harness_agent.app import AGENT, AGENT_STORAGE, NOBODY, STORAGE, InitialAgent, ObjectStore, create_initial_objects, having, native, natives
+from harness_agent.agent import initial
+from harness_agent.app import ANYONE, initial_state, terminal
+from harness_agent.app.consent import CONSENT, CONSENTING, PERMIT, REQUEST
 from harness_agent.world import EXTERNAL_EVENT, open_world
+
+
+def without_consent(content):
+    """The content of an object of the App as versions had it before participants decided who may call its programs."""
+    new = (PERMIT, REQUEST, CONSENT)
+    fields = {name: value for name, value in content.items() if name not in (CONSENTING, "requests", "last_request", "here")}
+    return fields | {name: {program: value for program, value in content[name].items() if program not in new} for name in ("programs", "permissions")}
+
+
+@contextmanager
+def before_consent():
+    """What is created meanwhile, a world or a workspace, is as before that, and an Agent lacks the program that creates objects."""
+    content, workspace = initial_state._content, terminal._workspace
+
+    def open_to_all(content):
+        content = without_consent(content)
+        return content | {"permissions": content["permissions"] | ({"execute": ANYONE} if "execute" in content["permissions"] else {})}
+
+    with (mock.patch.object(initial_state, "_content", lambda *given: open_to_all(content(*given))),
+          mock.patch.object(terminal, "_workspace", lambda *given: open_to_all(workspace(*given))),
+          mock.patch.dict(initial._PROGRAMS)):
+        del initial._PROGRAMS[initial.CREATE]
+        yield
 
 
 def _agent(_app):
@@ -30,7 +57,8 @@ def earlier_world(identity, clock):
     world = open_world(identity, clock=clock, top_level={AGENT_STORAGE: agent}, attached={STORAGE: app},
                        go_on=lambda execution: execution.record.program == "receive" and execution.end())
     try:
-        create_initial_objects(world, agent=EARLIER_AGENT)
+        with before_consent():
+            create_initial_objects(world, agent=EARLIER_AGENT)
         world.begin()
         yield world, next(one for one in world.unfinished() if one.record.program == "start")
     finally:

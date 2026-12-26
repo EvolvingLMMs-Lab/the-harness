@@ -44,12 +44,17 @@ class Component:
     outside reaches the component alone; who wants more calls a program of the object.
     `natives` are the functions behind the native programs of the object and of all that is ever
     created in it, by names that begin with the name of the component.
+    `open` are the programs for other objects, of which participants decide who may call them (`consent`). A component that has some also gets the
+    program for that, and `receive` hands it the events by which they do. `renewed` is called with the object, with the content of `RENEWED` when
+    the object of an earlier version has got what one has now, for the objects it contains.
     """
 
     name: str
     content: Callable[[str], dict[str, Any]]
     receive: str
     natives: Mapping[str, Native] = field(default_factory=dict)
+    open: tuple[str, ...] = ()
+    renewed: Callable[[Any, dict[str, Any]], None] | None = None
 
 
 @dataclass(frozen=True)

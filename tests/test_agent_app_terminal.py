@@ -17,16 +17,18 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import SENT, STORAGE, ObjectStore, exchanged, natives
-from harness_agent.app import terminal as module
+from harness_agent.app import component, consent, exchange, terminal as module
+from harness_agent.app.consent import ALLOW
 from harness_agent.app.terminal import (COMMAND, CONNECT, DISCONNECT, ENDED, EXECUTE, FAILED, INSTRUCTIONS, KEPT as BROUGHT, KEPT_COMMANDS as KEPT, OUTPUT,
                                         READ, SECONDS, SECONDS_AT_MOST, TERMINAL, workspace_name)
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError, open_world
-from test_agent_app import AppCase
+from test_agent_app import OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
 T = "/App/terminal"
+
 
 
 class TerminalCase(AppCase):
@@ -37,9 +39,16 @@ class TerminalCase(AppCase):
 
     def begin(self, time=100):
         self.w.begin()
+        self.allow()
         self.w.event_occurred(CLOCK_EVENT, time)
 
+    def allow(self, path=T, participant=OWNER):
+        """What a participant does who lets every object have commands executed."""
+        self.external("terminal", ALLOW, participant=participant, object=path, content={"program": "execute", "anyone": True})
+
     def ask(self, program, path=T, **given):
+        if program == "execute" and self.content(path)["permissions"][program].get("*") is not True:
+            self.allow(path, self.content(path)["consenting"][0])
         return execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
 
     def became(self, kind, number, object=T, **content):
@@ -54,8 +63,8 @@ class CommandTests(TerminalCase):
     def test_the_app_has_a_terminal_with_two_programs_for_every_object(self):
         self.assertIn("terminal", self.names("/App"))
         content = self.content(T)
-        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["execute", "read"])
-        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "read", "receive"])
+        self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}], ["read", "request"])
+        self.assertEqual(self.w.programs(self.w.resolve(T)), ["execute", "read", "receive", "request", "consent", "permit"])
         self.assertEqual((content["commands"], self.names(T)), ([], []))
 
     def test_a_command_is_started_and_nothing_waits_for_it(self):
@@ -214,8 +223,10 @@ class CommandTests(TerminalCase):
         found = {name for node in ast.walk(tree) for name in (
             [alias.name for alias in node.names] if isinstance(node, ast.Import) else
             [node.module] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.exchange"})
-        self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__})
+        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.consent", "harness_agent.app.exchange"})
+        self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__, consent.__name__})
+        for one in (component, consent, exchange):
+            self.assertFalse({"subprocess", "os", "socket"} & set(vars(one)))
 
 
 ADA, BOB = ({"platform": "mail", "account": name} for name in ("ada", "bob"))
@@ -245,7 +256,7 @@ class WorkspaceTests(TerminalCase):
         self.assertEqual(self.ask("read")["workspaces"], [{"workspace": P} | known, {"workspace": F} | far])
         self.assertEqual(self.ask("read", P), known | {"commands": [], "before": None})
         self.assertEqual(self.ask("read", F), far | {"instructions": "Be brief.", "instructions_time": 100, "commands": [], "before": None})
-        self.assertEqual(self.w.programs(self.w.resolve(P)), ["execute", "read", "describe", "receive"])
+        self.assertEqual(self.w.programs(self.w.resolve(P)), ["execute", "read", "describe", "receive", "request", "consent", "permit"])
         self.assertEqual(self.w.programs(self.w.resolve(P), parameters=True)["execute"], self.w.programs(self.w.resolve(T), parameters=True)["execute"])
 
     def test_the_same_place_is_the_same_workspace(self):

@@ -43,7 +43,7 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
 }
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "runtime": frozenset(
-        {"life", "recover", "earlier_files", "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "life_chat", "life_group_chat", "group_platforms"}
+        {"life", "recover", "earlier_files", "world_ask", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "life_chat", "life_consent", "life_group_chat", "group_platforms"}
         | set(LIFE_MIXIN_MODULES)
     ),
     "memory": frozenset({"activity", "state"}),

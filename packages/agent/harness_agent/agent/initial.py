@@ -20,10 +20,12 @@ from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, TICK
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
+from harness_agent.app.consent import RENEWED
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
 
 START = "start"
 RENEW = "renew"
+CREATE = "create"
 # What whoever has a world begin gives the Agent, the arguments of `renew` and until `start` has made records of them fields of the content: a
 # text that the first node writes to the context of each wake, and what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`.
 FIRST_RECORD = "first_record"
@@ -84,6 +86,8 @@ def _tick(me: Any, arguments: dict[str, Any]) -> None:
     for one in arguments["events"]:
         if one["event"] == CLOCK_EVENT:
             me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
+        elif one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
+            _gain(me, CREATE)
     me.go_on([situation.of_event(one["event"], one["value"]) for one in arguments["events"]])
 
 
@@ -164,6 +168,25 @@ def _wake(me: Any, arguments: dict[str, Any]) -> None:
     me.go_on({"tick": tick, "node": arguments["node"], "record": arguments["record"], "condition": arguments["condition"]})
 
 
+def _gain(me: Any, program: str) -> None:
+    """The Agent of a world that began before it had a program gets that one, and stays as it is otherwise."""
+    own = me.content()
+    if program not in own["programs"]:
+        me.change(own | {"programs": own["programs"] | {program: native(f"Agent.{program}")}, "permissions": own["permissions"] | {program: only(me.id())}})
+
+
+@takes({"name": "of the object, which is at the top level then"},
+       {"content": "named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
+                   "defines `run(me, arguments)`, and `parameters` says what they take. `permissions` says who may call them, "
+                   '`{program: {id of an object, or "*" for all others: true or false}}`; without it every object may call all of them'})
+def _create(me: Any, arguments: dict[str, Any]) -> str:
+    """Create an object. Gives its path."""
+    if unknown := set(arguments) - set(_create.parameters):
+        raise ValueError(f"an object is not created with {', '.join(sorted(unknown))}")
+    me.create_at_top_level(arguments["name"], arguments.get("content"))
+    return me.path(f"/{arguments['name']}")
+
+
 @takes({"step": "the name of an object at the current location, or `..` for what contains the current location"})
 def _move(me: Any, arguments: dict[str, Any]) -> str:
     """Move the Agent by one step. Gives its current location."""
@@ -206,7 +229,7 @@ def _adjacent_objects(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, DETERMINE: _determine, SPLIT: _split,
-             "move": _move, "adjacent_objects": _adjacent_objects} | context.PROGRAMS
+             CREATE: _create, "move": _move, "adjacent_objects": _adjacent_objects} | context.PROGRAMS
 
 
 def _content(_app: str) -> dict[str, Any]:

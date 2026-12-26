@@ -1352,6 +1352,25 @@ def exchange(server, body):
     return {"identity": agent, "entered": occurred.entered, "reason": occurred.reason}
 
 
+def consent(server, body):
+    """GET {identity}: {identity, requests, objects}, what participants decide on in the App of the agent. `requests`: those that wait, the earliest first,
+    each {object: the path of whom it was asked of, number, program, arguments, where, by: {id, path}, time}; for a command `arguments` is {command, seconds?}
+    and `where` {here: whether it is executed on this computer, folder: its path or null for the work directory, machine?, port?}. `objects`: each
+    {object, consenting: the participants whose consent counts, programs: {name: "anyone" | "agent" | "nobody"}}.
+    POST {identity, object, kind, content, id?}: the person at the frontend decides something; `object` is a path such as /App/terminal. The kinds:
+    "allow once" and "refuse", content {request: number}; "allow", {program, anyone?: true}, from now on for the Agent or for all objects; "withdraw", {program};
+    "consenting", {add?: [participant], remove?: [participant]}. Gives {identity, entered, waits: whether it enters when the world goes on, reason, requests, objects}."""
+    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.world_outside import Held
+
+    found = _life(server, body)
+    shown = {"identity": found.identity.id}
+    if body.get("kind") is not None:
+        occurred = _service(server).exchange.consent(USER, found.identity.id, body.get("object"), body["kind"], body.get("content"), id=body.get("id"))
+        shown |= {"entered": occurred.entered, "waits": isinstance(occurred, Held), "reason": occurred.reason}
+    return shown | found.consent.shown()
+
+
 def feeds(server, body):
     """GET {scope?, identity?, id?, limit?}: list subscribed world feeds and recent items.
     Defaults to `scope='shared'` (Commons-wide shared subscriptions; `identity` optional).
@@ -1610,7 +1629,7 @@ api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications"
        "stream": stream, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
-       "exchange": exchange, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
+       "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,
        "presets": presets, "avatar": avatar, "usage": usage, "recover": recover}
 
 

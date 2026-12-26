@@ -31,7 +31,7 @@ from harness_agent.app.chat import NAME as CHAT
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.moments import NAME as MOMENTS
 from harness_agent.app.showcase import NAME as SHOWCASE
-from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL
+from harness_agent.app.terminal import ENDED, FAILED, NAME as TERMINAL, STARTED
 from harness_agent.memory.state import read, save
 from harness_agent.world import Occurred
 from harness_agent.world.programs import outgoing_text, outgoing_value
@@ -263,9 +263,13 @@ def search_web(identity: Any) -> Performer:
     return perform
 
 
-def execute_command(identity: Any) -> Performer:
+def execute_command(identity: Any, holding: Callable[[str], dict[str, Any] | None]) -> Performer:
     """Execute a command at the `place` that the value names, a folder here or on another machine, or else in the work directory, with the environment
-    that commands of a coding session have there (`harness_workspace`): the same process tree, time limit, limit of the output and variables."""
+    that commands of a coding session have there (`harness_workspace`): the same process tree, time limit, limit of the output and variables.
+
+    Before that the value is compared with what the object that sent it has of the command: `holding(path)` gives its content. What is not there is
+    not executed. That is so too for one that was taken by an earlier process. It is not asked who may have a command executed: the world did
+    that when the object sent it. Nor does this help against whoever changes the files of the world as well as the note of what was taken."""
 
     def perform(request: Request) -> tuple[str, dict[str, Any]]:
         try:
@@ -276,6 +280,8 @@ def execute_command(identity: Any) -> Performer:
         place = content.get("place") or {"folder": str(identity.workspace_dir())}
         if request.closing.is_set():
             raise NotDone(INTERRUPTED)
+        if (why := _not_started(holding(request.value["object"]), content)) is not None:
+            raise NotDone(f"not executed: {why}")
         try:
             where = {"ssh": place["ssh"], "ssh_client": ssh.POOL.get(place["ssh"])} if "ssh" in place else {"folder": place["folder"]}
             with TemporaryDirectory(prefix="harness-world-", ignore_cleanup_errors=True) as artifacts:
@@ -295,6 +301,18 @@ def execute_command(identity: Any) -> Performer:
         raise NotDone(reasons.get(result["status"], f"it is {result['status']}"), output=output)
 
     return perform
+
+
+def _not_started(own: dict[str, Any] | None, asked: dict[str, Any]) -> str | None:
+    """Why the object with this content did not start such a command, None if it did and does not know of its end."""
+    one = next((one for one in (own or {}).get("commands", []) if one["number"] == asked["number"]), None)
+    if one is None:
+        return "it is not known where it was to be executed for"
+    if one["state"] != STARTED:
+        return f"it is {one['state']} there"
+    if (one["command"], one["seconds"], own.get("place")) != (asked["command"], asked["seconds"], asked.get("place")):
+        return "it is not the command that was started, or not the place"
+    return None
 
 
 WINDOW = 64_000  # bytes of an output at once: what a machine gives at most

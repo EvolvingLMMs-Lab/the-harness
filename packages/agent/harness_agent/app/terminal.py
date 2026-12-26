@@ -18,7 +18,13 @@ The files of the work directory are themselves objects of the top level. A comma
 moment what the programs of that object do, by way of the file system, and a file it makes is an object as soon as it is
 there. What is in the folder of a workspace is not in the world.
 
-The programs `execute` and `read` of the Terminal and of a workspace are for every object. Both send out `EXECUTE`, with the content
+The program `read` of the Terminal and of a workspace is for every object. `execute` is for none until a participant allows it (`consent`): `request`,
+which every object may call with the same arguments, writes the command down, and when a participant whose consent counts allows that one, the
+Terminal or the workspace has it executed itself. The consent that counts is at first, for a workspace, that of who connected it. Where a command is
+executed is `where` of its request, `{"here": whether that is this computer, "folder": path or None for the work directory}`, with the `machine` and
+the `port` it is reached by, if it is.
+
+`execute` of either sends out `EXECUTE`, with the content
 `{"number": number, "command": text, "seconds": number}`, a workspace also with its `place`; `object` is whichever of them sends it.
 External events for it: `ENDED`, the command was executed to its end, with the content `{"number": number, "exit_code": number, "output": text}`;
 and `FAILED`, it was not executed or it was stopped, as when its seconds were over, with `{"number": number, "reason": text}` and the `output` if
@@ -36,6 +42,7 @@ import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.consent import PERMIT, RENEWED, answer, closed, consented, kept, permitting, renew, requested, requesting
 from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
@@ -57,11 +64,14 @@ SECONDS = 120  # for a command, if the caller does not say
 SECONDS_AT_MOST = 600
 KEPT_COMMANDS = 50
 OUTPUT = 30_000  # characters of an output that are kept
+OPEN = ("execute", "read")  # participants decide who may call these of the Terminal
+OPEN_THERE = (*OPEN, "describe")  # of a workspace
 COMMAND = 30_000  # characters of a command at most: it is kept whole
 READ = 20  # commands at once, if the reader does not say
 
 KNOWN = ("place", "title", "creator", "time", "state", "since", "system", "shell")  # of a workspace, besides what is in it
 HELD = (*KNOWN, "instructions", "instructions_time", "last", "commands")
+WORKSPACE = f"{NAME}.workspace"
 
 
 def workspace_name(place: Any) -> str:
@@ -87,15 +97,16 @@ def workspace_name(place: Any) -> str:
 
 
 def _terminal(app: str) -> dict[str, Any]:
-    return {"last": 0, "commands": []} | having(
-        execute=(native("terminal.execute"), ANYONE), read=(native("terminal.read"), ANYONE),
-        receive=(native("terminal.receive"), only(app)))
+    return requested({"last": 0, "commands": []} | having(
+        execute=(native("terminal.execute"), closed(app)), read=(native("terminal.read"), ANYONE),
+        receive=(native("terminal.receive"), only(app))), NAME, app)
 
 
-def _workspace(fields: dict[str, Any], terminal: str) -> dict[str, Any]:
-    return fields | having(
-        execute=(native("terminal.workspace.execute"), ANYONE), read=(native("terminal.workspace.read"), ANYONE),
-        describe=(native("terminal.workspace.describe"), ANYONE), receive=(native("terminal.workspace.receive"), only(terminal)))
+def _workspace(fields: dict[str, Any], terminal: str, consenting: list[dict[str, str]]) -> dict[str, Any]:
+    return consented(requested(having(
+        execute=(native("terminal.workspace.execute"), closed(terminal)), read=(native("terminal.workspace.read"), ANYONE),
+        describe=(native("terminal.workspace.describe"), ANYONE), receive=(native("terminal.workspace.receive"), only(terminal))),
+        WORKSPACE, terminal), WORKSPACE, terminal, consenting) | fields
 
 
 # Programs that the Terminal and a workspace have.
@@ -104,12 +115,7 @@ def _workspace(fields: dict[str, Any], terminal: str) -> dict[str, Any]:
 @takes({"command": "text"}, {"seconds": f"how long it may take, up to {SECONDS_AT_MOST}; {SECONDS} if not given"})
 def _execute(me: Any, arguments: dict[str, Any]) -> int:
     """Execute a `command`, for at most so many `seconds`. Gives its number, by which `read` tells what became of it."""
-    _check(arguments, "command", "seconds")
-    command, seconds = arguments["command"], arguments.get("seconds", SECONDS)
-    if not isinstance(command, str) or not command.strip() or len(command) > COMMAND:
-        raise ValueError(f"the command is text, not empty, and of at most {COMMAND} characters")
-    if type(seconds) not in (int, float) or not 0 < seconds <= SECONDS_AT_MOST:
-        raise ValueError(f"the seconds are a number up to {SECONDS_AT_MOST}")
+    command, seconds = _asked(arguments)
     own = me.content()
     if own.get("state") == DISCONNECTED:
         raise ValueError(f"the workspace {me.path()!r} is disconnected")
@@ -124,17 +130,45 @@ def _execute(me: Any, arguments: dict[str, Any]) -> int:
     return number
 
 
+def _asked(arguments: dict[str, Any]) -> tuple[str, float]:
+    """The command and the seconds, if they are such."""
+    _check(arguments, "command", "seconds")
+    command, seconds = arguments["command"], arguments.get("seconds", SECONDS)
+    if not isinstance(command, str) or not command.strip() or len(command) > COMMAND:
+        raise ValueError(f"the command is text, not empty, and of at most {COMMAND} characters")
+    if type(seconds) not in (int, float) or not 0 < seconds <= SECONDS_AT_MOST:
+        raise ValueError(f"the seconds are a number up to {SECONDS_AT_MOST}")
+    return command, seconds
+
+
+def _where(own: dict[str, Any]) -> dict[str, Any]:
+    """Where the commands of an object with this content are executed."""
+    place = own.get("place", {"folder": None})
+    if (machine := place.get("ssh")) is None:
+        return {"here": True, "folder": place["folder"]}
+    return {"here": own.get("here", False), "folder": machine["folder"], "machine": machine["target"]} | {
+        name: machine[name] for name in ("port",) if name in machine}
+
+
+_request = requesting("execute", _execute, _asked, _where)
+
 COMMANDS = {
     "number": "of one command, to read all of it with its output; without it the last commands are listed",
     "before": "of the list: only commands with a lower number than this",
-    "limit": f"of the list: how many at most, up to {KEPT_COMMANDS}; {READ} if not given"}
+    "limit": f"of the list: how many at most, up to {KEPT_COMMANDS}; {READ} if not given",
+    "request": "the number of a request, to read what became of it"}
 
 
 def _commands(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Everything that is known of the command with a `number`. Without one the last `commands`, the earliest of them first
     and without their output: at most `limit`, and only those with a lower number than `before`. `before` in the result is
-    what to give for those that precede, None if there are no more."""
-    commands = me.content()["commands"]
+    what to give for those that precede, None if there are no more. If there were requests, the last of them are listed too, at most as many, and
+    with the number of one as `request` it is everything that is known of that."""
+    own = me.content()
+    commands, requests = own["commands"], own.get("requests", [])
+    if "request" in arguments:
+        _check(arguments, "request")
+        return next((one for one in requests if one["number"] == arguments["request"]), None) or _no(me, "request", arguments["request"])
     if "number" in arguments:
         _check(arguments, "number")
         return commands[_place_of(me, commands, arguments["number"])]
@@ -146,7 +180,8 @@ def _commands(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("before is the number of a command")
     asked = [one for one in commands if before is None or one["number"] < before]
     found = [{name: value for name, value in one.items() if name != "output"} for one in asked[-limit:]]
-    return {"commands": found, "before": found[0]["number"] if len(asked) > limit else None}
+    return {"commands": found, "before": found[0]["number"] if len(asked) > limit else None} | (
+        {"requests": requests[-limit:]} if requests and before is None else {})
 
 
 def _became(me: Any, kind: str, content: dict[str, Any]) -> dict[str, Any]:
@@ -179,7 +214,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """As `_commands`, of the commands in the work directory. A list also has the `workspaces`, each as its program `describe` gives it, with its
     path as `workspace`."""
     found = _commands(me, arguments)
-    if "number" in arguments:
+    if "commands" not in found:
         return found
     return found | {"workspaces": [{"workspace": me.path(name)} | me.call(name, "describe") for name in me.components()]}
 
@@ -197,7 +232,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         raise ValueError(f"no participant brings about what is {kind!r}")
     if kind == KEPT:
         name = workspace_name(content["place"])
-        me.create(name, _workspace({field: content[field] for field in HELD}, me.id()))
+        me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content} | kept(content), me.id(),
+                                   [content["creator"]]))
         return {"kind": kind, "object": me.path(name)}
     path = me.path(value["object"])
     if path == me.path() and kind in (ENDED, FAILED):
@@ -214,13 +250,17 @@ def _connect(me: Any, participant: Any, content: dict[str, Any]) -> dict[str, An
         return me.call(name, "receive", {"kind": CONNECT, "content": content})
     now = me.time()
     me.create(name, _workspace({"place": content["place"], "creator": participant, "time": now, "since": now, "last": 0, "commands": []}
-                               | _of_place(content, now), me.id()))
+                               | _of_place(content, now), me.id(), [participant]))
     return {"kind": CONNECT, "object": me.path(name)}
 
 
 def _of_place(content: dict[str, Any], now: float) -> dict[str, Any]:
     """What is known of a place that is connected now."""
-    return {name: _text(content, name) for name in ("title", "system", "shell")} | {"state": CONNECTED} | _instructions(content["instructions"], now)
+    here = content.get("here", "folder" in content["place"])
+    if type(here) is not bool:
+        raise ValueError("a place is on this computer or is not")
+    return {name: _text(content, name) for name in ("title", "system", "shell")} | {"state": CONNECTED, "here": here} | _instructions(
+        content["instructions"], now)
 
 
 def _instructions(text: Any, now: float) -> dict[str, Any]:
@@ -244,7 +284,7 @@ def _read_workspace(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """As `_commands`, of the commands that were executed in this workspace. A list also has what `_describe` gives and, if the place has any, its
     `instructions` and the time they were read."""
     found = _commands(me, arguments)
-    if "number" in arguments:
+    if "commands" not in found:
         return found
     own = me.content()
     told = {} if own["instructions"] is None else {name: own[name] for name in ("instructions", "instructions_time")}
@@ -256,6 +296,10 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
     kind, content, own, now = arguments["kind"], arguments["content"], me.content(), me.time()
     if kind in (ENDED, FAILED):
         return _became(me, kind, content)
+    if kind == RENEWED:
+        renew(me, _workspace({}, me.id(".."), [own["creator"]]), OPEN_THERE)
+        me.change(me.content() | {"here": content["here"]})
+        return None
     if kind == INSTRUCTIONS:
         me.change(own | _instructions(content["text"], now))
         return None
@@ -268,6 +312,12 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
     return {"kind": kind, "object": me.path()} if changed else None
 
 
+def _renewed(me: Any, content: dict[str, Any]) -> None:
+    """The workspaces of a Terminal of an earlier version, too, get what one has now."""
+    for name in me.components():
+        me.call(name, "receive", {"kind": RENEWED, "content": {"here": name in content.get("here", ())}})
+
+
 # What was given.
 
 
@@ -275,7 +325,11 @@ def _place_of(me: Any, commands: list[dict[str, Any]], number: Any) -> int:
     for place, one in enumerate(commands):
         if type(number) is int and one["number"] == number:
             return place
-    raise ValueError(f"{me.path()!r} has no command {number!r}, or no longer")
+    _no(me, "command", number)
+
+
+def _no(me: Any, what: str, number: Any) -> None:
+    raise ValueError(f"{me.path()!r} has no {what} {number!r}, or no longer")
 
 
 def _text(given: dict[str, Any], name: str) -> str:
@@ -300,10 +354,15 @@ def _shortened(output: str) -> tuple[str, int]:
 
 TERMINAL = Component(NAME, _terminal, "receive", {
     "terminal.execute": _execute,
+    "terminal.request": _request,
+    "terminal.consent": answer,
     "terminal.read": _read,
     "terminal.receive": _receive,
     "terminal.workspace.execute": _execute,
+    "terminal.workspace.request": _request,
+    "terminal.workspace.consent": answer,
+    f"{WORKSPACE}.{PERMIT}": permitting(OPEN_THERE),
     "terminal.workspace.read": _read_workspace,
     "terminal.workspace.describe": _describe,
     "terminal.workspace.receive": _receive_from_terminal,
-})
+}, open=OPEN, renewed=_renewed)

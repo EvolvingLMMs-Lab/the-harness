@@ -397,4 +397,4 @@ SHOWCASE = Component(NAME, _showcase, "receive", {
     "showcase.work.comment": _send_comment,
     "showcase.work.receive": _receive_comment,
     "showcase.comment.read": _read_comment,
-})
+}, open=("publish", "comment", "remove", "read"))

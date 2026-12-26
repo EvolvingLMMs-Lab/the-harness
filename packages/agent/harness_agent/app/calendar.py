@@ -326,4 +326,4 @@ CALENDAR = Component(NAME, _calendar, "receive", {
     "calendar.entry.plan": _plan,
     "calendar.entry.come_due": _come_due,
     "calendar.entry.due.read": _read_due,
-})
+}, open=("create", "change", "remove", "read"))

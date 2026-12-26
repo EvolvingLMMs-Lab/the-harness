@@ -9,6 +9,7 @@ from harness.sdk import SpendingLimit
 from harness_agent.agent import Reply
 from harness_agent.agent.nodes import WAKE
 from harness_agent.app import exchanged
+from harness_agent.app.consent import ALLOW
 from harness_agent.runtime.life_calendar import CALENDAR, PERSON
 from harness_agent.world import Call, Refused
 from harness_agent.world.programs import allows
@@ -44,12 +45,18 @@ def asked(path, program, **arguments):
     return {"path": path, "program": program, "arguments": arguments}
 
 
+def allow(life, path="/App/terminal", program="execute", participant=PERSON):
+    """A participant, the person at a frontend if none is given, lets the Agent call a program from now on."""
+    occurred = life._world_event(exchanged(path.split("/")[2], ALLOW, participant=participant, object=path, content={"program": program}))
+    assert occurred.entered, occurred.reason
+
+
 def as_agent(life, path, program, **arguments):
     """Have the Agent call a program, as it does in a wake. Gives the result and raises why it failed."""
     with life._world_lock:
         world = life.world
         agent, obj = world.resolve("/Agent"), world.resolve(path)
-        if not allows(world._permissions(obj), agent, program):
+        if not allows(world._permissions(obj), agent, obj, program):
             raise Refused(f"{path!r} does not let '/Agent' call {program!r}")
         with world._executing() as tree:
             result = tree.execute(Call(0, agent, "/Agent", WAKE), obj, program, arguments)

@@ -43,6 +43,9 @@ BOARD = Component("board", lambda app: {"n": 1, "startup": "start"} | having(
     missing=(native("board.missing"), ANYONE)), "receive", {"board.receive": note, "board.tell": tell})
 
 
+OWNER = {"platform": "mail", "account": "owner"}  # whose consent counts
+
+
 class AppCase(WorldCase):
     COMPONENTS = COMPONENTS
 
@@ -51,7 +54,7 @@ class AppCase(WorldCase):
         self.sent = []
         self.w = None
         self.open()
-        create_initial_objects(self.w, self.COMPONENTS)
+        create_initial_objects(self.w, self.COMPONENTS, consenting=[OWNER])
 
     def open(self, send=None):
         """Open the world, again if it is open."""

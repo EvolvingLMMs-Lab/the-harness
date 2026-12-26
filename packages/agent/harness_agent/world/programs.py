@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.world.backends import ANY, NOT_GIVEN, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
+from harness_agent.world.backends import ANY, ITSELF, NOT_GIVEN, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
 from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
@@ -39,11 +39,13 @@ RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an e
 RECORDED_SIZE = 20_000  # characters, bytes and values of the arguments, and as many of the result, in the record
 
 
-def allows(written: Any, caller: WorldObject, program: str) -> bool:
+def allows(written: Any, caller: WorldObject, called: WorldObject, program: str) -> bool:
     """Whether an object lets another call one of its programs. `written` are its permissions (`backends.Backend.permissions`): what they do not
     say is allowed is not, and neither is anything if they cannot be read."""
     who = written.get(program, written.get(ANY)) if isinstance(written, dict) else None
-    return isinstance(who, dict) and who.get(caller.id, who.get(ANY)) is True
+    if not isinstance(who, dict):
+        return False
+    return next((who[one] for one in (caller.id, *([ITSELF] if caller == called else []), ANY) if one in who), False) is True
 
 
 def copied(value: Any) -> Any:
@@ -377,7 +379,7 @@ class ExecutionTree:
     def _executed(self, execution: Execution) -> Any:
         world, cause, obj, name = self._world, execution.cause, execution.object, execution.program
         program = world._program(obj, name)  # one that is not there is refused as such, whoever asks for it
-        if isinstance(cause, Call) and not allows(world._permissions(obj), cause.object, name):
+        if isinstance(cause, Call) and not allows(world._permissions(obj), cause.object, obj, name):
             raise Refused(f"{execution.path!r} does not let {cause.path!r} call {name!r}")
         if self._depth >= CALL_DEPTH:
             raise Refused(f"more than {CALL_DEPTH} executions inside one another")
@@ -481,7 +483,7 @@ class Own:
     def create(self, name: str, content: dict[str, Any] | None = None) -> str:
         """Create an object in this one and return its id. Without `permissions` in the content it is given those by which every object may call
         every program of it, `{"*": {"*": true}}`: by the name of a program, and of a program that is not named, whether each object may call it, by
-        its id, and one that is not named. What they do not allow is refused, and only programs of the new object change them."""
+        its id, the new object itself, by `"."`, and one that is not named. What they do not allow is refused, and only programs of the new object change them."""
         return self._create(self._execution.object, name, content)
 
     @_operation

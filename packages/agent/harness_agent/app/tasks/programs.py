@@ -746,4 +746,4 @@ TASKS = Component(NAME, _tasks, "receive", {
     "tasks.task.tell": _tell,
     "tasks.task.note": _note,
     "tasks.task.point": _point,
-})
+}, open=("create", "claim", "read"))

@@ -71,7 +71,7 @@ class PageTests(BrowserCase):
         self.assertEqual([name for name, who in content["permissions"].items() if who == {"*": True}],
                          ["open", "search", "read", "subscribe", "unsubscribe"])
         self.assertEqual(self.w.programs(self.w.resolve("/App/browser")),
-                         ["open", "search", "read", "subscribe", "unsubscribe", "receive"])
+                         ["open", "search", "read", "subscribe", "unsubscribe", "receive", "permit"])
 
     def test_a_page_is_asked_for_and_nothing_waits_for_it(self):
         self.begin()

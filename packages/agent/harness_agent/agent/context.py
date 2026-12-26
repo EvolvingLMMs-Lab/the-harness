@@ -126,7 +126,7 @@ def _called(me: Any) -> list[str]:
     """The names the Agent has for participants, as the App has them; none if it has none."""
     if me.path(CHAT) is None or "accounts" not in me.programs(CHAT):
         return []
-    return list(dict.fromkeys(account["name"] for account in me.call(CHAT, "accounts").values()))
+    return list(dict.fromkeys(account["name"] for account in (me.reads(CHAT, "accounts") or {}).values()))
 
 
 @takes({"record": "the path of a record of the memory"})

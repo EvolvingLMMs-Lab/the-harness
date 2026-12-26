@@ -42,6 +42,7 @@ from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import state
 from harness_agent.memory.state import read, save
 from harness_agent.runtime import earlier_files, group_platforms
+from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.world_ask import ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
@@ -119,7 +120,7 @@ class _LifeWorldMixin:
         group_platforms.register(self)
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
         self.register_outside(BROWSER, SEARCH, search_web(self.identity))
-        self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity), repeatable=False)
+        self.register_outside(TERMINAL, EXECUTE, execute_command(self.identity, self._content_there), repeatable=False)
 
     def _open_world(self) -> None:
         """Open the world of this identity, or a new one. A life without a world is alive all the same."""
@@ -176,7 +177,7 @@ class _LifeWorldMixin:
         # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
             if not world.begun():
-                create_initial_objects(world, agent=initial_agent(self._beginning()))
+                create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON])
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -274,6 +275,7 @@ class _LifeWorldMixin:
         if not self._world_taken_up:
             if self.world.begun():
                 renewed(self.world, self._beginning)
+                self.consent.renew()  # before the Agent goes on with anything
                 self._executions.resume(self.world)
             self.world.begin()
             self._world_outside.resume({one["answers"] for one in self._entering})
@@ -332,6 +334,8 @@ class _LifeWorldMixin:
     def _world_goes_on(self, execution: UnfinishedExecution) -> None:
         """An execution goes on after what it did took effect (`World`)."""
         if execution.record.path == f"/{AGENT}" and execution.record.program in (TICK, WAKE):
+            if self.consent.renewing:  # it is taken, and gone on with by `resume`, after what is older
+                return
             self._executions(execution)
         else:  # nothing outside goes on with another
             execution.end()
@@ -495,6 +499,15 @@ class _LifeWorldMixin:
                 self._world_outside.answered(number, event, occurred.reason)
 
         self.inbox.put(("world_event", lambda: self._world_event(event, answers=number), answered))
+
+    def _content_there(self, path: str) -> dict[str, Any] | None:
+        """The content of an object as it is now, for a thread that does what the world sent out; None if it is not there. It does not take
+        `_world_lock`: who closes the world holds that while it waits for these threads."""
+        world = self.world
+        try:
+            return None if world is None else world.content(world.resolve(path))
+        except WorldError:
+            return None
 
     def _last_execution(self) -> int:
         return next((last.number for last in self.world.executions(limit=1, latest_first=True)), 0)

@@ -35,6 +35,7 @@ from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.feeds import DEFAULT_INTERVAL_SECONDS
 from harness_agent.runtime.life_calendar import LifeCalendar
 from harness_agent.runtime.life_chat import LifeChat
+from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_feeds import LifeFeeds
 from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
 from harness_agent.runtime.life_showcase import LifeShowcase
@@ -183,6 +184,7 @@ class Life(_LifeWorldMixin):
         self.showcase = LifeShowcase(self)
         self.world_tasks = LifeTasks(self)
         self.world_terminal = LifeTerminal(self)
+        self.consent = LifeConsent(self)
         self._init_world()
         self.when_world_goes_on(self.group_chat.catch_up)
         self.when_world_goes_on(self._bring_over)

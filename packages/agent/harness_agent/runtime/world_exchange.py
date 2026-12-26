@@ -8,6 +8,10 @@ its id.
 In: `Exchange.event` has what a participant does occur as an external event in the world of an agent. Who the participant
 is follows from the connection it came by, the route of the frontends or the world of an agent, and never from what is said.
 
+What participants say on who may call the programs of the App, on the requests that wait and on who may come in has an entrance of its own,
+`Exchange.consent`, and `event` takes none of it: so none is given by what was meant to have something else occur. In the world it is an external event
+like the others, and the object that takes it only looks at who the participant is.
+
 Out: `Exchange.connect` has a life give the performers here what its world sends out (`Life.register_outside`). What is for a
 platform that a package connects to the life goes out there (`LifeChat.send_out`). For what another component sends to a
 participant there is one more line in `Exchange.__init__`.
@@ -19,8 +23,10 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import SENT, exchanged
+from harness.sdk import Problem
+from harness_agent.app import APP, SENT, exchanged
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
+from harness_agent.app.consent import CONSENTS
 from harness_agent.app.moments import COMMENT, LIKE, NAME as MOMENTS, POST
 from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE, REMOVE, WORK
 from harness_agent.app.terminal import CONNECT, NAME as TERMINAL
@@ -72,6 +78,20 @@ class Exchange:
         """The participant with this account did something in the App of an agent. Returns whether it entered the world of the
         agent, and if not the reason; it is `Held` if that world is stopped. `account` is given by the code that holds the connection the event came by.
         A `Problem` if it was found outside the world that it is not to enter."""
+        if kind in CONSENTS:
+            raise Problem(f"{kind!r} does not come in here", "answer the request in the app or the terminal chat", code="consent_elsewhere")
+        return self._enter(account, agent, component, kind, content=content, object=object, id=id)
+
+    def consent(self, account: str, agent: str, object: str, kind: str, content: dict[str, Any], *, id: str | None = None) -> Occurred:
+        """The same for one of `CONSENTS`, about the object at a path in the App of an agent."""
+        if kind not in CONSENTS:
+            raise Problem(f"{kind!r} is no consent", f"it is one of {', '.join(CONSENTS)}", code="no_consent")
+        root, app, component, *_ = [*str(object).split("/"), "", "", ""]
+        if (root, app) != ("", APP) or not component:
+            raise Problem(f"{object!r} is no object of the App", f"give a path such as /{APP}/{TERMINAL}", code="no_object")
+        return self._enter(account, agent, component, kind, content=content, object=object, id=id)
+
+    def _enter(self, account: str, agent: str, component: str, kind: str, *, content: Any, object: str | None, id: str | None) -> Occurred:
         life = self._running(agent)
         if life is None:
             return Occurred(False, f"no agent {agent!r} is running here")

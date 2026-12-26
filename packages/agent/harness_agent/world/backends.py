@@ -28,6 +28,7 @@ from typing import Any, Protocol
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
 ANY = "*"  # in permissions: every program, or every object, that is not named
+ITSELF = "."  # in permissions: the object they are of, which whoever creates it cannot name by its id
 
 
 class WorldError(ValueError):
@@ -88,7 +89,8 @@ def said_to_take(said: Any) -> dict[str, dict[str, Any]] | None:
 
 
 # The permissions of an object say who may call its programs: `{program: {id of an object: true or false}}`. `ANY` in place of a program
-# is for every program that is not named, and in place of an id for every object that is not named. What is not allowed there is refused, so
+# is for every program that is not named, and in place of an id for every object that is not named; `ITSELF` in place of an id is the object
+# itself. What is not allowed there is refused, so
 # `{"read": {id: true}}` lets that one object call `read`, and nobody call anything. An object has permissions from its creation on.
 
 

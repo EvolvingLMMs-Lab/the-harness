@@ -85,6 +85,15 @@ class NewObjectTests(PermissionCase):
         self.denied("/a", "/a/n", "one")
         self.assertEqual(self.call("/a", "/a/n", "two"), 2)
 
+    def test_an_object_lets_itself_call_by_a_name_that_needs_no_id(self):
+        again = source("return me.call('.', 'one')")
+        self.made("n", having({"one": {"*": False, ".": True}, "again": {"*": True}}, one=ONE, again=again))
+        self.assertEqual(self.call("/a", "/a/n", "again"), 1)
+        self.denied("/a", "/a/n", "one")
+        self.made("m", having({"one": {"*": True, ".": False}, "again": {"*": True}}, one=ONE, again=again))
+        self.refused(Refused, self.a, "call", {"path": "/a/m", "program": "again"}, "does not let '/a/m' call 'one'")
+        self.assertEqual(self.call("/a", "/a/m", "one"), 1)
+
     def test_an_object_that_writes_away_its_permissions_allows_nothing(self):
         self.made("n", having(one=ONE, forget=source("me.change({'programs': me.content()['programs']})")))
         self.call("/a", "/a/n", "forget")

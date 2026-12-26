@@ -30,7 +30,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.life import Life
 from harness_agent.world import CLOCK_EVENT, Event, NoSuchObject, Startup
-from world_entries import StandIn, as_agent
+from world_entries import StandIn, allow, as_agent
 
 ADA = {"platform": "test", "account": "ada"}
 PAGE = "https://example.org/a"
@@ -408,6 +408,7 @@ class OutsideTests(LifeWorldCase):
 
     def test_a_command(self):
         life = self.life()
+        allow(life)
         number = self.call(life, "/App/terminal", "execute", command=self.command("open('made.txt','w').write('m'); print('done')"))
         self.command_is(life, number, "ended")
         told = self.call(life, "/App/terminal", "read", number=number)
@@ -423,6 +424,7 @@ class OutsideTests(LifeWorldCase):
     def test_a_command_that_was_begun_is_not_executed_again(self):
         life = self.life()
         marks = life.identity.workspace_dir() / "marks.txt"
+        allow(life)
         self.call(life, "/App/terminal", "execute",
                   command=self.command("import time; open('marks.txt','a').write('x'); time.sleep(60)"))
         self.assertTrue(until(lambda: marks.exists() and marks.read_bytes() == b"x", 60))

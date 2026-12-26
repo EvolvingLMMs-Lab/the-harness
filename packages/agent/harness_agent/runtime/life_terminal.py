@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem, Settings, data, instructions, ssh
 from harness_agent.app import APP, ObjectStore, exchanged, natives
+from harness_agent.app.consent import kept
 from harness_agent.app.terminal import (CONNECT, CONNECTED, DISCONNECT, FAILED, HELD, INSTRUCTIONS, KEPT, KNOWN, NAME, STARTED, workspace_name)
 from harness_agent.memory.state import read, save, work_directory_over
 from harness_agent.places import places
@@ -145,7 +146,7 @@ class LifeTerminal:
         if (over := work_directory_over(path, self._life.identity.root)) is not None:
             raise Problem(f"{path} is the work directory of {over[0]}" if path == over[1] else f"{path} overlaps {over[1]}, the work directory of {over[0]}",
                           "choose another folder", code="work_directory")
-        return {"place": {"folder": str(path)}, "title": path.name or str(path), "system": platform.system(), "shell": _shell(platform.system())}
+        return {"place": {"folder": str(path)}, "here": True, "title": path.name or str(path), "system": platform.system(), "shell": _shell(platform.system())}
 
     @staticmethod
     def _machine(given: dict[str, Any]) -> dict[str, Any]:
@@ -163,7 +164,8 @@ class LifeTerminal:
         folder, target = str(found["path"]), spec["target"]
         leaf = folder.replace("\\", "/").rstrip("/").rpartition("/")[2] or folder
         machine = {"target": target, "folder": folder} | ({"port": spec["port"]} if "port" in spec else {})
-        return {"place": {"ssh": machine}, "title": f"{leaf} @ {target}", "system": found["os"], "shell": _shell(found["os"])}
+        here = is_here(machine) or found.get("hostname") == platform.node() not in ("", "localhost", "localhost.localdomain")
+        return {"place": {"ssh": machine}, "here": here, "title": f"{leaf} @ {target}", "system": found["os"], "shell": _shell(found["os"])}
 
     # The instructions.
 
@@ -247,13 +249,20 @@ class LifeTerminal:
                 own = store.content(held)
                 if f"{TERMINAL}/{workspace_name(own['place'])}" in here:
                     continue
+                own.setdefault("here", is_here(own["place"].get("ssh")))
                 own["commands"] = [one | {"state": FAILED, "exit_code": None, "output": "", "left_out": 0, "reason": INTERRUPTED}
                                    if one["state"] == STARTED else one for one in own["commands"]]
-                became = self._life._world_event(exchanged(NAME, KEPT, content={name: own[name] for name in HELD}))
+                became = self._life._world_event(exchanged(NAME, KEPT, content={name: own[name] for name in (*HELD, "here")} | kept(own)))
                 if not became.entered:
                     raise WorldError(became.reason)
         finally:
             store.close()
+
+
+def is_here(machine: dict[str, Any] | None) -> bool:
+    """Whether a machine is this computer, as far as its name says it; None is this computer. Whoever connects it also learns what it calls itself."""
+    host = "" if machine is None else machine["target"].rpartition("@")[2].strip("[]").lower()
+    return machine is None or host in ("localhost", "::1", platform.node().lower()) or host.startswith("127.")
 
 
 def _key(row: dict[str, Any]) -> str:

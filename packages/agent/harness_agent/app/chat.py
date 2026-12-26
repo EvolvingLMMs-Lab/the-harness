@@ -433,4 +433,4 @@ CHAT = Component(NAME, _chat, "receive", {
     "chat.message.read": _read_message,
     "chat.message.point": _contain_link,
     "chat.message.settle": _settle,
-})
+}, open=("send", "read", "accounts"))
