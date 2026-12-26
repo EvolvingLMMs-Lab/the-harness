@@ -72,9 +72,9 @@ class GitRepositoryConfigTests(unittest.TestCase):
 
     def app(self, function, **body):
         with mock.patch.object(app_host, "_identity_row", return_value={"id": "default"}), \
-                mock.patch.object(app_host, "_place_ssh", return_value=None), \
+                mock.patch.object(app_host, "_workspace_ssh", return_value=None), \
                 mock.patch.object(app_host, "_life", return_value=None), \
-                mock.patch.object(app_host, "_place_folder", return_value=self.repo):
+                mock.patch.object(app_host, "_workspace_folder", return_value=self.repo):
             return function(SimpleNamespace(), {"identity": "default", **body})
 
     def readers(self):
