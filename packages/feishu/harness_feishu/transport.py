@@ -21,11 +21,74 @@ from harness.sdk import python_launch
 DOMAINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
 TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
 TIMEOUT = 20
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 DEFAULT_STREAM_ELEMENT_ID = "md_body"
 CARD_HEADER_TEMPLATES = (
     "blue", "wathet", "turquoise", "green", "yellow", "orange", "red",
     "carmine", "violet", "purple", "indigo", "grey", "default",
 )
+
+
+class _ResponseTooLarge(Exception):
+    """Internal signal when an HTTP response body exceeds the requested byte cap."""
+
+
+def detect_image_format(raw: bytes) -> tuple[str, str] | None:
+    """Return ``(mime, ext)`` for Feishu-supported image magic bytes, or ``None``."""
+    if not raw:
+        return None
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", ".png")
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", ".jpg")
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ("image/gif", ".gif")
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ("image/webp", ".webp")
+    if len(raw) >= 14 and raw[:2] == b"BM" and raw[6:10] == b"\x00\x00\x00\x00":
+        return ("image/bmp", ".bmp")
+    if raw.startswith(b"\x00\x00\x01\x00"):
+        return ("image/x-icon", ".ico")
+    if raw.startswith((b"II*\x00", b"MM\x00*")):
+        return ("image/tiff", ".tiff")
+    return None
+
+
+def _encode_multipart(
+    fields: dict[str, str],
+    file_field: str,
+    filename: str,
+    data: bytes,
+    content_type: str,
+) -> tuple[bytes, str]:
+    """Encode a minimal RFC 7578 multipart/form-data payload."""
+    for token in (file_field, content_type, *fields.keys(), *fields.values()):
+        if any(ch in token for ch in ("\r", "\n", '"')):
+            raise ValueError("multipart header/field contains forbidden characters")
+    boundary = f"----harnessfeishu{uuid.uuid4().hex}"
+    safe_name = (
+        os.path.basename(filename or "image.bin")
+        .replace("\\", "")
+        .replace('"', "")
+        .replace("\r", "")
+        .replace("\n", "")
+        or "image.bin"
+    )
+    parts: list[bytes] = []
+    for key, value in fields.items():
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+            f"{value}\r\n".encode("utf-8")
+        )
+    parts.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="{file_field}"; filename="{safe_name}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+    )
+    parts.append(data)
+    parts.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
 def build_markdown_card(
@@ -71,15 +134,56 @@ class FeishuAPI:
     There is no automatic retry of a send whose delivery cannot be confirmed.
     """
 
-    def __init__(self, app_id, app_secret, domain="feishu", *, request_json=None, clock=time.monotonic):
+    def __init__(
+        self,
+        app_id,
+        app_secret,
+        domain="feishu",
+        *,
+        request_json=None,
+        request_raw=None,
+        clock=time.monotonic,
+    ):
         if domain not in DOMAINS:
             raise ValueError("domain must be feishu or lark")
         self.app_id, self.app_secret, self.domain = app_id, app_secret, domain
         self._request_json = request_json or self._http
+        self._request_raw = request_raw or self._http_raw
         self._clock = clock
         self._token = ""
         self._expires = 0.0
         self._lock = asyncio.Lock()
+
+    async def _http_raw(self, method, path, *, body_bytes=None, headers=None, query=None, max_bytes=None):
+        def fetch():
+            url = DOMAINS[self.domain] + path
+            if query:
+                url += "?" + urlencode(query)
+            request = Request(url, method=method, headers=dict(headers or {}), data=body_bytes)
+            try:
+                response = urlopen(request, timeout=TIMEOUT)
+            except HTTPError as error:
+                with error:
+                    raw = error.read(1024 * 1024)
+                    ctype = str(error.headers.get("Content-Type") or "") if error.headers else ""
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    raise OSError(f"Feishu HTTP {error.code} without a JSON receipt") from None
+                if isinstance(payload, dict) and payload.get("code"):
+                    return raw, {"content-type": ctype or "application/json"}
+                raise OSError(f"Feishu HTTP {error.code} without an error receipt")
+            with response:
+                ctype = str(response.headers.get("Content-Type") or "") if response.headers else ""
+                if max_bytes is not None:
+                    raw = response.read(max_bytes + 1)
+                    if len(raw) > max_bytes:
+                        raise _ResponseTooLarge(f"Feishu response exceeds {max_bytes} bytes")
+                else:
+                    raw = response.read()
+                return raw, {"content-type": ctype}
+
+        return await asyncio.to_thread(fetch)
 
     async def _http(self, method, path, *, body=None, headers=None, query=None):
         def fetch():
@@ -190,6 +294,93 @@ class FeishuAPI:
 
     async def send_card(self, chat, card, *, reply_to=None, in_thread=False):
         return await self._send_message(chat, "interactive", card, reply_to=reply_to, in_thread=in_thread)
+
+    async def send_image(self, chat, image_key, *, reply_to=None, in_thread=False):
+        return await self._send_message(chat, "image", {"image_key": image_key}, reply_to=reply_to, in_thread=in_thread)
+
+    async def upload_image(self, data: bytes, filename: str = "image.png", *, image_type: str = "message"):
+        fmt = detect_image_format(data)
+        if fmt is None:
+            raise Refused("feishu.invalid_image", "image data is not a supported Feishu image format")
+        if len(data) > MAX_IMAGE_BYTES:
+            raise Refused("feishu.invalid_image", f"image exceeds Feishu {MAX_IMAGE_BYTES // (1024 * 1024)} MB limit")
+        mime, _ext = fmt
+        body_bytes, content_type = _encode_multipart({"image_type": image_type}, "image", filename, data, mime)
+        for attempt in range(2):
+            token = await self.token()
+            try:
+                raw, _headers = await self._request_raw(
+                    "POST",
+                    "/open-apis/im/v1/images",
+                    body_bytes=body_bytes,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": content_type},
+                    max_bytes=1024 * 1024,
+                )
+                payload = json.loads(raw.decode("utf-8"))
+                if not isinstance(payload, dict) or "code" not in payload:
+                    raise ValueError("invalid API receipt")
+            except (OSError, ValueError, UnicodeError, HTTPException, _ResponseTooLarge):
+                raise Failed("feishu.transport", "no valid receipt from Feishu") from None
+            if payload["code"] == 0:
+                result = payload.get("data") or {}
+                image_key = result.get("image_key")
+                if not isinstance(image_key, str) or not image_key:
+                    raise Failed("feishu.api_error", "image upload receipt has no image_key")
+                return result
+            if payload["code"] in TOKEN_ERRORS and attempt == 0:
+                if self._token == token:
+                    self._token, self._expires = "", 0
+                continue
+            raise self._error(payload)
+        raise AssertionError("unreachable")
+
+    async def download_message_resource(
+        self,
+        message_id: str,
+        file_key: str,
+        *,
+        resource_type: str = "image",
+        max_bytes: int = MAX_IMAGE_BYTES,
+    ) -> tuple[bytes, str]:
+        path = f"/open-apis/im/v1/messages/{quote(message_id, safe='')}/resources/{quote(file_key, safe='')}"
+        for attempt in range(2):
+            token = await self.token()
+            try:
+                raw, headers = await self._request_raw(
+                    "GET",
+                    path,
+                    headers={"Authorization": f"Bearer {token}"},
+                    query={"type": resource_type},
+                    max_bytes=max_bytes,
+                )
+            except _ResponseTooLarge:
+                raise Failed(
+                    "feishu.invalid_image",
+                    f"downloaded image exceeds {max_bytes // (1024 * 1024)} MB limit"
+                    if max_bytes >= 1024 * 1024
+                    else f"downloaded image exceeds {max_bytes} bytes limit",
+                ) from None
+            except (OSError, ValueError, HTTPException) as error:
+                raise Failed("feishu.transport", str(error) or "could not download Feishu resource") from None
+            ctype = str((headers or {}).get("content-type") or "").lower()
+            if "application/json" in ctype:
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeError):
+                    raise Failed("feishu.transport", "invalid JSON error receipt from Feishu") from None
+                if isinstance(payload, dict) and payload.get("code") in TOKEN_ERRORS and attempt == 0:
+                    if self._token == token:
+                        self._token, self._expires = "", 0
+                    continue
+                if isinstance(payload, dict) and payload.get("code"):
+                    raise self._error(payload)
+                raise Failed("feishu.api_error", "unexpected JSON response while downloading Feishu resource")
+            if not raw:
+                raise Failed("feishu.transport", "Feishu returned an empty resource")
+            if len(raw) > max_bytes:
+                raise Failed("feishu.invalid_image", f"downloaded image exceeds {max_bytes // (1024 * 1024)} MB limit")
+            return raw, ctype
+        raise AssertionError("unreachable")
 
     async def add_reaction(self, message_id, emoji):
         path = f"/open-apis/im/v1/messages/{quote(message_id, safe='')}/reactions"

@@ -29,6 +29,7 @@ Enable the permissions for each scenario you use:
 | Group mentions | `im:message.group_at_msg:readonly` |
 | All group messages, including replies without an @ | `im:message.group_msg` |
 | Sending and replying | `im:message:send_as_bot` |
+| Uploading and downloading message images | `im:resource` |
 | Adding and removing emoji reactions | `im:message.reactions:write_only` |
 | Creating and streaming CardKit cards | `cardkit:card:write` |
 | Listing the bot's chats | `im:chat:read` |
@@ -51,8 +52,11 @@ code to the bot in a private message within ten minutes. No group is entered by 
 | Group `mention` | Messages address the bot when they mention its ID or reply to its sent message |
 | Group `all` | Every supported message addresses the bot |
 
-Text and rich `post` messages are supported. Replies quote the incoming message and stay
-in an existing topic when `thread_id` is present. The channel also exposes emoji reactions
+Text, `image`, and rich `post` messages (including embedded `img` elements) are supported;
+inbound images are downloaded to the channel's local media cache and attached to
+`feishu.message` events. Replies quote the incoming message and stay
+in an existing topic when `thread_id` is present. The channel also exposes image sending
+(`feishu.upload_image`, `feishu.send_image`, `feishu.reply_image`), emoji reactions
 (`feishu.react` / `feishu.unreact`), interactive Card JSON 2.0 sending (`feishu.send_card` /
 `feishu.reply_card`), and CardKit v1 streaming updates (`feishu.stream_start` /
 `feishu.stream_update` / `feishu.stream_finish` with automatic monotonic `sequence`
@@ -98,7 +102,9 @@ Feishu/Lark round trip additionally requires an app, approved permissions, and a
 默认私聊策略 `pairing` 会给陌生人发送一小时内有效的配对码，由主人批准；`allowlist` 仅接受
 主人和已配对的人，`open` 接受所有人，`off` 忽略陌生人。主人和已配对的人始终可以私聊。
 
-支持文本、富文本 `post`、引用回复和已有话题内回复，并支持表情回应（`feishu.react` / `feishu.unreact`）、
+支持文本、图片 `image`、富文本 `post`（含内嵌图片，自动下载到本地媒体缓存并附带在 `feishu.message` 的 `attachments` 中）、
+引用回复和已有话题内回复，并支持发送图片（`feishu.upload_image` / `feishu.send_image` / `feishu.reply_image`，需开启 `im:resource` 权限）、
+表情回应（`feishu.react` / `feishu.unreact`）、
 飞书卡片 JSON 2.0 发送与回复（`feishu.send_card` / `feishu.reply_card`）以及 CardKit v1 流式更新
 （`feishu.stream_start` / `feishu.stream_update` / `feishu.stream_finish`，内部自动维护递增序号）。
 可选配置 `ack_emoji`（或 `--ack-emoji`，默认关闭）可在收到点名/私聊消息时立即贴上表情回执，并在回复发出后自动撤销。
