@@ -15,7 +15,7 @@ import uuid
 
 from harness.sdk import (
     BenchWorker, EpisodeCursor, Evidence, Observation, ProcessTree, Utf8Output, WORKER_METHODS,
-    hidden_window_kwargs, noninteractive_environment, other_encoding, script_python, ssh as harness_ssh,
+    git_command, hidden_window_kwargs, noninteractive_environment, other_encoding, script_python, ssh as harness_ssh,
 )
 
 ENVIRONMENT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -77,7 +77,7 @@ def _git_snapshot(root: Path, env: dict[str, str]) -> dict | None:
     """Bounded single-call git status snapshot for the workspace root, or None outside a repo."""
     try:
         proc = subprocess.run(
-            ["git", "status", "--porcelain=v2", "--branch", "-z"],
+            git_command("status", "--porcelain=v2", "--branch", "-z"),
             cwd=str(root), env=env, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=_GIT_SNAPSHOT_TIMEOUT, **hidden_window_kwargs(),

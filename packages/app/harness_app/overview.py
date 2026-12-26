@@ -18,7 +18,7 @@ import subprocess
 import threading
 import time
 
-from harness.sdk import hidden_window_kwargs
+from harness.sdk import git_command, hidden_window_kwargs
 
 _PR_CACHE_TTL = 60.0
 _PR_CACHE: dict[str, tuple[float, list[dict]]] = {}
@@ -51,7 +51,7 @@ def _truthy(val) -> bool:
 def _git_quick(folder: Path, *args: str, timeout: float = 2.5) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(
-            ["git", "-C", str(folder), *args],
+            git_command(*args, folder=folder),
             capture_output=True,
             text=True,
             encoding="utf-8",

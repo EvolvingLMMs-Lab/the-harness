@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import uuid
 
 from . import output_text, user_env
+from .procs import git_command
 
 DEFAULT_CONNECT_TIMEOUT = 10
 DEFAULT_RPC_TIMEOUT = 30.0
@@ -613,6 +614,7 @@ def _window(path, offset=0, limit=_DEFAULT_READ_LIMIT, *, start_line=None, end_l
     return {"text": raw.decode("utf-8", errors="replace"), "offset": offset, "next_offset": end,
             "bytes": size, "truncated": end < size, **line_meta}
 
+@GIT_COMMAND@
 def _run_tool(cwd, argv, timeout=8.0):
     try:
         return subprocess.run(argv, cwd=str(cwd), env=BASE_ENV, stdin=subprocess.DEVNULL,
@@ -621,7 +623,7 @@ def _run_tool(cwd, argv, timeout=8.0):
         return None
 
 def _git_status_map(root):
-    res = _run_tool(root, ["git", "status", "--porcelain", "-uall"], timeout=5.0)
+    res = _run_tool(root, git_command("status", "--porcelain", "-uall"), timeout=5.0)
     if res is None or res.returncode != 0:
         return {}
     out = {}
@@ -639,21 +641,21 @@ def _git_status_map(root):
 
 def _git_info(root):
     empty = {"is_git": False, "branch": "", "dirty_count": 0, "diff_added": 0, "diff_removed": 0}
-    inside = _run_tool(root, ["git", "rev-parse", "--is-inside-work-tree"], timeout=3.0)
+    inside = _run_tool(root, git_command("rev-parse", "--is-inside-work-tree"), timeout=3.0)
     if inside is None or inside.returncode != 0 or inside.stdout.strip().lower() != "true":
         return empty
-    br = _run_tool(root, ["git", "branch", "--show-current"], timeout=3.0)
+    br = _run_tool(root, git_command("branch", "--show-current"), timeout=3.0)
     branch = br.stdout.strip() if br and br.returncode == 0 else ""
     if not branch:
-        br2 = _run_tool(root, ["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=3.0)
+        br2 = _run_tool(root, git_command("rev-parse", "--abbrev-ref", "HEAD"), timeout=3.0)
         branch = br2.stdout.strip() if br2 and br2.returncode == 0 else ""
     st = _git_status_map(root)
     dirty = len(st)
     added = removed = 0
     if dirty:
-        ns = _run_tool(root, ["git", "diff", "HEAD", "--numstat"], timeout=5.0)
+        ns = _run_tool(root, git_command("diff", "HEAD", "--numstat"), timeout=5.0)
         if ns is None or ns.returncode != 0:
-            ns = _run_tool(root, ["git", "diff", "--numstat"], timeout=5.0)
+            ns = _run_tool(root, git_command("diff", "--numstat"), timeout=5.0)
         if ns and ns.returncode == 0:
             for ln in ns.stdout.splitlines():
                 parts = ln.split("\t")
@@ -695,9 +697,9 @@ def _git_changes(root):
                 except OSError:
                     pass
         else:
-            d = _run_tool(root, ["git", "diff", "HEAD", "--", rel], timeout=8.0)
+            d = _run_tool(root, git_command("diff", "HEAD", "--", rel), timeout=8.0)
             if d is None or d.returncode != 0:
-                d = _run_tool(root, ["git", "diff", "--", rel], timeout=8.0)
+                d = _run_tool(root, git_command("diff", "--", rel), timeout=8.0)
             diff_text = (d.stdout if d else "")[:_DIFF_LIMIT]
             for ln in diff_text.splitlines():
                 if ln.startswith("+") and not ln.startswith("+++"):
@@ -1029,9 +1031,9 @@ def _handle(req):
             elif target.exists():
                 target.unlink()
         else:
-            r1 = _run_tool(root, ["git", "checkout", "HEAD", "--", rel], timeout=10.0)
+            r1 = _run_tool(root, git_command("checkout", "HEAD", "--", rel), timeout=10.0)
             if r1 is None or r1.returncode != 0:
-                r2 = _run_tool(root, ["git", "checkout", "--", rel], timeout=10.0)
+                r2 = _run_tool(root, git_command("checkout", "--", rel), timeout=10.0)
                 if r2 is None or r2.returncode != 0:
                     err = (r2.stderr if r2 else "") or (r1.stderr if r1 else "") or "git checkout failed"
                     raise ValueError(err.strip()[:300])
@@ -1120,7 +1122,7 @@ finally:
         for pr in list(_PROCS.values()):
             pr.stop("bridge_closed")
     shutil.rmtree(_TMP_DIR, ignore_errors=True)
-'''
+'''.replace("@GIT_COMMAND@\n", inspect.getsource(git_command) + "\n")
 
 _AGENT_B64 = base64.b64encode(_REMOTE_AGENT_SCRIPT.encode("utf-8")).decode("ascii")
 _REMOTE_BOOTSTRAP = (
