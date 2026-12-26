@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from test_life_chat import PERSON as CONVERSATION, TalkCase, on_host  # first: it finds the packages
+from test_life_chat import TalkCase, on_host  # first: it finds the packages
 from test_life_terminal import python, something
 from test_life_world import until
 
@@ -17,7 +17,7 @@ from earlier_agent import before_consent
 from harness.sdk import Problem
 from harness_agent import frontends, host
 from harness_agent.agent import Reply
-from harness_agent.app import COMPONENTS, exchanged, initial_state
+from harness_agent.app import COMPONENTS, initial_state
 from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CHOOSE, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WITHDRAW)
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
@@ -25,7 +25,7 @@ from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_terminal import is_here
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.runtime.world_outside import Outside
-from harness_agent.world import Refused, WorldError
+from harness_agent.world import Refused
 from harness_agent.world.programs import outgoing_text, outgoing_value
 from test_world_agent_wake import cause_in
 from world_entries import allow, asked

@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
-from said import words
 from test_life_chat import PERSON_THERE, TalkCase  # first: it finds the packages
 from test_life_world import _ROOT, until
 

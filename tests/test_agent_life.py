@@ -47,13 +47,10 @@ def wait_for(check, seconds=20.0):
 class QQ:
     """The OneBot simulator and the qq package's space, on a loop of their own."""
 
-    def __init__(self, folder):
+    def __init__(self):
         from harness_qq import space as qq
         from harness_qq.simulator import Simulator
 
-        config = Path(folder) / "qq.json"
-        config.write_text(json.dumps({"identity": "default", "dm": "open", "groups": {"123": "mention"}, "owner": "555"}),
-                          encoding="utf-8")
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
@@ -62,7 +59,7 @@ class QQ:
         async def start():
             holder["sim"] = Simulator()
             await holder["sim"].start()
-            holder["space"] = qq.QQSpace(holder["sim"].address, settings=qq.Settings(config))
+            holder["space"] = qq.QQSpace(holder["sim"].address)
             ready = asyncio.Event()
             self.loop.create_task(holder["space"].serve("ws://127.0.0.1:0", lambda a: (holder.update(address=a), ready.set())))
             await ready.wait()
@@ -93,12 +90,13 @@ class QQTests(TestCase):
         patched = mock.patch.dict(os.environ, {"HARNESS_HOME": self.folder.name, "HARNESS_DATA": self.folder.name})
         patched.start()
         self.addCleanup(patched.stop)
-        self.qq = QQ(self.folder.name)
+        self.qq = QQ()
         self.addCleanup(self.qq.close)
 
     def test_it_answers_in_the_group_and_in_private(self):
         from harness_agent.agent import Reply
-        from harness_agent.memory.state import Identity
+        from harness_agent.memory.state import Identity, save
+        from harness_agent.places import places
         from harness_agent.runtime.life import Life
         from world_entries import StandIn, asked
 
@@ -107,18 +105,19 @@ class QQTests(TestCase):
             if any(entry["from"] == "call" for entry in context):
                 return Reply()
             about = "\n".join(entry["text"] for entry in context if entry["text"].startswith("What caused this wake"))
-            for path, component, who in (("/App/group_chat/qq:group%3A123/", "group_chat", {"group": {"platform": "qq", "group": "group:123"}}),
-                                         ("/App/chat/qq:777/", "chat", {"participant": {"platform": "qq", "account": "777"}})):
-                if "chat/message, " in about and path in about:
-                    return Reply([asked(f"/App/{component}", "send", **who, content={"text": f"about {about.split(path)[1].split(',')[0]}"})])
+            for path in ("/App/qq/group:123", "/App/qq/private:777"):
+                if "qq/message, " in about and f"{path}/" in about:
+                    return Reply([asked(path, "send", content={"text": f"about {about.split(path + '/')[1].split(',')[0]}"})])
             return Reply()
 
-        life = Life(Identity("default"))
+        identity = Identity("default")  # an earlier version had connected the account, and whoever wrote came in
+        places.add(identity, "space", id="qq", title="QQ", address=self.qq.address, channel="qq", config="channels/qq.json", values={"dm": "open"})
+        save(identity.directory / "channels" / "qq.json", {"identity": "default", "dm": "open", "groups": {"123": "all"}})
+        life = Life(identity)
         life.given_ask = StandIn(life)
         life.given_ask.answer = answer
         life.start()
         self.addCleanup(life.close)
-        life.connect("space", id="qq", title="QQ", address=self.qq.address, channel="qq")
         wait_for(lambda: life.places["qq"].online)
 
         def sent():
