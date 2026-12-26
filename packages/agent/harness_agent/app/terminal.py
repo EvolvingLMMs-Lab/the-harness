@@ -144,6 +144,8 @@ def _written(me: Any, own: dict[str, Any], command: dict[str, Any]) -> int:
     return number
 
 
+@takes({"command": "what a model did by a tool of its own. A wake itself calls this, and its model cannot", "kind": "of tool", "paths": "a list of those it was about",
+        "output": "what that gave, as text"})
 def _note(me: Any, arguments: dict[str, Any]) -> int:
     """The program `NOTE`: the `command`, or what the agent calls what it did, with the `kind`, the `paths` and the `output`."""
     by_a_wake(me)

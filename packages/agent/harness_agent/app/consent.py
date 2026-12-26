@@ -44,7 +44,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, native
+from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, native, takes
 from harness_agent.app.exchange import participant_name
 
 ALLOW = "allow"
@@ -245,9 +245,11 @@ def _choose(me: Any, own: dict[str, Any], given: dict[str, Any], participant: An
 
 def asking(where: Callable[[dict[str, Any]], Any]) -> Callable[[Any, dict[str, Any]], int]:
     """The program `ASK`, given what it is about and the `options`. Gives the number of the request."""
+    @takes({"command": "what the model asks to do by a tool of its own. A wake itself calls this, and its model cannot", "kind": "of tool", "paths": "a list of those it is about",
+            "options": "a list of the answers there are, each `{\"optionId\": text, \"name\": text, \"kind\": text}`"})
     def ask(me: Any, arguments: dict[str, Any]) -> int:
         wake, own = by_a_wake(me), me.content()
-        number, about = own["last_request"] + 1, {name: value for name, value in arguments.items() if name != "options"}
+        number, about = own["last_request"] + 1, {name: arguments[name] for name in ("command", "kind", "paths")}
         asked = {"number": number, "program": ASK, "arguments": about, "options": arguments["options"], "where": where(own), "by": me.caller(), "wake": wake,
                  "time": me.time(), "state": WAITING}
         me.change(own | {"last_request": number, "requests": [*own["requests"], asked]})
@@ -256,12 +258,16 @@ def asking(where: Callable[[dict[str, Any]], Any]) -> Callable[[Any, dict[str, A
     return ask
 
 
+@takes({"state": f"what it is then, such as {UNANSWERED!r} or {CANCELLED!r}. A wake itself calls this, and its model cannot"},
+       {"request": "the number of the request that waits no more; all of the wake if not given"})
 def ask_no_more(me: Any, arguments: dict[str, Any]) -> None:
     """The program `ASK_NO_MORE`: a `request` of the wake that calls, or all of them, that waits still has another `state` now."""
-    wake, own = by_a_wake(me), me.content()
+    wake, own, state = by_a_wake(me), me.content(), arguments["state"]
+    if unknown := set(arguments) - set(ask_no_more.parameters):
+        raise ValueError(f"a request waits no more by {', '.join(ask_no_more.parameters)}, not {', '.join(sorted(unknown))}")
     for one in own["requests"]:
         if one["state"] == WAITING and one.get("wake") == wake and arguments.get("request") in (None, one["number"]):
-            own = _kept(own, one["number"], {"state": arguments["state"], "answered": me.time()})
+            own = _kept(own, one["number"], {"state": state, "answered": me.time()})
     me.change(own)
 
 
