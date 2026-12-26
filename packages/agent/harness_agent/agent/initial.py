@@ -136,7 +136,7 @@ def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` its `nodes` grow
-    (`behavior_tree`), and those that are to be determined `again` have the given `condition` from now on; with `settled` it is judged whether
+    (`behavior_tree`), those that are to be determined `again` have the given `conditions` from now on, and what is `taken` out of others is not in them any more; with `settled` it is judged whether
     the model was due to be woken, and the thresholds of the `node` that woke it change; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
     All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None. If the `node` is gone, or contains others now and has no
@@ -155,9 +155,10 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     if grows is not None:
         if me.call(grows["under"], "read")["children"] != grows["beside"]:
             return None
-        for one in grows["again"]:
+        for one in [*(each for whole in grows["again"] for each in whole["conditions"]), *grows["fewer"]]:
             me.call(one["node"], "determine", {"condition": one["condition"]})
-        grown = [*(one["node"] for one in grows["again"]), *(me.call(behavior_tree.NAME, "grow", {"nodes": grows["nodes"], "under": grows["under"]}) if grows["nodes"] else ())]
+        grown = [*(one["node"] for one in grows["again"]),
+                 *(me.call(behavior_tree.NAME, "grow", {name: grows[name] for name in ("nodes", "under", "taken")}) if grows["nodes"] else ())]
     if arguments.get("settled"):
         due = arguments["changed"] or bool(grown)
         if me.path(arguments["node"]) is not None:

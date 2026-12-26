@@ -792,15 +792,20 @@ class NothingCalledTests(ContextCase):
         made = {"path": "/p", "program": "make", "changed": ["/p"]}
         rested = {"calls": [], "failed": 0, "changed_by": [], "ended": DONE}
         for said, calls, results, kind in (
-                (False, [], [], "nothing"), (False, [], [rested | {"changed_by": [made]}], "wake"), (False, [], [rested | {"changed_by": [made], "ended": "stopped"}], "wake"),
-                (False, [], [{"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "nothing"),  # not the model changed it
+                (False, [], [], "nothing"), (False, [], [rested | {"changed_by": [made]}], "nothing"), (False, [], [rested | {"changed_by": [made], "ended": "stopped"}], "nothing"),
+                (False, [], [{"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "nothing"),
                 (True, [], [], "wake"), (True, [], [rested], "nothing"), (True, [], [rested, rested | {"changed_by": [made]}], "wake"),
                 (False, [{"own_tool": "read"}], [rested], "nothing"), (False, [{"own_tool": "edit", "failed": "no"}], [rested], "wake"),
-                (False, [{"path": "/p"}], [], "wake"), (False, [{"path": "/p"}], [rested, rested | {"changed_by": [made]}], "wake")):
+                (False, [{"own_tool": "read"}], [rested | {"changed_by": [made]}], "wake"),
+                (False, [{"path": "/p"}], [], "wake"), (False, [{"path": "/p"}], [rested, rested | {"changed_by": [made]}], "wake"),
+                # Only what was since the model changed an object, or a wake was in vain, counts.
+                (False, [{"path": "/p"}], [rested | {"changed_by": [made]}, rested], "nothing"), (True, [], [rested | {"failed": 1}, rested], "nothing"),
+                (False, [{"path": "/p"}], [rested, rested | {"ended": "stopped"}], "wake"),
+                (False, [{"path": "/p"}], [rested, {"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "wake")):  # another node changes it
             with self.subTest(said=said, calls=calls, results=results):
                 points = [SimpleNamespace(by={FIRST: did(result)}) for result in results]
                 wake = SimpleNamespace(ended=DONE, changed=[], calls=[one for one in calls if "own_tool" not in one], made=calls, said=said)
-                self.assertEqual(growth.action_after(self.w, wake, last, SimpleNamespace(covered=lambda _condition: iter(points)), [])["kind"], kind)
+                self.assertEqual(growth.action_after(self.w, wake, last, points)["kind"], kind)
 
 
 if __name__ == "__main__":
