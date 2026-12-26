@@ -11,7 +11,8 @@ workspace. The kinds, each with its content:
 - `ALLOW`, `{"program": name}`: from now on the Agent may call the program; with `"anyone": true` every object may. With `"request": number` it was
   chosen for a request for that program, and that one is allowed too, in the same change: it is done once. If it was allowed already only the
   permissions change; if it was refused, or cannot be done, nothing does. No other request is answered by it.
-- `WITHDRAW`, `{"program": name}`: no object may any more, but the object itself and the one that contains it.
+- `WITHDRAW`, `{"program": name}`: no object may any more, but the object itself and the one that contains it. For a program that can be requested that
+  is to be asked first.
 - `ALLOW_ONCE`, `{"request": number}`: the object does once what was asked for, and its permissions stay.
 - `REFUSE`, `{"request": number}`: it is not done.
 - `CONSENTING`, `{"add": [participant, ...], "remove": [participant, ...]}`: whose consent counts. One always stays.
@@ -70,8 +71,13 @@ AGENT = f"/{InitialAgent.name}"
 
 
 def closed(container: str) -> dict[str, bool]:
-    """Who may call a program that no participant has allowed: the object itself, and the one with this id, which contains it."""
+    """Who may call a program that no other object may: the object itself, and the one with this id, which contains it."""
     return NOBODY | {".": True, container: True}
+
+
+def for_the_agent(container: str, agent: str) -> dict[str, bool]:
+    """The same, and the Agent, by its id: as if a participant had allowed it."""
+    return closed(container) | {agent: True}
 
 
 def consented(content: dict[str, Any], name: str, container: str, consenting: Iterable[dict[str, str]]) -> dict[str, Any]:
@@ -165,7 +171,7 @@ def permitting(open: tuple[str, ...]) -> Callable[[Any, dict[str, Any]], dict[st
 
 def _decided(me: Any, own: dict[str, Any], given: dict[str, Any], open: tuple[str, ...]) -> None:
     nobody = closed(me.id(".."))
-    may = {"nobody": nobody, "agent": nobody | {me.id(AGENT): True}, "anyone": ANYONE}
+    may = {"nobody": nobody, "agent": for_the_agent(me.id(".."), me.id(AGENT)), "anyone": ANYONE}
     me.change(own | {name: given[name] for name in (CONSENTING, "requests", "last_request") if name in own}
               | {"permissions": own["permissions"] | {name: may[who] for name, who in given["programs"].items() if name in open}})
 

@@ -9,7 +9,7 @@ from typing import Any
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.component import NOBODY, Component, InitialAgent, having
-from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, RENEWED, consented, permitting, receive_consent, renew
+from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, RENEWED, consented, for_the_agent, permitting, receive_consent, renew
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
 from harness_agent.app.moments import MOMENTS
@@ -91,15 +91,18 @@ def _receiving(component: Component) -> Native:
             raise ValueError(f"no participant brings about what is {value['kind']!r}")
         if value["kind"] == DECIDED:
             return receive_consent(me, value)
-        if renew(me, _content(component, me.id(".."), content["consenting"]), component.open) and component.renewed is not None:
+        if renew(me, _content(component, me.id(".."), content["consenting"], me.id(f"/{AGENT}")), component.open) and component.renewed is not None:
             component.renewed(me, content)
         return {"kind": RENEWED, "object": me.path()} if content.get("told") else None
 
     return receive
 
 
-def _content(component: Component, app: str, consenting: Iterable[dict[str, str]]) -> dict[str, Any]:
+def _content(component: Component, app: str, consenting: Iterable[dict[str, str]], agent: str | None = None) -> dict[str, Any]:
+    """`agent` is the id of the Agent, None as long as there is none."""
     content = component.content(app)
+    if agent is not None:
+        content |= {"permissions": content["permissions"] | dict.fromkeys(component.at_first, for_the_agent(app, agent))}
     return consented(content, component.name, app, consenting) if component.open else content
 
 
@@ -118,12 +121,14 @@ def create_initial_objects(world: World, components: Iterable[Component] = COMPO
         app = state.create(None, APP, _app_content(components))
         state.attach(app, STORAGE)
         state.external_events_enter_at(app)
-        for component in components:
-            state.create(app, component.name, _content(component, app.id, consenting))
+        created = [(component, state.create(app, component.name, _content(component, app.id, consenting))) for component in components]
         if agent is None:
-            state.create(None, AGENT)
+            its = state.create(None, AGENT)
         else:
-            state.create(None, AGENT, agent.content(app.id), stored_in=AGENT_STORAGE)
+            its = state.create(None, AGENT, agent.content(app.id), stored_in=AGENT_STORAGE)
+        for component, obj in created:
+            if component.at_first:  # these name the Agent, which there is only now
+                state.change(obj, _content(component, app.id, consenting, its.id))
 
 
 def _app_content(components: tuple[Component, ...]) -> dict[str, Any]:

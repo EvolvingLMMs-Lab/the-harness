@@ -1474,6 +1474,10 @@ class InitialState:
             raise Refused(f"no storage of the top level is named {stored_in!r}")
         return world._create(container, name, {} if content is None else content, stored_in)
 
+    def change(self, obj: WorldObject, content: Mapping[str, Any]) -> None:
+        """Give an object that was created here another content, as when it is to name one that was created after it."""
+        self._changing()._change(obj, content)
+
     def attach(self, obj: WorldObject, backend: str) -> None:
         """From now on the components of an object are those that a backend gives, one of `attached` by its name:
         what the backend contains outermost. What is created in the object is stored there. The object itself stays

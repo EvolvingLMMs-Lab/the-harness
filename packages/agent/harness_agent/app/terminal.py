@@ -18,9 +18,10 @@ The files of the work directory are themselves objects of the top level. A comma
 moment what the programs of that object do, by way of the file system, and a file it makes is an object as soon as it is
 there. What is in the folder of a workspace is not in the world.
 
-The program `read` of the Terminal and of a workspace is for every object. `execute` is for none until a participant allows it (`consent`): `request`,
-which every object may call with the same arguments, writes the command down, and when a participant whose consent counts allows that one, the
-Terminal or the workspace has it executed itself. The consent that counts is at first, for a workspace, that of who connected it. Where a command is
+The program `read` of the Terminal and of a workspace is for every object. `execute` is for the Agent, until a participant whose consent counts has it
+ask first (`consent`): then it is for none, and `request`,
+which every object may call with the same arguments, writes the command down, and when such a participant allows that one, the
+Terminal or the workspace has it executed itself. CHOICE, REPLACEABLE: which of the two it is at first. The consent that counts is at first, for a workspace, that of who connected it. Where a command is
 executed is `where` of its request, `{"here": whether that is this computer, "folder": path or None for the work directory}`, with the `machine` and
 the `port` it is reached by, if it is.
 
@@ -42,7 +43,7 @@ import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
-from harness_agent.app.consent import PERMIT, RENEWED, answer, closed, consented, permitting, renew, requested, requesting
+from harness_agent.app.consent import AGENT, PERMIT, RENEWED, answer, closed, consented, for_the_agent, permitting, renew, requested, requesting
 from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
@@ -102,9 +103,9 @@ def _terminal(app: str) -> dict[str, Any]:
         receive=(native("terminal.receive"), only(app))), NAME, app)
 
 
-def _workspace(fields: dict[str, Any], terminal: str, consenting: list[dict[str, str]]) -> dict[str, Any]:
+def _workspace(fields: dict[str, Any], terminal: str, agent: str, consenting: list[dict[str, str]]) -> dict[str, Any]:
     return consented(requested(having(
-        execute=(native("terminal.workspace.execute"), closed(terminal)), read=(native("terminal.workspace.read"), ANYONE),
+        execute=(native("terminal.workspace.execute"), for_the_agent(terminal, agent)), read=(native("terminal.workspace.read"), ANYONE),
         describe=(native("terminal.workspace.describe"), ANYONE), receive=(native("terminal.workspace.receive"), only(terminal))),
         WORKSPACE, terminal), WORKSPACE, terminal, consenting) | fields
 
@@ -234,7 +235,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if kind == KEPT:
         name = workspace_name(content["place"])
-        me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content}, me.id(), [content["creator"]]))
+        me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content}, me.id(), me.id(AGENT), [content["creator"]]))
         return {"kind": kind, "object": me.path(name)}
     path = me.path(value["object"])
     if path == me.path() and kind in (ENDED, FAILED):
@@ -251,7 +252,7 @@ def _connect(me: Any, participant: Any, content: dict[str, Any]) -> dict[str, An
         return me.call(name, "receive", {"kind": CONNECT, "content": content})
     now = me.time()
     me.create(name, _workspace({"place": content["place"], "creator": participant, "time": now, "since": now, "last": 0, "commands": []}
-                               | _of_place(content, now), me.id(), [participant]))
+                               | _of_place(content, now), me.id(), me.id(AGENT), [participant]))
     return {"kind": CONNECT, "object": me.path(name)}
 
 
@@ -298,7 +299,7 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
     if kind in (ENDED, FAILED):
         return _became(me, kind, content)
     if kind == RENEWED:
-        renew(me, _workspace({}, me.id(".."), [own["creator"]]), OPEN_THERE)
+        renew(me, _workspace({}, me.id(".."), me.id(AGENT), [own["creator"]]), OPEN_THERE)
         me.change(me.content() | {"here": content["here"]})
         return None
     if kind == INSTRUCTIONS:
@@ -366,4 +367,4 @@ TERMINAL = Component(NAME, _terminal, "receive", {
     "terminal.workspace.read": _read_workspace,
     "terminal.workspace.describe": _describe,
     "terminal.workspace.receive": _receive_from_terminal,
-}, open=OPEN, renewed=_renewed, brought_in=("terminal.workspace.read",))
+}, open=OPEN, renewed=_renewed, brought_in=("terminal.workspace.read",), at_first=("execute",))

@@ -69,7 +69,17 @@ class ConsentCase(TalkCase):
         return [text for text in self.ada.given_ask.texts() if f"What caused this wake: {what}" in text]
 
 
-class EntranceTests(ConsentCase):
+class AskFirstCase(ConsentCase):
+    """The person has the Agent ask before it has commands executed."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertTrue(self.decide(WITHDRAW, program="execute")["entered"])
+        self.settled(self.ada)
+        self.ada.given_ask.asked.clear()
+
+
+class EntranceTests(AskFirstCase):
     def test_what_is_meant_for_other_events_takes_no_consent(self):
         self.requested()
         still = self.content(self.ada, T), len(self.records(self.ada))
@@ -190,7 +200,36 @@ class EntranceTests(ConsentCase):
         self.assertEqual(marks(), "x")
 
 
-class CommandTests(ConsentCase):
+class DefaultTests(ConsentCase):
+    """Nobody has decided anything yet."""
+
+    def test_the_model_has_a_command_executed_and_nobody_is_asked(self):
+        folder = self.root / "papers"
+        folder.mkdir()
+        papers = self.ask("workspaces", action="connect", place={"folder": str(folder)})["workspace"]["workspace"]
+        for path in (T, papers):
+            with self.subTest(path):
+                self.settled(self.ada)
+                self.ada.given_ask.answer = lambda context, _call, _stopped, path=path: Reply(
+                    [asked(path, "execute", command="echo hi")] if "external event chat/message" in cause_in(context) and context[-1]["from"] == "node" else [])
+                self.say("do it")
+                self.assertTrue(until(lambda: self.command(1, path)))
+                self.assertEqual((self.over(1, path)["output"], self.content(self.ada, path)["requests"]), ("hi\n", []))
+        shown = self.ask("consent")
+        self.assertEqual((shown["requests"], [one["programs"]["execute"] for one in shown["objects"] if "where" in one]), ([], ["agent", "agent"]))
+
+    def test_what_the_person_chose_stays_when_the_world_is_opened_again(self):
+        self.decide(WITHDRAW, program="execute")
+        self.restarted()
+        with self.assertRaises(Refused):
+            self.call(self.ada, T, "execute", command="echo hi")
+        self.decide(ALLOW, program="execute")
+        self.restarted()
+        self.assertEqual(self.call(self.ada, T, "execute", command="echo hi"), 1)
+        self.over()
+
+
+class CommandTests(AskFirstCase):
     def test_one_that_is_allowed_once_is_executed_once(self):
         command, marks = self.mark()
         for _ in range(2):
@@ -288,7 +327,6 @@ class ManyTests(ConsentCase):
             return {"status": "exited", "exit_code": 0}, f"of {request.content['command']}"
 
         self.addCleanup(go.set)
-        allow(self.ada)
         with mock.patch.object(world_outside, "_executed", once_all_are_there), mock.patch("harness_workspace.worker.create_environment"):
             for number in range(1, 61):
                 self.assertEqual(self.call(self.ada, T, "execute", command=f"c{number}"), number)
@@ -300,7 +338,7 @@ class ManyTests(ConsentCase):
                          [(f"c{number}", "ended", f"of c{number}") for number in range(1, 61)])
 
 
-class AllowedWithTests(ConsentCase):
+class AllowedWithTests(AskFirstCase):
     """A participant chooses from a request that commands are allowed from now on."""
 
     def test_that_one_is_executed_and_the_other_waits(self):
@@ -361,7 +399,7 @@ class AllowedWithTests(ConsentCase):
         self.assertEqual(self.ask("consent")["requests"], [])
 
 
-class PutAsideTests(ConsentCase):
+class PutAsideTests(AskFirstCase):
     """A world that cannot be read is put aside, and another begins."""
 
     def test_what_participants_decided_is_so_in_the_next_one(self):
@@ -399,7 +437,16 @@ class PutAsideTests(ConsentCase):
         with self.assertRaises(Refused):
             self.call(self.ada, "/App/tasks", "create", text="x")
 
-    def test_a_world_from_before_they_decided_allows_nothing(self):
+    def test_where_the_agent_was_to_ask_first_it_still_is(self):
+        self.settled(self.ada)
+        self.service.close_life("ada")
+        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        self.told()
+        self.ada = self.service.life("ada")
+        with self.assertRaises(Refused):
+            self.call(self.ada, T, "execute", command="echo hi")
+
+    def test_after_a_world_from_before_they_decided_commands_are_executed(self):
         with before_consent():
             Identity("cy")
             self.service.life("cy")
@@ -407,11 +454,12 @@ class PutAsideTests(ConsentCase):
         (Identity("cy").directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         life = self.service.life("cy")
-        with self.assertRaises(Refused):
-            self.call(life, T, "execute", command="echo hi")
+        self.assertIn(PERMIT, self.content(life, T)["programs"])
+        self.assertEqual((self.call(life, T, "execute", command="echo hi"), self.content(life, T)["requests"]), (1, []))
+        self.assertTrue(until(lambda: self.content(life, T)["commands"][0]["state"] == "ended", 60))
 
 
-class ModelTests(ConsentCase):
+class ModelTests(AskFirstCase):
     def answers(self, *calls):
         """The model makes these calls, one after another, in the wake that a message leads to. What it creates there is new to the Agent, and
         wakes the model too: such a wake has none of them, though what is written for it says that the other goes on."""
@@ -523,15 +571,15 @@ class EarlierWorldTests(ConsentCase):
             elif path not in ("/Agent/blackboard", "/Agent/behavior_tree"):
                 self.assertEqual(now[path], own, path)
         for path in (T, self.papers):
-            with self.assertRaisesRegex(Refused, "does not let"):
-                self.call(self.ada, path, "execute", command="echo hi")
             for program, given in ((PERMIT, {"kind": ALLOW, "content": {"program": "execute"}}), (CONSENT, {"kind": ALLOW_ONCE, "content": {"request": 1}})):
                 with self.assertRaisesRegex(Refused, "does not let"):
                     self.call(self.ada, path, program, participant=on_host(USER), **given)
-            self.assertEqual(self.requested(path=path), 1)
-            self.assertTrue(self.decide(ALLOW, path, program="execute")["entered"])
             self.assertEqual(self.call(self.ada, path, "execute", command="echo hi"), 2)  # as before
-            self.assertEqual(self.over(2, path)["output"], "hi\n")
+            self.assertEqual((self.over(2, path)["output"], self.content(self.ada, path)["requests"]), ("hi\n", []))
+            self.assertTrue(self.decide(WITHDRAW, path, program="execute")["entered"])
+            with self.assertRaisesRegex(Refused, "does not let"):
+                self.call(self.ada, path, "execute", command="echo hi")
+            self.assertEqual(self.requested(path=path), 1)
         self.assertEqual(self.call(self.ada, "/Agent", "create", name="tool", content={"programs": {"go": "def run(me, a): return 7"}}), "/tool")
         self.assertEqual(self.call(self.ada, "/tool", "go"), 7)
 
@@ -541,7 +589,7 @@ class EarlierWorldTests(ConsentCase):
         self.assertEqual(len(self.renewals()), len(COMPONENTS))  # once
 
     def test_nothing_is_executed_between(self):
-        """A node would have a command executed for the very event that changes the Terminal."""
+        """A node has a command executed for the very event that changes the Terminal: the Agent does that when all has what it has now."""
         condition = [{"item": {"what": f"external event terminal/{RENEWED}", "object": None}, "direction": "not below", "threshold": 0}]
         action = {"kind": "call", "path": T, "program": "execute", "arguments": {"command": "echo hi"}}
         with before_consent(), mock.patch.object(LifeConsent, "renew"):
@@ -551,8 +599,10 @@ class EarlierWorldTests(ConsentCase):
         self.ada = self.service.life("ada")
         self.settled(self.ada)
         [record] = [one for one in (self.content(self.ada, f"/Agent/memory/{name}") for name in self.names(self.ada, "/Agent/memory")) if one.get("node") == node]
-        self.assertIn("does not let '/Agent' call 'execute'", record["result"]["reason"])
-        self.assertEqual(len(self.content(self.ada, T)["commands"]), 1)
+        self.assertEqual(record["result"]["returned"], "success")
+        self.over(2)
+        [executed] = [one for one in self.records(self.ada, after=self.last) if one.path == T and one.program == "execute"]
+        self.assertGreater(executed.number, self.renewals()[-1].number)
 
     def test_the_world_does_not_go_on_without_it(self):
         told = self.told()
@@ -568,7 +618,7 @@ class EarlierWorldTests(ConsentCase):
         self.assertIn(PERMIT, self.content(self.ada, T)["programs"])
 
 
-del TalkCase, ConsentCase
+del TalkCase, ConsentCase, AskFirstCase
 
 
 if __name__ == "__main__":

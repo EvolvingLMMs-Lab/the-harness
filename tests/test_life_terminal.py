@@ -30,7 +30,7 @@ from harness_agent.places import places
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.world_exchange import USER
 from test_world_agent_wake import cause_in
-from world_entries import allow, asked
+from world_entries import asked
 
 TERMINAL = "/App/terminal"
 CHAT = "/App/chat"
@@ -52,7 +52,6 @@ class WorkspaceCase(TalkCase):
         super().setUp()
         self.addCleanup(patched.stop)
         self.addCleanup(self.pool.close_all)
-        allow(self.ada)
         for life in (self.ada, self.bo):
             self.settled(life)
             life.given_ask.asked.clear()
@@ -72,10 +71,7 @@ class WorkspaceCase(TalkCase):
 
     def connect(self, folder, far=False, **more):
         place = {"ssh": {"host": "far", "user": "ada", "folder": str(folder)}} if far else {"folder": str(folder)}
-        row = self.ask("workspaces", action="connect", place=place, **more)["workspace"]
-        if row is not None:
-            allow(self.ada, row["workspace"])
-        return row
+        return self.ask("workspaces", action="connect", place=place, **more)["workspace"]
 
     def executed(self, path, command, **more):
         """What is known of a command once it is over."""
@@ -84,7 +80,7 @@ class WorkspaceCase(TalkCase):
         return self.call(self.ada, path, "read", number=number)
 
     def contexts(self, happen):
-        """What the nodes wrote for the wakes that a message caused, without the records. The link in a message is an object too, and its signal can wake the model besides."""
+        """What the nodes wrote for the wakes that a message caused, without the records."""
         self.settled(self.ada)
         self.ada.given_ask.asked.clear()
         happen()
@@ -225,7 +221,7 @@ class CommandsCase:
         [context] = self.contexts(lambda: self.say("and now", about=path))
         self.assertIn("Something else.", context)
         self.assertNotIn("Only here.", context)
-        self.assertEqual(len(self.ticks()), ticks + 2)  # one for the message, and one for the signal of the link in it
+        self.assertEqual(len(self.ticks()), ticks + 1)  # the link in it is no other thing that came
         self.assertGreater(self.call(self.ada, path, "read")["instructions_time"], shown["instructions_time"])
 
         [without] = self.contexts(lambda: self.say("of nothing"))

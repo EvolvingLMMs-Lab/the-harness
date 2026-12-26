@@ -1,5 +1,5 @@
 """Participants decide who may call the programs of the App (harness_agent.app.consent): whose consent counts is in the content of each object, the Agent has
-no part in it, and a command is executed only if it is allowed."""
+no part in it, and where it has to ask first a command is executed only if it is allowed."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from test_agent_app import OWNER, AppCase  # first: it finds the packages
 from harness_agent.agent.initial import _create as CREATE
 from harness_agent.app import AGENT_STORAGE, COMPONENTS, STORAGE, InitialAgent, ObjectStore, create_initial_objects, exchanged, natives
 from harness_agent.app.consent import (ALLOW, ALLOW_ONCE, ANSWERED, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, REQUEST, WITHDRAW)
-from harness_agent.app.terminal import CONNECT, ENDED, workspace_name
+from harness_agent.app.terminal import CONNECT, ENDED, KEPT, workspace_name
 from harness_agent.world import EXTERNAL_EVENT, NoSuchProgram, Refused, WorldError
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -80,6 +80,11 @@ class ConsentCase(AppCase):
             self.call(by, program, path, **given)
         self.assertEqual(self.disk(), still)
 
+    def ask_first(self, *paths):
+        """A participant has the Agent ask before it has commands executed there."""
+        for path in paths or (T,):
+            self.consent(WITHDRAW, path, program="execute")
+
     def commands(self, path=T):
         return [(one["command"], one["state"]) for one in self.content(path)["commands"]]
 
@@ -105,6 +110,7 @@ class WhoCountsTests(ConsentCase):
         self.assertEqual(self.sent, [])
 
     def test_only_those_count_that_the_object_names(self):
+        self.ask_first()
         self.call("/Agent", REQUEST, command="ls")
         self.call("/Agent", REQUEST, command="ls -l")
         asked = {ALLOW: {"program": "execute"}, WITHDRAW: {"program": "read"}, ALLOW_ONCE: {"request": 1}, REFUSE: {"request": 2},
@@ -157,13 +163,13 @@ class PermissionTests(ConsentCase):
         for path, open in (*((f"/App/{component.name}", component.open) for component in COMPONENTS), (P, ("execute", "read", "describe"))):
             for program in open:
                 with self.subTest(path, program=program):
-                    self.assertEqual(self.may(path, program), (program != "execute",) * 2)
+                    self.assertEqual(self.may(path, program), (True, program != "execute"))
                     told = {"kind": ALLOW, "object": path, "program": program, "participant": self.counting(path), "component": path.split("/")[2]}
-                    self.assertEqual(self.consent(ALLOW, path, program=program), told if program == "execute" else None)
+                    self.assertIsNone(self.consent(ALLOW, path, program=program))  # it may at first
                     self.assertEqual(self.consent(WITHDRAW, path, program=program), told | {"kind": WITHDRAW})
                     self.assertEqual(self.may(path, program), (False, False))
                     self.assertIsNone(self.consent(WITHDRAW, path, program=program))
-                    self.consent(ALLOW, path, program=program)
+                    self.assertEqual(self.consent(ALLOW, path, program=program), told)
                     self.assertEqual(self.may(path, program), (True, False))
                     self.consent(ALLOW, path, program=program, anyone=True)
                     self.assertEqual(self.may(path, program), (True, True))
@@ -187,7 +193,43 @@ class PermissionTests(ConsentCase):
         self.external("calendar", "create", participant=ADA, content={"text": "tea", "time": 9000})
 
 
+class DefaultTests(ConsentCase):
+    """Nobody has decided anything yet."""
+
+    def test_the_agent_has_a_command_executed_without_a_request(self):
+        kept = {"place": {"folder": "/kept"}, "title": "x", "creator": ADA, "time": 1, "state": "connected", "since": 1, "system": "Linux", "shell": "/bin/sh",
+                "instructions": None, "instructions_time": 1, "last": 0, "commands": []}
+        self.external("terminal", KEPT, content=kept)  # as of a world that was put aside
+        for path in (T, P, f"{T}/{workspace_name(kept['place'])}"):
+            with self.subTest(path):
+                self.sent.clear()
+                self.assertEqual(self.call("/Agent", "execute", path, command="ls"), 1)
+                self.assertEqual(([value["object"] for value in self.sent], self.commands(path), self.content(path)["requests"]), ([path], [("ls", "started")], []))
+                self.denied("/other", "execute", path, command="ls")
+
+    def test_a_participant_has_it_ask_first_and_not_any_more(self):
+        for path in (T, P):
+            with self.subTest(path):
+                self.sent.clear()
+                self.ask_first(path)
+                self.denied("/Agent", "execute", path, command="one")
+                self.assertEqual((self.call("/Agent", REQUEST, path, command="one"), self.commands(path), self.sent), (1, [], []))
+                self.consent(ALLOW_ONCE, path, request=1)
+                self.assertEqual(self.commands(path), [("one", "started")])
+                self.open()  # it stays so
+                self.denied("/Agent", "execute", path, command="two")
+                self.consent(ALLOW, path, program="execute")
+                self.assertEqual(self.call("/Agent", "execute", path, command="two"), 2)
+                self.assertEqual([one["number"] for one in self.content(path)["requests"]], [1])
+
+
 class CommandTests(ConsentCase):
+    """The Agent is to ask first."""
+
+    def setUp(self):
+        super().setUp()
+        self.ask_first(T, P)
+
     def test_a_command_is_refused_until_a_participant_allows_it(self):
         for path in (T, P):
             for by in ("/Agent", "/other"):
