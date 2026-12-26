@@ -54,10 +54,12 @@ const lastChats = perIdentity('identity.lastChat')
 const workspaceOrder = perIdentity('workspaces.order') // paths, as this window lists them
 const rememberIdentityChat = (identityId, chat) => { if (identityId && chat) lastChats.set(identityId, chat) }
 
+// What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
+const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping', 'commands', 'opened']
+const byChat = () => Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)]))
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
-    records: {}, pending: {}, handoff: {}, meta: {}, last: {}, live: {}, waiting: {}, loaded: {}, problems: {},
-    hasMore: {}, loadingOlder: {}, stopping: {}, commands: {}, opened: {},
+    ...byChat(),
     usage: {}, view: 'chat', section: null, values: {}, schema: {},
     expect: 0, workspaceStats: {},
 }
@@ -409,7 +411,7 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
 const seen = (id, chat) => (isWorkspace(chat) ? Promise.resolve() : agent.opened(id, chat))
 
 // The commands of the workspace whose window is open, read again when one began or was over; and the output of those that are opened.
-const commandsAt = {}
+const commandsAt = Object.create(null)
 async function readCommands(path = app.chat) {
     const id = app.identity.id, epoch = identityEpoch, stamp = commandsStamp(app.workspace(path))
     if (!stamp || commandsAt[path] === stamp) return
@@ -431,7 +433,7 @@ async function readOutput(path, number) {
     if (app.view === 'chat' && app.chat === path) drawChat()
 }
 function toggleCommand(number) {
-    const path = app.chat, opened = app.opened[path] = app.opened[path] || {}
+    const path = app.chat, opened = app.opened[path] = app.opened[path] || Object.create(null)
     if (opened[number]) delete opened[number]
     else { opened[number] = {}; readOutput(path, number) }
     drawChat()
@@ -731,7 +733,7 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const list of Object.values(app.pending || {})) revokePendingBlobs(list)
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
-    Object.assign(app, { records: {}, pending: {}, handoff: {}, last: {}, meta: {}, live: {}, waiting: {}, loaded: {}, problems: {}, hasMore: {}, loadingOlder: {}, stopping: {}, workspaceStats: {}, chats: [], workspaces: [], commands: {}, opened: {}, chat: 'main', usage: {} })
+    Object.assign(app, { ...byChat(), workspaceStats: {}, chats: [], workspaces: [], chat: 'main', usage: {} })
     for (const path of Object.keys(commandsAt)) delete commandsAt[path]
     navHistory.length = 0; navIndex = -1
     return identityEpoch

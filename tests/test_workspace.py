@@ -271,8 +271,9 @@ class WorkspaceTests(unittest.TestCase):
                     seen_systems.append(system)
                     return super().complete(system, messages)
 
+            command = [sys.executable, "-c", 'print("gpu-ok")']
             chat = RecordingScripted([
-                f"<python>\nres = run_command({[sys.executable, '-c', 'print(\"gpu-ok\")']!r})\n"
+                f"<python>\nres = run_command({command!r})\n"
                 "print(res['output']['text'].strip())\n</python>",
                 "GPU check complete: gpu-ok.",
             ])

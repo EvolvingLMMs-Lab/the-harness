@@ -14,7 +14,7 @@ ME = {"platform": "harness", "account": "@user"}
 ALWAYS, LATER, BACK = "always", "later", "back"
 RESUME = "takes effect on resume"
 RULES = {"nobody": "ask first", "agent": "always allow", "anyone": "allowed for all objects"}
-UNSEEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+UNSEEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
 
 
 def exact(text) -> str:
