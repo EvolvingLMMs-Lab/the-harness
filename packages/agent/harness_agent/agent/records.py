@@ -1,8 +1,8 @@
 """The records of triggers, by what a condition judges.
 
 A condition covers every situation it holds for that is recorded, and there can be very many. So they are kept here a second time, in the
-memory of the process and in order: for each item that a judgment of the tree names, the values it had, sorted, those with one result
-apart from those with another. Which situations a condition covers, and whether one of them has another result, is then found without
+memory of the process and in order: for each item that a judgment of the tree names, the values it had, sorted, those with one outcome
+apart from those with another. Which situations a condition covers, and whether one of them has another outcome, is then found without
 going through the others. Nothing of this is in the world: it is read from the records of the memory once, when it is needed for the first time after
 the world was opened, and each record is added when it has its result."""
 
@@ -13,22 +13,45 @@ from bisect import bisect_left, insort
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from harness_agent.agent import nodes, situation, thresholds
-from harness_agent.agent.wake import DONE
+from harness_agent.agent.wake import DONE, NOT_BEGUN
 from harness_agent.world import World, WorldObject
 
-Outcome = frozenset[tuple[Any, Any]]  # which programs of which objects were called, whatever came of it
-CALLED_NOTHING: Outcome = frozenset()
+Outcome = frozenset[tuple[Any, Any]]
+CHANGED_NOTHING: Outcome = frozenset()
 
 
-def outcome(result: dict[str, Any] | None) -> Outcome | None:
-    """The result of the trigger of a leaf as two are compared, None if it is not known: it is not there yet, or was cut short, and then it is
-    not what would have been done."""
-    if result is None or result.get("ended", DONE) != DONE:
-        return None
-    return frozenset((call.get("path"), call.get("program")) for call in result["calls"] if isinstance(call, dict))
+class Did(NamedTuple):
+    """What the trigger of a leaf came to. `outcome` is that as two are compared (`did`), None if it is not known. `changed` is whether an object changed,
+    also if the rest is not known. `let_be` is whether it was a wake that the model ended itself, without having changed an object and without
+    a call that failed. `in_vain` is whether it was a wake that was cut short, or in which a call failed: it is not known what the model would have
+    changed."""
+
+    outcome: Outcome | None = None
+    changed: bool = False
+    let_be: bool = False
+    in_vain: bool = False
+
+
+def did(result: dict[str, Any] | None) -> Did:
+    """What is recorded of the trigger of a leaf, as it is compared with others. What was cut short has no outcome, as that is not what would have
+    been done.
+
+    CHOICE, REPLACEABLE: two have the same outcome if objects changed by the same programs of the same objects. What was only read, or called in vain, is
+    no difference. Nothing else knows how it is compared."""
+    if result is None:
+        return Did()
+    calls = result["calls"]
+    if "changed_by" in result:
+        by, failed = result["changed_by"], result["failed"]
+    else:  # an earlier record, which has only what was called; that of a wake says at least when nothing changed
+        by = [] if result.get("due") is False else [call for call in calls if isinstance(call, dict) and "failed" not in call]
+        failed = sum(not isinstance(call, dict) or "failed" in call for call in calls)
+    ended, outcome = result.get("ended"), frozenset((one.get("path"), one.get("program")) for one in by)
+    in_vain = ended not in (None, NOT_BEGUN) and bool(ended != DONE or failed)
+    return Did(outcome if ended in (None, DONE) else None, bool(outcome), ended == DONE and not outcome and not failed, in_vain)
 
 
 @dataclass
@@ -37,23 +60,24 @@ class Point:
 
     items: tuple[tuple[str, str | None, float], ...]
     cause: int
-    by: dict[str, Outcome | None] = field(default_factory=dict)
+    by: dict[str, Did] = field(default_factory=dict)
 
     @property
     def outcome(self) -> Outcome | None:
-        """All that was called in the tick."""
-        return None if None in self.by.values() else CALLED_NOTHING.union(*self.by.values())
+        """All that was done in the tick, None if it is not known of each."""
+        every = [one.outcome for one in self.by.values()]
+        return None if None in every else CHANGED_NOTHING.union(*every)
 
-    def outcome_for(self, node: str) -> Outcome:
+    def outcome_for(self, node: str) -> Outcome | None:
         """What a node did, and if it was not triggered what was done instead."""
-        return self.by[node] if node in self.by else self.outcome
+        return self.by[node].outcome if node in self.by else self.outcome
 
     def situation(self) -> dict[str, Any]:
         return {"items": [situation.item(what, value, object) for what, object, value in self.items], "cause": self.cause}
 
 
 Name = tuple[Any, ...]  # of what a judgment asks for
-Rows = dict[Outcome, list[tuple[float, int]]]  # by the result: the values, each with the number of its tick
+Rows = dict[Outcome | None, list[tuple[float, int]]]  # by the outcome: the values, each with the number of its tick
 
 
 class Records:
@@ -61,6 +85,7 @@ class Records:
         self._world, self._memory = world, memory
         self._points: dict[int, Point] = {}
         self._rows: dict[Name, Rows] = {}
+        self._nodes: dict[str, Outcome] = {}
         for _, record in world.components(memory):
             self._take(world.content(record))
 
@@ -76,21 +101,27 @@ class Records:
             now = found["situation"]
             point = self._points[found["tick"]] = Point(
                 tuple((sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"]) for one in now["items"]), now["cause"])
-        if point.outcome is not None and point.by:
+        if point.by:
             for rows, row in self._places(found["tick"], self._rows):
                 rows[point.outcome].remove(row)
-        point.by[sys.intern(found["node"])] = outcome(found["result"])
-        if point.outcome is None:
-            return None
+        node = sys.intern(found["node"])
+        point.by[node] = did(found["result"])
+        if point.by[node].outcome is not None:
+            self._nodes[node] = self._nodes.get(node, CHANGED_NOTHING) | point.by[node].outcome
         for rows, row in self._places(found["tick"], self._rows):
             insort(rows[point.outcome], row)
-        return point
+        return None if point.outcome is None else point
+
+    def of_node(self, node: str) -> Outcome | None:
+        """All that a node did whenever it was triggered, None if it never was."""
+        return self._nodes.get(node)
 
     def covered(self, condition: list[dict[str, Any]], but: Outcome | None = None) -> Iterator[Point]:
-        """The situations a condition holds for, in the order they were; `but` leaves out those with one result."""
+        """The situations a condition holds for, in the order they were, with those of which not all is known. `but` leaves out those with one outcome."""
         least: list[list[tuple[float, int]]] | None = None
         for place, judgment in enumerate(condition):
-            passing = [part for result, rows in self._named(judgment["item"]).items() if result != but and (part := _passing(rows, judgment))]
+            passing = [part for outcome, rows in self._named(judgment["item"]).items()
+                       if (but is None or outcome != but) and (part := _passing(rows, judgment))]
             if least is None or sum(map(len, passing)) < sum(map(len, least)):
                 least, others = passing, [*condition[:place], *condition[place + 1:]]
         for tick in sorted({tick for part in least or () for _, tick in part}):
@@ -103,9 +134,8 @@ class Records:
         if name not in self._rows:
             rows = {name: defaultdict(list)}
             for tick, point in self._points.items():
-                if point.outcome is not None:
-                    for found, row in self._places(tick, rows):
-                        found[point.outcome].append(row)
+                for found, row in self._places(tick, rows):
+                    found[point.outcome].append(row)
             for found in rows[name].values():
                 found.sort()
             self._rows |= rows

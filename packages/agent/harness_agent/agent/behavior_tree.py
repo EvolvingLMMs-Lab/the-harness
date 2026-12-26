@@ -2,7 +2,7 @@
 its nodes. A node is named by a number that says nothing about the order.
 
 The tree has programs to `add` a node and to `read` the nodes; by `plant` the Agent gives a tree without nodes its root, and by `grow` a node is
-added at the end of a wake (`growth`). None removes a node. A
+added at the end of a wake, or one that is there gets another condition in place of that (`growth`). None removes a node. A
 node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
 Agent. How the tree is walked is in `tick`."""
 
@@ -16,6 +16,7 @@ from typing import Any
 from harness_agent.agent import nodes, thresholds
 from harness_agent.agent.callers import only_in
 from harness_agent.app.component import having, native, only, takes
+from harness_agent.world import signals
 
 NAME = "behavior_tree"
 
@@ -45,11 +46,34 @@ def initial(drawn: Callable[[str], float], record: str | None = None) -> dict[st
     tick. `drawn` gives the number of the world for a name. If there is a `record` at the beginning, given by its path, the node writes that
     to the context too."""
     threshold = thresholds.initial(None, thresholds.NOT_BELOW, drawn(f"{NAME}/1/1"))
-    calls = [("write_facts", {}), *([] if record is None else [("write_record", {"record": record})]), ("write_cause", {})]
+    calls = [("write_facts", {}), *([] if record is None else [("write_record", {"record": record})]), ("write_wakes", {}), ("write_cause", {})]
     writes = [{"path": "/Agent", "program": program, "arguments": arguments} for program, arguments in calls]
     return {"kind": nodes.SELECTOR, "condition": [], "children": [
         {"kind": nodes.LEAF, "condition": [{"item": nodes.CAUSE, "direction": thresholds.NOT_BELOW, "threshold": threshold}],
          "action": {"kind": nodes.WAKE_MODEL, "before": writes}}]}
+
+
+def with_wakes(before: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """What a node calls before it wakes the model, with the step that writes which other wakes are in progress. None if it has that step, or does
+    not write to the context as the first node does."""
+    step = {"path": "/Agent", "program": "write_wakes", "arguments": {}}
+    programs = [call["program"] for call in before]
+    if step["program"] in programs or "write_cause" not in programs:
+        return None
+    place = programs.index("write_cause")
+    return [*before[:place], step, *before[place:]]
+
+
+def begun_anew(condition: list[dict[str, Any]], drawn: Callable[[int], float]) -> list[dict[str, Any]] | None:
+    """A condition with the judgments of whatever came as they would begin now. None if each of them holds for the weakest there can be, which
+    is what a node that the tree began with is there for. `drawn` gives the number of the world for the place of a judgment."""
+    def is_low(judgment: dict[str, Any]) -> bool:
+        return judgment["item"] != nodes.CAUSE or thresholds.holds(judgment["threshold"], *nodes.kind_of(judgment), signals.LEAST_RECEIVED)
+
+    if all(map(is_low, condition)):
+        return None
+    return [judgment if is_low(judgment) else judgment | {"threshold": thresholds.initial(*nodes.kind_of(judgment), drawn(place))}
+            for place, judgment in enumerate(condition)]
 
 
 # Programs of the tree.
@@ -201,9 +225,13 @@ def _settle(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _determine(me: Any, arguments: dict[str, Any]) -> None:
-    """The `condition` of this leaf is determined anew, as it no longer held for what is recorded."""
-    only_in(me, _agent(me), nodes.DETERMINE)
+    """The `condition` of this leaf is determined anew, as it no longer held for what is recorded, or for the situation of a wake that ends."""
+    only_in(me, _agent(me), nodes.DETERMINE, nodes.CONCLUDE)
     own = me.content()
+    if "before" in arguments:  # what it calls before it wakes the model, in a world that began with an earlier version
+        if nodes.wakes(own):
+            me.change(own | {"action": own["action"] | {"before": arguments["before"]}})
+        return
     if own["kind"] == nodes.LEAF:
         me.change(own | {"condition": arguments["condition"], "computed_until": max(me.time(), own["computed_until"])})
 

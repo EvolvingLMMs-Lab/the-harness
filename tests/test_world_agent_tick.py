@@ -520,10 +520,10 @@ class SourceTests(unittest.TestCase):
             for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
                 if isinstance(node, (ast.Import, ast.ImportFrom)):
                     for name in [getattr(node, "module", None) or ""] + [alias.name for alias in node.names]:
-                        self.assertNotIn(name.partition(".")[0], {"time", "datetime", "sched", "asyncio", "subprocess", "urllib", "http", "requests",
+                        self.assertNotIn(name.partition(".")[0], {"time", "sched", "asyncio", "subprocess", "urllib", "http", "requests",
                                                                   "httpx", "anthropic", "openai", "socket", "harness"}, file.name)
                 if isinstance(node, ast.Attribute):
-                    self.assertNotIn(node.attr, {"Timer", "sleep", "monotonic", "complete"}, file.name)
+                    self.assertNotIn(node.attr, {"Timer", "sleep", "monotonic", "complete", "now", "utcnow", "today"}, file.name)
 
     def test_the_numbers_of_thresholds_are_in_one_file(self):
         used = {"initial", "holds", "triggered", "after_wake", "passed", "inherited", "NOT_BELOW", "NOT_ABOVE", "DIRECTIONS"}

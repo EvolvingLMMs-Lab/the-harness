@@ -29,7 +29,7 @@ from harness_external_agents.acp_runtime import SharedPeerPool
 from harness_external_agents.host import complete_with_tool
 from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in
 
-# An agent that speaks ACP. It does what plan.json next to it says for the first key that is in the prompt, and writes to log.jsonl what
+# An agent that speaks ACP. It does what plan.json next to it says for the first key that is in the last text of the prompt, and writes to log.jsonl what
 # comes to it: {"start": slow seconds, "new": "fail", and by key {"calls": [[calls made at once], ...], "then": how it ends}}.
 AGENT = r'''
 import json, os, subprocess, sys, threading, time
@@ -76,7 +76,7 @@ class Tools:
 
 def prompt(ident, sid, blocks):
     text = "\n".join(block["text"] for block in blocks)
-    does = next(what for key, what in plan.items() if isinstance(what, dict) and key in text)
+    does = next(what for key, what in plan.items() if isinstance(what, dict) and key in blocks[-1]["text"])
     tools = Tools(sessions[sid]["mcpServers"][0])
     log("tools", session=sid, offered=tools.offered)
     for group in does.get("calls", []):
@@ -358,7 +358,8 @@ class CallTests(ExternalCase):
         self.message("two", BOB)
         self.settled()
         prompts = {row["params"]["sessionId"]: str(row["params"]["prompt"]) for row in self.came("received", "session/prompt")}
-        self.assertEqual(sorted(("test:ada" in text, "test:bob" in text) for text in prompts.values()), [(False, True), (True, False)])
+        causes = [text.partition("What caused this wake")[2] for text in prompts.values()]
+        self.assertEqual(sorted(("test:ada" in text, "test:bob" in text) for text in causes), [(False, True), (True, False)])
         self.assertEqual(sorted([entry["arguments"]["n"] for entry in wake.calls] for wake in self.ended), [["ada"] * 2, ["bob"] * 2])
         self.assertEqual(sorted(self.log()), ["ada", "ada", "bob", "bob"])
         self.assertNothingLeft(processes=1)

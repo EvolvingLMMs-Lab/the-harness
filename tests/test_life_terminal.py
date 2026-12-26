@@ -226,7 +226,8 @@ class CommandsCase:
         for file in (folder / "CLAUDE.md", root / "AGENTS.md"):
             file.unlink()
         [nothing] = self.contexts(lambda: self.say("again", about=path))
-        self.assertEqual(nothing, without.replace(f"{PERSON}/3", f"{PERSON}/4"))
+        nothing, without = ([line for line in text.splitlines() if "clock of the world" not in line] for text in (nothing, without))
+        self.assertEqual(nothing, [line.replace(f"{PERSON}/3", f"{PERSON}/4") for line in without])
 
 
     def test_a_wake_by_a_command_that_is_over_has_the_instructions(self):

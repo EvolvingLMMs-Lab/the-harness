@@ -206,7 +206,7 @@ class EndTests(HttpCase):
         self.message("two", BOB)
         self.settled()
         one, two = (payload["messages"][0]["content"] for payload in self.transport.sent)
-        self.assertEqual(sorted(("test:ada" in text, "test:bob" in text) for text in (one, two)), [(False, True), (True, False)])
+        self.assertEqual(sorted(("test:ada" in text, "test:bob" in text) for text in (one.partition("What caused")[2], two.partition("What caused")[2])), [(False, True), (True, False)])
 
 
 del WakeCase, HttpCase

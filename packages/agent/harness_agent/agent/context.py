@@ -14,10 +14,12 @@ All that is always written, whatever happened, is text in this file, and is only
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from harness_agent.agent import situation
 from harness_agent.agent.callers import only_in
+from harness_agent.agent.nodes import WAKE
 from harness_agent.app.component import takes
 
 CONTEXTS = "contexts"
@@ -32,10 +34,14 @@ What {name} can do is call programs of objects. A call consists of `path`, `prog
 one of its programs, and the values it takes by their names. A path that begins with / goes from the top level of the world, any other \
 from the current location. What a call returns, or why it failed, is part of the next input.
 The program `adjacent_objects` of {path} gives the objects at the current location and what their programs take.
-Text that is no call reaches no object. The wake ends with a reply that has no call."""
+Text that is no call reaches no object. Objects and participants are reached only by programs that are called with `call`: a message or a \
+question that is given to any other tool reaches no participant. The wake ends with a reply that has no call.
+As this is written the clock of the world shows {clock}."""
 
 CALLED = "Participants call {name} by the name {called}."
 RECORDED = "The record {path} says:\n{text}"
+GO_ON = "Other wakes of {path} that are still in progress as this is written:\n{wakes}"
+GOES_ON = "- begun at {clock}, caused by: {what}{about}"
 CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
 OWN_INSTRUCTIONS = "The instructions of {path} itself:\n{text}"
 INSTRUCTED = "The instructions of {path}, to which {object} contains a link:\n{text}"
@@ -74,6 +80,11 @@ def _cut(value: Any) -> Any:
     while (length := len(_json(kept))) > most:  # what is escaped is longer
         kept = kept[:len(kept) * most // length]
     return kept + rest
+
+
+def _clock(time: float) -> str:
+    """What the clock of the world shows, as it is everywhere in the world, and the same as people write it."""
+    return f"{time:.0f} seconds since the epoch, {datetime.fromtimestamp(time).astimezone().isoformat(' ', 'seconds')}"
 
 
 # On the content of the Agent, each giving another one.
@@ -117,7 +128,7 @@ def _write(me: Any, arguments: dict[str, Any]) -> str:
 def _write_facts(me: Any, _arguments: dict[str, Any]) -> str:
     path = me.path()
     name = path.rpartition("/")[2]
-    facts = FACTS.format(name=name, path=path, location=me.location(), components=", ".join(me.components()))
+    facts = FACTS.format(name=name, path=path, location=me.location(), components=", ".join(me.components()), clock=_clock(me.time()))
     called = _called(me)
     return _write_text(me, "\n".join([facts, *([CALLED.format(name=name, called=" and ".join(called))] if called else [])]))
 
@@ -141,9 +152,26 @@ def _write_record(me: Any, arguments: dict[str, Any]) -> str:
 def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     """Write what caused the tick, and the instructions that come with the object this is about (`_instructions`)."""
     cause = situation.cause(me.call("blackboard", "read"))
-    about = "" if cause["object"] is None else f", about {cause['object']}"
-    caused = CAUSED.format(what=cause["what"], about=about, value=cause["value"])
+    caused = CAUSED.format(what=cause["what"], about=_about(cause), value=cause["value"])
     return _write_text(me, "\n".join([caused, *_instructions(me, cause["object"])]))
+
+
+def _about(cause: dict[str, Any]) -> str:
+    return "" if cause["object"] is None else f", about {cause['object']}"
+
+
+@takes()
+def _write_wakes(me: Any, _arguments: dict[str, Any]) -> str:
+    """Write which other wakes of the Agent are in progress now, what caused each, and when it began. If there are none, nothing is written.
+
+    CHOICE, REPLACEABLE: that this is written, and what of each. It is the same for every wake, and is so when it is written."""
+    wakes = []
+    for number in sorted(map(int, me.content()[CONTEXTS])):  # there is one of each wake until it has ended, and that of this tick
+        [begun] = me.executions(after=number - 1, limit=1)
+        if begun["program"] == WAKE:
+            cause = situation.cause(me.call("memory", "read", {"record": begun["arguments"]["record"]})["situation"])
+            wakes.append(GOES_ON.format(clock=_clock(begun["time"]), what=cause["what"], about=_about(cause)))
+    return _write_text(me, GO_ON.format(path=me.path(), wakes="\n".join(wakes))) if wakes else ""
 
 
 def _instructions(me: Any, object: str | None) -> list[str]:
@@ -159,4 +187,4 @@ def _instructions(me: Any, object: str | None) -> list[str]:
             if isinstance(found, dict) and isinstance(found.get("instructions"), str) and found["instructions"]]
 
 
-PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_record": _write_record, "write_cause": _write_cause}
+PROGRAMS = {"write": _write, "write_facts": _write_facts, "write_record": _write_record, "write_wakes": _write_wakes, "write_cause": _write_cause}
