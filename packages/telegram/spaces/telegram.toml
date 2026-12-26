@@ -4,7 +4,7 @@ entry = "harness_telegram.space:main"
 [channel]
 name = { en = "Telegram", zh = "Telegram" }
 about = { en = "A Telegram Bot account connected via Bot API HTTPS long-polling (getUpdates)", zh = "通过 Telegram Bot API HTTPS 长轮询（getUpdates）接入的 Telegram 机器人账号" }
-serve = ["--api-base", "{api_base}", "--dm", "{dm}", "--config", "{config}"]
+serve = ["--api-base", "{api_base}", "--config", "{config}"]
 
 [[channel.fields]]
 id = "token"
@@ -18,13 +18,11 @@ help = { en = "Token from @BotFather (stored in credentials and passed via HARNE
 id = "dm"
 kind = "choice"
 label = { en = "Private messages from strangers", zh = "陌生人私聊" }
-help = { en = "The owner and paired people can always talk to it", zh = "主人和已配对的人始终可以和它私聊" }
 default = "pairing"
 choices = [
-    { value = "pairing", en = "Give a pairing code; you approve it", zh = "给一个配对码，由你批准" },
-    { value = "allowlist", en = "Only people already paired", zh = "只有已配对的人" },
+    { value = "pairing", en = "Ask first", zh = "先问" },
+    { value = "allowlist", en = "Only those listed", zh = "只有名单里的人" },
     { value = "open", en = "Anyone", zh = "任何人" },
-    { value = "off", en = "Nobody", zh = "都不接受" },
 ]
 
 [[channel.fields]]
@@ -40,26 +38,20 @@ online = "telegram.online"
 
 [channel.groups]
 list = "telegram.groups"
-enter = "telegram.enter_group"
-leave = "telegram.leave_group"
 member = "telegram.membership"
-modes = [
-    { value = "mention", en = "Wake on @-mention or reply", zh = "被 @ 或被回复时唤醒" },
-    { value = "all", en = "Wake on every message", zh = "每条消息均唤醒" },
-]
 
-[channel.owner]
-code = "telegram.owner_code"
-bound = "telegram.owner_bound"
-text = { en = "From your own Telegram account, send this code to the bot in a private message within ten minutes.", zh = "十分钟内，用你自己的 Telegram 账号把这个码私聊发给机器人。" }
-
-[channel.pairing]
-requested = "telegram.pairing_requested"
-approve = "telegram.pair"
-revoke = "telegram.unpair"
+[channel.admission]
+way = "dm"
 
 [channel.messages]
+media = true
 event = "telegram.message"
 reply = "telegram.reply"
 send = "telegram.send"
 changed = "telegram.changed"
+
+[channel.things.chat]
+acts = "telegram.chat"
+
+[channel.things.message]
+acts = "telegram.message"

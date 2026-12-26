@@ -120,7 +120,6 @@ class _LifeWorldMixin:
         # An external agent said that a limit of the account is reached: the entry of the model list, None for the default one, and until when.
         self._limited: tuple[str | None, float] | None = None
         self.problem: dict[str, Any] | None = None  # why the model did not execute the last time it was to, or broke off
-        self.register_outside(CHAT, MESSAGE, self.world_chat.send_out, repeatable=False)  # until an `Exchange` is connected
         group_platforms.register(self)
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
         self.register_outside(BROWSER, SEARCH, search_web(self.identity))
@@ -181,7 +180,7 @@ class _LifeWorldMixin:
         # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
             if not world.begun():
-                create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON])
+                create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON], offered=self.connected.offers())
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -300,9 +299,11 @@ class _LifeWorldMixin:
         if (aside := read(folder / ASIDE, None, recover=True)) is not None:
             self._bring_from(folder.with_name(aside))
             (folder / ASIDE).unlink()
+        self.connected.adopt()  # before whatever comes for what is connected
         self.world_chat.bring_into_blocks()
         self.world_chat.bring_over()  # before what comes now, which can be about it
         self.world_chat.name_account()
+        self.connected.offer()
         while self._entering:
             one = self._entering[0]
             value = outgoing_value(one["value"])
@@ -329,6 +330,7 @@ class _LifeWorldMixin:
                 ("workspaces of the Terminal", lambda: self.world_terminal.bring_from(aside)),  # before the messages that are about them
                 ("decisions of participants", lambda: self.consent.bring_from(aside)),  # after the workspaces that some are about
                 ("messages", lambda: self.world_chat.bring_from(aside, lambda group: group_platforms.platform_of(group).has_messages)),
+                ("connections", lambda: self.connected.bring_from(aside)),
                 ("messages of groups", self.group_chat.catch_up),  # of the groups whose platform has their messages still
                 # The last: what they are about is here, and what was done for that completes none of them.
                 ("tasks", lambda: self.world_tasks.bring_from(aside, moved))):
@@ -435,7 +437,7 @@ class _LifeWorldMixin:
             if self._world_stopped:
                 return self._held(value, answers) if hold else Occurred(False, f"the world is stopped: {self._world_stopped}")
             try:
-                return self.world.event_occurred(EXTERNAL_EVENT, self.world_chat.located(value))
+                return self.world.event_occurred(EXTERNAL_EVENT, self.connected.located(value))
             except (WorldError, sqlite3.Error) as error:
                 return Occurred(False, str(error))
             finally:

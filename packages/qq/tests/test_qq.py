@@ -2,10 +2,7 @@
 for every message sent."""
 
 import asyncio
-import json
-import tempfile
 import unittest
-from pathlib import Path
 from urllib.parse import urlparse
 
 from agent_space import End, Participant, generate_key
@@ -16,18 +13,11 @@ from harness_qq.simulator import Simulator
 
 
 class World:
-    def __init__(self, dm="pairing", groups=None):
-        self.dm, self.groups = dm, groups
-
     async def __aenter__(self):
-        self.folder = tempfile.TemporaryDirectory()
-        config = Path(self.folder.name) / "qq.json"
-        config.write_text(json.dumps({"identity": "default", "dm": self.dm, "groups": self.groups or {}}))
-        self.settings = qq.Settings(config)
         self.onebot = Simulator()
         await self.onebot.start()
         self.owner_key = generate_key()
-        self.qq = qq.QQSpace(self.onebot.address, settings=self.settings, owner_identity=self.owner_key.identity)
+        self.qq = qq.QQSpace(self.onebot.address, owner_identity=self.owner_key.identity)
         self.listening = asyncio.Event()
         self.task = asyncio.get_running_loop().create_task(self.qq.serve("ws://127.0.0.1:0", self._ready))
         await asyncio.wait_for(self.listening.wait(), 10)
@@ -63,7 +53,6 @@ class World:
         await self.qq.space.close()
         await asyncio.wait_for(self.task, 10)
         await self.onebot.close()
-        self.folder.cleanup()
 
 
 def run(coro):
@@ -71,22 +60,22 @@ def run(coro):
 
 
 class Chats(unittest.TestCase):
-    def test_a_group_it_was_not_let_into_is_not_recorded(self):
+    def test_every_message_is_handed_on_whoever_sent_it(self):
         async def go():
-            async with World(groups={"123": "mention"}) as w:
-                w.onebot.group_message(456, 7, "nobody let it in here")
+            async with World() as w:
                 w.onebot.group_message(123, 7, "just talking")
-                await w.until(lambda: len(w.messages()) == 1)
-                await asyncio.sleep(0.2)
-                (only,) = w.messages()
-                self.assertEqual(only["data"]["chat"], "group:123")
-                self.assertFalse(only["data"]["addressed"])
-                self.assertEqual(only["source"], "outside")
+                w.onebot.private_message(55, "who are you")
+                await w.until(lambda: len(w.messages()) == 2)
+                group, private = (one["data"] for one in w.messages())
+                self.assertEqual((group["chat"], group["addressed"]), ("group:123", False))
+                self.assertEqual((private["chat"], private["from"], private["addressed"]), ("private:55", "qq:55", True))
+                self.assertEqual(w.messages()[0]["source"], "outside")
+                self.assertEqual(w.onebot.sent, [])  # nobody is answered by the space itself
         run(go())
 
     def test_an_at_or_a_reply_to_its_message_addresses_it(self):
         async def go():
-            async with World(groups={"123": "mention"}) as w:
+            async with World() as w:
                 w.onebot.group_message(123, 7, "hey you", at_self=True)
                 await w.until(lambda: len(w.messages()) == 1)
                 named = w.messages()[0]
@@ -104,13 +93,14 @@ class Chats(unittest.TestCase):
                 self.assertTrue(own and own[0]["source"].startswith("presence/"))
         run(go())
 
-    def test_a_group_entered_with_all_addresses_every_message(self):
+    def test_a_file_is_one_message_more(self):
         async def go():
-            async with World(groups={"123": "all"}) as w:
-                w.onebot.group_message(123, 7, "anything")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertTrue(w.messages()[0]["data"]["addressed"])
-                self.assertFalse(w.messages()[0]["data"]["named"])
+            async with World() as w:
+                out = await w.agent.act("qq.send", "private:55", {"text": "look", "blocks": [
+                    {"type": "text", "text": "look"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw=="}]})
+                self.assertIs(out.end, End.DONE)
+                self.assertEqual([one["message"][0] for one in w.onebot.sent], [{"type": "text", "data": {"text": "look"}}, {"type": "image", "data": {"file": "base64://iVBORw=="}}])
+                self.assertEqual(out.result["message"], f"msg:{out.result['message_id']}")
         run(go())
 
 
@@ -124,7 +114,7 @@ class Sending(unittest.TestCase):
 
     def test_every_receipt_is_one_outcome(self):
         async def go():
-            async with World(groups={"123": "mention"}) as w:
+            async with World() as w:
                 send = lambda: w.agent.act("qq.send", "group:123", {"text": "hi"})  # noqa: E731
                 self.assertIs((await send()).end, End.DONE)
                 for mode, end, code in (("async", End.UNKNOWN, "onebot.async"), ("failed", End.FAILED, "onebot.failed"),
@@ -141,8 +131,7 @@ class Sending(unittest.TestCase):
                 await w.until(lambda: not w.qq.online and w.qq.conn is None)
                 out = await send()
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "qq.offline"))
-                # A chat it is not in.
-                out = await w.agent.act("qq.send", "group:456", {"text": "hi"})
+                out = await w.agent.act("qq.send", "group:none", {"text": "hi"})
                 self.assertEqual((out.end, out.reason.code), (End.REFUSED, "qq.unknown_chat"))
         run(go())
 
@@ -196,43 +185,6 @@ class Sending(unittest.TestCase):
                     await writer.wait_closed()
                 except (ConnectionError, OSError):
                     pass
-        run(go())
-
-
-class People(unittest.TestCase):
-    def test_the_owner_binds_with_a_one_time_code(self):
-        async def go():
-            async with World() as w:
-                member_try = await w.agent.act("qq.owner_code")
-                self.assertEqual(member_try.reason.code, "forbidden")
-                owner = await w.owner()
-                code = (await owner.act("qq.owner_code")).result["code"]
-                w.onebot.private_message(99, code)
-                await w.until(lambda: any(e["type"] == "qq.owner_bound" for e in w.events))
-                self.assertEqual(w.settings.owner, "99")
-                w.onebot.private_message(99, "hello it's me")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertTrue(w.messages()[0]["data"]["owner"])
-                await owner.close()
-        run(go())
-
-    def test_a_stranger_gets_a_pairing_code_and_waits_for_the_owner(self):
-        async def go():
-            async with World() as w:
-                w.onebot.private_message(55, "who are you")
-                await w.until(lambda: any(e["type"] == "qq.pairing_requested" for e in w.events))
-                request = next(e for e in w.events if e["type"] == "qq.pairing_requested")["data"]
-                await w.until(lambda: any(s.get("user_id") == 55 for s in w.onebot.sent))
-                self.assertIn(request["code"], w.onebot.sent[-1]["message"])
-                w.onebot.private_message(55, "still waiting")
-                await asyncio.sleep(0.2)
-                self.assertEqual(w.messages(), [])  # not kept while it waits
-                owner = await w.owner()
-                self.assertIs((await owner.act("qq.pair", args={"code": request["code"]})).end, End.DONE)
-                w.onebot.private_message(55, "now?")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertEqual(w.messages()[0]["data"]["chat"], "private:55")
-                await owner.close()
         run(go())
 
 

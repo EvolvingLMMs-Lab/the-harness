@@ -1433,15 +1433,15 @@ class Chat(Commands):
 
     def _ask_request(self, one: dict):
         """The box for a request. It begins on Later, so that a key pressed for something else answers nothing."""
-        open_ = next((rule for rule in self._rules() if rule["object"] == one["object"]), None)
+        rule = requests.rule_of(getattr(self.conversation, "consent", None) or {}, one)
         text, size = requests.command_text(one), self.app.output.get_size()
         shown, room = editing.rows(text, max(10, size.columns - 2)), max(3, size.rows - 16)
         if len(shown) > room:  # the whole of it is above the box
             self._print(Text(text))
             text = f"{text[:shown[room - 2][1]]}\n… {len(shown) - room + 1} more lines above"
-        options = [(requests.ONCE, "Allow once"), *([(requests.ALWAYS, "Always allow")] if open_ and open_["who"] == "nobody" and not open_["held"] else []),
+        options = [(requests.ONCE, "Allow once"), *([(requests.ALWAYS, "Always allow")] if rule == "nobody" else []),
                    (requests.REFUSE, "Refuse"), (requests.LATER, "Later")]
-        why = f"{requests.about(one, self.identity['name'])}\n  {requests.cost(one.get('where'))}"
+        why = "\n  ".join(filter(None, (requests.about(one, self.identity["name"]), requests.cost(one))))
         if "options" in one:
             options = [*(((requests.CHOOSE, row["optionId"]), requests.exact(row["name"])) for row in one["options"]), (requests.LATER, "Later")]
             why = requests.about(one, self.identity["name"])
@@ -1449,8 +1449,8 @@ class Chat(Commands):
                      "request": one, "at": len(options) - 1})
 
     def _ask_always(self, one: dict):
-        """The box that confirms that commands are always allowed; `one` is the request it is from, or only has the `object` and `where`."""
-        self._asked({"what": f"Always allow commands · {requests.name_of(one['object'])}", "why": requests.cost(one.get("where"), True),
+        """The box that confirms that something is always allowed; `one` is the request it is from, or only has the `object` and `where`."""
+        self._asked({"what": f"Always allow {requests.rule_name(one)} · {requests.name_of(one['object'])}", "why": requests.cost(one, True),
                      "options": [(requests.ALLOW, "Always allow"), (requests.BACK, "Back")], "request": one, "at": 1})
 
     def _answer_request(self, index: int):
@@ -1465,7 +1465,7 @@ class Chat(Commands):
         elif kind == requests.ALLOW:
             if "number" in one:  # it is allowed with it
                 self.answering.add(requests.key(one))
-            self._decide(one, kind, {"program": requests.EXECUTE} | ({"request": one["number"]} if "number" in one else {}))
+            self._decide(one, kind, {"program": one.get("program", requests.EXECUTE)} | ({"request": one["number"]} if "number" in one else {}))
         elif kind != requests.BACK:
             self.answering.add(requests.key(one))
             kind, content = (kind[0], {"option": kind[1]}) if isinstance(kind, tuple) else (kind, {})
@@ -1496,7 +1496,7 @@ class Chat(Commands):
             elif not answer["entered"]:
                 self.note(requests.reason(answer.get("reason")), "red")
             elif kind in (requests.ALLOW, requests.WITHDRAW):
-                self.note(f"— Commands · {requests.name_of(one['object'])}: {requests.RULES['agent' if kind == requests.ALLOW else 'nobody']}")
+                self.note(f"— {requests.rule_name(one).capitalize()} · {requests.name_of(one['object'])}: {requests.RULES['agent' if kind == requests.ALLOW else 'nobody']}")
         if "number" in one:
             self.answering.discard(requests.key(one))
         self._next_request()

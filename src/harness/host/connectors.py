@@ -494,41 +494,50 @@ def mcp_test(name: str, directory=None) -> dict:
     return found
 
 
-def _probe(name: str, directory=None) -> list:
-    """The tools the server lists when connected to once."""
+def mcp_client(name: str, directory=None, *, log=None, seconds=60.0):
+    """A session with a server, which begins with the first request (services/mcp.McpSession). `log`: the
+    file for what a command writes besides its answers."""
     from ..services.connectors import configured_servers
-    from ..services.mcp import McpClient, McpError
+    from ..services.mcp import McpClient
 
     settings, credentials = _settings(directory)
     record = _record(settings, name)
+    config = configured_servers(
+        {"connectors": [{**record, "enabled": True}]},
+        credentials,
+        include_on_demand=True,
+    )[name]
+    seconds = min(float(config.get("timeout_seconds", 60)), seconds)
+    from ..services import mcp_oauth
+
+    if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
+        raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
+                      f"login {name}", code="mcp_signin")
+    if config.get("command"):
+        import tempfile
+
+        from ..core import user_env
+        from ..services.mcp_stdio import StdioServer
+
+        if user_env.which(config["command"]) is None and not Path(config["command"]).is_file():
+            raise Problem(f"{name}: the command {config['command']!r} is not on this computer",
+                          "install it, or give its full path", code="mcp_command")
+        log = Path(log) if log else Path(tempfile.mkdtemp(prefix="harness-mcp-test-")) / "server.log"
+        return StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
+                           cwd=config.get("cwd"), timeout=seconds)
+    return McpClient(config["url"], timeout=seconds, headers=config.get("headers"),
+                     auth=mcp_oauth.Bearer(name, credentials) if record.get("auth") == "oauth" else None)
+
+
+def _probe(name: str, directory=None) -> list:
+    """The tools the server lists when connected to once."""
+    from ..services.mcp import McpError
+
+    settings, _ = _settings(directory)
+    record = _record(settings, name)
     client = None
     try:
-        config = configured_servers(
-            {"connectors": [{**record, "enabled": True}]},
-            credentials,
-            include_on_demand=True,
-        )[name]
-        seconds = min(float(config.get("timeout_seconds", 60)), 60.0)
-        from ..services import mcp_oauth
-
-        if record.get("auth") == "oauth" and not mcp_oauth.state(name, credentials)["signed_in"]:
-            raise Problem(f"{name} is not signed in", f"sign in to it: Sign in in the app, or the-harness mcp "
-                          f"login {name}", code="mcp_signin")
-        if config.get("command"):
-            import tempfile
-
-            from ..core import user_env
-            from ..services.mcp_stdio import StdioServer
-
-            if user_env.which(config["command"]) is None and not Path(config["command"]).is_file():
-                raise Problem(f"{name}: the command {config['command']!r} is not on this computer",
-                              "install it, or give its full path", code="mcp_command")
-            log = Path(tempfile.mkdtemp(prefix="harness-mcp-test-")) / "server.log"
-            client = StdioServer([config["command"], *config.get("args", [])], config.get("env", {}), log,
-                                 cwd=config.get("cwd"), timeout=seconds)
-        else:
-            client = McpClient(config["url"], timeout=seconds, headers=config.get("headers"),
-                               auth=mcp_oauth.Bearer(name, credentials) if record.get("auth") == "oauth" else None)
+        client = mcp_client(name, directory)
         return client.tools()
     except Problem:
         raise

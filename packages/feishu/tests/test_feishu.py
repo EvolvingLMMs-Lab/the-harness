@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections import deque
 import copy
 from http.client import IncompleteRead
@@ -12,7 +13,6 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
-import time
 import tomllib
 import unittest
 from unittest import mock
@@ -106,6 +106,12 @@ class Platform:
         self.card_settings.append({"card_id": card_id, "settings": settings, "sequence": sequence})
         return {}
 
+    async def send_file(self, chat, file, *, reply_to=None, in_thread=False):
+        return await self.send_text(chat, file, reply_to=reply_to, in_thread=in_thread)
+
+    async def resource(self, message_id, key, what):
+        return f"{message_id} {key} {what}".encode()
+
     async def groups(self):
         return [{"group": "oc_group", "name": "Research"}, {"group": "oc_other", "name": "Other"}]
 
@@ -130,9 +136,8 @@ class Events:
 
 
 class World:
-    def __init__(self, *, dm="pairing", groups=None, owner=None, paired=None, ack_emoji="", api=None):
-        self.initial = {"identity": "default", "app_id": "cli_test", "domain": "feishu", "dm": dm,
-                        "groups": groups or {}, "owner": owner, "paired": paired or [], "ack_emoji": ack_emoji}
+    def __init__(self, *, ack_emoji="", api=None, **earlier):
+        self.initial = {"identity": "default", "app_id": "cli_test", "domain": "feishu", "ack_emoji": ack_emoji, **earlier}
         self._custom_api = api
 
     async def __aenter__(self):
@@ -192,26 +197,32 @@ class World:
 
 
 class Chats(unittest.IsolatedAsyncioTestCase):
-    async def test_only_entered_groups_are_recorded_and_mentions_address_the_bot(self):
-        async with World(groups={"oc_group": "mention"}) as w:
+    async def test_every_message_is_handed_on_and_mentions_address_the_bot(self):
+        async with World() as w:
             w.events.push(event("om_outside", chat="oc_other", mentions=[mention()]))
             w.events.push(event("om_plain"))
             w.events.push(event("om_other_mention", text="@_user_1 hi", mentions=[mention("ou_other")]))
             w.events.push(event("om_bot_mention", text="@_user_1 hi", mentions=[mention()]))
-            await w.until(lambda: len(w.messages()) == 3)
-            self.assertEqual([m["chat"] for m in w.messages()], ["group:oc_group"] * 3)
-            self.assertEqual([m["addressed"] for m in w.messages()], [False, False, True])
+            await w.until(lambda: len(w.messages()) == 4)
+            self.assertEqual([m["chat"] for m in w.messages()], ["group:oc_other"] + ["group:oc_group"] * 3)
+            self.assertEqual([m["addressed"] for m in w.messages()], [True, False, False, True])
             self.assertNotIn("@_user_1", w.messages()[-1]["text"])
 
-    async def test_all_mode_addresses_unmentioned_messages(self):
-        async with World(groups={"oc_group": "all"}) as w:
-            w.events.push(event())
-            await w.until(lambda: len(w.messages()) == 1)
-            self.assertTrue(w.messages()[0]["addressed"])
-            self.assertFalse(w.messages()[0]["named"])
+    async def test_a_picture_is_told_with_its_content(self):
+        async with World() as w:
+            w.events.push(event("om_image", kind="p2p", message_type="image", content={"image_key": "img_1"}))
+            w.events.push(event("om_after", kind="p2p", text="after it"))
+            await w.until(lambda: len(w.messages()) == 2)
+            image, after = w.messages()
+            self.assertEqual((image["text"], image["blocks"][0]["type"]), ("", "image"))
+            self.assertEqual(base64.b64decode(image["blocks"][0]["data"]), b"om_image img_1 image")
+            self.assertEqual(after["text"], "after it")
+            sent = await w.member.act("feishu.send", "private:ou_person", {"text": "look", "blocks": [{"type": "text", "text": "look"}, image["blocks"][0]]})
+            self.assertEqual((sent.end, sent.result["message"]), (End.DONE, "msg:om_sent_0"))
+            self.assertEqual(w.api.sent[1]["text"].data, b"om_image img_1 image")
 
     async def test_event_and_message_ids_both_deduplicate_after_reconnect(self):
-        async with World(groups={"oc_group": "all"}) as w:
+        async with World() as w:
             original = event("om_first", event_id="ev_first")
             w.events.push(original)
             w.events.on_online(False)
@@ -224,7 +235,7 @@ class Chats(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m["message_id"] for m in w.messages()], ["om_first", "om_next"])
 
     async def test_post_payloads_preserve_readable_text_and_mentions(self):
-        async with World(groups={"oc_group": "mention"}) as w:
+        async with World() as w:
             nodes = [[{"tag": "at", "user_id": []}, {"tag": "at", "user_id": "ou_bot"},
                       {"tag": "text", "text": " summary "},
                       {"tag": "a", "text": "paper", "href": "https://example.com/paper"}]]
@@ -241,7 +252,7 @@ class Chats(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("https://example.com/paper", message["text"])
 
     async def test_malformed_and_self_events_do_not_interrupt_receiving(self):
-        async with World(groups={"oc_group": "all"}) as w:
+        async with World() as w:
             for payload in ({}, {"header": []}, {"event": []}, event("om_bad", content=[]),
                             event("om_self", user="ou_bot"), event("om_image", message_type="image")):
                 w.events.push(payload)
@@ -253,7 +264,7 @@ class Chats(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(w.messages()[0]["message_id"], "om_valid")
 
     async def test_reply_to_bot_addresses_it_and_preserves_topic_thread(self):
-        async with World(groups={"oc_group": "mention"}) as w:
+        async with World() as w:
             w.events.push(event("om_topic", mentions=[mention()], thread_id="omt_thread", root_id="om_root"))
             await w.until(lambda: len(w.messages()) == 1)
             first = await w.member.act("feishu.reply", w.messages()[0]["message"], {"text": "hello"})
@@ -279,80 +290,28 @@ class People(unittest.IsolatedAsyncioTestCase):
             finally:
                 await outsider.close()
 
-    async def test_owner_code_is_private_one_use_and_invalidates_other_codes(self):
-        async with World() as w:
-            refused = await w.member.act("feishu.owner_code")
-            self.assertEqual(refused.reason.code, "forbidden")
-            owner = await w.owner()
-            code = (await owner.act("feishu.owner_code")).result["code"]
-            other_code = (await owner.act("feishu.owner_code")).result["code"]
-            w.events.push(event("om_group_code", text=code))
-            self.assertIsNone(w.settings.owner)
-            w.events.push(event("om_superseded", kind="p2p", user="ou_attacker", text=code))
-            self.assertIsNone(w.settings.owner)
-            w.events.push(event("om_bind", kind="p2p", user="ou_owner", text=other_code))
-            await w.until(lambda: len(w.of_type("feishu.owner_bound")) == 1)
-            w.events.push(event("om_replay", kind="p2p", user="ou_attacker", text=other_code))
-            w.events.push(event("om_owner_message", kind="p2p", user="ou_owner", text="hello"))
-            await w.until(lambda: len(w.messages()) == 1)
-            self.assertEqual(w.settings.owner, "ou_owner")
-            self.assertEqual(w.messages()[0]["chat"], "private:ou_owner")
-            self.assertTrue(w.messages()[0]["owner"])
+    async def test_whoever_writes_is_handed_on_and_nobody_is_answered(self):
+        async with World(dm="off", owner="ou_owner", paired=["ou_paired"]) as w:
+            for user in ("ou_owner", "ou_paired", "ou_stranger"):
+                w.events.push(event(f"om_{user}", kind="p2p", user=user))
+            await w.until(lambda: len(w.messages()) == 3)
+            self.assertEqual([m["chat"] for m in w.messages()], ["private:ou_owner", "private:ou_paired", "private:ou_stranger"])
+            self.assertEqual({frozenset(m) for m in w.messages()}, {frozenset(w.messages()[0])})
+            self.assertTrue(all(m["addressed"] for m in w.messages()))
+            self.assertEqual(w.api.sent, [])
+            w.settings.save()
             saved = w.config.read_text(encoding="utf-8")
             self.assertNotIn("fixture-secret", saved)
-            self.assertNotIn("tenant_access_token", saved)
-            self.assertEqual(feishu.Settings(w.config).app_id, "cli_test")
-            self.assertEqual(feishu.Settings(w.config).domain, "feishu")
-
-    async def test_expired_owner_codes_cannot_bind(self):
-        async with World(dm="allowlist") as w:
-            w.settings.owner_codes["EXPIRED"] = time.time() - 1
-            w.events.push(event("om_expired", kind="p2p", text="EXPIRED"))
-            await w.flush()
-            self.assertIsNone(w.settings.owner)
-            self.assertEqual(w.of_type("feishu.owner_bound"), [])
-
-    async def test_stranger_pairing_requests_deduplicate_and_owner_can_approve_revoke(self):
-        async with World() as w:
-            incoming = event("om_stranger", kind="p2p", text="who are you?")
-            w.events.push(incoming)
-            w.events.push(copy.deepcopy(incoming))
-            await w.until(lambda: len(w.of_type("feishu.pairing_requested")) == 1 and len(w.api.sent) == 1)
-            request = w.of_type("feishu.pairing_requested")[0]
-            self.assertIn(request["code"], w.api.sent[-1]["text"])
-            self.assertEqual(w.messages(), [])
-            owner = await w.owner()
-            paired = await owner.act("feishu.pair", args={"code": request["code"]})
-            self.assertIs(paired.end, End.DONE)
-            self.assertEqual(paired.result["user"], "ou_person")
-            w.events.push(event("om_allowed", kind="p2p", text="now?"))
-            await w.until(lambda: len(w.messages()) == 1)
-            revoked = await owner.act("feishu.unpair", args={"user": "ou_person"})
-            self.assertIs(revoked.end, End.DONE)
-            w.events.push(event("om_revoked", kind="p2p"))
-            await w.flush()
-            self.assertEqual(len(w.messages()), 1)
-
-    async def test_dm_policies_keep_owner_and_paired_people_and_filter_strangers(self):
-        for policy in ("allowlist", "off", "open"):
-            with self.subTest(policy=policy):
-                async with World(dm=policy, owner="ou_owner", paired=["ou_paired"]) as w:
-                    w.events.push(event("om_owner", kind="p2p", user="ou_owner"))
-                    w.events.push(event("om_paired", kind="p2p", user="ou_paired"))
-                    w.events.push(event("om_stranger", kind="p2p", user="ou_stranger"))
-                    count = 3 if policy == "open" else 2
-                    await w.until(lambda: len(w.messages()) == count)
-                    self.assertEqual(w.of_type("feishu.pairing_requested"), [])
-                    self.assertTrue(all(m["addressed"] for m in w.messages()))
+            self.assertEqual((json.loads(saved)["owner"], json.loads(saved)["paired"]), ("ou_owner", ["ou_paired"]))
 
 
 class Sending(unittest.IsolatedAsyncioTestCase):
     async def test_send_receipts_and_unknown_chats_have_typed_outcomes(self):
-        async with World(groups={"oc_group": "mention"}) as w:
+        async with World() as w:
             sent = await w.member.act("feishu.send", "group:oc_group", {"text": "hello"})
             self.assertIs(sent.end, End.DONE)
             self.assertEqual(w.api.sent[-1]["chat"], "group:oc_group")
-            unknown = await w.member.act("feishu.send", "group:oc_other", {"text": "hello"})
+            unknown = await w.member.act("feishu.send", "oc_other", {"text": "hello"})
             self.assertEqual((unknown.end, unknown.reason.code), (End.REFUSED, "feishu.unknown_chat"))
             for failure, end in ((Failed("feishu.api", "platform rejected message"), End.FAILED),
                                  (Uncertain("feishu.timeout", "no response", known={"submitted": True},
@@ -362,21 +321,9 @@ class Sending(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(result.end, end)
                 self.assertEqual(result.reason.code, failure.code)
 
-    async def test_groups_are_listed_with_owner_selected_modes(self):
-        async with World(groups={"oc_group": "mention"}) as w:
-            owner = await w.owner()
-            groups = (await owner.act("feishu.groups")).result["groups"]
-            self.assertEqual(groups, [{"group": "oc_group", "name": "Research", "entered": "mention"},
-                                      {"group": "oc_other", "name": "Other", "entered": None}])
-            self.assertIs((await owner.act("feishu.enter_group", args={"group": "oc_other", "mode": "all"})).end,
-                          End.DONE)
-            w.events.push(event("om_entered", chat="oc_other"))
-            await w.until(lambda: len(w.messages()) == 1)
-            self.assertTrue(w.messages()[0]["addressed"])
-            self.assertIs((await owner.act("feishu.leave_group", args={"group": "oc_other"})).end, End.DONE)
-            w.events.push(event("om_left", chat="oc_other"))
-            await w.flush()
-            self.assertEqual(len(w.messages()), 1)
+    async def test_groups_are_listed(self):
+        async with World() as w:
+            self.assertEqual((await w.member.act("feishu.groups")).result["groups"], [{"group": "oc_group", "name": "Research"}, {"group": "oc_other", "name": "Other"}])
 
 
 class TokensAndAPI(unittest.IsolatedAsyncioTestCase):
@@ -660,7 +607,7 @@ class HTTPTransport(unittest.IsolatedAsyncioTestCase):
 
 class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
     async def test_react_and_unreact_verbs_validate_messages_and_call_platform(self):
-        async with World(groups={"oc_group": "all"}) as w:
+        async with World() as w:
             w.events.push(event("om_react", text="ping"))
             await w.until(lambda: len(w.messages()) == 1)
             msg_id = w.messages()[0]["message"]
@@ -671,11 +618,11 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
             removed = await w.member.act("feishu.unreact", msg_id, {"reaction_id": "rx_0"})
             self.assertIs(removed.end, End.DONE)
             self.assertEqual(w.api.deleted_reactions, [{"message_id": "om_react", "reaction_id": "rx_0"}])
-            missing = await w.member.act("feishu.react", "msg:om_missing", {"emoji": "DONE"})
+            missing = await w.member.act("feishu.react", "om_missing", {"emoji": "DONE"})
             self.assertEqual((missing.end, missing.reason.code), (End.REFUSED, "feishu.unknown_message"))
 
     async def test_auto_ack_reacts_on_addressed_messages_and_clears_on_reply(self):
-        async with World(groups={"oc_group": "mention"}, ack_emoji="Typing") as w:
+        async with World(ack_emoji="Typing") as w:
             w.events.push(event("om_unaddressed", text="chatter"))
             w.events.push(event("om_addressed", text="@_user_1 help", mentions=[mention()]))
             await w.until(lambda: len(w.messages()) == 2 and len(w.api.reactions) == 1)
@@ -686,7 +633,7 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(w.api.deleted_reactions, [{"message_id": "om_addressed", "reaction_id": "rx_0"}])
 
     async def test_send_card_and_reply_card_support_markdown_and_raw_card_and_preserve_thread(self):
-        async with World(groups={"oc_group": "mention"}) as w:
+        async with World() as w:
             w.events.push(event("om_card_topic", mentions=[mention()], thread_id="omt_1", root_id="om_root"))
             await w.until(lambda: len(w.messages()) == 1)
 
@@ -711,7 +658,7 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((rejected.end, rejected.reason.code), (End.REFUSED, "feishu.invalid_card"))
 
     async def test_stream_lifecycle_increments_sequence_exposes_card_in_observe_and_blocks_after_finish(self):
-        async with World(groups={"oc_group": "mention"}, ack_emoji="OnIt") as w:
+        async with World(ack_emoji="OnIt") as w:
             w.events.push(event("om_stream_src", mentions=[mention()], thread_id="omt_s"))
             await w.until(lambda: len(w.messages()) == 1 and len(w.api.reactions) == 1)
 
@@ -755,7 +702,7 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((unknown.end, unknown.reason.code), (End.REFUSED, "feishu.unknown_card"))
 
     async def test_stream_cache_evicts_finished_cards_before_active_streams(self):
-        async with World(groups={"oc_group": "all"}) as w:
+        async with World() as w:
             active = await w.member.act("feishu.stream_start", "group:oc_group", {"text": "initial"})
             self.assertIs(active.end, End.DONE)
             active_ref = active.result["card"]
@@ -788,7 +735,7 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
                 ) as platform,
             ):
                 api = FeishuAPI("cli_test", "fixture-secret")
-                async with World(groups={"oc_group": "all"}, api=api) as w:
+                async with World(api=api) as w:
                     started = await w.member.act("feishu.stream_start", "group:oc_group", {"text": "start"})
                     self.assertIs(started.end, End.DONE)
                     card_ref = started.result["card"]
@@ -814,7 +761,7 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
             (200, {"code": 0, "data": {}}),
         ) as platform:
             api = FeishuAPI("cli_test", "fixture-secret")
-            async with World(groups={"oc_group": "all"}, api=api) as w:
+            async with World(api=api) as w:
                 w.events.push(event("om_no_rx_id", text="ping"))
                 await w.until(lambda: len(w.messages()) == 1)
                 outcome = await w.member.act("feishu.react", w.messages()[0]["message"], {"emoji": "Typing"})
@@ -827,7 +774,7 @@ class ReactionsCardsAndStreaming(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_emoji_and_reaction_codes_are_in_vocabulary_and_refused(self):
         self.assertIn("feishu.invalid_emoji", feishu.VOCABULARY["verbs"]["feishu.react"]["reasons"])
         self.assertIn("feishu.invalid_reaction", feishu.VOCABULARY["verbs"]["feishu.unreact"]["reasons"])
-        async with World(groups={"oc_group": "all"}) as w:
+        async with World() as w:
             w.events.push(event("om_bad_rx", text="ping"))
             await w.until(lambda: len(w.messages()) == 1)
             msg_id = w.messages()[0]["message"]
@@ -852,15 +799,13 @@ class ChannelDeclaration(unittest.TestCase):
         self.assertEqual({c["value"] for c in fields["domain"]["choices"]}, {"feishu", "lark"})
         self.assertEqual(fields["domain"]["default"], "feishu")
         self.assertEqual(fields["dm"]["kind"], "choice")
-        self.assertEqual({c["value"] for c in fields["dm"]["choices"]}, {"pairing", "allowlist", "open", "off"})
+        self.assertEqual({c["value"] for c in fields["dm"]["choices"]}, {"pairing", "allowlist", "open"})
         self.assertEqual(fields["dm"]["default"], "pairing")
-        self.assertEqual({c["value"] for c in channel["groups"]["modes"]}, {"mention", "all"})
         for text in [channel["name"], channel["about"], *[f["label"] for f in fields.values()]]:
             self.assertTrue(text["en"])
             self.assertTrue(text["zh"])
-        verb_keys = {"groups": ("list", "enter", "leave"), "owner": ("code",),
-                     "pairing": ("approve", "revoke"), "messages": ("reply", "send")}
-        event_keys = {"login": ("online",), "owner": ("bound",), "pairing": ("requested",), "messages": ("event",)}
+        verb_keys = {"groups": ("list",), "messages": ("reply", "send")}
+        event_keys = {"login": ("online",), "messages": ("event",)}
         for section, keys in verb_keys.items():
             for key in keys:
                 self.assertIn(channel[section][key], feishu.VOCABULARY["verbs"], f"{section}.{key}")

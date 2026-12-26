@@ -8,8 +8,8 @@ the declaration, which whoever provides the connection gives (`DECLARED`):
 - `programs`: by the kind of a thing, "" for the connection itself and `MESSAGE` for a message, what can be done with it: by the name of each program the `verb` it has outside, the
   `effect`, what it is `about`, what it `takes` (`world.backends.takes`), with `gives` the kind of thing its result is if it is one of its own, and with `to` which argument names the
   account that something is said to;
-- `messages`, if participants speak there: whether it can `send` and `reply`, what the name of a `private` conversation begins with, before the account, the `kind` of thing it is, and with
-  `any_case` that an account is the same however it is written in capitals;
+- `messages`, if participants speak there: whether it can `send` and `reply`, what the name of a `private` conversation begins with, before the account, the `kind` of thing it is, with
+  `any_case` that an account is the same however it is written in capitals, and with `hears` what is heard of a group as long as no participant says something else (`admission.ADDRESSED`);
 - a `description`.
 
 It can come again and be another: then programs that are new are such as they are at first, whatever participants decided on others.
@@ -685,7 +685,8 @@ def _come(me: Any, own: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]
     person, layers = content.get("person"), content["in"]
     what, whose = (PEOPLE, participant_name(person)) if person is not None else (GROUPS, content["group"])
     held = {"sender": sender, "content": blocks.content_of(content["message"]), "event": event_key(value), "in": layers} | {part: content[part] for part in ("person", "group") if content.get(part)}
-    if (now := admission.judged(own, what, whose, content.get("addressed", True) is not False)) == admission.IN:
+    hears = (own["declared"].get("messages") or {}).get("hears", admission.ALL)
+    if (now := admission.judged(own, what, whose, content.get("addressed", True) is not False, hears)) == admission.IN:
         path = _said(me, held)
         return attachments.happened(MESSAGE, path, attachments.there(me, path))
     if what == GROUPS:  # the group itself has come here, and what was said has not

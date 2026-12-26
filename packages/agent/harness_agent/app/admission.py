@@ -32,7 +32,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from harness_agent.app.component import ANYONE, having, native, only, takes
-from harness_agent.app.consent import ADMISSION, ADMIT, ADMITTING, closed, counts, only_these
+from harness_agent.app.consent import ADMIT, ADMITTING, closed, counts, only_these
 from harness_agent.app.exchange import participant_name
 from harness_agent.world.backends import Native
 
@@ -86,10 +86,12 @@ def is_refused(own: Mapping[str, Any], what: str, name: str) -> bool:
     return name in ((own.get("refused") or {}).get(what) or {})
 
 
-def judged(own: Mapping[str, Any], what: str, name: str, addressed: bool = True) -> str:
-    """Whether what one of the `people` or in one of the `groups` says comes in."""
-    if (one := listed(own, what, name)) is not None:
-        return OUT if one.get("hears") == ADDRESSED and not addressed else IN
+def judged(own: Mapping[str, Any], what: str, name: str, addressed: bool = True, hears: str = ALL) -> str:
+    """Whether what one of the `people` or in one of the `groups` says comes in. `hears` is what is heard of a group of which nothing else is said."""
+    if not addressed and ((listed(own, what, name) or {}).get("hears") or hears) == ADDRESSED:
+        return OUT
+    if listed(own, what, name) is not None:
+        return IN
     if is_refused(own, what, name):
         return OUT
     return {EVERYONE: IN, LISTED: OUT, ASK_FIRST: ASKS}[way(own, what)]

@@ -245,6 +245,10 @@ class SpaceEnvironment:
     def verbs(self) -> dict:
         return self.vocabulary().get("verbs") or {}
 
+    def things(self) -> list:
+        """What there is in the space now, as it says it."""
+        return (self._observe([]).get("structure") or {}).get("things") or []
+
     def reset(self, task: str, seed: int) -> Observation:
         """A new episode of `task` with `seed` (the capability episode), its first observation.
         A space without episodes: the presence is the episode."""

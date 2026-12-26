@@ -1188,7 +1188,7 @@ class World:
         if not parameters:
             return list(found)
         said = self._backend(obj.backend).parameters(obj.key)
-        return {name: said_to_take(getattr(program, "parameters", None) or said.get(name) if callable(program) else said.get(name))
+        return {name: said_to_take(getattr(program, "parameters", said.get(name)))
                 for name, program in found.items()}
 
     def executions(self, after: int = 0, *, before: int | None = None, object: WorldObject | None = None,

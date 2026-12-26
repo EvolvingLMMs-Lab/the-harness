@@ -88,7 +88,7 @@ class AppTests(AppCase):
     def for_others(self, obj):
         """What the programs of an object take that the Agent may call."""
         agent, permissions = self.w.resolve(f"/{AGENT}"), self.w._permissions(obj)
-        return {name: said for name, said in self.w.programs(obj, parameters=True).items() if allows(permissions, agent, obj, name)}
+        return {name: said for name, said in self.w.programs(obj, parameters=True).items() if allows(permissions, agent, obj, name) and name != "inside"}  # what a connection contains calls it
 
     def test_every_program_for_others_says_what_it_takes(self):
         self.assertEqual(len(COMPONENTS), 8)
@@ -174,6 +174,46 @@ class AppTests(AppCase):
                    "allowed": {"component": "terminal", "kind": "allow", "participant": OWNER, "content": {"program": "execute"}, "object": None},
                    "joined": {"component": "group_chat", "kind": "joined", "participant": None, "content": {"group": GROUP}, "object": None},
                    "published": {"component": "showcase", "kind": "sent", "participant": None, "content": None, "object": "/App/showcase/1"}}
+        self.asked(calls, happens)
+
+    def test_of_what_is_connected_too(self):
+        """The programs of a connection, of what is in it, and the App's own. What a package declares is declared here with what it takes."""
+        text, back, about = {"text": "hi"}, {"since": NOW - 9, "limit": 5}, {"n": {"required": True, "about": "a number"}, "m": {"required": False, "about": "another"}}
+        given = {"n": 1}, {"n": 1, "m": 2}
+        read = {"news": 1}, {"act": 1}, {"before": 9} | back
+        there = {"things": {"chat": {"in": None}}, "messages": {"send": True, "reply": True, "private": "private:", "kind": "chat"},
+                 "programs": {kind: {"do": {"verb": "there.do", "effect": "change", "about": "", "takes": about}} for kind in ("", "chat", "message")}}
+        S, CHAT = "/App/there", "/App/there/private:ada"
+        calls = [
+            ("offered",),
+            ("/App/showcase/1", "request_install", {}, {"settings": {}}),
+            ("/App", "request", {"program": "install"}, {"program": "install", "arguments": {"what": "there"}, "object": "/App"}),
+            ("/App", "install", {"what": "there"}, {"what": "there", "title": "a", "settings": {}}),
+            ("/App", "disconnect", {"connection": S}),
+            ("/App", "install", {"connection": S}),
+            ("there",), ("everyone",), ("said",), ("news",), ("news there",),
+            ("/App", "read", {}, {"request": 1}),
+            ("/App/there", "do", *given), (CHAT, "do", *given), (f"{CHAT}/1", "do", *given),
+            ("/App/there", "send", {"to": "bob", "content": text}, {"to": CHAT, "content": text}),
+            ("/App/there", "begin", {"to": "eve", "content": text}),
+            ("/App/there", "request", {"program": "do", "arguments": {"n": 1}}, {"program": "do", "arguments": {"n": 1}, "object": CHAT}),
+            ("/App/there", "read", {}, {"request": 1}, {"before": CHAT}, *read[:2]),
+            (CHAT, "read", {}, *read), (CHAT, "send", {"content": text}, {"content": text, "reply_to": f"{CHAT}/1"}),
+            (f"{CHAT}/1", "read", {}, {"act": 1}), (f"{CHAT}/1", "reply", {"content": text}),
+            ("/App", "remove", {"connection": f"{S}-2"}),
+        ]
+        chat = {"in": [{"kind": "chat", "id": "private:ada", "name": "Ada"}], "person": ADA | {"platform": "there"}}
+        one = {"title": "There", "kind": "connection", "body": "b", "publisher": {"platform": "a", "account": "b"},
+               "installs": {"what": "there", "title": "There", "declared": there, "settings": [], "needs": []}}
+        happens = {name: {"component": "there", "participant": None, "object": None} | one for name, one in {
+            "offered": {"component": "showcase", "kind": "offered", "content": {"works": [one]}}, "there": {"kind": "state", "content": {"state": "connected", "account": "me"}},
+            "everyone": {"kind": "admission", "participant": OWNER, "content": {"people": "everyone"}},
+            "said": {"kind": "message", "participant": ADA | {"platform": "there"}, "content": chat | {"title": "Ada", "message": text}},
+            "news": {"kind": "news", "content": {"in": [], "news": {"id": "1", "text": "a"}}}, "news there": {"kind": "news", "content": chat | {"news": {"id": "2", "text": "a"}}}}.items()}
+        self.asked(calls, happens, "/App/there", own=True)
+
+    def asked(self, calls, happens, below="/App", own=False):
+        """These calls are made, and what comes in between happens; all that is in the arguments is known, and every program was asked."""
         known, expected, made = {}, {}, None
         for path, *rest in calls:
             if not rest:
@@ -199,11 +239,11 @@ class AppTests(AppCase):
                 known.setdefault((path, program), set()).update(arguments)
         for (path, program), names in known.items():
             with self.subTest(path, program=program):
-                self.assertEqual(names, set(expected[path, program]))
+                self.assertEqual(names, set(expected[path, program]) - ({"by"} if program == "request" and "object" in expected[path, program] else set()))  # which only an object that hands one on says
         # And every kind of object was asked, for every program.
         asked = {(self.kind(path), program) for path, program in known}
         for path, obj in everything(self.w).items():
-            if path.startswith("/App/") and "programs" in self.w.content(obj):
+            if (path.startswith(f"{below}/") or own and path in ("/App", below)) and "programs" in self.w.content(obj):
                 for program, said in self.for_others(obj).items():
                     self.assertIsNotNone(said, (path, program))
                     self.assertIn((self.kind(path), program), asked)
@@ -212,7 +252,7 @@ class AppTests(AppCase):
     def kind(path):
         """Where in its component an object is."""
         steps = path.split("/")
-        return steps[2], len(steps)
+        return steps[2] if len(steps) > 2 else None, len(steps)
 
 
 class ToolTests(LifeWorldCase):
@@ -220,8 +260,8 @@ class ToolTests(LifeWorldCase):
         life = self.life()
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
         view = host.world(server, {"identity": ["ada"], "path": ["/App/chat"]})
-        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "permit"])
-        self.assertEqual(set(view["parameters"]), {"send", "read", "accounts"})
+        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "admitting", "admit", "read_request", "permit"])
+        self.assertEqual(set(view["parameters"]), {"send", "read", "accounts", "admit", "read_request"})
         self.assertEqual(view["parameters"]["send"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
         self.assertEqual(host.world(server, {"identity": ["ada"]})["parameters"], {})
 

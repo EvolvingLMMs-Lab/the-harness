@@ -7,6 +7,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from harness.sdk import space_media as media
+
 PREFIX = "/_matrix/client/v3"
 MAX_RESPONSE = 8 * 1024 * 1024
 
@@ -34,12 +36,12 @@ class MatrixAPI:
         self._token = token
         self._opener = build_opener(NoRedirect())
 
-    async def request(self, method, path, *, query=None, body=None, timeout=10):
-        payload = json.dumps(body).encode() if body is not None else None
-        request = Request(self.base + PREFIX + path + ("?" + urlencode(query) if query else ""),
+    async def request(self, method, path, *, query=None, body=None, timeout=10, prefix=PREFIX, kind="application/json"):
+        payload = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
+        request = Request(self.base + prefix + path + ("?" + urlencode(query) if query else ""),
                           data=payload, method=method, headers={
                               "Authorization": "Bearer " + self._token,
-                              "Content-Type": "application/json",
+                              "Content-Type": kind,
                           })
 
         def fetch():
@@ -63,14 +65,25 @@ class MatrixAPI:
     async def whoami(self):
         return (await self.request("GET", "/account/whoami")).get("user_id")
 
-    async def sync(self, since, rooms, *, poll_ms):
-        selected = sorted(rooms)
-        event_filter = {"rooms": selected, "types": ["m.room.encryption"]}
-        timeline = {"rooms": selected, "types": ["m.room.message", "m.room.encryption"], "limit": 50}
+    async def upload(self, file):
+        """Put a file on the server. Gives its mxc: address."""
+        found = await self.request("POST", "/upload", query={"filename": file.name}, body=file.data, timeout=120, prefix="/_matrix/media/v3", kind=file.mime_type)
+        if not str(found.get("content_uri")).startswith("mxc://"):
+            raise MatrixError(None)
+        return found["content_uri"]
+
+    async def download(self, address):
+        """What a file holds that is at an mxc: address."""
+        server, _, name = address.removeprefix("mxc://").partition("/")
+        return await media.fetch(f"{self.base}/_matrix/client/v1/media/download/{quote(server, safe='')}/{quote(name, safe='')}", {"Authorization": "Bearer " + self._token})
+
+    async def sync(self, since, *, poll_ms):
+        event_filter = {"types": ["m.room.encryption", "m.room.name"]}
+        timeline = {"types": ["m.room.message", "m.room.encryption", "m.room.name"], "limit": 50}
         ignored = {"types": []}
         query = {"timeout": poll_ms, "set_presence": "offline", "filter": json.dumps({
             "presence": ignored, "account_data": ignored,
-            "room": {"rooms": selected, "timeline": timeline, "state": event_filter,
+            "room": {"timeline": timeline, "state": event_filter,
                      "ephemeral": ignored, "account_data": ignored},
         })}
         if since:

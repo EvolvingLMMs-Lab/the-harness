@@ -1,4 +1,6 @@
-"""An owner-bound ASP space for selected IMAP folders and explicit SMTP submission."""
+"""An owner-bound ASP space for selected IMAP folders and explicit SMTP submission.
+
+Every mail is handed on, whoever wrote it. Whose mail comes in, and who is written to, is decided by the agent's App."""
 
 import argparse
 import asyncio
@@ -10,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from agent_space.space import Failed, Refused, Space, SqliteStore
-from harness.sdk import atomic_write
+from harness.sdk import atomic_write, space_media as media
 
 from .mailbox import Mailbox
 from .mime import answering
@@ -28,7 +30,7 @@ def _verb(line, effect, *, target=None, required=(), **properties):
 
 FOLDER = {"type": "string", "minLength": 1}
 PRIVATE = "private:"  # and an address: the chat with the only other one of a mail. The others are in the chat of their folder
-TEXT = {"type": "string", "minLength": 1, "maxLength": 50000}
+TEXT = media.message(50000)["properties"]
 COMPOSE = {
     "required": ("to", "subject", "body"),
     "to": {"type": "string", "minLength": 1, "maxLength": 254},
@@ -56,9 +58,9 @@ VOCABULARY = {
         "email.create_draft": _verb("Save a plain-text draft for one address.", "change", target="email.account", **COMPOSE),
         "email.send_email": _verb("Send plain text to one address over SMTP.", "send", **COMPOSE),
         "email.send": _verb("Write to the address of a private chat, as an answer to the last mail from there if there is one.",
-                            "send", target="email.chat", required=("text",), text=TEXT, subject=COMPOSE["subject"]),
+                            "send", target="email.chat", required=("text",), subject=COMPOSE["subject"], **TEXT),
         "email.reply": _verb("Answer a mail that only its writer and this account have.", "send", target="email.message",
-                             required=("text",), text=TEXT),
+                             required=("text",), **TEXT),
     },
     "events": {
         "email.online": {"line": "IMAP connection status changed.", "perceived": "all"},
@@ -92,10 +94,10 @@ def _record(data, owner, mailbox):
 
 
 class EmailSpace:
-    def __init__(self, mailbox, owner, data, *, wake="off"):
+    def __init__(self, mailbox, owner, data):
         if not owner:
             raise ValueError("Specify the owning identity")
-        self.mailbox, self.owner, self.wake = mailbox, owner, wake
+        self.mailbox, self.owner = mailbox, owner
         self.online = None
         self.joined = asyncio.Event()
         store = _record(data, owner, mailbox)
@@ -124,6 +126,7 @@ class EmailSpace:
         self.space.handlers.verbs.update({"email.send": self.send, "email.reply": self.reply})
 
     def remember(self, msg):
+        msg = {name: value for name, value in msg.items() if name != "blocks"}
         self.recent.append(msg)
         if msg["chat"].startswith(PRIVATE):
             self.last[msg["chat"]] = msg
@@ -135,7 +138,7 @@ class EmailSpace:
         return "owner"
 
     def observe(self, ctx):
-        things = [{"id": self.mailbox.account, "type": "email.account", "online": bool(self.online)},
+        things = [{"id": self.mailbox.account, "type": "email.account", "account": self.mailbox.account, "online": bool(self.online)},
                   *self.mailbox.list_folders()["folders"]]
         things.extend({"id": msg["message"], "type": "email.message", **msg} for msg in self.recent)
         out = {"structure": {"things": things}}
@@ -149,7 +152,7 @@ class EmailSpace:
         action = getattr(self.mailbox, ctx.verb.split(".")[1])
         if "object" not in verb and ctx.object is not None:
             raise Refused("email.invalid", "Address the recipient with the to argument only")
-        if verb.get("object") == "email.account" and ctx.object != self.mailbox.account:
+        if verb.get("object") == "email.account" and ctx.object not in (None, self.mailbox.account):
             raise Refused("email.account", "Select this mailbox's account object")
         args = (ctx.object,) if verb.get("object") in ("email.folder", "email.message") else ()
         result = await asyncio.to_thread(action, *args, **ctx.args)
@@ -163,16 +166,21 @@ class EmailSpace:
         answers = answering(last) if last else {"subject": ""}
         if "subject" in ctx.args:  # another matter: no answer to the last mail
             answers = {"subject": ctx.args["subject"]}
-        return await self.submit(ctx.object, address, ctx.args["text"], answers)
+        return await self.submit(ctx.object, address, ctx.args, answers)
 
     async def reply(self, ctx):
         msg = await asyncio.to_thread(self.mailbox.read_message, ctx.object)
         if "other" not in msg:
             raise Refused("email.several", "This mail has several people on it. Write to one of them with email.send_email")
-        return await self.submit(PRIVATE + msg["other"], msg["other"], ctx.args["text"], answering(msg))
+        return await self.submit(PRIVATE + msg["other"], msg["other"], ctx.args, answering(msg))
 
-    async def submit(self, chat, address, text, answers):
-        sent = await asyncio.to_thread(self.mailbox.send_email, address, body=text, **answers)
+    async def submit(self, chat, address, args, answers):
+        try:
+            given = media.parts(args)
+        except ValueError as error:
+            raise Refused("email.nothing", str(error)) from None
+        files = [one for one in given if not isinstance(one, str)]
+        sent = await asyncio.to_thread(self.mailbox.send_email, address, body="\n\n".join(one for one in given if isinstance(one, str)), **answers, **({"files": files} if files else {}))
         return {"result": {"chat": chat, **sent}}
 
     async def poll_once(self):
@@ -193,20 +201,21 @@ class EmailSpace:
                 cursors[chat] = cursor
                 store.set_meta("uids", json.dumps(cursors))
                 for msg in messages:
-                    text, writer = f"{msg['from']} — {msg['subject']}\n{msg['snippet']}", msg.pop("writer")
+                    text, writer, files = f"{msg['from']} — {msg['subject']}\n{msg['snippet']}", msg.pop("writer"), msg.pop("files", [])
                     if "other" in msg:
-                        msg.update(chat=PRIVATE + msg["other"], others=False)
+                        msg.update(chat=PRIVATE + msg["other"])
                     else:
-                        msg.update(group_name=folder, others=True)
+                        msg.update({"group_name": folder, "in": [{"kind": "folder", "id": chat, "name": folder}]})
                     # The same one is known by the same address, whatever chat a mail is in.
                     msg.update({"from": writer["address"] or msg["from"]}, name=writer["name"] or writer["address"] or msg["from"],
-                               owner=False, named=False, addressed=self.wake == "all", text=text)
+                               addressed="other" in msg, **media.in_blocks(text, files))
                     self.space.emit("email.message", msg, things=[msg["message"]], source="outside")
             for msg in messages:
                 self.remember(msg)
         if self.online != online:
             self.online = online
-            self.space.emit("email.online", {"online": online}, things=[self.mailbox.account], source="outside")
+            self.space.emit("email.online", {"online": online, "account": self.mailbox.account, **(
+                {} if online else {"reason": self.mailbox.problem or "the mail server did not answer", **({"login": False} if self.mailbox.refused else {})})}, things=[self.mailbox.account], source="outside")
 
     async def poll(self):
         await self.joined.wait()
@@ -236,7 +245,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Serve an email account")
     parser.add_argument("--folders", default="INBOX", help="comma-separated IMAP folders")
     parser.add_argument("--drafts", default="Drafts", help="IMAP draft destination")
-    parser.add_argument("--wake", choices=("off", "all"), default="off")
     parser.add_argument("--config", type=Path, help="host account path")
     parser.add_argument("--data", type=Path, help="directory for the local record and UID cursors")
     parser.add_argument("--owner", required=True, help="ASP identity allowed to enter the mailbox")
@@ -248,7 +256,7 @@ def main(argv=None):
     folders = [item.strip() for item in args.folders.split(",") if item.strip()]
     try:
         mailbox = Mailbox(folders, args.drafts)
-        space = EmailSpace(mailbox, args.owner, data, wake=args.wake)
+        space = EmailSpace(mailbox, args.owner, data)
     except ValueError as error:
         parser.error(str(error))
     asyncio.run(space.serve(args.listen))

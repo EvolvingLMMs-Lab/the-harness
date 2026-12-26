@@ -1,12 +1,13 @@
-"""What an agent identity requests: the commands that wait for the person's consent, and where it may execute commands without (the agent package's
-/api/agent/consent). Here is how the terminal chat says it; `AgentChat` reads it, and the chat asks (chat.py `_ask_request`)."""
+"""What an agent identity requests: what waits for the person's consent, such as a command, something on a platform or that something is installed, and where it may execute commands without (the agent
+package's /api/agent/consent). Here is how the terminal chat says it; `AgentChat` reads it, and the chat asks (chat.py `_ask_request`)."""
 from __future__ import annotations
 
+import json
 import re
 
 from .. import workspaces
 
-TERMINAL = "/App/terminal"
+TERMINAL, APP = "/App/terminal", "/App"
 EXECUTE = "execute"
 ONCE, REFUSE, ALLOW, WITHDRAW, CONSENTING, CHOOSE = "allow once", "refuse", "allow", "withdraw", "consenting", "choose"
 ME = {"platform": "harness", "account": "@user"}
@@ -43,12 +44,30 @@ def rules(found: dict) -> list[dict]:
     return out
 
 
+def rule_of(found: dict, one: dict) -> str | None:
+    """Who may call the program that is requested without asking: "nobody" | "agent" | "anyone", or None if that is not decided, or is once the agent goes on."""
+    program = one.get("program", EXECUTE)
+    if any(row["object"] == one["object"] and row["kind"] in (ALLOW, WITHDRAW) and row["content"].get("program") == program for row in found.get("held") or ()):
+        return None
+    return next((row.get("programs") or {} for row in found.get("objects") or () if row["object"] == one["object"]), {}).get(program)
+
+
 def rule_text(rule: dict) -> str:
     return RULES[rule["who"]] + (f" ({RULES['agent' if rule['held'] == ALLOW else 'nobody']} {RESUME})" if rule["held"] else "")
 
 
 def name_of(path: str) -> str:
-    return "Work directory" if path == TERMINAL else workspaces.name_of(path)
+    return "Work directory" if path == TERMINAL else workspaces.name_of(path) if path.startswith(f"{TERMINAL}/") else path.removeprefix(f"{APP}/")
+
+
+def executes(one: dict) -> bool:
+    """Whether what is requested is a command."""
+    return "command" in (one.get("arguments") or {})
+
+
+def rule_name(one: dict) -> str:
+    """What is allowed always, if that is answered."""
+    return "commands" if one.get("program", EXECUTE) == EXECUTE else one["program"].replace("_", " ").replace("/", " · ")
 
 
 def where_text(where: dict | None) -> str:
@@ -58,8 +77,15 @@ def where_text(where: dict | None) -> str:
     return where.get("folder") or "Work directory"
 
 
-def cost(where: dict | None, always: bool = False) -> str:
-    """The one sentence of what it costs, where it is confirmed."""
+def cost(one: dict, always: bool = False) -> str:
+    """The one sentence of what it costs, where it is confirmed; none for what costs nothing that is not said by what it is."""
+    where = one.get("where")
+    if one.get("program") == "install":
+        return "What is installed runs on this computer and can do anything you can do."
+    if one.get("program") == "remove":
+        return "Everything in it is gone, and that cannot be undone."
+    if one.get("program", EXECUTE) != EXECUTE:
+        return ""
     if where and not where.get("here"):
         return f"{'Commands run' if always else 'This command runs'} on {where['machine']} and can change anything your account there can change."
     return "The Agent will run commands here without asking you; they can do anything you can do on this computer." if always else \
@@ -75,13 +101,21 @@ def command_text(one: dict) -> str:
     """The whole command, its first line after the prompt and the others under it."""
     if "options" in one:  # the model asks for a permission itself
         return "\n  ".join(["Permission  " + exact(one["arguments"]["command"]).replace("\n", "\n  "), *map(exact, one["arguments"]["paths"])])
+    if not executes(one):
+        given = [f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}" for name, value in one["arguments"].items()]
+        return "\n  ".join([rule_name(one).rpartition(" · ")[2], *(exact(line).replace("\n", "\n    ") for line in given)])
     return "$ " + exact(one["arguments"]["command"]).replace("\n", "\n  ")
+
+
+def there(one: dict) -> str:
+    """Where a command is executed, or whose program is requested."""
+    return where_text(one.get("where")) if executes(one) else name_of(one.get("of") or one["object"])
 
 
 def about(one: dict, agent: str) -> str:
     """Who requests it and where it is executed."""
     seconds = one["arguments"].get("seconds")
-    return " · ".join(part for part in (by_text(one, agent), where_text(one.get("where")), f"{seconds} s" if seconds else "") if part)
+    return " · ".join(part for part in (by_text(one, agent), there(one), f"{seconds} s" if seconds else "") if part)
 
 
 def participant_text(one: dict, identities: list) -> str:
@@ -108,4 +142,4 @@ def reason(text) -> str:
 def lines(record: dict) -> list:
     """One that was answered, as (text, style) lines."""
     refused = record["state"] != "allowed"
-    return [(f"{'⊘ ' + record['state'] if refused else '✓ allowed'}  {command_text(record)}  · {where_text(record.get('where'))}", "yellow" if refused else "green")]
+    return [(f"{'⊘ ' + record['state'] if refused else '✓ allowed'}  {command_text(record)}  · {there(record)}", "yellow" if refused else "green")]

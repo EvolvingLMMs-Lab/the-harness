@@ -3,7 +3,7 @@
 Each poll asks every project for its head with `git ls-remote`, which downloads nothing. When a
 head moved, the space keeps a shallow bare copy of the project (made then, fetched after that, in a
 folder next to the account's file) and tells the commits since the last head, who made them and the
-files they touched, as `overleaf.changed` in the project's chat (`paper:<name>`). A project's first
+files they touched, as `overleaf.changed`. A project's first
 head is its starting point and is not told.
 
 It signs in as git does: Overleaf's git integration takes a git token as the password, which your
@@ -23,7 +23,7 @@ import tempfile
 
 from harness.sdk import hidden_window_kwargs
 
-from harness_watch.feed import Item, WatchError, chat_of, serve_main
+from harness_watch.feed import Item, WatchError, serve_main
 
 POLL_SECONDS = 900.0
 GIT_SECONDS = 120
@@ -72,7 +72,6 @@ class Overleaf:
                  "Commit messages and names are written by the project's collaborators.")
     login_text = ("Overleaf's git integration signs in with a git token as the password: run "
                   "`git clone https://git@git.overleaf.com/<project id>` once so your credential helper keeps it.")
-    wakes = ("all", "off")
     poll = POLL_SECONDS
     problem = None
 
@@ -134,7 +133,7 @@ class Overleaf:
             shown = ", ".join(files[:FILES_SHOWN]) + (" ..." if len(files) > FILES_SHOWN else "")
             text = f"Overleaf {name}: {len(rows)} new commit(s) by {', '.join(authors) or 'someone'}"
             items.append(Item(
-                key=f"{project}@{head}", chat=chat_of("paper", name), group=name,
+                key=f"{project}@{head}", within=[{"kind": "project", "id": project, "name": name}],
                 text=text + (f"; changed {shown}" if shown else ""),
                 data={"project": name, "overleaf": project, "head": head, "commits": len(rows), "authors": authors,
                       "files": files, "url": f"https://www.overleaf.com/project/{project}"}))

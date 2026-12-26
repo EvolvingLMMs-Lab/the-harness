@@ -3,6 +3,9 @@
 Uses Telegram Bot API HTTPS long-polling (`getUpdates`) over the Python standard
 library so users can connect a local Ghost Bot without a public IP, webhook URL,
 or tunneling setup. Bot tokens live only in `HARNESS_TELEGRAM_TOKEN` and memory.
+
+Every message that reaches the bot is handed on, whoever sent it and wherever, and to every chat it is asked to it sends:
+who comes in and who is written to is decided by the agent's App, which has the object of this account.
 """
 
 from __future__ import annotations
@@ -14,30 +17,20 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import sys
-import time
 from typing import Any
 
 from agent_space.space import Refused, Space, SqliteStore
 from agent_space.util import now
+from harness.sdk import space_media as media
 
 from .transport import DEFAULT_API_BASE, TelegramAPI, normalize_api_base
 
-PAIRING_SECONDS = 3600
-OWNER_CODE_SECONDS = 600
 RECENT = 30
 DEDUP_LIMIT = 4096
 POLL_TIMEOUT = 25
-DM_POLICIES = ("pairing", "allowlist", "open", "off")
-GROUP_MODES = ("mention", "all")
 
-TEXT = {
-    "type": "object",
-    "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4096}},
-    "required": ["text"],
-    "additionalProperties": False,
-}
+TEXT = media.message(4096)
 
 VOCABULARY = {
     "namespaces": {
@@ -46,8 +39,7 @@ VOCABULARY = {
     "types": {
         "telegram.account": {"line": "The Telegram bot account the agent speaks as: its id, username and online state."},
         "telegram.chat": {
-            "line": "A group the account was let into, or a private chat: `kind` group or private, `mode` "
-                    "mention or all for a group.",
+            "line": "A group or a private chat in which the account got or sent a message: `kind` group or private.",
         },
         "telegram.message": {
             "line": "A message in a chat: `from`, `name`, `text`, `addressed` (it names the account, or "
@@ -77,49 +69,10 @@ VOCABULARY = {
             "reasons": ["telegram.unknown_chat", "telegram.auth_failed", "telegram.api_error",
                         "telegram.transport", "telegram.delivery_unknown"],
         },
-        "telegram.owner_code": {
-            "line": "A one-time code that binds the owner's Telegram account: the owner sends it to the bot "
-                    "in a private message within ten minutes.",
-            "effect": "change",
-            "default": {"end": "done"},
-            "stale": "allow",
-        },
-        "telegram.pair": {
-            "line": "Approve a stranger's pairing request by its code.",
-            "params": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
-            "effect": "change",
-            "default": {"end": "refused"},
-            "stale": "allow",
-        },
-        "telegram.unpair": {
-            "line": "Revoke a person's pairing.",
-            "params": {"type": "object", "properties": {"user": {"type": "string"}}, "required": ["user"]},
-            "effect": "change",
-            "default": {"end": "refused"},
-            "stale": "allow",
-        },
         "telegram.groups": {
-            "line": "The groups the bot has seen, entered or not.",
+            "line": "The groups the bot has seen.",
             "effect": "read",
             "default": {"end": "done"},
-            "stale": "allow",
-        },
-        "telegram.enter_group": {
-            "line": "Let the account into a group: mode mention (woken when named) or all.",
-            "params": {
-                "type": "object",
-                "properties": {"group": {"type": "string"}, "mode": {"enum": list(GROUP_MODES)}},
-                "required": ["group"],
-            },
-            "effect": "change",
-            "default": {"end": "refused"},
-            "stale": "allow",
-        },
-        "telegram.leave_group": {
-            "line": "Take the account out of a group (it stays a member on Telegram).",
-            "params": {"type": "object", "properties": {"group": {"type": "string"}}, "required": ["group"]},
-            "effect": "change",
-            "default": {"end": "refused"},
             "stale": "allow",
         },
     },
@@ -128,50 +81,28 @@ VOCABULARY = {
         "telegram.changed": {"line": "A message in a chat the account is in was edited (`change`: edited, `text`).", "perceived": "all"},
         "telegram.membership": {"line": "The bot was added to a group on Telegram, or removed from it (`member`).", "perceived": "all"},
         "telegram.sent": {"line": "The account sent a message.", "perceived": "all"},
-        "telegram.pairing_requested": {
-            "line": "A stranger asked to talk to the account: `user`, `code`, `expires`.",
-            "perceived": "all",
-        },
-        "telegram.paired": {"line": "A person was paired, or unpaired.", "perceived": "all"},
-        "telegram.owner_bound": {"line": "The owner's Telegram account was bound.", "perceived": "all"},
         "telegram.online": {"line": "The account is online, or went offline (`online`).", "perceived": "all"},
         "telegram.connection_failed": {"line": "Polling Telegram failed; the error is preserved.", "perceived": "all"},
-        "telegram.notification_failed": {"line": "Sending an owner or pairing notification failed.", "perceived": "all"},
     },
     "forms": {"text": {"media": "text/plain", "line": "The recent messages, one per line."}},
     "pages": {
         "telegram": {
             "line": "How to talk in Telegram",
-            "text": "Reply to the message that named you with telegram.reply(message, text), in its chat. "
-                    "telegram.send(chat, text) starts a message in a chat; it counts as sending to someone and "
-                    "may need the owner's approval. A message whose outcome is unknown may have arrived: "
+            "text": "Reply to a message with telegram.reply(message, text), in its chat. "
+                    "telegram.send(chat, text) starts a message in a chat. A message whose outcome is unknown may have arrived: "
                     "look at the chat before sending it again.",
         },
     },
 }
 
-OWNER_VERBS = [
-    "telegram.owner_code",
-    "telegram.pair",
-    "telegram.unpair",
-    "telegram.groups",
-    "telegram.enter_group",
-    "telegram.leave_group",
-]
-MEMBER_VERBS = ["telegram.reply", "telegram.send"]
+MEMBER_VERBS = ["telegram.groups", "telegram.reply", "telegram.send"]
 
 # Account JSON keys, beside the validator and serializer. Credentials belong only in
 # HARNESS_TELEGRAM_TOKEN and are never written to the account JSON file.
 CONFIG = {
     "identity": "The agent identity this account belongs to.",
-    "dm": "Stranger policy: pairing, allowlist, open or off (default pairing).",
     "api_base": "Telegram Bot API base URL (default https://api.telegram.org).",
-    "groups": "Allowed group chat IDs mapped to mention or all.",
     "known_groups": "Discovered group chat IDs mapped to group titles.",
-    "owner": "The bound owner's Telegram user ID, or null.",
-    "paired": "Telegram user IDs allowed to send private messages.",
-    "pending": "Pairing codes mapped to user, name and expiry in Unix seconds.",
-    "owner_codes": "One-time owner binding codes mapped to Unix expiry seconds.",
     "offset": "Persisted getUpdates offset (next update_id to poll), or null.",
 }
 
@@ -185,19 +116,8 @@ class Settings:
         if not isinstance(data, dict):
             raise ValueError("the account configuration must be a JSON object")
         self.identity = data.get("identity")
-        self.dm = data.get("dm", "pairing")
-        if self.dm not in DM_POLICIES:
-            raise ValueError(f"dm is one of {DM_POLICIES}, not {self.dm!r}")
         self.api_base = normalize_api_base(data.get("api_base"))
-        self.groups: dict[str, str] = {str(k): v for k, v in (data.get("groups") or {}).items()}
-        if any(not isinstance(k, str) or v not in GROUP_MODES for k, v in self.groups.items()):
-            raise ValueError("groups maps chat IDs to mention or all")
         self.known_groups: dict[str, str] = {str(k): str(v) for k, v in (data.get("known_groups") or {}).items()}
-        owner = data.get("owner")
-        self.owner: str | None = str(owner) if owner not in (None, "") else None
-        self.paired: list[str] = [str(u) for u in (data.get("paired") or [])]
-        self.pending: dict[str, dict[str, Any]] = dict(data.get("pending") or {})
-        self.owner_codes: dict[str, float] = dict(data.get("owner_codes") or {})
         offset = data.get("offset")
         if offset is not None and (not isinstance(offset, int) or isinstance(offset, bool)):
             raise ValueError("offset must be an integer or null")
@@ -208,15 +128,10 @@ class Settings:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Explicit allowlist ensures HARNESS_TELEGRAM_TOKEN is never serialized to disk.
-        data = {key: getattr(self, key) for key in CONFIG}
+        data = media.merged(self.path, {key: getattr(self, key) for key in CONFIG})
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
-
-    def prune(self) -> None:
-        t = time.time()
-        self.pending = {c: p for c, p in self.pending.items() if p["expires"] > t}
-        self.owner_codes = {c: e for c, e in self.owner_codes.items() if e > t}
 
 
 def _is_in(member: Any) -> bool | None:
@@ -279,8 +194,21 @@ def _extract_text_and_mention(
     return text, mentioned
 
 
+def _files(message: dict[str, Any]) -> list[tuple[str, str, str, int | None]]:
+    """The files of a message: what Telegram calls each, its name, its type and its size."""
+    found = []
+    if isinstance(message.get("photo"), list) and message["photo"] and isinstance(message["photo"][-1], dict):  # the same in several sizes, the largest last
+        found.append((message["photo"][-1], "photo.jpg", "image/jpeg"))
+    for field, name, kind in (("document", "document", "application/octet-stream"), ("voice", "voice.ogg", "audio/ogg"), ("audio", "audio.mp3", "audio/mpeg"),
+                              ("video", "video.mp4", "video/mp4"), ("video_note", "video.mp4", "video/mp4"), ("sticker", "sticker.webp", "image/webp")):
+        if isinstance(message.get(field), dict):
+            found.append((message[field], name, kind))
+    return [(str(one["file_id"]), str(one.get("file_name") or name), str(one.get("mime_type") or kind), one.get("file_size") if isinstance(one.get("file_size"), int) else None)
+            for one, name, kind in found if one.get("file_id")]
+
+
 class TelegramSpace:
-    """Telegram Bot account, policy gate, long-polling loop, and ASP verbs/events."""
+    """Telegram Bot account, long-polling loop, and ASP verbs/events."""
 
     def __init__(
         self,
@@ -308,15 +236,15 @@ class TelegramSpace:
         self.order: deque[str] = deque(maxlen=RECENT * 10)
         self._seen_order: deque[str] = deque()
         self._seen: set[str] = set()
-        self._private: set[str] = set()
-        self._background: set[asyncio.Task[Any]] = set()
+        self._chat_names: dict[str, str] = {}
+        self._login_refused = False
+        self._coming = media.InOrder()
         self._closing = False
 
         store = SqliteStore(str(data / "record.db")) if data else None
         profile: dict[str, Any] = {
             "role": "member",
             "owner": "owner",
-            "forbidden": {"verb": "telegram.owner_code", "role": "member"},
         }
         self.space = Space(
             capabilities={
@@ -324,7 +252,7 @@ class TelegramSpace:
                 "lifetime": "lasting",
                 "participants": {
                     "roles": {
-                        "owner": {"line": "The account's owner, through the host: every verb.",
+                        "owner": {"line": "The host that has the account: every verb.",
                                   "verbs": ["*"], "consent": True},
                         "member": {"line": "The agent in the chats: reply and send.", "verbs": MEMBER_VERBS},
                         "guest": {"line": "Reads only.", "verbs": []},
@@ -345,12 +273,7 @@ class TelegramSpace:
         h.verbs.update({
             "telegram.reply": self._reply,
             "telegram.send": self._send,
-            "telegram.owner_code": self._owner_code,
-            "telegram.pair": self._pair,
-            "telegram.unpair": self._unpair,
             "telegram.groups": self._groups,
-            "telegram.enter_group": self._enter_group,
-            "telegram.leave_group": self._leave_group,
         })
 
     # -- ASP admission, observation & verbs -------------------------------------------------
@@ -360,45 +283,9 @@ class TelegramSpace:
             raise Refused("forbidden", "only the identity this account belongs to may take the owner role")
         return request["role"]
 
-    def _allowed(self, chat: str) -> bool:
-        kind, _, target = chat.partition(":")
-        if kind == "group":
-            return target in self.settings.groups
-        return kind == "private" and (
-            target == self.settings.owner
-            or target in self.settings.paired
-            or (self.settings.dm == "open" and target in self._private)
-        )
-
     def _chats(self) -> list[dict[str, Any]]:
-        chats: list[dict[str, Any]] = [
-            {
-                "id": f"group:{g}",
-                "type": "telegram.chat",
-                "kind": "group",
-                "group": g,
-                "mode": m,
-                "name": self.settings.known_groups.get(g, g),
-                "sent": self.sent_count.get(f"group:{g}", 0),
-            }
-            for g, m in sorted(self.settings.groups.items())
-        ]
-        people = set(self.settings.paired) | self._private
-        if self.settings.owner:
-            people.add(self.settings.owner)
-        chats.extend(
-            {
-                "id": f"private:{u}",
-                "type": "telegram.chat",
-                "kind": "private",
-                "user": u,
-                "owner": u == self.settings.owner,
-                "sent": self.sent_count.get(f"private:{u}", 0),
-            }
-            for u in sorted(people)
-            if self._allowed(f"private:{u}")
-        )
-        return chats
+        return [{"id": chat, "type": "telegram.chat", "kind": chat.partition(":")[0], "name": name, "sent": self.sent_count.get(chat, 0)}
+                for chat, name in sorted(self._chat_names.items())]
 
     def _observe(self, ctx: Any) -> dict[str, Any]:
         account: dict[str, Any] = {
@@ -412,10 +299,12 @@ class TelegramSpace:
         }
         if self.error:
             account["error"] = self.error
+        if self._login_refused:
+            account["login"] = False
         recent = [
             self.messages[m]
             for m in list(self.order)[-RECENT:]
-            if m in self.messages and self._allowed(self.messages[m]["chat"])
+            if m in self.messages
         ]
         out: dict[str, Any] = {"structure": {"things": [account, *self._chats(), *recent]},
                                "confirmed": account["confirmed"]}
@@ -425,94 +314,44 @@ class TelegramSpace:
         return out
 
     async def _reply(self, ctx: Any) -> dict[str, Any]:
-        message = self.messages.get(ctx.object or "")
-        if message is None or not self._allowed(message["chat"]):
-            raise Refused("telegram.unknown_message", f"no message {ctx.object} in the chats it is in")
-        return await self._deliver(ctx, message["chat"], ctx.args["text"], reply_to_id=int(message["message_id"]))
+        # What it is called says where it is: msg:<chat>:<number>. In a private chat the number of the chat is that of the person.
+        found = re.fullmatch(r"msg:(-?[0-9]+):([0-9]+)", ctx.object or "")
+        if found is None:
+            raise Refused("telegram.unknown_message", f"{ctx.object} is no message")
+        return await self._deliver(ctx, f"{'group' if found[1].startswith('-') else 'private'}:{found[1]}", reply_to_id=int(found[2]))
 
     async def _send(self, ctx: Any) -> dict[str, Any]:
         chat = ctx.object or ""
-        if not self._allowed(chat):
-            raise Refused("telegram.unknown_chat", f"{chat} is not a chat the account is in")
-        return await self._deliver(ctx, chat, ctx.args["text"])
+        if not re.fullmatch(r"(group|private):[^:\s]+", chat):
+            raise Refused("telegram.unknown_chat", f"{chat} is not a chat")
+        return await self._deliver(ctx, chat)
 
     async def _deliver(
         self,
         ctx: Any,
         chat: str,
-        text: str,
         *,
         reply_to_id: int | None = None,
     ) -> dict[str, Any]:
         _, _, target = chat.partition(":")
         chat_id: int | str = int(target) if target.lstrip("-").isdigit() else target
-        receipt = await self.api.send_message(chat_id, text, reply_to_message_id=reply_to_id)
-        mid = str(receipt["message_id"])
-        self.sent_ids.append(f"{target}:{mid}")
-        self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
-        ctx.emit("telegram.sent", {"chat": chat, "message_id": mid, "text": text}, things=[chat])
+        try:
+            given = media.parts(ctx.args)
+        except ValueError as error:
+            raise Refused("telegram.nothing", str(error)) from None
+        receipts = await media.deliver(
+            given, lambda text, first: self.api.send_message(chat_id, text, reply_to_message_id=reply_to_id if first else None),
+            lambda file, first: self.api.send_file(chat_id, file, reply_to_message_id=reply_to_id if first else None))
+        ids = [str(receipt["message_id"]) for receipt in receipts]
+        self.sent_ids.extend(f"{target}:{one}" for one in ids)
+        mid = ids[0]
+        self.sent_count[chat] = self.sent_count.get(chat, 0) + len(ids)
+        self._chat_names.setdefault(chat, target)
+        ctx.emit("telegram.sent", {"chat": chat, "message_id": mid, "text": ctx.args["text"]}, things=[chat])
         return {"result": {"message_id": mid, "message": f"msg:{target}:{mid}", "chat": chat}}
 
-    def _owner_code(self, ctx: Any) -> dict[str, Any]:
-        code = f"{secrets.randbelow(10 ** 6):06d}"
-        self.settings.prune()
-        self.settings.owner_codes = {code: time.time() + OWNER_CODE_SECONDS}
-        self.settings.save()
-        return {
-            "result": {
-                "code": code,
-                "expires": int(self.settings.owner_codes[code]),
-                "how": "send this code to the bot in a private Telegram message",
-            },
-        }
-
-    def _pair(self, ctx: Any) -> dict[str, Any]:
-        self.settings.prune()
-        request = self.settings.pending.pop(ctx.args["code"].strip().upper(), None)
-        if request is None:
-            raise Refused("telegram.no_request", "no pairing request has that code (it may have expired)")
-        if request["user"] not in self.settings.paired:
-            self.settings.paired.append(request["user"])
-        self.settings.save()
-        ctx.emit("telegram.paired", {"user": request["user"], "paired": True}, things=[f"private:{request['user']}"])
-        return {"result": {"user": request["user"]}}
-
-    def _unpair(self, ctx: Any) -> dict[str, Any]:
-        user = str(ctx.args["user"])
-        if user not in self.settings.paired:
-            raise Refused("telegram.not_paired", f"{user} is not paired")
-        self.settings.paired.remove(user)
-        self.settings.save()
-        ctx.emit("telegram.paired", {"user": user, "paired": False})
-        return {"result": {"user": user}}
-
     def _groups(self, ctx: Any) -> dict[str, Any]:
-        all_ids = sorted(set(self.settings.known_groups) | set(self.settings.groups))
-        groups = [
-            {
-                "group": gid,
-                "name": self.settings.known_groups.get(gid, gid),
-                "entered": self.settings.groups.get(gid),
-            }
-            for gid in all_ids
-        ]
-        return {"result": {"groups": groups}}
-
-    def _enter_group(self, ctx: Any) -> dict[str, Any]:
-        group = str(ctx.args["group"])
-        mode = ctx.args.get("mode", "mention")
-        if mode not in GROUP_MODES:
-            raise Refused("telegram.group_mode", "group mode is mention or all")
-        self.settings.groups[group] = mode
-        self.settings.save()
-        return {"result": {"group": group, "mode": mode}}
-
-    def _leave_group(self, ctx: Any) -> dict[str, Any]:
-        group = str(ctx.args["group"])
-        if self.settings.groups.pop(group, None) is None:
-            raise Refused("telegram.not_entered", "the account is not in that group here")
-        self.settings.save()
-        return {"result": {"group": group}}
+        return {"result": {"groups": [{"group": group, "name": name} for group, name in sorted(self.settings.known_groups.items())]}}
 
     # -- Telegram long-polling & inbound routing --------------------------------------------
 
@@ -523,7 +362,8 @@ class TelegramSpace:
             self.online = online
             self.space.emit(
                 "telegram.online",
-                {"online": online, "user": self.self_id, "username": self.username},
+                {"online": online, "user": self.self_id, "username": self.username,
+                 **({"reason": self.error} if self.error else {}), **({"login": False} if self._login_refused else {})},
                 things=["account"],
                 source="outside",
             )
@@ -579,25 +419,25 @@ class TelegramSpace:
             self._on_message(message)
 
     def _on_edited(self, message: dict[str, Any]) -> None:
-        """A message is another now. It is told of the chats whose messages are."""
+        """A message is another now."""
         sender, chat, mid = message.get("from"), message.get("chat"), message.get("message_id")
         if not isinstance(sender, dict) or not isinstance(chat, dict) or None in (mid, sender.get("id"), chat.get("id")):
             return
         user, chat_id = str(sender["id"]), str(chat["id"])
         if chat.get("type") in ("group", "supergroup"):
             name = f"group:{chat_id}"
-            allowed = chat_id in self.settings.groups
-        else:
+        elif chat.get("type") == "private":
             name = f"private:{user}"
-            allowed = chat.get("type") == "private" and (self._allowed(name) or self.settings.dm == "open")
+        else:
+            return
         text, _ = _extract_text_and_mention(message, self_id=self.self_id, username=self.username)
-        if not allowed or user == self.self_id or text is None:
+        if user == self.self_id or text is None:
             return
         id = f"msg:{chat_id}:{mid}"
         if id in self.messages:
             self.messages[id]["text"] = text
-        self.space.emit("telegram.changed", {"chat": name, "message": id, "change": "edited", "text": text, "from": f"telegram:{user}"},
-                        things=[id, name], source="outside")
+        self._coming.tell(lambda _files: self.space.emit("telegram.changed", {"chat": name, "message": id, "change": "edited", "text": text, "from": f"telegram:{user}"},
+                                                         things=[id, name], source="outside"))
 
     def _on_message(self, message: dict[str, Any]) -> None:
         sender = message.get("from")
@@ -622,7 +462,8 @@ class TelegramSpace:
             self._remember_group(chat)
 
         text, mentioned = _extract_text_and_mention(message, self_id=self.self_id, username=self.username)
-        if text is None:
+        files = _files(message)
+        if text is None and not files:
             return
 
         reply_msg = message.get("reply_to_message")
@@ -639,49 +480,10 @@ class TelegramSpace:
         named = mentioned or reply_to_bot
         name = _sender_name(sender, user)
 
-        if chat_type in ("group", "supergroup"):
-            mode = self.settings.groups.get(chat_id)
-            if mode is not None:
-                self._record(f"group:{chat_id}", chat_id, message, user, name, text, reply_id, named,
-                             named or mode == "all")
-            return
-
-        # Private chat: owner code binding -> owner/paired/open -> pairing -> ignore
-        self.settings.prune()
-        if text in self.settings.owner_codes:
-            self.settings.owner_codes.clear()
-            self.settings.owner = user
-            self.settings.pending = {c: p for c, p in self.settings.pending.items() if p["user"] != user}
-            self.settings.save()
-            self.space.emit("telegram.owner_bound", {"user": user}, things=["account"], source="outside")
-            self._spawn(self.api.send_message(int(user) if user.lstrip("-").isdigit() else user,
-                                              "You are bound as the owner."))
-            return
-
-        if user == self.settings.owner or user in self.settings.paired or self.settings.dm == "open":
-            self._private.add(user)
-            self._record(f"private:{user}", chat_id, message, user, name, text, reply_id, named, True)
-            return
-
-        if self.settings.dm == "pairing":
-            code = next((c for c, p in self.settings.pending.items() if p["user"] == user), None)
-            if code is None:
-                code = secrets.token_hex(3).upper()
-                expires = int(time.time() + PAIRING_SECONDS)
-                self.settings.pending[code] = {"user": user, "name": name, "expires": expires}
-                self.settings.save()
-                self.space.emit(
-                    "telegram.pairing_requested",
-                    {"user": user, "name": name, "code": code, "expires": expires},
-                    source="outside",
-                )
-                self._spawn(
-                    self.api.send_message(
-                        int(user) if user.lstrip("-").isdigit() else user,
-                        f"Pairing code {code}: the owner approves it within an hour; "
-                        "until then messages are not kept.",
-                    )
-                )
+        where = f"group:{chat_id}" if chat_type in ("group", "supergroup") else f"private:{user}"
+        self._chat_names[where] = str(chat.get("title") or chat_id) if where.startswith("group:") else name
+        self._coming.tell(lambda blocks: self._record(where, chat_id, message, user, name, text or "", blocks, reply_id, named, named or where.startswith("private:")),
+                          [media.Coming(called, kind, lambda id=id: self.api.get_file(id), size) for id, called, kind, size in files], self.api.redact)
 
     def _record(
         self,
@@ -691,6 +493,7 @@ class TelegramSpace:
         user: str,
         name: str,
         text: str,
+        blocks: list[dict[str, Any]],
         reply_id: str | None,
         named: bool,
         addressed: bool,
@@ -716,28 +519,10 @@ class TelegramSpace:
             self.messages.pop(next(iter(self.messages)))
         self.space.emit(
             "telegram.message",
-            {
-                **{k: v for k, v in thing.items() if k not in ("id", "type")},
-                "message": thing["id"],
-                "named": named,
-                "addressed": addressed,
-                "owner": user == self.settings.owner,
-            },
+            {**{k: v for k, v in thing.items() if k not in ("id", "type")}, **media.in_blocks(text, blocks), "message": thing["id"], "named": named, "addressed": addressed},
             things=[thing["id"], chat],
             source="outside",
         )
-
-    def _spawn(self, coro: Any) -> None:
-        async def notify() -> None:
-            try:
-                await coro
-            except Exception as error:
-                self.space.emit("telegram.notification_failed", {"error": self.api.redact(str(error))},
-                                source="outside")
-
-        task = asyncio.get_running_loop().create_task(notify())
-        self._background.add(task)
-        task.add_done_callback(self._background.discard)
 
     async def poll_once(self) -> None:
         """Fetch one batch of updates and persist the next offset."""
@@ -766,6 +551,7 @@ class TelegramSpace:
                     self.self_id = str(me["id"])
                     self.username = me.get("username") or None
                     self.nickname = me.get("first_name") or self.username or ""
+                self._login_refused = False
                 self._set_online(True)
                 await self.poll_once()
                 wait = 0.5
@@ -773,6 +559,11 @@ class TelegramSpace:
                 raise
             except Exception as error:
                 self.error = self.api.redact(str(error) or type(error).__name__)
+                refused = (getattr(error, "data", None) or {}).get("error_code") in (401, 404)  # a token that is not valid, or that was revoked
+                if refused and not self._login_refused:
+                    self._login_refused = True
+                    if not self.online:  # else it is told as it goes offline
+                        self.space.emit("telegram.online", {"online": False, "login": False, "reason": self.error}, things=["account"], source="outside")
                 self._set_online(False)
                 self.space.emit("telegram.connection_failed", {"error": self.error}, source="outside")
                 if not self._closing:
@@ -792,21 +583,18 @@ class TelegramSpace:
             self._set_online(False)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            for pending in list(self._background):
-                pending.cancel()
-            await asyncio.gather(*self._background, return_exceptions=True)
+            self._coming.stop()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="the-harness space telegram", description="A Telegram Bot channel")
     parser.add_argument("--api-base", help="Telegram Bot API base URL (default https://api.telegram.org)")
-    parser.add_argument("--config", help="the account's non-secret settings and pairings (JSON)")
+    parser.add_argument("--config", help="the account's non-secret settings (JSON)")
     parser.add_argument("--data", help="a folder for the record (in memory without)")
     parser.add_argument("--listen", default="ws://127.0.0.1:0")
     parser.add_argument("--owner", help="the identity (ed25519:...) that may take the owner role")
-    parser.add_argument("--init", action="store_true", help="write --config with --identity and --dm and exit")
+    parser.add_argument("--init", action="store_true", help="write --config with --identity and exit")
     parser.add_argument("--identity", help="the identity this account belongs to (with --init)")
-    parser.add_argument("--dm", choices=DM_POLICIES, help="the private-chat policy")
     parser.add_argument("--poll-timeout", type=int, default=POLL_TIMEOUT, help="getUpdates long-poll seconds")
     args = parser.parse_args(argv)
     try:
@@ -823,8 +611,6 @@ def main(argv: list[str] | None = None) -> int:
             settings.api_base = normalize_api_base(os.environ["HARNESS_TELEGRAM_API_BASE"])
         except ValueError as error:
             parser.error(str(error))
-    if args.dm:
-        settings.dm = args.dm
     if args.init:
         if not args.config:
             parser.error("--init needs --config")
@@ -833,7 +619,6 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "config": args.config,
             "identity": settings.identity,
-            "dm": settings.dm,
             "api_base": settings.api_base,
         }))
         return 0

@@ -9,7 +9,8 @@ the connection is not connected, and says why. None of it is ever here.
 CHOICE, REPLACEABLE: at first the Agent may call all three. Participants whose consent counts for the App can have it ask first (`consent`); then it asks by `request`.
 
 External events for the App itself (`APP` as the component): `INSTALL`, `DISCONNECT` and `REMOVE`, of a participant whose consent counts here; what is for the consent; and `ADOPTED`, which no participant
-can bring about: something that was connected before there were objects for that has one now, once, with what was decided on it then, and what was said by way of it goes on there. It sends out `REMOVE`."""
+can bring about: something that was connected before there were objects for that has one now, once, with what was decided on it then, and what was said by way of it goes on there; and `SAME`, which neither can:
+what was installed turned out to be the account of a connection that was disconnected, so it is that one again, and there is no other. It sends out `REMOVE`."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ APP = "App"
 INSTALL = "install"
 REMOVE = "remove"
 ADOPTED = "adopted"
+SAME = "same"
 OPEN = (INSTALL, DISCONNECT, REMOVE)
 SHOWCASE = "showcase"
 INSTALLS = "installs"  # the program of the showcase that says what a work installs
@@ -89,6 +91,9 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         raise ValueError(f"no participant brings about what is {kind!r}")
     if kind == ADOPTED:
         return _adopted(me, given)
+    if kind == SAME:
+        _removed(me, given["instead_of"])
+        return {"kind": kind, "object": _installed(me, {"connection": given["connection"], "settings": given.get("settings") or {}}, None, [])}
     if kind == DECIDED:
         return receive_consent(me, value)
     if kind == RENEWED:
@@ -275,4 +280,4 @@ def natives() -> dict[str, Native]:
             f"{APP}.{REMOVE}": _remove, f"{APP}.{PERMIT}": permitting(Permissions(OPEN)), f"{APP}.{REQUEST}": requesting_any(_check, _asker), f"{APP}.{CONSENT}": answer}
 
 
-__all__ = ["ADOPTED", "APP", "CONNECTED", "INSTALL", "OPEN", "REMOVE", "content", "natives"]
+__all__ = ["ADOPTED", "APP", "CONNECTED", "INSTALL", "OPEN", "REMOVE", "SAME", "content", "natives"]

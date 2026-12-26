@@ -1376,7 +1376,9 @@ def consent(server, body):
     POST {identity, object, kind, content, id?}: the person at the frontend decides something; `object` is a path such as /App/terminal. The kinds:
     "allow once" and "refuse", content {request: number}; "allow", {program, anyone?: true, request?: number}, from now on for the Agent or for all objects, and that request is allowed too; "withdraw", {program};
     "choose", {request: number, option: optionId}, for one that has `options`, which no other kind answers;
-    "consenting", {add?: [participant], remove?: [participant]}. Gives {identity, entered, waits: whether it enters when the world goes on, reason} and what GET gives."""
+    "consenting", {add?: [participant], remove?: [participant]};
+    and who may come in on /App/chat, /App/group_chat and a connection: "admit", {request: its name} or {people: [participant], groups: [group]}, with admitted: false to refuse;
+    "admission", {people, groups: "ask first" | "only those listed" | "everyone", hears: {group: "all" | "addressed"}, each: whether every message that is sent is asked about}. Gives {identity, entered, waits: whether it enters when the world goes on, reason} and what GET gives."""
     from harness_agent.runtime.world_exchange import USER
     from harness_agent.runtime.world_outside import Held
 

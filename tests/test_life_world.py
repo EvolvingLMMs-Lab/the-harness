@@ -29,6 +29,7 @@ from harness_agent.identity import take
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.life import Life
+from harness_agent.runtime.life_connected import LifeConnected
 from harness_agent.world import CLOCK_EVENT, Event, NoSuchObject, Startup
 from said import words
 from world_entries import StandIn, as_agent
@@ -57,6 +58,10 @@ class LifeWorldCase(unittest.TestCase):
         self.addCleanup(environment.stop)
         if hasattr(harness_settings, "reload"):
             harness_settings.reload()
+        # What can be installed is not in the showcase, where only its own tests look at it (`test_life_connected`).
+        nothing = mock.patch.object(LifeConnected, "offers", lambda self: [])
+        nothing.start()
+        self.addCleanup(nothing.stop)
         self.lives = []
         self.addCleanup(lambda: [life.close() for life in self.lives if life.alive])
 
@@ -488,7 +493,7 @@ class RouteTests(LifeWorldCase):
         self.assertEqual((top["path"], top["objects"], top["content"], top["next"]), ("/", [APP, AGENT, "picture"], {}, None))
         app = get(path="/App", limit="3")
         self.assertEqual((app["objects"], app["next"]), ([component.name for component in COMPONENTS][:3], 3))
-        self.assertEqual(app["programs"], ["start", "receive"])
+        self.assertEqual(app["programs"], ["start", "receive", "read", "install", "disconnect", "remove", "permit", "request", "consent"])
         self.assertIn("receive", app["content"])
         self.assertEqual(get(path="/App", offset="3")["objects"], [component.name for component in COMPONENTS][3:])
         conversation = get(path="/App/chat/test:ada")

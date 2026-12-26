@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -41,6 +42,7 @@ class MockTelegramServer:
         self.lock = threading.Condition()
         self.updates: list[dict] = []
         self.sent: list[dict] = []
+        self.files: dict[str, bytes] = {}
         self.requests: list[tuple[str, str, dict | None]] = []
         self._next_update_id = 100
         self._next_message_id = 500
@@ -75,7 +77,15 @@ class MockTelegramServer:
                 parsed = urlparse(self.path)
                 length = int(self.headers.get("Content-Length") or 0)
                 raw_body = self.rfile.read(length) if length else b""
-                body = json.loads(raw_body.decode("utf-8")) if raw_body else None
+                form = (self.headers.get("Content-Type") or "").startswith("multipart/")
+                body = {"raw": raw_body} if form else json.loads(raw_body.decode("utf-8")) if raw_body else None
+                if parsed.path.startswith(f"/file/bot{parent.token}/"):
+                    held = parent.files.get(parsed.path.partition(parent.token + "/")[2])
+                    self.send_response(200 if held is not None else 404)
+                    self.send_header("Content-Length", str(len(held or b"")))
+                    self.end_headers()
+                    self.wfile.write(held or b"")
+                    return
 
                 prefix = f"/bot{parent.token}/"
                 if not parsed.path.startswith(prefix):
@@ -99,7 +109,14 @@ class MockTelegramServer:
                     })
                     return
 
+                if endpoint == "getFile":
+                    self._reply_json(200, {"ok": True, "result": {"file_path": body["file_id"]}})
+                    return
+
                 if endpoint == "getUpdates":
+                    if parent.get_updates_mode == "unauthorized":
+                        self._reply_json(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
+                        return
                     if parent.get_updates_mode == "error":
                         self._reply_json(502, {"ok": False, "error_code": 502, "description": "Bad Gateway"})
                         return
@@ -121,7 +138,7 @@ class MockTelegramServer:
                     self._reply_json(200, {"ok": True, "result": matched})
                     return
 
-                if endpoint == "sendMessage":
+                if endpoint.startswith("send"):
                     if parent.send_mode == "api_error":
                         self._reply_json(400, {"ok": False, "error_code": 400, "description": "Bad Request: chat not found"})
                         return
@@ -142,7 +159,7 @@ class MockTelegramServer:
                     with parent.lock:
                         parent._next_message_id += 1
                         mid = parent._next_message_id
-                        record = {**(body or {}), "message_id": mid}
+                        record = {**(body or {}), "method": endpoint, "message_id": mid}
                         parent.sent.append(record)
                     self._reply_json(200, {
                         "ok": True,
@@ -249,10 +266,9 @@ class MockTelegramServer:
 
 
 class World:
-    def __init__(self, *, dm: str = "pairing", groups: dict[str, str] | None = None,
-                 owner: str | None = None, paired: list[str] | None = None):
-        self.initial = {"identity": "default", "dm": dm, "groups": groups or {},
-                        "owner": owner, "paired": paired or []}
+    def __init__(self, **earlier):
+        """`earlier`: what a file has that an earlier version wrote."""
+        self.initial = {"identity": "default", **earlier}
 
     async def __aenter__(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -262,12 +278,10 @@ class World:
         self.initial["api_base"] = api_base
         self.config_path.write_text(json.dumps(self.initial), encoding="utf-8")
         self.settings = telegram.Settings(self.config_path)
-        self.owner_key = generate_key()
         self.channel = telegram.TelegramSpace(
             self.server.token,
             settings=self.settings,
             api_base=api_base,
-            owner_identity=self.owner_key.identity,
             poll_timeout=1,
         )
         self.listening = asyncio.Event()
@@ -279,18 +293,11 @@ class World:
         self.events: list[dict] = []
         self.member.on("event", self.events.append)
         await self.member.subscribe()
-        self.owners: list[Participant] = []
         return self
 
     def _ready(self, address: str) -> None:
         self.address = address
         self.listening.set()
-
-    async def owner(self) -> Participant:
-        p = await Participant.connect(self.address, key=self.owner_key)
-        await p.join("owner")
-        self.owners.append(p)
-        return p
 
     async def until(self, ready, seconds: float = 10.0) -> bool:
         for _ in range(int(seconds / 0.02)):
@@ -303,8 +310,6 @@ class World:
         return [e for e in self.events if e["type"] == "telegram.message"]
 
     async def __aexit__(self, *exc) -> None:
-        for p in self.owners:
-            await p.close()
         await self.member.close()
         await self.channel.space.close()
         await asyncio.wait_for(self.task, 10)
@@ -333,14 +338,7 @@ class DeclarationAndCLITests(unittest.TestCase):
         self.assertTrue(token_field["required"])
         self.assertEqual(channel["login"]["online"], "telegram.online")
         self.assertEqual(channel["groups"]["list"], "telegram.groups")
-        self.assertEqual(channel["groups"]["enter"], "telegram.enter_group")
-        self.assertEqual(channel["groups"]["leave"], "telegram.leave_group")
-        self.assertEqual([m["value"] for m in channel["groups"]["modes"]], ["mention", "all"])
-        self.assertEqual(channel["owner"]["code"], "telegram.owner_code")
-        self.assertEqual(channel["owner"]["bound"], "telegram.owner_bound")
-        self.assertEqual(channel["pairing"]["requested"], "telegram.pairing_requested")
-        self.assertEqual(channel["pairing"]["approve"], "telegram.pair")
-        self.assertEqual(channel["pairing"]["revoke"], "telegram.unpair")
+        self.assertEqual(channel["admission"], {"way": "dm"})
         self.assertEqual(channel["messages"]["event"], "telegram.message")
         self.assertLessEqual({channel["messages"]["changed"], channel["groups"]["member"]}, set(telegram.VOCABULARY["events"]))
         self.assertEqual(channel["messages"]["reply"], "telegram.reply")
@@ -350,12 +348,11 @@ class DeclarationAndCLITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "tg.json"
             with redirect_stdout(io.StringIO()):
-                rc = telegram.main(["--init", "--config", str(cfg), "--identity", "default", "--dm", "allowlist",
+                rc = telegram.main(["--init", "--config", str(cfg), "--identity", "default",
                                     "--api-base", "http://127.0.0.1:9999/"])
             self.assertEqual(rc, 0)
             saved = json.loads(cfg.read_text(encoding="utf-8"))
             self.assertEqual(saved["identity"], "default")
-            self.assertEqual(saved["dm"], "allowlist")
             self.assertEqual(saved["api_base"], "http://127.0.0.1:9999")
             self.assertNotIn("token", saved)
 
@@ -386,7 +383,8 @@ class LoginPollingAndBackoffTests(unittest.TestCase):
                     "chat": {"id": 55, "type": "private"}, "text": "dup",
                 }})
                 await asyncio.sleep(0.05)
-                self.assertEqual(len(w.server.sent), 1)  # only the initial pairing code
+                self.assertEqual([one["data"]["text"] for one in w.messages()], ["hello"])
+                self.assertEqual(w.server.sent, [])  # nobody is answered by the space itself
 
         run(go())
 
@@ -418,82 +416,47 @@ class LoginPollingAndBackoffTests(unittest.TestCase):
         run(go())
 
 
-class OwnerAndPairingTests(unittest.TestCase):
-    def test_owner_binds_with_one_time_code(self):
+class ArrivingTests(unittest.TestCase):
+    def test_every_message_is_handed_on_whoever_sent_it(self):
+        async def go():
+            async with World(dm="off", owner="900", paired=["901"], groups={"-1": "all"}) as w:
+                w.server.push_private_message(902, "who are you?", first_name="Stranger")
+                w.server.push_private_message(900, "hello bot")
+                w.server.push_group_message(-100456, 77, "nobody let it in here", title="Other Group")
+                await w.until(lambda: len(w.messages()) == 3)
+                stranger, known, group = (one["data"] for one in w.messages())
+                self.assertEqual((stranger["chat"], stranger["from"], stranger["name"], stranger["addressed"]), ("private:902", "telegram:902", "Stranger", True))
+                self.assertEqual(set(stranger), set(known))  # nothing says that one of them is somebody else than the other
+                self.assertEqual((group["chat"], group["group_name"], group["addressed"]), ("group:-100456", "Other Group", False))
+                self.assertEqual(w.server.sent, [])
+                saved = json.loads(w.config_path.read_text(encoding="utf-8"))  # and what an earlier version wrote is still there
+                self.assertEqual([saved[name] for name in ("dm", "owner", "paired", "groups")], ["off", "900", ["901"], {"-1": "all"}])
+
+        run(go())
+
+    def test_a_file_is_told_with_the_message_and_in_its_order(self):
         async def go():
             async with World() as w:
-                member_try = await w.member.act("telegram.owner_code")
-                self.assertEqual(member_try.reason.code, "forbidden")
-
-                owner = await w.owner()
-                code = (await owner.act("telegram.owner_code")).result["code"]
-                w.server.push_private_message(701, code, first_name="Owner", username="the_owner")
-                await w.until(lambda: any(e["type"] == "telegram.owner_bound" for e in w.events))
-                self.assertEqual(w.settings.owner, "701")
-                await w.until(lambda: any(s.get("chat_id") == 701 and "bound as the owner" in s.get("text", "")
-                                          for s in w.server.sent))
-
-                w.server.push_private_message(701, "hello bot", first_name="Owner")
-                await w.until(lambda: len(w.messages()) == 1)
-                msg = w.messages()[0]["data"]
-                self.assertTrue(msg["owner"])
-                self.assertTrue(msg["addressed"])
-                self.assertEqual(msg["chat"], "private:701")
-
-                out = await w.member.act("telegram.send", "private:701", {"text": "hi owner"})
-                self.assertIs(out.end, End.DONE)
-                self.assertEqual(w.server.sent[-1]["chat_id"], 701)
+                w.server.files["photos/1.jpg"] = b"\xff\xd8jpeg"
+                w.server.push_update({"message": {"message_id": 1, "from": {"id": 5, "first_name": "Ana"}, "chat": {"id": 5, "type": "private"}, "caption": "look",
+                                                  "photo": [{"file_id": "small", "file_size": 1}, {"file_id": "photos/1.jpg", "file_size": 6}]}})
+                w.server.push_update({"message": {"message_id": 2, "from": {"id": 5, "first_name": "Ana"}, "chat": {"id": 5, "type": "private"}, "voice": {"file_id": "gone"}}})
+                w.server.push_private_message(5, "after them")
+                await w.until(lambda: len(w.messages()) == 3)
+                photo, voice, text = (one["data"] for one in w.messages())
+                self.assertEqual([one["type"] for one in photo["blocks"]], ["text", "image"])
+                self.assertEqual((photo["text"], base64.b64decode(photo["blocks"][1]["data"])), ("look", b"\xff\xd8jpeg"))
+                self.assertIn("voice.ogg was not got", voice["blocks"][0]["text"])
+                self.assertNotIn(w.server.token, json.dumps(voice))
+                self.assertEqual(text["text"], "after them")
 
         run(go())
 
-    def test_stranger_pairing_approve_and_revoke(self):
+    def test_a_token_that_is_refused_is_told_as_that(self):
         async def go():
-            async with World(dm="pairing") as w:
-                w.server.push_private_message(801, "who are you?", first_name="Stranger")
-                await w.until(lambda: any(e["type"] == "telegram.pairing_requested" for e in w.events))
-                req = next(e for e in w.events if e["type"] == "telegram.pairing_requested")["data"]
-                await w.until(lambda: any(s.get("chat_id") == 801 and req["code"] in s.get("text", "")
-                                          for s in w.server.sent))
-                w.server.push_private_message(801, "still waiting")
-                await asyncio.sleep(0.15)
-                self.assertEqual(w.messages(), [])
-
-                owner = await w.owner()
-                pair_out = await owner.act("telegram.pair", args={"code": req["code"]})
-                self.assertIs(pair_out.end, End.DONE)
-                self.assertEqual(pair_out.result["user"], "801")
-
-                w.server.push_private_message(801, "now paired")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertEqual(w.messages()[0]["data"]["chat"], "private:801")
-                self.assertFalse(w.messages()[0]["data"]["owner"])
-
-                unpair_out = await owner.act("telegram.unpair", args={"user": "801"})
-                self.assertIs(unpair_out.end, End.DONE)
-                w.server.push_private_message(801, "after revoke")
-                await asyncio.sleep(0.15)
-                self.assertEqual(len(w.messages()), 1)
-
-        run(go())
-
-    def test_dm_policies_allowlist_open_off(self):
-        async def go():
-            async with World(dm="allowlist", paired=["901"]) as w:
-                w.server.push_private_message(902, "stranger")
-                w.server.push_private_message(901, "allowed")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertEqual(w.messages()[0]["data"]["chat"], "private:901")
-
-            async with World(dm="open") as w:
-                w.server.push_private_message(903, "anyone")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertTrue(w.messages()[0]["data"]["addressed"])
-
-            async with World(dm="off", owner="900") as w:
-                w.server.push_private_message(904, "blocked")
-                w.server.push_private_message(900, "owner ok")
-                await w.until(lambda: len(w.messages()) == 1)
-                self.assertEqual(w.messages()[0]["data"]["chat"], "private:900")
+            async with World() as w:
+                w.server.get_me_mode, w.server.get_updates_mode = "unauthorized", "unauthorized"
+                await w.until(lambda: any(e["type"] == "telegram.online" and e["data"].get("login") is False for e in w.events))
 
         run(go())
 
@@ -511,21 +474,21 @@ class ChangeTests(unittest.TestCase):
                 w.server.push_my_chat_member(-5, title="Tea", status="left", before={"status": "kicked"})
                 w.server.push_my_chat_member(-6, title="Cake", status="left", before={"status": "restricted", "is_member": True})
                 w.server.push_private_message(1, "done")
-                await w.until(lambda: len(told()) == 3 and w.settings.pending)
+                await w.until(lambda: len(told()) == 3 and w.messages())
                 self.assertEqual([(one["chat"], one["member"]) for one in told()], [("group:-5", True), ("group:-5", False), ("group:-6", False)])
                 self.assertNotIn("-5", w.settings.known_groups)
 
         run(go())
 
-    def test_an_edited_message_is_told_of_the_chats_it_is_in(self):
+    def test_an_edited_message_is_told(self):
         async def go():
-            async with World(groups={"-5": "mention"}, paired=["901"]) as w:
+            async with World() as w:
                 def edit(chat, user, text):
                     kind = "private" if chat > 0 else "supergroup"
                     w.server.push_update({"edited_message": {"message_id": 7, "from": {"id": user, "first_name": "A"}, "text": text, "edit_date": 1,
                                                              "chat": {"id": chat, "type": kind, "title": "Tea"}}})
 
-                edit(902, 902, "a stranger"), edit(-6, 901, "a group it was not let into"), edit(-5, w.server.bot_id, "its own")
+                edit(-5, w.server.bot_id, "its own")
                 edit(901, 901, "at 5"), edit(-5, 77, "at 6")
                 await w.until(lambda: any(e["type"] == "telegram.changed" and e["data"]["text"] == "at 6" for e in w.channel.space.store.read()))
                 self.assertEqual([e["data"] for e in w.channel.space.store.read() if e["type"] == "telegram.changed"], [
@@ -538,29 +501,18 @@ class ChangeTests(unittest.TestCase):
 
 
 class GroupAndSendingTests(unittest.TestCase):
-    def test_groups_discovery_mention_reply_and_all_modes(self):
+    def test_groups_discovery_mention_and_reply(self):
         async def go():
             async with World() as w:
-                # Discovered via my_chat_member; not entered by default
                 w.server.push_my_chat_member(-100123, title="Dev Group", status="member")
-                w.server.push_group_message(-100456, 77, "unentered group", title="Other Group")
-                await w.until(lambda: "-100123" in w.settings.known_groups and "-100456" in w.settings.known_groups)
-                await asyncio.sleep(0.1)
-                self.assertEqual(w.messages(), [])
-
-                owner = await w.owner()
-                listed = (await owner.act("telegram.groups")).result["groups"]
-                self.assertEqual({g["group"]: g["entered"] for g in listed},
-                                 {"-100123": None, "-100456": None})
-
-                # Enter -100123 in mention mode
-                await owner.act("telegram.enter_group", args={"group": "-100123", "mode": "mention"})
+                await w.until(lambda: "-100123" in w.settings.known_groups)
+                self.assertEqual((await w.member.act("telegram.groups")).result["groups"], [{"group": "-100123", "name": "Dev Group"}])
                 w.server.push_group_message(-100123, 77, "random chatter", title="Dev Group")
                 await w.until(lambda: len(w.messages()) == 1)
                 self.assertFalse(w.messages()[0]["data"]["named"])
                 self.assertFalse(w.messages()[0]["data"]["addressed"])
 
-                # @bot mention wakes it
+                # @bot mention
                 mid_mention = w.server.push_group_message(-100123, 77, "please check",
                                                           title="Dev Group", mention_bot=True)
                 await w.until(lambda: len(w.messages()) == 2)
@@ -585,24 +537,11 @@ class GroupAndSendingTests(unittest.TestCase):
                 self.assertTrue(w.messages()[2]["data"]["named"])
                 self.assertTrue(w.messages()[2]["data"]["addressed"])
 
-                # Switch to mode=all -> non-mention is addressed=True
-                await owner.act("telegram.enter_group", args={"group": "-100123", "mode": "all"})
-                w.server.push_group_message(-100123, 79, "general update", title="Dev Group", use_caption=True)
-                await w.until(lambda: len(w.messages()) == 4)
-                self.assertFalse(w.messages()[3]["data"]["named"])
-                self.assertTrue(w.messages()[3]["data"]["addressed"])
-
-                # Leave group -> messages stop being recorded
-                await owner.act("telegram.leave_group", args={"group": "-100123"})
-                w.server.push_group_message(-100123, 79, "after leave", title="Dev Group", mention_bot=True)
-                await asyncio.sleep(0.15)
-                self.assertEqual(len(w.messages()), 4)
-
         run(go())
 
     def test_send_outcomes_and_refusals(self):
         async def go():
-            async with World(groups={"-100123": "mention"}) as w:
+            async with World() as w:
                 send = lambda: w.member.act("telegram.send", "group:-100123", {"text": "ping"})  # noqa: E731
                 self.assertIs((await send()).end, End.DONE)
 
@@ -615,11 +554,25 @@ class GroupAndSendingTests(unittest.TestCase):
                     out = await send()
                     self.assertEqual((out.end, out.reason.code), (End.UNKNOWN, "telegram.delivery_unknown"), mode)
 
-                unknown_chat = await w.member.act("telegram.send", "group:-100999", {"text": "ping"})
+                unknown_chat = await w.member.act("telegram.send", "-100999", {"text": "ping"})
                 self.assertEqual((unknown_chat.end, unknown_chat.reason.code), (End.REFUSED, "telegram.unknown_chat"))
 
-                unknown_msg = await w.member.act("telegram.reply", "msg:-100123:999999", {"text": "ping"})
+                unknown_msg = await w.member.act("telegram.reply", "999999", {"text": "ping"})
                 self.assertEqual((unknown_msg.end, unknown_msg.reason.code), (End.REFUSED, "telegram.unknown_message"))
+
+        run(go())
+
+    def test_a_message_that_is_not_recent_is_answered_and_files_are_sent(self):
+        async def go():
+            async with World() as w:
+                out = await w.member.act("telegram.reply", "msg:-100123:7", {"text": "look", "blocks": [
+                    {"type": "text", "text": "look"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw=="},
+                    {"type": "resource", "resource": {"uri": "notes.txt", "mimeType": "text/plain", "text": "tea"}}]})
+                self.assertIs(out.end, End.DONE, out)
+                self.assertEqual([one["method"] for one in w.server.sent], ["sendMessage", "sendPhoto", "sendDocument"])
+                self.assertEqual([one.get("reply_to_message_id") for one in w.server.sent], [7, None, None])
+                self.assertIn(b'filename="notes.txt"', w.server.sent[2]["raw"])
+                self.assertEqual(out.result["message"], f"msg:-100123:{w.server.sent[0]['message_id']}")
 
         run(go())
 
@@ -629,7 +582,7 @@ class GroupAndSendingTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 cfg = Path(tmp) / "tg.json"
-                cfg.write_text(json.dumps({"identity": "default", "dm": "pairing", "api_base": api_base}),
+                cfg.write_text(json.dumps({"identity": "default", "api_base": api_base}),
                                encoding="utf-8")
                 env = {
                     **os.environ,

@@ -15,6 +15,7 @@ from agent_space.space import Failed, Refused, Uncertain
 from .mime import compose, parse_message
 
 FETCH_BYTES = 256 * 1024
+WHOLE_BYTES = 30 * 1024 * 1024  # of a mail with attachments, which are a third longer in it
 BATCH = 20
 TIMEOUT = 30
 
@@ -52,12 +53,20 @@ def _uids(client, *criteria):
     return sorted({int(uid) for row in rows if row for uid in row.split()})
 
 
-def _fetch(client, folder, chat, validity, uid, *, me, body=False):
-    rows = _ok(client.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{FETCH_BYTES}>)"))
-    raw = next((item[1] for item in rows if isinstance(item, tuple)), None)
-    if raw is None:
-        raise Refused("email.missing", "Message unavailable. Search the folder again.")
-    message = parse_message(raw[:FETCH_BYTES], me)
+def _fetch(client, folder, chat, validity, uid, *, me, body=False, files=False):
+    def got(most):
+        rows = _ok(client.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{most}>)"))
+        raw = next((item[1] for item in rows if isinstance(item, tuple)), None)
+        if raw is None:
+            raise Refused("email.missing", "Message unavailable. Search the folder again.")
+        return raw[:most]
+
+    raw = got(FETCH_BYTES)
+    message = parse_message(raw, me)
+    if files and len(raw) == FETCH_BYTES and "files" in message:  # it was cut, and there is something attached
+        message = parse_message(got(WHOLE_BYTES), me)
+    if not files:
+        message.pop("files", None)
     if not body:
         message.pop("body")
     return {**message, "message": f"{chat}:{validity}:{uid}", "chat": chat, "folder": folder, "uid": uid}
@@ -93,6 +102,7 @@ class Mailbox:
                       for folder in self.folders}
         self._password = os.environ["EMAIL_PASSWORD"]
         self._tls = ssl.create_default_context()
+        self.problem, self.refused = None, False  # why the last session was none, and whether it was the login
 
     @contextmanager
     def _session(self, folder=None, *, writable=False):
@@ -101,7 +111,12 @@ class Mailbox:
         try:
             client = imaplib.IMAP4_SSL(self.imap_host, 993, ssl_context=self._tls, timeout=TIMEOUT)
             try:
-                _ok(client.login(_quote(self.username), self._password))
+                try:
+                    _ok(client.login(_quote(self.username), self._password))
+                except (imaplib.IMAP4.error, Failed):
+                    self.problem, self.refused = "the mail server refuses the user name or the password", True
+                    raise
+                self.problem, self.refused = None, False
                 if folder is not None:
                     _ok(client.select(_folder(folder), readonly=not writable))
                 yield client
@@ -110,7 +125,8 @@ class Mailbox:
                     client.logout()
         except (OSError, imaplib.IMAP4.error, ValueError):
             # Provider errors can contain credentials or message content.
-            raise Failed("email.imap", "IMAP failed. Check the account, TLS and folder settings.") from None
+            self.problem = self.problem or "IMAP failed. Check the account, TLS and folder settings."
+            raise Failed("email.imap", self.problem) from None
 
     def _resolve(self, chat):
         if chat not in self.chats:
@@ -130,7 +146,7 @@ class Mailbox:
             # A reversed range (n:*) includes the last UID even when it is below n.
             uids = _uids(client, "UID", f"{watermark + 1}:*")
             pending = [uid for uid in uids if uid > watermark][:BATCH]
-            messages = [_fetch(client, folder, chat, validity, uid, me=self.username) for uid in pending]
+            messages = [_fetch(client, folder, chat, validity, uid, me=self.username, files=True) for uid in pending]
             return [validity, pending[-1] if pending else watermark], messages
 
     def list_folders(self):

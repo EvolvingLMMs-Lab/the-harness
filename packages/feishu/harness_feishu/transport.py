@@ -16,7 +16,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from agent_space.space import Failed, Refused, Uncertain
-from harness.sdk import python_launch
+from harness.sdk import python_launch, space_media as media
 
 DOMAINS = {"feishu": "https://open.feishu.cn", "lark": "https://open.larksuite.com"}
 TOKEN_ERRORS = {99991661, 99991663, 99991664, 99991665, 99991668}
@@ -81,13 +81,15 @@ class FeishuAPI:
         self._expires = 0.0
         self._lock = asyncio.Lock()
 
-    async def _http(self, method, path, *, body=None, headers=None, query=None):
+    async def _http(self, method, path, *, body=None, headers=None, query=None, files=None):
         def fetch():
             url = DOMAINS[self.domain] + path
             if query:
                 url += "?" + urlencode(query)
-            request = Request(url, method=method, headers={"Content-Type": "application/json", **(headers or {})},
-                              data=json.dumps(body).encode("utf-8") if body is not None else None)
+            kind, data = "application/json", json.dumps(body).encode("utf-8") if body is not None else None
+            if files:
+                kind, data = media.multipart(body or {}, files)
+            request = Request(url, method=method, headers={"Content-Type": kind, **(headers or {})}, data=data)
             try:
                 response = urlopen(request, timeout=TIMEOUT)
             except HTTPError as error:
@@ -134,12 +136,12 @@ class FeishuAPI:
             self._expires = self._clock() + expires - min(60, expires * 0.1)
             return self._token
 
-    async def request(self, method, path, body=None, query=None):
+    async def request(self, method, path, body=None, query=None, files=None):
         for attempt in range(2):
             token = await self.token()
             try:
                 payload = await self._request_json(method, path, body=body,
-                                                   headers={"Authorization": f"Bearer {token}"}, query=query)
+                                                   headers={"Authorization": f"Bearer {token}"}, query=query, **({"files": files} if files else {}))
                 if not isinstance(payload, dict) or "code" not in payload:
                     raise ValueError("invalid API receipt")
             except (OSError, ValueError, HTTPException):
@@ -187,6 +189,23 @@ class FeishuAPI:
 
     async def send_text(self, chat, text, *, reply_to=None, in_thread=False):
         return await self._send_message(chat, "text", {"text": text}, reply_to=reply_to, in_thread=in_thread)
+
+    async def send_file(self, chat, file, *, reply_to=None, in_thread=False):
+        """Upload a file and send it: a picture as such, and everything else as a file."""
+        if file.mime_type in ("image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp"):
+            data = (await self.request("POST", "/open-apis/im/v1/images", {"image_type": "message"}, files={"image": file})).get("data") or {}
+            kind, content = "image", {"image_key": data.get("image_key")}
+        else:
+            data = (await self.request("POST", "/open-apis/im/v1/files", {"file_type": "stream", "file_name": file.name}, files={"file": file})).get("data") or {}
+            kind, content = "file", {"file_key": data.get("file_key")}
+        if not all(content.values()):
+            raise Failed("feishu.api_error", "the upload receipt has no key of the file")
+        return await self._send_message(chat, kind, content, reply_to=reply_to, in_thread=in_thread)
+
+    async def resource(self, message_id, key, what):
+        """What a file of a message holds."""
+        return await media.fetch(f"{DOMAINS[self.domain]}/open-apis/im/v1/messages/{quote(message_id, safe='')}/resources/{quote(key, safe='')}?type={what}",
+                                 {"Authorization": f"Bearer {await self.token()}"})
 
     async def send_card(self, chat, card, *, reply_to=None, in_thread=False):
         return await self._send_message(chat, "interactive", card, reply_to=reply_to, in_thread=in_thread)

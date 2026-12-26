@@ -176,56 +176,51 @@ class Ghost:
     @staticmethod
     def channel_kinds() -> list:
         """The kinds of channel the installed packages declare: [{kind, package, name: {en, zh},
-        about, fields: [{id, kind, label, help, default, choices}], steps, login, groups, owner,
-        pairing, messages}] (harness channels kinds). Empty when no package provides one: channels
+        about, fields: [{id, kind, label, help, default, choices}], login, groups,
+        admission, messages, things, programs}] (harness channels kinds). Empty when no package provides one: channels
         come from packages (harness install NAME)."""
         from harness_agent.places.channels import kinds
 
         return list(kinds()[0].values())
 
     def channels(self, account=None) -> list:
-        """Its chat channel accounts: [{account, kind, name, state: starting | waiting_login |
-        logged_in, online, values, entered, owner, paired, pending, login}] (harness channels
-        list). With `account`: that one, with its `groups` and what its login shows now."""
+        """Its connections: [{account, object: its path in the world, kind, title, state: connecting | connected |
+        not connected | disconnected | unavailable, reason, online, values, admission, people, groups, asking}] (harness channels
+        list). With `account`: that one, with its `known_groups` and what its login shows now."""
         return self._client().channels(account)
 
     def channel_add(self, kind, *, title=None, **values) -> dict:
         """Connect an account of the channel `kind` to this identity (harness channels add):
         `values` are the fields the kind declares (channel_kinds()). Then it logs in as its
-        declaration says (channels(account)[0]["login"]), then channel_groups and
-        channel_owner_code. {account, channels: [its row], ...}."""
+        declaration says (channels(account)[0]["login"]). {account, channels: [its row], ...}."""
         return self._client().channel("add", kind=kind, values=values, title=title)
 
     def channel_set(self, account, **values) -> dict:
         """Change an account's settings (the fields its kind declares); its space starts again."""
         return self._client().channel("set", account=account, values=values)
 
-    def channel_groups(self, account, groups, *, mode=None) -> dict:
-        """Let the account into these groups (none by default); `mode`: one the kind declares
-        (default: its first)."""
-        return self._client().channel("groups", account=account, groups=list(groups), mode=mode)
+    def channel_who(self, account, **ways) -> dict:
+        """Change how it is decided who comes in: `people` and `groups`, each "ask first", "only those listed" or
+        "everyone", `hears` {group: "all" | "addressed"}, `each` whether every message that is sent is asked about."""
+        return self._client().consent(account, "admission", **ways)
 
-    def channel_leave_group(self, account, group) -> dict:
-        return self._client().channel("leave_group", account=account, group=group)
-
-    def channel_owner_code(self, account) -> str:
-        """A one-time code the owner sends the account from their own account to be bound."""
-        return (self._client().channel("owner_code", account=account).get("result") or {}).get("code")
+    def channel_admit(self, account, request=None, *, people=(), groups=(), admitted=True) -> dict:
+        """Let in, or refuse, who asks to come in: a `request` of channels(account)[0]["asking"], or `people` and
+        `groups` by what they are called there (harness channels admit and refuse)."""
+        named = {"request": request} if request else {"people": [{"platform": account, "account": one} for one in people], "groups": list(groups)}
+        return self._client().consent(account, "admit", admitted=admitted, **named)
 
     def channel_test(self, account) -> dict:
-        """Whether a channel account works now: {account, ok, state, owner, groups}; raises
+        """Whether a channel account works now: {account, ok, state, groups}; raises
         with what is missing (harness channels test)."""
         return self._client().channel("test", account=account)["result"]
 
-    def channel_pair(self, account, code) -> dict:
-        """Approve a stranger's pairing request (harness channels pair approve)."""
-        return self._client().channel("pair", account=account, code=code)
-
-    def channel_unpair(self, account, user) -> dict:
-        return self._client().channel("unpair", account=account, user=user)
+    def channel_disconnect(self, account) -> dict:
+        """Disconnect an account; what was said there stays (harness channels disconnect)."""
+        return self._client().channel("disconnect", account=account)
 
     def channel_remove(self, account) -> dict:
-        """Disconnect a channel account (harness channels remove)."""
+        """Remove an account with everything in it, which cannot be undone (harness channels remove)."""
         return self._client().channel("remove", account=account)
 
     # Taking it with you, one to one with harness agent share, adopt, backup, restore,

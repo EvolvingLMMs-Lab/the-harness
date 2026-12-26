@@ -15,7 +15,10 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent.initial import CREATE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
-from harness_agent.app.consent import ALLOW, ALLOW_ONCE, ASK, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, WAITING
+from harness_agent.app.connected import RULES
+from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, WAITING, who_may
+from harness_agent.app.initial_state import lacks
+from harness_agent.app.installing import OPEN as OF_THE_APP
 from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
 from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.life_terminal import is_here
@@ -24,7 +27,7 @@ from harness_agent.world import EXTERNAL_EVENT, NoSuchObject, World, WorldError,
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
-SHOWN = ("number", "program", "arguments", "where", "by", "time")  # of a request that waits
+SHOWN = ("number", "program", "arguments", "where", "by", "time")  # of a request that waits, and `of`, the object whose program it is if that is another
 ANSWER = ("state", "answered_by", "answered")  # besides, of one that was answered
 FAILURES = 20  # what did not enter after the world was stopped: as many are shown
 BECAME = ("number", "state", "exit_code", "reason")  # of the command that was executed for one
@@ -53,16 +56,19 @@ class LifeConsent:
                 agent = world.resolve(f"/{AGENT}").id
                 for obj, open in self._deciding():
                     own, path = world.content(obj), world.path(obj)
-                    where = {"where": where_of(own)} if "requests" in own else {}
-                    objects.append({"object": path, "consenting": own.get(CONSENTING, []),
-                                    "programs": {name: _who(own["permissions"].get(name), agent) for name in open if name in own["programs"]}} | where)
+                    where = {"where": where_of(own)} if "commands" in own else {}
+                    if open is None:  # a connection, which has what was decided itself
+                        where, who = {"title": own["title"]}, {name: RULES.who(None, own, name) for name in RULES.open(own)}
+                    else:
+                        who = {name: who_may(own["permissions"].get(name), agent) for name in open if name in own["programs"]}
+                    objects.append({"object": path, "consenting": own.get(CONSENTING, []), "programs": who} | where)
                     commands = {one["number"]: one for one in own.get("commands", [])}
                     for one in own.get("requests", []):
-                        row = {"object": path} | {name: one[name] for name in SHOWN} | ({"options": one["options"]} if "options" in one else {})
+                        row = {"object": path} | {name: one[name] for name in SHOWN} | ({"of": one["object"]} if one.get("object") not in (None, path) else {}) | ({"options": one["options"]} if "options" in one else {})
                         if one["state"] == WAITING:
                             requests.append(row)
                             continue
-                        command = commands.get(one.get("result"))
+                        command = commands.get(one.get("result")) if "commands" in own else None
                         answered.append(row | {name: one.get(name) for name in ANSWER} | {
                             "command": command and {name: command.get(name) for name in BECAME}})
         return {"requests": sorted(requests, key=lambda one: one["time"]), "answered": sorted(answered, key=lambda one: one["answered"]),
@@ -97,9 +103,11 @@ class LifeConsent:
                 self._known = hashlib.sha256(json.dumps(shown | {"held": []}).encode()).hexdigest()[:16], shown["requests"]
             return self._known
 
-    def _deciding(self) -> Iterator[tuple[WorldObject, tuple[str, ...]]]:
-        """The components and the workspaces, each with the programs that participants decide on."""
+    def _deciding(self) -> Iterator[tuple[WorldObject, tuple[str, ...] | None]]:
+        """The App, its components, the workspaces and the connections, each with the programs that participants decide on; those of a connection are as it declares."""
         world = self._life.world
+        yield world.resolve(f"/{APP}"), OF_THE_APP
+        yield from ((world.resolve(f"/{APP}/{name}"), None) for name in self._life.connected.names())
         for component in COMPONENTS:
             obj = world.resolve(f"/{APP}/{component.name}")
             yield obj, component.open
@@ -150,14 +158,14 @@ class LifeConsent:
             return None
 
     def renew(self) -> None:
-        """A world that began with an earlier version gets what one has now, once: every component changes its own content for an external event that no
+        """A world that began with an earlier version gets what one has now, once: the App and every component change their own content for an external event that no
         participant brings about. The Terminal is the last, and of that event alone the Agent is told if it lacks a program, which it then gives itself.
         It is called before the Agent goes on with anything, so there is no time in which it can call what is no longer allowed. If one of the events
         does not enter, the world does not go on."""
         life = self._life
         world = life.world
-        lacking = [component.name for component in COMPONENTS
-                   if (ASK if component.name == TERMINAL else PERMIT) not in world.content(world.resolve(f"/{APP}/{component.name}"))["programs"]]
+        lacking = [] if not lacks(world.content(world.resolve(f"/{APP}")), None) else [APP]
+        lacking += [component.name for component in COMPONENTS if lacks(world.content(world.resolve(f"/{APP}/{component.name}")), component)]
         told = CREATE not in world.content(world.resolve(f"/{AGENT}"))["programs"]
         if told and TERMINAL not in lacking:
             lacking.append(TERMINAL)  # the process ended before the Agent had been told
@@ -179,12 +187,7 @@ class LifeConsent:
             raise RuntimeError(f"{name} did not get what it has in this version: {occurred.reason}")
 
 
-def _who(allowed: Any, agent: str) -> str:
-    allowed = allowed if isinstance(allowed, dict) else {}
-    return "anyone" if allowed.get("*") is True else "agent" if allowed.get(agent) is True else "nobody"
-
-
 def _who_there(allowed: Any) -> str:
     """The same of an object of another world, in which the Agent has another id: no participant lets an object of its storage call a program but the Agent."""
     allowed = allowed if isinstance(allowed, dict) else {}
-    return _who(allowed, next((id for id, may in allowed.items() if may is True and id.startswith(f"{AGENT_STORAGE}/")), ""))
+    return who_may(allowed, next((id for id, may in allowed.items() if may is True and id.startswith(f"{AGENT_STORAGE}/")), ""))

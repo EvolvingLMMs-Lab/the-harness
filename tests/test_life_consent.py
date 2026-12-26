@@ -125,7 +125,7 @@ class EntranceTests(AskFirstCase):
     def test_what_a_frontend_is_shown(self):
         self.requested("ls -l")
         shown = self.ask("consent")
-        self.assertEqual([one["object"] for one in shown["objects"]], [f"/App/{component.name}" for component in COMPONENTS])
+        self.assertEqual([one["object"] for one in shown["objects"]], ["/App", *(f"/App/{component.name}" for component in COMPONENTS)])
         terminal = next(one for one in shown["objects"] if one["object"] == T)
         self.assertEqual(terminal, {"object": T, "consenting": [on_host(USER)], "programs": {"execute": "nobody", "read": "anyone"},
                                     "where": {"here": True, "folder": None}})
@@ -538,7 +538,7 @@ class EarlierWorldTests(ConsentCase):
         return found
 
     def renewals(self):
-        return [one for one in self.records(self.ada, after=self.last) if one.path == "/App" and one.arguments["value"]["kind"] == RENEWED]
+        return [one for one in self.records(self.ada, after=self.last) if one.path == "/App" and one.arguments.get("value", {}).get("kind") == RENEWED]
 
     def test_it_gets_what_a_new_one_has_and_stays_as_it_is(self):
         self.ada = self.service.life("ada")
@@ -547,7 +547,7 @@ class EarlierWorldTests(ConsentCase):
         now, new = self.everything(), self.content(self.service.life("cy"), T)
         records = list(self.records(self.ada, after=self.last))
         self.assertEqual([one.arguments["value"]["component"] for one in self.renewals()],
-                         [component.name for component in COMPONENTS if component.name != "terminal"] + ["terminal"])
+                         ["App", *(component.name for component in COMPONENTS if component.name != "terminal"), "terminal"])
         self.assertEqual({one.cause.kind for one in self.renewals()}, {"external event"})
         self.assertEqual([one.number for one in records if (one.path, one.program) == ("/Agent", "tick")][:1],  # after all of them
                          [next(one.number for one in records if one.number > self.renewals()[-1].number and one.path == "/Agent")])
@@ -555,7 +555,7 @@ class EarlierWorldTests(ConsentCase):
             self.assertEqual(now[T][name], new[name], name)
         self.assertEqual((now[self.papers][CONSENTING], now[self.papers]["here"]), ([on_host(USER)], True))
         for path, own in self.before.items():
-            if path.startswith("/App/") and PERMIT in now[path].get("programs", {}):
+            if path.startswith("/App") and PERMIT in now[path].get("programs", {}):
                 kept = {name: value for name, value in own.items() if name not in ("programs", "permissions")}
                 self.assertEqual({name: now[path][name] for name in kept}, kept, path)
                 self.assertLessEqual(own["programs"].items(), now[path]["programs"].items())
@@ -586,7 +586,7 @@ class EarlierWorldTests(ConsentCase):
         self.settled(self.ada)
         self.restarted()
         self.settled(self.ada)
-        self.assertEqual(len(self.renewals()), len(COMPONENTS))  # once
+        self.assertEqual(len(self.renewals()), len(COMPONENTS) + 1)  # once, and the App itself
 
     def test_nothing_is_executed_between(self):
         """A node has a command executed for the very event that changes the Terminal: the Agent does that when all has what it has now."""

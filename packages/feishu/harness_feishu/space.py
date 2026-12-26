@@ -1,8 +1,10 @@
 """A Feishu/Lark bot as an Agent Space Protocol channel.
 
-The official SDK receives WebSocket events in a separate process; the space and its
-policy state stay on the host event loop. App secrets and tenant access tokens are
-never part of the account file.
+The official SDK receives WebSocket events in a separate process; the space stays on the
+host event loop. App secrets and tenant access tokens are never part of the account file.
+
+Every message of a person that reaches the bot is handed on, and to every chat it is asked to it sends: who
+comes in and who is written to is decided by the agent's App.
 """
 
 from __future__ import annotations
@@ -11,17 +13,17 @@ import argparse
 import asyncio
 import importlib.util
 import json
+import mimetypes
 import os
-import secrets
 import signal
 import sys
-import time
 from collections import deque
 from pathlib import Path
 from typing import Any
 
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.util import now
+from harness.sdk import space_media as media
 
 from .transport import (
     CARD_HEADER_TEMPLATES,
@@ -32,17 +34,12 @@ from .transport import (
     build_markdown_card,
 )
 
-PAIRING_SECONDS = 3600
-OWNER_CODE_SECONDS = 600
 RECENT = 30
 DEDUP_LIMIT = 4096
 STREAM_CARD_LIMIT = 100
 CARD_TEXT_MAX = 30000
-DM_POLICIES = ("pairing", "allowlist", "open", "off")
-GROUP_MODES = ("mention", "all")
 
-TEXT = {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4500}},
-        "required": ["text"], "additionalProperties": False}
+TEXT = media.message(4500)
 REACT = {"type": "object", "properties": {"emoji": {"type": "string", "minLength": 1, "maxLength": 64}},
          "required": ["emoji"], "additionalProperties": False}
 UNREACT = {"type": "object", "properties": {"reaction_id": {"type": "string", "minLength": 1, "maxLength": 128}},
@@ -78,8 +75,7 @@ VOCABULARY = {
     "namespaces": {"feishu": {"version": "0.1.0", "line": "A Feishu/Lark account: its groups and private chats (WebSocket)"}},
     "types": {
         "feishu.account": {"line": "The Feishu/Lark account the agent speaks as: its open ID, name and whether it is online."},
-        "feishu.chat": {"line": "A group the account was let into, or a private chat: `kind` group or private, `mode` "
-                            "mention or all for a group."},
+        "feishu.chat": {"line": "A group or a private chat in which the account got or sent a message: `kind` group or private."},
         "feishu.message": {"line": "A message in a chat: `from`, `name`, `text`, `addressed` (it names the account, or "
                                "is meant for it), `reply_to`."},
         "feishu.card": {"line": "A CardKit streaming card in a chat: `card_id`, `message_id`, `chat`, `element_id`, "
@@ -138,54 +134,30 @@ VOCABULARY = {
                                  "stale": "allow", "outcomes": ["done", "refused", "failed", "unknown"],
                                  "reasons": ["feishu.unknown_card", "feishu.stream_closed", "feishu.auth_failed",
                                              "feishu.api_error", "feishu.transport", "feishu.delivery_unknown"]},
-        "feishu.owner_code": {"line": "A one-time code that binds the owner's Feishu/Lark: the owner sends it to the account in "
-                                  "a private message within ten minutes.", "effect": "change",
-                          "default": {"end": "done"}, "stale": "allow"},
-        "feishu.pair": {"line": "Approve a stranger's pairing request by its code.",
-                    "params": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]},
-                    "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
-        "feishu.unpair": {"line": "Revoke a person's pairing.",
-                      "params": {"type": "object", "properties": {"user": {"type": "string"}}, "required": ["user"]},
-                      "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
-        "feishu.groups": {"line": "The groups the account is in, entered or not.", "effect": "read",
+        "feishu.groups": {"line": "The groups the account is in.", "effect": "read",
                       "default": {"end": "done"}, "stale": "allow"},
-        "feishu.enter_group": {"line": "Let the account into a group: mode mention (woken when named) or all.",
-                           "params": {"type": "object", "properties": {"group": {"type": "string"},
-                                                                     "mode": {"enum": list(GROUP_MODES)}},
-                                      "required": ["group"]},
-                           "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
-        "feishu.leave_group": {"line": "Take the account out of a group (it stays a member on Feishu/Lark).",
-                           "params": {"type": "object", "properties": {"group": {"type": "string"}},
-                                      "required": ["group"]},
-                           "effect": "change", "default": {"end": "refused"}, "stale": "allow"},
     },
     "events": {
         "feishu.message": {"line": "A message arrived in a chat the account is in (not its own).", "perceived": "all"},
         "feishu.sent": {"line": "The account sent a message.", "perceived": "all"},
-        "feishu.pairing_requested": {"line": "A stranger asked to talk to the account: `user`, `code`, `expires`.",
-                                 "perceived": "all"},
-        "feishu.paired": {"line": "A person was paired, or unpaired.", "perceived": "all"},
-        "feishu.owner_bound": {"line": "The owner's Feishu/Lark was bound.", "perceived": "all"},
         "feishu.online": {"line": "The account is online, or went offline (`online`).", "perceived": "all"},
         "feishu.connection_failed": {"line": "Connecting to Feishu/Lark failed; the error is preserved.",
                                      "perceived": "all"},
-        "feishu.notification_failed": {"line": "Sending an owner or pairing notification failed.",
+        "feishu.notification_failed": {"line": "Acknowledging a message failed.",
                                        "perceived": "all"},
     },
     "forms": {"text": {"media": "text/plain", "line": "The recent messages, one per line."}},
     "pages": {"feishu": {"line": "How to talk in Feishu/Lark",
-                     "text": "Reply to the message that named you with feishu.reply(message, text), in its chat. "
-                             "feishu.send(chat, text) starts a message in a chat; it counts as sending to someone and "
-                             "may need the owner's approval. Use feishu.react / feishu.unreact for emoji acknowledgements, "
+                     "text": "Reply to a message with feishu.reply(message, text), in its chat. "
+                             "feishu.send(chat, text) starts a message in a chat. Use feishu.react / feishu.unreact for emoji acknowledgements, "
                              "feishu.send_card / feishu.reply_card for Card JSON 2.0 messages, and "
                              "feishu.stream_start / feishu.stream_update / feishu.stream_finish for progressive CardKit "
                              "streaming updates. A message whose outcome is unknown may have arrived: "
                              "look at the chat before sending it again."}},
 }
 
-OWNER_VERBS = ["feishu.owner_code", "feishu.pair", "feishu.unpair", "feishu.groups", "feishu.enter_group", "feishu.leave_group"]
 MEMBER_VERBS = [
-    "feishu.reply",
+    "feishu.groups", "feishu.reply",
     "feishu.send",
     "feishu.react",
     "feishu.unreact",
@@ -202,12 +174,6 @@ CONFIG = {
     "identity": "The agent identity this account belongs to.",
     "app_id": "The Feishu/Lark application ID.",
     "domain": "feishu or lark (default feishu).",
-    "dm": "Stranger policy: pairing, allowlist, open or off (default pairing).",
-    "groups": "Allowed group chat IDs mapped to mention or all.",
-    "owner": "The bound owner's open ID, or null.",
-    "paired": "Open IDs allowed to send private messages.",
-    "pending": "Pairing codes mapped to user, name and expiry in Unix seconds.",
-    "owner_codes": "One-time owner binding codes mapped to Unix expiry seconds.",
     "ack_emoji": "Optional Feishu emoji type automatically reacted on addressed incoming messages (empty disables).",
 }
 
@@ -223,18 +189,8 @@ class Settings:
         self.identity = data.get("identity")
         self.app_id = data.get("app_id", "")
         self.domain = data.get("domain", "feishu")
-        self.dm = data.get("dm", "pairing")
         if self.domain not in DOMAINS:
             raise ValueError(f"domain is one of {DOMAINS}, not {self.domain!r}")
-        if self.dm not in DM_POLICIES:
-            raise ValueError(f"dm is one of {DM_POLICIES}, not {self.dm!r}")
-        self.groups = dict(data.get("groups") or {})
-        if any(not isinstance(k, str) or v not in GROUP_MODES for k, v in self.groups.items()):
-            raise ValueError("groups maps chat IDs to mention or all")
-        self.owner = data.get("owner")
-        self.paired = list(data.get("paired") or [])
-        self.pending = dict(data.get("pending") or {})
-        self.owner_codes = dict(data.get("owner_codes") or {})
         ack_emoji = data.get("ack_emoji", "")
         if ack_emoji is None:
             ack_emoji = ""
@@ -246,17 +202,10 @@ class Settings:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # An explicit allowlist prevents app_secret or tenant_access_token copied into
-        # an old configuration from being propagated by owner/group/pairing changes.
-        data = {key: getattr(self, key) for key in CONFIG}
+        data = media.merged(self.path, {key: getattr(self, key) for key in CONFIG})
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self.path)
-
-    def prune(self) -> None:
-        t = time.time()
-        self.pending = {c: p for c, p in self.pending.items() if p["expires"] > t}
-        self.owner_codes = {c: e for c, e in self.owner_codes.items() if e > t}
 
 
 def _dictionary(value: Any) -> dict:
@@ -323,8 +272,27 @@ def _text(message: dict, self_id: str | None) -> tuple[str | None, bool]:
     return replace("\n".join(lines)).strip(), mentioned
 
 
+def _files(message: dict) -> list[tuple[str, str, str, str]]:
+    """The files of a message: the key of each, what it is as Feishu asks for it, its name and its type."""
+    try:
+        content = json.loads(message["content"]) if isinstance(message.get("content"), str) else message.get("content")
+    except ValueError:
+        return []
+    content, kind = _dictionary(content), message.get("message_type")
+    if kind == "image" and content.get("image_key"):
+        return [(content["image_key"], "image", "image.jpg", "image/jpeg")]
+    if kind in ("file", "audio", "media") and content.get("file_key"):
+        name = str(content.get("file_name") or {"audio": "voice.opus", "media": "video.mp4"}.get(kind, "file"))
+        return [(content["file_key"], "file", name, {"audio": "audio/ogg", "media": "video/mp4"}.get(kind) or mimetypes.guess_type(name)[0] or "application/octet-stream")]
+    if kind == "post":
+        rows = content.get("content") or next((one.get("content") for one in content.values() if isinstance(one, dict) and "content" in one), None)
+        return [(node["image_key"], "image", "image.jpg", "image/jpeg") for row in rows or () if isinstance(row, list) for node in row
+                if isinstance(node, dict) and node.get("tag") == "img" and node.get("image_key")]
+    return []
+
+
 class FeishuSpace:
-    """Feishu account, policy gate and ASP verbs/events."""
+    """Feishu account and ASP verbs/events."""
 
     def __init__(self, app_id: str, *, app_secret: str, settings: Settings, domain: str = "feishu",
                  data: Path | None = None, owner_identity: str | None = None, api=None, events=None):
@@ -341,7 +309,9 @@ class FeishuSpace:
         self.order: deque[str] = deque(maxlen=RECENT * 10)
         self._seen_order: deque[str] = deque()
         self._seen: set[str] = set()
-        self._private: set[str] = set()
+        self._chat_names: dict[str, str] = {}
+        self._login_refused = False
+        self._coming = media.InOrder()
         self._group_names: dict[str, str] = {}
         self._cards: dict[str, dict[str, Any]] = {}
         self._card_locks: dict[str, asyncio.Lock] = {}
@@ -354,7 +324,7 @@ class FeishuSpace:
                 "state": "external", "lifetime": "lasting",
                 "participants": {
                     "roles": {
-                        "owner": {"line": "The account's owner, through the host: every verb.",
+                        "owner": {"line": "The host that has the account: every verb.",
                                   "verbs": ["*"], "consent": True},
                         "member": {"line": "The agent in the chats: reply, send, react, cards and streaming.",
                                    "verbs": MEMBER_VERBS},
@@ -365,8 +335,7 @@ class FeishuSpace:
                 "forms": ["text"],
             },
             vocabulary=VOCABULARY, store=store, keep_seconds=90 * 86400 if store else None,
-            hello={"inspector.profile": {"role": "member", "owner": "owner",
-                                           "forbidden": {"verb": "feishu.owner_code", "role": "member"}}},
+            hello={"inspector.profile": {"role": "member", "owner": "owner"}},
         )
         h = self.space.handlers
         h.observe, h.admit = self._observe, self._admit
@@ -375,43 +344,42 @@ class FeishuSpace:
                         "feishu.send_card": self._send_card, "feishu.reply_card": self._reply_card,
                         "feishu.stream_start": self._stream_start, "feishu.stream_update": self._stream_update,
                         "feishu.stream_finish": self._stream_finish,
-                        "feishu.owner_code": self._owner_code, "feishu.pair": self._pair,
-                        "feishu.unpair": self._unpair, "feishu.groups": self._groups,
-                        "feishu.enter_group": self._enter_group, "feishu.leave_group": self._leave_group})
+                        "feishu.groups": self._groups})
 
     def _admit(self, request):
         if request["role"] == "owner" and self.owner_identity and request.get("participant") != self.owner_identity:
             raise Refused("forbidden", "only the identity this account belongs to may take the owner role")
         return request["role"]
 
-    def _allowed(self, chat: str) -> bool:
-        kind, _, target = chat.partition(":")
-        if kind == "group":
-            return target in self.settings.groups
-        return kind == "private" and (target == self.settings.owner or target in self.settings.paired
-                                      or self.settings.dm == "open" and target in self._private)
-
     def _chats(self) -> list[dict]:
-        chats = [{"id": f"group:{g}", "type": "feishu.chat", "kind": "group", "group": g,
-                  "mode": m, "name": self._group_names.get(g, g), "sent": self.sent_count.get(f"group:{g}", 0)}
-                 for g, m in sorted(self.settings.groups.items())]
-        people = set(self.settings.paired) | self._private
-        if self.settings.owner:
-            people.add(self.settings.owner)
-        chats += [{"id": f"private:{u}", "type": "feishu.chat", "kind": "private", "user": u,
-                   "owner": u == self.settings.owner, "sent": self.sent_count.get(f"private:{u}", 0)}
-                  for u in sorted(people) if self._allowed(f"private:{u}")]
-        return chats
+        return [{"id": chat, "type": "feishu.chat", "kind": chat.partition(":")[0], "name": name, "sent": self.sent_count.get(chat, 0)}
+                for chat, name in sorted(self._chat_names.items())]
+
+    @staticmethod
+    def _chat(chat: str | None) -> str:
+        if (chat or "").partition(":")[0] not in ("group", "private") or not (chat or "").partition(":")[2]:
+            raise Refused("feishu.unknown_chat", f"{chat} is not a chat")
+        return chat
+
+    def _message(self, called: str | None) -> dict:
+        """What is known of a message; of one that is not recent only what it is called there."""
+        if (known := self.messages.get(called or "")) is not None:
+            return known
+        if not (called or "").startswith("msg:") or not called[4:]:
+            raise Refused("feishu.unknown_message", f"{called} is no message")
+        return {"message_id": called[4:], "chat": None}
 
     def _observe(self, ctx):
         account = {"id": "account", "type": "feishu.account", "user": self.self_id,
                    "nickname": self.nickname, "online": self.online, "confirmed": now()}
         if self.error:
             account["error"] = self.error
+        if self._login_refused:
+            account["login"] = False
         recent = [self.messages[m] for m in list(self.order)[-RECENT:]
-                  if m in self.messages and self._allowed(self.messages[m]["chat"])]
+                  if m in self.messages]
         cards = [{k: v for k, v in card.items() if k != "sequence"}
-                 for card in self._cards.values() if self._allowed(card["chat"])]
+                 for card in self._cards.values()]
         out = {"structure": {"things": [account, *self._chats(), *cards, *recent]}, "confirmed": account["confirmed"]}
         if "text" in ctx.forms:
             lines = [f"[{m['chat']}] {m['name']}: {m['text']}" for m in recent]
@@ -419,32 +387,41 @@ class FeishuSpace:
         return out
 
     async def _reply(self, ctx):
-        message = self.messages.get(ctx.object or "")
-        if message is None or not self._allowed(message["chat"]):
-            raise Refused("feishu.unknown_message", f"no message {ctx.object} in the chats it is in")
-        return await self._deliver(ctx, message["chat"], ctx.args["text"], reply_to=message["message_id"],
+        message = self._message(ctx.object)
+        return await self._deliver(ctx, message["chat"], reply_to=message["message_id"],
                                    in_thread=bool(message.get("thread_id")))
 
     async def _send(self, ctx):
-        chat = ctx.object or ""
-        if not self._allowed(chat):
-            raise Refused("feishu.unknown_chat", f"{chat} is not a chat the account is in")
-        return await self._deliver(ctx, chat, ctx.args["text"])
+        chat = self._chat(ctx.object)
+        return await self._deliver(ctx, chat)
 
-    async def _deliver(self, ctx, chat: str, text: str, *, reply_to=None, in_thread=False):
-        receipt = await self.api.send_text(chat, text, reply_to=reply_to, in_thread=in_thread)
-        mid = receipt["message_id"]
-        self.sent_ids.append(mid)
-        self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
+    async def _deliver(self, ctx, chat: str | None, *, reply_to=None, in_thread=False):
+        try:
+            given = media.parts(ctx.args)
+        except ValueError as error:
+            raise Refused("feishu.nothing", str(error)) from None
+
+        async def words(text, first):
+            answers = first or chat is None  # one that is only known by what it is called is answered with all of it
+            return await self.api.send_text(chat, text, reply_to=reply_to if answers else None, in_thread=in_thread and answers)
+
+        async def file(one, first):
+            answers = first or chat is None
+            return await self.api.send_file(chat, one, reply_to=reply_to if answers else None, in_thread=in_thread and answers)
+
+        receipts = await media.deliver(given, words, file)
+        ids = [receipt["message_id"] for receipt in receipts]
+        self.sent_ids.extend(ids)
+        if chat is not None:
+            self.sent_count[chat] = self.sent_count.get(chat, 0) + len(ids)
+            self._chat_names.setdefault(chat, chat.partition(":")[2])
         if reply_to:
             self._clear_ack(reply_to)
-        ctx.emit("feishu.sent", {"chat": chat, "message_id": mid, "text": text}, things=[chat])
-        return {"result": {"message_id": mid, "chat": chat}}
+        ctx.emit("feishu.sent", {"chat": chat, "message_id": ids[0], "text": ctx.args["text"]}, things=[chat] if chat else [])
+        return {"result": {"message": f"msg:{ids[0]}", "message_id": ids[0], "chat": chat}}
 
     async def _react(self, ctx):
-        message = self.messages.get(ctx.object or "")
-        if message is None or not self._allowed(message["chat"]):
-            raise Refused("feishu.unknown_message", f"no message {ctx.object} in the chats it is in")
+        message = self._message(ctx.object)
         emoji = ctx.args["emoji"].strip()
         if not emoji:
             raise Refused("feishu.invalid_emoji", "emoji must not be empty")
@@ -456,9 +433,7 @@ class FeishuSpace:
         return {"result": {"message_id": message["message_id"], "emoji": emoji, "reaction_id": reaction_id}}
 
     async def _unreact(self, ctx):
-        message = self.messages.get(ctx.object or "")
-        if message is None or not self._allowed(message["chat"]):
-            raise Refused("feishu.unknown_message", f"no message {ctx.object} in the chats it is in")
+        message = self._message(ctx.object)
         reaction_id = ctx.args["reaction_id"].strip()
         if not reaction_id:
             raise Refused("feishu.invalid_reaction", "reaction_id must not be empty")
@@ -489,24 +464,21 @@ class FeishuSpace:
         receipt = await self.api.send_card(chat, card, reply_to=reply_to, in_thread=in_thread)
         mid = receipt["message_id"]
         self.sent_ids.append(mid)
-        self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
+        if chat is not None:
+            self.sent_count[chat] = self.sent_count.get(chat, 0) + 1
         if reply_to:
             self._clear_ack(reply_to)
         ctx.emit("feishu.sent", {"chat": chat, "message_id": mid, "text": summary_text, "msg_type": "interactive"},
-                 things=[chat])
+                 things=[chat] if chat else [])
         return {"result": {"message_id": mid, "chat": chat}}
 
     async def _send_card(self, ctx):
-        chat = ctx.object or ""
-        if not self._allowed(chat):
-            raise Refused("feishu.unknown_chat", f"{chat} is not a chat the account is in")
+        chat = self._chat(ctx.object)
         card, summary_text = self._resolve_card(ctx.args)
         return await self._deliver_card(ctx, chat, card, summary_text)
 
     async def _reply_card(self, ctx):
-        message = self.messages.get(ctx.object or "")
-        if message is None or not self._allowed(message["chat"]):
-            raise Refused("feishu.unknown_message", f"no message {ctx.object} in the chats it is in")
+        message = self._message(ctx.object)
         card, summary_text = self._resolve_card(ctx.args)
         return await self._deliver_card(ctx, message["chat"], card, summary_text,
                                         reply_to=message["message_id"], in_thread=bool(message.get("thread_id")))
@@ -533,9 +505,7 @@ class FeishuSpace:
         return key
 
     async def _stream_start(self, ctx):
-        chat = ctx.object or ""
-        if not self._allowed(chat):
-            raise Refused("feishu.unknown_chat", f"{chat} is not a chat the account is in")
+        chat = self._chat(ctx.object)
         reply_mid = None
         in_thread = False
         reply_to = ctx.args.get("reply_to")
@@ -578,8 +548,8 @@ class FeishuSpace:
     async def _stream_update(self, ctx):
         card_key = ctx.object or ""
         state = self._cards.get(card_key)
-        if state is None or not self._allowed(state["chat"]):
-            raise Refused("feishu.unknown_card", f"no streaming card {card_key} in the chats it is in")
+        if state is None:
+            raise Refused("feishu.unknown_card", f"no streaming card {card_key}")
         async with self._card_locks[card_key]:
             if not state["streaming"]:
                 raise Refused("feishu.stream_closed", f"streaming card {card_key} is already finished")
@@ -591,8 +561,8 @@ class FeishuSpace:
     async def _stream_finish(self, ctx):
         card_key = ctx.object or ""
         state = self._cards.get(card_key)
-        if state is None or not self._allowed(state["chat"]):
-            raise Refused("feishu.unknown_card", f"no streaming card {card_key} in the chats it is in")
+        if state is None:
+            raise Refused("feishu.unknown_card", f"no streaming card {card_key}")
         async with self._card_locks[card_key]:
             if not state["streaming"]:
                 raise Refused("feishu.stream_closed", f"streaming card {card_key} is already finished")
@@ -628,60 +598,17 @@ class FeishuSpace:
             state["streaming"] = False
             return {"result": {"card": card_key, "card_id": state["card_id"], "sequence": seq, "streaming": False}}
 
-    def _owner_code(self, ctx):
-        code = f"{secrets.randbelow(10 ** 6):06d}"
-        self.settings.prune()
-        self.settings.owner_codes = {code: time.time() + OWNER_CODE_SECONDS}
-        self.settings.save()
-        return {"result": {"code": code, "expires": int(self.settings.owner_codes[code]),
-                           "how": "send this code to the bot in a private Feishu/Lark message"}}
-
-    def _pair(self, ctx):
-        self.settings.prune()
-        request = self.settings.pending.pop(ctx.args["code"].strip().upper(), None)
-        if request is None:
-            raise Refused("feishu.no_request", "no pairing request has that code (it may have expired)")
-        if request["user"] not in self.settings.paired:
-            self.settings.paired.append(request["user"])
-        self.settings.save()
-        ctx.emit("feishu.paired", {"user": request["user"], "paired": True}, things=[f"private:{request['user']}"])
-        return {"result": {"user": request["user"]}}
-
-    def _unpair(self, ctx):
-        user = ctx.args["user"]
-        if user not in self.settings.paired:
-            raise Refused("feishu.not_paired", f"{user} is not paired")
-        self.settings.paired.remove(user)
-        self.settings.save()
-        ctx.emit("feishu.paired", {"user": user, "paired": False})
-        return {"result": {"user": user}}
-
     async def _groups(self, ctx):
         groups = await self.api.groups()
         self._group_names.update({g["group"]: g["name"] for g in groups})
-        return {"result": {"groups": [{**g, "entered": self.settings.groups.get(g["group"])} for g in groups]}}
-
-    def _enter_group(self, ctx):
-        group, mode = ctx.args["group"], ctx.args.get("mode", "mention")
-        if mode not in GROUP_MODES:
-            raise Refused("feishu.group_mode", "group mode is mention or all")
-        self.settings.groups[group] = mode
-        self.settings.save()
-        return {"result": {"group": group, "mode": mode}}
-
-    def _leave_group(self, ctx):
-        group = ctx.args["group"]
-        if self.settings.groups.pop(group, None) is None:
-            raise Refused("feishu.not_entered", "the account is not in that group here")
-        self.settings.save()
-        return {"result": {"group": group}}
+        return {"result": {"groups": groups}}
 
     def _set_online(self, online: bool) -> None:
         if online:
             self.error = None
         if online != self.online:
             self.online = online
-            self.space.emit("feishu.online", {"online": online, "user": self.self_id},
+            self.space.emit("feishu.online", {"online": online, "user": self.self_id, **({"reason": self.error} if self.error else {})},
                             things=["account"], source="outside")
 
     def _on_event(self, envelope: dict) -> None:
@@ -699,7 +626,8 @@ class FeishuSpace:
         if message.get("chat_type") not in ("p2p", "group"):
             return
         text, mentioned = _text(message, self.self_id)
-        if text is None:
+        files = _files(message)
+        if text is None and not files:
             return
         keys = [f"message:{mid}"]
         eid = header.get("event_id")
@@ -715,56 +643,26 @@ class FeishuSpace:
         reply_to = message.get("parent_id")
         named = mentioned or bool(reply_to and reply_to in self.sent_ids)
         name = sender.get("name") if isinstance(sender.get("name"), str) else user
-        if message["chat_type"] == "group":
-            mode = self.settings.groups.get(group)
-            if mode is not None:
-                self._record(f"group:{group}", message, user, name, text, named, named or mode == "all")
-            return
-        self.settings.prune()
-        if text in self.settings.owner_codes:
-            self.settings.owner_codes.clear()
-            self.settings.owner = user
-            self.settings.pending = {c: p for c, p in self.settings.pending.items() if p["user"] != user}
-            self.settings.save()
-            self.space.emit("feishu.owner_bound", {"user": user}, things=["account"], source="outside")
-            self._spawn(self.api.send_text(f"private:{user}", "You are bound as the owner."))
-            return
-        if user == self.settings.owner or user in self.settings.paired or self.settings.dm == "open":
-            self._private.add(user)
-            self._record(f"private:{user}", message, user, name, text, named, True)
-            return
-        if self.settings.dm == "pairing":
-            code = next((c for c, p in self.settings.pending.items() if p["user"] == user), None)
-            if code is None:
-                code = secrets.token_hex(3).upper()
-                expires = int(time.time() + PAIRING_SECONDS)
-                self.settings.pending[code] = {"user": user, "name": name, "expires": expires}
-                self.settings.save()
-                self.space.emit("feishu.pairing_requested", {"user": user, "name": name, "code": code,
-                                                            "expires": expires}, source="outside")
-                self._spawn(self.api.send_text(f"private:{user}", f"Pairing code {code}: the owner approves it "
-                                               "within an hour; until then messages are not kept."))
-
-    def _record(self, chat, message, user, name, text, named, addressed) -> None:
-        mid = message["message_id"]
+        private = message["chat_type"] == "p2p"
+        chat, addressed = f"private:{user}" if private else f"group:{group}", named or private
+        self._chat_names[chat] = name if private else self._group_names.get(group, group)
         thing = {"id": f"msg:{mid}", "type": "feishu.message", "chat": chat, "message_id": mid,
-                 "from": f"feishu:{user}", "name": name, "text": text, "time": now()}
+                 "from": f"feishu:{user}", "name": name, "text": text or "", "time": now()}
         for key in ("parent_id", "root_id", "thread_id"):
             value = message.get(key)
             if isinstance(value, str) and value:
                 thing[key] = value
         if "parent_id" in thing:
             thing["reply_to"] = f"msg:{thing['parent_id']}"
-        if chat.startswith("group:"):
-            thing["group_name"] = self._group_names.get(chat[6:], chat[6:])
+        if not private:
+            thing["group_name"] = self._group_names.get(group, group)
         self.messages[thing["id"]] = thing
         self.order.append(thing["id"])
         while len(self.messages) > self.order.maxlen:
             self.messages.pop(next(iter(self.messages)))
-        self.space.emit("feishu.message", {**{k: v for k, v in thing.items() if k not in ("id", "type")},
-                                           "message": thing["id"], "named": named, "addressed": addressed,
-                                           "owner": user == self.settings.owner},
-                        things=[thing["id"], chat], source="outside")
+        self._coming.tell(lambda blocks: self.space.emit("feishu.message", {
+            **{k: v for k, v in thing.items() if k not in ("id", "type")}, **media.in_blocks(text, blocks), "message": thing["id"], "named": named, "addressed": addressed},
+            things=[thing["id"], chat], source="outside"), [media.Coming(called, kind, lambda key=key, what=what: self.api.resource(mid, key, what)) for key, what, called, kind in files])
         if addressed and self.settings.ack_emoji:
             self._ack_reactions[mid] = None
             while len(self._ack_reactions) > self.order.maxlen:
@@ -797,8 +695,6 @@ class FeishuSpace:
             try:
                 await coro
             except Exception as error:
-                # Preserve failed delivery evidence; a pairing/owner notification is
-                # never blindly retried after an uncertain send.
                 self.space.emit("feishu.notification_failed", {"error": str(error)}, source="outside")
 
         task = asyncio.get_running_loop().create_task(notify())
@@ -812,11 +708,16 @@ class FeishuSpace:
                 info = await self.api.bot_info()
                 self.self_id = info["open_id"]
                 self.nickname = info.get("app_name", "")
+                self._login_refused = False
                 await self.events.run(self._on_event, self._set_online)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 self.error = str(error)
+                # The app is not known, or its secret is another: that is no cut.
+                if (getattr(error, "data", None) or {}).get("code") in (10003, 10014, 10015, 99991400) and not self._login_refused:
+                    self._login_refused = True
+                    self.space.emit("feishu.online", {"online": False, "login": False, "reason": self.error}, things=["account"], source="outside")
                 print(f"Feishu/Lark connection failed: {self.error}", file=sys.stderr, flush=True)
                 self.space.emit("feishu.connection_failed", {"error": self.error}, source="outside")
             finally:
@@ -837,6 +738,7 @@ class FeishuSpace:
             task.cancel()
             await self.events.close()
             await asyncio.gather(task, return_exceptions=True)
+            self._coming.stop()
             for pending in list(self._background):
                 pending.cancel()
             await asyncio.gather(*self._background, return_exceptions=True)
@@ -846,13 +748,12 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="the-harness space feishu", description="A Feishu/Lark bot channel")
     parser.add_argument("--app-id", help="the Feishu/Lark application ID")
     parser.add_argument("--domain", choices=DOMAINS, help="feishu or lark")
-    parser.add_argument("--config", help="the account's non-secret settings and pairings (JSON)")
+    parser.add_argument("--config", help="the account's non-secret settings (JSON)")
     parser.add_argument("--data", help="a folder for the record (in memory without)")
     parser.add_argument("--listen", default="ws://127.0.0.1:0")
     parser.add_argument("--owner", help="the identity (ed25519:...) that may take the owner role")
-    parser.add_argument("--init", action="store_true", help="write --config with --identity and --dm and exit")
+    parser.add_argument("--init", action="store_true", help="write --config with --identity and exit")
     parser.add_argument("--identity", help="the identity this account belongs to (with --init)")
-    parser.add_argument("--dm", choices=DM_POLICIES, default="pairing", help="the private-chat policy (with --init)")
     parser.add_argument("--ack-emoji", help="optional Feishu emoji type for automatic ACK reactions on addressed messages")
     args = parser.parse_args(argv)
     try:
@@ -866,9 +767,9 @@ def main(argv=None) -> int:
     if args.init:
         if not args.config:
             parser.error("--init needs --config")
-        settings.identity, settings.dm = args.identity or settings.identity, args.dm
+        settings.identity = args.identity or settings.identity
         settings.save()
-        print(json.dumps({"config": args.config, "identity": settings.identity, "dm": settings.dm}))
+        print(json.dumps({"config": args.config, "identity": settings.identity}))
         return 0
     secret = os.environ.get("HARNESS_FEISHU_APP_SECRET", "")
     if not settings.app_id or not secret:

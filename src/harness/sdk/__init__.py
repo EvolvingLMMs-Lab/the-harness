@@ -40,9 +40,10 @@ version. Its names, by what they are for:
                    send_library
     Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations),
                    SpaceEnvironment (a space reached as an environment: connect, local, for_worker),
-                   outcome_message (an outcome as the space gave it)
+                   outcome_message (an outcome as the space gave it),
+                   space_media (the files of messages, for the space of an account on a platform)
     Connectors     connectors (mcp_servers, mcp_add, mcp_update, mcp_remove, mcp_enable, mcp_tools,
-                   mcp_test, mcp_from_json, mcp_name; agents,
+                   mcp_test, mcp_client, mcp_from_json, mcp_name; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;
@@ -237,6 +238,7 @@ _NAMES = {
     "onboarding": "harness.onboarding",
     # What the user connects: MCP servers and external agents (list, add, remove, test).
     "connectors": "harness.host.connectors",
+    "mcp_directory": "harness.host.mcp_directory",
     # The environments of this computer as tools of an agent that works on its own.
     "environment_tools": "harness.host.environment_tools",
     "RemoteConversation": "harness.host.client:RemoteConversation",
@@ -287,6 +289,7 @@ _NAMES = {
     # The spaces the enabled packages serve ({name: (package, declaration)}: spaces/<name>.toml).
     "served_spaces": "harness.space.serve:provided",
     "SpaceEnvironment": "harness.space.environment:SpaceEnvironment",
+    "space_media": "harness.space.media",
     "outcome_message": "harness.space.environment:outcome_message",
     # Evaluation (the eval package): experiments, suites, their command line and pages.
     "ResolvedAgent": "harness.config.agent:ResolvedAgent",
