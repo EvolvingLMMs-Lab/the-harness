@@ -44,14 +44,14 @@ class PagesTests(AgentCase):
         self.assertEqual(tree_of(shown)[0], ("/1", "Selector", None))
         self.assertEqual(tree_of(shown)[-1][1:], ("leaf", "wake"))
         first = self.ask("behavior_tree", identity="cy")
-        self.assertEqual(tree_of(first), [("/1", "Selector", None), ("/1/1", "leaf", "wake")])
-        self.assertEqual([one["item"] for one in first["nodes"][1]["condition"]], ["cause"])
+        self.assertEqual(tree_of(first), [("/1", "Selector", None), ("/1/2", "leaf", "nothing"), ("/1/1", "leaf", "wake")])
+        self.assertEqual([one["item"] for one in first["nodes"][2]["condition"]], ["cause"])
         self.assertEqual(self.everything(self.ada), still)
 
         # The thresholds are as they are now, not as they were written last.
         written = self.content(cy, "/Agent/behavior_tree/1/1")
         with mock.patch.object(cy.world, "_clock", lambda: written["computed_until"] + 60 * 86400.0):
-            later = self.ask("behavior_tree", identity="cy")["nodes"][1]["condition"][0]["threshold"]
+            later = self.ask("behavior_tree", identity="cy")["nodes"][2]["condition"][0]["threshold"]
         self.assertGreater(later, written["condition"][0]["threshold"])
         self.assertEqual(self.content(cy, "/Agent/behavior_tree/1/1"), written)
 

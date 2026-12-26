@@ -26,7 +26,7 @@ import harness_documents
 import test_world_agent_tick
 from harness.sdk import chat_model
 from harness_agent.world import blocks
-from harness_agent.agent import context
+from harness_agent.agent import Reply, context, situation
 from harness_agent.agent.context import came_of
 from harness_agent.app import create_initial_objects, exchanged, natives
 from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, REFUSE, WITHDRAW
@@ -567,7 +567,7 @@ class OwnToolTests(ExternalCase):
 
     def test_it_does_nothing_at_all(self):
         self.steps(then="silent")
-        self.assertEqual(self.grown(self.wake()), ("leaf", "nothing"))
+        self.assertEqual(self.grown(self.wake()), ("Sequence", None))  # a message is another one each time: that there was nothing to do for this one says nothing of the next
 
     def test_it_fails(self):
         self.steps(used("edit", "Edit", self.work / "a.txt", status="failed", content=[{"type": "content", "content": {"type": "text", "text": "no such text"}}]), then="silent")
@@ -1073,6 +1073,35 @@ class EndTests(ExternalCase):
         self.assertEqual(server.invoke(name, {"size": most})["text"], "x" * most)
         cut = server.invoke(name, {"size": most + 1})["text"]
         self.assertEqual((len(cut), cut.endswith(f"x\n[... output truncated: {most + 1} characters ...]")), (most, True))
+
+
+class FileTests(ExternalCase):
+    """The Agent is where the signals of the files in the work directory arrive."""
+
+    AT = FAR = "/"
+
+    def came_of(self, path):
+        return [one["what"] for tick in self.ticks() for one in situation.came(tick.result["situation"]) if one["object"] == path]
+
+    def test_what_an_external_agent_writes_by_tools_of_its_own_is_its_own(self):
+        """One is said with its path, the other is written by a command, of which nobody says what it wrote."""
+        self.steps({"write": ["a.txt", "a"]}, used("edit", "a.txt", "a.txt"), {"write": ["b.txt", "b"]}, used("execute", "echo b > b.txt", id="t2"), calls=[[call("/App/probe", "ok", n=1)]])
+        before = len(self.ended)
+        self.wake()
+        self.assertEqual((self.came_of("/a.txt"), self.came_of("/b.txt"), len(self.ended) - before), ([situation.OWN], [situation.OWN], 1))
+        self.assertNothingLeft()
+
+    def test_a_file_that_is_there_when_no_wake_goes_on(self):
+        self.stand_in.answer = lambda _given, _stopped: Reply(text="seen")
+        for name in ("c.txt", "d.txt"):
+            (self.work / name).write_text(name, encoding="utf-8")
+            self.w.begin()
+            self.settled()
+            self.assertEqual(self.came_of(f"/{name}"), [situation.ARRIVED])
+        first, second = self.ended[-2:]
+        [grown] = first.grown
+        self.assertEqual(self.content(f"{grown}/1/1")["condition"][0]["item"], {"what": situation.ARRIVED, "in": "/"})  # it is new, though no execution created it
+        self.assertEqual(second.node, f"{grown}/2")
 
 
 del WakeCase, ExternalCase

@@ -263,7 +263,7 @@ class WalkTests(AgentCase):
 
     def test_what_took_effect_before_a_failure_stays(self):
         self.add({"kind": "Sequence", "children": [leaf("ok", 1), leaf("fail", 2), leaf("ok", 3)]})
-        self.add(leaf("ok", 4), position=1)
+        self.add(leaf("ok", 4), position=2)
         tick = self.happen("a").result
         self.assertEqual(self.log(), [1, 4])
         self.assertEqual([one["result"] for one in tick["triggered"]], ["success", "failure", "success"])
@@ -482,14 +482,14 @@ class ExampleTests(AgentCase):
 class AddTests(AgentCase):
     def test_where_a_node_is_added(self):
         first = self.add(leaf("ok", 1))
-        self.assertEqual(self.add(leaf("ok", 2), position=0), FIRST + "/3")
+        self.assertEqual(self.add(leaf("ok", 2), position=0), FIRST + "/4")
         inner = self.add({"kind": "Parallel", "children": [leaf("ok", 3), {"kind": "Sequence", "children": [leaf("ok", 4)]}]})
         self.add(leaf("ok", 5), under=inner, position=1)
         self.assertEqual((first, self.content(FIRST)["children"], self.content(inner)["children"]),
-                         (FIRST + "/2", ["3", "2", "4", "1"], ["1", "3", "2"]))
+                         (FIRST + "/3", ["4", "2", "3", "5", "1"], ["1", "3", "2"]))
         read = self.do("/Agent/behavior_tree", "read")
-        self.assertEqual([one["node"].removeprefix(FIRST) for one in read], ["", "/3", "/2", "/4", "/4/1", "/4/3", "/4/2", "/4/2/1", "/1"])
-        self.assertEqual(read[1], {"node": FIRST + "/3"} | leaf("ok", 2))
+        self.assertEqual([one["node"].removeprefix(FIRST) for one in read], ["", "/4", "/2", "/3", "/5", "/5/1", "/5/3", "/5/2", "/5/2/1", "/1"])
+        self.assertEqual(read[1], {"node": FIRST + "/4"} | leaf("ok", 2))
         self.assertEqual(len(self.do("/Agent/behavior_tree", "read", node=inner)), 5)
 
     def test_what_is_no_node_is_refused(self):
@@ -505,7 +505,7 @@ class AddTests(AgentCase):
             leaf("ok", 1, judged("weather")), leaf("ok", 1, judged("signal received")), leaf("ok", 1, judged("clock", "/App")),
             leaf("ok", 1, judged("signal received", "browser")),
             leaf("ok", 1) | {"under": "/App"}, leaf("ok", 1) | {"under": FIRST + "/1"}, leaf("ok", 1) | {"position": 9},
-            leaf("ok", 1) | {"position": 1}, leaf("ok", 1, happens("a")) | {"action": wake, "position": 1},  # after the node that handles what no other does
+            leaf("ok", 1) | {"position": 2}, leaf("ok", 1, happens("a")) | {"action": wake, "position": 2},  # after the node that handles what no other does
             leaf("ok", 1, judged("signal that arrived", "/App") + [CAUSED[0] | {"item": {"what": "clock event", "cause": 1}}]),
             leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal that arrived", "object": "/App", "in": "/App"}}]),
             leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal received", "in": "/App"}}])]

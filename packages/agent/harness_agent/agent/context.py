@@ -23,7 +23,7 @@ What a node can write besides what the objects have is in the field `ticks`, by 
 App gave of the external event; the `participants` that what came is of; what `came`, of each thing what the App gave and what the object gave, which goes
 into the record of the trigger when the wake begins; the `records` that were written; and the calls that each of the `wakes` in progress had made
 (`AgentExecutions._calls`). Of what came by the same change there is the number of the tick that is the first for it, `since`; the strengths of the signals that were
-`received` by it; and the `rest` that this tick is not for. So that nothing is written twice into what one wake is given, whichever nodes write, there is also what was: what `caused` the tick; what was `read`, by the path of the object, with whether its instructions were in it and whether it is all that
+`received` by it, and which of these are of objects that were `created`; the numbers of the executions that had a context then, `during`; and the `rest` that this tick is not for. So that nothing is written twice into what one wake is given, whichever nodes write, there is also what was: what `caused` the tick; what was `read`, by the path of the object, with whether its instructions were in it and whether it is all that
 the object gives; the paths of the objects of which the `programs` were; and what was `said` of these. None of it is on the blackboard, so no condition judges it.
 
 What is written of what came is of each thing that came in the tick, or if a node names one (`write_came`) of that: what it is and what the App gave of it, what the

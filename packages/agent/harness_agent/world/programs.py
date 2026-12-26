@@ -532,7 +532,7 @@ class Own:
         when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
         event is waited for with a time and occurs once; the others are waited for until `cancel_wait`. A signal
         occurs for this object when it arrives at its current location (`arrivals`), and the value is
-        `{"object": {"id": id, "path": path}, "strength": what it is received with}`. What is received when the object begins to wait
+        `{"object": {"id": id, "path": path}, "strength": what it is received with}`, with `"created": True` if it arrives because the object was created. What is received when the object begins to wait
         has not arrived. `object` and `without` can also be given as an object is in such a value. The field `waits` of the content shows
         what the object waits for. Waiting twice for the same is waiting once.
 

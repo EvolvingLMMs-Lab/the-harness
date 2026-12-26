@@ -38,9 +38,18 @@ class GrowthCase(AgentCase):
         """The world has not been brought up to the present version."""
         with self.w._changing():
             self.w._change(self.agent, {name: value for name, value in self.w.content(self.agent).items() if name != initial.BROUGHT})
+            if "2" in self.names(FIRST) and self.is_of_own_doings(FIRST + "/2"):
+                own = self.content(FIRST)
+                self.w._change(self.w.resolve(FIRST), own | {"children": [name for name in own["children"] if name != "2"]})
+                self.w._remove(self.w.resolve(FIRST + "/2"))
+
+    def is_of_own_doings(self, path):
+        """Whether it is the node that a tree begins with for what a wake in progress brings about (test_world_agent_own_doings)."""
+        return [one["item"] for one in self.content(path)["condition"]] == [{"what": situation.OWN, "object": None}]
 
     def children(self):
-        return [f"{FIRST}/{name}" for name in self.content(FIRST)["children"]]
+        """All nodes of the Selector but that for what a wake in progress brings about."""
+        return [path for name in self.content(FIRST)["children"] if not self.is_of_own_doings(path := f"{FIRST}/{name}")]
 
     def grew(self, wake=None):
         """The one node that grew from a wake, the last one if none is given; None if none did."""
@@ -276,8 +285,11 @@ class FarTests(GrowthCase):
 class ConversationTests(GrowthCase):
     """The Agent is at the top level, where the signal of each new message arrives."""
 
-    def test_in_the_end_a_message_wakes_the_model_once(self):
+    def test_a_message_wakes_the_model_once(self):
+        """What it sends, and that it was sent while the wake goes on, does not wake it again (test_world_agent_own_doings)."""
         def answer(given, _stopped):
+            if calls_in(given):
+                self.w.event_occurred(EXTERNAL_EVENT, exchanged("chat", "sent", object=calls_in(given)[0]["result"]))
             asked = "external event chat/message" in cause_in(given) and not calls_in(given)
             return Reply([call("/App/chat", "send", participant=ADA, content={"text": "hello"})] if asked else [])
 
@@ -286,11 +298,9 @@ class ConversationTests(GrowthCase):
             self.stand_in.asked.clear()
             ended = len(self.ended)
             self.said(str(number))
-            self.w.event_occurred(EXTERNAL_EVENT, exchanged("chat", "sent", object=f"/App/chat/test:ada/{2 * number}"))
-            self.settled()
             self.world_clock.now += 3600
             counts.append((len(self.ended) - ended, len(self.stand_in.asked)))  # one request to act and one after it, for the answer
-        self.assertEqual(counts, [(3, 4)] + [(1, 2)] * 5)
+        self.assertEqual(counts, [(1, 2)] * 6)
         self.assertEqual([words(self.content(f"/App/chat/test:ada/{number}")["content"]) for number in (11, 12)], ["6", "hello"])
 
 
@@ -459,15 +469,16 @@ class DeterminationTests(TerminalCase):
     def test_it_is_done_for_a_node_that_calls_and_for_one_that_wakes_the_model(self):
         chat = {"kind": "call", "path": "/App/chat", "program": "read", "arguments": {"participant": ADA}}
         send = {"kind": "call", "path": "/App/chat", "program": "send", "arguments": {"participant": ADA, "content": {"text": "hi"}}}
-        for action, acts in ((send, {40: call("/App/probe", "ok", n=1)}), (chat, {40: call("/App/probe", "ok", n=1)}), (self.content(LAST)["action"], {60: call("/App/probe", "ok", n=1)})):
+        # That the model was due makes the threshold so much easier that a signal of 40 would be for the same node.
+        for action, weak, acts in ((send, 40, {40: call("/App/probe", "ok", n=1)}), (chat, 40, {40: call("/App/probe", "ok", n=1)}), (self.content(LAST)["action"], 20, {60: call("/App/probe", "ok", n=1)})):
             with self.subTest(action):
                 node, self.acts = self.of_terminal(50, action), acts
-                self.assertEqual((self.arrives(60)[0], self.arrives(40)), (node, (LAST, True)))
+                self.assertEqual((self.arrives(60)[0], self.arrives(weak)), (node, (LAST, True)))
                 count, moved = len(self.children()), len(self.determined())
-                self.assertTrue(40 < self.until_moved(node, 60)[-1] <= 50)  # to 50, and that the model was due makes it easier again
+                self.assertTrue(weak < self.until_moved(node, 60)[-1] <= (weak + 60) / 2)  # to the middle, and that the model was due makes it easier again
                 self.assertIn(node, self.determined()[moved:])
                 self.assertEqual(len(self.children()), count)
-                self.assertNotEqual(self.arrives(40)[0], node)
+                self.assertNotEqual(self.arrives(weak)[0], node)
                 self.assertNotIn(LAST, self.determined())
                 self.tearDownWorld()
 
@@ -483,10 +494,10 @@ class DeterminationTests(TerminalCase):
         """All is at one time here, so the clock does not keep it apart (`RestsForATimeTests`)."""
         self.acts[60] = self.ACT
         acting = self.of_terminal(50, self.content(LAST)["action"])
-        self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, True), (LAST, True)))
+        self.assertEqual((self.arrives(60), self.arrives(20)), ((acting, True), (LAST, True)))
         grown = self.grew()
         self.assertEqual(self.action(grown), "wake")
-        self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, True), (grown, True)))
+        self.assertEqual((self.arrives(60), self.arrives(20)), ((acting, True), (grown, True)))
 
     def test_what_was_cut_short_is_not_taken_as_doing_nothing(self):
         node = self.of_terminal(50, NOTHING)
@@ -621,7 +632,7 @@ class NothingToDoTests(NothingToDoCase):
                 self.tearDownWorld()
 
     def test_a_wake_without_a_call_is_enough_whatever_failed_before(self):
-        for kind in self.KINDS:
+        for kind in (43, "clock"):  # for an event it is not: the next one is another one (test_world_agent_own_doings)
             with self.subTest(kind):
                 self.stand_in.answer = mock.Mock(side_effect=OSError("no network"))
                 self.assertEqual(self.comes(kind)[0], LAST)
@@ -741,7 +752,7 @@ class RestsForATimeTests(NothingToDoCase):
             self.assertAlmostEqual(one, 1, delta=0.15)
 
     def test_a_wake_in_which_the_model_gave_nothing_is_enough(self):
-        for kind in self.KINDS:
+        for kind in (43, "clock"):
             with self.subTest(kind):
                 acted = self.begins(kind)
                 self.answers(kind, None)
@@ -1148,12 +1159,12 @@ class EarlierWorldTests(GrowthCase):
     AT = FAR = "/a"
 
     def setUp(self):
-        before = [one for one in behavior_tree.initial(lambda _name: 0.5)["children"][0]["action"]["before"] if one["program"] not in STEPS]
+        before = [one for one in behavior_tree.initial(lambda _name: 0.5)["children"][-1]["action"]["before"] if one["program"] not in STEPS]
         planted = behavior_tree.initial
 
         def earlier(*given):
             root = planted(*given)
-            root["children"][0]["action"]["before"] = before
+            root["children"][-1]["action"]["before"] = before
             return root
 
         with mock.patch.dict(initial._PROGRAMS), mock.patch.object(behavior_tree, "initial", earlier), mock.patch.object(behavior_tree, "with_every_step", lambda _before: None), \
@@ -1219,7 +1230,7 @@ class RecordTests(GrowthCase):
 
     def test_the_records_are_found_and_are_of_one_kind_with_what_the_model_records(self):
         self.happened("a")
-        node = self.grew()
+        node = self.add({"kind": "leaf", "condition": happens("a"), "action": NOTHING})
         self.happened("a")
         text = self.do("/Agent/memory", "create", text="Ada likes tea")
         found = self.do("/Agent/memory", "find", node=node)["records"]
@@ -1252,7 +1263,7 @@ class RecordTests(GrowthCase):
 
     def test_the_last_records_of_a_node_are_found_among_thousands(self):
         self.happened("a")
-        node = self.grew()
+        node = self.add({"kind": "leaf", "condition": happens("a"), "action": NOTHING})
         for _ in range(5):
             self.happened("a")
         obj, one = self.w.resolve("/Agent/memory"), self.content("/Agent/memory/1")

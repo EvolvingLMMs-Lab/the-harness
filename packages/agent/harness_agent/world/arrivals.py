@@ -48,6 +48,7 @@ class Arrival(NamedTuple):
     wait: dict[str, Any]
     emitted_by: WorldObject
     strength: float  # that it is received with
+    created: bool  # whether it arrives because the object was created, and not because something moved or a link leads elsewhere
 
 
 def written(wait: dict[str, Any]) -> str:
@@ -113,20 +114,20 @@ def arrivals(world: World, changes: Changes) -> list[Arrival]:
         return []
     around = Surroundings(world)
     before = Surroundings(world, {link: pointed for link, (_, pointed) in changes.linked.items()}) if changes.linked else None
-    return [Arrival(obj, wait, emitted_by, strength) for obj, wait in waiting
-            for (emitted_by, _), strength in _arrived(world, changes, around, before, obj, wait).items()]
+    return [Arrival(obj, wait, emitted_by, strength, created) for obj, wait in waiting
+            for (emitted_by, _), (strength, created) in _arrived(world, changes, around, before, obj, wait).items()]
 
 
 def _arrived(world: World, changes: Changes, around: Surroundings, before: Surroundings | None, obj: WorldObject,
-             wait: dict[str, Any]) -> dict[tuple[WorldObject, Location], float]:
-    """The objects whose signals have arrived for one wait, each with the location it arrived at."""
-    found: dict[tuple[WorldObject, Location], float] = {}
+             wait: dict[str, Any]) -> dict[tuple[WorldObject, Location], tuple[float, bool]]:
+    """The objects whose signals have arrived for one wait, each with the location it arrived at. Gives the strength, and whether it is because the object was created."""
+    found: dict[tuple[WorldObject, Location], tuple[float, bool]] = {}
     least, only, without = wait.get("strength"), wait.get("object"), wait.get("without")
     here = world.location(obj)
 
-    def arrives(emitted_by: WorldObject, location: Location, strength: float) -> None:
+    def arrives(emitted_by: WorldObject, location: Location, strength: float, created: bool = False) -> None:
         if enough(strength) and world._exists(emitted_by) and not (without and left_out(emitted_by)):
-            found.setdefault((emitted_by, location), strength)
+            found.setdefault((emitted_by, location), (strength, created))
 
     def left_out(emitted_by: Location) -> bool:
         while emitted_by is not None and emitted_by.id != without:
@@ -155,7 +156,7 @@ def _arrived(world: World, changes: Changes, around: Surroundings, before: Surro
     concerned = [] if only is None else [world._named(only)]
     for emitted_by in concerned or changes.created:
         if changes.created.get(emitted_by, 0) > began and world._exists(emitted_by):
-            arrives(emitted_by, here, around.received(emitted_by, here))
+            arrives(emitted_by, here, around.received(emitted_by, here), created=True)
     for emitted_by in concerned or changes.moved:
         number, left = changes.moved.get(emitted_by, (0, None))
         if number > began and world._exists(emitted_by):

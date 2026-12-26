@@ -3,7 +3,7 @@
 import { tt, when } from './i18n.js'
 
 const WHAT = {
-    'signal received': '收到的信号', 'signal that arrived': '到达的信号', 'strongest signal received': '最强的信号',
+    'signal received': '收到的信号', 'signal that arrived': '到达的信号', 'done in a wake that goes on': '进行中的唤醒做成的', 'strongest signal received': '最强的信号',
     'clock event': '时钟事件', clock: '时钟', 'time of day': '一天里的时刻', 'remaining quota': '剩余额度',
 }
 const EXTERNAL = 'external event '

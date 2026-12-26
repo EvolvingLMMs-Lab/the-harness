@@ -462,14 +462,12 @@ class FittingTests(ContentCase):
         self.assertEqual([one["type"] for one in self.ended[-1].calls[0]["content"]], ["resource_link", "text"])  # and it was so when it was written
 
     def test_a_content_that_is_no_call_is_something_it_gave(self):
-        for reply, wakes in ((Reply(other=True), True), (Reply(), False)):
+        for reply, said in ((Reply(other=True), True), (Reply(), False)):
             with self.subTest(reply):
                 self.stand_in.answer = lambda _given, _stopped, reply=reply: reply
-                self.message("hi", {"platform": "test", "account": str(wakes)})
+                self.message("hi", {"platform": "test", "account": str(said)})
                 self.settled()
-                self.assertEqual(self.ended[-1].said, wakes)
-                grown = [one for one in self.do("/Agent/behavior_tree", "read") if one["node"].startswith(tuple(self.ended[-1].grown or ["none"]))]
-                self.assertEqual("wake" in {one.get("action", {}).get("kind") for one in grown}, wakes)
+                self.assertEqual((self.ended[-1].said, self.content(self.ended[-1].record)["result"]["said"]), (said, said))
 
 
 class DocumentTests(ContentCase):

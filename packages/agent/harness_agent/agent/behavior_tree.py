@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterator
 from itertools import count
 from typing import Any
 
-from harness_agent.agent import nodes, thresholds
+from harness_agent.agent import nodes, situation, thresholds
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.tick import Node, Tree, reaches
 from harness_agent.app.component import NOBODY, having, native, only, takes
@@ -40,7 +40,7 @@ BY_PERMISSION = ("add", "change", "remove")
 
 _NODE = {
     "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever caused the '
-                 'tick, or {"what", "object"} with what "signal received", "signal that arrived", "external event <component>/<kind>", '
+                 'tick, or {"what", "object"} with what "signal received", "signal that arrived", "done in a wake that goes on", "external event <component>/<kind>", '
                  '"strongest signal received", "clock event", "clock", "time of day" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
                  'the path of the object that contains it, or {"any": [...]} for any of several of these; the direction is "not below" or "not '
                  'above"; the threshold is a number, from 0 to 100 but for the clock and for the time of day, which is the hours since midnight, from 0 to 24',
@@ -60,11 +60,20 @@ def content(agent: str) -> dict[str, Any]:
 
 
 def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
-    """The Selector at the beginning, with whole nodes as its children: one node, which wakes the model for whatever came and no other node handles, and
-    writes all there is to the context. `drawn` gives the number of the world for a name."""
+    """The Selector at the beginning, with whole nodes as its children: one that does nothing for what the Agent itself does in a wake in progress (`of_own_doings`), and one which wakes
+    the model for whatever came and no other node handles, and writes all there is to the context. `drawn` gives the number of the world for a name."""
     writes = with_every_step([_call("write_facts"), _call("write_cause")])
-    return {"kind": nodes.SELECTOR, "condition": [], "children": [
+    return {"kind": nodes.SELECTOR, "condition": [], "children": [of_own_doings(drawn),
         {"kind": nodes.LEAF, "condition": [_whatever_came(drawn(f"{NAME}/1/1"))], "action": {"kind": nodes.WAKE_MODEL, "before": writes}}]}
+
+
+def of_own_doings(drawn: Callable[[str], float]) -> dict[str, Any]:
+    """The node that does nothing for what a call of a wake in progress brought about (`situation.OWN`): the model has what the call returned there, and can go on with it.
+
+    CHOICE, REPLACEABLE: that a tree begins with it. It is a node as every other, and can be changed or removed."""
+    threshold = thresholds.initial(situation.OWN, thresholds.NOT_BELOW, drawn(f"{NAME}/1/2"))
+    return {"kind": nodes.LEAF, "condition": [{"item": {"what": situation.OWN, "object": None}, "direction": thresholds.NOT_BELOW, "threshold": threshold}],
+            "action": {"kind": nodes.NOTHING}}
 
 
 def writer_of(record: str, drawn: Callable[[str], float]) -> dict[str, Any]:
@@ -149,8 +158,8 @@ def _plant(me: Any, arguments: dict[str, Any]) -> None:
     if not me.components():
         first = initial(me.drawn)
         me.create(nodes.FIRST, nodes.content(first | {"children": []}, me.id(), me.id(".."), me.time()))
-        for number, child in enumerate(first["children"]):
-            _put_in(me, f"{me.path()}/{nodes.FIRST}", child, number)
+        for child in reversed(first["children"]):  # the last one is named first, as it was the only one in earlier versions
+            _put_in(me, f"{me.path()}/{nodes.FIRST}", child, 0)
     if record is not None:
         me.change(own | {"kind": nodes.PARALLEL, "condition": [], "children": [nodes.FIRST]})
         _put_in(me, me.path(), writer_of(record, me.drawn), 0)

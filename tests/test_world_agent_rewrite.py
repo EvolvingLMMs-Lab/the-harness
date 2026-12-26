@@ -268,11 +268,12 @@ class EvidenceTests(RewriteCase):
 
     def test_the_same_grows_again_when_it_was_removed(self):
         self.assertEqual(self.happened("a"), [LAST])
-        rests = self.grew()
-        self.assertEqual(self.action(rests), "nothing")
-        self.do(TREE, "remove", node=rests)
+        waking = self.grew()
+        self.assertEqual(self.action(waking), "wake")
+        self.do(TREE, "remove", node=waking)
         self.assertEqual(self.happened("a"), [LAST])
-        self.assertEqual((self.action(self.grew()), self.happened("a")), ("nothing", [self.grew()]))
+        again = self.grew()
+        self.assertEqual((self.action(again), self.happened("a")), ("wake", [again]))
 
 
 class RemoveTests(RewriteCase):
@@ -322,7 +323,8 @@ class RemoveTests(RewriteCase):
         rests, *_, last = self.children()
         self.assertNotIn(LAST, self.children())
         self.assertEqual((self.happened("a"), self.happened("b")), ([rests], [last]))
-        self.assertEqual((self.children()[-1], self.happened("b")), (last, [self.grew()]))
+        grown = self.grew()
+        self.assertEqual((self.children()[-1], self.happened("b")), (last, [grown]))
 
     def test_wakes_of_a_node_that_is_gone_or_rewritten_do_not_show_that_there_is_nothing_to_do(self):
         read = call("/App/chat", "read", participant={"platform": "test", "account": "ada"})
@@ -432,15 +434,15 @@ class ShapeTests(RewriteCase):
         self.on["a"] = [ACT]
         self.do(TREE, "change", node=FIRST, children=[self.wakes(happens("a")), {"node": FIRST}])
         first, inner = self.children()
-        self.assertEqual((self.content(inner)["kind"], len(self.parts(inner))), ("Selector", 1))
-        [last] = self.parts(inner)
+        self.assertEqual((self.content(inner)["kind"], len(self.parts(inner))), ("Selector", 2))  # with that for what a wake that goes on brings about
+        _, last = self.parts(inner)
         count = len(self.tree())
         for _ in range(2):
             self.assertEqual(self.happened("a"), [first])
         self.assertEqual((len(self.tree()), self.ended[-1].grown), (count, []))
         self.assertEqual(self.arrives(60)[0], last)
-        self.assertEqual(self.parts(inner), [self.grew(), last])
-        self.assertEqual((self.arrives(60)[0], self.children()), (self.parts(inner)[0], [first, inner]))
+        self.assertEqual(self.parts(inner)[1:], [self.grew(), last])
+        self.assertEqual((self.arrives(60)[0], self.children()), (self.parts(inner)[1], [first, inner]))
         self.assertEqual(self.add(nothing(happens("b"))).rpartition("/")[0], inner)
 
 

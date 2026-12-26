@@ -37,7 +37,7 @@ EARLIER_RECORDS = "earlier_records"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 1
+VERSION = 2
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -103,7 +103,10 @@ def _tick(me: Any, arguments: dict[str, Any]) -> int:
                 _gain(me, CREATE)
         event = next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None)
         received = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
-        me.change(context.of_tick(me.content(), number, event=event, since=number, received=received))
+        # By these it is found what of it a wake in progress brought about (`executions`). There is a context of each until it ends.
+        created = [one["value"]["object"]["path"] for one in events if one["event"] == SIGNAL and one["value"].get("created")]
+        during = sorted(map(int, me.content()[CONTEXTS]))
+        me.change(context.of_tick(me.content(), number, event=event, since=number, received=received, created=created, during=during))
     me.go_on([situation.of_event(one["event"], one["value"]) for one in events])
     return number
 
@@ -194,7 +197,8 @@ def _is_as_read(me: Any, arguments: dict[str, Any]) -> bool:
 def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     """The `condition` of a `node` is determined anew. Or it is of a world that began with an earlier version, and gets the calls `before` it wakes
     the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
-    writes the `record` it had at the beginning; or it is written up to which version all was `brought`. Gives whether it was done: not if the tree has changed meanwhile."""
+    writes the `record` it had at the beginning; or it is written up to which version all was `brought`, and the
+    node for what a wake in progress brought about comes first in the Selector at the path `under`. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return False
@@ -204,6 +208,7 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     own = me.content()
     if BROUGHT in arguments:
         me.change(own | {BROUGHT: arguments[BROUGHT]})
+        me.call(behavior_tree.NAME, "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
         return True
     new = set(context.PROGRAMS) - set(own["programs"])
     me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},

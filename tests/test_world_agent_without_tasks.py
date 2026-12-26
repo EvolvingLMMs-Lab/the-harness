@@ -60,12 +60,13 @@ class WithoutTasksTests(GrowthCase):
         self.settled()
         return [node for tick in self.ticks(before) for node in self.triggered(tick)]
 
-    def goes_there_by(self, habit):
-        """The Agent is a step away from the place, and so the signal of that arrives where it is: the node is triggered, and the Agent goes there and does the same."""
+    def goes_there_by(self, habit, first=False):
+        """The Agent is a step away from the place, and so the signal of that arrives where it is: the node is triggered, and the Agent goes there and does the same. When it leaves for the
+        `first` time what it made there arrives as something new: that it made it did not wake the model."""
         before, acted, threshold = self.last(), self.acted(), self.threshold(habit)
         self.do("/Agent", "move", step="..")
         triggered = self.triggered_since(before)
-        self.assertEqual((triggered[0], LAST in triggered, self.location()), (habit, False, self.place))
+        self.assertEqual((triggered[0], LAST in triggered, self.location()), (habit, first, self.place))
         self.assertGreater(self.acted(), acted)
         self.assertLess(self.threshold(habit), threshold)
 
@@ -86,7 +87,7 @@ class WithoutTasksTests(GrowthCase):
         self.assertEqual((self.location(), self.acted() > 0), (self.place, True))
         [habit] = [node for node in self.children() if node not in there and self.is_group(node) and {"what": "signal that arrived", "object": self.place} in [
             self.content(writer)["condition"][0]["item"] for writer in self.parts(f"{node}/1")]]
-        self.goes_there_by(habit)
+        self.goes_there_by(habit, first=True)
         grown = self.children()
         self.remove(*(f"/App/tasks/{number}" for number in self.names("/App/tasks")))
         self.assertEqual(self.names("/App/tasks"), [])
