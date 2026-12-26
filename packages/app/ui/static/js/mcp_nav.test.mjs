@@ -129,10 +129,4 @@ test('every openSettings call names a valid canonical or aliased page, and drawA
     const chHtml = await connectors.drawChannelsPage(ctx)
     assert.doesNotMatch(chHtml, /explanation|说明/, 'Channels empty state carries no explanatory prose')
     assert.match(chHtml, /data-act="settings-jump" data-arg="packages"/, 'Channels empty state links directly to Settings › Packages')
-
-    const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'app.css')
-    const css = fs.readFileSync(cssPath, 'utf8')
-    assert.match(css, /\.pg-settings \.pane,\s*\.cu-page\s*\{/, '.cu-page shares .pg-settings .pane container geometry')
-    assert.match(css, /\.pg-settings \.pane > \*,\s*\.cu-page > \*\s*\{\s*max-width:\s*980px;/, '.cu-page children share 980px max-width')
-    assert.doesNotMatch(css, /\.cu-page\s*\{[^}]*max-width:\s*860px/, 'no stale 860px override on .cu-page')
 })

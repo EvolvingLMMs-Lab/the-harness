@@ -20,7 +20,7 @@ for name in list(os.environ):
     if name.endswith(("_API_KEY", "_TOKEN")) or name.startswith("HARNESS_"):
         os.environ.pop(name)
 os.environ.update(HARNESS_HOME=str(FOLDER / "home"), HARNESS_DATA=str(FOLDER / "data"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path[:0] = [str(Path(__file__).resolve().parents[3] / folder) for folder in ("src", "tests")]
 
 import harness  # noqa: E402
 from harness.host.server import HostServer, TaskHost, mark_data  # noqa: E402
@@ -29,6 +29,7 @@ from harness.sdk import approval  # noqa: E402
 from harness.settings import Settings, change  # noqa: E402
 import harness_agent.places.chats as chats_module  # noqa: E402
 import harness_agent.runtime.life as life_module  # noqa: E402
+from world_entries import add  # noqa: E402
 
 
 def L(en, zh):
@@ -175,11 +176,11 @@ def story(life, repo):
     source.write_text(source.read_text(encoding="utf-8").replace("port=8080", "port=0"), encoding="utf-8")
 
     # It puts its own plans between its owner's.
-    kept, life.clock = life.clock, lambda: at(7)
+    kept, clock.now = clock.now, at(7)
     for title, start, by in ((L("Team sync", "周会"), 16, "owner"), (L("Go through open issues", "整理没处理的 issue"), 17, "agent"),
                              (L("Dinner with Mia", "和小米吃饭"), 19, "owner"), (L("Learn to handle flaky CI", "学会处理偶发的 CI 失败"), 20, "agent")):
-        life.calendar.add(title, at(start), until=at(start + 1), by=by, chat="plans")
-    life.clock = kept
+        add(life, title, at(start), until=at(start + 1), by=by)
+    clock.now = kept
 
     # A failure it has no reaction to would call the model. It learns, tests itself, and grows one.
     clock.now = at(20)

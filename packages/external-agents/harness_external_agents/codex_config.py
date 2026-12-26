@@ -14,9 +14,13 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-
 _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 _LOCAL_CODEX_VERSION_CACHE: dict[tuple[str, int, int], tuple[str | None, tuple | None]] = {}
+
+
+# Of the options that Codex gives for a permission two have the kind `reject_once`. With `decline`, "continue without running it", it goes on. With this one, "tell Codex
+# what to do differently", the turn ends. Which of them it gives is for Codex to say, and it can be this one alone (codex-acp, src/permissions/options.ts).
+ENDS_THE_TURN = "cancel"
 
 
 def is_codex_agent(agent: str | None) -> bool:
@@ -61,17 +65,12 @@ def _bundled_codex_version(argv: list[str] | tuple[str, ...] | None) -> tuple[st
             continue
         cur = Path(text).parent
         for _ in range(6):
-            cand = cur / "node_modules" / "@openai" / "codex" / "package.json"
-            ver, parsed = _read_codex_pkg_version(cand)
+            inside = cur if cur.name == "node_modules" else cur / "node_modules"
+            ver, parsed = _read_codex_pkg_version(inside / "@openai" / "codex" / "package.json")
             if parsed is not None:
                 return ver, parsed
-            if cur.name == "node_modules":
-                ver, parsed = _read_codex_pkg_version(cur / "@openai" / "codex" / "package.json")
-                if parsed is not None:
-                    return ver, parsed
-                break
             parent = cur.parent
-            if parent == cur:
+            if inside is cur or parent == cur:
                 break
             cur = parent
     return None, None

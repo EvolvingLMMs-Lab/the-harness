@@ -182,12 +182,27 @@ class TestExternalAgentProcessTree(unittest.TestCase):
 
             with (
                 mock.patch("harness_external_agents.agents.os.name", "posix"),
-                mock.patch("harness_external_agents.agents.hidden_window_kwargs", return_value={}),
                 mock.patch("harness_external_agents.agents.subprocess.Popen", side_effect=fake_popen),
             ):
                 agent._run()
 
             self.assertTrue(captured_kwargs.get("start_new_session"), "POSIX ExternalAgent must isolate process group")
+
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_the_keys_and_the_name_of_the_host_stay_here(self):
+        from harness_external_agents.agents import INHERITED, ClaudeCode, Codex
+
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {name: "x" for name in INHERITED} | {"KEPT_FOR_IT": "y"}):
+            for kind in (ClaudeCode, Codex):
+                agent = kind("task", Path(folder) / kind.kind, budget={"seconds": 5})
+                given = agent.environment()
+                self.assertEqual(({name.upper() for name in given} & INHERITED, given["KEPT_FOR_IT"]), (set(), "y"))
+                if kind is ClaudeCode:
+                    agent._gate.shutdown()
+                    agent._gate.server_close()
+                agent.trace.close() if hasattr(agent.trace, "close") else None
 
 
 if __name__ == "__main__":

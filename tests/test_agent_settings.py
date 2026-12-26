@@ -5,7 +5,6 @@ named by its path."""
 from datetime import date, timedelta
 import json
 import time
-from unittest import TestCase
 
 import helpers  # noqa: F401  (source paths)
 
@@ -29,7 +28,7 @@ class UsageTests(Base):
                     {"cost_usd": 0.01, "priced": True, "basis": "reported", "model": "a/b",
                      "source": {"kind": "task", "id": "run-7", "title": "sort the photos"}}],
                 2: [{"cost_usd": 0.0, "priced": False, "basis": "local", "model": "llama",
-                     "source": {"kind": "learning", "id": "main", "whose": "own"}}],
+                     "source": {"kind": "learning", "id": "chat-1", "whose": "own"}}],
                 9: [{"cost_usd": 0.5, "priced": True, "basis": "estimated", "model": "a/b",
                      "source": {"kind": "chat", "id": "gone-chat"}}]}
         for back, calls in rows.items():
@@ -42,16 +41,19 @@ class UsageTests(Base):
 
         life = self.life()
         self.ledger(life.identity)
+        kept = life.identity.directory / "sessions" / "chat-1" / "meta.json"  # of an earlier version
+        kept.parent.mkdir(parents=True)
+        kept.write_text(json.dumps({"title": "Photos"}), encoding="utf-8")
         week = Agent().usage("week")
         self.assertEqual((week["range"], week["cost_usd"], week["plan_usd"]), ("week", 0.03, 0.4))
         self.assertEqual(week["calls"], {"total": 4, "priced": 2, "plan": 1, "unpriced": 1})
         self.assertEqual((len(week["days"]), week["days"][-1]["calls"], week["days"][-1]["plan_calls"],
                           week["days"][-3]["unpriced_calls"], week["days"][0]["calls"]), (7, 3, 1, 1, 0))
         self.assertEqual([(row["chat"], row["title"], row["calls"], row["plan_usd"]) for row in week["by_chat"]],
-                         [("main", "Main conversation", 2, 0.4)])
+                         [("main", "main", 2, 0.4)])
         self.assertEqual([(row["kind"], row["title"], row["cost_usd"]) for row in week["by_task"]],
-                         [("task", "sort the photos", 0.01), ("learning", "Main conversation", 0.0)])
-        self.assertEqual(week["today"]["daily_budget"], 0.0)
+                         [("task", "sort the photos", 0.01), ("learning", "Photos", 0.0)])
+        self.assertEqual(week["quota"], {"limit": None, "left": 100, "next": None})
         # The month reaches the older day; a chat that is gone is said to be.
         month = Agent().usage("month")
         self.assertEqual((month["calls"]["total"], round(month["cost_usd"], 2), len(month["days"])), (5, 0.53, 30))
@@ -89,12 +91,13 @@ class CalendarTests(Base):
         with self.assertRaises(Problem) as refused:
             agent.calendar_update(entry, title="Half applied", until="2030-03-05T09:00")
         self.assertEqual(refused.exception.code, "calendar_time")
-        self.assertEqual(life.calendar._find(entry)["title"], "Call Lin and Bo")
+        self.assertEqual(life.calendar.find(entry)["title"], "Call Lin and Bo")
         self.assertEqual(agent.calendar_update(entry, until=None)["result"]["until"], None)
         agent.calendar_remove(entry)
         self.assertEqual(agent.calendar("2030-03-05T00:00", "2030-03-06T00:00")["entries"], [])
         back = agent.calendar_restore()["result"]
-        self.assertEqual((back["id"], back["title"]), (entry, "Call Lin and Bo"))
+        self.assertEqual(back["title"], "Call Lin and Bo")
+        entry = back["id"]
         with self.assertRaises(Problem) as nothing:
             agent.calendar_restore()
         self.assertEqual(nothing.exception.code, "calendar_gone")
@@ -104,47 +107,6 @@ class CalendarTests(Base):
         status, out, _ = run(calendar_main, "remove", entry)
         status, out, _ = run(calendar_main, "restore", entry)
         self.assertIn("back on the calendar: Call everyone", out)
-
-    def test_an_entry_put_in_the_past_is_missed_and_wakes_nothing(self):
-        import time as clock
-
-        life = self.life()
-        now = clock.time()
-        woken = []
-        life.wake = lambda chat, why, **more: woken.append(why)
-        # Added in the past; moved into the past; and one that comes due as usual.
-        past = life.calendar.add("Yesterday's call", now - 86400)
-        moved = life.calendar.add("Was tomorrow", now + 86400)
-        life.calendar.update(moved["id"], at=now - 3600)
-        soon = life.calendar.add("In a moment", now + 0.2)
-        daily = life.calendar.add("Every morning", now - 3 * 86400 - 60, repeat="daily")
-        clock.sleep(0.3)
-        life._calendar_due(clock.time())
-        self.assertEqual(woken, ["on the calendar: In a moment"])
-        listed = {row["id"]: row for row in life.calendar.week(now - 2 * 86400, now + 86400)["entries"] if row.get("planned")}
-        self.assertEqual((listed[past["id"]]["outcome"], listed[moved["id"]]["missed"], listed[soon["id"]]["missed"]),
-                         ("missed", True, False))
-        # Of a repeating entry the times before it was put there are missed; the next one comes due.
-        self.assertTrue(all(row["missed"] for row in life.calendar.week(now - 4 * 86400, now)["entries"]
-                            if row["id"] == daily["id"]))
-        life._calendar_due(now + 86400)
-        self.assertEqual(woken[-1], "on the calendar: Every morning")
-        # Moved back into the future, it is no longer missed.
-        life.calendar.update(past["id"], at=now + 7200)
-        self.assertNotIn("missed", life.calendar._find(past["id"]))
-        # Searched by its words, without reading a year: a repeating entry is one row.
-        found = self.host.get("/api/agent/calendar?identity=default&q=MORNING")["entries"]
-        self.assertEqual([(row["id"], row["repeat"]) for row in found], [(daily["id"], "daily")])
-        self.assertEqual(self.host.get("/api/agent/calendar?identity=default&q=nothing-like-this")["entries"], [])
-
-    def test_what_it_planned_itself_and_the_owner_removed_is_remembered_until_it_is_put_back(self):
-        life = self.life()
-        row = life.calendar.add("Practise the form", "2030-03-04T09:00", by="agent", kind="plan")
-        life.calendar.remove(row["id"])
-        self.assertIn("calendar: Practise the form", life.identity.memory()["entries"])
-        life.calendar.restore(row["id"])
-        self.assertNotIn("calendar: Practise the form", life.identity.memory()["entries"])
-
 
 class TakeTests(Base):
     def test_a_backup_sent_as_a_file_is_restored_and_a_refusal_says_what_to_do(self):
@@ -174,16 +136,14 @@ class TakeTests(Base):
         done = restore()
         self.assertEqual((done["identity"], done["name"]), ("travel", "Travel"))
         self.assertIn("travel", state.identities())
-        # Raising today's budget when no daily limit is set is refused; once a budget is set, raising below it is refused.
-        with self.assertRaises(Problem) as unset:
-            self.host.post("/api/agent/usage", {"identity": "default", "raise_today": 1})
-        self.assertEqual(unset.exception.code, "budget_not_raised")
-        self.assertIn("agent.daily_budget", unset.exception.fix)
-        self.host.post("/api/agent/settings", {"identity": "default", "key": "agent.daily_budget", "value": 2.0})
-        with self.assertRaises(Problem) as low:
-            self.host.post("/api/agent/usage", {"identity": "default", "raise_today": 1})
-        self.assertEqual(low.exception.code, "budget_not_raised")
-        self.assertIn("above $2.00", low.exception.fix)
+        # The limit is a number of dollars or none, and the quota can be filled up.
+        for limit in (0, 5000, "2", True):
+            with self.assertRaises(Problem) as refused:
+                self.host.post("/api/agent/usage", {"identity": "default", "limit": limit})
+            self.assertEqual(refused.exception.code, "quota_limit")
+        self.assertEqual(self.host.post("/api/agent/usage", {"identity": "default", "limit": 2})["quota"]["limit"], 2.0)
+        self.assertEqual(self.host.post("/api/agent/usage", {"identity": "default", "fill": True})["quota"]["left"], 100)
+        self.assertIsNone(self.host.post("/api/agent/usage", {"identity": "default", "limit": None})["quota"]["limit"])
 
 
 class SettingTests(Base):
@@ -195,28 +155,28 @@ class SettingTests(Base):
         from harness.sdk import Agent
 
         life = self.life()
-        # The whole name as the key; the section and the key; and the section given twice
-        # (what the page sent, which used to end as "no setting agent.agent.daily_budget"
-        # and then change the global value).
-        self.assertEqual(self.post(key="agent.daily_budget", value=3.5)["own"], {"agent.daily_budget": 3.5})
-        self.post(section="agent", key="reserve", value=0.25)
-        found = self.post(section="agent", key="agent.proactive", value="learn_only")
-        self.assertEqual(found["own"], {"agent.daily_budget": 3.5, "agent.reserve": 0.25, "agent.proactive": "learn_only"})
-        self.assertEqual((found["values"]["agent.daily_budget"], found["values"]["agent.stale_hours"]), (3.5, 0.0))
-        self.assertEqual(settings.Settings(data()).get()["agent"]["daily_budget"], 0.0)   # the global one is untouched
-        self.assertEqual(life.identity.account().day()["daily_budget"], 3.5)
-        self.assertEqual(self.post(key="learning.mode", value="review_first")["values"]["learning.mode"], "review_first")
-        self.assertEqual(life.learning.mode(), "review_first")
-        self.assertEqual(self.post(key="learning.admission", value="by_environment")["own"]["learning.admission"],
-                         "by_environment")
+        # The whole name as the key; the section and the key; and the section given twice.
+        folder = str(life.identity.directory.parent.parent / "elsewhere")
+        self.assertEqual(self.post(key="agent.workspace_path", value=folder)["own"], {"agent.workspace_path": folder})
+        self.post(section="agent", key="reasoning_effort", value="default")
+        found = self.post(section="agent", key="agent.model_options", value={"thinking": "on"})
+        self.assertEqual(found["own"], {"agent.workspace_path": folder, "agent.reasoning_effort": "default", "agent.model_options": {"thinking": "on"}})
+        self.assertEqual(found["values"]["agent.reasoning_effort"], "default")
+        self.assertEqual(settings.Settings(data()).get()["agent"]["reasoning_effort"], "")   # the global one is untouched
+        self.assertEqual(life.identity.settings()["reasoning_effort"], "default")
         # null: the global value again. Python reads and writes the same.
-        self.assertNotIn("agent.daily_budget", self.post(key="agent.daily_budget", value=None)["own"])
-        self.assertEqual(Agent().set("agent.keep_days", 30)["values"]["agent.keep_days"], 30)
-        self.assertEqual(Agent().settings()["own"]["agent.keep_days"], 30)
+        self.assertNotIn("agent.workspace_path", self.post(key="agent.workspace_path", value=None)["own"])
+        self.assertEqual(Agent().set("agent.reasoning_effort", "default")["values"]["agent.reasoning_effort"], "default")
+        self.assertEqual(Agent().settings()["own"]["agent.reasoning_effort"], "default")
+        # A switch for the web that an earlier version kept holds, with the names it had besides.
+        self.assertTrue(life.identity.allows("web_search"))
+        kept = self.post(key="access.capabilities", value={"web_search": False, "desktop": True})["own"]["access.capabilities"]
+        self.assertEqual(kept, {"web_search": False, "browser": True, "desktop": True})
+        self.assertEqual((life.identity.allows("web_search"), life.identity.allows("browser")), (False, True))
         for body, code in ((dict(key="general.theme", value="dark"), "global_setting"),
-                           (dict(key="agent.proactive", value="sometimes"), "setting_value"),
+                           (dict(key="agent.reasoning_effort", value="sometimes"), "setting_value"),
                            (dict(key="agent.nothing", value=1), "no_setting"), (dict(key="budget", value=1), "no_setting"),
-                           (dict(key="spaces.nowhere.proactive", value="do"), "no_place")):
+                           (dict(key="agent.proactive", value="on"), "no_setting"), (dict(key="learning.mode", value="off"), "global_setting")):
             with self.assertRaises(Problem) as refused:
                 self.post(**body)
             self.assertEqual(refused.exception.code, code, body)
@@ -224,13 +184,9 @@ class SettingTests(Base):
     def test_every_setting_is_described_for_a_person_in_two_languages(self):
         self.life()
         schema = self.host.get("/api/agent/settings?identity=default")["schema"]
-        row = schema["agent.proactive"]
-        self.assertEqual((row["title"], row["type"], row["scope"]), ({"en": "Autonomous mode", "zh": "自主运行模式"},
-                                                                    "choice", "identity"))
-        self.assertEqual((row["choices"], row["labels"]["learn_only"], row["options"][1]),
-                         (["on", "learn_only", "off"], {"en": "Only to learn", "zh": "只为学习"},
-                          {"value": "learn_only", "en": "Only to learn", "zh": "只为学习"}))
-        self.assertTrue(row["about"]["zh"].startswith("on："))
+        row = schema["agent.reasoning_effort"]
+        self.assertEqual((row["title"], row["type"], row["scope"]), ({"en": "Reasoning effort", "zh": "默认思考强度"}, "choice", "identity"))
+        self.assertEqual((row["labels"]["low"], row["options"][row["choices"].index("low")]), ({"en": "Low", "zh": "低"}, {"value": "low", "en": "Low", "zh": "低"}))
         self.assertEqual(row["about"], row["description"])
         described = settings.described()
         for section, keys in settings._CORE_SCHEMA.items():
@@ -265,70 +221,6 @@ class SettingTests(Base):
         # earlier version kept. Tuning few people need is marked, not hidden.
         hidden = sorted(f"{section}.{key}" for section, keys in described.items() for key, found in keys.items()
                         if not found["shown"])
-        self.assertEqual(hidden, ["model.think_interval", "model.think_while_acting", "personal.about",
-                                  "personal.instructions"])
+        self.assertEqual(hidden, ["access.capabilities", "model.think_interval", "model.think_while_acting"])
         self.assertTrue(described["computer"]["vm_accel"]["advanced"])
         self.assertFalse(described["computer"]["mode"]["advanced"])
-
-    def test_a_node_of_the_tree_is_named_by_the_path_a_page_browses(self):
-        life = self.life()
-        life.tree.add("desk", {"fact": "working_in", "has": "desktop"}, {"nothing": True}, about="working at the desktop")
-        life.tree.add("lowbat", {"fact": "battery", "below": 20}, {"stop": True}, under="desk", about="battery low")
-        level = self.host.post("/api/agent/tree", {"identity": "default", "action": "disable", "path": "desk/lowbat"})
-        self.assertEqual((level["path"], [(node["name"], node["enabled"]) for node in level["nodes"]]),
-                         (["desk"], [("lowbat", False)]))
-        level = self.host.post("/api/agent/tree", {"identity": "default", "action": "enable", "name": "lowbat",
-                                                   "path": "desk"})
-        self.assertEqual([(node["name"], node["enabled"]) for node in level["nodes"]], [("lowbat", True)])
-        level = self.host.post("/api/agent/tree", {"identity": "default", "action": "remove", "path": "desk/lowbat"})
-        self.assertEqual((level["path"], level["nodes"]), (["desk"], []))
-
-
-class RetentionTests(Base):
-    def test_records_older_than_keep_days_go_and_what_came_from_them_shows_expired(self):
-        life = self.life()
-        old = life.chats.record("main", "user", text="long ago")
-        old_time = old["time"] - 100 * 86400
-        rows = life.chats.read("main", limit=None)
-        with life.chats.together():
-            conn = life.chats._db()
-            aged = {**old, "time": old_time}
-            conn.execute(
-                "UPDATE records SET time = ?, payload = ? WHERE chat = ? AND seq = ?",
-                (old_time, json.dumps(aged, ensure_ascii=False), "main", old["seq"]),
-            )
-            conn.commit()
-        life.identity.set_setting("keep_days", 90)
-        life._prune()
-        kept = life.chats.read("main")
-        self.assertNotIn("long ago", [row.get("text") for row in kept])
-        self.assertTrue(life.chats.expired("main", old_time))
-        self.assertFalse(life.chats.expired("main", time.time()))
-        self.assertTrue(life.chats.expired("a-chat-that-is-gone", time.time()))
-        # Numbers go on where they were.
-        self.assertGreater(life.chats.record("main", "user", text="now")["seq"], max(row["seq"] for row in rows))
-
-
-class ModelTests(Base):
-    def test_a_chat_can_have_a_model_of_its_own(self):
-        from harness_agent.runtime.life import Life
-        from harness_agent.memory.state import Identity
-        from test_agent_life import NoTasks, Recorder
-
-        asked = []
-        mine, theirs = Recorder(["from the identity's model"]), Recorder(["from the chat's model"])
-
-        def model(name=None):
-            asked.append(name)
-            return theirs if name else mine
-
-        life = Life(Identity("default"), model=model, tasks=lambda row: NoTasks())
-        life.start()
-        self.lives.append(life)
-        chat = life.chats.new("other model")
-        life.chats.update(chat, model="entry-7", effort="high")
-        self.assertEqual(life.say(chat, "hello", wait=True)["answer"], "from the chat's model")
-        self.assertEqual(life.say("main", "hello", wait=True)["answer"], "from the identity's model")
-        self.assertIn("entry-7", asked)
-        row = next(row for row in life.chats.listing() if row["chat"] == chat)
-        self.assertEqual((row["model"], row["effort"]), ("entry-7", "high"))

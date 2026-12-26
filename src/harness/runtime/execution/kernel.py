@@ -44,6 +44,7 @@ import time
 import traceback
 from types import SimpleNamespace
 
+from harness.interpreter import python_launch
 from harness.paths import PACKAGE, ROOT, import_roots, package_roots
 from harness.core import spans
 from harness.runtime.execution import control
@@ -333,11 +334,9 @@ class Kernel:
                                                 **hidden_window_kwargs(), **session_kwargs)
                 self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
         else:
-            self.process = subprocess.Popen(
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
-                cwd=cwd, env=env, bufsize=0, **hidden_window_kwargs(), **session_kwargs,
-            )
-            self._tree = ProcessTree(self.process, own_process_group=os.name != "nt")
+            command, env = python_launch(command, env)
+            self.process, self._tree = ProcessTree.start(
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log, cwd=cwd, env=env, bufsize=0)
             # Startup data can exceed Windows' command-line limit as the library grows.
             try:
                 self._send(options)
@@ -722,6 +721,13 @@ def _serve(bootstrap: str, options: dict, *, forward_workspace_requests: bool = 
     sys.stdout = UnitOutput(io.TextIOWrapper(os.fdopen(1, "wb", buffering=0), encoding="utf-8", errors="replace",
                                              write_through=True))
     sys.stderr = UnitOutput(sys.stderr)
+
+    # The kernel itself is spawned with CREATE_NO_WINDOW on Windows (no attached
+    # console), so model-written subprocess calls would otherwise flash a visible
+    # conhost window for every command unless CREATE_NO_WINDOW is defaulted here.
+    from harness.core.procs import install_hidden_window_popen
+
+    install_hidden_window_popen()
 
     writing = threading.Lock()
 

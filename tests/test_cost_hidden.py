@@ -2,14 +2,18 @@
 OpenRouter reports what a call cost, so a total read $0 on every other provider. Records keep
 cost_usd. The one place with dollars is an agent identity's spending (spending.py), which
 counts calls without a price apart instead of as $0."""
+import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 from unittest.mock import Mock
 
 import helpers  # noqa: F401  (source paths)
 from harness import settings, transcript
 from harness.host.sessions import spent
 from test_tui_recovery import chat as bare_chat
+from harness_agent.world.model import Model
+from quota_helper import use
 
 REPLY = {"event": "model_reply", "call": 0, "text": "Done.", "seconds": 2.0,
          "usage": {"input_tokens": 120, "output_tokens": 30, "cost_usd": 0.0342, "finish_reason": "stop"}}
@@ -51,24 +55,29 @@ class CostHiddenTests(unittest.TestCase):
             line = "".join(text for _, text in chat._status())
         self.assertIn("工作 (work) · today $0.46 · 1 unpriced calls", line)
 
-    def test_usage_command_shows_and_raises_today(self):
+    def test_usage_command_shows_spending_and_changes_the_quota(self):
         import tempfile
         from harness.spending import Account
         with tempfile.TemporaryDirectory() as folder:
             account = Account(folder)
-            account.set_limits(1.0, 500)
             account.charge(SimpleNamespace(model="m"), {"cost_usd": 1.25}, {"kind": "task", "id": "r1", "title": "fix CI"})
             chat = self.chat()
             chat.identity = {"id": "work", "name": "work", "account": folder}
             printed = []
             chat._print = lambda *lines: printed.extend(str(line) for line in lines)
-            chat.do_usage("")
-            self.assertIn("$1.25 of $1.00", printed[0])
-            self.assertTrue(any("Limit reached" in line for line in printed))
-            self.assertTrue(any("fix CI" in line for line in printed))
-            chat.do_usage("raise 3")
-            self.assertIn("$1.25 of $3.00 (raised for today)", printed[-2] if "task" in printed[-1] else printed[-1])
-            self.assertIsNone(account.refusal())
+            model = Model(folder, clock=time.time)
+            with mock.patch("harness.extensions.first", return_value=lambda _id: model):
+                chat.do_usage("")
+                self.assertIn("$1.25", printed[0])
+                self.assertTrue(any("fix CI" in line for line in printed))
+                self.assertEqual(printed[-2:], ["24-hour limit: No limit", "Left: 100%"])
+                chat.do_usage("limit 3")
+                self.assertEqual(printed[-2:], ["24-hour limit: $3", "Left: 100%"])
+                use(model, 0.5)
+                chat.do_usage("fill")
+                self.assertEqual(printed[-2:], ["24-hour limit: $3", "Left: 100%"])
+                chat.do_usage("limit none")
+                self.assertEqual(printed[-2:], ["24-hour limit: No limit", "Left: 100%"])
             chat.identity = None
             notes = []
             chat.note = lambda text, style="dim": notes.append(text)

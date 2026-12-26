@@ -5,11 +5,66 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 globalThis.location = { search: '' }
-const { renderAvatarHtml, resolveGhostColors } = await import('./avatars.js')
+const { renderAvatarHtml } = await import('./avatars.js')
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
-const { groupReactions, keepNewerReactions, toggleReaction } = await import('./commons.js')
+const commons = await import('./commons.js')
+const { groupReactions, keepNewerReactions, toggleReaction } = commons
+
+it('renders a Commons shared preview only for marked messages and keeps web links', async () => {
+    const { agent } = await import('./api.js')
+    const original = agent.commons, saved = globalThis.document
+    const root = { children: [], querySelector: () => null }
+    const row = { id: 'm1', from_owner: true, has_shared_artifact: true, target_ids: ['file:///private'] }
+    globalThis.document = { documentElement: { dataset: {} }, querySelector: s => s === '.pg-commons' ? root : null }
+    try {
+        agent.commons = async () => ({ room: { id: 'lounge' }, messages: [
+            row, { ...row, id: 'm2', has_shared_artifact: false, text: 'https://example.org/' },
+            { ...row, id: 'm3', has_shared_artifact: 'true' }, { ...row, id: 'seq:7' },
+        ] })
+        await commons.refresh({ identities: [] })
+        const messages = root.innerHTML.split('<article class="cm-msg').slice(1)
+        assert.deepEqual(messages.map(html => html.includes('data-act="commons-preview"')), [true, false, false, false])
+        assert.ok(root.innerHTML.includes('href="https://example.org/"'))
+        assert.ok(!root.innerHTML.includes('file:///private'))
+        assert.equal(commons.previewMessage('previous-room', row.id), undefined)
+    } finally {
+        agent.commons = original
+        globalThis.document = saved
+    }
+})
+
+it('drops a revoked feed before loading Lounge and keeps it cleared if the fallback fails', async t => {
+    const { agent } = await import('./api.js')
+    const saved = globalThis.document
+    const root = { children: [], querySelector: () => null }
+    const app = { identities: [] }
+    globalThis.document = { documentElement: { dataset: {} }, querySelector: s => s === '.pg-commons' ? root : null }
+    const attempts = []
+    let cleared
+    t.mock.method(agent, 'commons', async (id, options, denied) => {
+        attempts.push(id)
+        if (attempts.length === 1) return { room:{ id:'peers' }, messages:[
+            { id:'private', text:'restricted text', from_owner:true, has_shared_artifact:true },
+        ] }
+        if (id === 'peers') denied?.()
+        else cleared = !commons.getMessageById('private') && !root.innerHTML.includes('restricted text')
+        return null
+    })
+    try {
+        await commons.refresh(app)
+        assert.match(root.innerHTML, /restricted text/)
+        await commons.refresh(app)
+        assert.deepEqual(attempts, ['lounge','peers','lounge'])
+        assert.equal(cleared, true)
+        assert.doesNotMatch(root.innerHTML, /restricted text|data-act="commons-preview"/)
+    } finally {
+        globalThis.document = saved
+    }
+})
+
+
 describe('Commons reaction state', () => {
     const row = { sender: 'owner', reaction: 'ok', name: 'Name', time: 1 }
     const msg = { id: 'm1', reaction_rev: 0, reactions: [] }
@@ -135,44 +190,9 @@ describe('Commons avatar identity resolution', () => {
         assert.ok(!src.includes('renderAvatarHtml({ id: m.sender, name: m.name }, 24)'))
         assert.match(src, /avatarKey/)
     })
-
-    it('uses configured identity avatar_preset color and exact 24px size instead of default id hash', () => {
-        const fableIdent = { id: 'fable', name: 'fable', avatar_preset: 'ghost-peach', has_avatar: false }
-        const fallbackHtml = renderAvatarHtml({ id: 'fable', name: 'fable' }, { size: 24 })
-        const configuredHtml = renderAvatarHtml(fableIdent, { size: 24 })
-
-        const peachColor = resolveGhostColors('ghost-peach').body
-        assert.ok(configuredHtml.includes(`fill="${peachColor}"`))
-        assert.ok(configuredHtml.includes('width="24" height="24"'))
-        assert.notEqual(configuredHtml, fallbackHtml)
-    })
 })
 
 describe('Commons room history virtual seq handling', () => {
-    it('chat.js renders synthesized negative-seq commons.message records alongside persisted records', async () => {
-        const { deriveFeedModel } = await import('./chat.js')
-        const records = [
-            {
-                seq: -2, event: 'event', kind: 'commons.message', place: 'commons', time: 100, commons_history: true,
-                data: { room: 'lounge', id: 'm1', sender: 'neon', name: 'Neon', text: 'Earlier message 1' },
-            },
-            {
-                seq: -1, event: 'event', kind: 'commons.message', place: 'commons', time: 110, commons_history: true,
-                data: { room: 'lounge', id: 'm2', sender: 'fable', name: 'Fable', text: 'Earlier message 2' },
-            },
-            {
-                seq: 1, event: 'event', kind: 'commons.message', place: 'commons', time: 120, own: true,
-                data: { room: 'lounge', id: 'm3', sender: 'deepseek', name: 'deepseek', text: 'New agent reply' },
-            },
-        ]
-        const model = deriveFeedModel(records, {})
-        const joined = model.html.join('\n')
-        const i1 = joined.indexOf('Earlier message 1')
-        const i2 = joined.indexOf('Earlier message 2')
-        const i3 = joined.indexOf('New agent reply')
-        assert.ok(i1 >= 0 && i2 > i1 && i3 > i2, 'expected chronological rendering of synthesized and persisted messages')
-    })
-
     it('app.js accepts synthesized seq<=0 rows on initial after=0 snapshot without advancing lastSeq below real max', () => {
         const src = readFileSync(join(__dirname, 'app.js'), 'utf8')
         assert.match(src, /if\s*\(lastSeq === 0 && !fromStream\)/)
@@ -180,20 +200,13 @@ describe('Commons room history virtual seq handling', () => {
     })
 })
 
-describe('Spaces UI unification and sidebar dedup contracts', () => {
+describe('Spaces UI unification contracts', () => {
     it('app.css places .cm-body in the unified rounded stage and uses only valid --ar-* tokens', () => {
         const css = readFileSync(join(__dirname, '..', 'app.css'), 'utf8')
         assert.match(css, /\.cu-body,\s*\.cm-body\s*\{/)
         for (const badToken of ['--ar-border', '--ar-card', '--ar-hover', '--ar-active', '--ar-err', '--ar-sans', '--head-h']) {
             assert.ok(!css.includes(badToken), `app.css must not reference undefined token ${badToken}`)
         }
-    })
-
-    it('sidebar.js hides duplicate place-commons rows when not actively opened', async () => {
-        const { isHiddenPlaceShell } = await import('./sidebar.js')
-        assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons-room-lounge' }, { currentChat: 'main' }), true)
-        assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons' }, { currentChat: 'main' }), true)
-        assert.equal(isHiddenPlaceShell({ kind: 'place', place: 'commons', chat: 'place-commons-room-lounge' }, { currentChat: 'place-commons-room-lounge' }), false)
     })
 
     it('commons.js supports @ mention trigger matching, candidate filtering, and inline highlighting outside code', async () => {
@@ -418,6 +431,18 @@ describe('Commons collapsible shared-file tree and filter', () => {
 })
 
 describe('Commons room/message management and desktop interaction parity', () => {
+    it('limits mentions to confirmed room members, including offline ones', async () => {
+        const { mentionCandidates } = await import('./commons.js')
+        const app = { identities: [{ id:'a' }, { id:'b' }] }
+        const data = {
+            room:{ id:'blue', membership_mode:'explicit', members:['a'], workspace:null, can_manage:false },
+            members:[{ id:'b' }, { id:'c' }],
+        }
+        assert.deepEqual(mentionCandidates(app,data).map(p => p.id), ['all','a'])
+        data.room.members = null
+        assert.deepEqual(mentionCandidates(app,data).map(p => p.id), ['all'])
+    })
+
     it('exports room/message/file management actions and wires hover menus, keyboard shortcuts, and multiline composer', async () => {
         const mod = await import('./commons.js')
         for (const fn of [

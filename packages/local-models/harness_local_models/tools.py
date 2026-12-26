@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from harness.sdk import hidden_window_kwargs
+from harness.sdk import hidden_window_kwargs, python_launch
 from harness_local_models import deploy as deploys
 from harness_local_models.supervisor import status
 
@@ -205,4 +205,5 @@ def download(entry: dict, dest: Path, *, label: str, log=print) -> bool:
     if entry.get("parallel") and ("modelscope_model" in entry or "modelscope_dataset" in entry):
         command += ["--parallel", str(entry["parallel"])]
     log(f"{label}: {' '.join(command)}")
-    return subprocess.run(command).returncode == 0
+    command, env = python_launch(command)
+    return subprocess.run(command, env=env).returncode == 0

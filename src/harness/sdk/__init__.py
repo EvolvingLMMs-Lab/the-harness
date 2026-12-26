@@ -18,7 +18,8 @@ version. Its names, by what they are for:
     Workers        WORKER_METHODS, create_server, BenchWorker (what a benchmark's worker
                    shares), Action, Observation, Transition, EpisodeCursor, OutcomeToken,
                    pid_alive, responsible_process_path, file_lock, hidden_window_kwargs, start_detached,
-                   ProcessTree,
+                   git_command (the git a package runs by itself in a user's folder),
+                   ProcessTree, Utf8Output, other_encoding (the output of a command, in UTF-8),
                    data_url, image_data_url, decode_data_url, encode_png, fit_into,
                    finite_bounds, validate_vector, validate_position,
                    ShieldResult, PASS, REJECTED, finite, in_screen, bounded, reject,
@@ -35,13 +36,14 @@ version. Its names, by what they are for:
     Paths          ROOT, CHECKOUT_ROOT, home, active_packages, import_roots, python_path, third_party, find,
                    atomic_write, atomic_read_bytes, atomic_read_text (atomic file I/O),
                    user_env, hydrate_user_env, refresh_user_path (login-shell/registry PATH SSOT)
-    Packages       load_package_manifest, library_places, scrub_library_value, library_package_name,
+    Packages       Packages, load_package_manifest, library_places, scrub_library_value, library_package_name,
                    send_library
     Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations),
                    SpaceEnvironment (a space reached as an environment: connect, local, for_worker),
-                   outcome_message (an outcome as the space gave it)
+                   outcome_message (an outcome as the space gave it),
+                   space_media (the files of messages, for the space of an account on a platform)
     Connectors     connectors (mcp_servers, mcp_add, mcp_update, mcp_remove, mcp_enable, mcp_tools,
-                   mcp_test, mcp_from_json, mcp_name; agents,
+                   mcp_test, mcp_client, mcp_from_json, mcp_name; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
                    harness agents do), onboarding (found, tryout, choose: the model's sources)
     Session host   Host, HttpServer, sessions (LIVE, ENDED, live, word, ended_status), serve_files;
@@ -49,7 +51,6 @@ version. Its names, by what they are for:
                    hosts, chat_commands (installed package host extensions);
                    TaskHost, TaskServer (the server a package's API handlers are given, and its tests')
     Settings       data, Settings, check_setting (a value of section.key as kept, or ValueError),
-                   access (per-identity capability access policy SSOT),
                    settings_schema ({section: {key: Setting}}, with each setting's scope),
                    describe_setting (a setting as a frontend draws it: title, description, choices),
                    SETTINGS_FILE (the user's configuration file),
@@ -65,7 +66,8 @@ version. Its names, by what they are for:
                    writes, runtime/task/delegation.py), read_records (an episode's trace as written)
     HTTP           open_url, post_json (a request to a worker, a service or a site);
                    RequestCancellation (cuts a model call off: ChatModel.complete's cancellation),
-                   Preempted (what the cut-off call raises)
+                   Preempted (what the cut-off call raises);
+                   web_search (a search by the configured provider: search() of a conversation)
     Failures       Problem (a failure with its reason and its fix, as the API and every frontend say it),
                    problems (said: a failure as a command prints it; lines: as a frontend shows it)
     Files          digest, fetch_verified (a download kept only with the expected hash),
@@ -157,6 +159,9 @@ _NAMES = {
     "file_lock": "harness.core.procs:file_lock",
     "SHARED_LOCK_DIR": "harness.core.procs:SHARED_LOCK_DIR",
     "hidden_window_kwargs": "harness.core.procs:hidden_window_kwargs",
+    "git_command": "harness.core.procs:git_command",
+    "python_launch": "harness.interpreter:python_launch",
+    "script_python": "harness.interpreter:script_python",
     "start_detached": "harness.core.procs:start_detached",
     "ProcessTree": "harness.core.procs:ProcessTree",
     "service_environment": "harness.core.procs:service_environment",
@@ -215,6 +220,7 @@ _NAMES = {
     # Services.
     "ensure": "harness.services.broker:ensure",
     "ensure_package": "harness.packages:ensure",
+    "Packages": "harness.packages:Packages",
     "StdioServer": "harness.services.mcp_stdio:StdioServer",
     "McpClient": "harness.services.mcp:McpClient",
     "McpError": "harness.services.mcp:McpError",
@@ -232,6 +238,7 @@ _NAMES = {
     "onboarding": "harness.onboarding",
     # What the user connects: MCP servers and external agents (list, add, remove, test).
     "connectors": "harness.host.connectors",
+    "mcp_directory": "harness.host.mcp_directory",
     # The environments of this computer as tools of an agent that works on its own.
     "environment_tools": "harness.host.environment_tools",
     "RemoteConversation": "harness.host.client:RemoteConversation",
@@ -247,7 +254,6 @@ _NAMES = {
     # Settings: the user's configuration.
     "data": "harness.paths:data",
     "Settings": "harness.settings:Settings",
-    "access": "harness.access",
     "read": "harness.settings:read",
     "change": "harness.settings:change",
     "check_setting": "harness.settings:check",
@@ -283,6 +289,7 @@ _NAMES = {
     # The spaces the enabled packages serve ({name: (package, declaration)}: spaces/<name>.toml).
     "served_spaces": "harness.space.serve:provided",
     "SpaceEnvironment": "harness.space.environment:SpaceEnvironment",
+    "space_media": "harness.space.media",
     "outcome_message": "harness.space.environment:outcome_message",
     # Evaluation (the eval package): experiments, suites, their command line and pages.
     "ResolvedAgent": "harness.config.agent:ResolvedAgent",
@@ -331,6 +338,10 @@ _NAMES = {
     "hydrate_user_env": "harness.core.user_env:hydrate_user_env",
     "refresh_user_path": "harness.core.user_env:refresh_user_path",
     "ssh": "harness.core.ssh",
+    "Utf8Output": "harness.core.output_text:Utf8Output",
+    "other_encoding": "harness.core.output_text:other_encoding",
+    "instructions": "harness.instructions",
+    "workspaces": "harness.workspaces",
     "serve_worker": "harness.core.worker:main",
     "first": "harness.extensions:first",
     "hosts": "harness.extensions:hosts",
@@ -353,7 +364,7 @@ _NAMES = {
     "format": "harness.core.format",
     "transcript": "harness.transcript",
     "approval": "harness.runtime.safety.approval",
-    "authority": "harness.runtime.safety.authority",
+    "web_search": "harness.runtime.task.search:web_search",
     "run_name": "harness.core.episodes:new_name",
     # Agents: the trace a sub-agent of another harness writes; any trace, read.
     "Trace": "harness.core.trace:Trace",

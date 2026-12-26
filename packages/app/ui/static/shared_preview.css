@@ -1,0 +1,32 @@
+.cm-feed .cm-msg-body button.shared-card,
+.mom-canvas .mom-content button.shared-card,
+.msg-main-wrap .tk-content button.shared-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 5px 0;
+    padding: 9px 11px;
+    max-width: 100%;
+    min-width: 0;
+    border-radius: var(--r-md);
+    border: 1px solid var(--line-card);
+    background: var(--ar-surface);
+    color: var(--ar-fg);
+    font-size: var(--fs-13);
+}
+.shared-card span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.shared-card small, .shared-card svg { flex: none; color: var(--ar-muted); }
+.shared-card:hover :is(svg, small) { color: var(--ar-accent); }
+.dlg:has(.shared-excerpt) { width: min(520px, 90vw); overflow-wrap: anywhere; }
+.dlg:has(.shared-excerpt) .res { margin-right: auto; }
+.shared-excerpt {
+    max-height: 55vh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin: 12px 0;
+    color: var(--ar-muted);
+    font-size: var(--fs-14);
+    line-height: 1.7;
+    white-space: pre-wrap;
+    user-select: text;
+}

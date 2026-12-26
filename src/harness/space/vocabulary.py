@@ -133,7 +133,7 @@ def functions(env, vocabulary: dict, taken=()) -> dict[str, Any]:
 
     def observe(forms=None):
         """What the agent perceives now: {seq, structure: {things, relations}, forms}."""
-        return env.participant.observe(list(forms or []), timeout=env.timeout)
+        return env._observe(list(forms or []))
 
     def space_page(name):
         """A page of the space's vocabulary, read when it is needed."""
@@ -153,7 +153,12 @@ def _function(env, verb: str, decl: dict):
     def act(object=None, /, **args):
         if needs_object and object is None:
             raise TypeError(f"{verb} acts on a {decl['object']}: give it first")
-        outcome = env.participant.act(verb, object, args, id=env.next_id(), timeout=env.timeout + 30)
+        rid = env.next_id()
+
+        async def go():
+            return await env.participant.participant.act(verb, object, args, id=rid)
+
+        outcome = env._await(go(), env.timeout + 30)
         env._outcome(outcome, verb)
         if outcome.done:
             return outcome.result

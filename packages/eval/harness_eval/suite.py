@@ -34,7 +34,8 @@ import time
 from types import SimpleNamespace
 
 from harness.sdk import (KERNEL_PYTHON_ENV, ROOT, RemoteEnvironment, atomic_write, file_lock, format as formats,
-                         free_ports, hidden_window_kwargs, python_path, scripted_models, sha256, toml_dumps, version)
+                         free_ports, hidden_window_kwargs, python_launch, python_path, scripted_models, sha256, toml_dumps,
+                         version)
 from harness_eval.bench import bench_table, load_bench
 from harness_eval.run import run_program_episode
 from harness_eval.runs import RUNNING, inspect_suite, running_entry, running_processes
@@ -114,14 +115,15 @@ def start_worker(args, task, gpu, port, output):
     python = bench.worker_process(args, gpu, env)
     name = worker_name(args, task, gpu)
     log_file = open(output / "workers" / f"{name}.log", "ab")
-    process = subprocess.Popen(
+    command, env = python_launch(
         [python, "-u", "-m", "harness.core.worker",
          "--factory", bench.spec.factory,
          "--options", str(options), "--port", str(port),
          *(["--contract", args.contract, "--embodiment", args.embodiment]
            if getattr(args, "contract", "native") != "native" else []),
-         *(["--exit-with-stdin"] if os.name == "nt" else [])],
-        cwd=ROOT, env=env, stdout=log_file, stderr=subprocess.STDOUT, **_own_group())
+         *(["--exit-with-stdin"] if os.name == "nt" else [])], env)
+    process = subprocess.Popen(
+        command, cwd=ROOT, env=env, stdout=log_file, stderr=subprocess.STDOUT, **_own_group())
     with LOCK:
         WORKERS.add(process)
     deadline = time.time() + args.boot_timeout

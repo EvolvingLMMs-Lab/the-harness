@@ -43,6 +43,7 @@ import tomllib
 
 from ..core import format as formats, user_env
 from ..core.procs import file_lock, hidden_window_kwargs, service_environment
+from ..interpreter import python_launch, reached_by_link
 from ..paths import ROOT, home, third_party
 
 
@@ -427,7 +428,8 @@ def _install(environment: Environment, out, *, log=lambda message: None) -> None
         out.write(f"$ {' '.join(argv)}\n")
         out.flush()
         start = out.tell()
-        result = subprocess.run(argv, cwd=cwd, env=env or run_env, stdout=out, stderr=subprocess.STDOUT,
+        command, variables = python_launch(argv, env or run_env)
+        result = subprocess.run(command, cwd=cwd, env=variables, stdout=out, stderr=subprocess.STDOUT,
                                 **hidden_window_kwargs())
         if result.returncode != 0:
             raise _InstallFailure(f"{argv[0]} {' '.join(argv[1:4])} ...", result.returncode, _output_tail(out, start))
@@ -436,6 +438,16 @@ def _install(environment: Environment, out, *, log=lambda message: None) -> None
     version = spec["python"]
     if uv:
         run([uv, "venv", "--seed", "--python", version, directory])
+        # uv writes its Python into an environment by a directory link (cpython-3.12-... ->
+        # cpython-3.12.15-...), also when it is given the real folder; asked for the whole
+        # version, it writes the real folder. Which version it took is known only now.
+        if reached_by_link(environment.python):
+            command, variables = python_launch([str(environment.python), "-I", "-c",
+                                                "import platform; print(platform.python_version())"], run_env)
+            exact = subprocess.run(command, env=variables, capture_output=True, encoding="utf-8", check=True,
+                                   **hidden_window_kwargs()).stdout.strip()
+            shutil.rmtree(directory)
+            run([uv, "venv", "--seed", "--python", exact, directory])
     else:
         python = _interpreter(version)
         if python is None:

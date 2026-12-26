@@ -1,4 +1,4 @@
-"""Connected places, chats, local Commons, external channels, feeds, calendar, and showcase."""
+"""Connected places, chats, local Commons, external channels, feeds, and showcase."""
 
 from __future__ import annotations
 
@@ -10,11 +10,7 @@ _SUBMODULES = frozenset({
     "commons",
     "channels",
     "feeds",
-    "calendar",
     "showcase",
-    "world_engine",
-    "world_kernel",
-    "open_objects",
 })
 
 

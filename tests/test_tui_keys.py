@@ -188,7 +188,7 @@ class KeymapTests(unittest.TestCase):
         self.assertEqual(found.bindings, keymap.defaults())
 
     def test_the_keys_that_arrive_as_carriers(self):
-        self.assertEqual(keymap.Keymap(keymap.defaults()).carried(), {"shift+enter", "ctrl+enter"})
+        self.assertEqual(keymap.Keymap(keymap.defaults()).carried(), {"shift+enter"})
 
 
 class TerminalSetupTests(unittest.TestCase):

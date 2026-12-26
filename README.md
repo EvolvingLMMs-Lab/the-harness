@@ -141,17 +141,18 @@ Capabilities outside the lightweight core ship as packages that install automati
 | Package | What it does |
 |---|---|
 | [acp](https://harness.lmms-lab.com/packages/acp/) | The Harness as an Agent Client Protocol agent for editors such as Zed |
-| [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot: persistent identity, multi-turn dialogue and private memory over the Harness task engine |
+| [agent](https://harness.lmms-lab.com/packages/agent/) | Ghost Bot: a persistent agent with its own world, behavior tree and memory |
 | [app](https://harness.lmms-lab.com/packages/app/) | The Harness app: the chats, the calendar and the settings of every identity, in a page of the session host |
 | [avatar](https://harness.lmms-lab.com/packages/avatar/) | Character & embodiment protocol, .charpack asset bundle schema, and cross-target body-language runtime |
 | [browser](https://harness.lmms-lab.com/packages/browser/) | Search and browse the web in a background browser |
 | [computer](https://harness.lmms-lab.com/packages/computer/) | Control a computer: its desktop, its applications in the background, displays of its own |
 | [dingtalk](https://harness.lmms-lab.com/packages/dingtalk/) | A DingTalk bot channel for private messages and group mentions in Stream Mode |
-| [discord](https://harness.lmms-lab.com/packages/discord/) | A Discord Bot channel with Gateway WebSocket events, owner binding, pairing and guild channel/thread policies |
+| [discord](https://harness.lmms-lab.com/packages/discord/) | A Discord Bot channel with Gateway WebSocket events, servers, channels, threads and files |
+| [documents](https://harness.lmms-lab.com/packages/documents/) | The text of documents: PDF, Word, PowerPoint, spreadsheets, HTML, mail, EPUB, RTF, and text in other encodings |
 | [email](https://harness.lmms-lab.com/packages/email/) | An email space for IMAP notifications, mailbox actions, drafts and explicit SMTP sends |
 | [eval](https://harness.lmms-lab.com/packages/eval/) | Evaluate the agent: experiments over tasks and seeds, their suites, locks, run pages and self-improvement |
 | [external-agents](https://harness.lmms-lab.com/packages/external-agents/) | ACP, terminal and cloud coding sessions, and bounded Claude Code and Codex delegates |
-| [feishu](https://harness.lmms-lab.com/packages/feishu/) | A Feishu / Lark bot channel with WebSocket events, owner binding, pairing and group policies |
+| [feishu](https://harness.lmms-lab.com/packages/feishu/) | A Feishu / Lark bot channel with WebSocket events, cards, reactions and files |
 | [github](https://harness.lmms-lab.com/packages/github/) | GitHub notifications as a space: review requests, mentions and CI as events, read and answered through the gh command line |
 | [local-models](https://harness.lmms-lab.com/packages/local-models/) | Models on your own GPUs: where services run (deploys), their weights and servers, Qwen3-VL |
 | [matrix](https://harness.lmms-lab.com/packages/matrix/) | A Matrix channel for explicitly allowed, unencrypted rooms |
@@ -159,7 +160,7 @@ Capabilities outside the lightweight core ship as packages that install automati
 | [perception](https://harness.lmms-lab.com/packages/perception/) | See: segmentation, pointing, scenes, generic vision and vision-language models |
 | [qq](https://harness.lmms-lab.com/packages/qq/) | A QQ account as a space: its groups and private chats over OneBot 11, through the Agent Space Protocol |
 | [slack](https://harness.lmms-lab.com/packages/slack/) | Slack DMs, mentions and thread replies over Socket Mode in selected conversations |
-| [telegram](https://harness.lmms-lab.com/packages/telegram/) | A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies |
+| [telegram](https://harness.lmms-lab.com/packages/telegram/) | A Telegram Bot channel with HTTPS long-polling, files both ways |
 | [watch](https://harness.lmms-lab.com/packages/watch/) | Overleaf commits, Hugging Face notifications and Weights & Biases runs as spaces, read with the logins their own tools keep |
 | [workspace](https://harness.lmms-lab.com/packages/workspace/) | Operate project files and processes in a bound working directory |
 <!-- /generated: packages -->

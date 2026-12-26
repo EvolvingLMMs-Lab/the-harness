@@ -12,6 +12,9 @@ from types import SimpleNamespace
 from harness.sdk import Trace, atomic_write
 
 
+ANSWER_SECONDS = 120  # for somebody to answer what an agent asks
+
+
 @dataclass
 class Permission:
     id: str
@@ -126,7 +129,7 @@ class Session:
         atomic_write(self.directory / "summary.json", json.dumps(self.summary))
         self.state(status, "external session ended")
 
-    def offer(self, tool, description, options, reply, *, seconds=120):
+    def offer(self, tool, description, options, reply, *, seconds=ANSWER_SECONDS):
         """Queue an immutable decision for this turn. `reply(None)` cancels at the peer."""
         with self.lock:
             if self.closing or self.ended or self.status not in ("RUNNING", "WAITING_FOR_CONFIRMATION"):

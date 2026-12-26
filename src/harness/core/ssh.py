@@ -15,18 +15,21 @@ from __future__ import annotations
 import atexit
 import base64
 import glob
+import inspect
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 import queue
 import re
 import shutil
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
-from . import user_env
+from . import output_text, user_env
+from .procs import git_command
 
 DEFAULT_CONNECT_TIMEOUT = 10
 DEFAULT_RPC_TIMEOUT = 30.0
@@ -270,7 +273,7 @@ def auth_terminal_cmd(target: str, port: int | None = None) -> list[str]:
 
 # Self-contained stdlib-only Python 3 remote JSON-RPC agent.
 # Injected on stdin line 1 (base64); lines 2..N are JSON-RPC requests.
-_REMOTE_AGENT_SCRIPT = r'''
+_REMOTE_AGENT_SCRIPT = inspect.getsource(output_text) + r'''
 import contextlib, hashlib, json, math, os, platform, secrets, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, uuid
 from pathlib import Path
 try:
@@ -294,7 +297,7 @@ _DIFF_LIMIT = 400_000
 _FILE_LIMIT = 512 * 1024
 
 def _send(obj):
-    line = json.dumps(obj, ensure_ascii=False, default=str) + "\n"
+    line = json.dumps(obj, default=str) + "\n"  # ASCII: the pipe has the encoding of the locale here
     with _OUT_LOCK:
         _OUT.write(line)
         _OUT.flush()
@@ -473,7 +476,7 @@ def _digest(path):
 
 _DEFAULT_READ_LIMIT = 48000
 _DEFAULT_OUTPUT_LIMIT = 32000
-_MAX_READ_LIMIT = 64000
+_MAX_READ_LIMIT = 256000
 _LINE_COUNT_MAX_BYTES = 20 * 1024 * 1024
 
 def _count_newlines(stream, start, length):
@@ -611,6 +614,7 @@ def _window(path, offset=0, limit=_DEFAULT_READ_LIMIT, *, start_line=None, end_l
     return {"text": raw.decode("utf-8", errors="replace"), "offset": offset, "next_offset": end,
             "bytes": size, "truncated": end < size, **line_meta}
 
+@GIT_COMMAND@
 def _run_tool(cwd, argv, timeout=8.0):
     try:
         return subprocess.run(argv, cwd=str(cwd), env=BASE_ENV, stdin=subprocess.DEVNULL,
@@ -619,7 +623,7 @@ def _run_tool(cwd, argv, timeout=8.0):
         return None
 
 def _git_status_map(root):
-    res = _run_tool(root, ["git", "status", "--porcelain", "-uall"], timeout=5.0)
+    res = _run_tool(root, git_command("status", "--porcelain", "-uall"), timeout=5.0)
     if res is None or res.returncode != 0:
         return {}
     out = {}
@@ -637,21 +641,21 @@ def _git_status_map(root):
 
 def _git_info(root):
     empty = {"is_git": False, "branch": "", "dirty_count": 0, "diff_added": 0, "diff_removed": 0}
-    inside = _run_tool(root, ["git", "rev-parse", "--is-inside-work-tree"], timeout=3.0)
+    inside = _run_tool(root, git_command("rev-parse", "--is-inside-work-tree"), timeout=3.0)
     if inside is None or inside.returncode != 0 or inside.stdout.strip().lower() != "true":
         return empty
-    br = _run_tool(root, ["git", "branch", "--show-current"], timeout=3.0)
+    br = _run_tool(root, git_command("branch", "--show-current"), timeout=3.0)
     branch = br.stdout.strip() if br and br.returncode == 0 else ""
     if not branch:
-        br2 = _run_tool(root, ["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=3.0)
+        br2 = _run_tool(root, git_command("rev-parse", "--abbrev-ref", "HEAD"), timeout=3.0)
         branch = br2.stdout.strip() if br2 and br2.returncode == 0 else ""
     st = _git_status_map(root)
     dirty = len(st)
     added = removed = 0
     if dirty:
-        ns = _run_tool(root, ["git", "diff", "HEAD", "--numstat"], timeout=5.0)
+        ns = _run_tool(root, git_command("diff", "HEAD", "--numstat"), timeout=5.0)
         if ns is None or ns.returncode != 0:
-            ns = _run_tool(root, ["git", "diff", "--numstat"], timeout=5.0)
+            ns = _run_tool(root, git_command("diff", "--numstat"), timeout=5.0)
         if ns and ns.returncode == 0:
             for ln in ns.stdout.splitlines():
                 parts = ln.split("\t")
@@ -693,9 +697,9 @@ def _git_changes(root):
                 except OSError:
                     pass
         else:
-            d = _run_tool(root, ["git", "diff", "HEAD", "--", rel], timeout=8.0)
+            d = _run_tool(root, git_command("diff", "HEAD", "--", rel), timeout=8.0)
             if d is None or d.returncode != 0:
-                d = _run_tool(root, ["git", "diff", "--", rel], timeout=8.0)
+                d = _run_tool(root, git_command("diff", "--", rel), timeout=8.0)
             diff_text = (d.stdout if d else "")[:_DIFF_LIMIT]
             for ln in diff_text.splitlines():
                 if ln.startswith("+") and not ln.startswith("+++"):
@@ -728,6 +732,7 @@ class _RemoteProc:
         else:
             raise ValueError("command must be a nonempty argv list or shell string")
         merged_env = {**BASE_ENV, **{str(k): str(v) for k, v in (env or {}).items()}}
+        self._text = Utf8Output(other_encoding(merged_env))
         popts = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
                  if os.name == "nt" else {"start_new_session": True})
         self.process = subprocess.Popen(
@@ -741,11 +746,11 @@ class _RemoteProc:
     def _read(self):
         try:
             with self.output.open("ab", buffering=0) as out:
-                total = 0
-                while True:
+                total, over = 0, False
+                while not over:
                     chunk = self.process.stdout.read1(8192)
-                    if not chunk:
-                        break
+                    over = not chunk
+                    chunk = self._text.write(chunk, last=over)
                     rem = max(0, _OUTPUT_LIMIT - total)
                     if rem:
                         out.write(chunk[:rem])
@@ -830,6 +835,21 @@ def _handle(req):
             out["path_exists"] = exists
             out["path_is_dir"] = is_dir
         return out
+    if m == "look":
+        found = []
+        for raw in p["paths"]:
+            row = {"exists": False, "file": False, "size": 0, "real": raw}
+            try:
+                cand = Path(raw)
+                row.update(real=str(cand.resolve()), exists=cand.exists(), file=cand.is_file())
+                if row["file"]:
+                    row["size"] = cand.stat().st_size
+                    if row["size"] <= p["limit"]:
+                        row["text"] = cand.read_bytes().decode("utf-8", errors="replace")
+            except OSError as err:
+                row["error"] = str(err)
+            found.append(row)
+        return {"found": found}
     if m == "browse":
         raw = p.get("path") or "~"
         target = _expand_path(raw)
@@ -1011,9 +1031,9 @@ def _handle(req):
             elif target.exists():
                 target.unlink()
         else:
-            r1 = _run_tool(root, ["git", "checkout", "HEAD", "--", rel], timeout=10.0)
+            r1 = _run_tool(root, git_command("checkout", "HEAD", "--", rel), timeout=10.0)
             if r1 is None or r1.returncode != 0:
-                r2 = _run_tool(root, ["git", "checkout", "--", rel], timeout=10.0)
+                r2 = _run_tool(root, git_command("checkout", "--", rel), timeout=10.0)
                 if r2 is None or r2.returncode != 0:
                     err = (r2.stderr if r2 else "") or (r1.stderr if r1 else "") or "git checkout failed"
                     raise ValueError(err.strip()[:300])
@@ -1102,7 +1122,7 @@ finally:
         for pr in list(_PROCS.values()):
             pr.stop("bridge_closed")
     shutil.rmtree(_TMP_DIR, ignore_errors=True)
-'''
+'''.replace("@GIT_COMMAND@\n", inspect.getsource(git_command) + "\n")
 
 _AGENT_B64 = base64.b64encode(_REMOTE_AGENT_SCRIPT.encode("utf-8")).decode("ascii")
 _REMOTE_BOOTSTRAP = (
@@ -1295,7 +1315,7 @@ class SshClient:
                         continue
                     raise SshError("SSH connection is not active", code="disconnected")
                 self._pending[rid] = slot
-            payload = json.dumps({"id": rid, "method": method, "params": params or {}}, ensure_ascii=False) + "\n"
+            payload = json.dumps({"id": rid, "method": method, "params": params or {}}) + "\n"  # ASCII, as what comes back
             try:
                 with self._write_lock:
                     assert proc.stdin is not None
@@ -1378,6 +1398,46 @@ class SshPool:
             self._clients.clear()
         for c in clients:
             c.close()
+
+
+def remote_path(client: SshClient, path: str, system: str, *, limit: int = 4 * 1024 * 1024) -> PurePath:
+    """A path on a remote machine that can be asked what is there, as far as `harness.instructions` asks a `Path`. What was
+    seen once is not looked at again. `look(paths)` sees many in one request; a file of more than `limit` bytes is not read."""
+    seen: dict[str, dict] = {}
+
+    class RemotePath(PureWindowsPath if system == "Windows" else PurePosixPath):
+        @staticmethod
+        def look(paths) -> None:
+            if new := [name for name in dict.fromkeys(map(str, paths)) if name not in seen]:
+                seen.update(zip(new, client.call("look", {"paths": new, "limit": limit})["found"]))
+
+        def _seen(self) -> dict:
+            self.look([self])
+            return seen[str(self)]
+
+        def exists(self) -> bool:
+            return self._seen()["exists"]
+
+        def is_file(self) -> bool:
+            return self._seen()["file"]
+
+        def stat(self):
+            return SimpleNamespace(st_size=self._seen()["size"])
+
+        def resolve(self):
+            return type(self)(self._seen()["real"])
+
+        def expanduser(self):
+            if not self.parts or self.parts[0] != "~":
+                return self
+            return type(self)(client.ensure_connected()["home"], *self.parts[1:])
+
+        def read_text(self, encoding: str = "utf-8", errors: str = "replace") -> str:
+            if "text" not in (found := self._seen()):
+                raise OSError(found.get("error") or f"{self} was not read")
+            return found["text"].replace("\r\n", "\n")
+
+    return RemotePath(path)
 
 
 POOL = SshPool()

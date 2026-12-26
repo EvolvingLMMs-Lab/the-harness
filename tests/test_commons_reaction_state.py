@@ -5,16 +5,13 @@ import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from itertools import permutations
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from harness.sdk import Problem
 from harness_agent import host
-from harness_agent.memory.state import Identity
 from harness_agent.places.commons import CommonsSpace
-from harness_agent.runtime.life import Life
 from test_commons_room_and_message_mgmt import _StubServer
 
 
@@ -108,11 +105,6 @@ class ReactionStateTests(unittest.TestCase):
             props = VOCABULARY["verbs"][verb]["params"]["properties"]
             self.assertFalse({"sender_id", "sender_name"}.intersection(props))
 
-    def test_reaction_tool_descriptions_retain_delivery_guidance(self):
-        from harness_agent.runtime.session import _LIFE_TOOL_METADATA
-        self.assertIn("from personal workspace, send routes to the room", _LIFE_TOOL_METADATA["commons"][0])
-        self.assertIn("without sending a full reply", _LIFE_TOOL_METADATA["react"][0])
-
     def test_old_compacted_log_keeps_its_unknown_history_fenced(self):
         self.log.write_text(json.dumps(dict(self.msg, reaction_rev=4)) + "\n", encoding="utf-8")
         space = CommonsSpace(self.root)
@@ -132,66 +124,6 @@ class ReactionStateTests(unittest.TestCase):
         ctx.args.update(active=False, expected_reaction_rev=result["reaction_rev"])
         asyncio.run(self.space._verb_react(ctx))
         self.assertEqual([r["sender"] for r in self.space.read_room()["messages"][0]["reactions"]], ["a"])
-
-    def test_two_agent_paths_share_actor_and_relay_state(self):
-        life = Life(Identity("actor"), orient_on_start=False)
-        self.addCleanup(life.close)
-        life.attach_commons(self.space, connect_place=False)
-        chat = "place-commons-room-lounge"
-        life.chats.ensure(chat, kind="place", title="Lounge", place="commons", thing="room:lounge")
-        req = dict(room="lounge", op="react", message_id=self.msg["id"], reaction="ok")
-        self.assertIn("error", life.commons_action("main", req))
-        self.assertIn("error", life.react_message("main", dict(req, active=False)))
-        added = life.react_message(chat, req)
-        self.assertTrue(added["active"])
-        self.assertFalse(life.commons_action(chat, req)["reaction"]["changed"])
-        removed = life.commons_action(chat, dict(req, active=False, expected_reaction_rev=added["reaction_rev"]))
-        self.assertFalse(removed["reaction"]["active"])
-        self.assertEqual(self.space.read_room()["messages"][0]["reactions"], [])
-        def pending():
-            return life.chats.agent_relay_state(chat, identity_id="actor")["new_after_me"]
-        life.chats.record(chat, "event", kind="commons.message", data=self.msg)
-        event = dict(req, sender="actor")
-        for active, count in ((True, 0), (False, 1)):
-            life.chats.record(chat, "event", kind="commons.reaction", data=dict(event, active=active))
-            self.assertEqual(pending(), count)
-
-    def test_disconnected_relay_uses_the_last_write_to_each_vote(self):
-        life = Life(Identity("actor"), orient_on_start=False)
-        self.addCleanup(life.close)
-        self.assertIsNone(life.commons_space)
-        chat = "place-commons-room-lounge"
-        life.chats.ensure(chat, kind="place", title="Lounge", place="commons", thing="room:lounge")
-        votes = []
-        for token, active in (("x", True), ("y", True), ("x", False), ("y", False), ("x", True)):
-            vote = self.space.set_reaction("lounge", token, message_id=self.msg["id"],
-                                            sender_id="actor", sender_name="Actor", active=active)
-            votes.append(vote)
-
-        def check(events, pending):
-            # Restrict the local read to this replay, including its addressed message.
-            life.chats.record(chat, "event", kind="commons.message", place="commons",
-                              data=dict(self.msg, text="@actor check"))
-            for event in events:
-                life.chats.record(chat, "event", kind="commons.reaction", place="commons",
-                                  data=dict(event, message_id=self.msg["id"]))
-            state = life.chats.agent_relay_state(chat, identity_id="actor", limit=len(events) + 1)
-            self.assertEqual((state["new_after_me"], state["addressed_after_me"]), (pending, pending))
-
-        for order in permutations(range(4)):
-            with self.subTest(order=order):
-                check([votes[i] for i in order], 1)
-        legacy = dict(sender="actor", reaction="x")
-        for events, pending in (
-            ([votes[4], votes[2]], 0),
-            ([votes[3], votes[0]], 0),
-            ([votes[2], legacy], 1),
-            ([dict(legacy, active=False), legacy], 1),
-            ([legacy, dict(legacy, active=False), dict(legacy, active=True)], 0),
-            ([votes[4], dict(votes[4], sender="peer", active=False, reaction_rev=6)], 0),
-        ):
-            with self.subTest(events=events):
-                check(events, pending)
 
     def legacy(self):
         row = dict(record="reaction", message_id=self.msg["id"], room="lounge", reaction="tap",

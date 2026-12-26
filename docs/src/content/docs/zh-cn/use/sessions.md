@@ -3,7 +3,7 @@ title: "会话和子 agent"
 description: "从所有前端同时进行多个对话，用子 agent 拆分任务，在任何地方审批，预算对整棵树生效。"
 ---
 
-一个**会话**就是与 agent 的一个对话：你的任务、它的 trace 和它的工作区。一台电脑上可以同时运行很多会话。每个会话是一棵树：它的主 agent，以及 agent 为了同时处理任务的各个部分而启动的**子 agent**。所有前端（终端、app、Python）启动、列出、加入、审批和结束的都是同一批会话。
+一个**会话**是一件任务：为它而设的一个 agent 对话、它的 trace 和它的工作区。它不是和 [Ghost Bot](/docs/zh-cn/concepts/resident-agent/) 的那个长久的对话。一台电脑上可以同时运行很多会话。每个会话是一棵树：它的主 agent，以及 agent 为了同时处理任务的各个部分而启动的**子 agent**。所有前端（终端、app、Python）启动、列出、加入、审批和结束的都是同一批会话。
 
 ## 外部 coding 会话
 
@@ -28,7 +28,7 @@ Registry 列表区分目录、平台发行件和本机安装状态。ACP 操作�
 
 用 `the-harness sessions import claude-code PATH.jsonl`、
 `the-harness sessions import codex PATH.jsonl` 或
-`the-harness sessions import cursor PATH.jsonl` 导入选定的日志（桌面端可在 **设置 → 数据 → 聊天记录** 中导入），附加 `--follow`
+`the-harness sessions import cursor PATH.jsonl` 导入选定的日志（桌面端可在 **自定义 › 概览 → 聊天记录** 中导入），附加 `--follow`
 可跟进追加记录。旧控制者退出后，可用
 `the-harness sessions reconnect ID --agent ACP_ADAPTER --released` 尝试按原 ID
 恢复。适配器必须支持原会话及目录。用 `the-harness sessions handoff ID AGENT "交接上下文"`
@@ -64,7 +64,7 @@ Registry 列表区分目录、平台发行件和本机安装状态。ACP 操作�
 | `/end` | 结束它 |
 | `/resume` | 以前的对话；已经结束的会在它自己的 session 里继续 |
 
-每个 agent 的状态是运行中、空闲（这一轮结束了）、已暂停、已完成，或者它在等待的东西：你对一步的批准、你对使用鼠标和键盘的批准、一条消息、一个空闲的工作区，或轮到它使用鼠标和键盘。花费一列统计每个 agent 的模型调用次数。app 的侧栏显示同一棵树（[在终端里使用](/docs/zh-cn/use/terminal/)）。
+每个 agent 的状态是运行中、空闲（这一轮结束了）、已暂停、已完成，或者它在等待的东西：你对一步的批准、你对使用鼠标和键盘的批准、一条消息、一个空闲的工作区，或轮到它使用鼠标和键盘。花费一列统计每个 agent 的模型调用次数。见[在终端里使用](/docs/zh-cn/use/terminal/)。
 
 <a id="turns-and-going-on-later"></a>
 
@@ -87,7 +87,7 @@ the-harness run --session 3f9a "And on Sundays?"
 
 ## 并行运行
 
-每个会话在自己的工作区里工作。`config.toml` 中 `[computer]` 下的 `workspaces`（或 **设置 → 电脑**）设置同时工作的数量，默认四个；`displays` 设置其中最多几个可以是独立显示屏，默认两个。超过这个数量时，新会话会暂存等你最久的那个会话（它让出工作区，你给它的下一条消息让它继续），或者等到有会话结束。
+每个会话在自己的工作区里工作。`config.toml` 中 `[computer]` 下的 `workspaces`（或 **设置 › 权限与安全**）设置同时工作的数量，默认四个；`displays` 设置其中最多几个可以是独立显示屏，默认两个。超过这个数量时，新会话会暂存等你最久的那个会话（它让出工作区，你给它的下一条消息让它继续），或者等到有会话结束。
 
 后台浏览器和独立显示屏从不使用你的鼠标和键盘，所以可以自由地并行运行。需要真实鼠标和键盘的会话轮流使用它们，每次一步，你一碰它们就立即让出。每个 agent 只在它自己的窗口里工作：一个 agent 正在操作的窗口，其他 agent 不能使用。
 
@@ -109,10 +109,10 @@ agent 在等待的东西可以从任何前端回应：app 里的卡片、`harnes
 agent 可以把任务的一部分交给同时工作的子 agent，每个子 agent 在自己的工作区里，然后等待它们的结果。子 agent 默认关闭：由一个 agent 完成任务，某一步需要别的环境时它自己取用。任务能拆成可以同时进行的几部分时再打开：
 
 - 对所有新对话：在设置里写 `session.agents = "on"`；
-- 对一个对话：命令行的 `--agents`、终端里的 `/agents`、app 输入框里的**子 agent** 开关、Python 里的 `runtime={"agents": True}`；
+- 对一个对话：命令行的 `--agents`、终端里的 `/agents`、Python 里的 `runtime={"agents": True}`；
 - agent 提出时：它可以说明理由并请求打开，你同意后才加载。
 
-打开之后，**设置 → 权限与限额 → 子 agent 层数** 决定可以嵌套多深：0 表示不用子 agent，1（默认）表示对话的 agent 可以启动子 agent，但子 agent 不能再启动，2 表示子 agent 也可以再启动子 agent。
+打开之后，**设置 › 权限与安全 → 子 agent 层数** 决定可以嵌套多深：0 表示不用子 agent，1（默认）表示对话的 agent 可以启动子 agent，但子 agent 不能再启动，2 表示子 agent 也可以再启动子 agent。
 
 agent 在它的程序里这样做：
 
@@ -129,7 +129,7 @@ agent 在它的程序里这样做：
 
 ## 预算
 
-一个会话对模型调用次数和分钟数有上限（**设置 → 权限与限额**）。实验的 `[budget]` 还可以限制金额（`max_cost_usd`），只在 provider 报告花费时（OpenRouter）计入。子 agent 的预算 `{"calls", "cost",
+一个会话对模型调用次数和分钟数有上限（**设置 › 权限与安全**）。实验的 `[budget]` 还可以限制金额（`max_cost_usd`），只在 provider 报告花费时（OpenRouter）计入。子 agent 的预算 `{"calls", "cost",
 "seconds"}` 最多是父 agent 剩下的额度，它花掉的部分会随时记到父 agent 头上，沿着树一直向上到会话。无论有多少个 agent，一个会话的花费都不会超过它的上限。
 
 ## 从 Python 使用

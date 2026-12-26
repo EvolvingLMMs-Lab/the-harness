@@ -9,7 +9,7 @@ export function localFileContext(app, basePath = '') {
     const baseDir = cleanBase.includes('/') ? cleanBase.slice(0, cleanBase.lastIndexOf('/')) : ''
     return {
         ...(app.identity?.id ? { identity: app.identity.id } : {}),
-        ...(app.chatScope ? app.chatScope(app.chat) : (app.chat ? { chat: app.chat } : {})),
+        ...(app.chatScope ? app.chatScope() : (app.chat ? { chat: app.chat } : {})),
         ...(baseDir ? { base_dir: baseDir } : {}),
     }
 }

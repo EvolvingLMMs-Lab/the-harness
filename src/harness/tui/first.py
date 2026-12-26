@@ -367,92 +367,6 @@ def model_question(directory, entry: dict, name: str) -> dict:
         return entry
 
 
-def preferences_step(directory, *, identity=None) -> None:
-    """First-run user preferences: daily limits, autonomous mode, and raw record retention.
-    Pressing Enter keeps each unset / off so nothing is decided without asking.
-    Writes global defaults and, when an active identity is provided (or already has its own
-    settings file in the live data directory), updates per-identity overrides so they do not
-    silently shadow what was just configured."""
-    from pathlib import Path
-    from .. import model_list, settings
-    from ..paths import data as active_data
-
-    if "agent" not in settings.SCHEMA:
-        return
-    changes = {}
-    budget_ok = not providers.is_agent(model_list.provider_of(directory))
-    if budget_ok:
-        try:
-            raw_budget = prompt("  Daily spending limit in US$ [Enter = no limit]: ").strip()
-            if raw_budget:
-                budget = float(raw_budget)
-                if budget >= 0:
-                    changes["daily_budget"] = budget
-                    if budget > 0:
-                        raw_reserve = prompt("  Reserved for you in US$ [Enter = none]: ").strip()
-                        if raw_reserve:
-                            reserve = float(raw_reserve)
-                            if reserve >= 0:
-                                changes["reserve"] = reserve
-            raw_calls = prompt("  Daily unpriced calls limit [Enter = no limit]: ").strip()
-            if raw_calls:
-                calls = int(raw_calls)
-                if calls >= 0:
-                    changes["daily_calls"] = calls
-        except (ValueError, KeyboardInterrupt, EOFError):
-            return
-    picked = select("Acting on its own?",
-                    ["Off\tonly when called", "Only to learn\tbackground learning only", "On\tscheduled & proactive tasks"],
-                    default=0, leave="Esc for Off")
-    if picked is not None and picked != 0:
-        changes["proactive"] = ("off", "learn_only", "on")[picked]
-    try:
-        raw_keep = prompt("  Keep raw conversation records (days) [Enter = forever]: ").strip()
-        if raw_keep:
-            keep = int(raw_keep)
-            if keep >= 0:
-                changes["keep_days"] = keep
-    except (ValueError, KeyboardInterrupt, EOFError):
-        pass
-    if changes:
-        try:
-            agent_schema = settings.SCHEMA.get("agent") or {}
-            identity_changes = {k: v for k, v in changes.items()
-                                if getattr(agent_schema.get(k), "scope", None) == "identity"}
-            global_changes = {k: v for k, v in changes.items() if k not in identity_changes}
-            if global_changes or identity is None:
-                settings.Settings(directory).update({"agent": changes if identity is None else global_changes})
-            if identity_changes:
-                if identity is not None:
-                    for key, value in identity_changes.items():
-                        if hasattr(identity, "set_setting"):
-                            identity.set_setting(key, value, "agent")
-                        elif hasattr(identity, "post"):
-                            identity.post("settings", {"key": f"agent.{key}", "value": value})
-                elif Path(directory).resolve() == active_data().resolve():
-                    try:
-                        import tomllib
-                        from ..config import dumps as toml_dumps
-                        from ..core import atomic_write
-                        from ..paths import home as active_home
-                        agents_dir = active_home() / "agents"
-                        cur_file = agents_dir / ".current"
-                        current_id = cur_file.read_text(encoding="utf-8").strip() if cur_file.is_file() else ""
-                        own_path = agents_dir / current_id / "settings.toml" if current_id else None
-                        if own_path is not None and own_path.is_file():
-                            own = tomllib.loads(own_path.read_text(encoding="utf-8"))
-                            section = own.setdefault("agent", {})
-                            for key, value in identity_changes.items():
-                                section[key] = settings.check("agent", key, value)
-                            atomic_write(own_path, toml_dumps(own))
-                    except Exception:
-                        pass
-            summary = ", ".join(f"{k}={v}" for k, v in changes.items())
-            say(("class:ok", "✓ "), f"Preferences saved ({summary})")
-        except (OSError, ValueError) as error:
-            failed(error)
-
-
 def background_step() -> None:
     """Where no login item exists yet: whether the agent keeps running in the background and
     starts at sign-in. The system's login item is the one truth of it, so one that exists
@@ -518,7 +432,6 @@ def run(directory, *, version: str = "", only_model: bool = False) -> bool:
     if only_model:
         return True
     bring_step()
-    preferences_step(directory)
     background_step()
     onboarding.done(directory)
     say("")

@@ -36,11 +36,11 @@ another model of the model list for that chat. Ctrl+C stops the turn.
 | `the-harness doctor` | what is missing on this computer, each line with its fix: Python, the model and its key or sign-in, whether the session host starts, packages that were left out, which `harness` this terminal runs. Exit status 0 when nothing is missing, 1 otherwise (`--json`) |
 | `the-harness setup`, `the-harness model` | the first run again; the model only |
 | `the-harness config show \| get KEY \| set KEY VALUE \| unset KEY \| edit \| path` | the settings, each named `section.key` ([Settings](/docs/reference/settings/)); `--identity ID` reads and writes an agent identity's own value; a provider's key is set by its variable's name (`the-harness config set OPENROUTER_API_KEY ...`) and kept with the credentials |
-| `the-harness sessions` | the identity's chats: `list` (`-q TEXT`, `--archived`), `new`, `rename CHAT TITLE`, `pin`, `archive`, `delete`; and the sessions of tasks (`ls`, `show`, `stop`, `resume`, ...) |
+| `the-harness sessions` | an identity's conversations (`-q TEXT`), and the sessions of tasks (`ls`, `show`, `stop`, `resume`, ...) |
 | `the-harness logs [NAME] [-n N] [-f]` | the last lines of a log (default: the session host's); `the-harness logs list` shows the logs there are |
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | the session host: how it runs, start or stop it, start it at login |
-| `the-harness usage`, `the-harness calendar`, `the-harness agent`, `the-harness library` | an identity's spending, calendar, the identities themselves and what one learned ([Identities](/docs/use/identities/), [Spending](/docs/use/spending/)) |
-| `the-harness channels`, `the-harness mcp`, `the-harness agents`, `the-harness skills` | what it is connected to; each takes `list`, `add`, `remove` and `test`, and `mcp` also `browse`, `install`, `import`, `edit`, `tools`, `login` and `logout` ([Connect MCP servers and Agent Skills](/docs/extend/mcp/)) |
+| `the-harness usage`, `the-harness calendar`, `the-harness agent`, `the-harness library` | an identity's spending and calendar; the identities themselves, with what is said to one, its workspaces, its behavior tree and its memory; the libraries of tasks ([Identities](/docs/use/identities/), [Spending](/docs/use/spending/)) |
+| `the-harness channels`, `the-harness mcp`, `the-harness agents` | what is connected; each takes `list`, `add`, `remove` and `test`, and `mcp` also `browse`, `install`, `import`, `edit`, `tools`, `login` and `logout` ([Connect MCP servers and Agent Skills](/docs/extend/mcp/)) |
 | `the-harness update` | update The Harness and the installed packages |
 | `the-harness completion bash \| zsh \| fish` | print a completion script: `the-harness completion bash >> ~/.bashrc` |
 

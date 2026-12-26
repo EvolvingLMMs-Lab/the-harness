@@ -64,7 +64,6 @@ export const language = () => lang
 // The English string is the key of a community catalog; what it lacks is read in English.
 export const tt = (zh, en) => (lang === 'zh' ? zh : lang === 'en' ? en : (catalog[en] ?? en))
 
-export const pauseOwnLabel = () => tt('暂停自主运行', 'Pause autonomous work')
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],
@@ -77,11 +76,9 @@ export const GLOBAL_SECTIONS = [
     ['about', '数据与关于', 'Data & About'],
 ]
 export const IDENTITY_SECTIONS = [
-    ['profile', '概览与人设', 'Profile & Persona'],
-    ['access', '工具与权限', 'Tools & Access'],
-    ['learned', '记忆与学习', 'Memory & Learning'],
+    ['profile', '概览', 'Profile'],
     ['channels', '渠道', 'Channels'],
-    ['budget', '额度与自主', 'Budget & Autonomy'],
+    ['budget', '额度', 'Budget'],
     ['usage', '用量', 'Usage'],
 ]
 export const SECTIONS = [...GLOBAL_SECTIONS, ...IDENTITY_SECTIONS]
@@ -93,31 +90,34 @@ const ALL_SECTIONS = [
     ['instructions', '规则', 'Rules'],
     ['connectors', 'MCP 服务', 'MCP'],
     ['integrations', 'MCP 服务', 'MCP'],
-    ['personalization', '概览与人设', 'Profile & Persona'],
-    ['data', '概览与人设', 'Profile & Persona'],
-    ['memory', '记忆与学习', 'Memory & Learning'],
-    ['capabilities', '工具与权限', 'Tools & Access'],
-    ['tools', '工具与权限', 'Tools & Access'],
+    ['personalization', '概览', 'Profile'],
+    ['data', '概览', 'Profile'],
 ]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 
-// the five outcomes, the evidence levels and the scopes, as every frontend names them
+// the five outcomes, as every frontend names them
 export const OUTCOME = { done: ['完成', 'done'], refused: ['拒绝', 'refused'], failed: ['失败', 'failed'], cancelled: ['取消', 'cancelled'],
     unknown: ['不确定', 'unknown'], pending: ['进行中', 'in progress'], missed: ['错过', 'missed'] }
 export const outcome = (end) => { const o = OUTCOME[end] || OUTCOME.unknown; return tt(o[0], o[1]) }
-export const EVIDENCE = { proposed: ['提议', 'proposed', 'prop'], own_test: ['自测通过', 'own test', 'own'], replayed: ['重放通过', 'replayed', 'rep'],
-    effective: ['实际有效', 'effective', 'eff'], owner: ['手动添加', 'added by user', 'owner'], builtin: ['内置', 'built-in', 'builtin'],
-    private: ['私人', 'private', 'private'], chat: ['本对话', 'this chat', 'chat'] }
-export const evidence = (e) => { const v = EVIDENCE[e]; return v ? { text: tt(v[0], v[1]), cls: v[2] } : { text: e || '—', cls: 'none' } }
 
-export function when(seconds, { day = true } = {}) {
+// One way to write a time, everywhere. The plain form names a moment: 17:59, 昨天 17:59, 12月21日 17:59.
+// `age` counts the last hour instead (for a list that keeps itself fresh), `brief` leaves the clock
+// off another day (for a narrow row), and `day: false` is the clock alone.
+export function when(seconds, { day = true, age = false, brief = false, now = new Date() } = {}) {
     if (!seconds) return ''
-    const d = new Date(seconds * 1000), now = new Date()
+    const d = new Date(seconds * 1000)
     const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    if (d.toDateString() === now.toDateString()) return now - d >= 0 && now - d < 60000 ? tt('刚刚', 'now') : hm
-    const y = new Date(now); y.setDate(now.getDate() - 1)
-    if (d.toDateString() === y.toDateString()) return tt('昨天', 'yesterday')
-    return day ? `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : hm
+    if (!day) return hm
+    const past = (now - d) / 60000
+    if (age && past > -1 && past < 1) return tt('刚刚', 'Now')
+    if (age && past >= 1 && past < 60) return tt(`${Math.floor(past)} 分钟前`, `${Math.floor(past)}m ago`)
+    const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate())
+    const days = Math.round((midnight(d) - midnight(now)) / 86400000)
+    if (!days) return hm
+    const month = d.toLocaleDateString('en', { month: 'short' }), sameYear = d.getFullYear() === now.getFullYear()
+    const name = days === -1 ? tt('昨天', 'Yesterday') : days === 1 ? tt('明天', 'Tomorrow')
+        : tt(`${sameYear ? '' : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日`, `${month} ${d.getDate()}${sameYear ? '' : `, ${d.getFullYear()}`}`)
+    return brief ? name : `${name} ${hm}`
 }
 export const usd = (v) => {
     const n = Number(v) || 0
@@ -139,14 +139,4 @@ const BRANDS = { deepseek: 'DeepSeek', openai: 'OpenAI', gpt: 'GPT', glm: 'GLM',
 export function modelName(id) {
     if (!id) return ''
     return String(id).split('/').pop().split(/[-_:]/).map((w) => BRANDS[w.toLowerCase()] || (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(' ')
-}
-
-export function treeNodeLabel(node) {
-    if (!node) return ''
-    const lbl = node.label
-    if (lbl && typeof lbl === 'object') {
-        const picked = lbl[lang] || lbl.en || lbl.zh
-        if (picked) return picked
-    }
-    return node.about || node.name || ''
 }

@@ -36,6 +36,17 @@ help = { en = "Comma-separated; * enables mentions in all groups the bot is in",
 text = { en = "Enable Stream Mode for the bot in DingTalk Open Platform and publish the app.", zh = "在钉钉开放平台为机器人启用 Stream 模式，然后发布应用。" }
 online = "dingtalk.online"
 
+[channel.admission]
+people = "allowed_senders"
+groups = "allowed_groups"
+group_as = "group:{}"
+
 [channel.messages]
 event = "dingtalk.message"
 reply = "dingtalk.reply"
+
+[channel.things.chat]
+acts = "dingtalk.chat"
+
+[channel.things.message]
+acts = "dingtalk.message"

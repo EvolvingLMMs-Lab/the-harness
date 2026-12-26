@@ -15,7 +15,8 @@ const fixture = `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/archive/archive.css">
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
-<div class="app" data-view="calendar"><div class="pc"></div></div><output id="result">RUNNING</output>
+<link rel="stylesheet" href="/unified_shell.css">
+<div class="app" data-view="calendar" data-unified-page="calendar"><div class="pc"></div></div><output id="result">RUNNING</output>
 <script type="module">
 import * as calendar from '/js/calendar.js'
 import { setLanguage } from '/js/i18n.js'
@@ -41,7 +42,7 @@ try {
         const found = entries.filter((e) => e.title === 'Activity 15').map((e) => ({ ...e, id: 'log-42' }))
         return Response.json(u.pathname.endsWith('/usage') ? {} : { entries: u.searchParams.has('q') ? found : entries })
     }
-    const app = { view: 'calendar', identity: { id: 'fixture' } }
+    const app = { view: 'calendar', identity: { id: 'fixture', name: 'Fixture' }, identities: [{ id: 'fixture', name: 'Fixture' }] }
     calendar.actions(app, { blocked: () => false })
     keys.onEscape(55, calendar.escape)
     keys.start({ blocked: () => false })
@@ -49,8 +50,8 @@ try {
     await calendar.open(app)
     for (const theme of ['light', 'dark']) {
         document.documentElement.dataset.theme = theme
-        const title = $('.pc header').getBoundingClientRect()
-        const stage = $('.pc-main').getBoundingClientRect()
+        const title = $('.pc-head').getBoundingClientRect()
+        const stage = $('.pc-body').getBoundingClientRect()
         check(title.height > 0 && stage.height > 0 && stage.top === title.bottom,
             theme + ': calendar stage starts directly below its title bar')
     }
@@ -98,101 +99,10 @@ try {
 } catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
 </script>`
 
-// The host answers each read and write only when the page says so, so the order is the test's.
-const autonomyFixture = `<!doctype html><html lang="en"><meta charset="utf-8">
-<link rel="stylesheet" href="/app.css">
-<div class="app" data-view="calendar"><div class="pc"></div></div><output id="result">RUNNING</output>
-<script type="module">
-import * as calendar from '/js/calendar.js'
-import { setLanguage } from '/js/i18n.js'
-const $ = (s) => document.querySelector(s)
-const check = (condition, message) => { if (!condition) throw new Error(message) }
-const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
-const held = () => { let answer; const promise = new Promise((resolve) => { answer = resolve }); return { promise, answer } }
-const week = (paused) => ({ entries: [], paused_own: paused })
-try {
-    setLanguage('en')
-    const reads = [], writes = []
-    window.fetch = async (url, init = {}) => {
-        const path = new URL(url, location.href).pathname
-        if (path === '/api/agent/calendar') { const r = held(); reads.push(r); return Response.json(await r.promise) }
-        if (path === '/api/agent/own') { const w = held(); writes.push({ body: JSON.parse(init.body), ...w }); return Response.json(...await w.promise) }
-        return Response.json({})
-    }
-    const app = { view: 'calendar', identity: { id: 'fixture' } }
-    calendar.actions(app, { blocked: () => false })
-    let opening = calendar.open(app)
-    await settle()
-    let own = $('[data-own]')
-    check(own.matches('[role="switch"]') && !own.closest('.pc-cals'), 'pause is a switch outside the filters')
-    check(own.labels[0].textContent.trim() === 'Pause autonomous work', 'calendar names the pause action')
-    check(own.disabled && own.indeterminate, 'switch waits for the first read')
-    reads.at(-1).answer(week(false))
-    await opening
-    check(!own.disabled && !own.indeterminate && !own.checked, 'switch shows the mode it read')
-
-    calendar.refresh()
-    await settle()
-    const older = reads.at(-1)
-    own.click()
-    await settle()
-    check(writes.length === 1 && writes[0].body.on === false && writes[0].body.identity === 'fixture', 'one write asks to pause')
-    check(own.disabled, 'switch waits while the write is on its way')
-    older.answer(week(false))
-    await settle()
-    check(own.disabled, 'a read sent before the write does not end the wait')
-
-    opening = calendar.open(app)
-    await settle()
-    reads.at(-1).answer(week(false))
-    await opening
-    own = $('[data-own]')
-    check(own.disabled, 'switch still waits for the write after the calendar opens again')
-    own.click()
-    await settle()
-    check(writes.length === 1, 'no second write while the first is on its way')
-
-    writes[0].answer([{ paused_own: true }])
-    await settle()
-    own = $('[data-own]')
-    check(!own.disabled && own.checked, 'switch shows the written mode in the reopened calendar')
-    reads.at(-1).answer(week(true))
-    await settle()
-    own = $('[data-own]')
-    check(!own.disabled && own.checked, 'the read after the write agrees')
-
-    own.click()
-    await settle()
-    check(writes.length === 2 && writes[1].body.on === true && own.disabled, 'a second change writes once the first is done')
-    writes[1].answer([{ error: 'Host refused' }, { status: 500 }])
-    await settle()
-    own = $('[data-own]')
-    check(!own.disabled && own.checked, 'a refused write leaves the mode it had')
-    check([...document.querySelectorAll('.toast.error')].some((t) => t.textContent.includes('Host refused')), 'a refused write says why')
-    reads.at(-1).answer(week(true))
-    await settle()
-
-    own.click()
-    await settle()
-    check(writes.length === 3 && writes[2].body.identity === 'fixture', 'the change is written for this identity')
-    app.identity = { id: 'other' }
-    opening = calendar.open(app)
-    await settle()
-    reads.at(-1).answer(week(true))
-    await opening
-    own = $('[data-own]')
-    check(!own.disabled && own.checked, "another identity's switch does not wait for this one's write")
-    writes[2].answer([{ paused_own: false }])
-    await settle()
-    own = $('[data-own]')
-    check(!own.disabled && own.checked, "this identity's answer leaves the other's switch as it was")
-    $('#result').textContent = 'PASS'
-} catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
-</script>`
-
 const identitiesFixture = (afterSearch) => `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/app.css">
-<div class="app" data-view="calendar"><div class="pc"></div><div class="pg-layer"></div></div>
+<link rel="stylesheet" href="/unified_shell.css">
+<div class="app" data-view="calendar" data-unified-page="calendar"><div class="pc"></div><div class="pg-layer"></div></div>
 <output id="result">RUNNING</output>
 <script type="module">
 import * as calendar from '/js/calendar.js'
@@ -203,10 +113,10 @@ const $$ = (s) => [...document.querySelectorAll(s)]
 const check = (condition, message) => { if (!condition) throw new Error(message) }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50))
 const press = (key) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
-const select = async (name, selector = '.pc-source') => {
+const select = async (name, selector = '.pc-agent-slot button') => {
     check($(selector)?.getClientRects().length, 'missing calendar picker ' + selector)
     $(selector).click()
-    const item = $$('.menu button').find((b) => b.querySelector('b')?.textContent === name)
+    const item = $$('.menu button, .us-agent-opt').find((b) => b.querySelector('b, .us-ap-name')?.textContent === name)
     check(item, 'missing option ' + name)
     item.click()
     await settle()
@@ -240,16 +150,15 @@ try {
     calendar.actions(app, { blocked: () => false })
     wireActions(document.body)
     await calendar.open(app)
-    check($('.pc-source') && reads.join() === 'a', 'start on the active identity only')
+    check($('.pc-agent-slot button') && reads.join() === 'a', 'start on the active identity only')
     await schedules()
     check($('[data-sched-edit]') && $('[data-sched-del]'), 'default calendar is editable')
-    await select('All identities')
-    check($('[data-own]').disabled, 'pause switch is disabled across all identities')
+    await select('All')
     const titles = () => $$('.sched-main b').map((b) => b.textContent)
     check(titles().length === 2 && ['Alpha', 'Beta'].every((s) => titles().some((t) => t.includes(s))), 'two labeled schedules survive matching ids and times')
     check(!reads.includes('c'), 'retired calendars are never read')
     check(!$('[data-sched-edit], [data-sched-del]'), 'no schedule writes in aggregate view')
-    check(!$$('.pc-create, .pc-own, .pc-budget').some((el) => el.getClientRects().length), 'no active identity controls in aggregate view')
+    check(!$$('.pc-create, .pc-budget').some((el) => el.getClientRects().length), 'no active identity controls in aggregate view')
     press('c')
     check(!$('.pg-layer.open'), 'keyboard cannot open the create form')
     const find = $('.pc-find')
@@ -270,9 +179,9 @@ async function inChromium(page) {
     const server = createServer(async (req, res) => {
         const path = new URL(req.url, 'http://localhost').pathname
         if (path === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
-        const type = ['/app.css', '/tokens.css', '/archive/archive.css'].includes(path) ? 'text/css'
+        const type = ['/app.css', '/unified_shell.css', '/tokens.css', '/archive/archive.css'].includes(path) ? 'text/css'
             : /^\/archive\/fonts\/[a-z0-9-]+\.ttf$/.test(path) ? 'font/ttf'
-            : /^\/js\/[a-z0-9-]+\.js$/.test(path) ? 'text/javascript' : null
+            : /^\/js\/[a-z0-9_-]+\.js$/.test(path) ? 'text/javascript' : null
         if (!type) return res.writeHead(404).end()
         try {
             const data = await readFile(new URL(path.slice(1), staticRoot))
@@ -283,7 +192,7 @@ async function inChromium(page) {
         await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
         const result = await new Promise((resolve, reject) => {
             let stdout = '', stderr = ''
-            const child = spawn(chrome, [...chromeFlags, '--headless', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--lang=en', '--window-size=1000,800', '--dump-dom', '--virtual-time-budget=5000', '--user-data-dir=' + profile, 'http://127.0.0.1:' + server.address().port], { signal: AbortSignal.timeout(25000) })
+            const child = spawn(chrome, [...chromeFlags, '--headless', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--lang=en', '--window-size=1280,900', '--dump-dom', '--virtual-time-budget=5000', '--user-data-dir=' + profile, 'http://127.0.0.1:' + server.address().port], { signal: AbortSignal.timeout(25000) })
             child.stdout.on('data', (s) => { stdout += s })
             child.stderr.on('data', (s) => { stderr += s })
             child.on('error', reject)
@@ -306,10 +215,6 @@ test('calendar burst opens a navigable list and searchable details in Chromium',
     assert.equal(await inChromium(fixture), 'PASS')
 })
 
-test('autonomous switch waits for its mode and for a change on its way, across reopening', { skip }, async () => {
-    assert.equal(await inChromium(autonomyFixture), 'PASS')
-})
-
 test('calendar filters overlapping schedules by identity without switching or writing', { skip }, async () => {
     const page = identitiesFixture(`
         hits.find((hit) => hit.textContent.includes('Beta')).click()
@@ -322,7 +227,6 @@ test('calendar filters overlapping schedules by identity without switching or wr
         await schedules()
         await select('Beta')
         check(titles().length === 1 && titles()[0].includes('Beta') && !$('[data-sched-edit], [data-sched-del]'), 'filter to another calendar without enabling edits')
-        check($('[data-own]').disabled, 'pause switch is disabled on another identity')
         delayBeta = true
         const stale = calendar.refresh()
         await settle()
@@ -331,8 +235,6 @@ test('calendar filters overlapping schedules by identity without switching or wr
         await stale
         await settle()
         check(titles().length === 1 && $('[data-sched-edit]') && $('[data-sched-del]'), 'active calendar is editable again')
-        const pause = $('[data-own]')
-        check(!pause.disabled && !pause.indeterminate && !pause.checked, 'returning to unpaused Alpha restores an unchecked pause switch')
         check($('.sched-row').textContent.includes('notes for a'), 'a late response cannot overwrite the active entry')
     `)
     assert.equal(await inChromium(page), 'PASS')

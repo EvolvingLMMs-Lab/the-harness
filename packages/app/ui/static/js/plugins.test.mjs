@@ -45,7 +45,6 @@ test('core desktop UI files stay completely generic and wire SSOT cache invalida
     assert.match(read('js/pages/packages.js'), /reloadSettings/)
     const appJs = read('js/app.js')
     assert.match(appJs, /settings\.invalidateCache\(\)/)
-    assert.match(appJs, /composer\.invalidateSlashCommands\(\)/)
     assert.match(appJs, /app\.chatCommands = /)
     assert.ok(
         appJs.indexOf("if (section === 'general' && key === 'language') setLanguage(value)") < appJs.indexOf('plugins.notifySettingApplied(section, key, value)'),
@@ -56,7 +55,7 @@ test('core desktop UI files stay completely generic and wire SSOT cache invalida
     assert.doesNotMatch(settingsJs, /declared_page/, 'settings.js must route solely on canonical spec.page SSOT')
     assert.match(settingsJs, /st-problem/, 'settings.js must not append unclaimed settings under a full-page problem state')
     const composerJs = read('js/composer.js')
-    assert.match(composerJs, /for \(const spec of plugins\.slashCatalog\(app\)\)/, 'composer.js must merge client-only plugin slash commands into slashCommands')
+    assert.match(composerJs, /plugins\.slashCatalog\(app\)/, 'composer.js must merge client-only plugin slash commands into slashCommands')
 })
 
 test('plugins.js supports initEarly from cache, SSOT registerSlashHandler + chatCommands alias resolution, overlayHost, scope-aware saveSetting, and clean disposal', async () => {

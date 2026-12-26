@@ -95,6 +95,12 @@ function isExecutableFile(filePath, fsSync) {
   }
 }
 
+function cliNames(channel) {
+  return channel === "dev"
+    ? ["harness-dev", "the-harness-dev"]
+    : ["harness", "the-harness"];
+}
+
 export function resolveCliCommand({
   channel = "stable",
   customCommand = "",
@@ -108,10 +114,7 @@ export function resolveCliCommand({
     return expandHome(trimmedCustom, homedir);
   }
 
-  const baseNames =
-    channel === "dev"
-      ? ["harness-dev", "the-harness-dev"]
-      : ["harness", "the-harness"];
+  const baseNames = cliNames(channel);
   const names =
     platform === "win32"
       ? baseNames.flatMap((n) => [`${n}.exe`, `${n}.cmd`, n])
@@ -282,7 +285,11 @@ export class HarnessHostClient {
     });
   }
 
-  getCliCommand() {
+  /** With `remote`, for a terminal on another machine: what is installed here says nothing about it. */
+  getCliCommand({ remote = false } = {}) {
+    if (remote && !String(this.cliCommand || "").trim()) {
+      return cliNames(this.channel)[0];
+    }
     return resolveCliCommand({
       channel: this.channel,
       customCommand: this.cliCommand,

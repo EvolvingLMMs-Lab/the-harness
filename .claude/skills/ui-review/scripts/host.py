@@ -1,0 +1,121 @@
+"""Serve this checkout's app from a throwaway folder, filled with content that breaks layouts.
+
+    python .claude/skills/ui-review/scripts/host.py [--port N] [--language zh|en]
+
+No model is called and nothing of the user's is read: the folder is new and removed at the end.
+"""
+import argparse
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+LONG = "负责跨时区发布与回归验证以及所有人都不想接的那些事的伙伴"
+SOLID = "bartholomew.fitzgerald@northwind-industries-holdings-international.example.com"
+PEOPLE = [("j", "J"), ("long", LONG), ("solid", SOLID), ("markup", "<b>Bold</b> & **stars**"),
+          ("emoji", "👩🏽‍💻 Priya"), ("accents", "Đặng Thị Ngọc Hân"), ("empty", "Nothing said yet"),
+          *((f"p{n}", f"Partner {n}") for n in range(1, 9))]
+SAID = ["好", "https://example.com/workspaces/acme/projects/q3-launch/docs/" + "9f8e7d6c5b4a" * 12,
+        "**重点**：`cursor.next()`\n\n- 一\n- 二\n\n| 文件 | 改动 |\n|---|---|\n| " + "very_long_file_name_" * 5 + ".py | +1 −1 |",
+        "<script>alert(1)</script> &amp; literal", "长段落" * 160,
+        "```python\n" + "value = " + " + ".join(f"term_{n}" for n in range(60)) + "\n```", "👍"]
+
+
+def fill(server):
+    import harness_agent.host as agent
+    from harness_agent.app import exchanged
+
+    for name, title in PEOPLE:
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "owner_name": "Alex", "text": title})
+    lives = server.background["agent"]
+    person, now = {"platform": "harness", "account": "@user"}, time.time()
+    for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):
+        messages = [{"sender": person if n % 2 else {"object": "/Agent"}, "content": {"text": SAID[n % len(SAID)]}, "time": now - (count - n) * 60,
+                     "state": "received" if n % 2 else "sent"} for n in range(count)]
+        for first in range(0, count, 100):
+            lives.life(name).world_event(exchanged("chat", "kept", content={"conversations": [{"participant": person, "messages": messages[first:first + 100]}]}), wait=60)
+    soon = (time.time() // 1800 + 1) * 1800
+    for account, text, after in (("@user", SAID[0], 0), ("j", SAID[1], 1), ("solid", LONG * 2, 2), ("@user", "J", 26)):
+        lives.exchange.event(account, "long", "calendar", "create", content={"text": text, "time": soon + after * 3600, "lasts": 3600})
+    shared, works = lives.exchange.showcase, []
+    for account, title, body, name in (("@user", "J", SAID[2], "j.md"), ("solid", SOLID * 2, SAID[4], "a" * 90 + ".txt"),
+                                       ("j", "<b>Bold</b>", "<h1>hi</h1><script>document.body.append('script')</script>", "page.html"),
+                                       ("accents", LONG * 2, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 4"><circle cx="4" cy="2" r="2"/></svg>', "dot.svg")):
+        kind = {"md": "markdown", "txt": "text", "svg": "image"}.get(name.rpartition(".")[2], "html")
+        works.append(shared.publish(account, {"title": title, "kind": kind, "body": body, "name": name}))
+    for n in range(30):
+        shared.comment(("@user", "solid", "markup")[n % 3], works[-1], SAID[n % len(SAID)])
+    shared.deliver(lives.life("long"))
+    tasks = lives.exchange.event
+    for n in range(40):
+        tasks(("@user", "solid", "j")[n % 3], "long", "tasks", "create", content={"text": SAID[n % len(SAID)]})
+    for account, number in (("j", 9), ("@user", 10), ("solid", 11)):
+        tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
+    connected(lives.life("long"), exchanged)
+    for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
+        agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members, "actor_id": "owner"})
+
+
+def connected(life, exchanged):
+    """Accounts on platforms, in every state, one with much said there and people who wait to be let in. Nothing is behind them."""
+    things = {"things": {"chat": {"in": None}}, "messages": {"send": True, "reply": True, "private": "private:", "kind": "chat"},
+              "programs": {"chat": {"react": {"verb": "x.react", "effect": "change", "about": "", "takes": {}}}, "": {"send_a_letter_to_an_address": {"verb": "x.letter", "effect": "send", "about": "", "takes": {"to": {"required": True, "about": "who"}}}}}}
+    for name, title, state, reason in (("far", "Far", "connected", None), ("solid", SOLID, "not connected", "a participant has to give: " + SOLID), ("gone", LONG, "disconnected", None)):
+        life.world_event(exchanged("App", "adopted", content={
+            "name": name, "what": "telegram", "title": title, "declared": things, "state": state, "reason": reason, "settings": {}, "account": SOLID, "connected_by": {"platform": "harness", "account": "@user"},
+            "consenting": [{"platform": "harness", "account": "@user"}], "admission": {"people": "ask first", "groups": "ask first"},
+            "admitted": {"people": ["lin", SOLID], "groups": [{"group": "group:tea"}, {"group": f"group:{LONG}", "hears": "addressed"}]}}), wait=60)
+    for n, (account, name) in enumerate((("lin", "Lin"), ("kai", LONG), ("x", "<b>x</b>"), ("lin", "Lin"), ("kai", LONG), (SOLID, SOLID))):
+        life.world_event(exchanged("far", "message", participant={"platform": "far", "account": account}, content={
+            "in": [{"kind": "chat", "id": f"private:{account}", "name": name}], "person": {"platform": "far", "account": account}, "title": name, "message": {"text": SAID[n % len(SAID)], "entry": {"data": {"name": name}}}}), wait=60)
+
+
+def main():
+    options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    options.add_argument("--port", type=int, default=0)
+    options.add_argument("--language", choices=("zh", "en"), default="zh")
+    chosen = options.parse_args()
+    with tempfile.TemporaryDirectory(prefix="ui-review-", ignore_cleanup_errors=True) as folder:
+        for name in list(os.environ):
+            if name.startswith("HARNESS_") or name.endswith(("_API_KEY", "_TOKEN")):
+                del os.environ[name]
+        os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data")
+        sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir())]
+
+        import harness
+        from harness.host.server import HostServer, TaskHost, free_port, mark_data
+        from harness.paths import data
+        from harness.settings import Settings, change
+        from harness.spending import SpendingLimit
+        from harness_agent.runtime.life import Life
+
+        # The partners stay still: no model is asked. Nothing here has to survive a power cut either.
+        def no_model(self, context, *, on_begin, call):
+            raise SpendingLimit("no model is asked here")
+
+        Life._ask = no_model
+        os.fsync = lambda fd: None
+        data().mkdir(parents=True)
+        model = {"provider": "acp:claude-acp", "model": "default"}
+        (data() / "models.json").write_text(json.dumps([{**model, "base_url": None, "name": "Claude Code", "enabled": True}]))
+        (data() / "onboarded.json").write_text(json.dumps({"at": time.time(), "version": harness.__version__}))
+        Settings(data()).update({"general": {"language": chosen.language}})
+        change(data(), lambda s: s.setdefault("model", {}).update(model))
+        app = TaskHost(data())
+        mark_data(app.directory)
+        with HostServer(("127.0.0.1", chosen.port or free_port()), app, token="ui-review", idle=10**9) as server:
+            server.start_background()
+            fill(server)
+            print(f"data in {folder}")
+            print(f"http://127.0.0.1:{server.server_address[1]}/?token=ui-review", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+
+
+if __name__ == "__main__":
+    main()

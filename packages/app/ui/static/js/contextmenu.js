@@ -14,6 +14,7 @@ import { menu, copy, copyImage, toast, said } from './ui.js'
 import * as keys from './keys.js'
 import * as composer from './composer.js'
 import * as commons from './commons.js'
+import { previewQuery } from './shared_preview_logic.js'
 import * as panel from './panel.js'
 import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
@@ -197,7 +198,7 @@ export function buildContextMenuSpec(ctx = {}) {
         )
     }
 
-    // 6. File references (inline .md-file / .ts-file, file tree row, file viewer, diff card)
+    // 6. File references (inline .md-file, file tree row, file viewer, diff card)
     if (ctx.fileRef) {
         const f = ctx.fileRef
         if (f.source !== 'viewer' && !f.isDir) {
@@ -222,18 +223,6 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push({ id: 'copy-code', label: tt('复制代码', 'Copy code'), icon: 'copy' }, '-')
     }
 
-    // 8. Artifact viewer or inline card
-    if (ctx.artifact) {
-        const { kind, path, viewing } = ctx.artifact
-        const copyLabel = viewing && panel.artifactCopyLabel(kind)
-        if (copyLabel) items.push({ id: 'artifact-copy', label: copyLabel, icon: 'copy' })
-        if (path) {
-            if (viewing) items.push({ id: 'artifact-open-external', label: tt('在外部打开', 'Open externally'), icon: 'external' })
-            if (!fileRevealPath(ctx.fileRef)) items.push(revealItem())
-        }
-        items.push('-')
-    }
-
     // 9. Message bubble actions (reuse existing message actions)
     if (ctx.message) {
         if (ctx.message.hasText) {
@@ -242,11 +231,6 @@ export function buildContextMenuSpec(ctx = {}) {
                 label: ctx.message.role === 'assistant' ? tt('复制 Markdown', 'Copy Markdown') : tt('复制消息', 'Copy message'),
                 icon: 'copy',
             })
-        }
-        if (ctx.message.role === 'assistant') {
-            items.push({ id: 'msg-regen', label: tt('重新生成', 'Regenerate'), icon: 'retry' })
-        } else if (ctx.message.role === 'user') {
-            items.push({ id: 'msg-rewind', label: tt('回退到此处', 'Undo to this point'), icon: 'rewind' })
         }
         items.push('-')
     }
@@ -257,6 +241,9 @@ export function buildContextMenuSpec(ctx = {}) {
         items.push({ id: 'cm-msg-reply', label: tt('回复', 'Reply'), icon: 'chat' })
         if (cm.hasText) {
             items.push({ id: 'cm-msg-copy', label: tt('复制消息', 'Copy message'), icon: 'copy' })
+        }
+        if (previewQuery('message', cm)) {
+            items.push({ id: 'cm-msg-preview', label: tt('预览共享文件', 'Preview shared file'), icon: 'file' })
         }
         if (!cm.fromOwner && (cm.name || cm.sender)) {
             items.push({ id: 'cm-msg-mention', label: tt(`@ 提及 ${cm.name || cm.sender}`, `Mention @${cm.name || cm.sender}`), icon: 'plus' })
@@ -484,7 +471,7 @@ export function mount(app) {
         // File context: inline chip, file tree row, file viewer, or diff card
         let fileRef = null
         let diffPath = null
-        const inlineFile = target.closest('[data-act="open-file"], .md-file, .ts-file')
+        const inlineFile = target.closest('[data-act="open-file"], .md-file')
         const treeRow = target.closest('[data-ft-path]')
         const diffCard = target.closest('.df-card')
         const inFileViewer = panelInfo.fileViewing && target.closest('.pg-pane, .pg-panel-acts')
@@ -549,14 +536,6 @@ export function mount(app) {
         }
 
         const cbEl = target.closest('.md .cb')
-        const inlineArtifactPath = target.closest('[data-artifact-path]')?.dataset.artifactPath
-        const viewing = panelInfo.artifactViewing
-        let artifact = null
-        if (inlineArtifactPath) {
-            artifact = { path: inlineArtifactPath }
-        } else if (viewing && target.closest('[data-artifact-view], .pg-panel-acts')) {
-            artifact = { viewing: true, path: viewing.path || '', kind: panel.artifactKind(viewing) }
-        }
 
         const msgWrap = target.closest('.pe-user-wrap[data-seq], .pe.say[data-seq]')
         let message = null
@@ -579,11 +558,13 @@ export function mount(app) {
             const mid = cmMsgEl.dataset.mid
             const cmFeed = cmMsgEl.closest('.cm-feed')
             const roomId = (cmFeed && cmFeed.dataset && cmFeed.dataset.room) || 'lounge'
-            cmMsgRec = commons.getMessageById(mid)
+            cmMsgRec = commons.getMessageById(mid, roomId)
             const fallbackText = (cmMsgEl.querySelector('.cm-msg-text') && cmMsgEl.querySelector('.cm-msg-text').textContent) || ''
             commonsMessage = {
                 room: roomId,
                 id: mid,
+                message_id: cmMsgRec?.message_id ?? cmMsgRec?.id,
+                has_shared_artifact: cmMsgRec?.has_shared_artifact,
                 sender: (cmMsgRec && cmMsgRec.sender) || '',
                 name: (cmMsgRec && cmMsgRec.name) || (cmMsgEl.querySelector('.cm-msg-meta b') && cmMsgEl.querySelector('.cm-msg-meta b').textContent) || '',
                 fromOwner: cmMsgRec ? !!cmMsgRec.from_owner : cmMsgEl.classList.contains('from-owner'),
@@ -601,7 +582,6 @@ export function mount(app) {
             fileRef,
             diffPath,
             codeBlock: !!cbEl,
-            artifact,
             message,
             commonsMessage,
             inSelectableArea,
@@ -632,10 +612,9 @@ export function mount(app) {
                 if (!r.ok) said(r)
             },
             'open-folder': () => {
-                const filePath = fileRevealPath(fileRef)
-                const path = filePath || artifact?.path
+                const path = fileRevealPath(fileRef)
                 if (!path) return
-                const context = panel.isAbsoluteLocalPath(path) ? undefined : localFileContext(app, filePath ? fileRef.basePath : '')
+                const context = panel.isAbsoluteLocalPath(path) ? undefined : localFileContext(app, fileRef.basePath)
                 return revealInFileManager(path, context)
             },
             'revert-diff': () => diffPath && panel.revertFile(app, diffPath),
@@ -643,12 +622,9 @@ export function mount(app) {
                 const pre = cbEl && cbEl.querySelector('pre')
                 if (pre) copy(pre.textContent || '', tt('代码已复制', 'Code copied'))
             },
-            'artifact-copy': () => panel.copyViewingArtifact(app),
-            'artifact-open-external': () => artifact && artifact.path && panel.openViewingArtifactExternal(artifact.path),
             'msg-copy': () => msgRec && msgRec.text && copy(msgRec.text, tt('已复制', 'Copied')),
-            'msg-regen': () => message && app.regenerate && app.regenerate(message.seq),
-            'msg-rewind': () => message && app.rewindTo && app.rewindTo(message.seq),
             'cm-msg-reply': () => commonsMessage && commons.replyToMessage(commonsMessage.room, commonsMessage.id),
+            'cm-msg-preview': () => commons.previewMessage(commonsMessage.room, commonsMessage.id),
             'cm-msg-copy': () => {
                 const raw = (cmMsgRec && cmMsgRec.text) || (cmMsgEl && cmMsgEl.querySelector('.cm-msg-text') && cmMsgEl.querySelector('.cm-msg-text').textContent) || ''
                 if (raw) copy(raw, tt('已复制', 'Copied'))
@@ -661,8 +637,7 @@ export function mount(app) {
         menu(null, spec.map((it) => (it === '-' ? '-' : { ...it, run: handlers[it.id] })), { point, label: tt('右键菜单', 'Context menu') })
     })
 
-    // Default plain left-clicks on http(s) links in chat surfaces (PR rows, markdown links, tool
-    // step links, artifact links) to the integrated browser; external opening stays on right-click.
+    // Default plain left-clicks on http(s) links in chat surfaces (PR rows, markdown links) to the integrated browser; external opening stays on right-click.
     document.addEventListener('click', (e) => {
         const target = e.target instanceof Element ? e.target : null
         const anchor = target ? target.closest('a[href]') : null

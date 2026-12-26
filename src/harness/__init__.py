@@ -4,5 +4,10 @@
 # ran and the hash of the whole lock (the agent's identity, config/agent.py).
 __version__ = "0.93.0"
 
+# The standard library from its real folder, however this process was started (interpreter.py).
+from . import interpreter as _interpreter  # noqa: E402
+
+_interpreter.settle()
+
 # A checkout's packages import beside the harness (paths.py).
 from . import paths as _paths  # noqa: E402,F401

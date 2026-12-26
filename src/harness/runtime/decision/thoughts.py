@@ -41,15 +41,18 @@ class ThoughtCancelled(Exception):
 class Thought:
     def __init__(self, role, trigger, chat, system, messages, *, timeout,
                  revision=0, origin=None, owner=None, call=None, invoke=None, account=None, source=None,
-                 tools=None):
+                 world_model=None, tools=None):
         self.id = uuid.uuid4().hex
         self.role, self.trigger = role, trigger
         self.origin, self.owner, self.revision, self.call = origin, owner, revision, call
         self.chat, self.system, self.messages = chat, system, deepcopy(messages)
         self.invoke = invoke
         self.tools = deepcopy(tools) if tools is not None else None
-        # The spending account the call is charged to (spending.py), checked before it starts.
+        # The spending account the call is charged to (spending.py).
         self.account, self.source = account, source
+        # In an agent's world, what lets a model execute there (the agent package's world.Model): it is
+        # asked before every request, and `execution` is the one that goes on.
+        self.world_model, self.execution = world_model, None
         # None (or non-finite) timeout means no wall-clock deadline (unlimited interactive turn).
         self.deadline = (
             time.monotonic() + max(0.0, float(timeout))
@@ -77,22 +80,28 @@ class Thought:
         if not self.cancelled:
             self.cancelled = True
             self.error = ThoughtCancelled(reason)
+            if self.execution is not None:
+                self.world_model.stop(self.execution)
             self.cancellation.cancel()
             self.ready.set()
 
+    def _began(self, execution):
+        self.execution = execution
+        if self.cancelled:
+            self.world_model.stop(execution)
+
+    def execute(self, chat, system, messages, **options):
+        """Have `chat` execute once. SpendingLimit when the quota of the agent's world is used up."""
+        if self.world_model is not None:
+            return self.world_model.complete(chat, system, messages, on_begin=self._began, **options)
+        return chat.complete(system, messages, **options)
+
     def complete(self):
         self.cancellation.check()
-        if self.account is not None:
-            whose = (self.source or {}).get("whose", "owner") if isinstance(self.source, dict) else "owner"
-            try:
-                self.account.check(self.chat, whose=whose)  # SpendingLimit: the model is not called
-            except TypeError:
-                self.account.check(self.chat)
         started = time.monotonic()
         reply = self._complete()
         elapsed = round(max(0.0, time.monotonic() - started), 2)
         if self.account is not None and reply is not None:
-            # A call that was made is charged, even one that ends over the budget.
             raw_seconds = getattr(reply, "seconds", None)
             usage = dict(reply.usage or {})
             if raw_seconds is not None and float(raw_seconds) > 0:
@@ -106,7 +115,7 @@ class Thought:
         if self.invoke is not None:
             return self.invoke(self)
         options = complete_options(self.chat, self.cancellation, self.tools)
-        reply = self.chat.complete(self.system, self.messages, **options)
+        reply = self.execute(self.chat, self.system, self.messages, **options)
         if isinstance(reply, ChatReply):
             return reply
         return ChatReply(reply.text, usage=getattr(reply, "usage", None) or {},

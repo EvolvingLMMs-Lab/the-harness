@@ -140,14 +140,16 @@ def chosen(directory: Path) -> dict | None:
             "model_name": model_name(entry), "efforts": list(entry.get("efforts") or ())}
 
 
-def source_name(provider: str, given=None) -> str:
+def source_name(provider: str, given=None, listed=None) -> str:
     """What a source is called: the agent's or the provider's own name; an agent of the ACP
-    Registry by the name the registry gives it (`given` where the caller has it)."""
+    Registry by the name the registry gives it (`given` where the caller has it, `listed`
+    where it has _agent_names already)."""
     if providers.is_agent(provider):
         known = providers.AGENTS.get(provider.removeprefix("acp:"))
         if known:
             return known.name
-        return str(given or "").strip() or _agent_names().get(provider) or provider.removeprefix("acp:")
+        return (str(given or "").strip() or (_agent_names() if listed is None else listed).get(provider)
+                or provider.removeprefix("acp:"))
     known = providers.PROVIDERS.get(provider)
     return known.name if known else str(provider)
 
@@ -167,13 +169,28 @@ def _agent_names() -> dict:
     return names
 
 
-def model_name(entry: dict) -> str:
+def named(rows) -> list:
+    """The models of the list, each with what it is called: `source` (whose account it runs
+    under: the agent's or the provider's name) and `model_name` (the model's own). The agents
+    are listed once for all of them: listing looks each one up on this computer."""
+    rows = list(rows)
+    unknown = any(providers.is_agent(row["provider"]) and row["provider"].removeprefix("acp:") not in providers.AGENTS
+                  for row in rows)
+    listed = _agent_names() if unknown else {}
+    found = []
+    for row in rows:
+        source = source_name(row["provider"], listed=listed)
+        found.append({**row, "source": source, "model_name": model_name(row, source)})
+    return found
+
+
+def model_name(entry: dict, source: str | None = None) -> str:
     """What a model of the list is called by itself, without its source. An agent's "default"
     is the model the agent itself is set to (it was kept before its models were asked for);
     an entry once named after its source says so instead of repeating the source."""
     name, model = str(entry.get("name") or ""), str(entry.get("model") or "")
     if providers.is_agent(entry.get("provider")) and model == "default" and \
-            name in ("", "default", source_name(entry["provider"]), entry["provider"]):
+            name in ("", "default", source or source_name(entry["provider"]), entry["provider"]):
         return "Default"
     return name or model
 
@@ -809,10 +826,10 @@ def prepare_agent(provider: str, log) -> None:
     if known is not None and not known.standalone and providers.which_agent(known.executable) is None:
         # its adapter goes through the agent's own command line and sign-in on this computer
         raise Problem(f"{known.name} is not installed on this computer", known.setup, code="agent_missing")
-    if first("conversation_runner") is None:
+    if first("complete_with_tool") is None:
         log("installing the package that connects agents (external-agents)")
     try:
-        require("conversation_runner", "commands", "agents")
+        require("complete_with_tool", "commands", "agents")
         ready = first("agent_ready")
         if ready is None:
             # The package is one from before agents were installed on first use: it would be
@@ -835,6 +852,11 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
     low = text.lower()
     if providers.is_agent(entry["provider"]):
         known = providers.AGENTS.get(entry["provider"].removeprefix("acp:"))
+        if getattr(error, "limited", False):  # it says so by the code of the protocol
+            return Problem(f"{name} has reached its plan's limit ({text[:200]})", "wait until it resets, or pick another source", code="plan_limit")
+        if "extra usage" in low:
+            return Problem(f"{name} says that this use is not part of the plan but extra usage ({text[:300]})",
+                           "see the usage settings of your account, or pick another source", code="extra_usage")
         if any(word in low for word in ("auth", "log in", "login", "sign in", "signed in", "credential", "401")):
             # one whose command line is here is signed in to with that; any other through the agent itself
             here = known is not None and providers.which_agent(known.executable) is not None
@@ -852,7 +874,7 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
     if is_context_overflow(text):
         return Problem(
             f"{name} rejected the request: context window exceeded ({text[:220]})",
-            "run /compact to summarize earlier history, or start a new chat",
+            "start a new session, or choose a model with a larger context window",
             code="context_too_long",
         )
     if "http 401" in low or "http 403" in low or "unauthorized" in low or "invalid api key" in low:

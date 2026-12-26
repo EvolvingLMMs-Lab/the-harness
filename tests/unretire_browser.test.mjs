@@ -37,8 +37,8 @@ try {
     setLanguage('zh')
     const state = {
         identities: [
-            { id: 'neon', name: 'Neon', current: true, avatar_preset: 'ghost-cyan', places_count: 1, today_cost_usd: 0.05 },
-            { id: 'deepseek', name: 'DeepSeek', moved: true, avatar_preset: 'ghost-mint', places_count: 2, today_cost_usd: 0.12 },
+            { id: 'neon', name: 'Neon', current: true, avatar_preset: 'ghost-cyan', today_cost_usd: 0.05 },
+            { id: 'deepseek', name: 'DeepSeek', moved: true, avatar_preset: 'ghost-mint', today_cost_usd: 0.12 },
         ],
         calls: [],
     }

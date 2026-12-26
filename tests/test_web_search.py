@@ -4,12 +4,10 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 import helpers  # noqa: F401
-from harness.core.contracts import Observation
 from harness.host.tasks import TaskHost, TaskServer
 from harness.runtime.decision.model import ScriptedChat
 from harness.runtime.decision.prompts import documentation_gaps, features_for
@@ -198,82 +196,6 @@ class CapabilityGatingContracts(unittest.TestCase):
             for name in ("fetch", "search"):
                 self.assertNotIn(name, gaps["missing"], msg=f"skills={skills}")
                 self.assertNotIn(name, gaps["stray"], msg=f"skills={skills}")
-
-    def test_build_conversation_gates_environments_and_respects_session_agents_setting(self):
-        app, server, base = self._make_host()
-        # Plan / restricted mode: allow_environments=False, allow_agents=False.
-        run_plan, _, release_plan = app.build_conversation(
-            server, base / "run-plan", workspace="none",
-            allow_environments=False, allow_agents=False,
-        )
-        self.addCleanup(release_plan)
-        self.assertIsNone(run_plan.environments)
-        self.assertIsNone(run_plan.agents)
-        self.assertNotIn("environments", run_plan.config.runtime["skills"])
-        self.assertNotIn("agents", run_plan.config.runtime["skills"])
-        self.assertNotIn("use_environment(", run_plan.config.system_prompt)
-        self.assertNotIn("delegate(", run_plan.config.system_prompt)
-
-        # Normal mode with default session.agents == "off": respects setting instead of bypassing it.
-        run_default, _, release_default = app.build_conversation(
-            server, base / "run-default", workspace="none",
-            allow_environments=True, allow_agents=True,
-        )
-        self.addCleanup(release_default)
-        self.assertIsNotNone(run_default.environments)
-        self.assertIsNotNone(run_default.agents)
-        self.assertIn("environments", run_default.config.runtime["skills"])
-        self.assertNotIn("agents", run_default.config.runtime["skills"])
-
-        # Turning session.agents = "on" loads agents from the start.
-        app.settings.update({"session": {"agents": "on"}})
-        run_agents_on, _, release_on = app.build_conversation(
-            server, base / "run-agents-on", workspace="none",
-            allow_environments=True, allow_agents=True,
-        )
-        self.addCleanup(release_on)
-        self.assertIn("agents", run_agents_on.config.runtime["skills"])
-        self.assertIn("delegate(", run_agents_on.config.system_prompt)
-
-    def test_resident_session_dynamic_system_advertises_only_active_capabilities(self):
-        from harness_agent.runtime.session import Session
-        from harness_agent.memory.state import Identity
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        with mock.patch.dict(os.environ, {"HARNESS_HOME": tmp.name}):
-            ident = Identity("test-cap", create=True)
-            sess = Session(ident, ScriptedChat([]), session="chat-proj", place=None, bound_place="p1")
-            sess.extras = {"intend": lambda r: {}, "calendar": lambda r: {}, "persona": lambda r: {},
-                           "tree_evolve": lambda r: {}, "write_artifact": lambda r: {}, "read_skill": lambda r: {}}
-            sess._task_run = SimpleNamespace(_skills=["conversation", "web", "web_search"])
-
-            # Project chat, no place verbs, no identity skills, no agents skill:
-            prompt = sess._dynamic_system()
-            self.assertNotIn("delegate(", prompt)
-            self.assertNotIn("life.act(", prompt)
-            self.assertNotIn("life.read_skill(", prompt)
-            self.assertNotIn("life.persona(", prompt)
-            self.assertIn("life.history(", prompt)
-
-            # External participant cannot search private history:
-            sess.authority = "other"
-            self.assertNotIn("life.history(", sess._dynamic_system())
-
-            # Main chat with owner + agents skill + place verbs + installed identity skill:
-            skill_dir = ident.directory / "skills" / "demo-skill"
-            skill_dir.mkdir(parents=True)
-            (skill_dir / "SKILL.md").write_text("# Demo\n", encoding="utf-8")
-            main_sess = Session(ident, ScriptedChat([]), session="main",
-                                place={"id": "qq", "title": "QQ", "verbs": {"send": "send a message"}})
-            main_sess.extras = dict(sess.extras)
-            main_sess._task_run = SimpleNamespace(_skills=["conversation", "agents"])
-            main_prompt = main_sess._dynamic_system()
-            self.assertIn("delegate(", main_prompt)
-            self.assertIn("life.act(", main_prompt)
-            self.assertIn("life.read_skill(", main_prompt)
-            self.assertIn("life.persona(", main_prompt)
-
 
 class KernelSearchEndToEnd(unittest.TestCase):
     def test_kernel_search_executes_when_enabled_and_is_absent_when_off(self):

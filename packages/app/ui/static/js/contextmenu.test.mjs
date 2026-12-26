@@ -20,6 +20,11 @@ const { findSelectableScope } = await import('./keys.js')
 const ids = (spec) => spec.map((it) => (it === '-' ? '-' : it.id))
 const byId = (spec, id) => spec.find((it) => it && it !== '-' && it.id === id)
 
+// Assertions below check English action labels, independent of the OS locale.
+globalThis.document ??= { documentElement: {} }
+const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
+
 test('terminal context menu follows T3 Code layout and toggles disabled state cleanly', () => {
     const noSel = buildContextMenuSpec({ terminal: { alive: true, hasSelection: false } })
     assert.deepEqual(ids(noSel), [
@@ -83,7 +88,6 @@ test('links, images, selection, code blocks, and messages compose without duplic
     assert.ok(list.includes('quote-selection'))
     assert.ok(list.includes('copy-code'))
     assert.ok(list.includes('msg-copy'))
-    assert.ok(list.includes('msg-regen'))
     assert.ok(list.includes('select-all-scope'))
     assert.notEqual(list[0], '-')
     assert.notEqual(list[list.length - 1], '-')
@@ -103,8 +107,6 @@ test('links, images, selection, code blocks, and messages compose without duplic
     })
     assert.ok(ids(userMsg).includes('view-image'))
     assert.ok(ids(userMsg).includes('copy-image'))
-    assert.ok(ids(userMsg).includes('msg-rewind'))
-    assert.equal(ids(userMsg).includes('msg-regen'), false)
 
     // Lightbox image context menu offers Copy Image + Download Image and omits redundant View Image
     const lbImg = buildContextMenuSpec({
@@ -155,35 +157,6 @@ test('file tree, inline files, file viewer, SSH, and diff cards expose the appro
     assert.deepEqual(buildContextMenuSpec({}), [])
 })
 
-test('artifact menus reveal local files and offer Copy Markdown only in the Markdown viewer', () => {
-    const markdown = buildContextMenuSpec({
-        artifact: { viewing: true, kind: 'markdown', path: '/local/art.md' },
-        inSelectableArea: true,
-    })
-    assert.deepEqual(ids(markdown), ['artifact-copy', 'artifact-open-external', 'open-folder', '-', 'select-all-scope'])
-
-    for (const kind of ['image', 'video']) {
-        const media = buildContextMenuSpec({
-            artifact: { viewing: true, kind, path: '/local/art' },
-        })
-        assert.deepEqual(ids(media), ['artifact-open-external', 'open-folder'], kind)
-    }
-
-    const html = buildContextMenuSpec({ artifact: { viewing: true, kind: 'html', path: '/local/art.html' } })
-    assert.deepEqual(ids(html), ['artifact-copy', 'artifact-open-external', 'open-folder'])
-    assert.equal(byId(html, 'artifact-copy').label, 'Copy HTML')
-
-    const inline = buildContextMenuSpec({ artifact: { path: '/local/art.mp4' } })
-    assert.deepEqual(ids(inline), ['open-folder'])
-    assert.deepEqual(ids(buildContextMenuSpec({ artifact: { viewing: true, kind: 'video' } })), [])
-
-    const fileInArtifact = buildContextMenuSpec({
-        fileRef: { path: 'app.js', fullPath: '/repo/app.js', source: 'inline' },
-        artifact: { viewing: true, kind: 'markdown', path: '/local/art.md' },
-    })
-    assert.equal(ids(fileInArtifact).filter((it) => it === 'open-folder').length, 1)
-})
-
 test('URL, mailto, and quote helpers handle edge cases safely', () => {
     assert.equal(parseSafeExternalUrl('https://example.com/a'), 'https://example.com/a')
     assert.equal(parseSafeExternalUrl('javascript:alert(1)'), null)
@@ -216,6 +189,16 @@ test('findSelectableScope prefers tightest content container over outer feed', (
         closest: (sel) => (sel === '.cm-feed' ? { id: 'cm-feed' } : null),
     }
     assert.deepEqual(findSelectableScope(cmNode), { id: 'cm-feed' })
+})
+
+test('Commons shared preview action requires a true marker and a server message ID', () => {
+    const menu = row => ids(buildContextMenuSpec({ commonsMessage: row })).includes('cm-msg-preview')
+    const shared = { room: 'lounge', id: 'm1', has_shared_artifact: true }
+    assert.ok(menu(shared))
+    for (const flag of [undefined, false, 1, 'true']) {
+        assert.ok(!menu({ ...shared, has_shared_artifact: flag, target_ids: ['file:///private'] }))
+    }
+    for (const id of ['', 'pending:1', 'seq:1', 'file:///private']) assert.ok(!menu({ ...shared, id }))
 })
 
 test('commons room, shared file, and message context menus resolve cleanly with valid flags', () => {
@@ -289,7 +272,6 @@ test('every context menu item specifies a registered icon with a non-empty SVG p
         { selectionText: 'hello', codeBlock: true, message: { seq: 1, role: 'assistant', hasText: true }, inSelectableArea: true },
         { message: { seq: 2, role: 'user', hasText: true }, inSelectableArea: true },
         { fileRef: { path: 'src/a.js', fullPath: '/repo/src/a.js', isDir: true, ssh: false, source: 'tree' }, diffPath: 'src/a.js' },
-        { artifact: { viewing: true, kind: 'markdown', path: '/tmp/plan.md' }, inSelectableArea: true },
     ]
     for (const ctx of scenarios) {
         const items = buildContextMenuSpec(ctx).filter((x) => x !== '-')

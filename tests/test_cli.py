@@ -10,7 +10,7 @@ import helpers  # noqa: F401  (the repository on sys.path)
 from types import SimpleNamespace
 
 from harness import __version__  # noqa: E402
-from harness.cli import UsageError, _identity, _the_chat, main  # noqa: E402
+from harness.cli import _identity, _the_chat, main  # noqa: E402
 
 
 class VersionTest(unittest.TestCase):
@@ -31,24 +31,40 @@ class ChatIdentityTest(unittest.TestCase):
 
 
 class _Host:
-    def __init__(self, chats):
-        self._chats = chats
-
     def get(self, path):
-        return {"chats": self._chats}
+        return {"chats": [{"chat": "main", "title": "Main conversation", "updated": 1},
+                          {"chat": "c-1", "title": "Echo · Lin", "updated": 5}]}
 
 
-class ContinueLastTest(unittest.TestCase):
-    def test_continue_with_no_chats_is_a_clean_usage_error(self):
-        args = SimpleNamespace(continue_last=True, session=None)
-        with self.assertRaises(UsageError):
-            _the_chat(_Host([]), "default", args, ask=False)
+class ConversationTest(unittest.TestCase):
+    def test_continue_goes_on_with_the_main_conversation(self):
+        self.assertIsNone(_the_chat(_Host(), "default", SimpleNamespace(continue_last=True, session=None), ask=False))
 
-    def test_continue_returns_the_most_recently_updated_chat(self):
-        chats = [{"chat": "old", "title": "a", "updated": 1},
-                 {"chat": "new", "title": "b", "updated": 5}]
-        args = SimpleNamespace(continue_last=True, session=None)
-        self.assertEqual(_the_chat(_Host(chats), "default", args, ask=False), "new")
+    def test_a_conversation_is_named_by_its_id_or_title(self):
+        for name in ("c-1", "Echo · Lin", "lin"):
+            self.assertEqual(_the_chat(_Host(), "default", SimpleNamespace(continue_last=False, session=name), ask=False), "c-1")
+
+
+class CommandTest(unittest.TestCase):
+    def said(self, *words):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(list(words)), 0)
+        return out.getvalue()
+
+    def test_what_an_identity_no_longer_has_is_not_offered(self):
+        from harness.cli import AGENT_LIBRARY, FIRST_USE
+
+        self.assertNotIn("skills", FIRST_USE)
+        self.assertEqual(AGENT_LIBRARY, ("tree", "memory"))
+        sessions = self.said("sessions", "--help")
+        for gone in ("new [TITLE]", "rename", "archive", "unpin", "delete CHAT"):
+            self.assertNotIn(gone, sessions)
+        completion = self.said("completion", "bash")
+        for line in completion.splitlines():
+            if line.strip().startswith(("agent)", "ghost)", "library)", "sessions)")):
+                for gone in ("queue", "compact", "skills", "undo", "rename CHAT", "archive", "pin"):
+                    self.assertNotIn(gone, line)
 
 
 if __name__ == "__main__":

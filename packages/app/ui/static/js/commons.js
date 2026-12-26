@@ -1,26 +1,24 @@
-// Unified Commons (multi-agent local rooms + shared files + permission policy),
-// Showcase (passive works), and Feeds (world subscriptions).
+// Unified Commons (multi-agent local rooms + shared files),
+// Showcase (shared works and comments), Tasks, and Feeds (world subscriptions).
 // Consumes the single-source-of-truth host endpoints `/api/agent/commons`, `/api/agent/showcase`,
-// and `/api/agent/feeds` identically to TUI (/commons, /showcase, /feeds) and CLI.
+// `/api/agent/tasks`, and `/api/agent/feeds` identically to TUI (/commons, /showcase, /tasks, /feeds) and CLI.
 import { agent } from './api.js'
 import { esc, tt, when } from './i18n.js'
 import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
-import { renderAvatarHtml } from './avatars.js'
+import { avatarRevision, renderAvatarHtml } from './avatars.js'
+import { roomAccess, roomPeople, spaceWide, newRoomDialog, manageRoomDialog } from './room_access.js'
 import { pageHeader } from './page-header.js'
+import { sharedCard, showSharedPreview } from './shared_preview.js'
+import { participantLabel, renderTasksHtml, taskActions, writeDialog } from './tasks.js'
 import * as voice from './voice.js'
 
 export const TABS = [
     ['commons', '房间', 'Rooms', 'chat'],
     ['showcase', '作品橱窗', 'Showcase', 'model'],
+    ['tasks', '任务', 'Tasks', 'plan'],
     ['feeds', '世界订阅', 'Feeds', 'browser'],
-]
-
-const POLICIES = [
-    ['do', () => tt('自由', 'Allow')],
-    ['ask', () => tt('需审批', 'Ask')],
-    ['off', () => tt('禁言', 'Off')],
 ]
 
 const QUICK_REACTIONS = ['👍', '👌', '😂', '✨']
@@ -87,14 +85,18 @@ let selectedShowcaseId = null
 let commonsData = null
 let showcaseItems = []
 let showcaseDetail = null
+let tasksData = []
+const workDrafts = new Map() // comments being written, by work
 let feedsData = { feeds: [], items: [], counts: {} }
 let loadingTab = false
+let refreshAgain = false // something changed while it was being loaded
 let lastRenderKey = ''
 let lastMsgKey = ''
 let boundApp = null
 let replyTarget = null
 let jumpFlashTimer = null
 const roomScroll = new Map()
+const roomDrafts = new Map()
 const initializedRooms = new Set()
 
 export function createRoomScrollState() {
@@ -257,15 +259,7 @@ export function toLatest(root = $('.pg-commons'), roomId = activeRoom) {
     syncLatest(root, rid)
 }
 
-function fmtClock(ts) {
-    if (!ts) return ''
-    try {
-        return when(ts)
-    } catch {
-        const d = new Date(Number(ts) * 1000)
-        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    }
-}
+const fmtClock = (ts) => when(ts)
 
 function fmtSize(bytes) {
     const n = Number(bytes || 0)
@@ -395,7 +389,7 @@ export function mentionCandidates(app, data, query = '') {
         }
     }
     pushItem({ id: 'all', name: 'all', label: tt('所有人', 'Everyone'), sub: tt('通知房间内全部成员', 'Notify everyone in room'), isAll: true, online: true })
-    const members = (data && Array.isArray(data.members)) ? data.members : []
+    const members = roomPeople(data, app?.identities)
     for (const m of members) {
         if (!m || !m.id || String(m.id).toLowerCase() === 'owner') continue
         pushItem({
@@ -407,7 +401,7 @@ export function mentionCandidates(app, data, query = '') {
             identity: resolveSenderIdentity(app, m.id, m.name),
         })
     }
-    const idents = (app && Array.isArray(app.identities)) ? app.identities : []
+    const idents = spaceWide(data) ? (app?.identities || []) : []
     for (const ident of idents) {
         if (!ident || !ident.id) continue
         pushItem({
@@ -429,17 +423,6 @@ export function highlightMentionsHtml(html) {
         if (idx % 2 === 1) return chunk
         return chunk.replace(MENTION_INLINE_RE, '$1<span class="cm-mention">$2</span>')
     }).join('')
-}
-
-function renderPolicyControl(policy) {
-    const cur = policy || 'do'
-    const pills = POLICIES.map(([id, labelFn]) =>
-        `<button type="button" class="cu-scope-pill${cur === id ? ' on' : ''}" data-act="commons-policy" data-arg="${id}">${esc(labelFn())}</button>`
-    ).join('')
-    return `<div class="cm-policy-wrap" title="${esc(tt('当前身份在公共空间的发言与写文件权限', 'Permission policy for this identity in Commons'))}">
-      <span class="cm-policy-lbl">${esc(tt('权限', 'Policy'))}</span>
-      <div class="cu-scope-pills">${pills}</div>
-    </div>`
 }
 
 function renderFileViewer(file) {
@@ -758,11 +741,11 @@ function renderMembersHtml(members) {
         : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
 }
 
-function renderRoomBarHtml(curRoom, msgCount, policy) {
+function renderRoomBarHtml(curRoom, msgCount) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
-          ${renderPolicyControl(policy)}
+          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员', 'Members'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
           ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
 
@@ -824,6 +807,7 @@ function renderMessageHtml(app, curRoomId, m, byId = null) {
                     </div>
                     ${replyHtml}
                     <div class="cm-msg-text md">${highlightMentionsHtml(renderMarkdown(String(m.text || '')))}</div>
+                    ${sharedCard('message', m, 'commons-preview')}
                     ${pills ? `<div class="pe-reacts">${pills}</div>` : ''}
                   </div>
                 </article>`
@@ -897,9 +881,8 @@ function reconcileFeedMessages(feed, app, curRoomId, messages) {
 function renderCommonsBody(app) {
     const rooms = (commonsData && commonsData.rooms) || []
     const messages = (commonsData && commonsData.messages) || []
-    const members = (commonsData && commonsData.members) || []
+    const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
-    const policy = (commonsData && commonsData.policy) || 'do'
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
 
     const roomListHtml = renderRoomListHtml(rooms, curRoom.id)
@@ -917,7 +900,7 @@ function renderCommonsBody(app) {
         const replyBarHtml = renderReplyBarHtml(curRoom.id)
 
         stageHtml = `<div class="cm-room-bar">
-          ${renderRoomBarHtml(curRoom, messages.length, policy)}
+          ${renderRoomBarHtml(curRoom, messages.length)}
         </div>
         <div class="cm-feed-wrap">
           <div class="cm-feed" data-room="${esc(curRoom.id)}" tabindex="-1">${msgHtml}</div>
@@ -958,7 +941,30 @@ function renderCommonsBody(app) {
     </div>`
 }
 
-function renderShowcaseBody() {
+const WORK_STATES = {
+    publishing: ['发布中', 'Publishing'], 'not published': ['没有发布', 'Not published'], removing: ['移除中', 'Removing'],
+    sending: ['发送中', 'Sending'], 'not sent': ['没有发出', 'Not sent'],
+}
+// What is not as it should end up: nothing for a work that is published or a comment that arrived.
+const workState = (it) => WORK_STATES[it.state] ? tt(...WORK_STATES[it.state]) + (it.reason ? ` · ${it.reason}` : '') : ''
+
+function renderWorkComments(app, it) {
+    const list = Array.isArray(it.comments) ? it.comments : []
+    const rows = list.map((one) => `<div class="cm-sc-comment">
+        <div class="cm-muted"><b>${esc(participantLabel(app, one.by))}</b> ${esc(fmtClock(one.time))}${workState(one) ? ` · ${esc(workState(one))}` : ''}</div>
+        <div class="cm-sc-comment-text">${esc(one.text)}</div>
+      </div>`).join('')
+    return `<section class="cm-sc-comments">
+      <div class="cm-muted">${esc(tt('评论', 'Comments'))} (${it.comment_count || list.length})</div>
+      ${rows}
+      ${it.state === 'published' ? `<form class="cm-sc-say" data-work="${esc(it.id)}">
+        <input class="field" name="text" autocomplete="off" aria-label="${esc(tt('评论', 'Comment'))}" placeholder="${esc(tt('评论', 'Comment'))}">
+        <button type="submit" class="b sm">${esc(tt('发送', 'Send'))}</button>
+      </form>` : ''}
+    </section>`
+}
+
+function renderShowcaseBody(app = boundApp) {
     const cardsHtml = showcaseItems.length
         ? showcaseItems.map((it) => `
           <button type="button" class="cm-sc-card${it.id === selectedShowcaseId ? ' on' : ''}" data-act="showcase-select" data-arg="${esc(it.id)}">
@@ -967,7 +973,7 @@ function renderShowcaseBody() {
               <span class="cm-badge">${esc(it.kind || 'file')}</span>
             </div>
             ${it.summary || it.preview ? `<div class="cm-sc-sum">${esc(it.summary || it.preview)}</div>` : ''}
-            <div class="cm-sc-foot"><span>${esc(it.name)}</span><span>${esc(fmtClock(it.updated || it.created))}</span></div>
+            <div class="cm-sc-foot"><span title="${esc(participantLabel(app, it.by))}">${esc(participantLabel(app, it.by))}</span><span>${esc(workState(it) && tt(...WORK_STATES[it.state]) || fmtClock(it.updated || it.created))}</span></div>
           </button>
         `).join('')
         : empty(tt('橱窗里还没有作品', 'No works in showcase'))
@@ -994,18 +1000,20 @@ function renderShowcaseBody() {
         previewHtml = `<div class="cm-sc-detail-head">
           <div>
             <h3>${esc(it.title)}</h3>
-            <div class="cm-muted">${esc(it.name)} · ${esc(fmtClock(it.updated || it.created))}</div>
+            <div class="cm-muted">${[participantLabel(app, it.by), it.name, fmtClock(it.updated || it.created), workState(it)].filter(Boolean).map(esc).join(' · ')}</div>
           </div>
-          <button type="button" class="b sm" data-act="showcase-remove" data-arg="${esc(it.id)}">${icon('trash', 13)}<span>${esc(tt('移除', 'Remove'))}</span></button>
+          ${it.by === 'owner' && it.state === 'published' ? `<button type="button" class="b sm" data-act="showcase-remove" data-arg="${esc(it.id)}">${icon('trash', 13)}<span>${esc(tt('移除', 'Remove'))}</span></button>` : ''}
         </div>
         ${it.summary ? `<div class="cm-sc-detail-sum">${esc(it.summary)}</div>` : ''}
-        <div class="cm-sc-detail-body">${body}</div>`
+        <div class="cm-sc-detail-body">${body}</div>
+        ${renderWorkComments(app, it)}`
     }
 
     return `<div class="cm-sc-layout">
       <div class="cm-sc-list">
         <div class="cu-bar">
           <span class="cm-muted">${esc(tt('作品列表', 'Works'))} (${showcaseItems.length})</span>
+          <button type="button" class="b sm cm-bar-end" data-act="showcase-publish">${icon('plus', 12)}<span>${esc(tt('发布', 'Publish'))}</span></button>
         </div>
         <div class="cm-sc-list-body">${cardsHtml}</div>
       </div>
@@ -1069,7 +1077,7 @@ function renderFeedsBody() {
     </div>`
 }
 
-function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey) {
+function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, msgKey) {
     const roomsEl = root.querySelector('.cm-rooms')
     if (roomsEl) roomsEl.innerHTML = renderRoomListHtml(rooms, curRoom.id)
     syncFilesSection(root, files, { keepFilterInput: true })
@@ -1078,7 +1086,7 @@ function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members
     const membersEl = root.querySelector('.cm-members')
     if (membersEl) membersEl.innerHTML = renderMembersHtml(members)
     const barEl = root.querySelector('.cm-room-bar')
-    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length, policy)
+    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length)
     syncReplyBar(root, curRoom.id)
 
     const feed = root.querySelector('.cm-feed')
@@ -1145,9 +1153,17 @@ export function getRoomById(roomId) {
     return rooms.find((r) => r && String(r.id) === String(roomId)) || null
 }
 
-export function getMessageById(mid) {
+export function getMessageById(mid, roomId) {
+    if (roomId !== undefined && (roomId !== activeRoom || roomId !== commonsData?.room?.id)) return null
     const msgs = (commonsData && commonsData.messages) || []
     return msgs.find((m) => m && String(m.id) === String(mid)) || null
+}
+
+// Both entry points re-read the current room in case the menu outlived its message.
+export function previewMessage(roomId, mid) {
+    if (!roomId || !mid || activeTab !== 'commons' || selectedFilePath) return
+    const msg = getMessageById(mid, roomId)
+    if (msg) return showSharedPreview('message', msg)
 }
 
 export function getFileByPath(path) {
@@ -1193,6 +1209,7 @@ export async function deleteRoom(app = boundApp, roomId = activeRoom) {
     const r = await agent.commonsAct('delete_room', { room: roomId })
     if (!r.ok) return toast(r.error || tt('删除房间失败', 'Failed to delete room'))
     roomScroll.delete(String(roomId))
+    roomDrafts.delete(String(roomId))
     initializedRooms.delete(String(roomId))
     if (replyTarget && String(replyTarget.room || '') === String(roomId)) replyTarget = null
     if (String(activeRoom) === String(roomId)) {
@@ -1320,12 +1337,12 @@ export function draw(app = boundApp, { force = false } = {}) {
     if (!root || !app) return
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
     const avatarKey = (Array.isArray(app.identities) ? app.identities : [])
-        .map((i) => [i && i.id, i && i.avatar_preset || '', !!(i && i.has_avatar), i && i.avatar_mtime || 0])
+        .map(avatarRevision)
     const theme = document.documentElement.dataset.theme || ''
     const key = JSON.stringify([
         activeTab, activeRoom, selectedFilePath, selectedFileDetail, fileEditMode,
         selectedShowcaseId, theme,
-        app.identity && app.identity.id || '', avatarKey, commonsData, showcaseItems, showcaseDetail, feedsData,
+        app.identity && app.identity.id || '', avatarKey, commonsData, showcaseItems, showcaseDetail, tasksData, feedsData,
     ])
     if (!force && key === lastRenderKey && root.children.length) {
         if (activeTab === 'commons' && !selectedFilePath) restoreVisibleScroll(root, curRoom.id)
@@ -1337,19 +1354,23 @@ export function draw(app = boundApp, { force = false } = {}) {
 
     const rooms = (commonsData && commonsData.rooms) || []
     const messages = (commonsData && commonsData.messages) || []
-    const members = (commonsData && commonsData.members) || []
+    const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
-    const policy = (commonsData && commonsData.policy) || 'do'
     const msgKey = JSON.stringify([curRoom.id, messages, avatarKey, theme])
 
     const existingFeed = root.querySelector('.cm-feed')
     if (!force && activeTab === 'commons' && !selectedFilePath && existingFeed && existingFeed.dataset.room === String(curRoom.id)) {
-        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey)
+        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, msgKey)
         return
     }
 
     const prevInput = root.querySelector('.cm-compose .cm-input')
-    const draftText = prevInput ? prevInput.value : ''
+    const previousRoom = prevInput?.form?.dataset.room
+    if (previousRoom) {
+        if (prevInput.value && rooms.some(r => r.id === previousRoom)) roomDrafts.set(previousRoom, prevInput.value)
+        else roomDrafts.delete(previousRoom)
+    }
+    const draftText = roomDrafts.get(curRoom.id) || ''
     const hadFocus = !!(prevInput && document.activeElement === prevInput)
     const selStart = prevInput ? prevInput.selectionStart : null
     const selEnd = prevInput ? prevInput.selectionEnd : null
@@ -1363,9 +1384,14 @@ export function draw(app = boundApp, { force = false } = {}) {
         lastMsgKey = ''
     }
 
+    const sayBefore = root.querySelector('.cm-sc-say .field')
+    if (sayBefore) workDrafts.set(sayBefore.form.dataset.work, sayBefore.value)
+    const saying = !!sayBefore && document.activeElement === sayBefore
+
     let body = ''
     if (activeTab === 'commons') body = renderCommonsBody(app)
-    else if (activeTab === 'showcase') body = renderShowcaseBody()
+    else if (activeTab === 'showcase') body = renderShowcaseBody(app)
+    else if (activeTab === 'tasks') body = renderTasksHtml(app, tasksData, fmtClock)
     else body = renderFeedsBody()
 
     root.innerHTML = `${renderHeader()}<div class="cm-body">${body}</div>`
@@ -1530,6 +1556,26 @@ export function draw(app = boundApp, { force = false } = {}) {
             await refresh(app)
         }
     }
+    const sayForm = root.querySelector('.cm-sc-say')
+    if (sayForm) {
+        const work = sayForm.dataset.work
+        const field = sayForm.querySelector('.field')
+        field.value = workDrafts.get(work) || ''
+        if (saying && sayBefore.form.dataset.work === work) field.focus()
+        sayForm.onsubmit = async (e) => {
+            e.preventDefault()
+            const text = field.value.trim()
+            const send = sayForm.querySelector('button')
+            if (!text || send.disabled) return
+            send.disabled = true
+            const r = await agent.showcaseAct(app.identity.id, 'comment', { id: work, text })
+            send.disabled = false
+            if (!r.ok) return toast(r.error || tt('评论失败', 'Failed to comment'))
+            workDrafts.delete(work)
+            field.value = ''
+            await refresh(app)
+        }
+    }
     const feedForm = root.querySelector('.cm-feed-add')
     if (feedForm) {
         feedForm.onsubmit = async (e) => {
@@ -1554,13 +1600,26 @@ export function draw(app = boundApp, { force = false } = {}) {
 }
 
 export async function refresh(app = boundApp) {
-    if (!app || loadingTab) return
+    if (!app) return
+    if (loadingTab) { refreshAgain = true; return }
     loadingTab = true
     try {
         const identId = (app.identity && app.identity.id) || 'default'
         if (activeTab === 'commons') {
-            const res = await agent.commons(activeRoom, { identity: identId })
-            if (res) {
+            const requested = activeRoom
+            let denied = false
+            let res = await agent.commons(requested, { identity: identId }, () => { denied = true })
+            if (denied && activeRoom === requested) {
+                // Drop the old feed even if the fallback request subsequently fails.
+                commonsData = null
+                activeRoom = 'lounge'
+                replyTarget = null
+                roomScroll.delete(requested)
+                initializedRooms.delete(requested)
+                draw(app)
+                if (requested !== 'lounge') res = await agent.commons('lounge', { identity: identId })
+            }
+            if (res && activeRoom === (denied ? 'lounge' : requested)) {
                 commonsData = keepNewerReactions(res, commonsData)
                 if (res.room && res.room.id) activeRoom = res.room.id
                 if (selectedFilePath) {
@@ -1589,6 +1648,9 @@ export async function refresh(app = boundApp) {
                     showcaseDetail = null
                 }
             }
+        } else if (activeTab === 'tasks') {
+            const res = await agent.tasks(identId)
+            if (res && Array.isArray(res.tasks)) tasksData = res.tasks
         } else if (activeTab === 'feeds') {
             const res = await agent.feeds()
             if (res) feedsData = {
@@ -1600,6 +1662,10 @@ export async function refresh(app = boundApp) {
         draw(app)
     } finally {
         loadingTab = false
+    }
+    if (refreshAgain) {
+        refreshAgain = false
+        await refresh(app)
     }
 }
 
@@ -1644,16 +1710,21 @@ export function actions(app) {
         refresh(app)
     })
     on('commons-new-room', async () => {
-        const name = await ask({ title: tt('新建房间', 'New room'), label: tt('房间名', 'Room name'), placeholder: tt('例如 tea-room', 'e.g. tea-room') })
-        if (!name || !name.trim()) return
+        const room = await newRoomDialog(app)
+        if (!room) return
         snapshotCurrentFeed()
-        const r = await agent.commonsAct('create_room', { room: name.trim(), title: name.trim() })
-        if (!r.ok) return toast(r.error || tt('创建失败', 'Failed to create room'))
-        if (r.data && r.data.room && r.data.room.id) activeRoom = r.data.room.id
+        activeRoom = room.id
+        replyTarget = null
         selectedFilePath = null
         selectedFileDetail = null
         fileEditMode = false
         await refresh(app)
+    })
+    on('commons-room-access', n => {
+        const room = n.dataset.arg
+        if (roomAccess(commonsData, room)?.can_manage) {
+            manageRoomDialog(app, room, commonsData.members, () => refresh(app))
+        }
     })
     on('commons-files-toggle', () => {
         filesSectionCollapsed = !filesSectionCollapsed
@@ -1755,15 +1826,6 @@ export function actions(app) {
         if (!rid || !app || !app.openCommonsRoomMenu) return
         app.openCommonsRoomMenu(rid, n)
     })
-    on('commons-policy', async (n) => {
-        const pol = n && n.dataset && n.dataset.arg
-        if (!pol) return
-        const identId = (app.identity && app.identity.id) || 'default'
-        const r = await agent.commonsAct('set_policy', { identity: identId, policy: pol })
-        if (!r.ok) return toast(r.error || tt('设置失败', 'Failed to update policy'))
-        if (commonsData) commonsData = { ...commonsData, policy: (r.data && r.data.policy) || pol }
-        draw(app, { force: true })
-    })
     on('commons-mention', (n) => {
         const handle = n && n.dataset && n.dataset.arg
         if (!handle) return
@@ -1779,6 +1841,7 @@ export function actions(app) {
         const error = await toggleReaction(room, msg, reaction, agent.commonsAct, id => reloadReactions(app, id))
         if (error) toast(error)
     })
+    on('commons-preview', n => previewMessage(n.closest('.cm-feed')?.dataset.room, n.closest('.cm-msg')?.dataset.mid))
     on('commons-msg-copy', (n) => {
         const mid = n && n.dataset && n.dataset.mid
         const found = getMessageById(mid)
@@ -1822,9 +1885,22 @@ export function actions(app) {
         showcaseDetail = (det && det.item) || null
         draw(app)
     })
+    taskActions(app, refresh)
+    on('showcase-publish', () => writeDialog({
+        title: tt('发布作品', 'Publish work'), titled: tt('标题', 'Title'), label: tt('内容', 'Content'), yes: tt('发布', 'Publish'),
+        submit: async (content, title) => {
+            const r = await agent.showcaseAct(app.identity.id, 'publish', { title, content })
+            if (!r.ok) return r.error || tt('发布失败', 'Failed to publish')
+            selectedShowcaseId = (r.data && r.data.item && r.data.item.id) || selectedShowcaseId
+            refresh(app)
+        },
+    }))
     on('showcase-remove', async (n) => {
         const id = n && n.dataset && n.dataset.arg
         if (!id) return
+        const title = (showcaseItems.find((it) => it.id === id) || {}).title || id
+        const ok = await confirm({ title: tt(`移除作品“${title}”？`, `Remove "${title}"?`), text: tt('作品和评论移除后无法恢复。', 'The work and its comments cannot be restored.'), yes: tt('移除', 'Remove'), danger: true })
+        if (!ok) return
         const r = await agent.showcaseAct(app.identity.id, 'remove', { id })
         if (!r.ok) return toast(r.error || tt('移除失败', 'Remove failed'))
         selectedShowcaseId = null

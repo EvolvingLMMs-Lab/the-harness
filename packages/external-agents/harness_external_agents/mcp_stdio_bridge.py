@@ -1,7 +1,7 @@
 """Minimal stdio MCP (2025-11-25) bridge subprocess forwarding `tools/list` and `tools/call`
 to an authenticated loopback `HostToolServer`.
 
-Invoked directly by path (`[sys.executable, ".../mcp_stdio_bridge.py"]`) so it works across
+Invoked directly by path (`[script_python(), ".../mcp_stdio_bridge.py"]`) so it works across
 editable checkouts, installed wheels, and isolated package directories with zero extra
 PYTHONPATH setup. Standard library only.
 """
@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+TIMEOUT = float(os.environ.get("HARNESS_BRIDGE_TIMEOUT", "").strip() or 300) or None  # seconds of one call; 0: none
 
 
 def _load_endpoint(bridge_file: str, fallback_url: str, fallback_token: str) -> tuple[str, str]:
@@ -47,7 +48,7 @@ def _rpc(url: str, token: str, payload: dict) -> dict:
     )
     # Bypass any system HTTP(S) proxy for local 127.0.0.1 loopback calls.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=300) as resp:
+    with opener.open(req, timeout=TIMEOUT) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -94,8 +95,10 @@ def main() -> int:
         )
         return 2
 
+    agreed: dict = {}  # the version of the protocol, from `initialize` on
+
     def _base_payload(action: str, **extra) -> dict:
-        payload = {"action": action, **extra}
+        payload = {"action": action, **agreed, **extra}
         if server_key:
             payload["server"] = server_key
         return payload
@@ -126,7 +129,7 @@ def main() -> int:
 
         if method == "initialize":
             asked = params.get("protocolVersion")
-            version = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+            version = agreed["protocol"] = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
             _write({
                 "jsonrpc": "2.0",
                 "id": identifier,

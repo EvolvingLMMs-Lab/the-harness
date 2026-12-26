@@ -7,7 +7,7 @@ An agent that works on your own computer can reach your apps, accounts and files
 settings on this page decide how far it goes. Each is graded: a level for everything,
 and rules that set another level for one app, window, kind of action, session or agent.
 They are kept in `~/.harness/config.toml`; the app has them under **Settings → Mouse
-and keyboard** and **Settings → Permissions and limits**.
+and keyboard** and **Settings › Safety & Defaults**.
 
 Before the first desktop or background-application task, choose the mouse/keyboard and
 other-window information levels explicitly. There is no accepted-by-default answer;
@@ -228,7 +228,7 @@ are unavailable to those sub-agents.
 
 ## Limits
 
-**Settings → Permissions and limits** caps what a conversation may spend: steps per task,
+**Settings › Safety & Defaults** caps what a conversation may spend: steps per task,
 minutes per conversation, and how many levels of sub-agents it may start. There is no
 dollar limit: only OpenRouter reports what a call cost.
 Sub-agents spend from their parent's budget ([sessions](/docs/use/sessions/#budgets)).

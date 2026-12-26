@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from agent_space.space import Failed, Refused, Uncertain
+from harness.sdk import space_media as media
 
 DEFAULT_API_BASE = "https://api.telegram.org"
 TIMEOUT = 20.0
@@ -58,6 +59,7 @@ class TelegramAPI:
         params: dict[str, Any] | None = None,
         body: dict[str, Any] | None = None,
         timeout: float | None = None,
+        files: dict[str, media.File] | None = None,
     ) -> Any:
         effective_timeout = self._timeout if timeout is None else timeout
 
@@ -67,6 +69,8 @@ class TelegramAPI:
                 url += "?" + urlencode(params)
             headers = {"Content-Type": "application/json"} if body is not None else {}
             data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+            if files:
+                headers["Content-Type"], data = media.multipart(body or {}, files)
             request = Request(url, method=method, headers=headers, data=data)
             try:
                 response = urlopen(request, timeout=effective_timeout)
@@ -93,6 +97,7 @@ class TelegramAPI:
         body: dict[str, Any] | None = None,
         timeout: float | None = None,
         is_send: bool = False,
+        files: dict[str, media.File] | None = None,
     ) -> Any:
         """Execute a Telegram Bot API call and return `result` or raise an ASP outcome."""
         if not self.token:
@@ -104,6 +109,7 @@ class TelegramAPI:
                 params=params,
                 body=body,
                 timeout=timeout,
+                **({"files": files} if files else {}),
             )
             if not isinstance(payload, dict) or not isinstance(payload.get("ok"), bool):
                 raise ValueError("invalid Telegram Bot API receipt")
@@ -165,7 +171,26 @@ class TelegramAPI:
         body: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_to_message_id is not None:
             body["reply_to_message_id"] = int(reply_to_message_id)
-        result = await self.request("POST", "sendMessage", body=body, is_send=True)
+        return self._receipt(await self.request("POST", "sendMessage", body=body, is_send=True))
+
+    async def send_file(self, chat_id: int | str, file: media.File, *, reply_to_message_id: int | None = None) -> dict[str, Any]:
+        """Send a file: a picture, a sound and a film as such, and everything else as a document."""
+        field = {"image/jpeg": "photo", "image/png": "photo", "audio/mpeg": "audio", "audio/mp4": "audio", "audio/ogg": "voice", "video/mp4": "video"}.get(file.mime_type, "document")
+        body: dict[str, Any] = {"chat_id": chat_id}
+        if reply_to_message_id is not None:
+            body["reply_to_message_id"] = int(reply_to_message_id)
+        return self._receipt(await self.request("POST", f"send{field.capitalize()}", body=body, files={field: file}, timeout=120.0, is_send=True))
+
+    async def get_file(self, file_id: str) -> bytes:
+        """What a file holds that somebody sent."""
+        found = await self.request("POST", "getFile", body={"file_id": file_id})
+        path = found.get("file_path") if isinstance(found, dict) else None
+        if not path:
+            raise Failed("telegram.api_error", "Telegram did not say where the file is")
+        return await media.fetch(f"{self.api_base}/file/bot{self.token}/{quote(str(path))}")
+
+    @staticmethod
+    def _receipt(result: Any) -> dict[str, Any]:
         if not isinstance(result, dict) or result.get("message_id") is None:
             raise Uncertain(
                 "telegram.delivery_unknown",

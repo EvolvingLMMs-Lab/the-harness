@@ -1,5 +1,5 @@
 [package]
 name = "telegram"
 version = "0.2.0"
-summary = "A Telegram Bot channel with HTTPS long-polling, owner binding, pairing and group policies"
+summary = "A Telegram Bot channel with HTTPS long-polling, files both ways"
 harness = ">=0.91.2,<2"

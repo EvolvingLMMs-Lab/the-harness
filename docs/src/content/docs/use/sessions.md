@@ -3,8 +3,8 @@ title: "Work with sessions and sub-agents"
 description: "Several conversations at once from every frontend, sub-agents that split a task, approvals from anywhere, and budgets that hold for the whole tree."
 ---
 
-A **session** is one conversation with the agent: your task, its trace and its
-workspace. Many run at once on one computer. Each session is a tree: its main agent and
+A **session** is a task: one conversation with an agent that is made for it, its trace and its
+workspace. It is not the lasting conversation with a [Ghost Bot](/docs/concepts/resident-agent/). Many run at once on one computer. Each session is a tree: its main agent and
 the **sub-agents** an agent starts to work on parts of the task at the same time. Every
 frontend (the terminal, the app, Python) starts, lists, joins, approves and ends the
 same sessions.
@@ -33,7 +33,7 @@ or `--share-mcp-tool project_diff` grants that read-only tool to one ACP session
 
 Use `the-harness sessions import claude-code PATH.jsonl`,
 `the-harness sessions import codex PATH.jsonl` or
-`the-harness sessions import cursor PATH.jsonl` for a selected transcript (or **Settings → Data → Chat history** in the desktop app). Add `--follow` to
+`the-harness sessions import cursor PATH.jsonl` for a selected transcript (or **Customize › Profile › Chat history** in the desktop app). Add `--follow` to
 observe appended records. `the-harness sessions reconnect ID --agent ACP_ADAPTER --released`
 attempts to continue the original native ID after its previous controller exits. The
 adapter must support the original session and directory. `harness sessions handoff ID AGENT
@@ -81,8 +81,7 @@ with its status and what it spent; pick one to switch to it and talk to it. Ther
 The status of each agent is running, idle (its turn is over), paused, finished, or what
 it waits for: your approval of a step, your approval of the mouse and keyboard, a
 message, a free workspace or its turn at the mouse and keyboard. The spent column counts
-each agent's model calls. The app's sidebar shows the same tree
-([Use the terminal](/docs/use/terminal/)).
+each agent's model calls ([Use the terminal](/docs/use/terminal/)).
 
 ## Turns, and going on later
 
@@ -114,7 +113,7 @@ with your next message and sets up again what it needs.
 ## Side by side
 
 Each session works in a workspace of its own. `workspaces` under `[computer]` in
-`config.toml` (or **Settings → Computer**) sets how many work at once, four by default,
+`config.toml` (or **Settings › Safety & Defaults**) sets how many work at once, four by default,
 and `displays` how many of them may be displays of their own, two by default. Beyond that, a new session parks the session that has waited longest for you
 (its workspace is given up, and your next message to it continues it), or waits until one ends.
 
@@ -148,11 +147,11 @@ agent does the task and takes another environment itself when a step needs one. 
 them on when a task splits into parts that can run at the same time:
 
 - for every new conversation: `session.agents = "on"` in the settings;
-- for one conversation: `--agents` on the command line, `/agents` in the terminal, the
-  **Sub-agents** switch in the app's composer, `runtime={"agents": True}` in Python;
+- for one conversation: `--agents` on the command line, `/agents` in the terminal,
+  `runtime={"agents": True}` in Python;
 - when the agent asks: it may request them, saying why, and they load once you agree.
 
-**Settings → Permissions and limits → Sub-agent levels** sets how deep they go once on:
+**Settings › Safety & Defaults** sets how deep they go once on:
 0 none, 1 (the default) the conversation's agent starts sub-agents and they start
 none, 2 theirs may start sub-agents too.
 
@@ -174,7 +173,7 @@ The agent does this from its programs:
 
 ## Budgets
 
-A session has limits on model calls and minutes (**Settings → Permissions and limits**).
+A session has limits on model calls and minutes (**Settings › Safety & Defaults**).
 An experiment's `[budget]` can also cap dollars (`max_cost_usd`), counted only where the
 provider reports a cost (OpenRouter). A sub-agent's budget, `{"calls", "cost",
 "seconds"}`, is at most what its parent has left, and what it spends is charged to its
