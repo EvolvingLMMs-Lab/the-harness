@@ -14,6 +14,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, natives
+from harness_agent.app.exchange import event_key, remembering
 from harness_agent.app.showcase import COMMENT, REMOVE, WORK, _comment, _work
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
 from test_agent_app import AppCase
@@ -299,6 +300,40 @@ class ReplacingTests(ShowcaseCase):
         self.assertEqual(self.names(SHOWCASE), ["1", "3"])
         self.assertEqual((self.titles(), self.titles(limit=1), self.titles(limit=1, before=3)), ((["a", "c"], None), (["c"], 3), (["a"], None)))
         self.assertEqual(self.ask("publish", **POEM), f"{SHOWCASE}/4")
+
+    def test_a_work_with_the_same_event_id_replaces_in_place_and_keeps_ownership(self):
+        self.begin()
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("showcase", WORK, participant=ADA, content=POEM, id="w-1"))
+        path = f"{SHOWCASE}/1"
+        self.comment_comes("lovely", work=path, participant=BOB)
+        last = self.last()
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("showcase", WORK, participant=ADA, content=POEM, id="w-1"))
+        self.assertNotIn("changed", self.content(path))
+        self.assertFalse([change for record in self.w.executions(last) for change in record.changed])
+
+        self.w.event_occurred(CLOCK_EVENT, 120)
+        updated = POEM | {"title": "Downpour", "body": "Hard rain."}
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("showcase", WORK, participant=ADA, content=updated, id="w-1"))
+        self.assertEqual(self.names(SHOWCASE), ["1"])
+        self.assertEqual(self.fields(path), updated | {"publisher": ADA, "time": 100, "changed": 120, "state": "published", "comments": 1})
+        self.assertEqual(self.texts(), (["lovely"], None))
+
+        # Another external account cannot overwrite it, even if `events` mapped an event key to that work name.
+        self.refused(exchanged("showcase", WORK, participant=BOB, content=POEM | {"title": "Hijack"}, object=path, id="w-1"))
+        at = self.w.resolve(SHOWCASE)
+        tampered = event_key(exchanged("showcase", WORK, participant=BOB, id="w-bob"))
+        with self.w._changing():
+            self.store.change(at.key, remembering(self.w.content(at), tampered, "1"))
+        self.refused(exchanged("showcase", WORK, participant=BOB, content=POEM | {"title": "Hijack"}, id="w-bob"))
+        self.assertEqual(self.ask("read", work=path)["work"]["title"], "Downpour")
+
+        # Once removed, a late replay of the original creation event neither resurrects the work nor fails.
+        self.external("showcase", REMOVE, participant=ADA, object=path)
+        self.assertEqual(
+            gave(self, "showcase", lambda: self.w.event_occurred(EXTERNAL_EVENT, exchanged("showcase", WORK, participant=ADA, content=POEM, id="w-1"))),
+            [{"kind": WORK, "object": None}],
+        )
+        self.assertEqual(self.names(SHOWCASE), [])
 
 
 class PermissionTests(ShowcaseCase):

@@ -176,8 +176,11 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         event = event_key(value)
         if value["object"] is not None:
             path = mine(me, _replace_work(me, _own_work(me, value["object"], participant), content, PUBLISHED))
+        elif (existing := created_for(me.content(), event)) is not None:
+            if (path := me.path(mine(me, existing))) is not None:
+                _replace_work(me, _own_work(me, path, participant), content, PUBLISHED)
         else:
-            path = me.path(mine(me, created_for(me.content(), event) or _create_work(me, content, participant, PUBLISHED, event)))
+            path = mine(me, _create_work(me, content, participant, PUBLISHED, event))
     elif kind == COMMENT:
         _check(content, ("text",))
         path = me.call(mine(me, _name(me, value["object"])), "receive",
