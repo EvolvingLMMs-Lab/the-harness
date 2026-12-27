@@ -101,7 +101,8 @@ Cause = Startup | Event | Call
 @dataclass(frozen=True)
 class Occurred:
     """What became of an event. An external event enters the world, or `reason` says why it did not and it changed
-    nothing; the others always enter. `executions` are the numbers of all executions it caused, calls included."""
+    nothing; the others always enter. `executions` are the numbers of all executions it caused, calls included, and of those that failed, also if
+    it did not enter."""
 
     entered: bool
     reason: str | None = None

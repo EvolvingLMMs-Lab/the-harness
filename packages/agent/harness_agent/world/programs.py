@@ -207,7 +207,8 @@ class Execution:
     With a `failure` nothing that the program did took effect. That is so for one that failed, for one that was undone since the one that
     called it failed, and for a call that the object did not allow or that asked for no program: the object has the record of that, too. Such
     records are there only if the caller, or what called that, went on; else the whole change of the world was undone, with its records. But one
-    executed for a startup or a clock event has a record also if it failed, without those of what it called.
+    executed for a startup or an event has a record also if it failed, or was undone since another that was executed for the same event failed, without
+    those of what it called.
 
     A clock event ends the wait of the object for that time. That is a change by the execution, the first in `changed`, whatever the program does;
     with a `failure` it is the only one, and for any other cause `changed` is empty then.

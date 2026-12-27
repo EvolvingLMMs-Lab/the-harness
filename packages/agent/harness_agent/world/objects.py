@@ -46,8 +46,8 @@ one contained there, send something out: it is handed to the code outside after 
 effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
-takes effect together with what it causes by calls, or not at all, whatever becomes of the others; only that an object waited for a time is
-over also if the program fails, and this is what the execution that failed has changed. Of a call that fails nothing takes effect,
+takes effect together with what it causes by calls, or not at all, whatever becomes of the others. One that fails has a record too, with the
+reason; only that an object waited for a time is over also then, and this is what the execution that failed has changed. Of a call that fails nothing takes effect,
 and the program that made it can go on; on the disk there is all of such a change or nothing. An execution can also go on after that, in
 further changes that each take effect by themselves, until it is ended (`programs`).
 
@@ -117,6 +117,14 @@ class _Savepoint:
 # change: it raises `_NotAwaited`, changing nothing, when there is nothing to execute any more, and else says whether it
 # changed the content of the object, which the execution has done then.
 _Awaited = tuple["WorldObject", str, Callable[[], bool | None]]
+
+
+@dataclass
+class _Begun:
+    """A program that began to be executed for a startup or an event, and whether it was the one that failed."""
+
+    program: _Awaited
+    failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -246,7 +254,7 @@ class World:
                 if not self._own.take_startup(id):
                     raise _NotAwaited
 
-            self._awaken(Startup(), [(self._named(id), program, take)], {}, once=True)
+            self._awaken(Startup(), [(self._named(id), program, take)], {})
         self._see_others()
         self._arrive()
         self._hand_over([number for number, _, handed_over, _ in self._own.unfinished() if not handed_over])
@@ -274,16 +282,17 @@ class World:
 
         An external event enters the world at one object, and without one it is refused. The programs of that object
         that wait for it are executed first, together as one change. Only they are given `value`. If one of them
-        fails, or none waits, the event has not entered, nothing is changed and no other object is reached. Else what
+        fails, or none waits, the event has not entered, nothing is changed and no other object is reached; those that were executed
+        until then have a record all the same. Else what
         such a program returned is the value that the programs of the other objects are executed with; they
         are not if it returned None, which says that nothing happened that concerns others.
 
         Which programs those are is settled at once, for all of them. They are then executed one after another, in
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
-        did, and one that fails is logged, changes nothing and keeps no other from being executed. One whose object
+        did, and one that fails is logged, has a record with the failure, changes nothing and keeps no other from being executed. One whose object
         was removed or has cancelled the wait before its turn is left out. What begins to wait meanwhile waits for
         the next event. A wait for a clock event is over with the execution, or with `every` is for the next time, whether or not that failed: the record of the
-        execution says that it changed the object, and is there also if it failed. An execution for another event that fails has none.
+        execution says that it changed the object.
 
         A program that waits `together` for the external event and for signals is executed once for the event and for the signals that
         arrive by the change with which it entered. A clock event is no change of the world, so nothing arrives with it: what the
@@ -318,7 +327,7 @@ class World:
                 awaited = [one for one in awaited if one[0] != entrance]
                 executed, reason = self._awaken(Event(event), entering, arguments, held=held) if entering else ([], "no program waits for it")
                 if reason is not None:
-                    return Occurred(False, reason)
+                    return Occurred(False, reason, tuple(execution.number for execution in executed))
                 given = [arguments | {"value": first.result} for first in executed
                          if not isinstance(first.cause, Call) and first.result is not None]
             for arguments in given:
@@ -336,15 +345,9 @@ class World:
         if wait.get("together"):
             with_it = next((row for row in held.arrived if (row[1], row[2]["program"]) == (obj.id, wait["program"]) and self._awaits(obj, row[2])), None)
             arguments = {"events": [arguments, *({"event": SIGNAL, "value": value} for value in (with_it[3] if with_it else ()))]}
-
-        def take() -> bool:
-            changed = self._take(obj, wait, now)
-            if with_it is not None:
-                self._own.take_arrival(with_it[0])
-            return changed
-
-        executed, _ = self._awaken(Event(event), [(obj, wait["program"], take)], arguments, once=event == CLOCK_EVENT)
-        if executed and with_it is not None:
+        executed, reason = self._awaken(Event(event), [(obj, wait["program"], partial(self._take, obj, wait, now))], arguments,
+                                        also=None if with_it is None else partial(self._own.take_arrival, with_it[0]))
+        if reason is None and with_it is not None:  # else it arrives by itself
             held.arrived.remove(with_it)
             self._held.discard(with_it[0])
         return executed
@@ -357,7 +360,8 @@ class World:
 
     def _arrive(self) -> list[Execution]:
         """Execute the programs that wait for the signals that have arrived, one after another, each as a change of its own, as for
-        any event: one that fails is logged, changes nothing and keeps no other from being executed. If a thread or a call further
+        any event: one that fails is logged, has a record with the failure, changes nothing and keeps no other from being executed; the signal has
+        arrived all the same, which is noted with that record. If a thread or a call further
         out does it already, that one also does it for what has arrived meanwhile."""
         with self._arriving_lock:
             if self._arriving:
@@ -382,7 +386,7 @@ class World:
                 arguments = {"events": [{"event": SIGNAL, "value": one} for one in value]} if wait.get("together") \
                     else {"event": SIGNAL, "value": value}
                 found, _ = self._awaken(Event(SIGNAL), [(obj, wait["program"], take)], arguments)
-                if not found:
+                if not found:  # nothing waits for it any more
                     self._own.forget_arrival(number)
                 executed += found
         except WorldError as err:
@@ -408,48 +412,63 @@ class World:
         return False
 
     def _awaken(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any], *,
-                once: bool = False, held: _Held | None = None) -> tuple[list[Execution], str | None]:
-        """Execute programs for a startup or an event, as one change. If what they are executed for happens only
-        `once`, it has also happened when they fail, and that they failed is recorded with it. Returns the executions that are recorded, and
-        why the programs were not executed to their end if so."""
-        began = self.time() if once else 0
+                held: _Held | None = None, also: Callable[[], Any] | None = None) -> tuple[list[Execution], str | None]:
+        """Execute programs for a startup or an event, as one change. If one fails nothing that they did takes effect, but what they were
+        executed for has happened, and each that began is recorded with the reason. `also` is done with the change if they do not fail. Returns
+        the executions that are recorded, and why the programs were not executed to their end if so."""
+        began, begun = self.time(), []
         try:
-            return self._execute_programs(cause, programs, arguments, **({} if held is None else {"held": held})), None
+            return self._execute_programs(cause, programs, arguments, begun, held, also), None
         except _NotAwaited:
             return [], "no program waits for it"
         except WorldError as err:
             reason = " ".join(str(err).split())
             _LOG.warning("%s: %s was not executed: %s", cause, ", ".join(repr(program) for _, program, _ in programs), reason)
-            if once:
-                try:
-                    with self._executing() as tree:
-                        for obj, program, take in programs:
+            if not begun:
+                return [], reason
+            by_one = any(one.failed for one in begun)  # and not by what the change as a whole came to
+            try:
+                with self._executing() as tree:
+                    taken = False
+                    for one in begun:
+                        obj, program, take = one.program
+                        try:
                             changed = take()
-                            if self._exists(obj):  # one that another startup removed has no record
-                                tree.failed(cause, obj, program, arguments, str(err), began, changed=changed)
-                    return tree.executions, reason
-                except _NotAwaited:
-                    pass
-            return [], reason
+                        except _NotAwaited:
+                            continue
+                        taken = True
+                        if self._exists(obj):  # one that another startup removed has no record
+                            failure = str(err) if one.failed or not by_one else f"undone, as another program executed for the same event failed: {err}"
+                            tree.failed(cause, obj, program, arguments, failure, began, changed=changed)
+                    if not taken:
+                        raise _NotAwaited
+                return tree.executions, reason
+            except _NotAwaited:
+                return [], reason
 
-    def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any],
-                          held: _Held | None = None) -> list[Execution]:
+    def _execute_programs(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any], begun: list[_Begun] | None = None,
+                          held: _Held | None = None, also: Callable[[], Any] | None = None) -> list[Execution]:
         """Execute programs of objects one after another as one change, and return every execution of it. Only
         `begin`, `event_occurred` and the arrival of a signal lead here. Raises `_NotAwaited` if none of the programs is awaited any more.
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when one of the programs fails, as it does if it calls one that fails or is refused and does not go on. Whatever is raised, the
-        world is as it was and nothing is recorded; what is to be recorded of a failure all the same, `_awaken` does in a change of its own.
+        world is as it was and nothing is recorded. `begun` is given those that began, of which `_awaken` then has a record in a change of its own.
         """
+        begun = [] if begun is None else begun
         with self._executing(held=held) as tree:
             for obj, program, take in programs:
                 try:
                     changed = take()
                 except _NotAwaited:
                     continue
+                begun.append(_Begun((obj, program, take), failed=True))
                 tree.execute(cause, obj, program, arguments, changed=changed)
-            if not tree.executions:
+                begun[-1].failed = False
+            if not begun:
                 raise _NotAwaited
+            if also is not None:
+                also()
         self._send_out()
         return tree.executions
 

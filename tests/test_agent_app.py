@@ -75,12 +75,17 @@ class AppCase(WorldCase):
         self.w.event_occurred(EXTERNAL_EVENT, exchanged(*shape, **fields))
 
     def refused(self, value):
-        """An external event with this value changes nothing."""
-        still = self.disk()
+        """An external event with this value changes no object and no file outside the storage. That the App refused it is all that is recorded."""
+        def there():
+            return {path: self.w.content(obj) for path, obj in everything(self.w).items()}, {file: of for file, of in self.disk().items() if ".db" not in Path(file).name}
+
+        still, last = there(), max((one.number for one in self.w.executions(latest_first=True, limit=1)), default=0)
         with self.assertLogs("harness_agent.world", "WARNING"):
             occurred = self.w.event_occurred(EXTERNAL_EVENT, value)
-        self.assertEqual((occurred.entered, occurred.executions, bool(occurred.reason)), (False, (), True))
-        self.assertEqual(self.disk(), still)
+        self.assertEqual((occurred.entered, occurred.executions, bool(occurred.reason)), (False, (last + 1,), True))
+        self.assertEqual(there(), still)
+        [record] = self.w.executions(last)
+        self.assertEqual((record.path, " ".join(record.failure.split()), record.changed), ("/App", occurred.reason, []))
 
     def disk(self):
         return {str(file): hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None

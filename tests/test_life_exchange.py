@@ -15,6 +15,7 @@ from unittest import mock
 
 from said import said, words
 from test_life_world import LifeWorldCase, until  # first: it finds the packages
+from test_world_objects import everything
 
 from harness.sdk import Problem
 from harness_agent import host
@@ -241,7 +242,9 @@ class RouteTests(ExchangeCase):
 
     def test_what_is_not_known_does_not_enter(self):
         self.settled(self.ada)
-        still = self.disk(self.ada)
+        world = self.ada.world
+        contents = lambda: {path: world.content(obj) for path, obj in everything(world).items()}
+        still, [last] = contents(), world.executions(latest_first=True, limit=1)
         for body in ({"component": "chat", "kind": "poke"}, {"component": "letters", "kind": "message"}, {},
                      {"component": ["chat"], "kind": "message"}, {"component": "chat", "kind": "message", "content": 7},
                      {"component": "calendar", "kind": "remove", "object": "/App/calendar/7"},
@@ -250,7 +253,8 @@ class RouteTests(ExchangeCase):
                 answer = self.post(**body)
                 self.assertEqual((answer["identity"], answer["entered"]), ("ada", False))
                 self.assertTrue(answer["reason"])
-        self.assertEqual(self.disk(self.ada), still)
+        self.assertEqual(contents(), still)
+        self.assertEqual([(one.path, one.failure is None, one.changed) for one in world.executions(last.number)], [("/App", False, [])] * 7)
 
     def test_an_agent_that_does_not_run(self):
         self.service.close_life("bo")
