@@ -1052,6 +1052,7 @@ def is_text(name: str) -> bool:
 
 _LINK_TAG = 0x20000000  # Windows marks every reparse point that stands for another file (symlink, junction) so.
 _NOT_THERE = {errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ENAMETOOLONG}
+_KeptSnapshot = tuple[dict[str, dict[str, int]], dict[str, list[tuple[str, str]]], set[str]]
 
 
 def literal(directory: Path | str) -> str:
@@ -1500,6 +1501,132 @@ class WorkDirectory:
     def lost(self, keys: Iterable[str]) -> set[str]:
         kept = {*self._kept.keys(), *self._kept.noted()}
         return {key for key in kept if not self._is_there(key)} | {key for key in keys if self._place(key) is not None and not self._is_there(key)}
+
+    def kept_snapshot(self) -> _KeptSnapshot:
+        """Snapshot `kept` tables once so directory scanning and loss checks can run outside the world store lock."""
+        return self._kept.snapshot()
+
+    def _scan_dir(self, place: str) -> tuple[list[str], list[str]] | None:
+        """Return `(regular_file_names, subdir_names)` in `place` in one `scandir` pass."""
+        path = self._file(place)
+        try:
+            st = os.lstat(path)
+        except OSError as err:
+            if err.errno in _NOT_THERE:
+                return None
+            raise
+        if is_link(st):
+            raise Refused(f"{place!r} is a link; a link is not followed")
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        files: list[str] = []
+        dirs: list[str] = []
+        for entry, found in self._entries(place):
+            if stat.S_ISDIR(found.st_mode):
+                dirs.append(entry.name)
+            else:
+                files.append(entry.name)
+        return files, dirs
+
+    def _place_in(self, key: str, numbers_by_dir: dict[str, dict[str, int]]) -> str | None:
+        way = steps(key) if key else []
+        if key and not way or any(not self._can_name(step.name) or numbers_by_dir.get(step.container, {}).get(step.name) != step.number for step in way):
+            return None
+        return "/".join(step.name for step in way)
+
+    def _is_there_in(self, key: str, numbers_by_dir: dict[str, dict[str, int]], inside_keys: set[str]) -> bool:
+        try:
+            way = steps(key)
+            if not way:
+                return False
+            current = key
+            while current in inside_keys:
+                parent_way = steps(current)
+                if not parent_way:
+                    return False
+                container = parent_way[-1].container
+                if container == self.top:
+                    return True
+                current = container
+            place = self._place_in(current, numbers_by_dir)
+            return place is not None and self._found(place) is not None
+        except Refused:
+            return False
+        except OSError:
+            return True
+
+    def lost_from_snapshot(self, snapshot: _KeptSnapshot, keys: Iterable[str]) -> set[str]:
+        """Same as `lost(keys)`, using a pre-captured `kept` snapshot so it can run outside the world store lock."""
+        numbers_by_dir, inside_by_dir, tracked = snapshot
+        inside_keys = {k for pairs in inside_by_dir.values() for _, k in pairs}
+        missing = {key for key in tracked if not self._is_there_in(key, numbers_by_dir, inside_keys)}
+        for key in keys:
+            if key not in missing and self._place_in(key, numbers_by_dir) is not None and not self._is_there_in(key, numbers_by_dir, inside_keys):
+                missing.add(key)
+        return missing
+
+    def scan_tree(self, snapshot: _KeptSnapshot, hidden_top: Collection[str] = ()) -> tuple[dict[str, str], set[str], set[str]]:
+        """Single-pass, lock-free scan of visible objects in this directory using a pre-captured `kept` snapshot."""
+        numbers_by_dir, inside_by_dir, tracked = snapshot
+        hidden = set(hidden_top)
+        present: dict[str, str] = {}
+        unreadable: set[str] = set()
+        dir_stack: list[tuple[str, str]] = [("", self.top)]
+        inside_stack: list[str] = []
+        while dir_stack:
+            place, dir_key = dir_stack.pop()
+            try:
+                scanned = self._scan_dir(place)
+            except (OSError, WorldError) as err:
+                _LOG.info("%r cannot be looked at: %s", dir_key, err)
+                unreadable.add(dir_key)
+                continue
+            numbers = numbers_by_dir.get(dir_key, {})
+            disk_names: set[str] = set()
+            if scanned is not None:
+                files, dirs = scanned
+                for name in files:
+                    disk_names.add(name)
+                    if dir_key == self.top and name in hidden:
+                        continue
+                    child_key = joined(dir_key, name, numbers.get(name))
+                    present[child_key] = dir_key
+                    if child_key in inside_by_dir:
+                        inside_stack.append(child_key)
+                for name in dirs:
+                    disk_names.add(name)
+                    if dir_key == self.top and name in hidden:
+                        continue
+                    child_key = joined(dir_key, name, numbers.get(name))
+                    present[child_key] = dir_key
+                    dir_stack.append((f"{place}/{name}" if place else name, child_key))
+            for name, child_key in inside_by_dir.get(dir_key, ()):
+                if name in disk_names or dir_key == self.top and name in hidden:
+                    continue
+                present[child_key] = dir_key
+                if child_key in inside_by_dir:
+                    inside_stack.append(child_key)
+        while inside_stack:
+            parent_key = inside_stack.pop()
+            for _, child_key in inside_by_dir.get(parent_key, ()):
+                present[child_key] = parent_key
+                if child_key in inside_by_dir:
+                    inside_stack.append(child_key)
+        missing_tracked: set[str] = set()
+        inside_keys: set[str] | None = None
+        for key in tracked:
+            if key in present:
+                continue
+            if unreadable and (self.top in unreadable or any(key == u or key.startswith(f"{u}/") for u in unreadable)):
+                continue
+            way = steps(key)
+            if way and way[0].name in hidden:
+                if inside_keys is None:
+                    inside_keys = {k for pairs in inside_by_dir.values() for _, k in pairs}
+                if self._is_there_in(key, numbers_by_dir, inside_keys):
+                    continue
+            missing_tracked.add(key)
+        return present, unreadable, missing_tracked
 
     def forget(self, keys: Collection[str]) -> None:
         keys = set(keys)

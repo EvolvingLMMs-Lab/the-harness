@@ -164,6 +164,28 @@ class KeptFields:
         """The key of each object that contains one of these."""
         return {_name(key) for key, in self._rows("SELECT DISTINCT container FROM kept WHERE storage = ? AND inside = 1")}
 
+    def snapshot(self) -> tuple[dict[str, dict[str, int]], dict[str, list[tuple[str, str]]], set[str]]:
+        """A consistent read of `places`, `inside` components, and all kept/noted keys in one lock acquisition."""
+        with self._store._lock:
+            places_rows = self._store._db.execute(
+                "SELECT container, name, number FROM places WHERE storage = ?", (self._storage,)
+            ).fetchall()
+            inside_rows = self._store._db.execute(
+                "SELECT container, name, key FROM kept WHERE storage = ? AND inside = 1 ORDER BY number", (self._storage,)
+            ).fetchall()
+            tracked_rows = self._store._db.execute(
+                "SELECT key FROM kept WHERE storage = ? UNION SELECT key FROM noted_there WHERE storage = ?",
+                (self._storage, self._storage),
+            ).fetchall()
+        numbers: dict[str, dict[str, int]] = {}
+        for container, name, number in places_rows:
+            numbers.setdefault(_name(container), {})[_name(name)] = number
+        inside: dict[str, list[tuple[str, str]]] = {}
+        for container, name, key in inside_rows:
+            inside.setdefault(_name(container), []).append((_name(name), _name(key)))
+        tracked = {_name(key) for key, in tracked_rows}
+        return numbers, inside, tracked
+
     def links_in(self, key: str) -> list[tuple[str, str]]:
         return [(_name(name), _name(found)) for name, found in
                 self._rows("SELECT name, key FROM kept WHERE storage = ? AND container = ? AND link = 1 ORDER BY number", _text(key))]

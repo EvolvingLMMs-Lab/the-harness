@@ -1047,10 +1047,31 @@ class World:
         shared = [name for name, storage in self._backends() if storage.shared]
         if not shared:
             return
+        off_lock_work: list[tuple[str, WorkDirectory, WorldObject | None, frozenset[str], Any]] = []
+        generic_shared: list[str] = []
         with self._own.reading():
             awaited, known, storages = self._signals_awaited(), self._known(), self._own.storages()
-            lost = set() if awaited else self._lost(shared, known)
-            differs = awaited and any(name not in storages or any(self._difference(name, known)) for name in shared)
+            for name in shared:
+                storage = self._backend(name)
+                if isinstance(storage, WorkDirectory):
+                    place = self._place(name)
+                    hidden = frozenset() if place is not None else self._hidden_at_top(name)
+                    off_lock_work.append((name, storage, place, hidden, storage.kept_snapshot()))
+                else:
+                    generic_shared.append(name)
+            lost = set() if awaited else self._lost(generic_shared, known)
+            differs = awaited and any(name not in storages or any(self._difference(name, known)) for name in generic_shared)
+        if not awaited and off_lock_work:
+            asked: defaultdict[str, set[str]] = defaultdict(set)
+            for obj in map(self._named, known):
+                asked[obj.backend].add(obj.key)
+            for name, storage, _, _, snap in off_lock_work:
+                lost |= {self._object(name, key) for key in storage.lost_from_snapshot(snap, asked[name])}
+        if awaited and not differs and off_lock_work:
+            for name, storage, place, hidden, snap in off_lock_work:
+                if name not in storages or any(self._difference_work(name, storage, known, place, hidden, snap)):
+                    differs = True
+                    break
         if lost:
             with self._changing():
                 self._forget(self._lost(shared, self._known()))
@@ -1059,6 +1080,15 @@ class World:
                 for name in shared:
                     self._see(name, arrives=name in self._own.storages())
             self._hand_over([execution.number for execution in self._arrive() if execution.ended is None])
+
+    def _hidden_at_top(self, before: str) -> frozenset[str]:
+        """Top-level names taken by storages that precede `before`."""
+        hidden: set[str] = set()
+        for backend, storage in self._top_level_storages():
+            if backend == before:
+                break
+            hidden.update(step for step, _ in storage.components(storage.top))
+        return frozenset(hidden)
 
     def _lost(self, shared: list[str], known: Collection[str]) -> set[WorldObject]:
         """What is gone from the shared storages, of what is `known` to have been there."""
@@ -1088,10 +1118,32 @@ class World:
                 if arrives:
                     self._changes.create(obj)
 
+    def _difference_work(self, name: str, storage: WorkDirectory, known: dict[str, bool], place: WorldObject | None,
+                         hidden: frozenset[str], snapshot: Any) -> tuple[dict[WorldObject, WorldObject | None], set[str]]:
+        """Like `_difference`, using `WorkDirectory.scan_tree` on a pre-captured `kept` snapshot."""
+        present, unreadable, missing_tracked = storage.scan_tree(snapshot, hidden)
+        prefix = name + "/"
+        gone = {id for id in known if id.startswith(prefix)}
+        gone |= {self._object(name, key).id for key in missing_tracked}
+        new: dict[WorldObject, WorldObject | None] = {}
+        for key, container_key in present.items():
+            obj = self._object(name, key)
+            gone.discard(obj.id)
+            if not known.get(obj.id):
+                new[obj] = place if container_key == storage.top else self._object(name, container_key)
+        for ukey in unreadable:
+            gone -= {id for id in gone if ukey == storage.top or id.startswith(f"{name}/{ukey}/")}
+        return new, gone
+
     def _difference(self, name: str, known: dict[str, bool]) -> tuple[dict[WorldObject, WorldObject | None], set[str]]:
         """Each object in a shared storage that is not noticed according to what is `known`, with its container, and the ids that are known of
         what is not there any more."""
-        storage, gone = self._backend(name), {id for id in known if id.startswith(name + "/")}
+        storage = self._backend(name)
+        if isinstance(storage, WorkDirectory):
+            place = self._place(name)
+            hidden = frozenset() if place is not None else self._hidden_at_top(name)
+            return self._difference_work(name, storage, known, place, hidden, storage.kept_snapshot())
+        gone = {id for id in known if id.startswith(name + "/")}
         gone |= {self._object(name, key).id for key in storage.lost(())}
         new: dict[WorldObject, WorldObject | None] = {}
         ahead = [storage.top]
