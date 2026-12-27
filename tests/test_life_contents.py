@@ -69,7 +69,7 @@ class PersonTests(ContentCase):
         [waits] = self.ask("chat")["waiting"]
         self.assertEqual((waits["text"], [one["name"] for one in waits["files"]]), ("later", ["a.gif"]))
         self.ada.resume()
-        self.assertTrue(until(lambda: self.names(self.ada, "/App/chat")))
+        self.assertTrue(until(lambda: self.names(self.ada, WITH)))
         self.assertEqual(self.holds(self.ada, f"{WITH}/1/attachment-1"), GIF)
 
     def test_the_agent_sends_a_picture(self):

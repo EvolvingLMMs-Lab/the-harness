@@ -1,7 +1,8 @@
 """The chat: the conversations with each participant on this host, and a conversation contains its messages.
 
 A conversation is `/App/chat/<participant>` (`exchange.participant_name`), a message in it `/App/chat/<participant>/<number>` (`conversations`). What is said by way of something
-that a participant connected is in the object of that (`connected`), and not here.
+that a participant connected is in the object of that (`connected`), and not here. When a world begins there is one with each participant on this host, with no message in it (`new_conversation`);
+one with a participant who is here only later is created when something is first said in it.
 
 A participant can branch from any message of a conversation with it: that begins one more, `/App/chat/<participant>:<key>`. It contains a link to that message, `BRANCHED_FROM`, and its own
 messages. What was said up to there is not copied: it is still in the conversation in which it was said, whose program `read` gives it (`_read_branch`). So a branch can be branched from too. The message
@@ -68,6 +69,11 @@ def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
     return {"participant": participant, "messages": 0} | having(
         send=(native("chat.conversation.send"), ANYONE), say=(native("chat.conversation.say"), only(chat)), read=(native("chat.conversation.read"), ANYONE),
         receive=(native("chat.conversation.receive"), only(chat)), keep=(native("chat.conversation.keep"), only(chat)))
+
+
+def new_conversation(participant: dict[str, str], chat: str) -> tuple[str, dict[str, Any]]:
+    """The name and the content of a conversation with a participant in which nothing was said, for the initial state. `chat` is the id of the chat."""
+    return participant_name(participant), _conversation(participant, chat)
 
 
 def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> dict[str, Any]:

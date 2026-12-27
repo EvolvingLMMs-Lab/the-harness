@@ -130,11 +130,11 @@ class BroughtTests(EarlierFilesCase):
         page = self.ask("chat", identity="cy")
         self.assertEqual((page["records"][0]["files"], page["meta"]["unread"]), ([{"id": "f1", "name": "a.txt", "type": "text/plain", "size": 5}], 0))
         self.assertEqual(life.chats.attachments(["f1"])[0]["file"], "f1-a.txt")
-        self.assertEqual(self.names(life, "/App/chat"), [PERSON.removeprefix("chat/")])  # and what was said by way of a platform is in what is there for it, though nothing connects it now
+        self.assertEqual(self.names(life, "/App/chat"), [PERSON.removeprefix("chat/"), "harness:ada", "harness:bo"])  # and what was said by way of a platform is in what is there for it, though nothing connects it now
         self.assertEqual(self.content(life, "/App/echo")["state"], "disconnected")
         self.assertEqual(self.talk(life, "echo/private:u1"), [(LIN, "hi", "received"), (AGENT, "hello", "not sent"), (AGENT, "again", "sent"),
                                                            (AGENT, "from elsewhere", "sent")])
-        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin"])
+        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin", "ada", "bo"])
 
         about = (self.folder / "USER.md").stat().st_mtime
         now = self.remembered(life)[-1][1]
@@ -150,7 +150,7 @@ class BroughtTests(EarlierFilesCase):
         self.assertEqual(sum("chat/kept" in cause_in(context) for context in life.given_ask.asked), 1)
         # With the signals of the conversations and the messages; what a message contains comes with it.
         [there] = self.ticks_for(life, "external event echo/kept")
-        self.assertEqual([len(one.arguments["came"]) + len(one.arguments["rest"]) for one in (kept, there)], [1 + 1 + 4, 1 + 4])  # the second event is about the conversation itself
+        self.assertEqual([len(one.arguments["came"]) + len(one.arguments["rest"]) for one in (kept, there)], [1 + 4, 1 + 4])  # the conversation with the person was there when the world began, and the second event is about the conversation itself
 
         life.given_ask.answer = lambda context, *more: answers("new")([context[0], next(one for one in context if "What caused" in one.get("text", "")),
                                                                        *(one for one in context if one["from"] == "call")], *more)

@@ -303,7 +303,7 @@ class BranchTests(ExchangeCase):
         self.bo = self.service.life("bo")
         sent = self.call(self.ada, "/App/chat", "send", participant=on_host("bo"), content="are you there?", object=lost)
         self.assertIn("not known there", self.becomes(self.ada, sent, "not sent")["reason"])
-        self.assertEqual(self.names(self.bo, "/App/chat"), [])
+        self.assertEqual({name: self.said(self.bo, f"/App/chat/{name}") for name in self.names(self.bo, "/App/chat")}, {"harness:@user": [], "harness:ada": []})  # no branch began, and nothing came
 
 
 class CommonsCase(ExchangeCase):

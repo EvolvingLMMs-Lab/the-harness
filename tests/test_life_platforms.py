@@ -145,7 +145,8 @@ class Strangers:
         self.settled(self.ada)
         [request] = self.asking()
         self.assertEqual(self.there(self.WHERE), [])
-        self.assertEqual((self.names(self.ada, "/App/chat"), self.groups()), ([], []))
+        self.assertEqual((self.names(self.ada, "/App/chat"), self.groups()), (["harness:@user", "harness:bo"], []))
+        self.assertEqual([self.talk(self.ada, f"chat/{name}") for name in ["harness:@user", "harness:bo"]], [[], []])
         shown = [self.call(self.ada, path, "read") for path in (self.S, f"{self.S}/{request}")]
         with self.ada._world_lock:
             shown += [one.result for one in self.ada.world.executions(0) if not one.path.startswith(f"{self.S}/{request}/")]

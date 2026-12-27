@@ -69,11 +69,12 @@ class InTests(ExchangeCase):
         content = {"text": "hi", "participant": on_host("bo"), "sender": on_host("bo")}
         occurred = self.service.exchange.event(USER, "ada", "chat", "message", content=content)
         self.assertEqual((occurred.entered, occurred.reason), (True, None))
-        self.assertEqual(self.names(self.ada, "/App/chat"), [participant_name(on_host(USER))])
+        self.assertEqual(self.names(self.ada, "/App/chat"), [participant_name(on_host(USER)), participant_name(on_host("bo"))])
+        self.assertEqual(self.texts(self.ada, "bo"), [])
         self.assertEqual(self.content(self.ada, conversation(USER))["participant"], on_host(USER))
         message = self.content(self.ada, f"{conversation(USER)}/1")
         self.assertEqual((message["sender"], message["state"], message["content"]), (on_host(USER), RECEIVED, said("hi", participant=on_host("bo"), sender=on_host("bo"))))
-        self.assertEqual(self.names(self.bo, "/App/chat"), [])
+        self.assertEqual([self.texts(self.bo, account) for account in (USER, "ada")], [[], []])
 
     def test_no_identity_has_the_account_of_the_person(self):
         with self.assertRaises(ValueError):
@@ -118,7 +119,8 @@ class OutTests(ExchangeCase):
         with self.assertRaisesRegex(Exception, "'harness:ada' is the account of this Agent itself"):
             self.send(self.ada, "ada", "hello me")
         self.becomes(self.ada, self.send(self.ada, "bo"), "sent")  # what is sent later has come by now
-        self.assertEqual(self.names(self.ada, "/App/chat"), [*before, participant_name(on_host("bo"))])
+        self.assertEqual(self.names(self.ada, "/App/chat"), before)
+        self.assertEqual((self.texts(self.ada, "bo"), self.texts(self.ada, USER)), (["hi"], []))
         self.assertEqual([one.path for one in self.records(self.ada) if one.program == "receive" and one.arguments.get("value", {}).get("kind") == "message"], [])
 
     def test_two_agents_talk(self):
@@ -227,8 +229,8 @@ class RouteTests(ExchangeCase):
         self.assertEqual(self.post(component="calendar", kind="create", content={"text": "tea", "time": soon}), done)
         before = self.names(self.ada, "/App/tasks")
         self.assertEqual(self.post(component="tasks", kind="create", content={"text": "water the plants"}), done)
-        self.assertEqual(self.names(self.ada, "/App/chat"), [participant_name(on_host(USER))])
-        self.assertEqual(self.texts(self.ada, USER), ["hi"])
+        self.assertEqual(self.names(self.ada, "/App/chat"), [participant_name(on_host(USER)), participant_name(on_host("bo"))])
+        self.assertEqual((self.texts(self.ada, USER), self.texts(self.ada, "bo")), (["hi"], []))
         entry = self.content(self.ada, "/App/calendar/1")
         self.assertEqual((entry["text"], entry["time"], entry["creator"]), ("tea", soon, on_host(USER)))
         task, = set(self.names(self.ada, "/App/tasks")) - set(before)

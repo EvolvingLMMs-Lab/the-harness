@@ -5,7 +5,8 @@ has a way to another. What the Agent does there it does by itself: its ticks and
 model is asked by `_ask`.
 
 A world begins with what the agent had in files of an earlier version, or an existing one gets it when its Agent becomes the present one: the
-memory with the Agent (`_beginning`), and what was said right after (`LifeChat.bring_over`).
+memory with the Agent (`_beginning`), and what was said right after (`LifeChat.bring_over`). When it begins, its chat has a conversation with each other
+participant on this host.
 
 The world goes on or it is stopped (`why_stopped`): while whoever runs it has paused it, and while there is no model that can execute in it.
 Then no program is executed: no clock event occurs, and an external event does not enter. It is kept outside the world, in the file `ENTERING`
@@ -38,7 +39,7 @@ from harness_agent.agent.initial import PERMIT
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
 from harness_agent.agent.executions import Calling
 from harness_agent.agent.nodes import TICK, WAKE
-from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_initial_objects, natives
+from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_conversations, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
@@ -47,6 +48,7 @@ from harness_agent.memory.state import read, save
 from harness_agent.runtime import contents, earlier_files, group_platforms
 from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.world_ask import AtOnce, ask_of
+from harness_agent.runtime.world_exchange import others_here
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_model, open_world
 from harness_agent.world.backends import READ_AS_TEXT
@@ -297,6 +299,8 @@ class _LifeWorldMixin:
                 for one in self.world.unfinished():
                     if one.handed_over and one.record.program == READ_AS_TEXT:  # whoever waited for it does not any more
                         one.end(None)
+            else:  # who is here now, which can be others than when its storage was created
+                create_conversations(self.world, others_here(self.identity))
             self.world.begin()
             self._world_outside.resume({one["answers"] for one in self._entering})
             self._world_taken_up = True
