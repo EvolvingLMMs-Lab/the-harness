@@ -50,9 +50,9 @@ class IdentityTests(TestCase):
 
     def test_new_identity_layout_and_key_outside_its_folder(self):
         identity = state.create("work", display="工作助手", root=self.root)
-        for name in ("IDENTITY.md", "identity.json", "sessions", "workspace"):
+        for name in ("IDENTITY.md", "identity.json", "sessions", "world/.harness-world"):
             self.assertTrue((identity.directory / name).exists(), name)
-        for name in ("SOUL.md", "USER.md", "MEMORY.md", "memory", "library", "tree", "beginning.json"):
+        for name in ("SOUL.md", "USER.md", "MEMORY.md", "memory", "library", "tree", "beginning.json", "workspace"):
             self.assertFalse((identity.directory / name).exists(), name)
         config = json.loads((identity.directory / "identity.json").read_text(encoding="utf-8"))
         self.assertEqual((config["schema"], config["format"], config["id"]), (1, 2, "work"))

@@ -156,7 +156,7 @@ class OutTests(ExchangeCase):
     def test_a_message_of_a_world_begun_anew_is_another(self):
         self.settled_message(self.ada, self.send(self.ada, "bo", "before"))
         self.service.close_life("ada")
-        folder = self.ada.identity.directory / "world"
+        folder = self.ada.identity.world_storage
         os.rename(folder, folder.with_name("before"))
         ada = self.service.life("ada")
         sent = self.send(ada, "bo", "after")

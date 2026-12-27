@@ -37,6 +37,9 @@ model is given it each time it wakes. `--style` writes such a text from a base s
 character card (Character Card V3, V2 or V1, as `.png` or `.json`): its name, its description, personality and system
 prompt, and for a PNG card the avatar. Other fields of the card are ignored.
 
+`--work-directory FOLDER` chooses its work directory: a folder that is empty or not there yet. The app asks for it when an agent
+is created. It stays the same from then on; without it the work directory is `world` in the identity's own folder.
+
 ## Which identity a command uses
 
 Every command acts on one identity. `--identity ID` names it; without it the current
@@ -59,17 +62,18 @@ Each identity lives in `$HARNESS_HOME/agents/ID/` (`~/.cache/harness/agents/ID/`
 
 | File | What it holds |
 |---|---|
-| `world/` | its world: the conversations, the calendar, the workspaces, the memory, the behavior tree |
-| `workspace/` | its work directory, unless its Profile names another folder |
+| `world/` | its world and work directory, unless another folder was chosen when it was created: its files, and in `.harness-world/` the conversations, the calendar, the workspaces, the memory and the behavior tree |
 | `sessions/` | the files that were attached to messages |
-| `identity.json`, `IDENTITY.md` | its public key and format; its name |
+| `identity.json`, `IDENTITY.md` | its public key and format, and which work directory was chosen; its name |
 | `settings.toml` | its own settings |
 | `places.json`, `channels/` | its accounts on chat platforms |
 | `usage/` | what it spent |
 
-The world is not a file to edit: tell the agent, or use the app, the terminal chat or the command line. The work
-directory is yours to open. Two identities never have the same work directory, nor one inside that of the
-other, and one never sees the memory or the conversations of another.
+The files in the work directory are yours to open. `.harness-world` there is not for editing: tell the agent, or use the app, the
+terminal chat or the command line. No work directory is another one's, or inside it, or a folder that is
+connected as a workspace, and one identity never sees the memory or the conversations of another.
+
+If the disk with a work directory that was chosen is not connected, the identity is not started, and says which folder is missing.
 
 Each identity also has a key pair, which environments use to recognise it. The private
 key is kept next to the folders, readable only by you, and never goes into a share. You
@@ -88,6 +92,9 @@ The first time an identity of an earlier version goes on in this one, what it ha
 said in the main conversation, with the attachments, what it was told in private chats on connected platforms, its memory, the text of `SOUL.md` and `USER.md`,
 its calendar, its subscriptions, and the folders and machines that were connected, as [workspaces](/docs/concepts/resident-agent/#workspaces).
 
+Its files come into the work directory. If its settings named another folder for them, they are copied from there; that folder
+stays as it is and is not the agent's any more. To let the agent go on working in it, connect it as a workspace.
+
 Other chats with it, groups, tool calls, its earlier behavior tree and its skills are not brought. The files stay as they are.
 
 ## Delete an identity
@@ -97,7 +104,7 @@ the-harness agent delete work
 ```
 
 It says what goes and asks you to type the id; a script gives
-`--yes`. Deleting removes the folder and the key pair and cannot be undone.
+`--yes`. Deleting removes the folder, the world and the key pair and cannot be undone. In a work directory that was chosen, the agent's files stay.
 
 ## Talk to it from the command line
 

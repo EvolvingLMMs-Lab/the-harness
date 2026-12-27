@@ -77,8 +77,7 @@ mine/
 ├── prompts/                   prompt text for its environments
 ├── settings.toml              sections of the settings; a key may say scope = "identity", and what
 │                              a person reads: title = { en, zh }, about_zh, labels = { value = { en, zh } };
-│                              shown = false (never shown to a person), advanced = true (tuning few need),
-│                              own_only = true (with scope identity: no global value)
+│                              shown = false (never shown to a person), advanced = true (tuning few need)
 ├── commands.toml              one line of help for each command it adds: name = "what it does"
 ├── spaces/<name>.toml         a space it serves; with a [channel] table, a chat channel
 ├── config_keys.toml           configuration keys it reads, with what each does

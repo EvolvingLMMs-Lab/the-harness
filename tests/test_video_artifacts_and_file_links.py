@@ -89,7 +89,7 @@ class TestPlaceFileAndLinkResolution(unittest.TestCase):
         ident_obj = SimpleNamespace(
             id="neon",
             directory=root / "agent_dir",
-            workspace_dir=lambda create=False: ws,
+            world_directory=ws,
         )
         rows = [{"workspace": name, "place": {"folder": str(folder)}, "title": name, "state": "connected"}
                 for name, folder in (("p-main", project), ("p-home", sibling))]

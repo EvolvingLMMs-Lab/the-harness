@@ -120,7 +120,7 @@ class GhostEquivalenceTests(unittest.TestCase):
         ident.set_setting("reasoning_effort", "high", "ghost")
         self.assertEqual(ident.effective()["agent.reasoning_effort"], "high")
         self.assertEqual(agent_host.setting_name({"key": "ghost.reasoning_effort"}), ("agent", "reasoning_effort"))
-        self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "workspace_path"}), ("agent", "workspace_path"))
+        self.assertEqual(agent_host.setting_name({"section": "ghost", "key": "wakes_at_once"}), ("agent", "wakes_at_once"))
 
     def test_thought_queue_handles_infinite_timeout_without_json_inf_or_wait_overflow(self):
         import math

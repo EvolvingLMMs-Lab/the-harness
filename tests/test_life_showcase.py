@@ -42,7 +42,7 @@ class SharedCase(ExchangeCase):
                 self.call(life, SHOWCASE, "remove", **work)
                 self.assertTrue(until(lambda: work["work"] not in [row["id"] for row in mine.rows()]))
                 return {"removed": work["work"]}
-            path = self.call(life, SHOWCASE, "publish", **(work_of(given, life.identity.workspace_dir(), objects=True) if given else {}), **work)
+            path = self.call(life, SHOWCASE, "publish", **(work_of(given, life.identity.world_directory, objects=True) if given else {}), **work)
             state = self.becomes(life, path, "published", "not published")
             return {"item": mine.item(path)} | ({"error": state["reason"]} if state["state"] == "not published" else {})
         except ValueError as error:
@@ -107,7 +107,7 @@ class AgentsTests(SharedCase):
         self.assertEqual((self.names(self.ada, SHOWCASE), self.names(self.ada, path)), (["1"], ["1", "2"]))
 
     def test_it_is_replaced_and_removed(self):
-        (self.ada.identity.workspace_dir() / "dot.png").write_bytes(PNG)
+        (self.ada.identity.world_directory / "dot.png").write_bytes(PNG)
         path = self.publish(self.ada, "Dot", None, path="dot.png")
         there, = self.arrives(self.bo)
         self.assertEqual((there["kind"], there["mime"], there["size"]), ("image", "image/png", len(PNG)))
@@ -126,7 +126,7 @@ class AgentsTests(SharedCase):
         self.assertIn("no showcase item", self.tool(self.ada, "read", id=path)["error"])
 
     def test_a_file_that_is_the_work_goes_out_with_what_it_holds(self):
-        file = self.ada.identity.workspace_dir() / "page.html"
+        file = self.ada.identity.world_directory / "page.html"
         file.write_text("<p>hi</p>", encoding="utf-8")
         path = self.call(self.ada, SHOWCASE, "publish", title="Page", kind="html", object="/page.html")
         there, = self.arrives(self.bo)
@@ -140,7 +140,7 @@ class AgentsTests(SharedCase):
     def test_a_work_that_is_too_large(self):
         answer = self.tool(self.ada, "publish", title="Much", content="x" * (LARGEST + 1))
         self.assertIn(str(LARGEST), answer["error"])
-        big = self.ada.identity.workspace_dir() / "big.bin"
+        big = self.ada.identity.world_directory / "big.bin"
         big.write_bytes(b"x" * (LARGEST + 1))
         self.assertIn(str(LARGEST), self.tool(self.ada, "publish", title="File", path="big.bin")["error"])
         for name in ("1", "2"):
@@ -256,7 +256,7 @@ class MissedTests(SharedCase):
         self.settled(self.bo)
         before = self.bo.showcase.rows()
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         with contextlib.redirect_stdout(io.StringIO()):
             ada = self.service.life("ada")
             works = self.arrives(ada, 4)
@@ -328,7 +328,7 @@ class BroughtOverTests(SharedCase):
             ada = self.service.life("ada")
             self.unpublished(ada)
             self.service.close_life("ada")
-            (ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+            (ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
             self.assertEqual([title for title, *_ in self.unpublished(self.service.life("ada"))], ["Note", "Dot"])
 
 

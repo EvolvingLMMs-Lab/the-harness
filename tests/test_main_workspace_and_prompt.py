@@ -39,28 +39,20 @@ class TestMainWorkspaceAndPrompt(unittest.TestCase):
             os.environ["HARNESS_HOME"] = self._old_home
         self._tmp.cleanup()
 
-    def test_custom_workspace_path_creation_and_isolation_validation(self):
-        custom_ws = (self.root / "custom-home-space").resolve()
-        created = agent_state.create(
-            "custom-bot",
-            display="Custom Bot",
-            settings={"agent.workspace_path": str(custom_ws)},
-        )
-        self.assertEqual(created.workspace_dir(create=False), custom_ws)
-        self.assertTrue(custom_ws.is_dir())
+    def test_a_chosen_work_directory_and_where_none_can_be(self):
+        chosen = (self.root / "custom-home-space").resolve()
+        created = agent_state.create("custom-bot", display="Custom Bot", work_directory=str(chosen))
+        self.assertEqual((created.world_directory, created.world_storage), (chosen, chosen / agent_state.STORAGE))
+        self.assertTrue(chosen.is_dir())
+        self.assertFalse((created.directory / "world").exists())
 
-        # Reject relative path, identity runtime directory, ancestor containing identity dir, and internal subdirs.
-        for bad in (
-            "relative/path",
-            str(created.directory),
-            str(created.directory.parent),
-            str(created.directory / "tree"),
-            str(created.directory / "memory"),
-        ):
-            with self.assertRaises(ValueError, msg=f"expected rejection for {bad!r}"):
-                created.set_setting("workspace_path", bad)
-
-        self.assertEqual(agent_host._first_settings({"workspace_path": str(custom_ws)}), {"agent.workspace_path": str(custom_ws)})
+        # A relative path, the data of The Harness and what is around it, and any place where the host writes itself.
+        for bad in ("relative/path", str(created.directory), str(created.root), str(created.root.parent), str(self.root), str(created.directory / "tree"),
+                    str(created.root / "new")):
+            with self.assertRaises(agent_state.WorkspaceError, msg=f"expected rejection for {bad!r}"):
+                agent_state.create("other", work_directory=bad)
+        self.assertEqual(agent_state.identities(), ["custom-bot"])
+        self.assertEqual(agent_host._first_settings({"work_directory": str(chosen)}), {})
 
 
 if __name__ == "__main__":

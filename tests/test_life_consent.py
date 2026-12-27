@@ -56,7 +56,7 @@ class ConsentCase(TalkCase):
 
     def mark(self):
         """A command that leaves a mark each time it is executed, and what tells how often that was."""
-        file = self.ada.identity.workspace_dir() / "marks"
+        file = self.ada.identity.world_directory / "marks"
         return python("open('marks','a').write('x')"), lambda: file.read_text() if file.exists() else ""
 
     def restarted(self):
@@ -253,7 +253,7 @@ class CommandTests(AskFirstCase):
         with mock.patch.object(Outside, "_start"):
             self.assertTrue(self.decide(ALLOW_ONCE, request=1)["entered"])
             self.service.close_life("ada")
-        file = self.ada.identity.directory / "world" / "sent.json"
+        file = self.ada.identity.world_storage / "sent.json"
         kept = json.loads(file.read_text(encoding="utf-8"))
         [row] = kept["unanswered"].values()
         value = outgoing_value(row["value"])
@@ -422,7 +422,7 @@ class PutAsideTests(AskFirstCase):
         before = self.ask("consent")
         self.assertEqual([len(before[name]) for name in ("requests", "answered")], [2, 4])
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         told = self.told()
         self.ada = self.service.life("ada")
         self.assertEqual([text for text in told() if "are only in" in text], [])
@@ -441,7 +441,7 @@ class PutAsideTests(AskFirstCase):
     def test_where_the_agent_was_to_ask_first_it_still_is(self):
         self.settled(self.ada)
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         self.ada = self.service.life("ada")
         with self.assertRaises(Refused):
@@ -452,7 +452,7 @@ class PutAsideTests(AskFirstCase):
             Identity("cy")
             self.service.life("cy")
             self.service.close_life("cy")
-        (Identity("cy").directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (Identity("cy").world_storage / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         life = self.service.life("cy")
         self.assertIn(PERMIT, self.content(life, T)["programs"])
@@ -608,12 +608,12 @@ class EarlierWorldTests(ConsentCase):
 
     def test_the_world_does_not_go_on_without_it(self):
         told = self.told()
-        folder = Identity("ada").directory / "world"
+        folder = Identity("ada").world_storage
         with mock.patch.object(initial_state, "renew", side_effect=ValueError("no")):
             life = self.service.life("ada")
             self.assertIsNone(life.world)
         self.assertTrue(any("did not get what it has in this version" in text for text in told()))
-        self.assertEqual([one.name for one in folder.parent.glob("world*") if one.is_dir()], ["world"])  # it is not put aside
+        self.assertEqual([one.name for one in folder.parent.iterdir() if one.is_dir()], [folder.name])  # it is not put aside
         self.service.close_life("ada")
         self.ada = self.service.life("ada")
         self.assertIsNotNone(self.ada.world)

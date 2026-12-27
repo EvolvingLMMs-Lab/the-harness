@@ -722,7 +722,7 @@ export function pickWhere(app, anchor) {
     const home = app.life.workspace
     menu(anchor && document.contains(anchor) ? anchor : $('.pick.where'), [
         { head: tt('工作区', 'Workspace') },
-        { label: tt('个人空间', 'Personal space'), sub: home ? home.path || '' : '', checked: !isWorkspace(app.chat), run: () => app.openChat('main') },
+        { label: tt('工作目录', 'Work directory'), sub: home ? home.path || '' : '', checked: !isWorkspace(app.chat), run: () => app.openChat('main') },
         ...app.workspaces.map((w) => ({ label: w.title, sub: whereOf(w), icon: isRemote(w) ? 'server' : 'folder', checked: app.chat === w.workspace,
             run: () => app.openChat(w.workspace) })),
         { label: tt('打开文件夹…', 'Open folder…'), icon: 'folderPlus', run: () => openFolder(app) },
@@ -1104,7 +1104,7 @@ export function draw(app) {
     $('.pg-compose').classList.toggle('is-read-only', !own)
     const where = $('.pick.where'), workspace = app.workspace(), home = app.life.workspace
     where.hidden = !own
-    const html = `${icon(isRemote(workspace) ? 'server' : 'folder', 13)}<span>${esc(workspace ? workspace.title : isWorkspace(app.chat) ? nameOf(app.chat) : tt('个人空间', 'Personal space'))}</span>`
+    const html = `${icon(isRemote(workspace) ? 'server' : 'folder', 13)}<span>${esc(workspace ? workspace.title : isWorkspace(app.chat) ? nameOf(app.chat) : tt('工作目录', 'Work directory'))}</span>`
     if (where._html !== html) { where.innerHTML = html; where._html = html }
     where.classList.toggle('own', isWorkspace(app.chat))
     where.dataset.tip = whereOf(workspace) || (home && !isWorkspace(app.chat) ? home.path : tt('工作区', 'Workspace'))

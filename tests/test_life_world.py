@@ -125,7 +125,7 @@ class LifeWorldCase(unittest.TestCase):
             return list(life.world.executions(**asked))
 
     def disk(self, life):
-        folder = life.identity.directory / "world"
+        folder = life.identity.world_storage
         files = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in sorted(folder.rglob("*")) if file.is_file()}
         self.assertLessEqual({"world.db", "app.db", "agent.db"}, set(files))
         return files
@@ -160,13 +160,13 @@ class OpeningTests(LifeWorldCase):
         life = self.life(start=False)
         self.assertIsNone(life.world)
         # The folder may be there for the quota of the world's model, which is no object; the world itself is not.
-        self.assertEqual([file.name for file in (life.identity.directory / "world").glob("*.db")], [])
+        self.assertEqual([file.name for file in (life.identity.world_storage).glob("*.db")], [])
         self.assertIsNone(life.world_view())
 
     def test_two_agents_have_two_worlds(self):
         ada, bo = self.life("ada"), self.life("bo")
         path = self.call(ada, "/App/calendar", "create", text="only ada's", time=time.time() + 9000)
-        (ada.identity.workspace_dir() / "note.txt").write_bytes(b"x")
+        (ada.identity.world_directory / "note.txt").write_bytes(b"x")
         self.assertEqual(self.names(ada), [APP, AGENT, "note.txt"])
         self.assertEqual(self.names(bo), [APP, AGENT])
         for other in (path, "/note.txt", "/../ada", f"/../../ada/world{path}"):
@@ -174,141 +174,6 @@ class OpeningTests(LifeWorldCase):
                 bo.world.resolve(other)
         with self.assertRaisesRegex(ValueError, "belongs to another world"):
             bo.world.content(ada.world.resolve(path))
-
-    def test_two_agents_do_not_share_a_work_directory(self):
-        ada, bo = Identity("ada"), Identity("bo")
-        shared = self.root / "shared"
-        ada.set_setting("workspace_path", str(shared))
-        for path in (shared, shared / "inside", self.root / "x" / ".." / "shared"):
-            with self.subTest(path), self.assertRaisesRegex(ValueError, "'ada'"):
-                bo.set_setting("workspace_path", str(path))
-        self.assertNotIn("agent.workspace_path", bo.own())
-        ada.set_setting("workspace_path", str(shared))  # its own
-        bo.set_setting("workspace_path", str(self.root / "shared too"))
-        with self.assertRaisesRegex(ValueError, "internal"):
-            bo.set_setting("workspace_path", str(bo.directory / "world"))
-
-    def files(self, life):
-        """The paths of the top level, and of all that the folders there contain, with what the files hold."""
-        found = {}
-        with life._world_lock:
-            ahead = [(f"/{name}", obj) for name, obj in life.world.components() if name not in (APP, AGENT)]
-            while ahead:
-                path, obj = ahead.pop()
-                found[path] = life.world.content(obj)
-                ahead += [(f"{path}/{name}", inside) for name, inside in life.world.components(obj)]
-        return found
-
-    def test_the_world_stays_the_same_in_another_work_directory(self):
-        life = self.life()
-        first = life.identity.workspace_dir()
-        (first / "d").mkdir()
-        (first / "a.txt").write_bytes(b"a")
-        (first / "d" / "b.txt").write_bytes(b"b")
-        entry = self.call(life, "/App/calendar", "create", text="stays", time=time.time() + 9000)  # with it the world notices them
-        self.settled(life)
-        while life.world.unfinished():  # a tick can be left that goes on when the world is opened: it is over before anything is moved
-            life.close()
-            life = self.life()
-            self.settled(life)
-        before, asked, ticks = self.files(life), len(life.given_ask.asked), len(self.records(life, program="tick"))
-        self.assertGreater(ticks, 0)
-        self.assertEqual(before, {"/a.txt": a_file(b"a"), "/d": A_DIRECTORY, "/d/b.txt": a_file(b"b")})
-        with life._world_lock:
-            seen = life.world._own.seen()
-        empty = self.root / "empty"
-        empty.mkdir()
-        other_disk = mock.patch("harness_agent.memory.state.os.rename", side_effect=OSError("another disk"))
-        for number, (target, how) in enumerate(((empty, contextlib.nullcontext()), (None, contextlib.nullcontext()), (self.root / "x" / "new", other_disk),
-                                                ("", other_disk))):
-            with self.subTest(number):
-                old = life.identity.workspace_dir()
-                with how:
-                    Identity("ada").set_setting("workspace_path", target and str(target))
-                self.assertEqual(life.identity.workspace_dir(create=False), target or first)
-                self.assertFalse(old.exists())
-                self.assertEqual(self.files(life), before)
-                self.settled(life)
-                self.assertEqual((len(life.given_ask.asked), len(self.records(life, program="tick"))), (asked, ticks))
-                with life._world_lock:
-                    self.assertEqual(life.world._own.seen(), seen)
-        self.assertNotIn("agent.workspace_path", life.identity.own())
-        self.assertEqual(self.content(life, entry)["text"], "stays")
-        self.call(life, "/a.txt", "write", text="more")
-        self.assertEqual((first / "a.txt").read_bytes(), b"more")
-
-    def test_a_move_that_fails_leaves_all_as_it_was(self):
-        life = self.life()
-        (life.identity.workspace_dir() / "a.txt").write_bytes(b"a")
-        target = self.root / "target"
-        target.mkdir()
-        rename, copy = "harness_agent.memory.state.os.rename", "harness_agent.memory.state.shutil.copytree"
-        write = mock.patch.object(Identity, "_write_setting", side_effect=OSError("the disk is full"))
-        for how in ((write,), (write, mock.patch(rename, side_effect=OSError("another disk"))),
-                    (mock.patch(rename, side_effect=OSError("another disk")), mock.patch(copy, side_effect=OSError("the disk is full")))):
-            with self.subTest(len(how)), contextlib.ExitStack() as held:
-                for one in how:
-                    held.enter_context(one)
-                with self.assertRaises(OSError):
-                    life.identity.set_setting("workspace_path", str(target))
-            self.assertEqual((list(target.iterdir()), self.files(life), life.identity.own()), ([], {"/a.txt": a_file(b"a")}, {}))
-
-    def test_a_folder_with_something_in_it_is_no_work_directory(self):
-        owners = self.root / "owners"
-        (owners / "src").mkdir(parents=True)
-        (owners / "owner.txt").write_bytes(b"mine")
-        hidden = self.root / "hidden"
-        hidden.mkdir()
-        (hidden / ".kept").write_bytes(b"")
-        life = self.life()
-        for own in (False, True):
-            if own:
-                (life.identity.workspace_dir() / "a.txt").write_bytes(b"a")
-            for folder in (owners, hidden):
-                for change in (lambda: life.identity.set_setting("workspace_path", str(folder)),
-                               lambda: state.create("new", settings={"agent.workspace_path": str(folder)})):
-                    with self.subTest(own=own, folder=folder.name), self.assertRaisesRegex(state.WorkspaceError, "is not empty") as refused:
-                        change()
-                    self.assertIn("Terminal", refused.exception.fix)
-            self.assertEqual(self.names(life), [APP, AGENT] + ["a.txt"] * own)
-        self.assertEqual(state.identities(), ["ada"])
-        self.assertEqual({file.relative_to(owners).as_posix(): file.is_file() and file.read_bytes() for file in owners.rglob("*")},
-                         {"owner.txt": b"mine", "src": False})
-        life.identity.workspace_dir()
-        with self.assertRaisesRegex(state.WorkspaceError, "outside|in the present|internal"):
-            life.identity.set_setting("workspace_path", str(life.identity.workspace_dir() / "in"))
-
-    def test_there_is_no_work_directory_for_all_agents(self):
-        store = harness_settings.Settings(self.root / "data")
-        with self.assertRaisesRegex(ValueError, "--identity"):
-            store.update({"agent": {"workspace_path": str(self.root / "all")}})
-        harness_settings.change(store.directory, lambda saved: saved.setdefault("agent", {}).update(workspace_path=str(self.root / "all")))
-        for name in ("ada", "bo"):
-            one = Identity(name)
-            self.assertEqual(one.workspace_dir(), one.directory / "workspace")
-            self.assertEqual((one.settings()["workspace_path"], one.effective()["agent.workspace_path"]), ("", ""))
-
-    def test_a_backup_restored_where_its_work_directory_is_that_of_another(self):
-        for number, taken in enumerate(("another", "gone", "empty", "something")):
-            with self.subTest(taken):
-                name, folder = f"ada{number}", self.root / f"work{number}"
-                ada = Identity(name)
-                ada.set_setting("workspace_path", str(folder))
-                take.backup(ada, self.root / f"{name}.backup", "secret")
-                state.delete(name)
-                folder.rmdir()
-                if taken == "another":
-                    Identity("bo").set_setting("workspace_path", str(folder))
-                    (folder / "bo.txt").write_bytes(b"bo")
-                elif taken != "gone":
-                    folder.mkdir()
-                    if taken == "something":
-                        (folder / "ada.txt").write_bytes(b"ada")
-                with contextlib.nullcontext() if taken != "another" else self.assertLogs("harness_agent.memory.state", "WARNING"):
-                    take.restore(self.root / f"{name}.backup", "secret")
-                life = self.life(name)
-                self.assertEqual(life.identity.workspace_dir(), life.identity.directory / "workspace" if taken == "another" else folder)
-                self.assertEqual(self.names(life), [APP, AGENT] + ["ada.txt"] * (taken == "something"))
 
     def test_a_world_that_cannot_be_read_is_put_aside(self):
         def garbage(folder):
@@ -323,8 +188,8 @@ class OpeningTests(LifeWorldCase):
                 life = self.life()
                 self.call(life, "/App/calendar", "create", text="lost", time=time.time() + 9000)
                 life.close()
-                spoil(life.identity.directory / "world")
-                spoiled = {file.name: file.read_bytes() for file in (life.identity.directory / "world").iterdir()}
+                spoil(life.identity.world_storage)
+                spoiled = {file.name: file.read_bytes() for file in (life.identity.world_storage).iterdir()}
                 said = io.StringIO()
                 with contextlib.redirect_stdout(said):
                     life = self.life()
@@ -335,7 +200,7 @@ class OpeningTests(LifeWorldCase):
                 # What can be read of the calendar put aside is in the new one (`test_life_calendar`).
                 self.assertEqual(self.names(life, "/App/calendar"), ["1"] if spoil is garbage else [])
                 self.call(life, "/App/calendar", "create", text="new", time=time.time() + 9000)
-                aside = set(life.identity.directory.glob("world-unreadable-*"))
+                aside = set(life.identity.world_directory.glob(f"{state.STORAGE}-unreadable-*"))
                 self.assertEqual(len(aside), number + 1, sorted(path.name for path in aside))
                 (new,) = aside - before
                 before = aside
@@ -347,7 +212,7 @@ class OpeningTests(LifeWorldCase):
 
         life = self.life()
         life.close()
-        other = sqlite3.connect(life.identity.directory / "world" / "world.db", isolation_level=None)
+        other = sqlite3.connect(life.identity.world_storage / "world.db", isolation_level=None)
         self.addCleanup(other.close)
         other.execute("BEGIN IMMEDIATE")
         life = self.life(start=False)
@@ -356,11 +221,11 @@ class OpeningTests(LifeWorldCase):
         self.assertIn("not open", said.getvalue())
         self.assertIsNone(life.world)
         self.assertTrue(life.alive)
-        self.assertEqual(list(life.identity.directory.glob("world-unreadable-*")), [])
+        self.assertEqual(list(life.identity.world_directory.glob(f"{state.STORAGE}-unreadable-*")), [])
         self.assertEqual(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=5).entered, False)
 
     def test_a_file_named_as_an_initial_object_does_not_keep_the_world_from_beginning(self):
-        (Identity("ada").workspace_dir() / "App").mkdir()
+        (Identity("ada").world_directory / "App").mkdir()
         self.assertEqual(self.names(self.life(), "/App"), [component.name for component in COMPONENTS])
 
     def test_a_backup_has_the_world(self):
@@ -386,7 +251,7 @@ class OpeningTests(LifeWorldCase):
         self.assertEqual(life.identity.directory.parent.parent, self.root / "there")
         self.assertEqual(self.names(life), [APP, AGENT])
         self.assertEqual(self.content(life, entry)["text"], "kept")
-        self.assertEqual(list(life.identity.directory.glob("world-unreadable-*")), [])
+        self.assertEqual(list(life.identity.world_directory.glob(f"{state.STORAGE}-unreadable-*")), [])
 
 
 class EventTests(LifeWorldCase):
@@ -478,7 +343,7 @@ class OutsideTests(LifeWorldCase):
         go.set()
         self.becomes(life, page, "opened")
         self.assertEqual(self.call(life, page, "read")["text"], "what is there")
-        self.assertEqual(json.loads((life.identity.directory / "world" / "sent.json").read_text()), {"last": 1, "unanswered": {}})
+        self.assertEqual(json.loads((life.identity.world_storage / "sent.json").read_text()), {"last": 1, "unanswered": {}})
 
     def test_a_fetch_that_fails(self):
         def fetch(request):
@@ -535,7 +400,7 @@ class OutsideTests(LifeWorldCase):
         self.command_is(life, number, "ended")
         told = self.call(life, "/App/terminal", "read", number=number)
         self.assertEqual((told["state"], told["exit_code"], told["output"].strip()), ("ended", 0, "done"))
-        self.assertEqual((life.identity.workspace_dir() / "made.txt").read_bytes(), b"m")
+        self.assertEqual((life.identity.world_directory / "made.txt").read_bytes(), b"m")
         self.assertIn("made.txt", self.names(life))
         self.assertEqual(self.call(life, "/made.txt", "read"), b"m")
 
@@ -545,7 +410,7 @@ class OutsideTests(LifeWorldCase):
 
     def test_a_command_that_was_begun_is_not_executed_again(self):
         life = self.life()
-        marks = life.identity.workspace_dir() / "marks.txt"
+        marks = life.identity.world_directory / "marks.txt"
         self.call(life, "/App/terminal", "execute",
                   command=self.command("import time; open('marks.txt','a').write('x'); time.sleep(60)"))
         self.assertTrue(until(lambda: marks.exists() and marks.read_bytes() == b"x", 60))
@@ -590,8 +455,8 @@ class RouteTests(LifeWorldCase):
     def test_the_world_is_shown_and_stays_as_it_is(self):
         life = self.life()
         life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "long " * 1000}), wait=20)
-        (life.identity.workspace_dir() / "picture").write_bytes(b"\xff\x00\xfe")
-        (life.identity.workspace_dir() / "photo").write_bytes(b"\xff\x00\xfe" * 2000)
+        (life.identity.world_directory / "picture").write_bytes(b"\xff\x00\xfe")
+        (life.identity.world_directory / "photo").write_bytes(b"\xff\x00\xfe" * 2000)
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
 
         def get(**asked):

@@ -41,7 +41,7 @@ class WorkspaceUsageCacheTests(unittest.TestCase):
             from harness_agent.memory.state import Identity
 
             ident = Identity("perf-ws")
-            ws = ident.workspace_dir(create=True)
+            ws = ident.world_directory
             (ws / "a.bin").write_bytes(b"x" * 100)
 
             self.assertEqual(ident.workspace_usage_bytes(), 100)

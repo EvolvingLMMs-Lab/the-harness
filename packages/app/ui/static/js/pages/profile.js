@@ -1,5 +1,5 @@
 // Settings › Profile (Identity): portrait, display name, id, folder & key fingerprint, the model of its
-// own (saved at once), the personal space, whether it may use the web, and backup/share/delete.
+// own (saved at once), the work directory, whether it may use the web, and backup/share/delete.
 import { esc, tt } from '../i18n.js'
 import { post } from '../api.js'
 import { flash, lock, row, ic, toggle } from '../ui.js'
@@ -55,15 +55,11 @@ export async function draw(ctx) {
     const dataActions = await dataPage.drawIdentityActions(ctx)
     const face = ctx.app?.identities?.find((item) => item.id === ctx.id) || { id: ctx.id, name: ctx.name }
     const wsSnap = (about && about.workspace) || null
-    const wsPathVal = ctx.value('agent.workspace_path') || ''
-    const wsSub = wsSnap
-        ? `${wsSnap.path} · ${wsSnap.used_mb} MB`
-        : ''
     const overview = `<div class="lg">${tt('身份信息', 'Identity')}</div>`
         + `<div class="sr" data-avatar-row><div><b id="sr-avatar">${tt('形象', 'Appearance')}</b></div><div class="ctl"><button type="button" class="pf-face" data-face aria-label="${tt('形象装扮', 'Appearance')}"${dataPage.isIdentityRetired(ctx) ? ' disabled' : ''}>${renderAvatarHtml(face, { size: 56 })}</button></div></div>`
         + `<div class="sr" data-rename><div><b id="sr-rename">${tt('显示名', 'Display name')}</b><small${ctx.name === ctx.id ? ' hidden' : ''}>${esc(ctx.id)}</small></div><div class="ctl"><input type="text" aria-labelledby="sr-rename" value="${esc(ctx.name)}"></div></div>`
         + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('默认模型', 'Default model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
-        + `<div class="sr" data-ws-path-row><div><b id="sr-ws-path">${tt('个人空间目录', 'Personal space folder')}</b>${wsSub ? `<small data-ws-sub>${esc(wsSub)}</small>` : ''}</div><div class="ctl bw-path-row"><input type="text" aria-labelledby="sr-ws-path" data-ws-path value="${esc(wsPathVal)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></div>`
+        + (wsSnap ? fact(tt('工作目录', 'Work directory'), `${wsSnap.path} · ${wsSnap.used_mb} MB`, copy(wsSnap.path)) : '')
         + (about ? fact(tt('文件夹', 'Folder'), about.folder, copy(about.folder)) + fact(tt('密钥指纹', 'Key fingerprint'), about.fingerprint, copy(about.fingerprint)) : '')
 
     const web = `<div class="lg">${tt('联网', 'Web')}</div>`
@@ -97,34 +93,6 @@ export function wire(ctx, pane) {
                 button.classList.toggle('on', on)
             })
             lock(button, saving)
-        }
-    }
-    const wsPathEl = pane.querySelector('[data-ws-path]')
-    if (wsPathEl) {
-        wsPathEl.dataset.was = wsPathEl.value
-        const saveWsPath = () => {
-            const val = wsPathEl.value.trim()
-            if (val === wsPathEl.dataset.was) return
-            lock(wsPathEl, ctx.save('agent.workspace_path', val).then((r) => {
-                if (!r.ok) {
-                    wsPathEl.value = wsPathEl.dataset.was
-                    return flash(wsPathEl.parentElement, r.error || tt('保存失败', 'Failed to save'), { error: true, fix: r.fix || '' })
-                }
-                wsPathEl.dataset.was = val
-                flash(wsPathEl.parentElement, tt('已保存', 'Saved'))
-            }))
-        }
-        wsPathEl.onchange = saveWsPath
-        const wsPickBtn = pane.querySelector('[data-ws-pick]')
-        if (wsPickBtn) {
-            wsPickBtn.onclick = async () => {
-                const initPath = wsPathEl.value.trim()
-                const picked = await post('/api/app/pick_folder', initPath ? { initial: initPath } : {})
-                if (picked.ok && picked.data && picked.data.path) {
-                    wsPathEl.value = picked.data.path
-                    saveWsPath()
-                }
-            }
         }
     }
     const btn = pane.querySelector('[data-own-model]')

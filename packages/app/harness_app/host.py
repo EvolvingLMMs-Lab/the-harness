@@ -35,6 +35,7 @@ from . import terminal as _terminal
 from .attachments import PDF_MIME, file_response, serve_attachment as attachments
 from .github_star import github_star
 from .overview import overview
+from .preview import is_storage
 from .update import update
 
 pages = {"/": "index.html"}
@@ -253,7 +254,7 @@ def _workspace_folder(server, identity, chat, *, workspace=None):
     if chat != "main" or (life := _life(server, identity)) is None:
         return None
     try:
-        own = life.identity.workspace_dir(create=True)
+        own = life.identity.world_directory
     except (OSError, ValueError):
         return None
     return own if own.is_dir() else None
@@ -341,21 +342,18 @@ def about(server, body):
     downloads = Path.home() / "Downloads"
     fingerprint = None
     workspace = None
-    workspaces_root = None
     try:
         from harness_agent.memory.state import Identity
 
         ident = Identity(row["id"], create=False)
         fingerprint = ident.to_dict(verbose=True).get("fingerprint")
         workspace = ident.workspace_snapshot()
-        workspaces_root = str((ident.root.parent / "workspaces").resolve())
     except Exception:
         fingerprint = None
         workspace = None
-        workspaces_root = None
     return {"version": version, "identity": row["id"], "name": row.get("name"), "fingerprint": fingerprint,
             "folder": f"agents/{row['id']}/", "workspace": workspace,
-            "workspaces_root": workspaces_root, "home_dir": str(Path.home()),
+            "home_dir": str(Path.home()),
             "save_to": str(downloads if downloads.is_dir() else Path.home()),
             # The `harness` a new terminal runs ({path, mine, version, fix, ...}); null until it was found.
             "command": _command()}
@@ -376,6 +374,8 @@ def _safe_inside(root: Path, rel: str) -> Path:
     target = (base / str(rel or "").lstrip("/\\")).resolve()
     if target != base and base not in target.parents:
         raise ValueError("path must stay inside the folder")
+    if is_storage(base, target):
+        raise ValueError(f"no file {rel!r}")
     return target
 
 
@@ -429,7 +429,7 @@ def _git_status_map(folder: Path) -> dict[str, str]:
         if " -> " in path:
             path = path.split(" -> ", 1)[1].strip().strip('"')
         norm = path.replace("\\", "/")
-        if not norm or norm.endswith("/"):
+        if not norm or norm.endswith("/") or is_storage(folder, folder.resolve() / norm):
             continue
         out[norm] = code
     return out
@@ -541,7 +541,7 @@ def place_tree(server, body):
     status = _git_status_map(root)
     entries = []
     for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-        if item.name in _SKIP_DIRS:
+        if item.name in _SKIP_DIRS or is_storage(root, item):
             continue
         item_rel = item.relative_to(root.resolve()).as_posix()
         is_dir = item.is_dir()
@@ -654,7 +654,7 @@ def _authorized_local_roots(server, identity: str, chat: str | None, *, workspac
 
     if life is not None and getattr(life, "identity", None) is not None:
         try:
-            _add("own", life.identity.workspace_dir(create=False))
+            _add("own", life.identity.world_directory)
         except (OSError, ValueError):
             pass
     if life is not None:
@@ -765,7 +765,7 @@ def _resolve_place_file(server, identity: str, chat: str | None, workspace: str 
                 resolved = Path(cand).expanduser().resolve()
             except OSError:
                 continue
-            if not resolved.is_file():
+            if not resolved.is_file() or any(is_storage(root, resolved) for root in (*([primary] if primary is not None else []), *(root for _, root in secondary))):
                 continue
             if primary is not None:
                 p_base = primary.resolve()
@@ -828,8 +828,8 @@ def _resolve_place_file(server, identity: str, chat: str | None, workspace: str 
     if had_traversal_attempt:
         raise ValueError("path must stay inside the folder")
 
-    # 3. Explicit `workspace/` -> identity workspace_dir
-    for kind, root in secondary:
+    # 3. Explicit `workspace/`, as earlier versions named the work directory
+    for kind, root in [*([("own", primary)] if primary is not None and not workspace else []), *secondary]:
         for cand in candidates:
             rel_cand = cand.lstrip("/")
             if rel_cand.startswith("./"):
@@ -838,7 +838,7 @@ def _resolve_place_file(server, identity: str, chat: str | None, workspace: str 
                 sub = rel_cand[len("workspace/"):] if rel_cand.startswith("workspace/") else rel_cand
                 hit = _try_file_in_root(root, sub)
                 if hit is not None:
-                    return root, hit[0], f"workspace/{hit[1]}"
+                    return root, hit[0], hit[1] if root == primary else f"workspace/{hit[1]}"
 
     # 4. Bounded unique suffix match inside the primary root (several matches are listed if nothing else resolves)
     ambiguous: list[Path] = []
@@ -1382,7 +1382,7 @@ def _resolve_preview_target(server, identity: str, chat: str | None, workspace: 
     ws_root: Path | None = None
     if life is not None and getattr(life, "identity", None) is not None:
         try:
-            cand_ws = life.identity.workspace_dir(create=False).resolve()
+            cand_ws = life.identity.world_directory.resolve()
             if cand_ws.is_dir():
                 ws_root = cand_ws
         except (OSError, ValueError):

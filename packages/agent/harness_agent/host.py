@@ -10,6 +10,7 @@ import json
 import time
 from contextlib import contextmanager
 from functools import partial
+from pathlib import Path
 
 from harness.sdk import Problem
 from harness_agent.memory import state
@@ -137,7 +138,7 @@ def _is_untouched_default(server, ident_id: str) -> bool:
     if not folder.is_dir() or state.read(folder / "places.json", []) or (folder / "sessions" / "chats.db").is_file() \
             or any((folder / "memory").glob("*.md")) or any((folder / "sessions").glob("*/events.jsonl")):
         return False
-    if (folder / "world" / "app.db").is_file():
+    if (Identity(ident_id, create=False).world_storage / "app.db").is_file():
         service = (getattr(server, "background", None) or {}).get("agent")
         live = service.running(ident_id) if service is not None else None
         return live is not None and not live.world_chat.has_any() and not live.entering() and not live.world_terminal.rows()
@@ -264,7 +265,7 @@ def presets(server, body):
 def _first_settings(body: dict) -> dict:
     """The settings that a new identity has a value of its own for."""
     found = dict(body["settings"]) if isinstance(body.get("settings"), dict) else {}
-    for key in ("model", "reasoning_effort", "model_options", "workspace_path"):
+    for key in ("model", "reasoning_effort", "model_options"):
         if body.get(key) not in (None, "", {}):
             found[f"agent.{key}"] = body[key]
     return found
@@ -279,7 +280,7 @@ def _workspace_refusals():
         raise Problem(str(error), error.fix, code="workspace_refused") from None
 
 
-def _checked_identity_settings(target: Identity, init_settings: dict) -> list[tuple]:
+def _checked_identity_settings(init_settings: dict) -> list[tuple]:
     """(section, key, value) of each setting that an identity can have; raises, before anything is changed, if it cannot have that value."""
     from harness.sdk import check_setting, settings_schema
 
@@ -294,9 +295,6 @@ def _checked_identity_settings(target: Identity, init_settings: dict) -> list[tu
         if spec is None or spec.scope != "identity":
             continue
         found.append((section_name, key, check_setting(section_name, key, raw_value)))
-        if (section_name, key) == ("agent", "workspace_path"):
-            with _workspace_refusals():
-                target.check_workspace(raw_value)
     return found
 
 
@@ -310,9 +308,9 @@ def _begin_life(server, ident_id: str) -> None:
 
 
 def identity_change(server, body):
-    """POST {action: new | use | rename | delete | setup, id, name?, new_id?, text?, owner_name?, avatar_preset?, avatar_png_b64?, ...}: what
+    """POST {action: new | use | rename | delete | setup, id, name?, new_id?, text?, work_directory?, owner_name?, avatar_preset?, avatar_png_b64?, ...}: what
     harness agent new, use, rename and delete do, and the first run; returns the identities after it. `text` says who a new agent is: its
-    world, which has not begun, begins with it as the first record of the memory of the Agent."""
+    world, which has not begun, begins with it as the first record of the memory of the Agent. `work_directory` is a folder, empty or not there yet, for that world."""
     from harness_agent.identity import presets as presets_mod
 
     action, name = body.get("action"), body.get("id")
@@ -324,7 +322,8 @@ def identity_change(server, body):
     def created(id, display):
         try:
             with _workspace_refusals():
-                return state.create(id, display=display, settings=_first_settings(body) or None, text=body.get("text"), **look)
+                return state.create(id, display=display, settings=_first_settings(body) or None, text=body.get("text"),
+                                    work_directory=body.get("work_directory"), **look)
         except state.IdentityError:
             raise
         except (ValueError, TypeError, KeyError, OSError) as err:
@@ -358,15 +357,19 @@ def identity_change(server, body):
                 _detach_commons(server, current)
         else:
             target = Identity(current, create=False)
-            settings = _checked_identity_settings(target, _first_settings(body))
+            settings, directory = _checked_identity_settings(_first_settings(body)), None
+            if given := str(body.get("work_directory") or "").strip():
+                if Path(given).expanduser().resolve() != target.world_directory:
+                    with _workspace_refusals():
+                        directory = state.usable_work_directory(given, besides=target.id)
             look = {"clear": bool(body.get("clear_avatar")), **look}
             chosen = look["clear"] or look["avatar_preset"] or look["avatar_bytes"] is not None
-            untouched = bool(text or chosen) and _is_untouched_default(server, current)
-            if text and not untouched:
-                raise Problem("this agent has begun already", "tell it in the conversation", code="begun")
+            untouched = bool(text or chosen or directory is not None) and _is_untouched_default(server, current)
+            if (text or directory is not None) and not untouched:
+                raise Problem("this agent has begun already", "tell it in the conversation" if directory is None else "create another agent to choose a work directory", code="begun")
             if untouched:  # it is created only now: its world begins with what was chosen
                 _close_life(server, current)
-                target.begin_anew(text)
+                target.begin_anew(text, directory)
             if display:
                 target.rename(display)
             if chosen and target.has_begun():
@@ -374,8 +377,7 @@ def identity_change(server, body):
             elif chosen:
                 _look(target, **look)
             for section, key, value in settings:
-                with _workspace_refusals():
-                    target.set_setting(key, value, section)
+                target.set_setting(key, value, section)
         if display or new_id or text or look["avatar_preset"] or look["avatar_bytes"] is not None:
             state.save(target.directory / "named.json", {"at": time.time(), "source": "onboarding"})
         _change_quota(target, body)
@@ -435,6 +437,9 @@ def _give_look(server, target: Identity, change: dict, *, wear: bool, clear: boo
 
 def _change_quota(identity, body) -> dict:
     """What `body` says of the quota of the identity's model ({limit, fill}, see usage), done; the quota after it."""
+    if ("limit" in body or body.get("fill") is True) and not identity.world_is_there():
+        with _workspace_refusals():
+            raise identity.world_not_there()
     try:
         return open_model(identity, clock=time.time).change(
             fill=body.get("fill") is True, **({"limit": body["limit"]} if "limit" in body else {}))
@@ -904,16 +909,7 @@ def _set(found, section: str, key: str, value) -> None:
     elif (section, key) == ("agent", "model_options") and value is not None:
         if (checked := check_setting(section, key, value)) and (chosen := entry()) is not None:
             value = model_list.validate_model_options(chosen, checked)
-    if (section, key) == ("agent", "workspace_path"):
-        if found.executing():
-            raise Problem("the agent is executing", "stop it, or wait until it is over, before moving the personal space folder", code="workspace_busy")
-        try:
-            with _workspace_refusals():
-                identity.set_setting(key, value, section)
-        except OSError as error:
-            raise Problem(str(error), "close what uses the files of the work directory, or choose another folder", code="workspace_move_failed") from None
-    else:
-        identity.set_setting(key, value, section)
+    identity.set_setting(key, value, section)
     if (section, key) == ("agent", "model") and (chosen := entry()) is not None:
         own = identity.own()
         if "agent.reasoning_effort" in own and (effort := identity.model_effort()) \
@@ -1289,7 +1285,7 @@ def showcase(server, body):
             if (id := mine.shared_id(path)) is None:
                 raise ValueError(f"{path} is not published")
         if action == "publish":
-            id = shared.publish(USER, work_of(body, found.identity.workspace_dir()), id)
+            id = shared.publish(USER, work_of(body, found.identity.world_directory), id)
         elif action == "comment":
             shared.comment(USER, id, body.get("text"))
         else:

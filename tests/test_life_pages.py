@@ -264,7 +264,7 @@ class LeftOverTests(AgentCase):
     def files(folder):
         """All but what a life writes."""
         return {str(name): hashlib.sha256(file.read_bytes()).hexdigest() for file in folder.rglob("*")
-                if file.is_file() and (name := file.relative_to(folder)).parts[0] not in ("world", "workspace", "usage", "life.json", ".life.lock", "life-state.json")}
+                if file.is_file() and (name := file.relative_to(folder)).parts[0] not in ("world", "usage", "life.json", ".life.lock", "life-state.json")}
 
     def test_it_is_shown_and_stays(self):
         folder = self.left()

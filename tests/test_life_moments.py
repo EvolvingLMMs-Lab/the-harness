@@ -101,8 +101,8 @@ class OutTests(MomentsCase):
 
     def test_what_the_program_says_it_takes(self):
         """Of a post a text, blocks with pictures and links, and named fields with these; of a comment a text. It says nothing of a field `about`, as the chat and the group chat have one."""
-        (self.ada.identity.workspace_dir() / "cat.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
-        (self.ada.identity.workspace_dir() / "cat.txt").write_bytes(b"a cat")
+        (self.ada.identity.world_directory / "cat.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
+        (self.ada.identity.world_directory / "cat.txt").write_bytes(b"a cat")
         said, picture, link, file = ({"type": "text", "text": "a block"}, *({"type": "resource_link", "uri": uri, "name": uri} for uri in ("/cat.png", "https://example.com/", "/cat.txt")))
         for content, media in (("a text", []), ({"text": "a field"}, []), ([said, picture, link], ["image", "link"]), ({"blocks": [said, picture]}, ["image"])):
             with self.subTest(content):
@@ -317,7 +317,7 @@ class CatchingUpTests(MomentsCase):
         self.person("comment", moment_id=self.page()[0]["id"], text="nice")
         self.assertTrue(until(lambda: len(self.names(self.ada, mine)) == 3))
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"not a database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"not a database" * 100)
         ada = self.service.life("ada")
         path = self.came(ada, self.page()[0]["id"])
         self.all_taken(ada)

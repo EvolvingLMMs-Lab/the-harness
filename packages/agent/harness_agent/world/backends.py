@@ -27,6 +27,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
+from harness_agent.memory.state import STORAGE, is_storage
 from harness_agent.world import blocks
 from harness_agent.world.kept import TABLES, KeptFields, Step, joined, steps
 
@@ -1053,7 +1054,15 @@ _LINK_TAG = 0x20000000  # Windows marks every reparse point that stands for anot
 _NOT_THERE = {errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ENAMETOOLONG}
 
 
-def _is_link(found: os.stat_result) -> bool:
+def literal(directory: Path | str) -> str:
+    """The path of a directory by which Windows takes the names of what is in it as they are, and has no limit on how long they are."""
+    path = os.path.realpath(directory)
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+
+
+def is_link(found: os.stat_result) -> bool:
     return stat.S_ISLNK(found.st_mode) or bool(getattr(found, "st_reparse_tag", 0) & _LINK_TAG)
 
 
@@ -1260,7 +1269,8 @@ class WorkDirectory:
     new file there. If the world knows that the one before is gone, or creates the new one itself, that is another object: a key says which one it is of those that
     were at its place (`kept`). A file that a command moves to another place is another object there.
 
-    What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
+    What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object. Nor is the storage of the world, which is here too,
+    or anything else at the top level whose name begins as its name (`is_storage`).
 
     A `place` below is the path of a file below the directory, which a key names as long as the object is there.
     """
@@ -1276,10 +1286,7 @@ class WorkDirectory:
         base = os.path.realpath(directory)
         if not os.path.isdir(base):
             raise Refused(f"{directory} is not a directory")
-        self._plain = base
-        if os.name == "nt" and not base.startswith("\\\\?\\"):  # literal names, and no limit on the length of a path
-            base = "\\\\?\\UNC\\" + base[2:] if base.startswith("\\\\") else "\\\\?\\" + base
-        self._base = base
+        self._plain, self._base = base, literal(base)
         self._undo: _UndoLog | None = None
         self._natives = {f"{kind}.{name}": program for kind, programs in (("file", self.FILE_PROGRAMS), ("directory", self.DIRECTORY_PROGRAMS))
                          for name, program in programs.items()}
@@ -1295,13 +1302,13 @@ class WorkDirectory:
         """The state of the file or directory at a place. The real path must be the one the place spells:
         a link on the way, or another spelling of a name (its case, a short name), makes them differ."""
         file = self._file(place)
-        if place.partition("/")[0] == self.HELD:
+        if self._is_reserved(place.partition("/")[0]):
             return None
         try:
             if os.path.realpath(file) != file:
                 names = place.split("/")
                 for end in range(1, len(names) + 1):
-                    if _is_link(os.lstat(self._file("/".join(names[:end])))):
+                    if is_link(os.lstat(self._file("/".join(names[:end])))):
                         raise Refused(f"{'/'.join(names[:end])!r} is a link; a link is not followed")
                 return None
             found = os.lstat(file)
@@ -1310,6 +1317,11 @@ class WorkDirectory:
                 return None
             raise
         return found if stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode) else None
+
+    @classmethod
+    def _is_reserved(cls, name: str) -> bool:
+        """Whether what has this name at the top level is no object."""
+        return name == cls.HELD or is_storage(name)
 
     def _is_directory(self, place: str) -> bool:
         found = self._found(place)
@@ -1373,13 +1385,13 @@ class WorkDirectory:
         with os.scandir(self._file(place)) as listing:
             entries = sorted(listing, key=lambda entry: entry.name)
         for entry in entries:
-            if not place and entry.name == self.HELD:
+            if not place and self._is_reserved(entry.name):
                 continue
             try:
                 found = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
-            if not _is_link(found) and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode)):
+            if not is_link(found) and (stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode)):
                 yield entry, found
 
     def containers(self, key: str) -> Iterator[str]:
@@ -1536,6 +1548,8 @@ class WorkDirectory:
         self._kept.text(fields)  # it can be kept
         if not key and name.lower() == self.HELD:
             raise Refused(f"the name {name!r} is kept for what a change removes")
+        if not key and is_storage(name):
+            raise Refused(f"names that begin with {STORAGE!r} are kept for the world")
         if not self._can_name(name) or os.name == "nt" and not self._opens_plainly(container, name):
             raise Refused(f"the name {name!r} cannot name a file here")
         place = joined(container, name)

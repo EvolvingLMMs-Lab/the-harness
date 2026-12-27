@@ -116,7 +116,7 @@ class FilesAtTheTopLevelTests(EventCase):
     def setUp(self):
         super().setUp()
         self.identity = Identity("ada", root=self.base / "agents")
-        self.files = self.identity.workspace_dir()
+        self.files = self.identity.world_directory
         self.w = open_world(self.identity, clock=self.world_clock)
         self.addCleanup(self.w.close)
 
@@ -144,7 +144,7 @@ class FilesAtTheTopLevelTests(EventCase):
         ask("/from-a-subprocess", "remove")
         ask("/folder", "remove", {"name": "in"})
         ask("/folder", "remove")
-        self.assertEqual([p.name for p in self.files.iterdir()], ["plan.md"])
+        self.assertEqual([p.name for p in self.files.iterdir()], [self.identity.world_storage.name, "plan.md"])
         self.assertEqual(self.names(), ["App", "Agent", "program", "plan.md"])
 
     def test_a_taken_name_is_refused_whichever_storage_has_it(self):

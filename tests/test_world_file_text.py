@@ -64,7 +64,7 @@ class FileTests(ProgramCase):
 class AgentTests(LifeWorldCase):
     def test_the_agent_writes_and_reads_text(self):
         life = self.life()
-        folder = life.identity.workspace_dir()
+        folder = life.identity.world_directory
         (folder / "docs").mkdir()
         self.call(life, "/docs", "create", name="a.txt", text="first")
         self.assertEqual((folder / "docs" / "a.txt").read_bytes(), b"first")

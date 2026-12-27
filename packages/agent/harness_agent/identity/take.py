@@ -20,7 +20,7 @@ character card) makes a new identity: a new id, a new key pair and adopted.json 
 it came from. Its world begins with the text. Nothing else that a package of an earlier version holds
 is taken.
 
-Backup (harness agent backup ID) is the whole identity folder, its private key and its channel credentials (channels/, places.json), and with --with-keys the model keys,
+Backup (harness agent backup ID) is the whole identity folder, its world wherever that is, its private key and its channel credentials (channels/, places.json), and with --with-keys the model keys,
 encrypted with a passphrase. The core and this package use the standard library only, which
 has no authenticated cipher, so a backup uses a well-known construction from its primitives:
 scrypt (hashlib.scrypt; PBKDF2-HMAC-SHA256 where OpenSSL lacks it) derives 64 bytes from the
@@ -39,15 +39,18 @@ Bringing one over (harness agent import openclaw|hermes): the name of an OpenCla
 profile and who it is, as the text a new world begins with; never its channel tokens or keys (so one token
 is never used by two agents at once); afterwards it suggests stopping the original agent."""
 import base64
+from collections.abc import Iterator
 import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import tarfile
 import tempfile
 import time
@@ -55,8 +58,11 @@ import time
 from harness.sdk import Problem
 from harness.sdk import atomic_write, data
 from harness_agent.identity import cards, look
-from harness_agent.memory import state
+from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import Identity, IdentityError, read, save
+from harness_agent.world.backends import WorkDirectory, is_link
+
+_log = logging.getLogger(__name__)
 
 # What a share leaves out, as the preview says it.
 LEFT_OUT = ("private key", "channel credentials (channels/, places.json)", "model keys", "the world: conversations, memory, behavior tree, calendar",
@@ -381,14 +387,15 @@ def _database(file: Path) -> bytes:
         return copy.read_bytes()
 
 
-def _world_files(folder: Path) -> dict[str, bytes]:
-    """The files of the world in `folder` as they are between two of its changes, by their paths in it.
+def _world_files(storage: Path, directory: Path | None = None) -> dict[str, bytes | None]:
+    """The files of the world whose storage is this folder, as they are between two of its changes, by their paths in it. With the `directory` of the world also the files
+    there, all by their paths in that; a folder there has None.
 
     A change of the world holds `world.db` for writing first and then its other databases, and what is left to be carried out
     of one that was cut short is in files beside them. So while all of the databases are held here, in the same order,
     nothing is half written. A file that is no database is taken as it is: a world that cannot be read is no reason to have
     no backup."""
-    databases = [folder / "world.db", *sorted(file for file in folder.glob("*.db") if file.name != "world.db")]
+    databases = [storage / "world.db", *sorted(file for file in storage.glob("*.db") if file.name != "world.db")]
     held, files = [], {}
     try:
         for file in databases:
@@ -406,25 +413,52 @@ def _world_files(folder: Path) -> dict[str, bytes]:
             if file.name in files or not file.is_file():
                 continue
             files[file.name] = _database(file)
-        for file in sorted(folder.rglob("*")):
-            name = file.relative_to(folder).as_posix()
+        for file in sorted(storage.rglob("*")):
+            name = file.relative_to(storage).as_posix()
             if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal")):
                 files[name] = file.read_bytes()
+        if directory is not None:
+            files = {f"{state.STORAGE}/{name}": payload for name, payload in files.items()} | dict(_work_files(directory))
     finally:
         for holding in reversed(held):
             holding.close()  # and with it goes what it holds
     return files
 
 
+def _work_files(directory: Path) -> Iterator[tuple[str, bytes | None]]:
+    """What is in the directory of a world but for its storage: the files, and the folders with None. Links are no objects."""
+    ahead = [""]
+    while ahead:
+        inside = ahead.pop()
+        with os.scandir(directory / inside) as entries:
+            for entry in entries:
+                name, found = inside + entry.name, os.lstat(entry.path)
+                if name in (state.STORAGE, WorkDirectory.HELD) or is_link(found):
+                    continue
+                if stat.S_ISDIR(found.st_mode):
+                    yield name, None
+                    ahead.append(f"{name}/")
+                elif stat.S_ISREG(found.st_mode):
+                    try:
+                        yield name, Path(entry.path).read_bytes()
+                    except FileNotFoundError:  # a command removed it just now
+                        continue
+
+
 def backup(identity, path, passphrase, *, with_keys=False) -> dict:
-    """A full backup of `identity` at `path`, encrypted with `passphrase`: its folder (persona,
-    memory, conversations, library, reactions, calendar, spending, channel credentials), its
+    """A full backup of `identity` at `path`, encrypted with `passphrase`: its world with the files of the Agent, wherever
+    that is, its folder (what it spent, channel credentials and others), its
     private key, and with `with_keys` the model keys."""
+    if not identity.world_is_there():
+        raise identity.world_not_there()
     raw = io.BytesIO()
     included = {"identity": identity.id, "name": identity.name, "created": time.time(), "model_keys": bool(with_keys)}
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
         def add(name, payload):
             info = tarfile.TarInfo(name)
+            if payload is None:
+                info.type, info.mode = tarfile.DIRTYPE, 0o700
+                return tar.addfile(info)
             info.size, info.mtime, info.mode = len(payload), int(time.time()), 0o600
             tar.addfile(info, io.BytesIO(payload))
 
@@ -443,7 +477,7 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
                     continue
                 add("identity/" + rel, file.read_bytes())
                 count += 1
-        for rel, payload in _world_files(identity.directory / "world").items():
+        for rel, payload in _world_files(identity.world_storage, None if earlier_world.places(identity) is not None else identity.world_directory).items():
             add("identity/world/" + rel, payload)
             count += 1
         if (old := sessions_dir / "chats.db").is_file():  # the conversations of earlier versions
@@ -472,7 +506,9 @@ def _channels(directory) -> list:
 def restore(path, passphrase, *, replace=False, root=None) -> dict:
     """Restore a backup here: the identity (same id, same key), and the model keys it holds.
     An identity of that id here is refused unless it was retired here or `replace`; the one
-    that was here is kept beside it (agents/.<id>.before-restore-<time>)."""
+    that was here is kept beside it (agents/.<id>.before-restore-<time>).
+
+    CHOICE, REPLACEABLE: a world that was in a directory chosen for it is there again, if that can be the directory of a new world now; else it is at the default place."""
     blob = Path(path).read_bytes()
     plain = decrypt(blob, passphrase)
     agents = state.agents_root(root)
@@ -481,7 +517,11 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
         with tarfile.open(fileobj=io.BytesIO(plain), mode="r:gz") as tar:
             for member in tar.getmembers():
                 target = (temporary / member.name).resolve()
-                if not member.isfile() or temporary not in target.parents:
+                if temporary not in target.parents:
+                    continue
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                if not member.isfile():
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(tar.extractfile(member).read())
@@ -494,6 +534,9 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
                                     "is kept aside)")
             os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
         agents.mkdir(parents=True, exist_ok=True)
+        chosen = _place_again(temporary / "identity" / "identity.json", name, root)
+        if chosen is not None:
+            _put_world(temporary / "identity" / "world", chosen)
         shutil.copytree(temporary / "identity", destination)
         for leftover in (state.RETIRED, "life.json"):
             (destination / leftover).unlink(missing_ok=True)
@@ -511,9 +554,36 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
                     credentials.keep(key, value)
                     keys.append(key)
     identity = Identity(name, root=root, create=False)
-    identity.check_restored_workspace()
     return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint,
             "channels": _channels(identity.directory), "model_keys": keys}
+
+
+def _place_again(file: Path, name: str, root) -> Path | None:
+    """The directory that was chosen for the world of an identity, if the world can be there now. `file` is its `identity.json`, which says from now on where the world is."""
+    config = read(file, {})
+    if (given := config.pop("world", None)) is None:
+        return None
+    try:
+        chosen = state.usable_work_directory(given, root, besides=name)
+    except (OSError, ValueError) as error:
+        _log.warning("the work directory of %s is the default one now: %s", name, error)
+        chosen = None
+    save(file, config | ({} if chosen is None else {"world": str(chosen)}))
+    return chosen
+
+
+def _put_world(world: Path, directory: Path) -> None:
+    """Move a world to a directory in which there is nothing. If that cannot be done there is nothing in it after it either."""
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        if world.is_dir():
+            shutil.copytree(world, directory, dirs_exist_ok=True)
+        (directory / state.STORAGE).mkdir(exist_ok=True)
+    except BaseException:
+        for one in list(directory.iterdir()):
+            state.remove(one)
+        raise
+    state.rmtree_force(world)
 
 
 def refusal(error) -> Problem:

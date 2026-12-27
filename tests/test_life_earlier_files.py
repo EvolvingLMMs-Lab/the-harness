@@ -20,7 +20,7 @@ from test_world_agent_wake import cause_in
 from earlier_agent import earlier_world
 from harness_agent import host
 from harness_agent.app import exchanged
-from harness_agent.memory.state import Identity, save
+from harness_agent.memory.state import STORAGE, Identity, save
 from harness_agent.runtime import earlier_files, life_chat
 from harness_agent.runtime.life_world import _LifeWorldMixin
 from harness_agent.runtime.world_exchange import USER
@@ -269,7 +269,7 @@ class OnceTests(EarlierFilesCase):
         self.assertEqual(self.ask("chat", identity="cy")["meta"]["unread"], 0)
 
         self.service.close_life("cy")
-        (self.folder / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         entered.clear()
         with small, parts(cut=1):
             self.opened()
@@ -333,7 +333,7 @@ class OnceTests(EarlierFilesCase):
         self.ask("say", identity="cy", text="now")
         self.settled(self.service.life("cy"))
         self.service.close_life("cy")
-        (self.folder / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         life = self.opened()
         self.assertEqual(self.ask("chat", identity="cy")["meta"]["earlier"], 5)
@@ -395,13 +395,13 @@ class AboutTests(EarlierFilesCase):
 
         self.settled(life)
         self.service.close_life("cy")
-        (self.folder / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         self.told()
         real = life_chat.LifeChat._keep
         with mock.patch.object(life_chat.LifeChat, "_keep", side_effect=OSError("cut")):
             self.opened()  # what is not brought now is with the next opening: the folder that was put aside is still named
         self.service.close_life("cy")
-        save(self.folder / "world" / "to-bring.json", next(self.folder.glob("world-unreadable-*")).name)
+        save(self.identity.world_storage / "to-bring.json", next(self.identity.world_directory.glob(f"{STORAGE}-unreadable-*")).name)
         self.assertIs(life_chat.LifeChat._keep, real)
         life = self.opened()
         self.assertEqual((len(self.names(life, "/App/terminal")), self.about(path)), (1, (found, False, 11)))

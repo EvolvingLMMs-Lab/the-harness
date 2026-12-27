@@ -7,10 +7,10 @@ changes after creation; the first one is `default`:
     beginning.json  the text its world began with, or will begin with, if it was given one
     SOUL.md         that text as earlier versions had it
     accessories.json  a copy of what the Agent wears in its world, for the pictures of it while that is not open
-    world/          its world: the App, the Agent with its behavior tree, blackboard and memory
+    world/          its world, unless whoever created it chose another directory: the files of the Agent, which works there, and in
+                    `.harness-world/` what the world keeps of its other objects, as the App and the Agent
     sessions/main/  the files sent in the conversation at the frontends, and the model chosen there
-    workspace/      the files of the top level of its world, unless they are elsewhere
-    identity.json   machine data only: format, public key, model choice
+    identity.json   machine data only: format, public key, model choice, and where its world is if that is not world/
     settings.toml   its own values of the settings that apply per identity (agent.*), over
                     the global ones in config.toml
     usage/          its spending account (harness.sdk.spending): one ledger a day
@@ -26,7 +26,6 @@ the lock of a process that died).
 What earlier versions kept there besides stays as it is. USER.md, memory/ and what was said, in sessions/, come into the
 world once (runtime.earlier_files); the rest (tree/, skills/, worktrees/ and others) is read by nothing here."""
 import base64
-from contextlib import nullcontext
 import hashlib
 import json
 import logging
@@ -50,6 +49,10 @@ FORMAT = 2
 BEGINNING = "beginning.json"
 ACCESSORIES = "accessories.json"
 WORN_PICTURE = "picture.png"  # the picture that is worn, beside that
+
+# In the directory of a world: what the world keeps of its objects that is no file of its own. It is no object, and nor is anything whose name at the top
+# level begins so, as what was put aside because it could not be read. CHOICE, REPLACEABLE: the name.
+STORAGE = ".harness-world"
 
 
 
@@ -152,13 +155,27 @@ def overlaps(one: Path, other: Path) -> bool:
     return one == other or one in other.parents or other in one.parents
 
 
+def is_storage(name: str) -> bool:
+    """Whether a name at the top level of the directory of a world is kept for the world itself."""
+    return name.lower().startswith(STORAGE)
+
+
+def has_storage(directory: Path) -> bool:
+    """Whether a world is, or was, in this directory."""
+    try:
+        with os.scandir(directory) as entries:
+            return any(is_storage(entry.name) for entry in entries)
+    except OSError:
+        return False
+
+
 def work_directory_over(folder: Path, root=None, *, besides: str | None = None) -> tuple[str, Path] | None:
-    """The id and the work directory of an identity, not of the one `besides`, that is this folder, is in it, or contains it."""
+    """The id of an identity, not of the one `besides`, and the directory of its world, that is this folder, is in it, or contains it."""
     for id in identities(root):
         if id == besides:
             continue
         try:
-            found = Identity(id, root=root, create=False).workspace_dir(create=False)
+            found = Identity(id, root=root, create=False).world_directory
         except (OSError, ValueError):
             continue
         if overlaps(folder, found):
@@ -171,60 +188,34 @@ def connected_folder_over(folder: Path, root=None) -> tuple[str, Path] | None:
     contains it."""
     from harness_agent.runtime.life_terminal import connected_folders
 
-    return next(((id, found) for id in identities(root) for found in connected_folders(agents_root(root) / id) if overlaps(folder, found)), None)
+    return next(((id, found) for id in identities(root) for found in connected_folders(Identity(id, root=root, create=False)) if overlaps(folder, found)), None)
 
 
-def _listed(folder: Path) -> dict[str, tuple[int, int]]:
-    """What is in a folder, by its path there: of which type each is, and of a file how large."""
-    found = {}
-    for current, folders, names in os.walk(folder, onerror=_raise):
-        for name in (*folders, *names):
-            file = os.path.join(current, name)
-            is_file = stat.S_ISREG((one := os.lstat(file)).st_mode)
-            found[os.path.relpath(file, folder)] = stat.S_IFMT(one.st_mode), one.st_size if is_file else 0
-    return found
-
-
-def _raise(error: OSError) -> None:
-    raise error
-
-
-def _bring_files(old: Path, new: Path) -> bool:
-    """Bring a folder with all that is in it to a place where there is nothing, or an empty folder. True if it was moved; False if it had to be
-    copied, as to another disk, and the old one is still there. If it raises, all is as it was."""
-    new.parent.mkdir(parents=True, exist_ok=True)
-    if existed := new.is_dir():
-        try:
-            new.rmdir()
-        except OSError:  # it is the root of a disk, or in use
-            if any(new.iterdir()):
-                raise
-    try:
-        os.rename(old, new)
-        return True
-    except OSError:
-        pass
-
-    def junctions(folder, names):
-        for name in names:  # a copy would have what is behind it as files of its own
-            if getattr(os.lstat(os.path.join(folder, name)), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None):
-                raise OSError(f"{os.path.join(folder, name)} is a link that cannot be copied")
-        return ()
-
-    try:
-        shutil.copytree(old, new, symlinks=True, ignore=junctions, dirs_exist_ok=True)
-        if _listed(old) != _listed(new):
-            raise OSError(f"not all that is in {old} is in {new}")
-    except BaseException:
-        _remove_copy(new, existed)
-        raise
-    return False
-
-
-def _remove_copy(new: Path, existed: bool) -> None:
-    rmtree_force(new, ignore_errors=True)
-    if existed:
-        new.mkdir(exist_ok=True)
+def usable_work_directory(target, root=None, *, besides: str | None = None) -> Path:
+    """The directory at `target`, if the world of a new identity can be there; else a WorkspaceError. What is in it would be an object of that world, so it is
+    empty or not there yet, and no other world, no connected folder and nothing that the host writes itself is in it or around it. `besides` is
+    the identity whose world it is to have."""
+    given = Path(str(target).strip()).expanduser()
+    if not given.is_absolute():
+        raise WorkspaceError(f"the work directory {given} is not an absolute path", "give the whole path of an empty folder")
+    directory, agents = given.resolve(), agents_root(root).resolve()
+    if directory.exists() and not directory.is_dir():
+        raise WorkspaceError(f"{directory} is not a folder")
+    if directory == agents.parent or directory in agents.parent.parents or overlaps(directory, agents):
+        raise WorkspaceError(f"{directory} has data of The Harness", "choose an empty folder outside of it")
+    # The files there are objects of this world, and the worlds of two identities share nothing.
+    if (found := work_directory_over(directory, root, besides=besides)) is not None:
+        other_id, other = found
+        raise WorkspaceError(f"{directory} is the work directory of Ghost Bot {other_id!r}" if directory == other else
+                             f"{directory} overlaps {other}, the work directory of Ghost Bot {other_id!r}")
+    # What is in a folder that was connected is no object of any world.
+    if (found := connected_folder_over(directory, root)) is not None:
+        other_id, other = found
+        raise WorkspaceError(f"{directory} {'is' if directory == other else f'overlaps {other}, which is'} connected in the Terminal of Ghost Bot {other_id!r}",
+                             "choose another folder, or disconnect that one first")
+    if directory.is_dir() and any(directory.iterdir()):
+        raise WorkspaceError(f"{directory} is not empty", "choose an empty folder; one with files can be connected in the Terminal")
+    return directory
 
 
 def first(root=None) -> str | None:
@@ -348,9 +339,9 @@ def identity_md(name, avatar=None):
 
 class Identity:
     """One identity's folder (created on first opening unless `create` is false; migrated
-    from an earlier version's layout)."""
+    from an earlier version's layout). One that is created has its world at `work_directory`, if that is given (`usable_work_directory`)."""
 
-    def __init__(self, name="default", *, root=None, create=True):
+    def __init__(self, name="default", *, root=None, create=True, work_directory: Path | None = None):
         self.id = identifier(name)
         self.root = agents_root(root)
         self.directory = self.root / self.id
@@ -360,7 +351,7 @@ class Identity:
         with file_lock(self.directory / ".identity.lock"):
             path = self.directory / "identity.json"
             if not path.exists():
-                self._create()
+                self._create(work_directory)
             self.config = read(path, {})
             if self.config.get("schema") != 1 or self.config.get("id") != self.id:
                 raise ValueError("identity schema or ID mismatch")
@@ -370,16 +361,17 @@ class Identity:
 
     # Creation.
 
-    def _create(self):
+    def _create(self, work_directory: Path | None):
         # schema 1 stays so that an earlier version opens it; format says what this one reads.
-        save(self.directory / "identity.json", {"schema": 1, "id": self.id, "created": time.time()})
+        save(self.directory / "identity.json", {"schema": 1, "id": self.id, "created": time.time()} | (
+            {"world": str(work_directory)} if work_directory is not None else {}))
+        self.world_storage.mkdir(parents=True, exist_ok=True)  # from now on a world elsewhere without it is one that is gone
         self._write_new_files()
 
     def _write_new_files(self):
         if not (self.directory / "IDENTITY.md").exists():
             atomic_write(self.directory / "IDENTITY.md", identity_md(self.id))
         (self.directory / "sessions").mkdir(exist_ok=True)
-        (self.directory / "workspace").mkdir(exist_ok=True)
         key = self.root / ".keys" / f"{self.id}.json"
         if key.exists():
             public = base64.b64decode(read(key, {})["public_key"])
@@ -421,21 +413,37 @@ class Identity:
         if text and str(text).strip():
             save(self.directory / BEGINNING, read(self.directory / BEGINNING, {}, recover=True) | {"text": str(text).replace("\r\n", "\n").strip()})
 
-    def begin_anew(self, text) -> None:
-        """The same for one whose world has nothing in it that anybody did. Its quota stays."""
-        world = self.directory / "world"
-        for file in list(world.iterdir()) if world.is_dir() else ():
-            if file.is_dir():
-                rmtree_force(file)
-            elif file.name != "model.json":
-                file.unlink()
+    def begin_anew(self, text, work_directory: Path | None = None) -> None:
+        """The same for one whose world has nothing in it that anybody did: with nothing of what is there it begins once more, at `work_directory` if that is given
+        (`usable_work_directory`). Its quota stays."""
+        from harness_agent.memory import earlier_world
+
+        earlier_world.upgrade(self)
+        old = self.world_directory
+        new = old if work_directory is None else work_directory
+        if new != old:
+            (new / STORAGE).mkdir(parents=True, exist_ok=True)
+            if (quota := old / STORAGE / "model.json").is_file():
+                shutil.copy2(quota, new / STORAGE)
+            self.choose_world(new)
+        for one in list(old.iterdir()) if old.is_dir() else ():
+            if new != old and overlaps(one, new):
+                continue
+            if new == old and one.name == STORAGE:
+                for kept in one.iterdir():
+                    if kept.name != "model.json":
+                        remove(kept)
+            else:
+                remove(one)
+        if new != old and old == self._default_world():
+            old.rmdir()
         for name in (ACCESSORIES, WORN_PICTURE):
             (self.directory / name).unlink(missing_ok=True)
         self.begin_with(text)
 
     def has_begun(self) -> bool:
         """Whether there is an Agent in a world: from then on what it is and what it wears is only changed there."""
-        return (self.directory / "world" / "app.db").is_file() or self._copied() is not None
+        return (self.world_storage / "app.db").is_file() or self._copied() is not None
 
     def beginning(self) -> str | None:
         return read(self.directory / BEGINNING, {}, recover=True).get("text") or persona_text(self.directory / "SOUL.md")
@@ -681,7 +689,7 @@ class Identity:
         chosen = normalize_avatar_preset(preset)
         if not chosen:
             raise IdentityError(f"unknown avatar preset or hex color {preset!r}")
-        self.config["avatar_preset"] = chosen
+        self.config = read(self.directory / "identity.json", self.config) | {"avatar_preset": chosen}
         save(self.directory / "identity.json", self.config)
         if clear_custom:
             (self.directory / "avatar.png").unlink(missing_ok=True)
@@ -757,8 +765,7 @@ class Identity:
             return {}
 
     def set_setting(self, key, value, section_name="agent") -> dict:
-        """This identity's own value of <section>.<key> (None: the global one again). With another
-        work directory the files of the present one are moved there (`move_workspace`). Only a
+        """This identity's own value of <section>.<key> (None: the global one again). Only a
         setting whose scope is identity has one; a ValueError says so for any other."""
         from harness.sdk import check_setting, settings_schema
 
@@ -771,10 +778,7 @@ class Identity:
             raise ValueError(f"{section_name}.{key} is one setting for this computer, not an identity's: "
                              f"the-harness config set {section_name}.{key} VALUE without --identity")
         checked = None if value is None else check_setting(section_name, key, value)
-        if (section_name, key) == ("agent", "workspace_path"):
-            self.move_workspace(checked)
-        else:
-            self._write_setting(key, checked, section_name)
+        self._write_setting(key, checked, section_name)
         return self.settings()
 
     def _write_setting(self, key, value, section_name="agent") -> None:
@@ -839,157 +843,55 @@ class Identity:
             if str(k).strip() and v is not None and str(v).strip() not in ("", "default")
         }
 
-    _RESERVED_IDENTITY_DIRS = frozenset({"memory", "sessions", "tree", "library", "usage", "calendar", "world"})
+    # Where its world is. That is one directory, the work directory of the Agent: its files are there, and what the world keeps besides is in `STORAGE` there.
 
-    def _validate_workspace_path(self, raw: str) -> Path:
-        text = str(raw or "").strip()
-        candidate = Path(text).expanduser()
-        if not candidate.is_absolute():
-            raise WorkspaceError("workspace_path must be an absolute folder path")
-        resolved = candidate.resolve()
-        if resolved.exists() and not resolved.is_dir():
-            raise WorkspaceError(f"workspace_path is not a directory: {resolved}")
-        id_dir = self.directory.resolve()
-        agents_dir = self.root.resolve()
-        data_dir = agents_dir.parent.resolve()
-        default_ws = (id_dir / "workspace").resolve()
-        if resolved == data_dir or resolved == agents_dir:
-            raise WorkspaceError("workspace_path cannot be the Harness data or agents root directory")
-        if resolved == id_dir or resolved in id_dir.parents:
-            raise WorkspaceError("workspace_path cannot be or contain the identity runtime directory")
-        if resolved != default_ws and agents_dir in resolved.parents:
-            raise WorkspaceError("workspace_path cannot point inside the internal agents directory")
-        for sub in self._RESERVED_IDENTITY_DIRS:
-            reserved = (id_dir / sub).resolve()
-            if resolved == reserved or reserved in resolved.parents:
-                raise WorkspaceError(f"workspace_path cannot overlap internal identity folder {sub!r}")
-        return resolved
+    @property
+    def world_directory(self) -> Path:
+        return self._world_places()[0]
 
-    # Where the files of the world are. Once the world has begun they are objects of it, and it is written down with the world where they are: in
-    # `WORK_DIRECTORY`, `{"path": text}`, None for the default place. Only `move_workspace` changes that.
+    @property
+    def world_storage(self) -> Path:
+        return self._world_places()[1]
 
-    WORK_DIRECTORY = Path("world", "work-directory.json")
+    def _world_places(self) -> tuple[Path, Path]:
+        from harness_agent.memory import earlier_world
 
-    def _kept_workspace(self) -> Path | None:
-        """The folder that has the files of this world, there or not; None if the world has not begun."""
-        kept = read(self.directory / self.WORK_DIRECTORY, None, recover=True)
-        return None if kept is None else Path(kept["path"]) if kept["path"] else (self.directory / "workspace").resolve()
+        if (earlier := earlier_world.places(self)) is not None:
+            return earlier
+        directory = self.chosen_world() or self._default_world()
+        return directory, directory / STORAGE
 
-    def _keep_workspace(self, workspace: Path) -> None:
-        save(self.directory / self.WORK_DIRECTORY, {"path": None if workspace == (self.directory / "workspace").resolve() else str(workspace)})
+    def _default_world(self) -> Path:
+        return (self.directory / "world").resolve()
 
-    def workspace_of_world(self, *, begun: bool) -> Path:
-        """The work directory, for the world to be opened over it; `begun` says whether the world has. A WorkspaceError if the files of a world that has
-        begun are not there: it is not opened over others, nor over an empty folder."""
-        workspace = self.workspace_dir(create=not begun)
-        if begun and self._kept_workspace() is None:  # it began just now, or in an earlier version
-            self._keep_workspace(workspace)
-        if (kept := self._kept_workspace()) not in (None, workspace):
-            raise WorkspaceError(f"the files of this agent are in {kept}, and its settings name {workspace}", f"set the personal space folder to {kept}")
-        if not workspace.is_dir():
-            raise self._not_there(workspace)
-        return workspace
+    def chosen_world(self) -> Path | None:
+        """The directory that whoever created this identity chose for its world, there or not; None if it is the default one.
+        CHOICE, REPLACEABLE: that it can be chosen, and that it is written down in `identity.json`."""
+        chosen = read(self.directory / "identity.json", {}).get("world")
+        return Path(chosen) if chosen else None
 
-    @staticmethod
-    def _not_there(workspace: Path) -> WorkspaceError:
-        return WorkspaceError(f"the work directory {workspace} is not there", "put it back or connect its disk, then: the-harness host restart")
-
-    def workspace_dir(self, *, create: bool = True, settings: dict | None = None) -> Path:
-        """The identity's personal space folder bound to its main chat.
-        Strictly isolated from internal runtime state (`tree/`, `memory/`, `settings.toml`). `create` makes it if it is not there, but not for a
-        world that has begun: its files would be gone."""
-        raw = str((settings if settings is not None else self.settings()).get("workspace_path") or "").strip()
-        ws = self._validate_workspace_path(raw) if raw else (self.directory / "workspace").resolve()
-        if create and self._kept_workspace() is None:
-            ws.mkdir(parents=True, exist_ok=True)
-        return ws
-
-    def _usable_workspace(self, target: str | None) -> Path:
-        """The folder at `target`, or the default one without. A WorkspaceError if the files of this world cannot be there, whatever is in it now."""
-        text = str(target or "").strip()
-        workspace = self._validate_workspace_path(text) if text else (self.directory / "workspace").resolve()
-        # The files there are objects of this world, and the worlds of two identities share nothing.
-        if (found := work_directory_over(workspace, self.root, besides=self.id)) is not None:
-            other_id, other = found
-            raise WorkspaceError(f"workspace folder {workspace} is already used by Ghost Bot {other_id!r}" if workspace == other else
-                                 f"workspace folder {workspace} overlaps {other}, which Ghost Bot {other_id!r} uses")
-        # What is in a folder that was connected is no object of any world.
-        if (found := connected_folder_over(workspace, self.root)) is not None:
-            other_id, other = found
-            raise WorkspaceError(f"workspace folder {workspace} {'is' if workspace == other else 'overlaps ' + str(other) + ', which is'} "
-                                 f"connected in the Terminal of Ghost Bot {other_id!r}", "choose another folder, or disconnect that one first")
-        return workspace
-
-    def _present_workspace(self) -> Path | None:
-        try:
-            return self._kept_workspace() or self.workspace_dir(create=False)
-        except (OSError, ValueError):  # what is set cannot be one any more
-            return None
-
-    def check_workspace(self, target: str | None) -> Path:
-        """The folder at `target`, or the default one without, if it can be the work directory in place of the present one: it is that one, or
-        nothing is in it. Else a WorkspaceError. CHOICE, REPLACEABLE: a folder with something in it is refused, and no new one is made inside it."""
-        workspace, present = self._usable_workspace(target), self._present_workspace()
-        if workspace != present:
-            if self._kept_workspace() is not None and not present.is_dir():
-                raise self._not_there(present)
-            if workspace.is_dir() and any(workspace.iterdir()):
-                raise WorkspaceError(f"{workspace} is not empty", "choose an empty folder; one with files can be connected in the Terminal")
-            if present is not None and present.is_dir() and present in workspace.parents:
-                raise WorkspaceError(f"{workspace} is in the present work directory", "choose an empty folder outside of it")
-        return workspace
-
-    def move_workspace(self, target_path: str | None) -> dict:
-        """Have the work directory at `target_path`, or at the default place without: the only way to change it. All that is in the present one
-        is moved there, so the world has the same objects before and after, each with the strength it had; it is closed meanwhile. If it cannot be
-        done, all is as it was."""
-        from harness_agent.runtime.life_world import keep_strengths
-
-        new, old = self.check_workspace(target_path), self._present_workspace()
-        kept = str(new) if str(target_path or "").strip() else None
-        life, begun = started_life(self.directory), self._kept_workspace() is not None
-        if new == old:
-            with nullcontext() if life is None or life.world is not None else life.world_put_down():  # it can be what the world was not opened for
-                if not begun:
-                    new.mkdir(parents=True, exist_ok=True)
-                self._write_setting("workspace_path", kept)
-            return {"from_path": str(old), "path": str(new)}
-        with nullcontext() if life is None else life.world_put_down():
-            if old is not None and old.is_dir():
-                keep_strengths(self, old)
-            existed, there = new.is_dir(), old is not None and old.is_dir()
-            moved = _bring_files(old, new) if there else new.mkdir(parents=True, exist_ok=True)
-            try:
-                if begun:
-                    self._keep_workspace(new)
-                self._write_setting("workspace_path", kept)
-            except BaseException:
-                if begun:
-                    self._keep_workspace(old)
-                if moved:
-                    os.rename(new, old)
-                    if existed:
-                        new.mkdir()
-                elif there:
-                    _remove_copy(new, existed)
-                raise
-            if there and not moved:
-                rmtree_force(old, ignore_errors=True)
+    def choose_world(self, directory: Path) -> None:
+        """Write down where the world is, which has not begun."""
+        self.config = read(self.directory / "identity.json", {}) | {"world": str(directory)}
+        save(self.directory / "identity.json", self.config)
         self.invalidate_workspace_usage()
-        return {"from_path": str(old or ""), "path": str(new)}
 
-    def check_restored_workspace(self) -> None:
-        """This identity was restored from a backup, in which its work directory is only named. That one stays, whatever is in it, unless it
-        cannot be a work directory here or is, by now, that of another identity or connected: then it is the default one. The default one came with
-        the backup, which has no folders without files."""
-        if target := (self._own_settings().get("agent") or {}).get("workspace_path"):
-            try:
-                self._usable_workspace(target)
-            except (OSError, ValueError) as error:
-                _log.warning("the work directory of %s is the default one again: %s", self.id, error)
-                self._write_setting("workspace_path", None)
-        if self._kept_workspace() == (default := (self.directory / "workspace").resolve()):
-            default.mkdir(exist_ok=True)
+    def world_is_there(self) -> bool:
+        """False if the world is in a directory that was chosen, and that is gone, as with its disk."""
+        return (chosen := self.chosen_world()) is None or has_storage(chosen)
+
+    def world_not_there(self) -> WorkspaceError:
+        return WorkspaceError(f"the work directory {self.world_directory} is not there", "put it back or connect its disk, then: the-harness host restart")
+
+    def world_to_open(self) -> Path:
+        """The directory of the world, for it to be opened. A WorkspaceError if it is gone: no other is begun in its place."""
+        if not self.world_is_there():
+            raise self.world_not_there()
+        directory, storage = self._world_places()
+        storage.mkdir(parents=True, exist_ok=True)
+        if not (ignored := storage / ".gitignore").is_file():  # a repository of the Agent in this directory has its files, and not the storage
+            ignored.write_text("*\n", encoding="utf-8")
+        return directory
 
     def invalidate_workspace_usage(self) -> None:
         self._ws_usage_cache = None
@@ -998,15 +900,14 @@ class Identity:
     def _scan_workspace_bytes(ws: Path) -> int:
         if not ws.is_dir():
             return 0
-        total = 0
-        stack = [ws]
+        total, stack = 0, [ws]
         while stack:
             cur = stack.pop()
             try:
                 with os.scandir(cur) as it:
                     for entry in it:
                         try:
-                            if entry.is_symlink():
+                            if entry.is_symlink() or cur == ws and is_storage(entry.name):
                                 continue
                             if entry.is_dir(follow_symlinks=False):
                                 stack.append(Path(entry.path))
@@ -1018,10 +919,10 @@ class Identity:
                 continue
         return total
 
-    def workspace_usage_bytes(self, *, force: bool = False, settings: dict | None = None, cache: bool = True) -> int:
-        """Recursive byte count inside `workspace_dir` (skipping symlinks; 30s TTL with
+    def workspace_usage_bytes(self, *, force: bool = False, cache: bool = True) -> int:
+        """Recursive byte count of the files in `world_directory` (skipping symlinks and the storage of the world; 30s TTL with
         non-blocking stale-while-revalidate refresh once primed)."""
-        ws = self.workspace_dir(create=False, settings=settings)
+        ws = self.world_directory
         if not cache:
             return self._scan_workspace_bytes(ws)
         key = str(ws)
@@ -1048,11 +949,10 @@ class Identity:
         self._ws_usage_cache = (key, now, total)
         return total
 
-    def workspace_snapshot(self, *, force: bool = False, settings: dict | None = None, cache: bool = True) -> dict:
-        """Where the personal space is, and how much is in it."""
-        settings = settings if settings is not None else self.settings()
-        used = self.workspace_usage_bytes(force=force, settings=settings, cache=cache)
-        return {"path": str(self.workspace_dir(create=False, settings=settings)), "used_bytes": used, "used_mb": round(used / (1024 * 1024), 2)}
+    def workspace_snapshot(self, *, force: bool = False, cache: bool = True) -> dict:
+        """Where the work directory is, and how much is in it."""
+        used = self.workspace_usage_bytes(force=force, cache=cache)
+        return {"path": str(self.world_directory), "used_bytes": used, "used_mb": round(used / (1024 * 1024), 2)}
 
     def allows(self, capability: str) -> bool:
         """Whether its agent may search the web ("web_search") or open pages ("browser"): access.capabilities."""
@@ -1247,9 +1147,9 @@ def _as_copied(one: dict) -> tuple[dict, bytes | None]:
     return {"name": one["name"]} | sizes_for_bytes(row), picture
 
 
-def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None) -> Identity:
+def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None, work_directory=None) -> Identity:
     """A new identity `name`, with a display name, settings of its own and an avatar if they are given. Its world begins with the `text` as the
-    first record in the memory of the Agent, which wears what the picture was drawn with."""
+    first record in the memory of the Agent, which wears what the picture was drawn with. The world is at `work_directory`, a path, if that is given, and stays there."""
     from harness.sdk import check_setting, settings_schema
     from harness_agent.identity.presets import normalize_avatar_preset
 
@@ -1285,8 +1185,10 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
             except ValueError as error:
                 raise IdentityError(str(error)) from None
             checked_settings.append((section_name, key, checked_value))
-    identity = Identity(name, root=root)
+    chosen = None if not str(work_directory or "").strip() else usable_work_directory(work_directory, root)
+    new = [] if chosen is None else [one for one in (chosen, *chosen.parents) if not one.exists()]
     try:
+        identity = Identity(name, root=root, work_directory=chosen)
         identity.begin_with(text)
         if norm_avatar is not None:
             identity.set_avatar_preset(norm_avatar, avatar_source=avatar_source if avatar_bytes is None else None)
@@ -1298,12 +1200,35 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:
             identity.set_setting(key, checked_value, section_name=section_name)
-        identity.workspace_dir(create=True)
     except Exception:
-        rmtree_force(identity.directory, ignore_errors=True)
-        (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
+        rmtree_force(agents_root(root) / name, ignore_errors=True)
+        (agents_root(root) / ".keys" / f"{name}.json").unlink(missing_ok=True)
+        if chosen is not None:
+            rmtree_force(chosen / STORAGE, ignore_errors=True)
+            for one in new:
+                if one.is_dir():
+                    one.rmdir()
         raise
     return identity
+
+
+def remove(path: Path) -> None:
+    """Remove a file or a directory. Of a link only the link."""
+    if path.is_dir() and not path.is_symlink() and not is_junction(path):
+        rmtree_force(path)
+        return
+    try:
+        path.unlink()
+    except PermissionError:  # Windows removes no read-only file, and no link to a directory this way
+        if path.is_dir():
+            path.rmdir()
+        else:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            path.unlink()
+
+
+def is_junction(path: Path) -> bool:
+    return getattr(os.lstat(path), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
 
 
 def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
@@ -1345,9 +1270,10 @@ def rmtree_force(path: Path | str, *, ignore_errors: bool = False) -> None:
 
 
 def delete(name, *, root=None) -> None:
-    """Remove identity `name` and its private key; delegates to a running local session host
+    """Remove identity `name`, its world and its private key; delegates to a running local session host
     of the same data directory to close its live `Life` first, or refuses while it is alive
-    in another host/process. The caller lists what goes and asks first."""
+    in another host/process. The caller lists what goes and asks first. CHOICE, REPLACEABLE: in a directory that was chosen for the world the files
+    of the Agent stay."""
     identity = Identity(name, root=root, create=False)
     claim = identity.live()
     if claim.get("attached"):
@@ -1366,6 +1292,10 @@ def delete(name, *, root=None) -> None:
             f"identity {identity.id} is alive in process {holder.get('pid')}; "
             "stop it before deleting")
     release(identity)
+    if (chosen := identity.chosen_world()) is not None and chosen.is_dir():
+        for one in list(chosen.iterdir()):
+            if is_storage(one.name):
+                remove(one)
     rmtree_force(identity.directory)
     (identity.root / ".keys" / f"{name}.json").unlink(missing_ok=True)
     if (identity.root / ".current").is_file() and \

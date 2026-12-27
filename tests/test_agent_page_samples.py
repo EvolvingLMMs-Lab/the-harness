@@ -124,7 +124,7 @@ class SampleTests(AgentCase):
 
     def test_an_external_agent_with_tools_of_its_own(self):
         """One reads, writes a file, has a command executed that fails, and asks for a permission that nobody answers."""
-        folder = self.ada.identity.workspace_dir()
+        folder = self.ada.identity.world_directory
 
         def told(id, kind, title, paths=(), **outcome):
             return {"id": id, "kind": kind, "title": title, "paths": list(map(str, paths)), "input": None, "output": ""} | outcome

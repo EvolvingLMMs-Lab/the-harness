@@ -20,6 +20,8 @@ import time
 
 from harness.sdk import git_command, hidden_window_kwargs
 
+from .preview import is_storage
+
 _PR_CACHE_TTL = 60.0
 _PR_CACHE: dict[str, tuple[float, list[dict]]] = {}
 _PR_INFLIGHT: set[str] = set()
@@ -93,7 +95,7 @@ def _git_info(folder: Path | None) -> dict:
         status_lines = raw_lines[1:]
     st_lines = [
         ln for ln in status_lines
-        if len(ln) >= 4 and not ln[3:].strip().strip('"').endswith("/")
+        if len(ln) >= 4 and not (path := ln[3:].strip().strip('"')).endswith("/") and not is_storage(folder, folder.resolve() / path)
     ]
     dirty = len(st_lines)
     added = removed = 0

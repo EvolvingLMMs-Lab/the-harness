@@ -280,7 +280,7 @@ def execute_command(identity: Any, holding: Callable[[str], dict[str, Any] | Non
         except ImportError:
             raise NotDone("the package workspace, which executes commands, is not installed") from None
         content = request.content
-        place = content.get("place") or {"folder": str(identity.workspace_dir())}
+        place = content.get("place") or {"folder": str(identity.world_directory)}
         if request.closing.is_set():
             raise NotDone(INTERRUPTED)
         if (why := _not_started(holding(request.value["object"]), content)) is not None:

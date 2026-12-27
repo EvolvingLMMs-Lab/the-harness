@@ -117,13 +117,13 @@ class InitialStateTests(AppCase):
 
     def test_the_world_of_an_identity(self):
         identity = Identity("ada", root=self.base / "agents")
-        (identity.workspace_dir() / "App").write_bytes(b"a file")
-        store = ObjectStore(identity.directory / "world" / "app.db", natives())
+        (identity.world_directory / "App").write_bytes(b"a file")
+        store = ObjectStore(identity.world_storage / "app.db", natives())
         self.addCleanup(store.close)
         with open_world(identity, clock=self.world_clock, attached={STORAGE: store}) as world:
             with self.assertRaisesRegex(Refused, "taken"):
                 create_initial_objects(world)
-            (identity.workspace_dir() / "App").unlink()
+            (identity.world_directory / "App").unlink()
             create_initial_objects(world)
             self.assertEqual([name for name, _ in world.components()], [APP, AGENT])
 

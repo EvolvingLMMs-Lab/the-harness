@@ -231,7 +231,7 @@ class BroughtOverTests(LifeWorldCase):
         add(life, "mine", self.now + 9000, by="agent", until=self.now + 9600)
         add(life, "over", self.now + 60)
         life.close()
-        (life.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (life.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         self.now += 600
         with contextlib.redirect_stdout(io.StringIO()):
             life = self.life()

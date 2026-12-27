@@ -278,7 +278,7 @@ class IdentitySummaryAndModelDisplayTests(unittest.TestCase):
                 self.assertTrue(idle_row["budget_available"])
                 self.assertEqual(idle_row["today_cost_usd"], 0.0)
                 self.assertEqual(idle_row["model_name"], "")
-                self.assertFalse((idle.directory / "world").exists())
+                self.assertEqual(list(idle.world_storage.iterdir()), [])
 
                 # When global default switches to ACP, inheriting identities also become budget_available=False
                 (data_dir / "config.toml").write_text(

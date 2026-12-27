@@ -225,7 +225,7 @@ export async function openBotWizard(app, {
                       ? `<label data-model-row><span>${tt('默认模型', 'Model')}</span>${models.modelTriggerHtml({ label: modelTriggerLabel(draft.modelId), attrs: `data-model data-value="${esc(draft.modelId)}"` })}</label>`
                       : '')
                   + `<div class="bw-primary-row">`
-                  + `<label class="bw-ws-main"><span>${tt('个人空间目录', 'Personal space folder')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
+                  + `<label class="bw-ws-main"><span>${tt('工作目录', 'Work directory')}</span><div class="bw-path-row"><input class="field" data-ws-path value="${esc(draft.workspacePath)}" placeholder="${tt('默认', 'Default')}" spellcheck="false"><button type="button" class="btn quiet" data-ws-pick>${tt('浏览', 'Browse')}</button></div></label>`
                   + `<label class="bw-budget-main" data-limit-row><span>${tt('24 小时上限 (US$)', '24-hour limit (US$)')}</span><input class="field" data-limit type="number" min="1" max="1000" step="1" value="${esc(draft.limit)}" placeholder="${tt('不限', 'No limit')}"></label>`
                   + `</div>`
                   + (isOnboarding
@@ -457,7 +457,7 @@ export async function openBotWizard(app, {
             ...(draft.ownerName.trim() ? { owner_name: draft.ownerName.trim() } : {}),
             ...(draft.modelId ? { model: draft.modelId } : {}),
             ...(limit != null ? { limit } : {}),
-            ...(wsPath ? { workspace_path: wsPath } : {}),
+            ...(wsPath ? { work_directory: wsPath } : {}),
         }
 
         const r = await post('/api/agent/identity', payload)

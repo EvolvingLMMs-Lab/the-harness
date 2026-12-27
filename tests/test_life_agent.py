@@ -97,7 +97,7 @@ class AgentCase(TalkCase):
         return {str(file.relative_to(folder)): file.read_bytes() for file in folder.rglob("*") if file.is_file()}
 
     def file(self, life, name):
-        return hashlib.sha256((life.identity.directory / "world" / name).read_bytes()).hexdigest()
+        return hashlib.sha256((life.identity.world_storage / name).read_bytes()).hexdigest()
 
     def everything(self, life):
         return {name: self.file(life, name) for name in ("world.db", "app.db", "agent.db")}
@@ -414,7 +414,7 @@ class EarlierWorldTests(LifeWorldCase):
 
     def earlier(self):
         identity = Identity("ada")
-        (identity.workspace_dir() / "note.txt").write_bytes(b"kept")
+        (identity.world_directory / "note.txt").write_bytes(b"kept")
         clock = time.time
         with earlier_world(identity, clock) as (world, agent):
             from harness_agent.app import exchanged
@@ -575,7 +575,7 @@ class ExternalTests(AgentCase):
 
     def test_it_works_in_the_work_directory(self):
         self.comes_to_nothing()
-        self.assertEqual(self.asked[0], ("default", str(self.ada.identity.workspace_dir())))
+        self.assertEqual(self.asked[0], ("default", str(self.ada.identity.world_directory)))
 
     def test_a_limit_of_the_account_holds_until_it_resets(self):
         until_when = int(time.time()) + 3600
