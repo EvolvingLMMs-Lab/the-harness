@@ -55,12 +55,12 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "safety": frozenset({"keys"}),
     "world": frozenset({"blocks", "objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals", "kept"}),
     "app": frozenset({"attachments", "consent", "storage", "component", "exchange", "participants", "initial_state", "chat", "browser", "terminal", "group_chat", "moments", "calendar", "showcase", "connected", "admission", "installing", "conversations"}),
-    "agent": frozenset({"initial", "situation", "thresholds", "nodes", "behavior_tree", "blackboard", "memory", "context", "adjacent", "callers", "tick", "wake", "executions", "fitting", "growth", "records"}),
-    "identity": frozenset({"presets", "cards", "take"}),
+    "agent": frozenset({"initial", "situation", "thresholds", "nodes", "behavior_tree", "blackboard", "memory", "context", "adjacent", "callers", "tick", "wake", "executions", "fitting", "growth", "records", "accessories"}),
+    "identity": frozenset({"presets", "cards", "take", "look"}),
 }
 
 SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
-    "moments", "blocks", "contents",
+    "moments", "blocks", "contents", "look",
     "objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals", "kept",
     "storage", "component", "exchange", "participants", "initial_state", "chat", "browser", "terminal", "group_chat",
     "earlier_files", "world_ask", "own_tools", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "life_chat", "life_group_chat", "group_platforms", "activity",
