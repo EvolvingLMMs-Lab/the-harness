@@ -18,6 +18,7 @@ from harness.sdk import Problem
 from harness_agent import frontends, host
 from harness_agent.agent import Reply
 from harness_agent.app import COMPONENTS, initial_state
+from harness_agent.agent import accessories
 from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CHOOSE, CONSENT, CONSENTING, CONSENTS, PERMIT, REFUSE, RENEWED, WITHDRAW)
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
@@ -560,8 +561,9 @@ class EarlierWorldTests(ConsentCase):
                 self.assertEqual({name: now[path][name] for name in kept}, kept, path)
                 self.assertLessEqual(own["programs"].items(), now[path]["programs"].items())
             elif path == "/Agent":
-                self.assertEqual({name: value for name, value in now[path]["programs"].items() if name != "create"}, own["programs"])
-                self.assertEqual({name: value for name, value in now[path]["permissions"].items() if name != "create"}, own["permissions"])
+                new_ones = ("create", *accessories.PROGRAMS)
+                self.assertEqual({name: value for name, value in now[path]["programs"].items() if name not in new_ones}, own["programs"])
+                self.assertEqual({name: value for name, value in now[path]["permissions"].items() if name not in new_ones}, own["permissions"])
             elif path.startswith("/Agent/behavior_tree/"):  # but for the thresholds of what the tick triggered
                 self.assertEqual([now[path].get(name) for name in ("kind", "action", "programs")], [own.get(name) for name in ("kind", "action", "programs")])
             elif path == "/Agent/memory":

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Face } from './partner_face.js'
-import { faceModel, addRecipe, readRecipe, initialFace, switchFace, validUpload, newId } from './partner_recipe.js'
+import { readFileSync } from 'node:fs'
+import { faceModel, addRecipe, birthFace, dressing, readRecipe, initialFace, switchFace, validUpload, wearing, wornBy, newId } from './partner_recipe.js'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const seed = '12345678-0000-4000-a000-123456789abc'
@@ -98,4 +99,37 @@ test('a model is known by its own short name, and an unnamed one by the plan it 
     assert.equal(family('opus', 'Opus', 'acp:cursor'), Face.family('claude'))
     assert.equal(family('gemini-3-pro', 'acp:claude-acp'), Face.family('gemini'))
     for (const name of ['octopus', 'magnum-opusculum', 'glm-5', 'default']) assert.equal(Face.template(faceModel([name])), -1, name)
+})
+
+test('what is worn in the world takes the place of what a recipe has', () => {
+    let face = Face.tint(initialFace('claude', 'abcd'), 'decor', 'sunCore', '#123456')
+    face = Face.tint(face, 'hair', 'main', '#ee7711')
+    const worn = wornBy(face)
+    assert.deepEqual(worn.find(one => one.decor === 'sun'), { name: 'sun', decor: 'sun', colors: { sunCore: '#123456' } })
+    assert.equal(Face.url(wearing(face, worn)), Face.url(face)) // the same picture
+    assert.equal(wearing(face, null), face)
+    const bare = wearing(face, [])
+    assert.deepEqual([bare.decor, bare.colors, bare.hair], [[], { 'hair.main': '#ee7711' }, face.hair])
+    const one = wearing(face, [{ name: 'gift', title: 'A song', song: 'la' }, { name: 'mine', decor: 'round', colors: { round: '#abcdef' } }, { name: 'too', decor: 'nothing known' }])
+    assert.deepEqual([one.decor, one.colors], [['round'], { 'hair.main': '#ee7711', 'decor.round': '#abcdef' }])
+})
+
+test('only what was changed is taken off and worn, by the names it has', () => {
+    const worn = [{ name: 'mine', decor: 'round' }, { name: 'gift', title: 'A song' }, { name: 'cap', decor: 'beret', colors: { beret: '#112233' } }]
+    const was = wearing(initialFace('local', 'abcd'), worn)
+    assert.deepEqual(dressing(was, was, worn), { take_off: [], wear: [] })
+    assert.deepEqual(dressing(was, Face.pick(was, 'hair', 'bob'), worn), { take_off: [], wear: [] })
+    assert.deepEqual(dressing(was, Face.pick(Face.pick(was, 'decor', 'round'), 'decor', 'music'), worn), { take_off: ['mine'], wear: [{ name: 'music', decor: 'music' }] })
+    assert.deepEqual(dressing(was, Face.tint(was, 'decor', 'beret', '#445566'), worn), { take_off: ['cap'], wear: [{ name: 'cap', decor: 'beret', colors: { beret: '#445566' } }] })
+    const born = initialFace('claude', 'abcd') // of an agent whose world has not said it yet
+    assert.deepEqual(dressing(born, Face.pick(born, 'decor', 'sun'), null), { take_off: ['sun'], wear: [] })
+})
+
+test('the accessories that can be drawn are the same for the host', () => {
+    const source = readFileSync(new URL('../../../../agent/harness_agent/agent/accessories.py', import.meta.url), 'utf8')
+    const table = source.slice(source.indexOf('DRAWN = {'), source.indexOf('PARTS = {'))
+    const host = Object.fromEntries([...table.matchAll(/"([^"]+)": "([^"]+)"/g)].map(found => found.slice(1)))
+    const faces = Array.from({ length: 200 }, (_, i) => birthFace('partner-' + i))
+    const here = Object.fromEntries([initialFace('claude', 'a'), ...faces].flatMap(face => Face.options(face, 'decor')).map(one => [one.id, one.en]))
+    assert.deepEqual(host, here)
 })

@@ -6,6 +6,7 @@ changes after creation; the first one is `default`:
     IDENTITY.md     its display name (any language, changed with rename)
     beginning.json  the text its world began with, or will begin with, if it was given one
     SOUL.md         that text as earlier versions had it
+    accessories.json  a copy of what the Agent wears in its world, for the pictures of it while that is not open
     world/          its world: the App, the Agent with its behavior tree, blackboard and memory
     sessions/main/  the files sent in the conversation at the frontends, and the model chosen there
     workspace/      the files of the top level of its world, unless they are elsewhere
@@ -25,7 +26,6 @@ the lock of a process that died).
 What earlier versions kept there besides stays as it is. USER.md, memory/ and what was said, in sessions/, come into the
 world once (runtime.earlier_files); the rest (tree/, skills/, worktrees/ and others) is read by nothing here."""
 import base64
-from collections.abc import Mapping
 from contextlib import nullcontext
 import json
 import logging
@@ -47,6 +47,7 @@ _log = logging.getLogger(__name__)
 
 FORMAT = 2
 BEGINNING = "beginning.json"
+ACCESSORIES = "accessories.json"
 
 
 
@@ -416,7 +417,7 @@ class Identity:
     def begin_with(self, text) -> None:
         """The world of this identity, which has none yet, begins with this text as the first record in the memory of the Agent."""
         if text and str(text).strip():
-            save(self.directory / BEGINNING, {"text": str(text).replace("\r\n", "\n").strip()})
+            save(self.directory / BEGINNING, read(self.directory / BEGINNING, {}, recover=True) | {"text": str(text).replace("\r\n", "\n").strip()})
 
     def begin_anew(self, text) -> None:
         """The same for one whose world has nothing in it that anybody did. Its quota stays."""
@@ -426,6 +427,7 @@ class Identity:
                 rmtree_force(file)
             elif file.name != "model.json":
                 file.unlink()
+        (self.directory / ACCESSORIES).unlink(missing_ok=True)
         self.begin_with(text)
 
     def beginning(self) -> str | None:
@@ -461,34 +463,9 @@ class Identity:
     @staticmethod
     def _png_has_recipe_chunk(png_bytes: bytes) -> bool:
         """Detect embedded `gbRC` recipe chunk written by `partner_studio.js` / `partner_recipe.js`."""
-        import struct
-        import zlib
+        from harness_agent.identity import look
 
-        if not isinstance(png_bytes, bytes | bytearray) or not bytes(png_bytes).startswith(b"\x89PNG\r\n\x1a\n"):
-            return False
-        data_bytes = bytes(png_bytes)
-        offset = 8
-        total = len(data_bytes)
-        while offset + 12 <= total:
-            length = struct.unpack(">I", data_bytes[offset : offset + 4])[0]
-            chunk_end = offset + 8 + length
-            if chunk_end + 4 > total:
-                return False
-            ctype = data_bytes[offset + 4 : offset + 8]
-            cdata = data_bytes[offset + 8 : chunk_end]
-            expected_crc = struct.unpack(">I", data_bytes[chunk_end : chunk_end + 4])[0]
-            if (zlib.crc32(ctype + cdata) & 0xFFFFFFFF) != expected_crc:
-                return False
-            if ctype == b"gbRC" and length > 0:
-                try:
-                    parsed = json.loads(cdata.decode("utf-8"))
-                    return isinstance(parsed, dict)
-                except (UnicodeDecodeError, ValueError):
-                    return False
-            if ctype == b"IEND":
-                break
-            offset = chunk_end + 4
-        return False
+        return look.recipe(png_bytes) is not None
 
     @staticmethod
     def _normalize_avatar_source(value) -> str:
@@ -536,134 +513,114 @@ class Identity:
             return "preset"
         return "generated"
 
-    def _write_avatar_iris_unlocked(self, mount_state, avatar_source: str) -> dict:
-        state_dict = mount_state.to_dict()
+    def _write_avatar_iris_unlocked(self, skin, avatar_source: str) -> dict:
         payload = {
-            "schema": "avatar-iris-store-v1",
+            "schema": "avatar-iris-store-v2",
             "identity_id": self.id,
-            "pubkey_hex": mount_state.skin.pubkey_hex,
+            "pubkey_hex": skin.pubkey_hex,
             "avatar_source": avatar_source,
-            "skin_mount_state": state_dict,
+            "skin": skin.to_dict(),
             "updated_at": round(time.time(), 3),
         }
         target = self.directory / "avatar_iris.json"
         atomic_write(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-        return {
-            "avatar_source": avatar_source,
-            "iris_skin": state_dict["skin"],
-            "iris_mounts": state_dict["mounts"],
-        }
+        return {"avatar_source": avatar_source, "iris_skin": payload["skin"]}
 
-    def _ensure_avatar_iris(self, *, default_source: str | None = None, force_remint: bool = False) -> dict:
-        avatar_iris, avatar_assets = self._load_avatar_kernel()
+    def _ensure_avatar_iris(self) -> dict:
+        avatar_iris, _ = self._load_avatar_kernel()
         lock_path = self.directory / ".avatar-iris.lock"
         target = self.directory / "avatar_iris.json"
         with file_lock(lock_path):
-            if not force_remint and target.is_file():
-                raw = read(target, None)
-                if isinstance(raw, dict) and isinstance(raw.get("skin_mount_state"), dict):
-                    try:
-                        mount_state = avatar_assets.SkinMountState.from_dict(raw["skin_mount_state"])
-                        src = self._normalize_avatar_source(
-                            raw.get("avatar_source") or self._infer_default_avatar_source()
-                        )
-                        cfg = getattr(self, "config", None)
-                        if not isinstance(cfg, dict):
-                            cfg = read(self.directory / "identity.json", {})
-                        expected_pub = (
-                            self.public_key.hex() if cfg.get("public_key") else None
-                        )
-                        if expected_pub is None or mount_state.skin.pubkey_hex == expected_pub:
-                            state_dict = mount_state.to_dict()
-                            return {
-                                "avatar_source": src,
-                                "iris_skin": state_dict["skin"],
-                                "iris_mounts": state_dict["mounts"],
-                            }
-                    except (ValueError, TypeError, KeyError, OSError) as exc:
-                        _log.debug("Re-initializing avatar_iris.json for %s: %s", self.id, exc)
-            seed = self._ed25519_seed_bytes()
-            skin = avatar_iris.create_iris_skin(seed)
+            raw = read(target, None) if target.is_file() else None
+            earlier = raw.get("skin_mount_state") if isinstance(raw, dict) else None
+            if isinstance(earlier, dict) and earlier.get("mounts"):  # an earlier version had what is worn here: the world begins with it now
+                save(self.directory / BEGINNING, read(self.directory / BEGINNING, {}, recover=True) | {"mounts": earlier["mounts"]})
+            if isinstance(raw, dict):
+                try:
+                    skin = avatar_iris.IrisSkin.from_dict(earlier["skin"] if isinstance(earlier, dict) else raw["skin"])
+                    src = self._normalize_avatar_source(raw.get("avatar_source") or self._infer_default_avatar_source())
+                    cfg = getattr(self, "config", None)
+                    if not isinstance(cfg, dict):
+                        cfg = read(self.directory / "identity.json", {})
+                    expected_pub = self.public_key.hex() if cfg.get("public_key") else None
+                    if avatar_iris.verify_iris_skin(skin) and expected_pub in (None, skin.pubkey_hex):
+                        if isinstance(earlier, dict):
+                            return self._write_avatar_iris_unlocked(skin, src)
+                        return {"avatar_source": src, "iris_skin": skin.to_dict()}
+                except (ValueError, TypeError, KeyError, OSError) as exc:
+                    _log.debug("Re-initializing avatar_iris.json for %s: %s", self.id, exc)
+            skin = avatar_iris.create_iris_skin(self._ed25519_seed_bytes())
             if not avatar_iris.verify_iris_skin(skin):
                 raise ValueError("minted iris_skin failed Ed25519 verification")
-            mount_state = avatar_assets.SkinMountState(skin=skin, mounts=())
-            eff_source = (
-                self._normalize_avatar_source(default_source)
-                if default_source is not None
-                else self._infer_default_avatar_source()
-            )
-            return self._write_avatar_iris_unlocked(mount_state, eff_source)
+            return self._write_avatar_iris_unlocked(skin, self._infer_default_avatar_source())
 
-    def update_iris_avatar(
-        self,
-        *,
-        avatar_source: str | None = None,
-        iris_skin: dict | None = None,
-        iris_mounts: list | None = None,
-        mount_asset_item: dict | None = None,
-        unmount_asset_id: str | None = None,
-        clear_mounts: bool = False,
-    ) -> dict:
-        """Validate with M3 `verify_iris_skin` / `SkinMountState` and atomically persist `avatar_iris.json`."""
-        avatar_iris, avatar_assets = self._load_avatar_kernel()
+    def update_iris_avatar(self, *, avatar_source: str | None = None, iris_skin: dict | None = None) -> dict:
+        """Validate with M3 `verify_iris_skin` and atomically persist `avatar_iris.json`. What is worn is not in it, but in the world (`harness_agent.agent.accessories`)."""
+        avatar_iris, _ = self._load_avatar_kernel()
         current = self._ensure_avatar_iris()
         lock_path = self.directory / ".avatar-iris.lock"
         with file_lock(lock_path):
             cfg = getattr(self, "config", None)
             if not isinstance(cfg, dict):
                 cfg = read(self.directory / "identity.json", {})
-            expected_pub = (
-                self.public_key.hex()
-                if cfg.get("public_key")
-                else current["iris_skin"]["pubkey_hex"]
-            )
+            expected_pub = self.public_key.hex() if cfg.get("public_key") else current["iris_skin"]["pubkey_hex"]
+            skin = avatar_iris.IrisSkin.from_dict(current["iris_skin"] if iris_skin is None else iris_skin)
             if iris_skin is not None:
-                skin_obj = avatar_iris.IrisSkin.from_dict(iris_skin)
-                if not avatar_iris.verify_iris_skin(skin_obj):
+                if not avatar_iris.verify_iris_skin(skin):
                     raise ValueError("iris_skin failed M3 signature verification")
-                if skin_obj.pubkey_hex != expected_pub:
+                if skin.pubkey_hex != expected_pub:
                     raise ValueError("iris_skin pubkey_hex does not match this identity's Ed25519 key")
-            else:
-                skin_obj = avatar_iris.IrisSkin.from_dict(current["iris_skin"])
+            source = current["avatar_source"] if avatar_source is None else self._normalize_avatar_source(avatar_source)
+            return self._write_avatar_iris_unlocked(skin, source)
 
-            eff_mounts_raw = [] if clear_mounts else (
-                iris_mounts if iris_mounts is not None else current["iris_mounts"]
-            )
-            if not isinstance(eff_mounts_raw, list):
-                raise TypeError("iris_mounts must be a list of {asset, mount} entries")
-            mount_state = avatar_assets.SkinMountState.from_dict(
-                {
-                    "schema": "skin-mount-v2",
-                    "skin": skin_obj.to_dict(),
-                    "mounts": eff_mounts_raw,
-                }
-            )
-            if mount_asset_item is not None:
-                if not isinstance(mount_asset_item, Mapping):
-                    raise TypeError("mount_asset must be an asset or {asset, mount} object")
-                if "asset" in mount_asset_item:
-                    asset_obj = avatar_assets.UniqueDigitalAsset.from_dict(mount_asset_item["asset"])
-                    raw_mspec = mount_asset_item.get("mount")
-                    mspec_obj = (
-                        avatar_assets.MountSpec.from_dict(raw_mspec)
-                        if raw_mspec is not None
-                        else None
-                    )
-                else:
-                    asset_obj = avatar_assets.UniqueDigitalAsset.from_dict(mount_asset_item)
-                    mspec_obj = None
-                mount_state = avatar_assets.mount_asset(mount_state, asset_obj, mspec_obj)
-            if unmount_asset_id is not None and str(unmount_asset_id).strip():
-                mount_state = avatar_assets.unmount_asset(
-                    mount_state,
-                    str(unmount_asset_id).strip(),
-                )
-            eff_source = (
-                self._normalize_avatar_source(avatar_source)
-                if avatar_source is not None
-                else current["avatar_source"]
-            )
-            return self._write_avatar_iris_unlocked(mount_state, eff_source)
+    # What it wears. That is in its world; what is here is for when that is not open, and for a world that is to begin.
+
+    def accessories(self) -> list[dict] | None:
+        """What the Agent wears, of each the `name` and the fields a picture is drawn by, as it was in the world last; None if its world has not said it yet."""
+        found = read(self.directory / ACCESSORIES, None, recover=True)
+        return found if isinstance(found, list) else None
+
+    def copy_accessories(self, worn: list[dict]) -> None:
+        """Only the world calls this, when it has changed (`Life`).
+
+        CHOICE, REPLACEABLE: that the copy is this file, and is compared with each change of the world."""
+        if worn != self.accessories():
+            save(self.directory / ACCESSORIES, worn)
+
+    def worn_at_first(self) -> list[dict]:
+        """What the Agent wears when its world begins, or gets objects for that, each `{"name", "content"}`: what it wore in a world that was lost, else what its picture was drawn with, or the
+        look it has without one."""
+        from harness_agent.identity import look
+
+        if (last := self.accessories()) is not None:
+            return [{"name": one["name"], "content": {name: value for name, value in one.items() if name != "name"}} for one in last]
+        picture = self.directory / "avatar.png"
+        worn = look.worn_in(look.recipe(picture.read_bytes()) or {}) if picture.is_file() else look.born_with(self.id)
+        names = {one["name"] for one in worn}
+        for one in self._mounts_at_first():
+            name = str(one["asset"].get("asset_id") or "asset")
+            while name in names:
+                name += "-2"
+            names.add(name)
+            worn.append({"name": name, "content": {"title": name, "asset": one["asset"], "mount": one["mount"]}})
+        return worn
+
+    def _mounts_at_first(self) -> list[dict]:
+        self._ensure_avatar_iris()  # an earlier version had them there
+        return read(self.directory / BEGINNING, {}, recover=True).get("mounts", [])
+
+    def _drawn_mounts(self, skin: dict, worn: list[dict]) -> list[dict]:
+        """Of these the shapes that can be drawn: signed, and of this agent."""
+        _, avatar_assets = self._load_avatar_kernel()
+        found = []
+        for one in worn:
+            if "asset" in one and "mount" in one:
+                try:
+                    found = avatar_assets.SkinMountState.from_dict({"schema": avatar_assets.MOUNT_STATE_SCHEMA, "skin": skin, "mounts": [
+                        *found, {"asset": one["asset"], "mount": one["mount"]}]}).to_dict()["mounts"]
+                except (ValueError, TypeError, KeyError):
+                    continue
+        return found
 
     def set_avatar_preset(
         self,
@@ -728,7 +685,8 @@ class Identity:
             "avatar_mtime": mtime,
             "avatar_source": iris_data["avatar_source"],
             "iris_skin": iris_data["iris_skin"],
-            "iris_mounts": iris_data["iris_mounts"],
+            "iris_mounts": self._drawn_mounts(iris_data["iris_skin"], self._mounts_at_first() if (worn := self.accessories()) is None else worn),
+            "accessories": worn,
         }
 
     # Memory: memory/<entry>.md (active), memory/archive/<entry>.md (cold), MEMORY.md its index.
@@ -1221,10 +1179,9 @@ def release(identity) -> None:
         lock.__exit__(None, None, None)
 
 
-def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None,
-           iris_mounts=None) -> Identity:
+def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None) -> Identity:
     """A new identity `name`, with a display name, settings of its own and an avatar if they are given. Its world begins with the `text` as the
-    first record in the memory of the Agent."""
+    first record in the memory of the Agent, which wears what the picture was drawn with."""
     from harness.sdk import check_setting, settings_schema
     from harness_agent.identity.presets import normalize_avatar_preset
 
@@ -1267,10 +1224,8 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
             identity.set_avatar_preset(norm_avatar, avatar_source=avatar_source if avatar_bytes is None else None)
         if avatar_bytes is not None:
             identity.save_avatar_png(bytes(avatar_bytes), avatar_source=avatar_source)
-        elif avatar_source is not None or iris_mounts is not None:
-            identity.update_iris_avatar(avatar_source=avatar_source, iris_mounts=iris_mounts)
-        if iris_mounts is not None and avatar_bytes is not None:
-            identity.update_iris_avatar(iris_mounts=iris_mounts)
+        elif avatar_source is not None:
+            identity.update_iris_avatar(avatar_source=avatar_source)
         if display:
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:

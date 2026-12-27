@@ -454,7 +454,7 @@ def _looked_at(me: Any, own: dict[str, Any], number: str, groups: list[float] | 
     state, done = _judged(me, own, task, groups)
     attached = task["attached"]
     if state == COMPLETED and attached and "path" not in attached:
-        task["attached"] = attached | {"path": _create_at_top_level(me, attached["name"], attached["content"])}
+        task["attached"] = attached | {"path": _create_at_top_level(me, attached["name"], {"programs": defaults.ATTACHED} | attached["content"])}
         me.call(mine(me, number), "note", {"attached": task["attached"]})
     return task, state, done
 

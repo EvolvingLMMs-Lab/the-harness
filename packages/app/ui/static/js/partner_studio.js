@@ -1,5 +1,5 @@
 import { Face } from './partner_face.js'
-import { birthFace, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload } from './partner_recipe.js'
+import { birthFace, dressing, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload, wearing } from './partner_recipe.js'
 import { esc, tt } from './i18n.js'
 import { post, agent } from './api.js'
 import { closeDialog, ic, menu, refocus, toast } from './ui.js'
@@ -125,7 +125,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
                     await onSave()
                     if (active()) {
                         button.disabled = existingId && !state.manual
-                        $('.ps-status').textContent = tt('已保存', 'Saved')
+                        $('.ps-status').textContent = state.waits ? tt('已保存，配饰待更换', 'Saved. Accessories pending') : tt('已保存', 'Saved')
                     }
                 } catch (err) {
                     if (active()) $('.ps-status').textContent = err.message || tt('保存失败，请重试','Could not save. Try again')
@@ -194,7 +194,9 @@ export async function mountAppearance(app, host) {
             }
         }
         if (!host.contains(loading) || app.identity?.id !== id) return
-        state = fresh(face || birthFace(id), face ? '' : url)
+        state = fresh(wearing(face || birthFace(id), identity.accessories), face ? '' : url)
+        state.was = state.face
+        state.accessories = identity.accessories
         state.currentPortrait = await currentPortraitUrl(identity, 384)
         if (!host.contains(loading) || app.identity?.id !== id) return
     }
@@ -209,12 +211,19 @@ export async function mountAppearance(app, host) {
         onSave: async () => {
             const png = state.upload || await portraitPng(state.face, await mountFingerprint(identity))
             if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
+            const accessories = state.upload ? null : dressing(state.was, state.face, state.accessories)
             const result = await post('/api/app/avatar', {
-                identity: id, ...avatarPayload({ upload: state.upload, recipe: png }),
+                identity: id, ...avatarPayload({ upload: state.upload, recipe: png }), ...(accessories ? { accessories } : {}),
             })
             if (!result.ok) throw new Error(result.error || tt('保存失败，请重试', 'Save failed. Try again'))
             state.manual = false
             state.currentPortrait = ''
+            state.waits = !!result.data?.waits
+            if (accessories) {
+                state.was = state.face
+                state.accessories = !state.waits && result.data?.accessories
+                    || [...(state.accessories || []).filter(one => !accessories.take_off.includes(one.name)), ...accessories.wear]
+            }
             sources.delete(key)
             key = id + '/' + (result.data?.avatar_mtime || 0)
             await app.reloadIdentities?.()

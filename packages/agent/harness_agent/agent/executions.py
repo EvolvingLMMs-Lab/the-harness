@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
-from harness_agent.agent.initial import BROUGHT, VERSION
+from harness_agent.agent.initial import ACCESSORIES, BROUGHT
 from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
 from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, Tree, handled_in, handler, read_tree, signals_asked_for, walk
@@ -61,12 +61,12 @@ _LOG = logging.getLogger(__name__)
 
 class AgentExecutions:
     """Given to `open_world` as `go_on`. `ask` has the model execute (`wake.Ask`). `on_end(wake)` is given each wake that ends, in its
-    thread, when its context is gone.
+    thread, when its context is gone. `worn` gives what the Agent of an earlier version wore before there were objects for that (`initial.beginning`).
 
     With a world that was open before, `resume` is called before `World.begin`. Before the world is closed, `close`."""
 
-    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None) -> None:
-        self._ask, self._on_end = ask, on_end
+    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[], list[dict[str, Any]]] = list) -> None:
+        self._ask, self._on_end, self._worn = ask, on_end, worn
         self._lock = threading.Lock()
         self._changing = threading.RLock()  # held while thresholds change and conditions are determined anew at the end of a wake or a tick
         self._records: Records | None = None  # read when they are needed for the first time
@@ -333,18 +333,21 @@ class AgentExecutions:
         - the first node, and those that grew and wake the model, write all else that the first node writes now. One that the model added stays as it is;
         - no condition says of an item that it has to be the only one that caused the tick;
         - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
-        - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others."""
+        - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
+        - the Agent gets the programs for its accessories, and creates those it had outside of the world."""
         if self._brought:
             return
         brought = execution.content().get(BROUGHT, 0)
         if brought < 1:
             self._bring_to_the_first(execution)
-        if brought < VERSION:
-            execution.call(AGENT, DETERMINE, {BROUGHT: VERSION, "under": self._tree(execution).selector.path})
+        if brought < 2:
+            execution.call(AGENT, DETERMINE, {BROUGHT: 2, "under": self._tree(execution).selector.path})
+        if brought < 3:
+            execution.call(AGENT, DETERMINE, {BROUGHT: 3, ACCESSORIES: self._worn()})
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
-        """All that `_bring` does but for the last, which was for the version before."""
+        """All that `_bring` does but for the last two, each of which is a version of its own."""
         tree = self._tree(execution)
         record = next((call["arguments"]["record"] for call in tree.last.action["before"] if call["program"] == "write_record"), None) if tree.root is tree.selector else None
         execution.call(AGENT, DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
