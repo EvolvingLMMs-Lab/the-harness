@@ -6,8 +6,9 @@ Standard library only.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+import functools
 import json
 import logging
 import os
@@ -33,6 +34,12 @@ LOG = logging.getLogger(__name__)
 REPORT_SECONDS = 5.0
 # Seconds for an agent to say that a prompt it was told to cancel is over. Then its process is ended.
 CANCEL_SECONDS = 8.0
+# Seconds for an agent to open a session (`session/new`) before its process is ended.
+OPEN_SECONDS = 90.0
+# Seconds of complete silence during a prompt (no ACP updates, no host tool call or permission wait in flight)
+# before cancelling; `TOOL_IDLE_SECONDS` applies while an own tool call of the agent is in progress.
+IDLE_SECONDS = 600.0
+TOOL_IDLE_SECONDS = 1800.0
 # Tokens of one result that the agent hands to its model whole. What a call returns is cut before it gets there, to
 # `tool_bridge.MAX_RESULT_CHARS`; no character is more tokens than this counts.
 RESULT_TOKENS = 480_000
@@ -88,39 +95,105 @@ def _told(tool: dict[str, Any]) -> dict[str, Any]:
     return told | ({"failed": _text_of(tool) or "it failed"} | ended if tool.get("status") == "failed" else {})
 
 
+class _Activity:
+    """Tracks the last moment of progress in a prompt and whether the host itself is busy (in a host tool call or permission wait)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._busy = 0
+        self._last = time.monotonic()
+
+    def touch(self) -> None:
+        with self._lock:
+            self._last = time.monotonic()
+
+    def begin_busy(self) -> None:
+        with self._lock:
+            self._busy += 1
+            self._last = time.monotonic()
+
+    def end_busy(self) -> None:
+        with self._lock:
+            self._busy = max(0, self._busy - 1)
+            self._last = time.monotonic()
+
+    @contextmanager
+    def busy(self) -> Iterator[None]:
+        self.begin_busy()
+        try:
+            yield
+        finally:
+            self.end_busy()
+
+    def idle_for(self, now: float) -> float:
+        """Seconds since the last activity, or 0.0 while a host tool call or permission prompt is in flight."""
+        with self._lock:
+            if self._busy > 0:
+                return 0.0
+            return max(0.0, now - self._last)
+
+
+def _tracked_tools(tools: dict[str, Any], activity: _Activity) -> dict[str, Any]:
+    """Wrap host tool callables so in-flight host calls pause the prompt silence watchdog while preserving MCP metadata."""
+    tracked: dict[str, Any] = {}
+    for name, fn in tools.items():
+        if callable(fn):
+            @functools.wraps(fn)
+            def wrapped(*args: Any, _fn: Callable[..., Any] = fn, **kwargs: Any) -> Any:
+                with activity.busy():
+                    return _fn(*args, **kwargs)
+
+            tracked[name] = wrapped
+        elif isinstance(fn, dict):
+            tracked[name] = _tracked_tools(fn, activity)
+        else:
+            tracked[name] = fn
+    return tracked
+
+
 class _Handler:
     """What the agent sends in its session goes into a queue; a permission it asks for is asked of `permit` in a thread of its own. What only reads the contents that were
     put into `files` for this execution may, once, and nobody is asked: they are what the agent was given. `refused` is whether it was told of anything that it may not."""
 
-    def __init__(self, agent: str, permit: Callable[..., str | None] | None, files: Path) -> None:
+    def __init__(self, agent: str, permit: Callable[..., str | None] | None, files: Path, activity: _Activity) -> None:
         self.updates: Queue = Queue()
         self.refused = False
-        self._agent, self._permit, self._files = agent, permit, files
+        self._agent, self._permit, self._files, self._activity = agent, permit, files, activity
 
     def on_update(self, update: dict, tool: dict | None) -> None:
+        self._activity.touch()
         self.updates.put((update, tool))
 
     def on_lost(self, _reason: str) -> None:
         """The prompt, or what else was asked, ends with the reason."""
 
     def on_permission(self, request: PermissionRequest) -> None:
+        self._activity.touch()
         once = request.of_kind("allow_once")
         if once is not None and (is_acp_host_bridge_tool(request.tool) or only_reads(request.tool, self._files)):
             request.answer(once)  # whether a program may be called is for the world to say
         else:
-            threading.Thread(target=self._ask, args=(request,), name="acp-permission", daemon=True).start()
+            self._activity.begin_busy()
+            try:
+                threading.Thread(target=self._ask, args=(request,), name="acp-permission", daemon=True).start()
+            except BaseException:
+                self._activity.end_busy()
+                raise
 
     def _ask(self, request: PermissionRequest) -> None:
         try:
-            chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
-            if chosen is None:
-                chosen = refusal(self._agent, request.options)
-        except Exception as error:
-            LOG.info("a permission is not given: %s", error)
-            chosen = None
-        self.refused |= not any(one["optionId"] == chosen and one["kind"].startswith("allow") for one in request.options)
-        with suppress(OSError, RuntimeError):
-            request.answer(chosen)
+            try:
+                chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
+                if chosen is None:
+                    chosen = refusal(self._agent, request.options)
+            except Exception as error:
+                LOG.info("a permission is not given: %s", error)
+                chosen = None
+            self.refused |= not any(one["optionId"] == chosen and one["kind"].startswith("allow") for one in request.options)
+            with suppress(OSError, RuntimeError):
+                request.answer(chosen)
+        finally:
+            self._activity.end_busy()
 
 
 def complete_acp_with_tool(
@@ -149,8 +222,9 @@ def complete_acp_with_tool(
     It is one execution of the model of a world: SpendingLimit when that may not begin, or the quota runs out meanwhile,
     Preempted when it is stopped, each once the agent has said that it is over. `on_begin(execution)` is called before anything that
     takes long: only then `launch()` gives the command, the environment and the way to sign in, and the process starts.
-    `charge(chat, usage)` is given what it used, once, if the agent was asked. There is no limit of time. When this returns or raises, the process
-    has ended with all that it started.
+    `charge(chat, usage)` is given what it used, once, if the agent was asked. There is no total wall-clock limit while the agent makes progress,
+    but a stalled session open (`OPEN_SECONDS`) or silent prompt (`IDLE_SECONDS`, or `TOOL_IDLE_SECONDS` while an own tool call is open) is cancelled
+    and its process ended. When this returns or raises, the process has ended with all that it started.
 
     `on_tool(told)` is given each of its own tools that it says is over, as it says so (`_told`). `permit(told, options, seconds)` is asked, in a thread of
     its own, when it asks for a permission: it gives the id of the option that is chosen, or None if nobody answered in so many seconds. That
@@ -183,18 +257,23 @@ def complete_acp_with_tool(
             go_on()
             argv, environment, auth_method = launch()
             environment = apply_claude_model_env(agent, _whole_results(agent, environment), model)
-            handler = _Handler(agent, permit, files)
+            activity = _Activity()
+            handler = _Handler(agent, permit, files, activity)
             connection = Connection(argv, cwd, handler, environment)
             after.callback(connection.close, seconds=CLOSE_SECONDS)
             connection.start(auth_method)
             go_on()
-            server = HostToolServer(tools)
+            server = HostToolServer(_tracked_tools(tools, activity))
             after.callback(server.close)
             can_have = (connection.capabilities.get("sessionCapabilities") or {}).get("additionalDirectories") is not None
             opening = connection.open({"cwd": str(cwd), **({"additionalDirectories": [str(files)]} if can_have else {}), "mcpServers": [server.mcp_server_spec(timeout=0)],
                                        "_meta": session_meta(agent, list(tools), kept=False)})
+            open_began = time.monotonic()
             while not opening.done():
                 go_on()
+                if OPEN_SECONDS > 0 and time.monotonic() - open_began >= OPEN_SECONDS:
+                    connection.close()
+                    raise TimeoutError(f"{agent} did not open a session within {int(OPEN_SECONDS)}s")
                 time.sleep(0.02)
             session = opening.result()
             connection.session_is(str(session["sessionId"]))
@@ -206,7 +285,8 @@ def complete_acp_with_tool(
             go_on()
             on_asked()
             answering = connection.prompt(content)
-            asked, used, reported, cancelled, chunks = True, {}, time.monotonic(), None, []
+            activity.touch()
+            asked, used, reported, cancelled, timed_out, chunks = True, {}, time.monotonic(), None, None, []
             while not answering.done() or not handler.updates.empty():
                 now = time.monotonic()
                 if report := now - reported >= REPORT_SECONDS:
@@ -220,6 +300,18 @@ def complete_acp_with_tool(
                     elif now - cancelled >= CANCEL_SECONDS:
                         connection.close()  # at once: it answers nothing
                         raise
+                else:
+                    if cancelled is None and not answering.done():
+                        limit = TOOL_IDLE_SECONDS if connection.has_active_own_tools() else IDLE_SECONDS
+                        if limit > 0 and (idle := activity.idle_for(now)) >= limit:
+                            timed_out = f"{agent} made no progress for {int(idle)}s"
+                            LOG.warning("cancelling stalled wake: %s", timed_out)
+                            cancelled = now
+                            with suppress(OSError, RuntimeError):
+                                connection.cancel()
+                    elif timed_out is not None and not answering.done() and now - cancelled >= CANCEL_SECONDS:
+                        connection.close()  # at once: it answers nothing
+                        raise TimeoutError(timed_out)
                 try:
                     update, tool = handler.updates.get(timeout=0.05)
                 except Empty:
@@ -240,13 +332,21 @@ def complete_acp_with_tool(
             try:
                 answer = answering.result()
             except AcpError:
+                if timed_out is not None:
+                    raise TimeoutError(timed_out) from None
                 if not heard and cancelled is None:
                     on_refused()
                 if not used:  # a provider that refuses uses nothing
                     asked, used = False, {"cost_usd": 0.0}
                 raise
+            except RuntimeError:
+                if timed_out is not None:
+                    raise TimeoutError(timed_out) from None
+                raise
             used.update(_prompt_tokens(answer))
             go_on()
+            if timed_out is not None:
+                raise TimeoutError(timed_out)
             if answer.get("stopReason") == "cancelled" and not handler.refused:
                 raise RuntimeError(f"{agent} cancelled the prompt itself")
             return "".join(chunks).strip()

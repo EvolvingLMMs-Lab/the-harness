@@ -344,6 +344,11 @@ class Connection:
             for update in early:
                 self._update(update)
 
+    def has_active_own_tools(self) -> bool:
+        """Whether any tool call of the agent itself (other than host bridge tools) is currently open."""
+        with self.lock:
+            return any(not is_acp_host_bridge_tool(tool) for tool in self._tools.values())
+
     def prompt(self, blocks):
         """Gives the `Future` of its end."""
         with self.lock:

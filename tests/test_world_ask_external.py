@@ -126,6 +126,8 @@ def do(sid, tools, step):
         return asks(1000 + len(answers), "session/request_permission", {"sessionId": sid, "toolCall": given[0], "options": given[1]}).get("optionId") != "cancel"
     elif what == "spawn":
         log("spawned", child=subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]).pid)
+    elif what == "sleep":
+        time.sleep(given)
     elif what == "calls":
         for one in given:
             tools.call(sid, one)
@@ -190,6 +192,8 @@ for line in sys.stdin:
               "promptCapabilities": plan.get("takes", {})}, "agentInfo": {"name": "stand-in", "version": plan.get("version", "0")}}})
     elif method == "session/new" and plan.get("new") == "fail":
         send({"id": ident, "error": {"code": -32603, "message": "no session today"}})
+    elif method == "session/new" and plan.get("new") == "hang":
+        pass
     elif method == "session/new":
         sid = f"s{os.getpid()}-{len(sessions)}"
         sessions[sid], cancelled[sid] = params, threading.Event()
@@ -1148,6 +1152,89 @@ class EndTests(ExternalCase):
         self.assertEqual((wake.ended, self.charged), ("not begun", []))
         self.assertIn("no session today", wake.reason)
         self.nothing_grew(wake)
+        self.assertNothingLeft()
+
+    def test_stalled_session_open_is_ended(self):
+        self.plays(new="hang", ada={})
+        with mock.patch.object(conversation, "OPEN_SECONDS", 0.4):
+            wake = self.wake()
+        self.assertEqual((wake.ended, self.charged), ("failed", []))
+        self.assertIn("did not open a session", wake.reason)
+        self.assertNothingLeft()
+
+    def test_stalled_prompt_is_cancelled_and_ended(self):
+        self.plays(ada={"then": "wait"})
+        with mock.patch.object(conversation, "IDLE_SECONDS", 0.4):
+            wake = self.wake()
+        self.assertEqual(wake.ended, "failed")
+        self.assertIn("made no progress", wake.reason)
+        self.assertEqual(len(self.came("received", "session/cancel")), 1)
+        self.assertTrue(self.came("stopped"))
+        self.assertNothingLeft()
+
+    def test_deaf_stalled_prompt_is_killed_with_children(self):
+        self.steps({"spawn": True}, then="deaf")
+        with mock.patch.object(conversation, "IDLE_SECONDS", 0.4), mock.patch.object(conversation, "CANCEL_SECONDS", 0.4):
+            wake = self.wake()
+        self.assertEqual((wake.ended, len(self.came("spawned"))), ("failed", 1))
+        self.assertIn("made no progress", wake.reason)
+        self.assertEqual(len(self.came("received", "session/cancel")), 1)
+        self.assertNothingLeft()
+
+    def test_slow_host_tool_call_pauses_idle_watchdog(self):
+        self.plays(ada={"calls": [[call("/App/probe", "ok", n=1)]]})
+        orig_ask = self.go._ask
+
+        def slow_ask(ctx, *, on_begin, call):
+            orig_call = call.__call__
+
+            def delayed(given):
+                time.sleep(2.2)
+                return orig_call(given)
+
+            with mock.patch.object(type(call), "__call__", lambda _self, given: delayed(given)):
+                return orig_ask(ctx, on_begin=on_begin, call=call)
+
+        self.go._ask = slow_ask
+        with mock.patch.object(conversation, "IDLE_SECONDS", 1.5):
+            wake = self.wake()
+        self.assertEqual((wake.ended, self.log()), ("done", [1]))
+        self.assertNothingLeft()
+
+    def test_permission_wait_pauses_idle_watchdog(self):
+        self.happens_to(T, WITHDRAW, program="execute")
+        self.settled()
+        self.ended.clear()
+        self.steps({"ask": [{"toolCallId": "p1", "title": "run", "kind": "execute"}, [ONCE, NO]]})
+        with mock.patch.object(conversation, "IDLE_SECONDS", 1.5):
+            self.message()
+            asked = self.until(lambda: next((one for one in self.requests() if one["state"] == "waiting"), None))
+            time.sleep(2.0)
+            self.happens_to(T, CHOOSE, request=asked["number"], option=ONCE["optionId"])
+            self.settled()
+        self.assertEqual((self.ended[-1].ended, self.answers()), ("done", [{"outcome": "selected", "optionId": ONCE["optionId"]}]))
+        self.assertNothingLeft()
+
+    def test_silent_in_progress_own_tool_uses_tool_idle_limit(self):
+        self.steps(
+            used("execute", "long build", status="in_progress", id="own1"),
+            {"sleep": 2.2},
+            used("execute", "long build", status="completed", id="own1"),
+        )
+        with mock.patch.object(conversation, "IDLE_SECONDS", 1.5), mock.patch.object(conversation, "TOOL_IDLE_SECONDS", 6.0):
+            wake = self.wake()
+        self.assertEqual(wake.ended, "done")
+        self.assertNothingLeft()
+
+        self.forget()
+        self.steps(
+            used("execute", "stuck build", status="in_progress", id="own2"),
+            then="wait",
+        )
+        with mock.patch.object(conversation, "IDLE_SECONDS", 1.2), mock.patch.object(conversation, "TOOL_IDLE_SECONDS", 1.8):
+            wake = self.wake()
+        self.assertEqual(wake.ended, "failed")
+        self.assertIn("made no progress", wake.reason)
         self.assertNothingLeft()
 
     def nothing_grew(self, wake):
