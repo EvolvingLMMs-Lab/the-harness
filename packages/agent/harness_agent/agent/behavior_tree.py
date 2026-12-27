@@ -43,7 +43,8 @@ _NODE = {
                  'or {"what", "object"} with what "signal received", "signal that arrived", "done in a wake that goes on", "external event <component>/<kind>", '
                  '"strongest signal received", "clock", "time of day" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
                  'the path of the object that contains it, or {"any": [...]} for any of several of these; the direction is "not below" or "not '
-                 'above"; the threshold is a number, from 0 to 100 but for the clock and for the time of day, which is the hours since midnight, from 0 to 24',
+                 f'above"; the threshold is a number, from 0 to {signals.MOST:g} but for the remaining quota, from 0 to {situation.greatest(situation.QUOTA):g}, for the clock '
+                 'and for the time of day, which is the hours since midnight, from 0 to 24',
     "action": 'of a leaf: {"kind": "call", "path", "program", "arguments"}, {"kind": "wake", "before": [{"path", "program", "arguments"}, '
               '...]} or {"kind": "nothing"}',
     "children": "of the others: the nodes it contains, each with its kind, condition, and action or children",

@@ -14,12 +14,12 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import Reply, growth, initial, situation, thresholds
+from harness_agent.agent import Reply, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.thresholds import NOT_ABOVE, NOT_BELOW
-from harness_agent.world import Failed, WorldError
+from harness_agent.world import Failed, WorldError, signals
 from test_world_agent_growth import LAST, NOTHING, TerminalCase
 from test_world_agent_signals import CHATTING, PROBING, TEXT, TREE, WORKING, SignalCase, TextTests
-from test_world_agent_tick import CAUSED, FIRST, happens, judged, leaf
+from test_world_agent_tick import CAUSED, FIRST, happens, judged, leaf, of_most
 from test_world_agent_wake import call, calls_in, cause_in
 from test_world_objects import execute
 
@@ -112,7 +112,7 @@ class ChangeTests(RewriteCase):
         """A node that woke the model for an event three times each with much and with little left of the quota."""
         self.with_a_quota()
         self.others = [self.add(nothing(happens(kind))) for kind in "xy"]
-        node = self.add(self.wakes(judged("external event probe/c", threshold=40)))
+        node = self.add(self.wakes(judged("external event probe/c", threshold=of_most(40))))
         self.on["c"] = [ACT]
         for self.quota in (90, 10) * 3:
             self.assertEqual(self.happened("c"), [node])
@@ -156,8 +156,8 @@ class ChangeTests(RewriteCase):
 
     def test_a_threshold_that_is_given_is_that_number(self):
         node = self.one_among_others()
-        self.asks(self.wrapped(node, condition=judged("external event probe/c", threshold=17)))
-        self.assertEqual(self.threshold(self.parts(node)[1]), 17)
+        self.asks(self.wrapped(node, condition=judged("external event probe/c", threshold=of_most(17))))
+        self.assertEqual(self.threshold(self.parts(node)[1]), of_most(17))
 
     def test_a_node_that_wraps_the_one_that_woke_the_model_leaves_the_wake_to_end(self):
         node = self.one_among_others()
@@ -179,14 +179,38 @@ class ChangeTests(RewriteCase):
         self.refused(change(f"{FIRST}/99", action=NOTHING), "no such node")
         self.refused(add(nothing([happens("a")[0] | {"fixed": True}])))
 
+    def test_the_quota_is_not_among_several_and_a_node_where_it_is_already_stays(self):
+        """It has a range of its own, as the clock and the time of day have."""
+        event = {"what": "external event probe/c", "object": None}
+        for what in ("remaining quota", "clock", "time of day"):
+            with self.subTest(what):
+                several = [{"item": {"any": [event, {"what": what}]}, "direction": NOT_BELOW, "threshold": 5}]
+                self.refused(add(nothing(several)), "among the items for several")
+        node = self.add(nothing(happens("c")))
+        several = [{"item": nodes.any_of([event, {"what": "remaining quota", "object": None}]), "direction": NOT_BELOW, "threshold": of_most(50)}]
+        with self.w._changing():  # as an earlier version let somebody add it
+            self.w._change(self.w.resolve(node), self.content(node) | {"condition": several})
+        self.open()
+        self.w.begin()
+        [read] = [one for one in self.do(TREE, "read") if one["node"] == node]
+        self.assertEqual(read["condition"], several)
+        self.assertEqual(self.happened("c"), [node])
+        self.assertLess(self.threshold(node), of_most(50))
+        selector, other = self.add({"kind": "Selector", "children": [leaf("ok", 1, happens("a"))]}), self.threshold(node)
+        self.do(TREE, "change", node=node, action={"kind": "call"} | ACT)
+        self.do(TREE, "change", node=selector, children=[{"node": self.parts(selector)[0]}, {"node": node}])
+        moved = self.parts(selector)[1]
+        self.assertEqual((without_threshold(self.content(moved)["condition"]), self.threshold(moved), self.action(moved)), (without_threshold(several), other, "call"))
+        self.assertEqual(self.happened("c"), [moved])
+
     def test_a_number_is_a_threshold_that_changes_as_any_other(self):
         self.acted_at_40_and_not_at_60()
         node = self.of_terminal(70, NOTHING)
-        self.asks(change(node, condition=judged("signal that arrived", WORKING, 30)))
-        self.assertEqual(self.threshold(node), 30)
+        self.asks(change(node, condition=judged("signal that arrived", WORKING, of_most(30))))
+        self.assertEqual(self.threshold(node), of_most(30))
         self.assertEqual(self.arrives(40), (node, False))
         now = self.threshold(node)
-        self.assertLess(now, 30)
+        self.assertLess(now, of_most(30))
         self.asks(change(node, action={"kind": "call"} | ACT))
         self.assertEqual(self.threshold(node), now)
         self.do(TREE, "change", node=node, condition=without_threshold(self.content(node)["condition"]))  # nor when it is not said what it is to be
@@ -208,38 +232,38 @@ class EvidenceTests(RewriteCase):
 
     def test_an_added_node_is_not_put_right_by_what_was_before(self):
         self.acted_at_40_and_not_at_60()
-        [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, 30))))
-        self.assertEqual((self.threshold(node), len(self.content(node)["condition"])), (30, 1))
+        [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, of_most(30)))))
+        self.assertEqual((self.threshold(node), len(self.content(node)["condition"])), (of_most(30), 1))
         self.assertEqual(self.arrives(40), (node, False))
 
     def test_an_older_record_that_is_covered_only_later_counts(self):
         acting = self.acted_at_40_and_not_at_60()
-        [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, 50))))
-        self.assertEqual(self.threshold(node), 50)
+        [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, of_most(50)))))
+        self.assertEqual(self.threshold(node), of_most(50))
         self.assertEqual(self.until_moved(node, 60)[-1], 50)
         self.assertEqual(self.arrives(40), (acting, True))
 
     def test_when_what_contains_a_node_changes_it_is_for_something_else_too(self):
         self.acted_at_40_and_not_at_60()
-        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": 10}])]})
+        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": of_most(10)}])]})
         [inner] = self.parts(outer)
         self.asks(change(outer, condition=judged("signal that arrived", WORKING)))
-        self.assertEqual(self.threshold(inner), 10)
+        self.assertEqual(self.threshold(inner), of_most(10))
         self.assertEqual(self.arrives(40), (inner, False))
 
     def test_what_a_node_covers_is_what_the_walk_comes_to_it_for(self):
         """Only the browser is what it is for, and only the signal of the Terminal came."""
         acting = self.acted_at_40_and_not_at_60()
-        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": 10}])]})
+        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": of_most(10)}])]})
         [inner] = self.parts(outer)
         self.acts = {41: ACT}
         for strength in (41, 61):  # after it was added
             self.assertEqual(self.arrives(strength), (acting, True))
-        self.assertEqual((self.threshold(inner), len(self.content(inner)["condition"])), (10, 1))
+        self.assertEqual((self.threshold(inner), len(self.content(inner)["condition"])), (of_most(10), 1))
 
     def test_a_node_in_another_is_still_determined_anew(self):
         self.acts = {40: ACT}
-        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", WORKING), "children": [nothing([CAUSED[0] | {"threshold": 50}])]})
+        outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", WORKING), "children": [nothing([CAUSED[0] | {"threshold": of_most(50)}])]})
         [inner] = self.parts(outer)
         self.assertEqual((self.arrives(40), self.arrives(60)), ((LAST, True), (inner, False)))
         self.assertGreater(self.until_moved(inner, 60)[-1], 40)
@@ -249,7 +273,7 @@ class EvidenceTests(RewriteCase):
         self.acts = {60: ACT}
         self.assertEqual(self.arrives(60), (LAST, True))
         group = self.grew()
-        self.do(TREE, "change", node=f"{group}/2", condition=[CAUSED[0] | {"threshold": 0.05}])  # it is not as one that grew any more
+        self.do(TREE, "change", node=f"{group}/2", condition=[CAUSED[0] | {"threshold": signals.LEAST_RECEIVED / 2}])  # it is not as one that grew any more
         self.assertEqual(self.arrives(60), (group, True))
         now, before = self.threshold(group), self.last()
         for _ in range(2):  # the model does nothing for this
@@ -450,7 +474,7 @@ class ShareTests(SignalCase):
     def test_what_is_left_is_judged_by_the_tree_that_is_then(self):
         rests = nothing(judged("signal that arrived", WORKING))
         self.add(leaf("ok", 1, judged("signal that arrived", CHATTING)) | {"action": {"kind": "call"} | add(rests)})
-        tick = {"events": [{"event": "signal", "value": {"object": {"path": path}, "strength": 50}} for path in (CHATTING, WORKING)]}
+        tick = {"events": [{"event": "signal", "value": {"object": {"path": path}, "strength": of_most(50)}} for path in (CHATTING, WORKING)]}
         before = self.last()
         given, _ = self.woken(lambda: (self.do("/Agent", "tick", **tick), self.settled()))
         first, second = self.ticks(before)

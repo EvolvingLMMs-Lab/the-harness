@@ -30,6 +30,7 @@ from harness_agent.world import (CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, NoS
                                  backends, objects, signals)
 from harness_agent.world.arrivals import Creation
 from harness_agent.world.programs import Own
+from other_strengths import OtherWaysCase
 from test_agent_app import AppCase
 from test_world_events import CANCEL, EventCase, noting, starting
 from test_world_locations import distances_by_definition
@@ -244,24 +245,46 @@ class OnlyInOneFileTests(unittest.TestCase):
                 self.assertFalse({"name", "containers"} & {inner.attr for inner in ast.walk(node.test if not isinstance(node, ast.Compare) else node)
                                                            if isinstance(inner, ast.Attribute)}, ast.unparse(node))
 
-    def test_no_other_file_of_the_world_computes_it(self):
-        numbers = {name for name in vars(signals) if name.isupper() and name != "TYPE_CHECKING"}
-        self.assertGreater(len(numbers), 7)
-        used = set()
-        for file in WORLD.glob("*.py"):
-            if file.name == "signals.py":
+    def test_no_other_file_computes_it(self):
+        """The world has its three operations, and the Agent and all else no more than the two numbers."""
+        used = {True: set(), False: set()}
+        for file in WORLD.parent.rglob("*.py"):
+            if file == WORLD / "signals.py":
                 continue
-            for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "signals":
-                    used.add(node.attr)
-                if isinstance(node, ast.ImportFrom) and node.module == "harness_agent.world.signals":
-                    self.fail(file.name)
-        self.assertEqual(used, {"strengths", "received", "listed"})
+            names, tree = used[file.parent == WORLD], ast.parse(file.read_text(encoding="utf-8"))
+            imports = [(node.module, one) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for one in node.names]
+            names |= {one.name for module, one in imports if module == "harness_agent.world.signals"}
+            self.assertNotIn("harness_agent.world.signals", [one.name for node in ast.walk(tree) if isinstance(node, ast.Import) for one in node.names], file.name)
+            if whole := [one for module, one in imports if module == "harness_agent.world" and one.name == "signals"]:
+                self.assertEqual([one.asname for one in whole], [None], file.name)
+                attributes = [node for node in ast.walk(tree) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "signals"]
+                names |= {node.attr for node in attributes}
+                uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "signals"]
+                self.assertEqual(len(uses), len(attributes), file.name)  # and it is not given to anything as a whole
+        self.assertEqual(used, {True: {"strengths", "received", "listed"}, False: {"MOST", "LEAST_RECEIVED"}})
 
     def test_the_numbers_keep_their_relations(self):
         self.assertGreater(signals.LEAST, 4 * signals.STEP)
         self.assertGreater(2 * signals.LAYER - signals.CROWD * math.log2(1 + 7 / signals.CROWD_SCALE), 2 * signals.DRAW)
         self.assertLess(signals.DRAW, signals.STEP / 2)
+        received = [signals.received(strength / 10, distance) for strength in range(450, 1001) for distance in range(11)]
+        self.assertEqual((min(one for one in received if one > 0), max(received)), (signals.LEAST_RECEIVED, signals.MOST))
+
+
+class ReliedOnTests(unittest.TestCase):
+    """What all others can rely on, of whatever way there is to compute it."""
+
+    def test_the_strengths_there_can_be(self):
+        self.assertTrue(0 < signals.LEAST_RECEIVED <= signals.MOST)
+        places = [[Creation(f"{around} {number}", tuple(map(str, range(around))), None if number % 7 == 0 else NOW + 60.0 * number) for number in range(60)] for around in range(12)]
+        found = {strength for place in places for strength in signals.strengths(place, b"seed", lambda _after, _until: {NOW - 5.0: 40})}
+        self.assertTrue(all(0 < one <= signals.MOST for one in found))
+        strengths = sorted({*found, signals.MOST})
+        for distance in range(60):
+            received = [signals.received(one, distance) for one in strengths]
+            self.assertTrue(all(one == 0 or signals.LEAST_RECEIVED <= one <= signals.MOST for one in received), distance)
+            self.assertEqual(received, sorted(received))  # a stronger one is not received weaker
+            self.assertTrue(all(farther <= one for one, farther in zip(received, (signals.received(one, distance + 1) for one in strengths))), distance)
 
 
 class ReceivedTests(SignalCase):
@@ -897,47 +920,15 @@ class ManyObjectsTests(SignalCase):
         self.assertLess(questions, 300)
 
 
-# Another way to compute the strengths, in place of `signals`: all are the same, and each step takes as much.
-STAND_IN = '''
-import sys, types, unittest
-stand_in = types.ModuleType("harness_agent.world.signals")
-exec("""
-MOST = 30.0
+class ReplaceableTests(OtherWaysCase):
+    """Those of the world; those of the Agent take long, and are in `test_other_strengths_agent`."""
 
-def strengths(creations, seed, others):
-    return [30.0 for _ in creations]
+    OF_THE_WORLD = ("test_world_locations", "test_world_events", "test_world_unfinished", "test_world_app",
+                    *(f"test_world_signals.{case}" for case in ("ReliedOnTests", "NobodyChangesItTests", "ReceivedTests", "ArrivalTests", "ExampleTests", "FileTests",
+                                                               "UpgradeTests")))
 
-def received(strength, distance):
-    return max(0.0, strength - 4 * distance)
-
-def listed(places):
-    found, ahead = [], list(places)
-    while ahead:
-        place = ahead.pop()
-        if place.distance < 8:
-            found += [(obj, received(strength, place.distance)) for strength, obj in place.signals()]
-            ahead += place.places()
-    yield from sorted((one for one in found if one[1] > 0), key=lambda one: -one[1])
-""", stand_in.__dict__)
-import harness_agent
-package = types.ModuleType("harness_agent.world")
-package.__path__ = [str(path) + "/world" for path in harness_agent.__path__]
-sys.modules["harness_agent.world"] = package
-sys.modules[stand_in.__name__] = package.signals = stand_in
-exec(compile(open(package.__path__[0] + "/__init__.py", encoding="utf-8").read(), "world", "exec"), package.__dict__)
-unittest.main(module=None, argv=["x", *sys.argv[1:]])
-'''
-
-
-class ReplaceableTests(unittest.TestCase):
-    def test_all_the_rest_holds_with_another_way_to_compute_it(self):
-        names = ["test_world_locations", "test_world_events", "test_world_unfinished", "test_world_app",
-                 *(f"test_world_signals.{case}" for case in ("NobodyChangesItTests", "ReceivedTests", "ArrivalTests", "ExampleTests", "FileTests",
-                                                            "UpgradeTests"))]
-        done = subprocess.run([sys.executable, "-c", STAND_IN, *names], capture_output=True, text=True, timeout=600,
-                              env=os.environ | {"PYTHONPATH": os.pathsep.join(sys.path)})
-        self.assertEqual(done.returncode, 0, done.stderr[-6000:])
-        self.assertIn("OK", done.stderr)
+    def test_all_the_rest_of_the_world_holds_with_another_way_to_compute_it(self):
+        self.holds_with_another_way(self.OF_THE_WORLD)
 
 
 def as_format_9(folder):

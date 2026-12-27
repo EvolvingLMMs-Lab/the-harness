@@ -19,10 +19,10 @@ from harness.sdk import Preempted
 from harness_agent.agent import Reply, context, initial, memory, situation
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.app import exchanged
-from harness_agent.world import CLOCK_EVENT, Call, Event, Refused, WorldError
+from harness_agent.world import CLOCK_EVENT, Call, Event, Refused, WorldError, signals
 from harness_agent.world.programs import shortened
 from said import words
-from test_world_agent_tick import ADA, FIRST, AgentCase, happens, judged, leaf
+from test_world_agent_tick import ADA, DEEP, FIRST, AgentCase, happens, judged, leaf
 from test_world_objects import everything, execute
 
 BOB = {"platform": "test", "account": "bob"}
@@ -59,7 +59,7 @@ def one_after_another(*calls):
 class WakeCase(AgentCase):
     """The Agent is where nothing of the App is received: a message is one event and not also the signals of what it creates."""
 
-    AT = FAR = "/a/b/c/d/e/f/g/h/i/j/k"
+    AT = FAR = DEEP
 
     def contexts(self):
         return self.content("/Agent")["contexts"]
@@ -346,7 +346,7 @@ class TogetherTests(WakeCase):
         self.assertNotIn("in progress", str(one))
         begun = "- begun at 1000000 seconds since the epoch, 1970-01-1"
         self.assertEqual([entry["text"].splitlines()[0] for entry in two], [
-            "This is a wake of the object Agent, whose path is /Agent, in a world of objects. Its current location is /a/b/c/d/e/f/g/h/i/j/k.",
+            f"This is a wake of the object Agent, whose path is /Agent, in a world of objects. Its current location is {DEEP}.",
             context.PROGRAMS_THERE.splitlines()[0], "What the program `read` of /App/chat/test:bob gives, which contains /App/chat/test:bob/1:",
             "The memory contains 2 records. 0 of them are written here, and the program `find` of /Agent/memory gives the others.",
             "Other wakes of /Agent that are still in progress as this is written:", cause_in(two).splitlines()[0]])
@@ -608,9 +608,10 @@ class LeftTests(WakeCase):
         tick = self.happen("a", "/App/chat")
         self.settled()
         [wake] = self.ended
+        strongest, strength = next((path, strength) for obj, strength in self.w.signals(self.w.location(self.agent)) if not (path := self.w.path(obj)).startswith("/Agent"))
         self.assertEqual(wake.tick.situation, {"items": [
-            {"what": "external event probe/a", "object": "/App/chat", "value": 100.0}, {"what": "clock", "object": None, "value": 1_000_000.0},
-            {"what": "time of day", "object": None, "value": situation.time_of_day(1_000_000.0)}, {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": self.FAR, "value": 35.0}]})
+            {"what": "external event probe/a", "object": "/App/chat", "value": signals.MOST}, {"what": "clock", "object": None, "value": 1_000_000.0},
+            {"what": "time of day", "object": None, "value": situation.time_of_day(1_000_000.0)}, {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": strongest, "value": strength}]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/3/1", "success"), (FIRST + "/3/2", "success")])
         self.assertEqual(([(one["path"], one["program"], "failed" in one) for one in wake.calls], wake.changed),
                          ([("/App/chat", "send", False), ("/App/probe", "fail", True), ("/App/chat", "read", False)],

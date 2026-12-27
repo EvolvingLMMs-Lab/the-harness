@@ -203,8 +203,8 @@ def _item(item: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
         _only(item, {"what", ANY}, "an item for several")
         if not isinstance(item[ANY], list) or not item[ANY]:
             raise ValueError("the items for several are a list of them, one at least")
-        if any(isinstance(each, dict) and (ANY in each or each.get("what") in (situation.CLOCK, situation.TIME_OF_DAY)) for each in item[ANY]):
-            raise ValueError("among the items for several there is neither the clock, nor the time of day, nor another one for several")
+        if any(isinstance(each, dict) and (ANY in each or each.get("what") in (situation.CLOCK, *situation.RANGES)) for each in item[ANY]):
+            raise ValueError("among the items for several there is neither the clock, nor the time of day, nor the remaining quota, nor another one for several")
         return any_of(_item(each, path) for each in item[ANY])
     _only(item, {"what", "object", "in"}, "an item")
     what, field = item.get("what"), "in" if item.get("in") is not None else "object"

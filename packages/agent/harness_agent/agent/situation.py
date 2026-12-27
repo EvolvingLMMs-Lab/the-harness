@@ -26,9 +26,12 @@ RECEIVED = "signal received"  # at the current location of the Agent
 STRONGEST = "strongest signal received"  # at the same place; there is one at most, about the object that emits it
 CLOCK = "clock"  # seconds since the epoch
 TIME_OF_DAY = "time of day"  # hours since midnight, 0 to 24
-QUOTA = "remaining quota"  # 0 to 100
+QUOTA = "remaining quota"  # 0 to 100, whatever the strengths are
 EXTERNAL = EXTERNAL_EVENT + " "  # followed by the component of the App, `/` and the kind, as in "external event chat/message"
 WITHOUT_OBJECT = (CLOCK, TIME_OF_DAY, QUOTA)
+
+# The quantities of the world that have a range of their own, from 0 to this. They are no strengths, and are compared with none.
+RANGES = {TIME_OF_DAY: 24.0, QUOTA: 100.0}
 
 # CHOICE, REPLACEABLE: an event is not measured. It has the value of the strongest signal there can be.
 EVENT = MOST
@@ -40,7 +43,7 @@ def item(what: str, value: float | None, object: str | None = None) -> dict[str,
 
 def greatest(what: str | None) -> float:
     """The end of the range that a value of this is in, which begins at 0. The clock has none."""
-    return 24.0 if what == TIME_OF_DAY else MOST
+    return RANGES.get(what, MOST)
 
 
 def time_of_day(clock: float) -> float:

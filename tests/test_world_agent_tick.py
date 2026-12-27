@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import itertools
 import sys
 import threading
 import unittest
@@ -16,14 +17,14 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness.sdk import SpendingLimit
-from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, initial, nodes, situation, thresholds
+from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, behavior_tree, initial, nodes, situation, thresholds
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, STORAGE, Component, ObjectStore, create_initial_objects,
                                exchanged, having, native, natives, only)
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Event, Failed, Model, NoSuchObject
-from harness_agent.world.signals import MOST
+from harness_agent.world.signals import MOST, received
 from said import words
 from test_agent_app import AppCase
 from test_world_objects import execute
@@ -57,6 +58,15 @@ PROBE = Component("probe", lambda app: {"log": []} | having(
 
 def leaf(program, n, condition=CAUSED):
     return {"kind": "leaf", "condition": condition, "action": {"kind": "call", "path": "/App/probe", "program": program, "arguments": {"n": n}}}
+
+
+def of_most(hundredths):
+    """So many hundredths of the greatest strength there is, whatever that is: how strong a signal is, or a threshold for one or for an event."""
+    return hundredths * MOST / 100
+
+
+# A location that is so many steps away that no signal of the App is received there, however strong it is.
+DEEP = "/a" + "".join(f"/{number}" for number in range(1, next(steps for steps in itertools.count() if received(MOST, steps) == 0) + 1))
 
 
 def judged(what, object=None, threshold=0, direction="not below"):
@@ -319,7 +329,7 @@ class WalkTests(AgentCase):
 
 
 class ConditionTests(AgentCase):
-    FAR = "/a/b/c/d/e/f/g/h/i/j/k"
+    FAR = DEEP
 
     def test_the_signal_of_the_browser_as_it_is_received(self):
         browser = self.w.resolve("/App/browser")
@@ -345,7 +355,7 @@ class ConditionTests(AgentCase):
         self.assertEqual(self.log(), [2])
 
     def test_what_is_on_the_blackboard(self):
-        self.add(leaf("ok", 1, judged("signal received", "/App/browser", 1) + happens("never")))
+        self.add(leaf("ok", 1, judged("signal received", "/App/browser", of_most(1)) + happens("never")))
         self.add(leaf("ok", 2, judged("signal received", "/App/nothing", 0)))
         self.go_to("/App")
         browser, here = self.w.resolve("/App/browser"), {}
@@ -385,8 +395,8 @@ class ConditionTests(AgentCase):
         self.assertEqual(self.blackboard(), before)
 
     def test_a_value_is_compared_with_the_number_that_was_given(self):
-        for what in (None, "remaining quota", "clock"):
-            self.assertEqual([thresholds.holds(thresholds.initial(what, direction, 0.0, 5), what, direction, value)
+        for what, one in ((None, of_most(1)), ("remaining quota", 1), ("clock", 1)):
+            self.assertEqual([thresholds.holds(thresholds.initial(what, direction, 0.0, 5 * one), what, direction, value * one)
                               for direction in thresholds.DIRECTIONS for value in (4, 5, 6)], [False, True, True, True, True, False])
 
 
@@ -512,7 +522,7 @@ class EventTests(AgentCase):
 
 
 class StepTests(AgentCase):
-    FAR = "/a/b/c/d/e/f/g/h/i/j/k"
+    FAR = DEEP
 
     def test_all_that_arrives_by_a_step_is_for_one_of_its_ticks(self):
         before, steps, counts = self.last(), self.FAR.strip("/").split("/"), []
@@ -545,7 +555,7 @@ class NewWorldTests(AgentCase):
 
 class ExampleTests(AgentCase):
     def test_the_signal_of_the_browser_has_the_agent_move_towards_it(self):
-        self.add({"kind": "leaf", "condition": judged("signal that arrived", "/App/browser", 1),
+        self.add({"kind": "leaf", "condition": judged("signal that arrived", "/App/browser", of_most(1)),
                   "action": {"kind": "call", "path": "/Agent", "program": "move", "arguments": {"step": "browser"}}})
         browser = self.w.resolve("/App/browser")
         self.do("/Agent", "move", step="App")
@@ -598,6 +608,11 @@ class AddTests(AgentCase):
             with self.subTest(str(given)), self.assertRaises(Failed):
                 self.do("/Agent/behavior_tree", "add", **given)
         self.assertEqual(self.disk(), still)
+
+    def test_the_model_is_told_from_where_to_where_a_threshold_goes(self):
+        told = str(behavior_tree._NODE["condition"])
+        self.assertIn(f"from 0 to {MOST:g} but for the remaining quota, from 0 to 100, for the clock and for the time of day", told)
+        self.assertIn("from 0 to 24", told)
 
     def test_a_threshold_that_is_not_given_is_easy_to_hold(self):
         path = self.add(leaf("ok", 1, [{"item": {"what": "remaining quota"}, "direction": direction} for direction in thresholds.DIRECTIONS]))

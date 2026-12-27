@@ -3,6 +3,7 @@ wake; and the node that writes the record there was at the beginning. A stand-in
 
 from __future__ import annotations
 
+import itertools
 import re
 import sys
 import threading
@@ -25,7 +26,7 @@ from harness_agent.app.terminal import TERMINAL
 from harness_agent.world import EXTERNAL_EVENT, SIGNAL, signals
 from test_world_agent_context import programs_in, records_in
 from test_world_agent_growth import LAST, NOTHING, GrowthCase, grown_earlier
-from test_world_agent_tick import ADA, CAUSED, FIRST, PROBE, happens, judged, leaf
+from test_world_agent_tick import ADA, CAUSED, DEEP, FIRST, PROBE, happens, judged, leaf, of_most
 from test_world_agent_wake import BOB, call, calls_in, cause_in, one_after_another
 
 ARRIVED = situation.ARRIVED
@@ -67,6 +68,14 @@ class SignalCase(GrowthCase):
         self.acts = {}  # what the model does, by the object that came
         super().setUp()
         self.answers()
+
+    def each_with_another_strength(self):
+        """Another world, in which of the objects there are at the beginning the one that is created first is the strongest and each after it a little weaker, and all of
+        them are from 80 to 90 hundredths of the greatest there can be."""
+        self.doCleanups()
+        order = itertools.count()
+        with mock.patch.object(signals, "strengths", lambda creations, _seed, _others: [of_most(90 - min(next(order) / 10, 10)) for _ in creations]):
+            self.setUp()
 
     def answers(self):
         def answer(given, _stopped):
@@ -117,9 +126,10 @@ class PassingTests(SignalCase):
 
     def test_the_node_of_the_browser_is_triggered_each_time_though_its_signal_is_not_the_strongest(self):
         """The two examples of a signal that waits for the Agent on its way, and of a threshold that gets lower by it."""
+        self.each_with_another_strength()
         near, far = (self.w.received(self.w.resolve(BROWSING), self.w.resolve(path)) for path in ("/App", "/"))
         self.assertLess(near, max(strength for _, strength in self.w.signals(self.w.resolve("/App"))))
-        node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSING, near - 1), "action": NOTHING})
+        node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSING, near), "action": NOTHING})
         seen = [self.threshold(node)]
         self.assertGreater(seen[0], far)
 
@@ -186,7 +196,7 @@ class LinkTests(SignalCase):
     """What an object names by a path in its own content comes with that object."""
 
     COMPONENTS = (CHAT, BROWSER, TERMINAL, PROBE, MAKER, TASKS)
-    AT, FAR = "/App", "/a/b/c/d/e/f/g/h/i/j/k"
+    AT, FAR = "/App", DEEP
     HERS = f"{CHATTING}/test:ada"
 
     def says(self, about, text="look"):
@@ -209,8 +219,10 @@ class LinkTests(SignalCase):
         self.add(leaf("ok", 1, happens("a")) | {"action": {"kind": "call"} | call(CHATTING, "send", participant=ADA, content={"text": "look", "about": PROBING})})
         counts = []
         for _ in range(10):
-            self.happen("a")
-            self.settled()
+            # So strong that the node for this is still triggered by the last: it wakes the model for nothing each time.
+            with mock.patch.object(signals, "received", lambda whole, distance: of_most(max(0, 100 - 10 * distance))):
+                self.happen("a")
+                self.settled()
             counts.append(len(self.do(TREE, "read")))
         self.assertEqual(len(self.names(self.HERS)), 10)
         self.assertEqual(counts, counts[:1] * 10)
@@ -293,7 +305,7 @@ class ShareTests(SignalCase):
         self.add({"kind": "leaf", "condition": judged(ARRIVED, CHATTING), "action": NOTHING})
         before = self.last()
         value = {"component": "probe", "kind": "late", "object": None, "participant": ADA, "more": "all of it"}
-        events = [*({"event": SIGNAL, "value": {"object": {"path": path}, "strength": 50}} for path in (PROBING, CHATTING)), {"event": EXTERNAL_EVENT, "value": value}]
+        events = [*({"event": SIGNAL, "value": {"object": {"path": path}, "strength": of_most(50)}} for path in (PROBING, CHATTING)), {"event": EXTERNAL_EVENT, "value": value}]
         given, _ = self.woken(lambda: (self.do("/Agent", "tick", events=events), self.settled()))
         [late] = [one for one in given if "probe/late" in cause_in(one)]
         self.assertIn('"more": "all of it"', cause_in(late))
@@ -336,6 +348,7 @@ class ShareTests(SignalCase):
         self.settled()
 
     def test_a_node_that_got_easier_by_a_part_of_what_came_does_not_wake_the_model_for_the_rest_too(self):
+        self.each_with_another_strength()
         release = threading.Event()
         self.addCleanup(release.set)
         weak, strong = sorted((CHATTING, WORKING), key=lambda path: self.w.strength(self.w.resolve(path)))
@@ -477,7 +490,7 @@ class GroupTests(SignalCase):
         harder = self.of(group)[BROWSING]
         with self.w._changing():
             own = self.content(harder)
-            self.w._change(self.w.resolve(harder), own | {"condition": [own["condition"][0] | {"threshold": 110}]})
+            self.w._change(self.w.resolve(harder), own | {"condition": [own["condition"][0] | {"threshold": of_most(110)}]})
         given, ticks = self.woken(self.arrive, *self.THREE)
         [mine] = [tick for tick in ticks if self.triggered(tick) == [group]]
         [woken] = [one for one in given if BROWSING not in caused(one)]
@@ -596,7 +609,7 @@ class RegroupedTests(SignalCase):
     def stop(self, group):
         with self.w._changing():
             own = self.content(f"{group}/2")
-            self.w._change(self.w.resolve(f"{group}/2"), own | {"condition": [own["condition"][0] | {"threshold": 110}]})
+            self.w._change(self.w.resolve(f"{group}/2"), own | {"condition": [own["condition"][0] | {"threshold": of_most(110)}]})
 
     def test_one_for_the_same_is_determined_anew(self):
         group = self.begun(*self.BOTH)
@@ -656,11 +669,12 @@ class RegroupedTests(SignalCase):
         self.assertEqual((self.ended[-1].node, self.ended[-1].grown), (LAST, [group]))
         self.assertEqual([self.content(path) for path in (added, f"{added}/1", f"{added}/2")], before)
 
+    @mock.patch(f"{__name__}.NEAR", lambda whole, distance: 0.9 * whole if distance < 2 else 0.0)  # so that none is as strong as the greatest there can be
     def test_what_was_rewritten_stays_as_it_is(self):
         self.arrive(CHATTING)
         [group] = self.ended[-1].grown
         [judgment] = self.content(f"{group}/2")["condition"]
-        self.do(TREE, "change", node=f"{group}/2", condition=[judgment | {"threshold": 100}])
+        self.do(TREE, "change", node=f"{group}/2", condition=[judgment | {"threshold": signals.MOST}])
         before = self.content(f"{group}/2"), self.content(TREE).get("rewrites")
         self.arrive(CHATTING)
         self.assertEqual(self.ended[-1].node, LAST)
@@ -793,7 +807,7 @@ class TextTests(SignalCase):
     def test_when_it_does_not_hold_the_model_is_woken_without_it(self):
         own = self.content(self.WRITER)
         with self.w._changing():
-            self.w._change(self.w.resolve(self.WRITER), own | {"condition": [own["condition"][0] | {"threshold": 110}]})
+            self.w._change(self.w.resolve(self.WRITER), own | {"condition": [own["condition"][0] | {"threshold": of_most(110)}]})
         [given], _ = self.woken(self.arrive, CHATTING)
         self.assertNotIn(TEXT, str(given))
 
@@ -904,7 +918,7 @@ class EarlierTests(SignalCase):
         self.acts = {}
         with self.w._changing():  # so that nothing handles the conversation any more
             own = self.content(self.acting)
-            self.w._change(self.w.resolve(self.acting), own | {"condition": [own["condition"][0] | {"threshold": 110}]})
+            self.w._change(self.w.resolve(self.acting), own | {"condition": [own["condition"][0] | {"threshold": of_most(110)}]})
         self.arrive(CHATTING, BROWSING)
         by = {self.items(path)[0]["object"]: self.action(path) for path in self.ended[-1].grown}
         self.assertEqual(by, {CHATTING: "wake", BROWSING: "nothing"})
