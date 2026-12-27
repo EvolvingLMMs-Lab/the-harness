@@ -54,7 +54,7 @@ import time
 
 from harness.sdk import Problem
 from harness.sdk import atomic_write, data
-from harness_agent.identity import cards
+from harness_agent.identity import cards, look
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError, read, save
 
@@ -141,12 +141,18 @@ def collect(identity) -> dict[str, bytes]:
         text = text.replace(place, "~")
     files = {"IDENTITY.md": state.identity_md(identity.name).encode("utf-8")} | ({"SOUL.md": f"{text}\n".encode("utf-8")} if text else {})
     if (identity.directory / "avatar.png").is_file():
-        files["avatar.png"] = (identity.directory / "avatar.png").read_bytes()
+        files["avatar.png"] = _picture(identity)
     for secret in _secrets(identity):
         for relative, raw in files.items():
             if secret.encode("utf-8") in raw:
                 raise ValueError(f"{relative} holds a credential of this computer: take it out before sharing")
     return files
+
+
+def _picture(identity) -> bytes:
+    """Its avatar, whose recipe has what the Agent wears now: with that the world of whoever adopts it begins."""
+    raw, worn = (identity.directory / "avatar.png").read_bytes(), identity.accessories()
+    return raw if worn is None else look.wearing(raw, worn)
 
 
 def preview_of(name, files) -> dict:
@@ -195,7 +201,7 @@ def share_card(identity, path, *, confirm=None) -> dict:
                "other_files": ["avatar.png"] if str(path).lower().endswith(".png") else [], "left_out": LEFT_OUT}
     if confirm is None or not confirm(preview):
         return {**preview, "needs_consent": True}
-    written = cards.write(path, name=identity.name, soul_text=text, avatar=identity.directory / "avatar.png")
+    written = cards.write(path, name=identity.name, soul_text=text, avatar=files.get("avatar.png"))
     return {**preview, "sent": str(Path(written).resolve())}
 
 

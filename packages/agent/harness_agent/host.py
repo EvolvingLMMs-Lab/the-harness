@@ -169,10 +169,30 @@ def _decode_avatar_png(raw_b64) -> bytes | None:
     return blob
 
 
+def _dress(server, target: Identity, change) -> bool:
+    """The person at the frontend has the agent wear something else. Whether that waits until its world goes on."""
+    from harness_agent.agent.accessories import fields
+    from harness_agent.app.installing import ACCESSORIES, APP
+    from harness_agent.runtime.world_outside import Held
+
+    try:
+        content = {"take_off": [str(name) for name in change.get("take_off", [])],
+                   "wear": [{"name": str(one.get("name") or one["decor"]), "content": fields(one["decor"], one.get("colors"))} for one in change.get("wear", [])]}
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise Problem(f"no such accessories: {error}", "give {take_off: [name], wear: [{name, decor, colors}]}", code="invalid_avatar") from None
+    if not content["take_off"] and not content["wear"]:
+        return False
+    occurred = _event(server, _service(server).life(target.id), APP)(ACCESSORIES, content=content)
+    if not occurred.entered and not isinstance(occurred, Held):
+        raise Problem(occurred.reason, "the-harness agent about says what the agent does now", code="not_entered")
+    return not occurred.entered
+
+
 def avatar(server, body):
     """GET {identity}: serve `agents/<id>/avatar.png` as image/png (404 when none).
-    POST {identity, avatar_preset?, avatar_png_b64?, avatar_source?, iris_skin?, iris_mounts?,
-    mount_asset?, unmount_asset_id?, clear_mounts?, clear?}: update preset, PNG, or verified M3 iris state."""
+    POST {identity, avatar_preset?, avatar_png_b64?, avatar_source?, iris_skin?, clear?, accessories?}: update preset, PNG, or
+    verified M3 iris skin. `accessories`, {take_off: [name], wear: [{name, decor, colors?}]}, is what the person has the agent
+    wear instead. That is changed in its world, as an event; if the world is stopped it `waits` until that goes on."""
     from http import HTTPStatus
     import json as _json
 
@@ -182,16 +202,15 @@ def avatar(server, body):
         "clear",
         "avatar_source",
         "iris_skin",
-        "iris_mounts",
-        "mount_asset",
-        "unmount_asset_id",
-        "clear_mounts",
+        "accessories",
     )
     is_write = any(k in body for k in write_keys)
     target = _identity(body, allow_retired=not is_write)
     if is_write:
         raw_src = body.get("avatar_source")
         avatar_src = str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None
+        # Before the picture is another: a world that begins only now begins with what the last one was drawn with.
+        waits = _dress(server, target, body["accessories"]) if body.get("accessories") else False
         try:
             if body.get("clear"):
                 target.clear_avatar()
@@ -205,10 +224,7 @@ def avatar(server, body):
                 blob = _decode_avatar_png(body.get("avatar_png_b64"))
                 if blob is not None:
                     target.save_avatar_png(blob, avatar_source=avatar_src)
-            has_iris_mutation = any(
-                k in body
-                for k in ("iris_skin", "iris_mounts", "mount_asset", "unmount_asset_id", "clear_mounts")
-            ) or (
+            has_iris_mutation = "iris_skin" in body or (
                 avatar_src is not None
                 and not body.get("avatar_png_b64")
                 and not body.get("avatar_preset")
@@ -217,20 +233,16 @@ def avatar(server, body):
                 target.update_iris_avatar(
                     avatar_source=avatar_src,
                     iris_skin=body.get("iris_skin"),
-                    iris_mounts=body.get("iris_mounts"),
-                    mount_asset_item=body.get("mount_asset"),
-                    unmount_asset_id=body.get("unmount_asset_id"),
-                    clear_mounts=bool(body.get("clear_mounts")),
                 )
         except Problem:
             raise
         except (state.IdentityError, ValueError, TypeError, KeyError, OSError) as err:
             raise Problem(
                 str(err),
-                "provide a valid avatar_source ('generated'|'uploaded'|'preset') and verified M3 iris skin/mounts",
+                "provide a valid avatar_source ('generated'|'uploaded'|'preset') and verified M3 iris skin",
                 code="invalid_avatar",
             ) from None
-        return {"identity": target.id, **target.avatar_info()}
+        return {"identity": target.id, "waits": waits, **target.avatar_info()}
 
     avatar_path = target.directory / "avatar.png"
     if not avatar_path.is_file() or avatar_path.is_symlink():
@@ -326,7 +338,7 @@ def identity_change(server, body):
     if owner_name := str(body.get("owner_name") or "").strip():
         presets_mod.save_owner_profile(owner_name)
     look = {"avatar_preset": str(body.get("avatar_preset") or "").strip() or None, "avatar_bytes": _decode_avatar_png(body.get("avatar_png_b64")),
-            "avatar_source": str(body.get("avatar_source") or "").strip() or None, "iris_mounts": body.get("iris_mounts")}
+            "avatar_source": str(body.get("avatar_source") or "").strip() or None}
 
     def created(id, display):
         try:
@@ -335,7 +347,7 @@ def identity_change(server, body):
         except state.IdentityError:
             raise
         except (ValueError, TypeError, KeyError, OSError) as err:
-            raise Problem(str(err), "check avatar_source and iris_mounts", code="invalid_avatar") from None
+            raise Problem(str(err), "check avatar_source", code="invalid_avatar") from None
 
     if action == "new":
         target = created(name, body.get("name"))
@@ -393,15 +405,13 @@ def identity_change(server, body):
     return Agent.list()
 
 
-def _look(target: Identity, *, clear: bool, avatar_preset, avatar_bytes, avatar_source, iris_mounts) -> None:
+def _look(target: Identity, *, clear: bool, avatar_preset, avatar_bytes, avatar_source) -> None:
     if avatar_preset:
         target.set_avatar_preset(avatar_preset, clear_custom=avatar_bytes is None and clear, avatar_source=avatar_source if avatar_bytes is None else None)
     if avatar_bytes is not None:
         target.save_avatar_png(avatar_bytes, avatar_source=avatar_source)
-        if iris_mounts is not None:
-            target.update_iris_avatar(iris_mounts=iris_mounts)
-    elif avatar_source is not None or iris_mounts is not None:
-        target.update_iris_avatar(avatar_source=avatar_source, iris_mounts=iris_mounts)
+    elif avatar_source is not None:
+        target.update_iris_avatar(avatar_source=avatar_source)
 
 
 def _change_quota(identity, body) -> dict:
@@ -739,6 +749,7 @@ def _pulse(server, found) -> dict:
         "moments": _stamp(_moments_store(server).store_path),
         "out_of_quota": sorted(life.identity.id for life in lives if not life.world_model.remaining().left),
         "consent": {life.identity.id: life.consent.stamp() for life in lives},
+        "accessories": _stamp(*(life.identity.directory / state.ACCESSORIES for life in lives)),
     }
     token = hashlib.sha256(json.dumps(now, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"token": token, **now}
@@ -749,7 +760,8 @@ def pulse(server, body):
     answer waits until something differs from `seen` (the `token` of the last answer), at most
     PULSE_HOLD_SEC, and names each part with its own stamp, so a frontend reads again only the
     parts whose stamp moved: `chats` per identity, `life` of this identity, `commons`, `moments`, whose model is `out_of_quota`,
-    and `consent` per identity: [the stamp of what `consent` gives, how many requests nobody has answered]."""
+    `consent` per identity: [the stamp of what `consent` gives, how many requests nobody has answered], and `accessories`, what the agents wear,
+    which is in `identities`."""
     found = _life(server, body)
     seen = str(_one(body.get("seen")) or "")
     deadline = time.monotonic() + PULSE_HOLD_SEC

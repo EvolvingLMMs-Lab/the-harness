@@ -744,6 +744,7 @@ function avatarFields(current) {
         avatar_source: current.avatar_source,
         iris_skin: current.iris_skin,
         iris_mounts: current.iris_mounts,
+        accessories: current.accessories,
         has_avatar: !!current.has_avatar,
         avatar_mtime: current.avatar_mtime || 0,
     }
@@ -944,6 +945,7 @@ async function follow() {
         }
         if (before.token === now.token) continue
         app.shell?.changed(now, before)
+        if (now.accessories !== before.accessories) { await app.reloadIdentities(); app.refreshShell?.() }
         if (now.chats[id] !== before.chats[id] || differs(now.life, before.life)
             || (app.view === 'commons' && now.commons !== before.commons)) {
             await tick()

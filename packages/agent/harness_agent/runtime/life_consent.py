@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from harness_agent.agent.accessories import WEAR
 from harness_agent.agent.initial import CREATE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
 from harness_agent.app.connected import RULES
@@ -159,14 +160,14 @@ class LifeConsent:
 
     def renew(self) -> None:
         """A world that began with an earlier version gets what one has now, once: the App and every component change their own content for an external event that no
-        participant brings about. The Terminal is the last, and of that event alone the Agent is told if it lacks a program, which it then gives itself.
+        participant brings about. The Terminal is the last, and of that event alone the Agent is told if it lacks a program, which it then gives itself, with what it wore before there were objects for that.
         It is called before the Agent goes on with anything, so there is no time in which it can call what is no longer allowed. If one of the events
         does not enter, the world does not go on."""
         life = self._life
         world = life.world
         lacking = [] if not lacks(world.content(world.resolve(f"/{APP}")), None) else [APP]
         lacking += [component.name for component in COMPONENTS if lacks(world.content(world.resolve(f"/{APP}/{component.name}")), component)]
-        told = CREATE not in world.content(world.resolve(f"/{AGENT}"))["programs"]
+        told = not {CREATE, WEAR} <= set(world.content(world.resolve(f"/{AGENT}"))["programs"])
         if told and TERMINAL not in lacking:
             lacking.append(TERMINAL)  # the process ended before the Agent had been told
         self.renewing = True

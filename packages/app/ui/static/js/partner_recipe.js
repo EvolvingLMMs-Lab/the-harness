@@ -36,6 +36,38 @@ export function switchFace(face, model, manual) {
     return { ...initialFace(model, face.seed), birthSeed: face.birthSeed }
 }
 
+// What a partner wears are objects in its world, each with the `decor` and the `colors` it is drawn
+// by (harness_agent.agent.accessories); the list is null until its world has said it. A recipe has only what
+// was worn when it was drawn.
+export function wearing(face, accessories) {
+    if (!Array.isArray(accessories)) return face
+    const colors = Object.fromEntries(Object.entries(face.colors).filter(([key]) => !key.startsWith('decor.')))
+    const bare = { ...face, decor: [], colors }
+    const known = new Set(Face.options(bare, 'decor').map(option => option.id))
+    const worn = accessories.filter(one => known.has(one.decor))
+    for (const one of worn) for (const [part, color] of Object.entries(one.colors || {})) colors['decor.' + part] = color
+    return { ...bare, decor: [...new Set(worn.map(one => one.decor))] }
+}
+
+const partsOf = { sun: ['sun', 'sunCore'] }
+export const wornBy = face => face.decor.map(decor => {
+    const colors = (partsOf[decor] || [decor]).filter(part => face.colors['decor.' + part]).map(part => [part, face.colors['decor.' + part]])
+    return { name: decor, decor, ...(colors.length ? { colors: Object.fromEntries(colors) } : {}) }
+})
+
+// What was changed of `accessories` from the face `was` to `face`: the names to take off, and what to wear.
+// One of another color takes the place of the one before. What the look cannot show stays on.
+export function dressing(was, face, accessories) {
+    const before = (Array.isArray(accessories) ? accessories : wornBy(was)).filter(one => was.decor.includes(one.decor))
+    const now = wornBy(face)
+    const looks = one => JSON.stringify([one.decor, Object.entries(one.colors || {}).sort()])
+    const has = (list, one) => list.some(other => looks(other) === looks(one))
+    return {
+        take_off: before.filter(one => !has(now, one)).map(one => one.name),
+        wear: now.filter(one => !has(before, one)).map(one => ({ ...one, name: before.find(other => other.decor === one.decor)?.name || one.name })),
+    }
+}
+
 // The host stores PNGs verbatim. An ancillary private PNG chunk carries only
 // the drawing recipe. Older clients and uploaded pictures remain ordinary PNGs.
 // The last uppercase letter marks it unsafe to copy after image transformations.

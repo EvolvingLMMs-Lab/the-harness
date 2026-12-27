@@ -10,7 +10,11 @@ CHOICE, REPLACEABLE: at first the Agent may call all three. Participants whose c
 
 External events for the App itself (`APP` as the component): `INSTALL`, `DISCONNECT` and `REMOVE`, of a participant whose consent counts here; what is for the consent; and `ADOPTED`, which no participant
 can bring about: something that was connected before there were objects for that has one now, once, with what was decided on it then, and what was said by way of it goes on there; and `SAME`, which neither can:
-what was installed turned out to be the account of a connection that was disconnected, so it is that one again, and there is no other. It sends out `REMOVE`."""
+what was installed turned out to be the account of a connection that was disconnected, so it is that one again, and there is no other. It sends out `REMOVE`.
+
+And `ACCESSORIES`, of a participant whose consent counts here: the Agent wears something else (`harness_agent.agent.accessories`). The content is `{"take_off": [name, ...], "wear": [{"name", "content"}, ...]}`.
+The App calls the programs of the Agent for that, in this order, so that one can be worn in place of another of that name. One that the Agent has taken off itself meanwhile is not taken off again, and one whose
+name it has given to something else gets a number."""
 
 from __future__ import annotations
 
@@ -20,7 +24,7 @@ from typing import Any
 from harness_agent.app import admission, connected
 from harness_agent.app.admission import ASK_FIRST, GROUPS, PEOPLE
 from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, takes
-from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, RENEWED, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, permitting,
+from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, RENEWED, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, only_these, permitting,
                                        receive_consent, renew, requested, requesting_any)
 from harness_agent.app.connected import CONNECT, CONNECTED, CONNECTING, DISCONNECT, DISCONNECTED, NOT_CONNECTED
 from harness_agent.app.exchange import exchanged, is_participant, participant_name
@@ -31,6 +35,7 @@ INSTALL = "install"
 REMOVE = "remove"
 ADOPTED = "adopted"
 SAME = "same"
+ACCESSORIES = "accessories"
 OPEN = (INSTALL, DISCONNECT, REMOVE)
 SHOWCASE = "showcase"
 INSTALLS = "installs"  # the program of the showcase that says what a work installs
@@ -87,6 +92,9 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
             path = me.given_path(value["object"]) if value["object"] is not None else None
             _disconnected(me, path) if kind == DISCONNECT else _removed(me, path)
         return {"kind": kind, "object": path if kind != REMOVE else None} | ({"name": path.rpartition("/")[2]} if kind == REMOVE else {})
+    if kind == ACCESSORIES:
+        counts(me, me.content(), by)
+        return _worn(me, given)
     if by is not None:
         raise ValueError(f"no participant brings about what is {kind!r}")
     if kind == ADOPTED:
@@ -103,6 +111,22 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     if kind in ("sent", "not sent"):  # what became of having something removed outside
         return None
     raise ValueError(f"nothing of the kind {kind!r} happens to the App")
+
+
+def _worn(me: Any, given: dict[str, Any]) -> dict[str, Any] | None:
+    """Have the Agent take accessories off and wear others. None if there is nothing to do."""
+    only_these(given, "take_off", "wear")
+    there = set(me.components(AGENT))
+    taken = [name for name in given.get("take_off", []) if name in there]
+    for name in taken:
+        me.call(AGENT, "take_off", {"name": name})
+        there.remove(name)
+    worn = []
+    for one in given.get("wear", []):
+        name = _unused(there, one["name"])
+        there.add(name)
+        worn.append(me.call(AGENT, "wear", {"name": name, "content": one["content"]}))
+    return {"kind": ACCESSORIES, "object": None, "taken_off": taken, "worn": worn} if taken or worn else None
 
 
 # Installing.
@@ -123,7 +147,11 @@ def _is_connection(me: Any, name: str) -> bool:
 
 def _free(me: Any, what: str) -> str:
     """The name of a new object for what is installed: none here has it."""
-    names, number = set(me.components()), 2
+    return _unused(set(me.components()), what)
+
+
+def _unused(names: set[str], what: str) -> str:
+    number = 2
     if what not in names:
         return what
     while f"{what}-{number}" in names:
@@ -289,4 +317,4 @@ def natives() -> dict[str, Native]:
             f"{APP}.{REMOVE}": _remove, f"{APP}.{PERMIT}": permitting(Permissions(OPEN)), f"{APP}.{REQUEST}": requesting_any(_check, _asker), f"{APP}.{CONSENT}": answer}
 
 
-__all__ = ["ADOPTED", "APP", "CONNECTED", "INSTALL", "OPEN", "REMOVE", "SAME", "content", "natives"]
+__all__ = ["ACCESSORIES", "ADOPTED", "APP", "CONNECTED", "INSTALL", "OPEN", "REMOVE", "SAME", "content", "natives"]

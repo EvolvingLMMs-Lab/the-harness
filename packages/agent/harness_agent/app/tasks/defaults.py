@@ -28,6 +28,11 @@ _READ_ONE = """
 def run(me, arguments):
     return {name: value for name, value in me.content().items() if name not in ("programs", "parameters", "permissions", "location", "waits")}
 """
+# What is attached to a task and has no programs gets these: whoever is given it can read it and remove it, and so can wear it (`harness_agent.agent.accessories`).
+ATTACHED = {"read": _READ_ONE, "remove": """
+def run(me, arguments):
+    me.remove()
+"""}
 _CREATE = f"""
 def run(me, arguments):
     content = arguments.get("content") or {{}}

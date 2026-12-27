@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
+from harness_agent.agent.accessories import OWN_PARTS, WEAR, shown
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, renewed
 from harness_agent.agent.executions import Calling
 from harness_agent.agent.nodes import TICK, WAKE
@@ -207,7 +208,7 @@ class _LifeWorldMixin:
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
-        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched())
+        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched(), worn=self.identity.worn_at_first)
         world = self.world = open_world(self.identity, clock=self.clock, workspace=self._world_workspace, **storages, send=outside.send, go_on=self._world_goes_on,
                                         model=self.world_model)
         for component in COMPONENTS:
@@ -217,8 +218,8 @@ class _LifeWorldMixin:
         self._world_taken_up = False
 
     def _beginning(self) -> dict[str, Any]:
-        """What the Agent of this world begins with: the text that the identity has for that, and what it had in its memory before it had this one."""
-        return beginning(self.identity.beginning(), earlier_files.records(self.identity.directory, self._world_warning))
+        """What the Agent of this world begins with: the text that the identity has for that, what it had in its memory before it had this one, and what it wears."""
+        return beginning(self.identity.beginning(), earlier_files.records(self.identity.directory, self._world_warning), self.identity.worn_at_first())
 
     def _drop_world(self) -> None:
         self._world_stopped = NOT_OPEN
@@ -499,6 +500,7 @@ class _LifeWorldMixin:
         self.feeds.world_changed()
         self.world_terminal.world_changed()
         self.consent.world_changed()
+        self._copy_accessories()
         try:
             self.world_tasks.world_changed()
         except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change
@@ -512,6 +514,22 @@ class _LifeWorldMixin:
         if due != self._world_due:
             self._world_due = due
             self._rearm_loop()
+
+    def _copy_accessories(self) -> None:
+        """What the Agent wears is known also when its world is not open, for the pictures of it: this is written only here, from the world."""
+        try:
+            with self._world_lock:
+                if self.world is None:
+                    return
+                with self.world.reading():
+                    agent = self.world.resolve(f"/{AGENT}")
+                    there = dict(self.world.components(agent))
+                    if not there or WEAR not in self.world.content(agent)["programs"]:  # it has not begun, or is of an earlier version yet
+                        return
+                    worn = [{"name": name} | shown(self.world.content(obj)) for name, obj in there.items() if name not in OWN_PARTS]
+            self.identity.copy_accessories(worn)
+        except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change
+            traceback.print_exc()
 
     def _next_world_due(self, now: float) -> float | None:
         """The time at which the world is to be looked at. One that is past already is still to be."""

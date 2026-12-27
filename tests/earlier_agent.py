@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from unittest import mock
 
 from harness_agent.app import AGENT, AGENT_STORAGE, NOBODY, STORAGE, InitialAgent, ObjectStore, create_initial_objects, having, native, natives
-from harness_agent.agent import initial
+from harness_agent.agent import accessories, executions, initial
 from harness_agent.app import ANYONE, admission, initial_state, installing, terminal
 from harness_agent.app.consent import CONSENT, CONSENTING, PERMIT, REQUEST
 from harness_agent.world import EXTERNAL_EVENT, open_world
@@ -28,7 +28,8 @@ def run(me, arguments):
 
 @contextmanager
 def before_consent():
-    """What is created meanwhile, a world or a workspace, is as before that, and an Agent lacks the program that creates objects."""
+    """What is created meanwhile, a world or a workspace, is as before that, and an Agent lacks the program that creates objects and those for
+    accessories, and has none."""
     content, workspace = initial_state._content, terminal._workspace
 
     def open_to_all(content):
@@ -39,8 +40,11 @@ def before_consent():
               start=(EARLIER_START, NOBODY), receive=(installing.EARLIER_RECEIVE, NOBODY))),
           mock.patch.object(initial_state, "_content", lambda *given: open_to_all(content(*given))),
           mock.patch.object(terminal, "_workspace", lambda *given: open_to_all(workspace(*given))),
+          mock.patch.object(initial, "VERSION", 2), mock.patch.object(accessories, "create", lambda *_: None),
+          mock.patch.object(executions.AgentExecutions, "_bring", lambda *_: None),
           mock.patch.dict(initial._PROGRAMS)):
-        del initial._PROGRAMS[initial.CREATE]
+        for name in (initial.CREATE, *accessories.PROGRAMS):
+            del initial._PROGRAMS[name]
         yield
 
 

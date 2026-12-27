@@ -472,6 +472,7 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
             agent_host.avatar(None, {"identity": "neon", "iris_skin": bad_skin})
         self.assertEqual(ctx_skin.exception.code, "invalid_avatar")
 
+        # A shape of another owner is worn like anything else, and is not in the picture.
         other_seed, _ = generate_keypair()
         foreign_asset = mint_asset(
             other_seed,
@@ -492,17 +493,8 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
             asset_id="foreignHat",
             frame_name=skin.skeleton_3d.names[0],
         )
-        with self.assertRaises(Problem) as ctx_foreign:
-            agent_host.avatar(
-                None,
-                {
-                    "identity": "neon",
-                    "iris_mounts": [
-                        {"asset": foreign_asset.to_dict(), "mount": foreign_mount.to_dict()}
-                    ],
-                },
-            )
-        self.assertEqual(ctx_foreign.exception.code, "invalid_avatar")
+        ident.copy_accessories([{"name": "hat", "asset": foreign_asset.to_dict(), "mount": foreign_mount.to_dict()}])
+        self.assertEqual(ident.avatar_info()["iris_mounts"], [])
 
     def test_non_default_mount_transform_and_opacity_round_trip_matches_project_iris_embodiment(
         self,
@@ -564,14 +556,15 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
         default_frame = project_iris_embodiment(default_state.to_dict(), phys)
         self.assertNotEqual(expected_frame["projection_hash"], default_frame["projection_hash"])
 
-        # Save via host.api["avatar"] using SkinMountState.to_dict()["mounts"].
+        # The skin is saved via host.api["avatar"], and what is worn comes out of the world (`test_life_accessories`).
+        [worn] = expected_state.to_dict()["mounts"]
+        ident.copy_accessories([{"name": "hood"} | worn])
         saved = agent_host.avatar(
             None,
             {
                 "identity": "astra-bot",
                 "avatar_source": "generated",
                 "iris_skin": skin.to_dict(),
-                "iris_mounts": expected_state.to_dict()["mounts"],
             },
         )
         self.assertEqual(saved["avatar_source"], "generated")

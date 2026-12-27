@@ -87,7 +87,7 @@ def persona(soul_text: str) -> dict:
 
 
 def write(path, *, name: str, soul_text: str = "", avatar=None) -> Path:
-    """A Character Card V3 at `path`: a .png (the avatar with the card inside; `avatar` is
+    """A Character Card V3 at `path`: a .png (the avatar with the card inside; `avatar`, its path or its bytes, is
     needed) or .json, holding only the name and the persona of SOUL.md."""
     path = Path(path)
     card = {"spec": "chara_card_v3", "spec_version": "3.0",
@@ -100,10 +100,10 @@ def write(path, *, name: str, soul_text: str = "", avatar=None) -> Path:
     if path.suffix.lower() != ".png":
         path.write_text(encoded + "\n", encoding="utf-8", newline="\n")
         return path
-    if avatar is None or not Path(avatar).is_file():
+    if avatar is None or not isinstance(avatar, bytes) and not Path(avatar).is_file():
         raise ValueError("a PNG card is the avatar with the card inside, and this identity has no avatar.png: "
                          "export a .json card instead")
-    data = Path(avatar).read_bytes()
+    data = avatar if isinstance(avatar, bytes) else Path(avatar).read_bytes()
     if not data.startswith(PNG):
         raise ValueError("the avatar is not a PNG")
     # The avatar's chunks without a card it carried; the card's before IEND.
