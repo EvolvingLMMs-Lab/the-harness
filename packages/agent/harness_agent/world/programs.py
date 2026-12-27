@@ -614,12 +614,14 @@ class Own:
             "object": "of a signal: the path of the only object whose signal is waited for; without it, any",
             "strength": "of a signal: the least that it has to be received with",
             "without": "of a signal: the path of an object; its signal and those of all it contains are not waited for",
-            "together": "true to have the program executed once for all that one change of the world has occur"})
+            "together": "true to have the program executed once for all that one change of the world has occur",
+            "every": "of a clock event: the seconds from the time that the clock showed then to the next one that is waited for; without it, there is no next one"})
     def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
-             without: Any = None, together: bool = False) -> None:
+             without: Any = None, together: bool = False, every: float | None = None) -> None:
         """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
         when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
-        event is waited for with a time and occurs once; the others are waited for until `cancel_wait`. A signal
+        event is waited for with a time. When that is reached the wait is over, or with `every` it is from then on, also if the program fails, for
+        so many seconds after the time that the clock showed; the field `waits` has that time. Such a wait and the other events are waited for until `cancel_wait`. A signal
         occurs for this object when it arrives at its current location (`arrivals`), and the value is
         `{"object": {"id": id, "path": path}, "strength": what it is received with}`, with `"created": True` if it arrives because the object was created. What is received when the object begins to wait
         has not arrived. `object` and `without` can also be given as an object is in such a value. The field `waits` of the content shows
@@ -630,17 +632,17 @@ class Own:
         executed for each. With it, it is executed once, with `{"events": [{"event": event, "value": value}, ...]}`: the external event
         first if there is one, and then the signals in the order their objects were created, as far as that is known."""
         if self._world._wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength,
-                                                                         self._meant(without), together)):
+                                                                         self._meant(without), together, every)):
             self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
     @takes({"event": "as for `wait`", "program": "as for `wait`"},
-           {name: "as for `wait`" for name in ("time", "object", "strength", "without", "together")})
+           {name: "as for `wait`" for name in ("time", "object", "strength", "without", "together", "every")})
     def cancel_wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
-                    without: Any = None, together: bool = False) -> None:
+                    without: Any = None, together: bool = False, every: float | None = None) -> None:
         """This object no longer waits for what it asked for with the same words."""
         self._world._cancel_wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength,
-                                                                     self._meant(without), together))
+                                                                     self._meant(without), together, every))
         self._did("changed", self._execution.object, self._execution.path)
 
     @_operation

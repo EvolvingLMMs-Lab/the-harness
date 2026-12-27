@@ -426,6 +426,78 @@ class EventTests(AgentCase):
         self.w.event_occurred(CLOCK_EVENT)  # the clock is looked at, and shows no time that is waited for
         self.assertEqual((self.disk(), self.last()), (still, last))
 
+    def clock_waits(self):
+        return [wait for wait in self.content("/Agent")["waits"] if wait["event"] == CLOCK_EVENT]
+
+    def waits_each(self, time):
+        """The one wait of the Agent for the clock: for this time, and then for one after another."""
+        return [{"event": CLOCK_EVENT, "program": "tick", "together": True, "time": time, "every": initial.CLOCK_INTERVAL}]
+
+    def clock(self, later=0, fails=False):
+        """The clock is looked at so much later. Gives the ticks that were caused, as their cause and whether they failed."""
+        self.world_clock.now += later
+        before = self.last()
+        if fails:  # in the last thing that `tick` does
+            with mock.patch.object(situation, "of_event", side_effect=ValueError("it fails")), self.assertLogs("harness_agent.world", "WARNING"):
+                self.w.event_occurred(CLOCK_EVENT)
+        else:
+            self.w.event_occurred(CLOCK_EVENT)
+            self.settled()
+        return [(one.cause, one.failure is not None) for one in self.ticks(before)]
+
+    def test_after_a_tick_that_failed_the_agent_still_waits_for_the_clock(self):
+        clock, each = Event(CLOCK_EVENT), initial.CLOCK_INTERVAL
+        self.settled()
+        self.assertEqual(self.clock(each, fails=True), [(clock, True)])
+        failed = self.ticks()[-1]
+        self.assertEqual([(change.how, change.path) for change in failed.changed], [("changed", "/Agent")])
+        self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+        still = self.disk()
+        self.assertEqual((self.clock(), self.disk()), ([], still))  # the time that was reached does not come again
+        self.assertEqual(self.clock(each), [(clock, False)])  # no message, no change: only time has passed
+        self.assertEqual(self.clock(5 * each), [(clock, False)])  # once, however long nobody looked at the clock
+        self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+
+    def test_however_often_it_fails_it_is_executed_at_each_interval(self):
+        clock, each = Event(CLOCK_EVENT), initial.CLOCK_INTERVAL
+        for _ in range(4):
+            self.assertEqual(self.clock(each, fails=True), [(clock, True)])
+        self.open()
+        self.w.begin()
+        self.assertEqual(self.clock(), [])
+        self.assertEqual([self.clock(each) for _ in range(3)], [[(clock, False)]] * 3)
+
+    def of_version_4(self, *waits):
+        """The world is one of version 4, in which the Agent waits so for the clock."""
+        self.settled()
+        with self.w._changing():
+            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: 4})
+            self.w._set_waits(self.agent, [*(wait for wait in self.content("/Agent")["waits"] if wait["event"] != CLOCK_EVENT), *waits])
+        self.open()
+        self.w.begin()
+        self.assertEqual(self.clock_waits(), list(waits))
+
+    def test_the_agent_of_an_earlier_version_waits_for_the_clock_again(self):
+        each = initial.CLOCK_INTERVAL
+        once = lambda: {"event": CLOCK_EVENT, "program": "tick", "together": True, "time": self.world_clock.now + 100}
+        for name, waits, event, after in (("still waits", [once()], lambda: self.happen("a"), 100), ("waits no more", [], lambda: self.happen("a"), each),
+                                          ("the clock comes first", [once()], lambda: self.clock(100), each)):
+            with self.subTest(name):
+                self.of_version_4(*waits)
+                event()
+                self.settled()
+                self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + after))
+                self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
+                self.assertEqual(self.clock(after), [(Event(CLOCK_EVENT), False)])
+                self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+        with self.subTest("the clock comes first, and that fails"):
+            self.of_version_4(once())
+            self.clock(100, fails=True)
+            self.assertEqual(self.clock_waits(), [])
+            self.happen("a")
+            self.settled()
+            self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+
 
 class StepTests(AgentCase):
     FAR = "/a/b/c/d/e/f/g/h/i/j/k"

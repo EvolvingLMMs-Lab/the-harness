@@ -288,6 +288,43 @@ class ClockTests(EventCase):
             self.w.event_occurred(CLOCK_EVENT, now)
             self.assertEqual((self.w.content(a)["n"], self.w.earliest_awaited_time()), (now, now))
 
+    def test_a_wait_with_an_interval_is_for_one_time_after_another(self):
+        """The next one is for so long after the time that the clock showed, whether or not the program failed."""
+        bad = source("me.change(me.content() | {'x': 1})\nif a['value'] < 40: 1 / 0")
+        waits = lambda time: [{"event": CLOCK_EVENT, "program": "bad", "time": time, "every": 10}]
+        [a] = self.begun(a=starting("me.wait('clock event', 'bad', 5, every=10)", bad=bad,
+                                    cancel=source("me.cancel_wait('clock event', 'bad', a['time'], every=a.get('every'))")))
+        self.assertEqual(self.w.content(a)["waits"], waits(5))
+        for now, failed in ((5, True), (18, True), (28, True), (99, False), (109, False)):
+            count = len(self.records())
+            with (self.assertLogs if failed else self.assertNoLogs)("harness_agent.world", "WARNING"):
+                self.w.event_occurred(CLOCK_EVENT, now)
+            [record] = self.records()[count:]
+            self.assertEqual((record.cause, record.failure is not None, record.arguments["value"]), (Event(CLOCK_EVENT), failed, now))
+            self.assertEqual({(change.how, change.path) for change in record.changed}, {("changed", "/a")})
+            self.assertEqual((self.w.content(a)["waits"], "x" in self.w.content(a)), (waits(now + 10), not failed))
+            still = self.disk()
+            self.w.event_occurred(CLOCK_EVENT, now)
+            self.assertEqual(self.disk(), still)
+            self.reopen()
+        self.refused(WorldError, a, "cancel", {"time": 119}, "does not wait")
+        execute(self.w, a, "cancel", {"time": 119, "every": 10})
+        self.assertIsNone(self.w.earliest_awaited_time())
+
+    def test_two_waits_that_come_to_the_same_are_one(self):
+        [a] = self.begun(a=starting("me.wait('clock event', 'note', 1, every=10)\nme.wait('clock event', 'note', 2, every=10)", note=NOTE))
+        self.w.event_occurred(CLOCK_EVENT, 3)
+        self.assertEqual((self.seen(a), self.w.content(a)["waits"]), ([3, 3], [{"event": CLOCK_EVENT, "program": "note", "time": 13, "every": 10}]))
+
+    def test_only_a_clock_event_has_an_interval_and_it_is_more_than_0(self):
+        [a] = self.begun(a=having(note=NOTE, wait=source("me.wait(a['event'], 'note', a.get('time'), every=a['every'])")))
+        for every in (0, -1, 0.0, True, "5", [5]):
+            self.refused(WorldError, a, "wait", {"event": CLOCK_EVENT, "time": 5, "every": every}, "interval")
+        self.refused(WorldError, a, "wait", {"event": CLOCK_EVENT, "every": 5}, "finite number")
+        for event in (EXTERNAL_EVENT, SIGNAL):
+            self.refused(WorldError, a, "wait", {"event": event, "every": 5}, "only a clock event")
+        self.assertEqual(self.records(), [])
+
     def test_the_world_looks_at_its_clock_when_it_is_told_to(self):
         a, b = self.begun(a=noting((CLOCK_EVENT, "note", 5), (CLOCK_EVENT, "note", 10)), b=noting((CLOCK_EVENT, "note", 10.5)))
         self.world_clock.now, still = 10, self.disk()

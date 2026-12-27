@@ -282,7 +282,7 @@ class World:
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
         did, and one that fails is logged, changes nothing and keeps no other from being executed. One whose object
         was removed or has cancelled the wait before its turn is left out. What begins to wait meanwhile waits for
-        the next event. A wait for a clock event is over with the execution, whether or not that failed: the record of the
+        the next event. A wait for a clock event is over with the execution, or with `every` is for the next time, whether or not that failed: the record of the
         execution says that it changed the object, and is there also if it failed. An execution for another event that fails has none.
 
         A program that waits `together` for the external event and for signals is executed once for the event and for the signals that
@@ -332,13 +332,13 @@ class World:
 
     def _awaken_for(self, event: str, obj: WorldObject, wait: dict[str, Any], arguments: dict[str, Any], held: _Held) -> list[Execution]:
         """Execute the program that waits for an event, and if it does so `together`, also for what is held for it."""
-        with_it = None
+        with_it, now = None, arguments["value"]
         if wait.get("together"):
             with_it = next((row for row in held.arrived if (row[1], row[2]["program"]) == (obj.id, wait["program"]) and self._awaits(obj, row[2])), None)
             arguments = {"events": [arguments, *({"event": SIGNAL, "value": value} for value in (with_it[3] if with_it else ()))]}
 
         def take() -> bool:
-            changed = self._take(obj, wait)
+            changed = self._take(obj, wait, now)
             if with_it is not None:
                 self._own.take_arrival(with_it[0])
             return changed
@@ -391,8 +391,9 @@ class World:
             self._arriving = False
         return executed
 
-    def _take(self, obj: WorldObject, wait: dict[str, Any]) -> bool:
-        """What an object waited for occurred. Says whether that changed the content of the object, as it does if a time was waited for."""
+    def _take(self, obj: WorldObject, wait: dict[str, Any], now: Any = None) -> bool:
+        """What an object waited for occurred. Says whether that changed the content of the object, as it does if a time was waited for: `now`, which the
+        clock showed, has reached it. Then the object waits for the time that is `every` seconds after it, or no longer."""
         try:
             waits = self._waits(obj)
         except NoSuchObject:
@@ -400,7 +401,9 @@ class World:
         if wait not in waits:
             raise _NotAwaited
         if wait["event"] == CLOCK_EVENT:
-            self._set_waits(obj, [other for other in waits if other != wait])
+            left = [other for other in waits if other != wait]
+            following = [wait | {"time": now + wait["every"]}] if "every" in wait else []
+            self._set_waits(obj, left + [one for one in following if one not in left])
             return True
         return False
 

@@ -43,7 +43,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 4
+VERSION = 5
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -63,7 +63,16 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     me.change(own | {"permissions": permissions})
     me.wait(EXTERNAL_EVENT, TICK, together=True)
     me.wait(SIGNAL, TICK, without=me.path(), together=True)
-    me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL, together=True)
+    _wait_for_the_clock(me)
+
+
+def _wait_for_the_clock(me: Any) -> None:
+    """From now on the Agent waits for one time of the clock after another, first for the one that it waits for already if there is one. The world has the
+    wait be for the next, so that no tick that fails keeps the Agent from it."""
+    waits = [wait for wait in me.content().get("waits", []) if wait["event"] == CLOCK_EVENT and wait["program"] == TICK]
+    for wait in waits:
+        me.cancel_wait(**wait)
+    me.wait(CLOCK_EVENT, TICK, time=min((wait["time"] for wait in waits), default=me.time() + CLOCK_INTERVAL), together=True, every=CLOCK_INTERVAL)
 
 
 def _renew(me: Any, arguments: dict[str, Any]) -> None:
@@ -104,9 +113,7 @@ def _tick(me: Any, arguments: dict[str, Any]) -> int:
         me.change(context.of_tick(context.of_tick(me.content(), cause["number"], rest=[]), number, **{name: before.get(name) for name in ("event", "since", "received")}))
     else:
         for one in events:
-            if one["event"] == CLOCK_EVENT:
-                me.wait(CLOCK_EVENT, TICK, time=one["value"] + CLOCK_INTERVAL, together=True)
-            elif one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
+            if one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
                 _gain(me, CREATE)
         event = sizes_for_bytes(next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None))
         received = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
@@ -206,7 +213,7 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
     writes the `record` it had at the beginning; or it is written up to which version all was `brought`, and with that the
     node for what a wake in progress brought about comes first in the Selector at the path `under`, or the Agent gets the programs for what it wears and `permit`, and creates the `accessories`
-    it had before there were objects for them. Gives whether it was done: not if the tree has changed meanwhile."""
+    it had before there were objects for them, or with neither it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return False
@@ -222,7 +229,10 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
             for one in arguments[ACCESSORIES]:
                 accessories.create(me, [one | {"name": unused(me.components(), one["name"])}])
             return True
-        me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
+        if "under" in arguments:
+            me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
+            return True
+        _wait_for_the_clock(me)
         return True
     new = set(context.PROGRAMS) - set(own["programs"])
     me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
