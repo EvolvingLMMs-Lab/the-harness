@@ -56,8 +56,11 @@ from harness_agent.agent.tick import FAILURE, GOING_ON, RUNNING, SUCCESS, Node, 
 from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given
 from harness_agent.app import SENT
 from harness_agent.app.consent import ASK_NO_MORE, CANCELLED, WAITING
+from harness_agent.app.exchange import is_participant
+from harness_agent.app.participants import MADE_BY
 from harness_agent.app.terminal import NOTE, OF_A_WAKE, PATH as TERMINAL
 from harness_agent.world import Call, Event, Execution, Failed, ModelExecution, NoSuchObject, Refused, UnfinishedExecution, World, WorldError
+from harness_agent.world.backends import NOT_GIVEN
 from harness_agent.world.programs import shortened, sizes_for_bytes
 
 if TYPE_CHECKING:
@@ -329,18 +332,82 @@ class AgentExecutions:
         return self._as_own(execution, [one for one in came if one["what"] != situation.ARRIVED or one["object"] not in left_out])
 
     def _as_own(self, execution: UnfinishedExecution, came: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """What came, with an item of the kind `situation.OWN` for each that a call of a wake brought about which was in progress when it came:
-        - the signal of an object that the call created, if it arrives because of that;
-        - the event which says that what the call sent out was done, and gives nothing besides. That is what `SENT` says, of whichever component (`harness_agent.app.exchange`).
+        """What came, with an item of the kind `situation.OWN` for each that the Agent itself brought about:
+        - the signal of an object that a call of a wake in progress created, if it arrives because of that;
+        - the event which says that what the Agent sent out was done, and gives nothing besides. That is what `SENT` says, of whichever component (`harness_agent.app.exchange`),
+          whether or not the wake that sent it still goes on.
         What failed, and what has a result, has another kind of event: that the model does not know yet.
 
-        A file in the work directory that no execution created was written by a tool of the model itself, or by a command: only the Agent changes what is there."""
+        A file in the work directory that no execution created while a wake goes on was written by a tool of the model itself, or by a command: only the Agent changes what is there."""
         kept = self._kept(execution)
         during, created = set(kept.get("during", ())), set(kept.get("created", ()))
         sent = next((one for one in came if one["what"].startswith(situation.EXTERNAL) and one["what"].endswith(f"/{SENT}")), None)
-        if not during or not created and sent is None:
-            return came
-        return self._scan.as_own(execution, came, during, created, sent)
+        own_sent = sent is not None and self._is_own_sent(execution, sent)
+        if not (during and created):
+            return [situation.item(situation.OWN, one["value"], one["object"], one.get("id")) if one is sent and own_sent else one for one in came]
+        return self._scan.as_own(execution, came, during, created, sent, own_sent=own_sent)
+
+    def _is_own_sent(self, execution: UnfinishedExecution, sent: dict[str, Any]) -> bool:
+        """Whether a `SENT` event settles something that the Agent itself had sent out."""
+        world, agent = execution.world, execution.object
+        target = sent["object"]
+        if target is not None:
+            _, content = _content_at(world, target)
+            for name in MADE_BY:
+                if isinstance(who := content.get(name), dict):
+                    if who == {"object": AGENT}:
+                        return True
+                    if is_participant(who) or not isinstance(who.get("object"), str):
+                        return False
+                    return self._created_by_agent(world, agent, target, execution.number)
+        event_start, about = self._sent_event(world, execution.number)
+        target = target or about
+        if target is None:
+            return False
+        try:
+            obj = world.resolve(target)
+        except NoSuchObject:
+            obj = None
+        if obj is not None:
+            for one in world._records(0, before=event_start, object=obj, program=None, since=None, caller=NOT_GIVEN,
+                                      limit=16, latest_first=True, failed=False):
+                if one.changed and not (isinstance(one.cause, Call) and one.cause.program == "receive"):
+                    return one.object == agent or _by_agent(world, agent, one.cause)
+            return False
+        component = sent["what"].removeprefix(situation.EXTERNAL).rpartition("/")[0]
+        try:
+            comp = world.resolve(f"{memory.APP}{component}")
+        except NoSuchObject:
+            return False
+        for one in world._records(0, before=event_start, object=None, program=None, since=None, caller=comp,
+                                  limit=16, latest_first=True, failed=False):
+            if one.changed and one.path == target and not (isinstance(one.cause, Call) and one.cause.program == "receive"):
+                return _by_agent(world, agent, one.cause)
+        return False
+
+    @staticmethod
+    def _sent_event(world: World, before: int) -> tuple[int, str | None]:
+        """The number of the execution at which the `SENT` event entered `/App`, and the path of the object the event named."""
+        try:
+            app = world.resolve(memory.APP.rstrip("/"))
+        except NoSuchObject:
+            return before, None
+        for one in world._records(0, before=before, object=app, program="receive", since=None, caller=None,
+                                  limit=8, latest_first=True, failed=False):
+            if isinstance(one.cause, Event) and (value := one.arguments.get("value") or {}).get("kind") == SENT:
+                return one.number, value.get("object")
+        return before, None
+
+    @staticmethod
+    def _created_by_agent(world: World, agent: Any, target: str, before: int) -> bool:
+        try:
+            container = world.resolve(situation.container(target))
+        except NoSuchObject:
+            return False
+        for one in world.executions(before=before, object=container, latest_first=True, failed=False, limit=32):
+            if any(change.how == "created" and change.path == target for change in one.changed):
+                return one.object == agent or _by_agent(world, agent, one.cause)
+        return False
 
     @staticmethod
     def _goes_with(execution: UnfinishedExecution, arrived: set[str], there: set[str]) -> set[str]:
@@ -1079,13 +1146,13 @@ class _WakeScan:
             return {one.number: self._copied_calls(one.number) for one in found}
 
     def as_own(self, execution: UnfinishedExecution, came: list[dict[str, Any]], during: set[int], created: set[str],
-               sent: dict[str, Any] | None) -> list[dict[str, Any]]:
+               sent: dict[str, Any] | None, *, own_sent: bool | None = None) -> list[dict[str, Any]]:
         world, before, first = execution.world, execution.number, min(during)
         with self._lock:
             self._advance(execution, first - 1)
             wakes = {number for number in during if first <= number < before and number in self._wakes}
             about = None
-            if sent is not None and self._sent:
+            if own_sent is None and sent is not None and self._sent:
                 idx = bisect_left(self._sent, before, key=lambda item: item[0]) - 1
                 if idx >= 0 and self._sent[idx][0] >= first:
                     about = self._sent[idx][1]
@@ -1112,15 +1179,28 @@ class _WakeScan:
                 return last_by > last_other_create
 
             has_wakes = bool(wakes)
-            own_sent = False if sent is None else bool(made_by_wakes(sent["object"] or about))
+            resolved_sent = (False if sent is None else bool(made_by_wakes(sent["object"] or about))) if own_sent is None else own_sent
             own_created = {path: found for path in created if (found := made_by_wakes(path)) is not None}
 
         def is_own(one: dict[str, Any]) -> bool:
             if one is sent:
-                return own_sent
+                return resolved_sent
             return one["what"] == situation.ARRIVED and one["object"] in created and own_created.get(one["object"], has_wakes and _is_file(world, one["object"]))
 
         return [situation.item(situation.OWN, one["value"], one["object"], one.get("id")) if is_own(one) else one for one in came]
+
+
+def _by_agent(world: World, agent: Any, cause: Any) -> bool:
+    """Whether an execution was caused, directly or through other calls, by a call of the Agent."""
+    seen: set[int] = set()
+    while isinstance(cause, Call) and cause.number not in seen:
+        if cause.object == agent:
+            return True
+        seen.add(cause.number)
+        parent = next(world._records(cause.number - 1, before=cause.number + 1, object=None, program=None,
+                                     since=None, caller=NOT_GIVEN, limit=1, latest_first=False, failed=None), None)
+        cause = None if parent is None else parent.cause
+    return False
 
 
 def _changed_by(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:

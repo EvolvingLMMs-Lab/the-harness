@@ -138,6 +138,7 @@ class EventTests(ContextCase):
         self.assertEqual([one["title"] for one in read_in(given)["items"]], ["second"])
 
     def test_a_message_that_was_sent_is_there_with_its_state(self):
+        self.do("/Agent/behavior_tree", "remove", node=FIRST + "/2")
         self.clock_event(call("/App/chat", "send", participant=ADA, content={"text": "from the Agent"}))
         found = read_in(self.enters("chat", "sent", object=f"{CHAT}/1"))
         self.assertEqual((words(found["content"]), found["state"]), ("from the Agent", "sent"))

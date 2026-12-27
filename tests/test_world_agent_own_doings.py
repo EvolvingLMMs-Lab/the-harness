@@ -111,13 +111,68 @@ class KindTests(OwnCase):
         [target] = self.returned
         ids = [one.get("id") for tick in self.ticks() for one in situation.came(tick.result["situation"]) if one["what"] == OWN and one["object"] == target]
         self.assertEqual(ids, [self.w.resolve(target).id] * 2)
+    def test_that_it_was_sent_is_still_its_own_after_the_wake(self):
+        self.event("moments", "post", participant=ADA, content={"id": "p1", "post": {"text": "snow"}})
+        self.event("group_chat", "message", participant=ADA,
+                   content={"group": {"platform": "test", "group": "room"}, "message": {"text": "hi"}})
+        self.settled()
+        post = "/App/moments/" + self.names("/App/moments")[0]
+        for made, component in (
+                (call("/App/chat", "send", participant=ADA, content={"text": "hello"}), "chat"),
+                (call("/App/group_chat", "send", group={"platform": "test", "group": "room"}, content={"text": "hello"}), "group_chat"),
+                (call("/App/group_chat", "join", group={"platform": "test", "group": "other"}), "group_chat"),
+                (call("/App/moments", "like", post=post), "moments"),
+                (call("/App/moments", "comment", post=post, content={"text": "cold"}), "moments"),
+                (call("/App/showcase", "publish", title="Rain", kind="text", body="rain"), "showcase")):
+            with self.subTest(made["path"], program=made["program"]):
+                self.in_a_wake(made)
+                [target] = self.returned
+                before, ended = self.last(), len(self.ended)
+                self.event(component, "sent", target)
+                self.settled()
+                self.assertEqual((self.came_since(before), len(self.ended) - ended), ([(OWN, target)], 0))
+        # Also when the object is gone by the time `sent` arrives after the wake, as for `showcase.remove`.
+        [work] = self.returned
+        self.in_a_wake(call("/App/showcase", "remove", work=work))
+        before, ended = self.last(), len(self.ended)
+        self.event("showcase", "sent", work)
+        self.settled()
+        self.assertEqual((self.came_since(before), len(self.ended) - ended, self.names("/App/showcase")), ([(OWN, None)], 0, []))
 
     def test_after_the_wake_it_is_as_anything_that_comes(self):
         self.in_a_wake(call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
+        [sent_by_agent] = self.returned
+        # A new arrival after the wake (unlike `sent`) is not its own, and wakes the model.
         before, ended = self.last(), len(self.ended)
-        self.event("chat", "sent", self.returned[0])
+        (self.work / "after.txt").write_text("hi", encoding="utf-8")
+        self.w._see_others()
         self.settled()
-        self.assertEqual((self.came_since(before), len(self.ended) - ended), ([("external event chat/sent", self.returned[0])], 1))
+        self.assertEqual((self.came_since(before), len(self.ended) - ended), ([(ARRIVED, "/after.txt")], 1))
+        # Failure to send after the wake also wakes the model.
+        before, ended = self.last(), len(self.ended)
+        self.event("chat", "not sent", sent_by_agent, content={"reason": "offline"})
+        self.settled()
+        self.assertEqual((self.came_since(before), len(self.ended) - ended), ([("external event chat/not sent", sent_by_agent)], 1))
+
+    def test_sent_via_helper_object_vs_another_autonomous_object(self):
+        from test_world_objects import execute
+
+        source = "def run(me, a):\n    return me.call('/App/chat', 'send', {'participant': {'platform': 'test', 'account': 'ada'}, 'content': {'text': a['text']}})"
+        with self.w._changing():
+            self.w._create(None, "helper", {"programs": {"say": source}, "permissions": {"say": {"*": True}}})
+            other = self.w._create(None, "other", {"programs": {"say": source}, "permissions": {"say": {"*": True}}})
+        self.in_a_wake(call("/helper", "say", text="via helper"))
+        [via_helper] = self.returned
+        before, ended = self.last(), len(self.ended)
+        self.event("chat", "sent", via_helper)
+        self.settled()
+        self.assertEqual((self.came_since(before), len(self.ended) - ended), ([(OWN, via_helper)], 0))
+        by_other = execute(self.w, other, "say", {"text": "by other"})
+        self.settled()
+        before, ended = self.last(), len(self.ended)
+        self.event("chat", "sent", by_other)
+        self.settled()
+        self.assertEqual((self.came_since(before), len(self.ended) - ended), ([("external event chat/sent", by_other)], 1))
 
     def test_what_another_does_meanwhile_is_not_its_own(self):
         came, woken = self.in_a_wake(then=lambda: self.event("chat", "message", participant=ADA, content={"text": "hi"}))

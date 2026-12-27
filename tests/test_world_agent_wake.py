@@ -274,7 +274,7 @@ class TopLevelTests(WakeCase):
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
 
     def test_what_follows_when_the_model_sends_a_message(self):
-        """The message the model creates is an object, whose signal arrives. That does not wake the model again; that the message was sent does if the wake is over by then."""
+        """The message the model creates is an object, whose signal arrives, and then `sent` confirms it; neither wakes the model again, even after the wake is over."""
         def answer(given, _stopped):
             return Reply([call("/App/chat", "send", participant=ADA, content={"text": "hello"})] if len(self.stand_in.asked) == 1 else [])
 
@@ -286,11 +286,11 @@ class TopLevelTests(WakeCase):
         self.assertEqual(causes(), first)
         self.assertEqual([(len(wake.calls), wake.ended) for wake in self.ended], [(1, "done")])
         self.assertEqual((len(self.stand_in.asked), self.go.wakes, self.w.unfinished()), (2, [], []))
-        # That the message was sent comes in as an external event. It creates nothing.
+        # That the message was sent comes in as an external event, and is still recognized as the Agent's own doing.
         self.w.event_occurred("external event", exchanged("chat", "sent", object="/App/chat/test:ada/2"))
         self.settled()
-        self.assertEqual(causes(), first + [("external event chat/sent", "/App/chat/test:ada/2")])
-        self.assertEqual((len(self.ended), len(self.stand_in.asked)), (2, 3))
+        self.assertEqual(causes(), first + [(situation.OWN, "/App/chat/test:ada/2")])
+        self.assertEqual((len(self.ended), len(self.stand_in.asked)), (1, 2))
 
     def test_a_relative_path_goes_from_where_the_agent_is_then(self):
         seen = []
