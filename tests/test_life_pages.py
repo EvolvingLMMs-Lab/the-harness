@@ -50,7 +50,8 @@ class PagesTests(AgentCase):
 
         # The thresholds are as they are now, not as they were written last.
         written = self.content(cy, "/Agent/behavior_tree/1/1")
-        with mock.patch.object(cy.world, "_clock", lambda: written["computed_until"] + 60 * 86400.0):
+        # The loop looks at the clock each second. It is not to meanwhile, or the time that others wait for is reached too: tomorrow's tasks would be there, and wake the model.
+        with cy._world_lock, mock.patch.object(cy.world, "_clock", lambda: written["computed_until"] + 60 * 86400.0):
             later = self.ask("behavior_tree", identity="cy")["nodes"][2]["condition"][0]["threshold"]
         self.assertGreater(later, written["condition"][0]["threshold"])
         self.assertEqual(self.content(cy, "/Agent/behavior_tree/1/1"), written)
