@@ -397,6 +397,30 @@ class FileTests(CommonsCase):
         self.assertEqual(self.space.delete_file("ada.md", sender_id="ada", sender_name="Ada")["removed"], "ada.md")
 
 
+class MomentsTests(ExchangeCase):
+    def test_who_a_request_says_it_is_from_changes_nothing(self):
+        def act(op, **body):
+            return host.api["moments"](self.server, {"op": op, "actor_id": "ada", **body})
+
+        store = self.service.exchange.moments.store()
+        of_ada = store.publish("ada", text="mine")["moment"]["id"]
+        made = act("publish", text="as ada")["moment"]
+        self.assertEqual(made["author_id"], "owner")
+        act("like", moment_id=of_ada)
+        act("comment", moment_id=of_ada, text="hi")
+        post = store.get_moment(of_ada)
+        self.assertEqual((post["likes"], [one["author_id"] for one in post["comments"]]), (["owner"], ["owner"]))
+        for refused in ({"moment_id": of_ada}, {"moment_id": store.publish("bo", text="another")["moment"]["id"]}):
+            with self.assertRaises(Problem):
+                act("delete", **refused)
+        self.assertIsNotNone(store.get_moment(of_ada))
+        unread = store.list_moments(viewer="ada")["unread_count"]
+        act("mark_read", moment_ids=[made["id"]])
+        self.assertEqual(store.list_moments(viewer="ada")["unread_count"], unread)
+        self.assertEqual(host.api["moments"](self.server, {"viewer": "ada"})["unread_count"], store.list_moments(viewer="owner")["unread_count"])
+        self.assertTrue(act("delete", moment_id=made["id"])["ok"])  # and what is the person's own is
+
+
 class SourceTests(ExchangeCase):
     def test_nothing_is_decided_by_whether_it_is_the_person(self):
         """No comparison in the Commons, in the route to it, or in what lies between the worlds and the outside is with the person, but where a frontend is shown who somebody is."""

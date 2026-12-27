@@ -1568,10 +1568,11 @@ def _moments_store(server):
 
 
 def moments(server, body):
-    """GET {viewer?, identity?, before?, limit?}: shared bidirectional Moments timeline.
-    POST {op: publish | like | comment | delete | delete_comment | mark_read, actor_id?, ...}: Moments actions."""
+    """GET {identity?, before?, limit?}: shared bidirectional Moments timeline, as the person at the frontend has it.
+    POST {op: publish | like | comment | delete | delete_comment | mark_read, ...}: what the person at the frontend does there. Who it is
+    follows from this route, and nothing in the request says it."""
     store = _moments_store(server)
-    req = dict(body or {})
+    req = dict(body or {}) | {"actor_id": "owner", "viewer": "owner"}  # what Moments calls the person at a frontend
     req.pop("_write", None)
     try:
         result = store.dispatch(req)
