@@ -3,24 +3,30 @@ being executed.
 
 What a person at a frontend does with them, creating and claiming, goes the way of every other participant (`Exchange.event`).
 
+The tasks of one world concern the agents of others, which are told of them (`world_tasks`): `told_to` and `told_before` are what that reads here, and `changed` is
+called whenever something was done with the tasks.
+
 That a task was completed by a call follows from the records of the world, which are gone with a world that cannot be read. So
 the call is noted in a file beside the world as soon as it completed the task (`LifeTasks.world_changed`), for the world that comes after it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-from harness_agent.app import AGENT, APP, ObjectStore, exchanged, natives, participant_name
+from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.component import mine
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.showcase import NAME as SHOWCASE
-from harness_agent.app.tasks import KEPT, NAME, RECEIVE, component_of, done_by_call, shown
+from harness_agent.app.tasks import KEPT, NAME, RECEIVE, component_of, done_by_call, shown, told_before, told_of, told_to
+from harness_agent.app.conversations import SENDING
 from harness_agent.memory.state import read, save
 from harness_agent.runtime.group_platforms import platform_of
 from harness_agent.runtime.life_calendar import CALENDAR, PERSON
+from harness_agent.runtime.world_outside import INTERRUPTED
 from harness_agent.world import NoSuchObject, World, WorldError
 from harness_agent.world.programs import RECORDS, outgoing_text
 
@@ -82,10 +88,12 @@ class LifeTasks:
         self._file: Path | None = None
         self._done: dict[str, dict[str, Any]] = {}  # by the number of a task: the call that completed it
         self._after: int | None = None  # the last execution that was looked at; None: none of this world was
+        self._last_of_tasks: int | None = None  # the last one of a program of the tasks by then
+        self.changed: Callable[[], None] = lambda: None
 
     def open(self, folder: Path) -> None:
         """A world was opened, in this folder."""
-        self._file, self._after = folder / "tasks-done.json", None
+        self._file, self._after, self._last_of_tasks = folder / "tasks-done.json", None, None
         self._done = read(self._file, {}, recover=True)
 
     def world_changed(self) -> None:
@@ -116,6 +124,27 @@ class LifeTasks:
                 self._done |= found
                 save(self._file, self._done)
             self._after = last
+            of_tasks = next((one.number for one in world.executions(object=world.resolve(TASKS), limit=1, latest_first=True)), 0)
+            changed, self._last_of_tasks = bool(found) or of_tasks != self._last_of_tasks, of_tasks
+        if changed:
+            self.changed()
+
+    def told_to(self, participant: dict[str, str], known: Iterable[str]) -> list[dict[str, Any]]:
+        """What is to be told of the tasks of this world to a participant: of those that concern it, and of those it knows, by their paths. As this world has it."""
+        with self._life._world_lock:
+            if self._life.world is None:
+                return []
+            me = _Reader(self._life.world)
+            found = {one["task"]: one for one in told_to(me, participant)}
+            for path in known:
+                if path not in found and (one := told_of(me, path.rpartition("/")[2])) is not None:
+                    found[path] = one
+        return sorted(found.values(), key=lambda one: int(one["task"].rpartition("/")[2]))
+
+    def told_before(self, participant: dict[str, str]) -> dict[str, str] | None:
+        """What this world was told of the board of a participant (`harness_agent.app.tasks.told_before`); None if it cannot be told more now."""
+        with self._life._world_lock:
+            return None if self._life.world is None else told_before(_Reader(self._life.world), participant)
 
     def bring_from(self, aside: Path, moved: dict[str, str]) -> None:
         """Have the tasks of a world that was put aside in this one, each with its number, in place of those this world began with, and
@@ -137,6 +166,8 @@ class LifeTasks:
         after = life._last_execution()
         kept = {number: self._as_it_was(own, done.get(number), after, moved) for number, own in found.items()}
         own = _without(whole, "startup", "waits")
+        for board in own.get("boards", {}).values():
+            board["sending"] = []
         for call in (call for group in own["introduction"] for call in group):
             of = next((task["content"] for task in kept.values() if task["content"]["group"]
                        and all(task["content"]["done_when"][name] == call[name] for name in ("object", "programs"))), None)
@@ -163,6 +194,8 @@ class LifeTasks:
     @staticmethod
     def _as_it_was(own: dict[str, Any], done: dict[str, Any] | None, after: int, moved: dict[str, str]) -> dict[str, Any]:
         task = _without(own)
+        if (task.get("sent") or {}).get("state") == SENDING:
+            task["sent"] |= {"state": NOT_SENT, "reason": INTERRUPTED}
         links, nowhere = {}, {}
         for name in ("delivers", "target"):
             if (path := task[name]) is None:

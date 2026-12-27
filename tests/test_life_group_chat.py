@@ -89,9 +89,9 @@ class InTests(GroupCase):
         self.assertTrue(until(lambda: self.texts(self.ada) == ["first"]))
         self.settled(self.ada)  # it can come both ways
 
-        def programs(account, number):
+        def programs(says, number):
             last = self.ada._last_execution()
-            self.ask("send", text="hi", actor_id=account)
+            says("hi")
             self.assertTrue(until(lambda: len(self.messages(self.ada)) == number))
             found, by_app = [], set()  # those that the App calls; the Agent reads there too, in a wake that can still go on
             for one in self.records(self.ada, after=last):
@@ -100,9 +100,9 @@ class InTests(GroupCase):
                     found.append((one.path, one.program, [(change.how, change.path.replace(f"{G}/{number}", "MESSAGE")) for change in one.changed]))
             return found
 
-        by_person = programs("owner", 2)
+        by_person = programs(lambda text: self.ask("send", text=text), 2)
         self.assertGreater(len(by_person), 1)
-        self.assertEqual(by_person, programs("bo", 3))
+        self.assertEqual(by_person, programs(lambda text: self.say(self.bo, text), 3))
         self.assertEqual([message["sender"] for message in self.messages(self.ada)][1:], [on_host(USER), on_host("bo")])
 
     def test_an_event_that_the_connection_repeats(self):
@@ -230,7 +230,7 @@ class MissedTests(GroupCase):
         self.settled(self.bo)
         self.service.close_life("bo")
         self.ask("send", text="three")
-        self.ask("send", text="@bo four", actor_id="ada")
+        self.say(self.ada, "@bo four")
         bo = self.start("bo")
         self.assertTrue(until(lambda: len(self.texts(bo)) == 4))
         self.settled(bo)

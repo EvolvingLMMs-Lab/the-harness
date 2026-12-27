@@ -138,8 +138,8 @@ def change_message(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def create_message(me: Any, made: Made, content: Any, sender: dict[str, str], state: str, event: str | None = None,
-                   own: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
-    """Create a message; with `own` this object is that then, with one message more. Gives the path of the message and the content it has."""
+                   own: dict[str, Any] | None = None, id: str | None = None) -> tuple[str, dict[str, Any]]:
+    """Create a message; with `own` this object is that then, with one message more. `id` is what it is called where it was said, if that is the same for who sent it. Gives the path of the message and the content it has."""
     content = blocks.content_of(content)
     if ABOUT in content:
         _is_there(me, content[ABOUT])
@@ -147,7 +147,7 @@ def create_message(me: Any, made: Made, content: Any, sender: dict[str, str], st
     number = own["messages"] + 1
     content, given = attachments.laid_out(content, f"{me.path()}/{number}")
     me.change(remembering(_with_one_more(own), event, str(number)))
-    me.create(str(number), made(me, {"sender": sender, "content": content, "time": me.time(), "state": state}, given))
+    me.create(str(number), made(me, {"sender": sender, "content": content, "time": me.time(), "state": state} | ({} if id is None else {"id": id}), given))
     attachments.create_in(me, str(number), given)
     _point(me, number, content)
     return mine(me, str(number)), content
@@ -256,7 +256,7 @@ def settle(me: Any, arguments: dict[str, Any]) -> Any:
     if more := arguments.get("message"):
         own["content"] = _with(own["content"], more)
     reason = arguments["reason"]
-    me.change(own | {"state": arguments["state"]} | ({} if reason is None else {"reason": reason}))
+    me.change(own | {"state": arguments["state"]} | ({} if reason is None else {"reason": reason}) | ({"id": arguments["id"]} if arguments.get("id") else {}))
 
 
 def _with(content: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:

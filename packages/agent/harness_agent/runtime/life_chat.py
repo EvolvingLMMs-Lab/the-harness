@@ -846,5 +846,5 @@ class LifeChat:
     @staticmethod
     def _as_it_was(own: dict[str, Any], event: str | None, inside: dict[str, str], store: ObjectStore) -> dict[str, Any]:
         own = own | {"content": contents.without_paths(own["content"], {name: it for name, key in inside.items() if "file" in (it := store.content(key))})}
-        message = {name: own[name] for name in READABLE if name in own} | ({} if event is None else {"event": event})
+        message = {name: own[name] for name in (*READABLE, "id") if name in own} | ({} if event is None else {"event": event})
         return message | {"state": NOT_SENT, "reason": INTERRUPTED} if own["state"] == SENDING else message

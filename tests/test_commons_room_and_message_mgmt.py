@@ -24,7 +24,7 @@ for _p in (
 
 from harness.sdk import Problem
 from harness_agent import host as agent_host
-from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM
+from harness_agent.places.commons import CommonsAccessError, CommonsSpace, DEFAULT_ROOM
 
 
 class _StubServer:
@@ -51,42 +51,42 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
 
     def test_01_rename_room_persists_emits_and_validates(self):
         space = CommonsSpace(self.root / "commons")
-        space.ensure_room("design-lab", "Design Lab")
+        space.ensure_room("design-lab", "Design Lab", creator_id="owner")
         emitted: list[tuple[str, dict]] = []
         space._emit_asp = lambda ev, data, source=None: emitted.append((ev, dict(data)))
 
-        updated = space.rename_room("design-lab", "  Design Studio  ")
+        updated = space.rename_room("design-lab", "  Design Studio  ", actor_id="owner")
         self.assertEqual(updated["id"], "design-lab")
         self.assertEqual(updated["title"], "Design Studio")
         self.assertEqual(emitted[-1][0], "commons.room_renamed")
         self.assertEqual(emitted[-1][1]["room"], "design-lab")
         self.assertEqual(emitted[-1][1]["title"], "Design Studio")
 
-        # Default room can also be renamed
-        lounge = space.rename_room(DEFAULT_ROOM, "Main Lounge")
-        self.assertEqual(lounge["title"], "Main Lounge")
+        # Nobody created the default room, so nobody renames it
+        with self.assertRaises(CommonsAccessError):
+            space.rename_room(DEFAULT_ROOM, "Main Lounge", actor_id="owner")
 
         # Validation errors: empty, too long, missing room, invalid room name must not alias lounge
         with self.assertRaises(ValueError):
-            space.rename_room("design-lab", "   ")
+            space.rename_room("design-lab", "   ", actor_id="owner")
         with self.assertRaises(ValueError):
-            space.rename_room("design-lab", "x" * 121)
+            space.rename_room("design-lab", "x" * 121, actor_id="owner")
         with self.assertRaises(ValueError):
-            space.rename_room("missing-room", "New Name")
+            space.rename_room("missing-room", "New Name", actor_id="owner")
         with self.assertRaises(ValueError):
-            space.rename_room("", "New Name")
+            space.rename_room("", "New Name", actor_id="owner")
         with self.assertRaises(ValueError):
-            space.rename_room("###", "New Name")
+            space.rename_room("###", "New Name", actor_id="owner")
 
         # Survives restart / reload from disk
         reloaded = CommonsSpace(self.root / "commons")
         by_id = {r["id"]: r for r in reloaded.list_rooms()}
         self.assertEqual(by_id["design-lab"]["title"], "Design Studio")
-        self.assertEqual(by_id[DEFAULT_ROOM]["title"], "Main Lounge")
+        self.assertEqual(by_id[DEFAULT_ROOM]["title"], "Lounge")
 
     def test_02_delete_room_removes_log_refuses_default_and_persists(self):
         space = CommonsSpace(self.root / "commons")
-        space.ensure_room("temp-room", "Temp Room")
+        space.ensure_room("temp-room", "Temp Room", creator_id="owner")
         space.post_message(
             "temp-room",
             "hello temp",
@@ -103,15 +103,15 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
 
         # Refuses default room and unknown rooms
         with self.assertRaisesRegex(ValueError, "cannot delete default room 'lounge'"):
-            space.delete_room(DEFAULT_ROOM)
+            space.delete_room(DEFAULT_ROOM, actor_id="owner")
         with self.assertRaises(ValueError):
-            space.delete_room("does-not-exist")
+            space.delete_room("does-not-exist", actor_id="owner")
         with self.assertRaises(ValueError):
-            space.delete_room("")
+            space.delete_room("", actor_id="owner")
         with self.assertRaises(ValueError):
-            space.delete_room("###")
+            space.delete_room("###", actor_id="owner")
 
-        res = space.delete_room("temp-room")
+        res = space.delete_room("temp-room", actor_id="owner")
         self.assertEqual(res["deleted"], "temp-room")
         self.assertNotIn("temp-room", [r["id"] for r in res["rooms"]])
         self.assertFalse(log_path.exists())
