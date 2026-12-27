@@ -21,6 +21,7 @@ import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
 import { at, isRemote, isWorkspace, nameOf, whereOf } from './workspaces.js'
+import * as voice from './voice.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment]}
@@ -34,10 +35,11 @@ let saving = null
 let sources = { status: null, models: [], found: null, read: false } // what the model picker lists
 
 export function frameHtml() {
-    return `<form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用文件，/ 调起命令…', 'Message, @ for files, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
+    return `<form class="pg-compose"><div class="pg-atts" hidden></div><div class="pg-ac" hidden role="listbox"></div><div class="pg-voice-bar" hidden></div><textarea rows="1" placeholder="${tt('输入消息，@ 引用文件，/ 调起命令…', 'Message, @ for files, / for actions…')}" aria-label="${tt('消息', 'Message')}"></textarea>
       <div class="pg-tools">${ic('plus', tt('添加文件', 'Attach files'), { act: 'attach' })}<input type="file" multiple hidden tabindex="-1" aria-hidden="true">`
         + `<button type="button" class="pick model" data-act="model-pick" data-tip="${tt('模型', 'Model')}"></button>`
         + `<span class="grow"></span>`
+        + `<button type="button" class="voice-btn" data-act="voice-toggle" aria-label="${tt('语音听写', 'Voice dictation')}" data-tip="${tt('语音听写', 'Voice dictation')}" data-keys="${label('mod+shift+d')}" hidden>${icon('mic')}</button>`
         + `<button type="button" class="stop" data-act="turn-stop" aria-label="${tt('停止', 'Stop')}" data-tip="${tt('停止', 'Stop')}" data-keys="Esc" hidden>${icon('stop')}</button>`
         + `<button type="submit" class="send" disabled aria-label="${tt('发送', 'Send')}" data-tip="${tt('发送', 'Send')}" data-keys="${label('enter')}">${icon('send')}</button></div></form>`
 }
@@ -289,6 +291,14 @@ export function mount(app) {
         e.preventDefault(); attach(app, files)
     })
     form.addEventListener('submit', (e) => { e.preventDefault(); send(app) })
+    const voiceBtn = form.querySelector('.voice-btn')
+    if (voiceBtn) {
+        const warm = () => voice.warmUp()
+        voiceBtn.addEventListener('mouseenter', warm)
+        voiceBtn.addEventListener('focus', warm)
+    }
+    voice.onStateChange((st) => drawVoice(app, st))
+    drawVoice(app, voice.snapshot())
     const picker = form.querySelector('input[type=file]')
     picker.addEventListener('change', () => { attach(app, [...picker.files]); picker.value = '' })
     // files dropped anywhere on the chat
@@ -333,7 +343,49 @@ export function show(app) {
     drawFiles(app)
 }
 // Before leaving a chat: what is typed is its draft.
-export function leave(app) { closeAc(); clearTimeout(saving); if (shown === key(app)) drafts.set(app, area().value); shown = null }
+export function leave(app) { if (voice.isRecording('composer')) voice.cancel(); closeAc(); clearTimeout(saving); if (shown === key(app)) drafts.set(app, area().value); shown = null }
+
+export function voiceTarget(app) {
+    return {
+        id: 'composer',
+        onInsert: (text) => {
+            const a = area()
+            if (!a || a.disabled) return
+            const { value, cursor } = voice.insertDictationAtSelection(a.value, text, a.selectionStart, a.selectionEnd)
+            a.value = value
+            inputChanged()
+            drafts.set(app, value)
+            a.focus()
+            try { a.setSelectionRange(cursor, cursor) } catch {}
+        },
+        onSend: () => send(app),
+    }
+}
+
+function drawVoice(app, st = voice.snapshot()) {
+    const btn = $('.pg-compose .voice-btn')
+    const bar = $('.pg-compose .pg-voice-bar')
+    const a = area()
+    if (btn) {
+        const mine = (st.recording || st.stopping) && st.targetId === 'composer'
+        btn.hidden = !st.available || !!(a && a.disabled)
+        btn.classList.toggle('recording', !!mine)
+        btn.disabled = !!st.stopping || !!st.preparing
+        const tip = mine ? tt('停止听写', 'Stop dictation') : tt('语音听写', 'Voice dictation')
+        btn.dataset.tip = tip
+        btn.setAttribute('aria-label', tip)
+        btn.setAttribute('aria-pressed', mine ? 'true' : 'false')
+        const html = mine ? icon('stop') : icon('mic')
+        if (btn._html !== html) { btn.innerHTML = html; btn._html = html }
+    }
+    if (bar) {
+        const html = voice.renderVoiceBarHtml(st, 'composer')
+        bar.hidden = !html
+        if (html) bar.innerHTML = html
+        else if (bar.innerHTML) bar.innerHTML = ''
+    }
+    if (app && a) drawSend(app)
+}
 
 // ── sending ──
 const sending = new Set()
@@ -353,6 +405,9 @@ function restoreFailedDraft(app, origin, originKey, text) {
 
 export async function send(app, given) {
     closeAc()
+    if (typeof given !== 'string' && voice.isRecording('composer')) {
+        await voice.stop({ andSend: false })
+    }
     const a = area(), identity = app.identity.id
     const origin = { identity: { id: identity }, chat: app.chat }
     const originKey = key(origin)
@@ -1082,7 +1137,8 @@ export async function openFolder(app, options = {}) {
 // ── what the composer shows of the chat's state ──
 function drawSend(app, usable = ready(app)) {
     const a = area(), button = $('.pg-compose .send'), files = of(app).files
-    button.disabled = a.disabled || sending.has(key(app)) || !usable || (!a.value.trim() && !files.length)
+    const dictating = voice.isRecording('composer')
+    button.disabled = a.disabled || sending.has(key(app)) || !usable || (!a.value.trim() && !files.length && !dictating)
         || files.some((f) => f.state === 'uploading' || f.state === 'failed')
 }
 
@@ -1144,5 +1200,6 @@ export function draw(app) {
     if (usable && m) describe(app, m)
     model.classList.toggle('warn', !usable)
     model.classList.toggle('own', !!(row.model || row.effort || (row.model_options && Object.keys(row.model_options).length)))
+    drawVoice(app)
 }
 export const modelOf = (app) => { const m = current(app); return m ? { name: shownName(m), id: m.model || '', source: models.sourceLabel(m), usable: ready(app) } : { name: sources.read ? tt('选择模型', 'Select model') : '', id: '', usable: !sources.read } }

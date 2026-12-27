@@ -12,6 +12,7 @@ import { roomAccess, roomPeople, spaceWide, newRoomDialog, manageRoomDialog } fr
 import { pageHeader } from './page-header.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { participantLabel, renderTasksHtml, taskActions, writeDialog } from './tasks.js'
+import * as voice from './voice.js'
 
 export const TABS = [
     ['commons', '房间', 'Rooms', 'chat'],
@@ -907,9 +908,11 @@ function renderCommonsBody(app) {
         </div>
         <div class="cm-compose-dock">
           <div class="cm-reply-slot"${replyBarHtml ? '' : ' hidden'}>${replyBarHtml}</div>
+          <div class="cm-voice-bar" hidden></div>
           <form class="cm-compose" data-room="${esc(curRoom.id)}">
             <div class="cm-mention-pop" hidden role="listbox" aria-label="${esc(tt('提及成员', 'Mention member'))}"></div>
             <textarea class="cm-input" name="text" rows="1" autocomplete="off" placeholder="${esc(tt(`在 #${curRoom.title || curRoom.id} 发言，输入 @ 可提及成员…`, `Message #${curRoom.title || curRoom.id}, type @ to mention...`))}"></textarea>
+            <button type="button" class="cm-voice-btn" data-act="commons-voice-toggle" aria-label="${esc(tt('语音听写', 'Voice dictation'))}" title="${esc(tt('语音听写', 'Voice dictation'))}" hidden>${icon('mic', 14)}</button>
             <button type="submit" class="cm-send-btn" aria-label="${esc(tt('发送', 'Send'))}" title="${esc(tt('发送', 'Send'))}">${icon('send', 14)}</button>
           </form>
         </div>`
@@ -1517,10 +1520,21 @@ export function draw(app = boundApp, { force = false } = {}) {
             }
         }
 
+        const voiceBtn = form.querySelector('.cm-voice-btn')
+        if (voiceBtn) {
+            const warm = () => voice.warmUp()
+            voiceBtn.addEventListener('mouseenter', warm)
+            voiceBtn.addEventListener('focus', warm)
+        }
+        syncCommonsVoiceUi(root, voice.snapshot())
+
         form.onsubmit = async (e) => {
             e.preventDefault()
             if (Date.now() - lastMentionPickAt < 250) return
             hidePop()
+            if (voice.isRecording('commons')) {
+                await voice.stop({ andSend: false })
+            }
             const text = String((inp && inp.value) || '').trim()
             if (!text) return
             if (inp) { inp.value = ''; autoResizeInput(inp) }
@@ -1900,4 +1914,50 @@ export function actions(app) {
         if (!r.ok) return toast(r.error || tt('取消订阅失败', 'Unsubscribe failed'))
         await refresh(app)
     })
+    voice.onStateChange((st) => syncCommonsVoiceUi($('.pg-commons'), st))
+}
+
+function syncCommonsVoiceUi(root, st) {
+    if (!root) return
+    const btn = root.querySelector('.cm-voice-btn')
+    const bar = root.querySelector('.cm-voice-bar')
+    if (btn) {
+        const mine = (st.recording || st.stopping) && st.targetId === 'commons'
+        btn.hidden = !st.available
+        btn.classList.toggle('recording', !!mine)
+        btn.disabled = !!st.stopping || !!st.preparing
+        const tip = mine ? tt('停止听写', 'Stop dictation') : tt('语音听写', 'Voice dictation')
+        btn.title = tip
+        btn.setAttribute('aria-label', tip)
+        btn.setAttribute('aria-pressed', mine ? 'true' : 'false')
+        const html = mine ? icon('stop', 14) : icon('mic', 14)
+        if (btn._html !== html) { btn.innerHTML = html; btn._html = html }
+    }
+    if (bar) {
+        const html = voice.renderVoiceBarHtml(st, 'commons')
+        bar.hidden = !html
+        if (html) bar.innerHTML = html
+        else if (bar.innerHTML) bar.innerHTML = ''
+    }
+}
+
+export function voiceTarget(app) {
+    return {
+        id: 'commons',
+        onInsert: (text) => {
+            const inp = $('.pg-commons .cm-compose .cm-input')
+            if (!inp) return
+            const { value, cursor } = voice.insertDictationAtSelection(inp.value, text, inp.selectionStart, inp.selectionEnd)
+            inp.value = value
+            autoResizeInput(inp)
+            inp.focus()
+            try { inp.setSelectionRange(cursor, cursor) } catch {}
+        },
+        onSend: () => {
+            const form = $('.pg-commons .cm-compose')
+            if (!form) return
+            if (typeof form.requestSubmit === 'function') form.requestSubmit()
+            else form.dispatchEvent(new Event('submit', { cancelable: true }))
+        },
+    }
 }
