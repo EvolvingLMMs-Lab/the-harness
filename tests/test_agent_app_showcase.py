@@ -123,7 +123,7 @@ class PublishingTests(ShowcaseCase):
         self.begin()
         for given in ({}, {"title": "a", "kind": "b"}, POEM | {"title": ""}, POEM | {"kind": None}, POEM | {"body": 1},
                       POEM | {"object": "/caller"}, POEM | {"publisher": ADA}, POEM | {"participant": ADA}, POEM | {"state": "published"},
-                      *({"title": "a", "kind": "b", "object": path} for path in ("/none", "caller", "/", "", None, "../../caller"))):
+                      *({"title": "a", "kind": "b", "object": path} for path in ("/none", "none", "/", ".", "", None, "../../none"))):
             still = self.disk()
             with self.subTest(given), self.assertRaises(WorldError):
                 self.ask("publish", **given)

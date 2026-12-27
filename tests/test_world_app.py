@@ -320,12 +320,12 @@ class CallerTests(EventCase):
         a, b, c = self.begun(a=having(go=PASS), b=having(go=PASS), c=having(go=PASS))
         self.assertEqual(execute(self.w, a, "go", {"to": ["/b", "/c"], "program": "go"}),
                          [None, [{"id": a.id, "path": "/a"}, [{"id": b.id, "path": "/b"}, None]]])
-        self.assertEqual(execute(self.w, a, "go", {"to": ["."], "program": "go"})[1][0], {"id": a.id, "path": "/a"})
+        self.assertEqual(execute(self.w, a, "go", {"to": ["/a"], "program": "go"})[1][0], {"id": a.id, "path": "/a"})
         self.assertEqual([record.caller for record in self.records()], [None, a, b, None, a])
 
     def test_no_object_called_what_a_startup_or_an_event_executes(self):
         note = source("me.change(me.content() | {'who': me.content().get('who', []) + [me.caller()]})")
-        [a] = self.begun(a=starting("me.call('.', 'note')\nme.change(me.content() | {'started': [me.caller()]})\n"
+        [a] = self.begun(a=starting("me.call(me.path(), 'note')\nme.change(me.content() | {'started': [me.caller()]})\n"
                                     "for event in ['external event', 'signal']:\n    me.wait(event, 'note')\n"
                                     "me.wait('clock event', 'note', 1)", note=note))
         self.w.event_occurred(EXTERNAL_EVENT)
@@ -358,7 +358,7 @@ class TimeTests(EventCase):
         self.assertEqual((self.w.time(), self.w.content(a)["at"], self.records()[0].time), (4, 4, 4))
         for time in (5, 7.25, 2 ** 60 + 1):  # and no clock event occurs
             self.world_clock.now = time
-            self.assertEqual((self.w.time(), execute(self.w, a, "call", {"path": ".", "program": "time"})), (time, time))
+            self.assertEqual((self.w.time(), execute(self.w, a, "call", {"path": "/a", "program": "time"})), (time, time))
             self.assertEqual([record.time for record in self.records()[-2:]], [time, time])
             self.reopen()
             self.assertEqual((self.w.time(), self.records()[-1].time), (time, time))
@@ -451,7 +451,7 @@ class RecordTests(EventCase):
         for _ in range(300):
             execute(w, a, "go")
         self.assertEqual(execute(w, a, "ask", {"limit": 3}), [301, 300, 299])
-        self.assertEqual(execute(w, a, "ask", {"limit": 2, "before": 4, "path": "."}), [3, 2])
+        self.assertEqual(execute(w, a, "ask", {"limit": 2, "before": 4, "path": "/a"}), [3, 2])
         self.assertEqual(len(execute(w, a, "ask", {"limit": 1000})), 256)
         for wrong in (None, -1, "3"):
             with self.assertRaises(WorldError):
@@ -513,7 +513,7 @@ class EntranceTests(EventCase):
         with self.w.initial_state() as state:
             early = state.create(None, "early", starting("me.wait('external event', 'later')", later=self.LATER))
             app = state.create(None, "app", starting("me.wait('external event', 'take')", take=source(
-                "me.call('.', 'put', a)\nreturn {'object': me.path('message')}"), put=source("me.create('message', {'text': a['value']})")))
+                "me.call(me.path(), 'put', a)\nreturn {'object': me.path() + '/message'}"), put=source("me.create('message', {'text': a['value']})")))
             state.external_events_enter_at(app)
             with self.assertRaises(Refused):
                 state.external_events_enter_at(early)
@@ -651,7 +651,7 @@ class SendingTests(EventCase):
 
         states = []
         self.reopened(send)
-        execute(self.w, self.app, "call", {"path": "chat", "program": "send", "with": {"text": "first"}})
+        execute(self.w, self.app, "call", {"path": "/app/chat", "program": "send", "with": {"text": "first"}})
         self.assertEqual(self.sent, [(1, {"to": "ada", "text": "first"}), (2, b"\x00\xff")])
         self.assertEqual(states, [("sending", 2, False, False)] * 2)
         self.assertEqual((self.w.time(), self.left()), (2, []))

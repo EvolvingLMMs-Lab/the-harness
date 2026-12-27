@@ -21,7 +21,7 @@ import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from harness_agent.world.backends import ANY, ITSELF, NOT_GIVEN, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
 from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
@@ -330,16 +330,16 @@ class ExecutionTree:
         if self._steps > STEPS:
             raise me._fail(Failed(f"more than {STEPS} steps"))
 
-    def call(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any]) -> Any:
-        """Execute a program because another one calls it, if the called object allows that. Raises a `WorldError` that says why if that
-        is refused or fails, and then nothing is left of it but the record; the caller can go on."""
+    def call(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any], origin: Origin) -> Any:
+        """Execute a program because another one calls it, if the called object allows that. `origin` is where the paths in the arguments go from. Raises a `WorldError`
+        that says why if that is refused or fails, and then nothing is left of it but the record; the caller can go on."""
         before, outgoing = len(self.executions), len(self.outgoing)
         try:
             savepoint = None if self._reading else self._world._savepoint()
         except Exception as err:
             raise self.stop(err) from err
         try:
-            result = self.execute(Call(caller.number, caller.object, caller.path, caller.program), called(), name, arguments)
+            result = self.execute(Call(caller.number, caller.object, caller.path, caller.program), called(), name, arguments, origin)
         except Exception as err:
             error = _as_error(err)
             try:
@@ -374,12 +374,12 @@ class ExecutionTree:
             if execution.failure is None:
                 execution.failure = f"undone, as what called it failed: {error}"
 
-    def read(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any]) -> Any:
+    def read(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any], origin: Origin) -> Any:
         """The same for a program that may not change anything. None if it does not come to an end; it is not recorded then."""
         executed, failed, reading = len(self.executions), len(caller.failed_calls), self._reading
         self._reading = True
         try:
-            return self.call(caller, path, called, name, arguments)
+            return self.call(caller, path, called, name, arguments, origin)
         except WorldError:
             del self.executions[executed:]
             del caller.failed_calls[failed:]
@@ -393,12 +393,12 @@ class ExecutionTree:
         execution = self._begun(cause, obj, name, arguments, changed)
         execution.time, execution.ended, execution.failure = began, execution.time, failure
 
-    def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any], *, changed: bool | None = False) -> Any:
-        """Execute a program and give its result. Raises a `WorldError` that says why if that is refused or fails; what was changed until then
-        is still to be taken back. `changed` says that the content of the object was changed by what the program is executed for."""
+    def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any], origin: Origin = None, *, changed: bool | None = False) -> Any:
+        """Execute a program and give its result. `origin` is where the paths in the arguments go from. Raises a `WorldError` that says why if that is refused or fails;
+        what was changed until then is still to be taken back. `changed` says that the content of the object was changed by what the program is executed for."""
         execution = self._begun(cause, obj, name, arguments, changed)
         try:
-            return self._executed(execution)
+            return self._executed(execution, origin)
         except WorldError as err:
             execution.failure, execution.result = str(err), None
             raise
@@ -415,7 +415,7 @@ class ExecutionTree:
         self.executions.append(execution)
         return execution
 
-    def _executed(self, execution: Execution) -> Any:
+    def _executed(self, execution: Execution, origin: Origin) -> Any:
         world, cause, obj, name = self._world, execution.cause, execution.object, execution.program
         program = world._program(obj, name)  # one that is not there is refused as such, whoever asks for it
         if isinstance(cause, Call) and not allows(world._permissions(obj), cause.object, obj, name):
@@ -423,7 +423,7 @@ class ExecutionTree:
         if self._depth >= CALL_DEPTH:
             raise Refused(f"more than {CALL_DEPTH} executions inside one another")
         given = ReadingOwn if self._reading else Own if isinstance(program, str) else native_own(world, obj)
-        me = given(self, execution)
+        me = given(self, execution, origin)
         self._depth += 1
         try:
             if isinstance(program, str):
@@ -450,6 +450,15 @@ class ExecutionTree:
             me._fail(Refused("the execution is over"))
 
 
+class From(NamedTuple):
+    """Where the paths in the arguments of a call go from that do not begin with `/`: a location, None for the top level."""
+
+    location: WorldObject | None
+
+
+Origin = From | None  # None: they were written by nobody who is at a location in the world, so there is none
+
+
 def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(what)
     def asked(self: Own, *values: Any, **named: Any) -> Any:
@@ -465,15 +474,18 @@ def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
 class Own:
     """What a program is given as `me`: the object it belongs to, and calls to other objects.
 
-    A path is relative to this object. A `call` that is refused or fails raises an exception with the reason, which the program can catch.
+    A path that begins with `/` goes from the top level, any other from the current location of this object as it is then: `.` is that location, and `..` what contains it.
+    So the path of this object itself is `path()`, and that of what it contains begins with it. A path in the arguments was written by whoever called, and goes from where that one was
+    (`given_path`). A `call` that is refused or fails raises an exception with the reason, which the program can catch.
     Whatever else fails here ends this execution, whatever the program does about it.
     """
 
-    __slots__ = ("_tree", "_execution", "_failure", "_failed_call")
+    __slots__ = ("_tree", "_execution", "_origin", "_failure", "_failed_call")
 
-    def __init__(self, tree: ExecutionTree, execution: Execution) -> None:
+    def __init__(self, tree: ExecutionTree, execution: Execution, origin: Origin = None) -> None:
         self._tree = tree
         self._execution = execution
+        self._origin = origin  # of the paths in the arguments
         self._failure: WorldError | None = None  # why this execution does nothing more
         self._failed_call: WorldError | None = None  # what the last call that failed has raised
 
@@ -499,8 +511,17 @@ class Own:
         self._did("created", made, self._world.path(made))
         return made.id
 
+    def _resolve(self, path: str) -> WorldObject | None:
+        """What a path names that this object writes; None for the top level."""
+        from_here = isinstance(path, str) and not path.startswith("/")
+        return self._world.resolve(path, self._world.location(self._execution.object) if from_here else None)
+
     def _at(self, path: str) -> WorldObject:
-        found = self._world.resolve(path, self._execution.object)
+        """The object at a path, this one if none is given."""
+        if path is NOT_GIVEN:
+            self._world.path(self._execution.object)  # it is still there
+            return self._execution.object
+        found = self._resolve(path)
         if found is None:
             raise Refused("the top level is not an object")
         return found
@@ -543,21 +564,49 @@ class Own:
         self._world._remove(obj)
         self._did("removed", obj, path)
 
-    def call(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
-        """Execute a program of the object at a path and return its result. If that is refused or fails, nothing it did is left, and an exception
+    def call(self, path: str, program: str, arguments: dict[str, Any] | None = None, *, given_from: str | None = NOT_GIVEN) -> Any:
+        """Execute a program of the object at a path and return its result. The paths in the arguments go from the current location of this object as it is now; or, if
+        what is called is what somebody else asked for before, from `given_from`, what `given_from()` gave then. Who calls is this object all the same. If that is refused or fails, nothing it did is left, and an exception
         with the reason is raised here. A program that catches it goes on, and one that does not fails for the same reason."""
         self._go()
         try:
-            return self._tree.call(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments)
+            return self._tree.call(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments, self._origin_of(given_from))
         except WorldError as err:
             self._failed_call = err
             raise
+
+    def _origin_of(self, given_from: str | None) -> Origin:
+        if given_from is None:
+            return None
+        try:
+            return From(self._world.location(self._execution.object) if given_from is NOT_GIVEN else self._resolve(given_from))
+        except NoSuchObject:  # this object has removed itself, or the location is gone since
+            return None
+
+    @_operation
+    def given_path(self, path: str) -> str | None:
+        """The path from the top level of what a path in the arguments names; None if there is nothing. One that does not begin with `/` goes from the current location that the object
+        which called had when it called. A program that hands a path on, or keeps it, hands on or keeps what this gives. It is for a program until it returns."""
+        if isinstance(path, str) and path and not path.startswith("/") and self._origin is None:
+            raise Refused(f"the path {path!r} has to begin with '/': it was given by nobody who is at a location of the world")
+        try:
+            return self._world.path(self._world.resolve(path, None if self._origin is None else self._origin.location))
+        except NoSuchObject:
+            return None
+
+    @_operation
+    def given_from(self) -> str | None:
+        """The path of the location that `given_path` goes from; None if there is none, as when no object called."""
+        try:
+            return None if self._origin is None else self._world.path(self._origin.location)
+        except NoSuchObject:  # it is gone since
+            return None
 
     @_operation
     def reads(self, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
         """Like `call`, for a program that only reads: one that would change anything is refused. So if it fails, or is not allowed, or is not there,
         nothing was changed, and this execution goes on: then this gives None."""
-        return self._tree.read(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments)
+        return self._tree.read(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments, self._origin_of(NOT_GIVEN))
 
     @_operation
     @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
@@ -611,8 +660,8 @@ class Own:
 
     @_operation
     @takes(optional={"path": "of the object; without it, this one"})
-    def strength(self, path: str = ".") -> float:
-        """The strength of the signal of the object at a path. The world determined it when the object was created."""
+    def strength(self, path: str = NOT_GIVEN) -> float:
+        """The strength of the signal of the object at a path, or of this one. The world determined it when the object was created."""
         return self._world.strength(self._at(path))
 
     @_operation
@@ -633,8 +682,7 @@ class Own:
         return [{"object": {"id": obj.id, "path": self._world.path(obj)}, "strength": strength} for obj, strength in found]
 
     def _location(self, path: str | None) -> WorldObject | None:
-        me = self._execution.object
-        return self._world.location(me) if path is None else self._world.resolve(path, me)
+        return self._world.location(self._execution.object) if path is None else self._resolve(path)
 
     @_operation
     def caller(self) -> dict[str, str] | None:
@@ -701,29 +749,29 @@ class Own:
         return [execution.told() for execution in found]
 
     @_operation
-    def path(self, path: str = ".") -> str | None:
-        """The path from the top level of what a path names; None if there is nothing."""
+    def path(self, path: str = NOT_GIVEN) -> str | None:
+        """The path from the top level of what a path names, or of this object; None if there is nothing."""
         try:
-            return self._world.path(self._world.resolve(path, self._execution.object))
+            return self._world.path(self._execution.object if path is NOT_GIVEN else self._resolve(path))
         except NoSuchObject:
             return None
 
     @_operation
-    def id(self, path: str = ".") -> str | None:
-        """The id of the object at a path, by which `permissions` names it; None if there is none."""
+    def id(self, path: str = NOT_GIVEN) -> str | None:
+        """The id of the object at a path, or of this one, by which `permissions` names it; None if there is none."""
         try:
             return self._at(path).id
         except NoSuchObject:
             return None
 
     @_operation
-    def components(self, path: str = ".") -> list[str]:
-        """The names of the objects in the object at a path, or at the top level."""
-        return [name for name, _ in self._world.components(self._world.resolve(path, self._execution.object))]
+    def components(self, path: str = NOT_GIVEN) -> list[str]:
+        """The names of the objects in the object at a path, or at the top level; without a path, in this one."""
+        return [name for name, _ in self._world.components(self._execution.object if path is NOT_GIVEN else self._resolve(path))]
 
     @_operation
-    def links(self, path: str = ".") -> dict[str, str]:
-        """The links that the object at a path contains, by their names: the path of what each leads to. One that leads nowhere is left out."""
+    def links(self, path: str = NOT_GIVEN) -> dict[str, str]:
+        """The links that the object at a path, or this one, contains, by their names: the path of what each leads to. One that leads nowhere is left out."""
         return {name: self._world.path(leads_to) for name, leads_to in self._world.links(self._at(path))}
 
     @_operation
@@ -746,8 +794,8 @@ class Own:
         return self._world.path(self._world.location(self._execution.object))
 
     @_operation
-    def programs(self, path: str = ".", *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
-        """The names of the programs of the object at a path. With `parameters`, for each name what the program takes,
+    def programs(self, path: str = NOT_GIVEN, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
+        """The names of the programs of the object at a path, or of this one. With `parameters`, for each name what the program takes,
         `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
         return self._world.programs(self._at(path), parameters=parameters)
 
@@ -824,7 +872,7 @@ class UnfinishedExecution:
     program belongs to, and calls programs of others as that object. Each step is a change of its own. It has taken
     effect when it returns; other programs are executed, and events occur, between one step and the next. So what
     was read in one step may not hold in the next: to change a content according to what it holds, call a program of
-    the object that does both, `call(".", program)`, or `revise`.
+    the object that does both, or `revise`.
 
     A step that is refused or fails raises a `WorldError` that says why. The world is as it was before the step, and the
     execution goes on. After `end`, and after the object is gone, every step is refused; such an execution can still

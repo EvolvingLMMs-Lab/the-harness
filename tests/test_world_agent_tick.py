@@ -302,7 +302,7 @@ class WalkTests(AgentCase):
         for _ in range(2):
             self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
         self.assertEqual((len(left), self.log()), (2, []))
-        left[0].call(".", "measure", {"came": left[0].value, "signals": []})  # its walk begins, and is cut short
+        left[0].call("/Agent", "measure", {"came": left[0].value, "signals": []})  # its walk begins, and is cut short
         self.open()
         self.w.begin()
         self.assertEqual((self.log(), self.w.unfinished()), ([1], []))
@@ -503,7 +503,7 @@ class AddTests(AgentCase):
             leaf("ok", 1) | {"action": {"kind": "wake", "before": [{"path": "/App/../Agent", "program": "wake"}]}},
             leaf("ok", 1, [CAUSED[0] | {"strength": 1}]), leaf("ok", 1, [CAUSED[0] | {"threshold": "low"}]), leaf("ok", 1, [CAUSED[0] | {"direction": "is"}]),
             leaf("ok", 1, judged("weather")), leaf("ok", 1, judged("signal received")), leaf("ok", 1, judged("clock", "/App")),
-            leaf("ok", 1, judged("signal received", "browser")),
+            leaf("ok", 1, judged("signal received", 7)),
             leaf("ok", 1) | {"under": "/App"}, leaf("ok", 1) | {"under": FIRST + "/1"}, leaf("ok", 1) | {"position": 9},
             leaf("ok", 1) | {"position": 2}, leaf("ok", 1, happens("a")) | {"action": wake, "position": 2},  # after the node that handles what no other does
             leaf("ok", 1, judged("signal that arrived", "/App") + [CAUSED[0] | {"item": {"what": "clock event", "cause": 1}}]),

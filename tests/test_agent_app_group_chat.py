@@ -416,7 +416,7 @@ class ReadingTests(GroupCase):
     def test_a_few_of_thousands_of_messages_are_read_without_the_others(self):
         self.begin(HERE)
         group, groups = self.w.resolve(G), self.w.resolve(GROUPS).id
-        inside = SimpleNamespace(id=lambda path=".": groups if path == ".." else group.id)
+        inside = SimpleNamespace(path=lambda: G, id=lambda path=None: group.id if path is None else groups)
         with mock.patch("os.fsync"), self.w._changing():
             self.store.change(group.key, self.w.content(group) | {"messages": 5000})
             for number in range(1, 5001):

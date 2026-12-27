@@ -50,7 +50,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, RENEWED, answer, ask_no_more, asking, by_a_wake, closed, consented, counts, for_the_agent,
                                        permitting, renew, requested, requesting)
 from harness_agent.app.exchange import exchanged, participant_name
@@ -246,7 +246,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     found = _commands(me, arguments)
     if "commands" not in found:
         return found
-    return found | {"workspaces": [{"workspace": me.path(name)} | me.call(name, "describe") for name in me.components()]}
+    return found | {"workspaces": [{"workspace": mine(me, name)} | me.call(mine(me, name), "describe") for name in me.components()]}
 
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
@@ -268,8 +268,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     if kind == KEPT:
         name = workspace_name(content["place"])
         me.create(name, _workspace({field: content[field] for field in (*HELD, "here") if field in content}, me.id(), me.id(AGENT), [content["creator"]]))
-        return {"kind": kind, "object": me.path(name)}
-    path = me.path(value["object"])
+        return {"kind": kind, "object": mine(me, name)}
+    path = me.given_path(value["object"])
     if path == me.path() and kind in (ENDED, FAILED):
         return _became(me, kind, content)
     if path is None or not path.startswith(me.path() + "/"):
@@ -282,15 +282,16 @@ def _revert(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     files = value["content"]["files"]
     for one in files:
         _hold(me, one["object"], one["data"])
-    return {"kind": REVERT, "object": me.path(value["object"]), "files": [one["object"] for one in files]}
+    return {"kind": REVERT, "object": me.given_path(value["object"]), "files": [one["object"] for one in files]}
 
 
 def _hold(me: Any, path: str, data: bytes | None) -> None:
     """Have the file at a path hold this, or have it removed: by its own program, or if it is not there by that of the directory it is to be in."""
+    there = (found := me.given_path(path)) is not None
+    path = found or path
     first, *steps = path.removeprefix("/").split("/")
-    if f"/{first}" in (AGENT, me.path("..")):
+    if f"/{first}" in (AGENT, me.path(mine(me, ".."))):
         raise ValueError(f"{path!r} is no file of the work directory")
-    there = me.path(path) is not None
     if data is None:
         if there:
             me.call(path, "remove")
@@ -312,12 +313,12 @@ def _hold(me: Any, path: str, data: bytes | None) -> None:
 def _connect(me: Any, participant: Any, content: dict[str, Any]) -> dict[str, Any] | None:
     participant_name(participant)  # it is one
     name = workspace_name(content["place"])
-    if me.path(name) is not None:
-        return me.call(name, "receive", {"kind": CONNECT, "content": content})
+    if me.path(mine(me, name)) is not None:
+        return me.call(mine(me, name), "receive", {"kind": CONNECT, "content": content})
     now = me.time()
     me.create(name, _workspace({"place": content["place"], "creator": participant, "time": now, "since": now, "last": 0, "commands": []}
                                | _of_place(content, now), me.id(), me.id(AGENT), [participant]))
-    return {"kind": CONNECT, "object": me.path(name)}
+    return {"kind": CONNECT, "object": mine(me, name)}
 
 
 def _of_place(content: dict[str, Any], now: float) -> dict[str, Any]:
@@ -363,7 +364,7 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
     if kind in (ENDED, FAILED):
         return _became(me, kind, content)
     if kind == RENEWED:
-        renew(me, _workspace({}, me.id(".."), me.id(AGENT), [own["creator"]]), OPEN_THERE)
+        renew(me, _workspace({}, me.id(mine(me, "..")), me.id(AGENT), [own["creator"]]), OPEN_THERE)
         me.change({"here": content["here"]} | me.content())
         return None
     if kind == INSTRUCTIONS:
@@ -381,7 +382,7 @@ def _receive_from_terminal(me: Any, arguments: dict[str, Any]) -> dict[str, Any]
 def _renewed(me: Any, content: dict[str, Any]) -> None:
     """The workspaces of a Terminal of an earlier version, too, get what one has now."""
     for name in me.components():
-        me.call(name, "receive", {"kind": RENEWED, "content": {"here": name in content.get("here", ())}})
+        me.call(mine(me, name), "receive", {"kind": RENEWED, "content": {"here": name in content.get("here", ())}})
 
 
 # What was given.

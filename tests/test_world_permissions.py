@@ -86,7 +86,7 @@ class NewObjectTests(PermissionCase):
         self.assertEqual(self.call("/a", "/a/n", "two"), 2)
 
     def test_an_object_lets_itself_call_by_a_name_that_needs_no_id(self):
-        again = source("return me.call('.', 'one')")
+        again = source("return me.call(me.path(), 'one')")
         self.made("n", having({"one": {"*": False, ".": True}, "again": {"*": True}}, one=ONE, again=again))
         self.assertEqual(self.call("/a", "/a/n", "again"), 1)
         self.denied("/a", "/a/n", "one")

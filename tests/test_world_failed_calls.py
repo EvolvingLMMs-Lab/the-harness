@@ -228,7 +228,7 @@ class StorageTests(FailedCallCase):
 
     def setUp(self):
         super().setUp()
-        self.give("/b", much=self.MUCH, all=source("me.call('.', 'much')\nme.remove('n')\n1 / 0"))
+        self.give("/b", much=self.MUCH, all=source("me.call(me.path(), 'much')\nme.remove('n')\n1 / 0"))
 
     def state(self):
         files = {str(file.relative_to(self.dir)): file.read_bytes() if file.is_file() else None for file in sorted(self.dir.rglob("*"))
@@ -280,7 +280,7 @@ class StorageTests(FailedCallCase):
     def test_the_id_of_an_object_that_was_undone_is_given_to_no_other(self):
         self.give("/b", child=source("""
             made = me.create('n', {'programs': {'ok': 'def run(me, a): return 1'}})
-            me.call('n', 'ok')
+            me.call(me.path() + '/n', 'ok')
             me.call('/app/part', 'make', {'name': 'n'})
             1 / 0
         """))
@@ -320,7 +320,7 @@ world._execute_programs(Event(EXTERNAL_EVENT), [(world.resolve("/a"), "all", lam
 class CrashTests(FailedCallCase):
     def setUp(self):
         super().setUp()
-        self.give("/b", much=StorageTests.MUCH, all=source("me.call('.', 'much')\n1 / 0"))
+        self.give("/b", much=StorageTests.MUCH, all=source("me.call(me.path(), 'much')\n1 / 0"))
         self.give("/a", all=source("""
             me.change(me.content() | {'x': 1})
             me.call('/app/part', 'make', {'name': 'first'})

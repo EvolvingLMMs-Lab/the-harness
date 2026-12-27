@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.exchange import created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "browser"
@@ -107,7 +107,7 @@ def _open_page(me: Any, kind: str, asked: dict[str, str], nothing: dict[str, Any
     number = own["pages"] + 1
     me.change(own | {"pages": number})
     me.create(str(number), _page(asked | nothing | {"time": me.time()}, me.id()))
-    path = me.path(str(number))
+    path = mine(me, str(number))
     me.send(exchanged(NAME, kind, content=asked, object=path))
     return path
 
@@ -128,8 +128,8 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         return me.call(_contained(me, asked.pop("page")), "read", asked)
     own = me.content()
     numbers, before = _last(own["pages"], arguments)
-    return {"pages": [{"page": me.path(str(number))} | me.call(str(number), "describe") for number in numbers], "before": before,
-            "subscriptions": [{"subscription": me.path(subscription_name(url)), "url": url} for url in own["subscriptions"]]}
+    return {"pages": [{"page": mine(me, str(number))} | me.call(mine(me, str(number)), "describe") for number in numbers], "before": before,
+            "subscriptions": [{"subscription": mine(me, subscription_name(url)), "url": url} for url in own["subscriptions"]]}
 
 
 @takes(URL, {"title": "what to call it; if not given, what the source calls itself"})
@@ -141,13 +141,13 @@ def _subscribe(me: Any, arguments: dict[str, Any]) -> str:
     if title is not None:
         _text(given, "title")
     name = subscription_name(url)
-    if me.path(name) is None:
+    if me.path(mine(me, name)) is None:
         own = me.content()
         me.change(own | {"subscriptions": [*own["subscriptions"], url]})
         me.create(name, _subscription({"url": url, "title": title, "creator": creator, "created": me.time()}, me.id()))
     elif title is not None:
-        me.call(name, "receive", {"kind": SUBSCRIBE, "content": {"title": title}})
-    return me.path(name)
+        me.call(mine(me, name), "receive", {"kind": SUBSCRIBE, "content": {"title": title}})
+    return mine(me, name)
 
 
 @takes(URL)
@@ -167,7 +167,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     kind = value["kind"]
     if kind == KEPT and value["participant"] is None:
         kept = dict(value["content"])
-        return {"kind": kind, "object": me.call(".", SUBSCRIBE, kept | {"participant": kept.pop("creator")})}
+        return {"kind": kind, "object": me.call(me.path(), SUBSCRIBE, kept | {"participant": kept.pop("creator")})}
     if kind in (SUBSCRIBE, UNSUBSCRIBE):
         return {"kind": kind, "object": _participant_did(me, value)}
     if kind not in (OPENED, NOT_OPENED, SOURCE, NEW_ITEM):
@@ -189,12 +189,12 @@ def _participant_did(me: Any, value: dict[str, Any]) -> str | None:
     participant_name(value["participant"])  # it is one
     given = (value["content"] or {}) | {"participant": value["participant"]}
     if kind == UNSUBSCRIBE:
-        path = me.path(subscription_name(given.get("url")))
-        me.call(".", kind, given)
+        path = me.path(mine(me, subscription_name(given.get("url"))))
+        me.call(me.path(), kind, given)
         return path
     if name := created_for(me.content(), event):
-        return me.path(name)
-    path = me.call(".", kind, given)
+        return me.path(mine(me, name))
+    path = me.call(me.path(), kind, given)
     if event is not None:
         me.change(remembering(me.content(), event, path.rpartition("/")[2]))
     return path
@@ -210,7 +210,7 @@ def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str
 
 
 def _contained(me: Any, given: Any) -> str:
-    path = me.path(given)
+    path = me.given_path(given)
     if path is None or not path.startswith(me.path() + "/"):
         raise ValueError(f"the browser contains no {given!r}")
     return path

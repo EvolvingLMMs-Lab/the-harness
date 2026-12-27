@@ -282,7 +282,7 @@ class TriggerTests(ThresholdCase):
         hard = lambda one: hardness(one["threshold"], *nodes.kind_of(one))
         begun = conditions()
         for path in every:
-            self.assertEqual(left[0].call(".", "trigger", {"node": path})["condition"], begun[path])
+            self.assertEqual(left[0].call("/Agent", "trigger", {"node": path})["condition"], begun[path])
         triggered = conditions()
         self.pass_days(3)
         later = conditions()
@@ -373,7 +373,7 @@ class TriggerTests(ThresholdCase):
     def test_after_many_wakes_for_nothing_at_the_same_time_and_a_month_all_that_is_new_wakes_the_model(self):
         release = threading.Event()
         self.addCleanup(release.set)
-        self.stand_in.answer = lambda _given, _stopped: release.wait(30) and Reply()
+        self.stand_in.answer = lambda _given, _stopped: release.wait() and Reply()  # as long as it takes: that is not what is looked at
         for _ in range(20):
             self.happen("a")
         self.assertEqual(len(self.go.wakes), 20)

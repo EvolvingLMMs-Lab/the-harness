@@ -28,7 +28,7 @@ from typing import Any
 from harness_agent.world import blocks
 from harness_agent.app import attachments
 from harness_agent.app.conversations import READ, READ_AT_MOST, RECEIVED, SENDING, settle
-from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, Component, given_name, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 
 NAME = "moments"
@@ -82,21 +82,21 @@ def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one post: `content`. Gives the path of the post."""
     name = str(me.content()["posts"] + 1)
     content = _create_post(me, name, {"participant": {"object": me.caller()["path"]}, "content": attachments.embedded(me, arguments["content"]), "state": SENDING})
-    me.send(exchanged(NAME, POST, content=content, object=me.path(name)))
-    return me.path(name)
+    me.send(exchanged(NAME, POST, content=content, object=mine(me, name)))
+    return mine(me, name)
 
 
 @takes(ONE_POST | OF_A_COMMENT)
 def _comment(me: Any, arguments: dict[str, Any]) -> str:
     """Send one comment on a `post`, given by its name or path: `content`. Gives the path of the comment."""
-    return me.call(_post_at(me, arguments["post"]), "comment",
+    return me.call(_post_at(me, given_name(me, arguments["post"]), arguments["post"]), "comment",
                    {"content": attachments.embedded(me, arguments["content"]), "participant": {"object": me.caller()["path"]}})
 
 
 @takes(ONE_POST)
 def _like(me: Any, arguments: dict[str, Any]) -> str:
     """Like a `post`, given by its name or path. Gives the path of the like."""
-    return me.call(_post_at(me, arguments["post"]), "like", {"participant": {"object": me.caller()["path"]}})
+    return me.call(_post_at(me, given_name(me, arguments["post"]), arguments["post"]), "like", {"participant": {"object": me.caller()["path"]}})
 
 
 @takes(optional={"post": "the name or the path of a post, to read it with its comments and likes; without it the last posts"} | BACK)
@@ -107,7 +107,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     if "post" not in asked:
         posts, before = _read_back(me, asked)
         return {"posts": posts, "before": before}
-    path = _post_at(me, asked.pop("post"))
+    path = _post_at(me, given_name(me, asked["post"]), asked.pop("post"))
     post = me.call(path, "read")
     del post["previous"]
     return {"post": {"name": path.rpartition("/")[2]} | post} | me.call(path, "read_components", asked)
@@ -120,19 +120,21 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         return attachments.all_as_now(me, value)
     if kind == POST:
         participant_name(participant)  # it is one
-        name, post = post_name(participant["platform"], content["id"]), blocks.content_of(content["post"])
-        if me.path(name) is None:
+        name, post = post_name(participant["platform"], content["id"]), attachments.as_given(me, content["post"])
+        if me.path(mine(me, name)) is None:
             _create_post(me, name, {"participant": participant, "content": post, "state": RECEIVED})
-        elif me.call(name, "read")["participant"] != participant:
+        elif me.call(mine(me, name), "read")["participant"] != participant:
             raise ValueError(f"the post {name!r} is of another participant")
-        path = me.path(name)
+        path = mine(me, name)
         created = attachments.there(me, path)
     elif kind in (COMMENT, LIKE):
-        path = me.call(_post_at(me, value["object"]), "receive",
+        if kind == COMMENT:
+            content = attachments.as_given(me, content)
+        path = me.call(_post_at(me, me.given_path(value["object"]), value["object"]), "receive",
                        {"kind": kind, "participant": participant, "content": content, "event": event_key(value)})
         created = attachments.there(me, path)
     elif kind in (SENT, NOT_SENT):
-        path = me.path(value["object"])
+        path = me.given_path(value["object"])
         if path is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"moments contains no {value['object']!r}")
         said = content or {}
@@ -152,9 +154,8 @@ def _create_post(me: Any, name: str, fields: dict[str, Any]) -> dict[str, Any]:
     return content
 
 
-def _post_at(me: Any, post: Any) -> str:
-    """The path of a post, from its name or path."""
-    path = me.path(post)
+def _post_at(me: Any, path: str | None, post: Any) -> str:
+    """The path of a post, which was given as `post`."""
     if path is None or path.rpartition("/")[0] != me.path():
         raise ValueError(f"there is no post {post!r}")
     return path
@@ -167,12 +168,12 @@ def _receive_in_post(me: Any, arguments: dict[str, Any]) -> str:
     """A comment or a like of a participant, who likes a post once."""
     name, event = participant_name(arguments["participant"]), arguments["event"]
     if known := created_for(me.content(), event):
-        return me.path(known)
+        return me.path(mine(me, known))
     if arguments["kind"] == COMMENT:
         name, _ = _create_comment(me, arguments, RECEIVED)
     else:
         _create_in_post(me, name, {"kind": LIKE, "participant": arguments["participant"], "state": RECEIVED}, event)
-    return me.path(name)
+    return mine(me, name)
 
 
 def _comment_on_post(me: Any, arguments: dict[str, Any]) -> str:
@@ -181,15 +182,15 @@ def _comment_on_post(me: Any, arguments: dict[str, Any]) -> str:
 
 def _like_post(me: Any, arguments: dict[str, Any]) -> str:
     """The one like that is sent out from here. If it was not sent, it can be asked for again."""
-    if me.path(LIKE) is None:
+    if me.path(mine(me, LIKE)) is None:
         _create_in_post(me, LIKE, {"kind": LIKE, "participant": arguments["participant"], "state": SENDING})
     else:
-        me.call(LIKE, "send_again", arguments)
+        me.call(mine(me, LIKE), "send_again", arguments)
     return _send_from_post(me, LIKE, LIKE, None)
 
 
 def _send_from_post(me: Any, kind: str, name: str, content: dict[str, Any] | None) -> str:
-    participant, path = me.content()["participant"], me.path(name)
+    participant, path = me.content()["participant"], mine(me, name)
     me.send(exchanged(NAME, kind, participant=None if "object" in participant else participant, content=content, object=path))
     return path
 
@@ -211,7 +212,7 @@ def _create_in_post(me: Any, name: str, fields: dict[str, Any], event: str | Non
     if "content" in fields:
         content, given = attachments.laid_out(fields["content"], f"{me.path()}/{name}")
         fields = fields | {"content": content}
-    me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(".."), me.id(), given))
+    me.create(name, _comment_or_like(fields | {"time": me.time(), "previous": own["last"]}, me.id(mine(me, "..")), me.id(), given))
     attachments.create_in(me, name, given)
     return fields.get("content")
 
@@ -242,13 +243,13 @@ def _read_back(me: Any, arguments: dict[str, Any]) -> tuple[list[dict[str, Any]]
         raise ValueError("since is a time")
     if before is None:
         name = me.content()["last"]
-    elif me.path(before) == f"{me.path()}/{before}":
-        name = me.call(before, "read")["previous"]
+    elif isinstance(before, str) and me.path(mine(me, before)) == mine(me, before):
+        name = me.call(mine(me, before), "read")["previous"]
     else:
         raise ValueError(f"before is the name of something in {me.path()!r}, not {before!r}")
     found: list[dict[str, Any]] = []
     while name is not None:  # the time of the world goes on, so what precedes is not later
-        one = me.call(name, "read")
+        one = me.call(mine(me, name), "read")
         if since is not None and (one["time"] is None or one["time"] <= since):
             break
         if len(found) == limit:

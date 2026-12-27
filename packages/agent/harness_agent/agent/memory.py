@@ -46,11 +46,11 @@ from collections.abc import Iterable, Iterator
 from typing import Any, NamedTuple
 
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.nodes import CONCLUDE, TRIGGER, WAKE, WRITES
+from harness_agent.agent.nodes import CONCLUDE, TRIGGER, WAKE, WRITES, there_or_gone
 from harness_agent.agent.situation import cause
 from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import NOT_BEGUN
-from harness_agent.app.component import ANYONE, having, native, only, takes
+from harness_agent.app.component import ANYONE, having, mine, native, only, takes
 from harness_agent.app.exchange import participant_name
 from harness_agent.app.participants import participant_of
 from harness_agent.world.programs import RECORDED_SIZE, RECORDED_TEXT, ReadingOwn
@@ -80,7 +80,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     if set(arguments) != {"text"} or not isinstance(text, str) or not text:
         raise ValueError("a record is created with a text")
     cause = me.execution()["cause"]
-    in_wake = cause["kind"] == "call" and cause["object"] == me.id("..") and cause["program"] == WAKE
+    in_wake = cause["kind"] == "call" and cause["object"] == me.id(mine(me, "..")) and cause["program"] == WAKE
     return _new(me, {"text": text}, _began(me, cause["number"]) if in_wake else None)
 
 
@@ -101,10 +101,10 @@ def _record(me: Any, arguments: dict[str, Any]) -> str | None:
             raise ValueError("only the memory puts lines away")
         return None
     if (path := arguments.get("completed")) is not None:
-        only_in(me, me.id(".."), CONCLUDE)
+        only_in(me, me.id(mine(me, "..")), CONCLUDE)
         before, number = me.content(), _number(path)
         own = _with_lines(me, before)
-        line = _line(number, about_of(me.call(path, "read", {"brief": True}), me.path("..")))
+        line = _line(number, about_of(me.call(path, "read", {"brief": True}), me.path(mine(me, ".."))))
         lines = own[LINES]
         if (start := f"\n{lines}".rfind(f"\n{number} ")) < 0:
             lines += line  # the one there was is put away already
@@ -113,9 +113,9 @@ def _record(me: Any, arguments: dict[str, Any]) -> str | None:
         if own | {LINES: lines} != before:
             _keep_lines(me, own | {LINES: lines})
         return path
-    only_in(me, me.id(".."), TRIGGER)
+    only_in(me, me.id(mine(me, "..")), TRIGGER)
     fields = {name: arguments[name] for name in ("node", "tick", "situation", "participant") if arguments.get(name) is not None} | {"result": None}
-    return _new(me, fields, about_of(in_brief(fields), me.path("..")))
+    return _new(me, fields, about_of(in_brief(fields), me.path(mine(me, ".."))))
 
 
 def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = None) -> str:
@@ -128,8 +128,8 @@ def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = No
     name = str(number)
     _keep_lines(me, own | {"records": number, LINES: own[LINES] + _line(number, about)})
     me.create(name, fields | {"time": me.time() if time is None else time} | having(
-        read=(native("Agent.memory.record.read"), ANYONE), complete=(native("Agent.memory.record.complete"), only(me.id("..")))))
-    return me.path(name)
+        read=(native("Agent.memory.record.read"), ANYONE), complete=(native("Agent.memory.record.complete"), only(me.id(mine(me, ".."))))))
+    return mine(me, name)
 
 
 @takes(optional={"text": "only records that say this, in upper or lower case",
@@ -156,24 +156,26 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     limit = arguments.get("limit", FOUND)
     if text is not None and not isinstance(text, str):
         raise ValueError("the text is text")
-    if node is not None and me.path(node) is None and not str(node).startswith(f"{me.path('..')}/behavior_tree/"):  # there one can have been removed
-        raise ValueError(f"there is no node {node!r}")
+    if node is not None:
+        node = there_or_gone(me.given_path, node)
+        if me.path(node) is None and not node.startswith(f"{me.path(mine(me, '..'))}/behavior_tree/"):  # there one can have been removed
+            raise ValueError(f"there is no node {node!r}")
     if any(time is not None and type(time) not in (int, float) for time in (since, until)):
         raise ValueError("since and until are times")
     if before is not None and type(before) is not int:
         raise ValueError("before is the number of a record")
     if type(limit) is not int or not 1 <= limit <= FOUND_AT_MOST:
         raise ValueError(f"the limit is a number from 1 to {FOUND_AT_MOST}")
-    kind, acted, also = arguments.get("kind"), arguments.get("acted", False), _paths(arguments.get("also"))
+    kind, acted, also = arguments.get("kind"), arguments.get("acted", False), paths(me, arguments.get("also"))
     if kind not in (None, TEXT, OF_TRIGGER) or type(acted) is not bool:
         raise ValueError(f"the kind of a record is {TEXT!r} or {OF_TRIGGER!r}, and `acted` is true or false")
-    about, without = _scope(arguments), _scope(arguments["without"], only=True) if arguments.get("without") is not None else None
+    about, without = _scope(me, arguments), _scope(me, arguments["without"], only=True) if arguments.get("without") is not None else None
     own = _with_lines(me, me.content())
     last = own["records"]
     if before is not None:
         last = min(last, before - 1)
     if until is not None:  # the time of the world goes on, so the records are in the order of their times
-        last = bisect_right(range(1, last + 1), until, key=lambda number: me.call(str(number), "read", {"brief": True})["time"])
+        last = bisect_right(range(1, last + 1), until, key=lambda number: me.call(mine(me, str(number)), "read", {"brief": True})["time"])
 
     def found_by(lines: Lines) -> dict[str, Any]:
         found: list[dict[str, Any]] = []
@@ -184,13 +186,13 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         for looked_at, number in enumerate(numbers):
             if len(found) == limit or not narrowed and looked_at == LOOKED_AT:
                 return {"records": found, "before": number + 1}
-            record = me.call(str(number), "read", {"brief": True})
+            record = me.call(mine(me, str(number)), "read", {"brief": True})
             if since is not None and record["time"] < since:
                 break
             if text is None or text.casefold() in (record["text"] if "text" in record else json.dumps(record, ensure_ascii=False)).casefold():
                 if (of := lines.created_in(number)) is not None:
                     record["about"] = _outermost_left_out(of.paths)
-                found.append({"record": me.path(str(number))} | record)
+                found.append({"record": mine(me, str(number))} | record)
         return {"records": found, "before": None}
 
     try:
@@ -205,7 +207,7 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 def _of_node(me: Any, node: str) -> Iterator[int]:
     """The numbers of the records of a node, the latest first. Those of one that was removed are found by the triggers of all nodes."""
     before, gone = None, me.path(node) is None
-    while page := me.executions(*(("..", TRIGGER) if gone else (node, "trigger")), before=before, latest_first=True, limit=LOOKED_AT, failed=False if gone else None):
+    while page := me.executions(*((mine(me, ".."), TRIGGER) if gone else (node, "trigger")), before=before, latest_first=True, limit=LOOKED_AT, failed=False if gone else None):
         for one in page:
             before = one["number"]
             if not gone or one["arguments"]["node"] == node:
@@ -224,12 +226,13 @@ def _in_both(numbers: Iterable[int], others: Iterator[int]) -> Iterator[int]:
             yield number
 
 
-def _paths(given: Any) -> list[str]:
+def paths(me: Any, given: Any) -> list[str]:
+    """The paths from the top level of objects that are given in the arguments as a list of their paths. One that begins with `/` can be of an object that is gone: there are records about it."""
     if given is None:
         return []
-    if not isinstance(given, list) or not all(isinstance(path, str) and path.startswith("/") for path in given):
-        raise ValueError("objects and records are given as a list of their paths from the top level")
-    return given
+    if not isinstance(given, list):
+        raise ValueError("objects and records are given as a list of their paths")
+    return [there_or_gone(me.given_path, path) for path in given]
 
 
 class Scope(NamedTuple):
@@ -240,7 +243,7 @@ class Scope(NamedTuple):
     causes: tuple[str, ...] = ()
 
 
-def _scope(given: Any, only: bool = False) -> Scope | None:
+def _scope(me: Any, given: Any, only: bool = False) -> Scope | None:
     """The scope that is given among other arguments, None if none is; with `only`, among no others."""
     names = ("objects", "participant", "cause")
     if not isinstance(given, dict) or only and not set(given) <= set(names):
@@ -250,7 +253,7 @@ def _scope(given: Any, only: bool = False) -> Scope | None:
         raise ValueError("a cause is given by what it is of")
     if objects is None and not participants and not causes:
         return None
-    return Scope(tuple(_paths(objects)), tuple(map(participant_name, participants)), tuple(causes))
+    return Scope(tuple(paths(me, objects)), tuple(map(participant_name, participants)), tuple(causes))
 
 
 def one_or_more(value: Any) -> list[Any]:
@@ -384,7 +387,7 @@ def _segments(me: Any, own: dict[str, Any]) -> Iterator[tuple[int, Iterable[tupl
     while first > 1:
         pieces, part = [], None
         while part != 0:
-            given = next((one["arguments"] | {"at": one["number"]} for one in me.executions(".", "record", caller=".", before=before, latest_first=True, limit=1)), None)
+            given = next((one["arguments"] | {"at": one["number"]} for one in me.executions(me.path(), "record", caller=me.path(), before=before, latest_first=True, limit=1)), None)
             if given is None or given.get("time") != time or given["part"] != (given["parts"] if part is None else part) - 1:
                 raise Missing
             before, part = given["at"], given["part"]
@@ -416,7 +419,7 @@ def _keep_lines(me: Any, own: dict[str, Any]) -> None:
         pieces, most = [text[start:start + RECORDED_TEXT] for start in range(0, len(text), RECORDED_TEXT)], RECORDED_SIZE // RECORDED_TEXT - 1
         starts = range(0, len(pieces), most)
         for part, start in enumerate(starts):
-            me.call(".", "record", {"lines": pieces[start:start + most], "first": first, "time": time, "part": part, "parts": len(starts)})
+            me.call(me.path(), "record", {"lines": pieces[start:start + most], "first": first, "time": time, "part": part, "parts": len(starts)})
         first = max(first, *(int(line.partition(" ")[0]) + 1 for line in some))
 
 
@@ -443,8 +446,8 @@ def _with_lines(me: Any, own: dict[str, Any]) -> dict[str, Any]:
         unasked, lines = {"until": number}, {}
         wakes = {one: of for one, wake in _created_in_wakes(me) if (of := _began(me, wake)) is not None}
         for one in range(1, number + 1):
-            record = me.call(str(one), "read", {"brief": True})
-            lines[one] = None if "text" in record else about_of(record, me.path(".."))
+            record = me.call(mine(me, str(one)), "read", {"brief": True})
+            lines[one] = None if "text" in record else about_of(record, me.path(mine(me, "..")))
             if lines[one] is not None:
                 wakes |= {_number(path): one for path in lines[one].paths if path.rpartition("/")[0] == me.path()}
         text = "".join(_line(one, wakes.get(one) if of is None else of) for one, of in lines.items())
@@ -486,16 +489,16 @@ def _began(me: Any, wake: int) -> int | None:
 def _created_in_wakes(me: Any) -> Iterator[tuple[int, int]]:
     """The numbers of the records that the model created, the latest first, each with that of the execution of the wake."""
     before = None
-    while page := me.executions(".", "create", before=before, latest_first=True, limit=LOOKED_AT):
+    while page := me.executions(me.path(), "create", before=before, latest_first=True, limit=LOOKED_AT):
         for one in page:
             before, cause = one["number"], one["cause"]
-            if cause["kind"] == "call" and cause["object"] == me.id("..") and cause["program"] == WAKE:
+            if cause["kind"] == "call" and cause["object"] == me.id(mine(me, "..")) and cause["program"] == WAKE:
                 yield _number(one["result"]), cause["number"]
 
 
 @takes({"record": "the path of the record"})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    path = me.path(arguments["record"])
+    path = me.given_path(arguments["record"])
     if path is None or path.rpartition("/")[0] != me.path():
         raise ValueError(f"the memory contains no {arguments['record']!r}")
     return me.call(path, "read")
@@ -514,7 +517,7 @@ def in_brief(record: dict[str, Any]) -> dict[str, Any]:
 
 def _complete(me: Any, arguments: dict[str, Any]) -> None:
     """What the trigger led to is known, the `result`. Or a wake is about to begin, and what `came` is."""
-    only_in(me, me.id("../.."), CONCLUDE)
+    only_in(me, me.id(mine(me, "../..")), CONCLUDE)
     me.change(me.content() | {name: arguments[name] for name in ("result", "came") if name in arguments})
 
 

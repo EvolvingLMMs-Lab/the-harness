@@ -285,9 +285,9 @@ class PermissionTests(ProgramCase):
 
     def test_absolute_and_relative_paths_reach_a_program(self):
         a, _, b = self.three()
-        for path in ("/b", "../b", "../a/../b", "/b/."):
+        for path in ("/b", "b", "./b", "../b", "a/../b", "/b/."):  # the current location is the top level
             self.assertEqual(execute(self.w, a, "call", {"path": path} | self.GET_X), 1)
-        for path in ("/", "/none", "b", ""):
+        for path in ("/", ".", "/none", "none", "a/b", ""):
             self.refused(WorldError, a, "call", {"path": path} | self.GET_X)
 
     def test_an_object_can_refuse_one_other(self):
@@ -320,7 +320,7 @@ class PermissionTests(ProgramCase):
     def test_whoever_creates_an_object_gives_its_first_permissions_and_has_no_other_part_in_it(self):
         [a] = self.begin(a=having(call=CALL, make=source("me.create('n', a)")))
         execute(self.w, a, "make", having({"get": {"*": False}}, {"x": 1}, get=GET))
-        self.refused(Refused, a, "call", {"path": "n"} | self.GET_X)
+        self.refused(Refused, a, "call", {"path": "/a/n"} | self.GET_X)
 
     def test_an_object_that_takes_the_place_of_another_is_another_object(self):
         with self.w.initial_state() as state:
@@ -382,7 +382,7 @@ class AllOrNothingTests(ProgramCase):
         down = source("""
             me.change(me.content() | {'left': a['left']})
             if a['left']:
-                me.call('.', 'down', {'left': a['left'] - 1})
+                me.call(me.path(), 'down', {'left': a['left'] - 1})
         """)
         [a] = self.begin(a=having(down=down))
         execute(self.w, a, "down", {"left": programs.CALL_DEPTH - 1})

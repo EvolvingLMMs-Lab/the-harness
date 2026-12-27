@@ -252,7 +252,7 @@ class CommandTests(ConsentCase):
         for number, command in enumerate(("one", "two"), 1):
             self.assertEqual(self.call("/Agent", REQUEST, command=command, seconds=9), number)
         by = {"id": self.w.resolve("/Agent").id, "path": "/Agent"}
-        waits = {"number": 2, "program": "execute", "arguments": {"command": "two", "seconds": 9}, "where": {"here": True, "folder": None}, "by": by,
+        waits = {"number": 2, "program": "execute", "arguments": {"command": "two", "seconds": 9}, "where": {"here": True, "folder": None}, "by": by, "from": "/",
                  "time": 5, "state": "waiting"}
         self.assertEqual((self.call("/Agent", "read", request=2), self.sent, self.commands()), (waits, [], []))
         self.open()
@@ -358,7 +358,7 @@ class CommandTests(ConsentCase):
 
     def test_the_agent_is_told_how_an_object_lets_only_itself_call_a_program(self):
         self.assertIn('"." for the object itself', CREATE.parameters["content"]["about"])
-        own = {"programs": {"in": source("return 7"), "go": source("return me.call('.', 'in')")}, "permissions": {"in": {"*": False, ".": True}, "go": {"*": True}}}
+        own = {"programs": {"in": source("return 7"), "go": source("return me.call(me.path(), 'in')")}, "permissions": {"in": {"*": False, ".": True}, "go": {"*": True}}}
         self.call("/Agent", "make", ".", name="tool", content=own)
         self.assertEqual(self.call("/Agent", "go", "/tool"), 7)
         self.denied("/Agent", "in", "/tool")

@@ -27,10 +27,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.world import blocks
 from harness_agent.app import admission, attachments, conversations
 from harness_agent.app.admission import PEOPLE
-from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.conversations import (ABOUT, CHANGED, CONTENT, EDITED, KEPT, MESSAGE, MESSAGES, REACTION, READABLE, RECEIVED, SENDING, WITHDRAWN,  # noqa: F401
                                              change_message, contained, number_at, place_of)
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
@@ -58,7 +57,7 @@ def _conversation(participant: dict[str, str], chat: str) -> dict[str, Any]:
 def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> dict[str, Any]:
     links = attachments.containing(given, only(me.id())) | (
         {"point": (native("chat.message.point"), only(me.id()))} if ABOUT in fields["content"] else {})
-    return fields | having(read=(native("chat.message.read"), ANYONE), settle=(native("chat.message.settle"), only(me.id(".."))), **links)
+    return fields | having(read=(native("chat.message.read"), ANYONE), settle=(native("chat.message.settle"), only(me.id(mine(me, "..")))), **links)
 
 
 # Programs of the chat.
@@ -69,7 +68,7 @@ def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message: `participant`, `content`. Gives the path of the message."""
     _another(me, arguments["participant"])
     name = _conversation_with(me, arguments["participant"])
-    return me.call(name, "send", {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
+    return me.call(mine(me, name), "send", {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
 
 
 @takes(PARTICIPANT, MESSAGES)
@@ -77,7 +76,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read messages of the conversation with a `participant`; the rest is as for `read_messages`."""
     asked = dict(arguments)
     name = participant_name(asked.pop("participant"))
-    return {"messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
+    return {"messages": [], "before": None} if me.path(mine(me, name)) is None else me.call(mine(me, name), "read", asked)
 
 
 @takes()
@@ -104,7 +103,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return attachments.all_as_now(me, value)
     created: list[str] = []
     if value["kind"] == MESSAGE:
-        held = {"sender": value["participant"], "content": value["content"], "event": event_key(value)}
+        held = {"sender": value["participant"], "content": attachments.as_given(me, value["content"]), "event": event_key(value)}
         if (now := admission.judged(me.content(), PEOPLE, name := participant_name(value["participant"]))) != admission.IN:
             return _ask(me, name, held) if now == admission.ASKS else None
         path = _said(me, held)
@@ -116,7 +115,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return change_message(me, value, participant_name(value["participant"]))
     elif value["kind"] == KEPT and value["participant"] is None:
         for one in value["content"]["conversations"]:
-            created += me.call(_conversation_with(me, one["participant"]), "keep", {"messages": one["messages"]})
+            created += me.call(mine(me, _conversation_with(me, one["participant"])), "keep", {"messages": one["messages"]})
         path = me.path()
     elif value["kind"] == MOVED and value["participant"] is None:
         me.call(contained(me, value["object"]), "receive", {"moved": value["content"]["to"]})
@@ -128,12 +127,12 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 def _ask(me: Any, name: str, held: dict[str, Any]) -> dict[str, Any] | None:
     who = held["sender"]
-    path, new = admission.arrive(me, PEOPLE, name, {"participant": who, "title": who["account"]}, held | {"content": blocks.content_of(held["content"])})
+    path, new = admission.arrive(me, PEOPLE, name, {"participant": who, "title": who["account"]}, held)
     return {"kind": admission.ARRIVED, "object": path} if new else None
 
 
 def _said(me: Any, held: dict[str, Any]) -> str:
-    return me.call(_conversation_with(me, held["sender"]), "receive", {"content": held["content"], "event": held["event"]})
+    return me.call(mine(me, _conversation_with(me, held["sender"])), "receive", {"content": held["content"], "event": held["event"]})
 
 
 def _becomes(me: Any, held: dict[str, Any]) -> str:
@@ -143,7 +142,7 @@ def _becomes(me: Any, held: dict[str, Any]) -> str:
 def _conversation_with(me: Any, participant: Any) -> str:
     """The name of the conversation with a participant, which is created if there is none."""
     name = participant_name(participant)
-    if me.path(name) is None:
+    if me.path(mine(me, name)) is None:
         elsewhere(me, participant)
         me.create(name, _conversation(participant, me.id()))
     return name
@@ -158,7 +157,7 @@ def _another(me: Any, participant: Any) -> None:
 
 def elsewhere(me: Any, one: dict[str, str]) -> None:
     """Refuse who or what is on a platform that a participant connected: that has an object of its own in the App."""
-    if (path := me.path(f"../{one['platform'].replace('%', '%25').replace('/', '%2F')}")) is not None:
+    if (path := me.path(mine(me, f"../{one['platform'].replace('%', '%25').replace('/', '%2F')}"))) is not None:
         raise ValueError(f"what is said there is in {path!r}")
 
 
@@ -170,13 +169,13 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str | None:
         return contain_where(me, arguments["moved"])
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
-        return me.path(name)
+        return me.path(mine(me, name))
     return conversations.create_message(me, _message, arguments["content"], own["participant"], RECEIVED, event)[0]
 
 
 def contain_where(me: Any, id: str) -> None:
     """Contain a link to the object in which this goes on."""
-    if me.path(NOW_IN) is None:
+    if me.path(mine(me, NOW_IN)) is None:
         me.create(NOW_IN, {"link": id})
 
 

@@ -177,7 +177,7 @@ class AgentExecutions:
                             return FAILURE
                         begun[node.path] = self._begin_trigger(tick, me, node)
                     result = inside()
-                    me.call(".", CONCLUDE, {"record": begun[node.path], "result": {"returned": result}})
+                    me.call(AGENT, CONCLUDE, {"record": begun[node.path], "result": {"returned": result}})
                     return result
                 if node.path not in done:
                     if node.action["kind"] != nodes.NOTHING and not node.only_writes:
@@ -193,7 +193,7 @@ class AgentExecutions:
                     # What came to this tick is not there as received besides, but where a condition asks for that.
                     here = {one["object"] for one in now_for if one["what"] in (situation.ARRIVED, situation.OWN)} - set(asked)
                     quantities = [one for one in quantities if one["what"] != situation.RECEIVED or one["object"] not in here]
-                    tick.situation = me.call(".", MEASURE, {"came": now_for, "quantities": quantities, "wakes": wakes, "rest": [one for one in came if one not in now_for]})
+                    tick.situation = me.call(AGENT, MEASURE, {"came": now_for, "quantities": quantities, "wakes": wakes, "rest": [one for one in came if one not in now_for]})
                 try:
                     tick.result = walk(tree.root, tick.situation, functools.partial(trigger, me), tick.returned)
                 except _Outward as outward:
@@ -308,7 +308,7 @@ class AgentExecutions:
         if not rest:
             return None
         event = me.content()[TICKS][str(execution.number)].get("event")
-        return me.call(".", TICK, {"events": [situation.as_event(one, event, execution.record.time) for one in rest]})
+        return me.call(AGENT, TICK, {"events": [situation.as_event(one, event, execution.record.time) for one in rest]})
 
     def _tree_for(self, execution: UnfinishedExecution) -> Tree:
         """The tree by which a tick is judged: as it is now, but if the tick is for the rest of what came by one change with the thresholds there were for the first."""
@@ -340,25 +340,25 @@ class AgentExecutions:
         if brought < 1:
             self._bring_to_the_first(execution)
         if brought < VERSION:
-            execution.call(".", DETERMINE, {BROUGHT: VERSION, "under": self._tree(execution).selector.path})
+            execution.call(AGENT, DETERMINE, {BROUGHT: VERSION, "under": self._tree(execution).selector.path})
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
         """All that `_bring` does but for the last, which was for the version before."""
         tree = self._tree(execution)
         record = next((call["arguments"]["record"] for call in tree.last.action["before"] if call["program"] == "write_record"), None) if tree.root is tree.selector else None
-        execution.call(".", DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
+        execution.call(AGENT, DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
         waking = {node.path: before for node in tree.each() if nodes.wakes({"kind": node.kind, "action": node.action})
                   and (before := behavior_tree.before_as_now(node.action["before"])) is not None}
         for path in sorted(({tree.last.path} | self._grown(execution)) & set(waking)) if waking else ():
-            execution.call(".", DETERMINE, {"node": path, "before": waking[path]})
+            execution.call(AGENT, DETERMINE, {"node": path, "before": waking[path]})
         for node in tree.each():
             if (condition := behavior_tree.condition_as_now(node.condition)) is not None:
-                execution.call(".", DETERMINE, {"node": node.path, "condition": condition})
+                execution.call(AGENT, DETERMINE, {"node": node.path, "condition": condition})
         anew = {node.path: condition for node in tree.each() if node.kind == nodes.LEAF and (condition := behavior_tree.begun_anew(
             node.condition, lambda place, path=node.path: execution.world.drawn(f"{path} anew {place}"))) is not None}
         for path in self._begun_harder(execution, tree.selector.path, set(anew)) if anew else ():
-            execution.call(".", DETERMINE, {"node": path, "condition": anew[path]})
+            execution.call(AGENT, DETERMINE, {"node": path, "condition": anew[path]})
 
     @staticmethod
     def _begun_harder(execution: UnfinishedExecution, first: str, among: set[str]) -> set[str]:
@@ -396,7 +396,7 @@ class AgentExecutions:
     @staticmethod
     def _begin_trigger(tick: Tick, me: UnfinishedExecution | Own, node: Node) -> str:
         """A node is triggered: it is recorded, and its thresholds change. Gives the path of the record."""
-        record = me.call(".", TRIGGER, {"node": node.path})["record"]
+        record = me.call(AGENT, TRIGGER, {"node": node.path})["record"]
         tick.records.append(record)
         return record
 
@@ -420,7 +420,7 @@ class AgentExecutions:
             told |= {"result": FAILURE, "reason": str(err)}
             result["reason"] = str(err)
         if record is not None and "wake" not in told:  # a wake goes on, and has the rest done at its end
-            me.call(".", CONCLUDE, {"record": record, "result": result | {"returned": told["result"]}})
+            me.call(AGENT, CONCLUDE, {"record": record, "result": result | {"returned": told["result"]}})
         return told["result"]
 
     def _act(self, tick: Tick, me: UnfinishedExecution | Own, node: Node, result: dict[str, Any]) -> str:
@@ -437,31 +437,30 @@ class AgentExecutions:
             raise
         by = [{"path": made["path"], "program": made["program"], "changed": [AGENT]}] if last is None else _changed_by(self._calls(tick.execution, after=last))
         result |= {"calls": shortened([made]), "changed_by": by}
-        return RUNNING if last is not None and self._goes_on(tick, action) else SUCCESS
+        return RUNNING if last is not None and self._goes_on(tick, made) else SUCCESS  # by the path from the top level: the call can have moved the Agent
 
     @staticmethod
     def _goes_on(tick: Tick, call: Mapping[str, Any]) -> bool:
         """Whether an execution goes on that the same call of a node began."""
-        execution, world, arguments = tick.execution, tick.execution.world, shortened(call["arguments"])
+        execution, arguments = tick.execution, shortened(call["arguments"])
         try:
-            obj = world.resolve(_from_here(execution, call["path"]))
-        except WorldError:
+            id = execution.id(call["path"])
+        except WorldError:  # it is the top level, which is no object
             return False
-        return any(one.object == obj and (one.record.program, one.record.arguments) == (call["program"], arguments)
+        return any(one.object.id == id and (one.record.program, one.record.arguments) == (call["program"], arguments)
                    and isinstance(one.record.cause, Call)
-                   and (one.record.cause.object, one.record.cause.program) == (execution.object, TICK) for one in world.unfinished())
+                   and (one.record.cause.object, one.record.cause.program) == (execution.object, TICK) for one in execution.world.unfinished())
 
     @staticmethod
     def _call_once(me: UnfinishedExecution | Own, call: Mapping[str, Any]) -> None:
-        path = _from_here(me, call["path"])
-        if call["program"] in nodes.STEPS and me.id(path) == me.id("."):
+        if call["program"] in nodes.STEPS and me.id(call["path"]) == me.id():
             raise Refused(f"{call['program']!r} of the Agent is no action")
-        me.call(path, call["program"], call["arguments"])
+        me.call(call["path"], call["program"], call["arguments"])
 
     def _wake(self, tick: Tick, node: Node, told: dict[str, Any], result: dict[str, Any]) -> str:
         """A node that wakes the model is triggered, and begins a wake, whose number is in what is `told` once the model has begun. Gives the path of the record."""
         # Not in the same step: what the memory puts away for a new record is found only when that has taken effect.
-        trigger = tick.execution.call(".", TRIGGER, {"node": node.path})
+        trigger = tick.execution.call(AGENT, TRIGGER, {"node": node.path})
         record = trigger["record"]
         tick.records.append(record)
 
@@ -471,7 +470,7 @@ class AgentExecutions:
                     self._call_once(me, call)
             except WorldError as err:
                 return err
-            me.call(".", CONCLUDE, {"record": record})  # before the model begins: it is there however the wake ends
+            me.call(AGENT, CONCLUDE, {"record": record})  # before the model begins: it is there however the wake ends
             return None
 
         try:
@@ -481,7 +480,7 @@ class AgentExecutions:
         if failed is None:
             wake = self._beginning = Wake(tick, node.path, record, trigger["condition"] or node.condition)  # it can contain others now
             try:
-                tick.execution.call(".", WAKE, {"node": node.path, "record": wake.record, "condition": wake.condition})
+                tick.execution.call(AGENT, WAKE, {"node": node.path, "record": wake.record, "condition": wake.condition})
                 if not wake.begun and not wake.queued:
                     result |= {"ended": NOT_BEGUN, "executed": False}
                     failed = Refused(wake.reason or "the model did not begin")
@@ -548,7 +547,7 @@ class AgentExecutions:
             while done is None:
                 tree = self._tree(wake.execution)
                 grown = growth.grown(world, wake, tree, self._recorded(wake.execution), lambda: self._grown(wake.execution)) if wake.answered else None
-                done = wake.execution.call(".", CONCLUDE, given | {"grown": grown, behavior_tree.REWRITES: tree.rewrites})
+                done = wake.execution.call(AGENT, CONCLUDE, given | {"grown": grown, behavior_tree.REWRITES: tree.rewrites})
             wake.grown, wake.due = done["grown"], done["due"]
             self._review(wake.execution, {wake.node}, [wake.record])
 
@@ -572,9 +571,9 @@ class AgentExecutions:
                     break
                 as_read = {behavior_tree.REWRITES: tree.rewrites}  # if it was rewritten since nothing is done, and it is looked at again
                 if isinstance(found, growth.Parts):
-                    parts = execution.call(".", SPLIT, as_read | {"node": path, "nodes": found.nodes})
+                    parts = execution.call(AGENT, SPLIT, as_read | {"node": path, "nodes": found.nodes})
                 else:
-                    parts = execution.call(".", DETERMINE, as_read | {"node": found.node, "condition": found.condition}) and None
+                    parts = execution.call(AGENT, DETERMINE, as_read | {"node": found.node, "condition": found.condition}) and None
                 tree = self._tree(execution)
                 if parts:
                     ahead += parts
@@ -659,7 +658,7 @@ class AgentExecutions:
         if fitted != entries:
             wake.execution.revise(lambda content: content | {CONTEXTS: content[CONTEXTS] | {number: fitted}})
         if read:
-            wake.execution.call(".", CONCLUDE, {"record": wake.record, "read": read})
+            wake.execution.call(AGENT, CONCLUDE, {"record": wake.record, "read": read})
         return fitted
 
     @staticmethod
@@ -698,7 +697,7 @@ class AgentExecutions:
     def _call_for_model(self, wake: Wake, asked: dict[str, Any]) -> dict[str, Any]:
         """Call what the model asks for. If the execution of that goes on it is waited for, so that the model has what it comes to. Gives the entry of the context."""
         try:
-            path = _from_here(wake.execution, asked["path"])
+            path = asked["path"]
             if asked["program"] in nodes.STEPS and wake.execution.id(path) == wake.execution.object.id:
                 raise Refused(f"{asked['program']!r} of the Agent is called by no model")
             if asked["program"] in OF_A_WAKE and _is_terminal(wake.execution, path):
@@ -734,7 +733,7 @@ class AgentExecutions:
             if execution.record.program == WAKE:
                 self._conclude(_left_wake(execution))
             else:
-                execution.call(".", CONCLUDE, {"record": record, "result": {"calls": [], "ended": INTERRUPTED, "reason": None}})
+                execution.call(AGENT, CONCLUDE, {"record": record, "result": {"calls": [], "ended": INTERRUPTED, "reason": None}})
         if execution.record.program == WAKE:
             told = {"tick": execution.value["tick"], "node": execution.value["node"]}
         elif (rest := self._go_on_with(execution, execution, self._kept(execution).get("rest") or [])) is not None:
@@ -842,17 +841,9 @@ class _Outward(Exception):
         self.node = node
 
 
-def _from_here(execution: UnfinishedExecution | Own, path: Any) -> str:
-    """The path from the top level. One that does not begin with `/` goes from the current location of the Agent."""
-    if not isinstance(path, str) or not path:
-        raise Refused("a path is text and is not empty")
-    return path if path.startswith("/") else f"{execution.location().rstrip('/')}/{path}"
-
-
 def _whole_path(execution: UnfinishedExecution | Own, path: Any) -> Any:
     """The path from the top level of the object that a path leads to, for a record; of one that leads nowhere, as far as it is known."""
     try:
-        path = _from_here(execution, path)
         return execution.path(path) or path
     except WorldError:
         return path

@@ -43,9 +43,9 @@ from typing import Any
 from harness_agent.world import blocks
 from harness_agent.agent import adjacent, behavior_tree, blackboard, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.nodes import PARALLEL, TICK, WAKE, only_writes, way_to_the_rest
+from harness_agent.agent.nodes import PARALLEL, TICK, WAKE, only_writes, there_or_gone, way_to_the_rest
 from harness_agent.app import attachments
-from harness_agent.app.component import takes
+from harness_agent.app.component import mine, takes
 
 CONTEXTS = "contexts"
 ANSWERED = "answered"
@@ -65,7 +65,7 @@ This is a wake of the object {name}, whose path is {path}, in a world of objects
 {name} contains the objects {components}.
 {name} calls programs of objects with `call`. A call consists of `path`, `program` and `arguments`: the path of an object, the name of \
 one of its programs, and the values it takes by their names. A path that begins with / goes from the top level of the world, any other \
-from the current location. What a call returns, or why it failed, is part of the next input.
+from the current location of {name}, whether it is the `path` or among the `arguments`. What a call returns, or why it failed, is part of the next input.
 The program `adjacent_objects` of {path} gives the objects at the current location and what their programs take.
 Participants receive only what programs send them that are called with `call`. Text that is no call reaches no participant, and neither does a message \
 or a question that is given to any other tool. The wake ends with a reply that has no call.
@@ -259,13 +259,13 @@ def _called(me: Any) -> list[str]:
 def _write_record(me: Any, arguments: dict[str, Any]) -> str:
     """Write what a record has: of one that the model created its text, of one of a trigger all that `memory` finds of it. If there is none at this path,
     or it is written already, nothing is, and the wake follows all the same."""
-    path = me.path(arguments["record"])
+    path = me.given_path(arguments["record"])
     if path is None:
         return ""
     page = _Page(me)
     if path in (before := page.kept.get("records", [])):
         return ""
-    record = me.call("memory", "read", {"record": path})
+    record = me.call(mine(me, "memory"), "read", {"record": path})
     page.kept["records"] = [*before, path]
     page.write(RECORD_KIND, RECORDED.format(path=path, text=record["text"]) if "text" in record else TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
     return page.written()
@@ -366,7 +366,7 @@ def _read(page: _Page, path: str, found: Any, whole: bool = True) -> str:
 
 
 def _came(me: Any) -> list[dict[str, Any]]:
-    return situation.came(me.call("blackboard", "read"))
+    return situation.came(me.call(mine(me, "blackboard"), "read"))
 
 
 def _of_this_tick(me: Any) -> dict[str, Any]:
@@ -400,6 +400,8 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
     page, path = _Page(me), f"{me.path()}/{memory.NAME}"
     texts, triggers = {"kind": memory.TEXT}, {"kind": memory.OF_TRIGGER, "acted": True}
     if arguments:
+        if "objects" in arguments:
+            arguments = arguments | {"objects": memory.paths(me, arguments["objects"])}
         finds = [texts | arguments, triggers | arguments]
     else:
         about, of = _about_this(me), page.kept.get("participants")
@@ -409,18 +411,18 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
                  texts | {"without": either} | also, triggers | {"without": either}]
     before = page.kept.get("records", [])
     others = {*before, *_of_other_nodes(me)}
-    found = {one["record"]: one for asked in finds for one in me.call(memory.NAME, "find", asked)["records"] if one["record"] not in others}
+    found = {one["record"]: one for asked in finds for one in me.call(mine(me, memory.NAME), "find", asked)["records"] if one["record"] not in others}
     latest = sorted(found, key=lambda one: int(one.rpartition("/")[2]), reverse=True)
     page.kept["records"] = [*before, *latest]
     lines = _cut("\n".join(_json(found[one]) for one in latest))
-    page.write(RECORDS_KIND, RELATED.format(path=path, count=len(me.components(memory.NAME)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
+    page.write(RECORDS_KIND, RELATED.format(path=path, count=len(me.components(path)), written=len(before) + len(latest), records=f"\n{lines}" if latest else ""))
     return page.written()
 
 
 def _of_other_nodes(me: Any) -> list[str]:
     """The records that nodes write which are, in a Parallel, beside the way to the node that handles what no other does, each a certain one."""
-    [root] = me.call(behavior_tree.NAME, "read", {"only": True})
-    read = functools.cache(lambda path: root if path == root["node"] else me.call(behavior_tree.NAME, "read", {"node": path, "only": True})[0])
+    [root] = me.call(mine(me, behavior_tree.NAME), "read", {"only": True})
+    read = functools.cache(lambda path: root if path == root["node"] else me.call(mine(me, behavior_tree.NAME), "read", {"node": path, "only": True})[0])
     way = way_to_the_rest(root["node"], read, lambda path, own: [f"{path}/{name}" for name in own["children"]]) or []
     beside = [read(f"{path}/{name}") for path, following in zip(way, way[1:]) if read(path)["kind"] == PARALLEL
               for name in read(path)["children"] if f"{path}/{name}" != following]
@@ -448,7 +450,7 @@ def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
         [begun] = me.executions(after=number - 1, limit=1)
         if begun["program"] == WAKE:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
-            now = me.call("memory", "read", {"record": record})["situation"]
+            now = me.call(mine(me, "memory"), "read", {"record": record})["situation"]
             about_made = memory.about_of({"tick": 0, "cause": situation.cause(now), "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
             found.append({"time": begun["time"], "came": situation.came(now), "record": record, "calls": made, "queued": number in own.get(QUEUED, []),
                           "about_this": memory.is_about(about_made, scope)})
@@ -471,7 +473,8 @@ def _write_came(me: Any, arguments: dict[str, Any]) -> str:
     if set(arguments) - {"what", "object", "in"}:
         raise ValueError("what came is named by `what` and `object` or `in`")
     page = _Page(me)
-    came = situation.found({"items": _came(me)}, arguments["what"], arguments.get("object"), arguments.get("in"))
+    object, inside = (None if arguments.get(name) is None else there_or_gone(me.given_path, arguments[name]) for name in ("object", "in"))
+    came = situation.found({"items": _came(me)}, arguments["what"], object, inside)
     _programs(page, [*(path for one in came for path in _outwards(one["object"])), *_to_put_away(me, [one["object"] for one in came])])
     page.write(CONTAINER_KIND, "\n".join(_containers(page, came)))
     page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, came)))

@@ -427,7 +427,7 @@ class ReadingTests(ChatCase):
         self.begin()
         self.comes(ADA, "1")
         conversation, chat = self.w.resolve("/App/chat/mail:ada"), self.w.resolve("/App/chat").id
-        inside = SimpleNamespace(id=lambda path=".": chat if path == ".." else conversation.id)
+        inside = SimpleNamespace(path=lambda: "/App/chat/mail:ada", id=lambda path=None: conversation.id if path is None else chat)
         with mock.patch("os.fsync"), self.w._changing():
             self.store.change(conversation.key, self.w.content(conversation) | {"messages": 5000})
             for number in range(2, 5001):

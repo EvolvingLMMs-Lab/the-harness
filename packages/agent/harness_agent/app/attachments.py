@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 from collections.abc import Iterable
 from typing import Any, Protocol
 
 from harness_agent.world import blocks
-from harness_agent.app.component import ANYONE, having, native, takes
+from harness_agent.app.component import ANYONE, given_object, having, mine, native, takes
 from harness_agent.app.participants import ONLY, participant_of
 from harness_agent.world.blocks import BLOCKS
 from harness_agent.world.backends import READ_AS_TEXT, Native, read_as_text
@@ -25,6 +26,7 @@ from harness_agent.world.backends import READ_AS_TEXT, Native, read_as_text
 STORED = "attachment:"  # followed by what the store calls a file
 PREFIX = "attachment-"
 CONTAIN = "contain"
+ABOUT = "about"  # the field of a content with the path of an object, and the name of the link to it
 GONE = "The file {name} cannot be got: it is not where the App kept it."
 
 
@@ -87,7 +89,7 @@ def containing(given: list[dict[str, Any]], who: dict[str, bool]) -> dict[str, A
 
 def create_in(me: Any, name: str, given: list[dict[str, Any]]) -> list[str]:
     """Have an object that was created just now create its attachments. Gives their paths."""
-    return me.call(name, CONTAIN, {"attachments": given}) if given else []
+    return me.call(mine(me, name), CONTAIN, {"attachments": given}) if given else []
 
 
 def create_known(me: Any, given: list[dict[str, Any]]) -> list[str]:
@@ -122,7 +124,7 @@ def all_as_now(me: Any, value: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"no participant brings about what is {IN_BLOCKS!r}")
     created: list[str] = []
     for one in value["content"]["objects"]:
-        if (path := me.path(one["object"])) is None or not path.startswith(me.path() + "/"):
+        if (path := me.given_path(one["object"])) is None or not path.startswith(me.path() + "/"):
             raise ValueError(f"{me.path()!r} contains no {one['object']!r}")
         created += me.call(path, "settle", {IN_BLOCKS: one.get("files")})
     return happened(IN_BLOCKS, me.path(), created)
@@ -148,7 +150,29 @@ def there(me: Any, path: str) -> list[str]:
     return list(itertools.takewhile(lambda one: me.path(one) is not None, (f"{path}/{PREFIX}{number}" for number in itertools.count(1))))
 
 
-# What is sent from here.
+# What is given to be said, and what is sent from here.
+
+
+def is_address(uri: str) -> bool:
+    """Whether the `uri` of a link is of something outside the world: it begins with the name of a scheme, as `https:` does. Any other is a path. So a path that does not begin with `/`, and
+    whose first name has a `:` in it, is written with `./` before it, as every relative reference is (RFC 3986, 4.2)."""
+    return re.match(r"[A-Za-z][A-Za-z0-9+.\-]*:", uri) is not None
+
+
+def as_given(me: Any, content: Any) -> dict[str, Any]:
+    """A content that is given in the arguments, with the paths in it from the top level: what it is `ABOUT`, which is there, and what its links lead to."""
+    def linked(block: dict[str, Any]) -> list[dict[str, Any]]:
+        if block["type"] != "resource_link" or is_address(block["uri"]):
+            return [block]
+        path = me.given_path(block["uri"])
+        if path is None and not block["uri"].startswith("/"):
+            raise ValueError(f"there is no object {block['uri']!r}")
+        return [block | {"uri": path or block["uri"]}]
+
+    content = blocks.content_of(content)
+    if ABOUT in content:
+        content = content | {ABOUT: given_object(me, content[ABOUT])}
+    return content | {BLOCKS: blocks.replaced(content[BLOCKS], linked)}
 
 
 def embedded(me: Any, content: Any) -> dict[str, Any]:
@@ -161,7 +185,7 @@ def embedded(me: Any, content: Any) -> dict[str, Any]:
             raise ValueError(f"there is no object {block['uri']!r}")
         return contents_at(me, path, block["name"])
 
-    content = blocks.content_of(content)
+    content = as_given(me, content)
     return content | {BLOCKS: blocks.replaced(content[BLOCKS], there)}
 
 
@@ -194,7 +218,7 @@ def natives(files: Files) -> dict[str, Native]:
     def read(me: Any, arguments: dict[str, Any]) -> Any:
         """The content, as one block. If the file is gone it is a text that says so."""
         if arguments == {ONLY: True}:
-            return participant_of(me, "..")
+            return participant_of(me, mine(me, ".."))
         own = me.content()
         if (data := files.read(own["file"])) is None:
             return blocks.text(GONE.format(name=own["name"]))

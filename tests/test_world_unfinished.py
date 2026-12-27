@@ -114,7 +114,7 @@ class StepTests(UnfinishedCase):
         for x in (1, 2):
             execution.change(execution.content() | {"x": x})
         made, top = execution.create("n", {"text": "in"}), execution.create_at_top_level("t")
-        self.assertEqual((execution.id("n"), execution.id("/t"), execution.path("n")), (made, top, "/worker/n"))
+        self.assertEqual((execution.id("/worker/n"), execution.id("/t"), execution.path(f"{execution.path()}/n")), (made, top, "/worker/n"))
         self.assertEqual((execution.move("log"), execution.location(), execution.time(), execution.caller()), ("/log", "/log", 7, None))
         execution.wait(CLOCK_EVENT, "put", 9)
         self.assertEqual(self.w.earliest_awaited_time(), 9)

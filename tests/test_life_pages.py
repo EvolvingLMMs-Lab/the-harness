@@ -20,7 +20,7 @@ from harness_agent.agent.memory import LOOKED_AT
 from harness_agent.memory.state import Identity
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import Model, WorldError
-from harness_agent.world.programs import ExecutionTree, shortened
+from harness_agent.world.programs import ExecutionTree, Own, shortened
 from test_world_agent_wake import cause_in
 from world_entries import asked
 
@@ -104,9 +104,9 @@ class PagesTests(AgentCase):
         self.settled(self.ada)
         read, execute = [], ExecutionTree.execute
 
-        def counted(tree, cause, obj, name, arguments):
+        def counted(tree, cause, obj, name, *given):
             read.append(name)
-            return execute(tree, cause, obj, name, arguments)
+            return execute(tree, cause, obj, name, *given)
 
         with mock.patch.object(ExecutionTree, "execute", counted):
             page = self.ask("memory", limit=20)
@@ -181,12 +181,12 @@ class BeginningTests(AgentCase):
 
     def test_a_record_that_is_not_there_keeps_nobody_from_waking(self):
         life = self.begun_as("cy", text=self.TEXT)
-        resolve = life.world.resolve
+        given_path = Own.given_path
 
-        def gone(path, start=None):
-            return resolve("/nothing" if path == "/Agent/memory/1" else path, start)
+        def gone(me, path):
+            return given_path(me, "/nothing" if path == "/Agent/memory/1" else path)
 
-        with mock.patch.object(life.world, "resolve", gone):
+        with mock.patch.object(Own, "given_path", gone):
             self.assertNotIn("The record ", "\n".join(entry["text"] for entry in self.said_to(life)))
 
     def test_the_first_agent_is_set_up(self):

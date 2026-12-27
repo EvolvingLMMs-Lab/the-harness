@@ -25,7 +25,8 @@ told of it. Else the App tells the others the kind and the object, with the `pro
 An object whose program nobody may call can have one, `request`, that every object may call. It writes down what is asked for among its `requests`
 and returns at once: the `number` of the request, the `program` and the `arguments`, `where` that would be done, `by` whom it was asked and when,
 `time`, and its `state`. Where it is for any of the programs of an object and of what that contains (`requesting_any`), it also has the `object`, and the program is
-written as participants decide on it. One that is `WAITING` stays until a participant answers it, however long that is. Then it has who did, `answered_by`, and
+written as participants decide on it. The paths in the arguments go from where whoever asked was then, which is kept as `from`: they name the same when it is done later, and by
+another. One that is `WAITING` stays until a participant answers it, however long that is. Then it has who did, `answered_by`, and
 when, `answered`, and of one that was allowed the `result` of the program. The last `ANSWERED` of those that are answered stay.
 
 A model that does something by tools of its own, as an external agent does, can ask for a permission itself. That is written among the `requests` too, by
@@ -45,7 +46,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, native, takes
+from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, mine, native, takes
 from harness_agent.app.exchange import participant_name
 
 ALLOW = "allow"
@@ -97,7 +98,7 @@ def closed(container: str | None) -> dict[str, bool]:
 
 def container_of(me: Any) -> str | None:
     """The id of the object that contains this one, None if it is at the top level."""
-    return None if me.path().count("/") == 1 else me.id("..")
+    return None if me.path().count("/") == 1 else me.id(mine(me, ".."))
 
 
 def who_may(allowed: Any, agent: str | None) -> str:
@@ -163,10 +164,10 @@ def receive_consent(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Have the object that a consent is about take it."""
     kind = value["kind"]
     program = next((program for program, kinds in _TAKES.items() if kind in kinds), None)
-    path = me.path() if value["object"] is None else me.path(value["object"])
+    path = me.path() if value["object"] is None else me.given_path(value["object"])
     if program is None or path is None or path != me.path() and not path.startswith(me.path() + "/"):
         raise ValueError(f"nothing of the kind {kind!r} happens to {value['object']!r} here")
-    return me.call(path, program, {name: value[name] for name in ("kind", "participant", "content")})
+    return me.call(path, program, {name: value[name] for name in ("kind", "participant", "content")}, given_from=me.given_from())
 
 
 def lacking(own: Mapping[str, Any], fresh: Mapping[str, Any]) -> list[str]:
@@ -255,9 +256,9 @@ def requesting(program: str, about: Any, check: Callable[[dict[str, Any]], Any],
 
 
 def ask_for(me: Any, own: dict[str, Any], **asked: Any) -> int:
-    """Write a request down. Gives its number."""
+    """Write a request down. Gives its number. Its arguments are kept as they were given, so with them it is kept where the paths in them go from."""
     number = own["last_request"] + 1
-    me.change(own | {"last_request": number, "requests": [*own["requests"], {"number": number} | asked | {"time": me.time(), "state": WAITING}]})
+    me.change(own | {"last_request": number, "requests": [*own["requests"], {"number": number} | asked | {"from": me.given_from(), "time": me.time(), "state": WAITING}]})
     return number
 
 
@@ -270,7 +271,7 @@ def requesting_any(check: Callable[[Any, dict[str, Any], str, dict[str, Any], st
     def request(me: Any, arguments: dict[str, Any]) -> int:
         _known(arguments, request)
         given, own = arguments.get("arguments", {}), me.content()
-        path = me.path(arguments.get("object", "."))
+        path = me.given_path(arguments["object"]) if "object" in arguments else me.path()
         if path is None or path != me.path() and not path.startswith(me.path() + "/") or not isinstance(given, dict):
             raise ValueError(f"{me.path()!r} contains no {arguments.get('object')!r}" if isinstance(given, dict) else "the arguments are given by their names")
         program = check(me, own, arguments["program"], given, path)
@@ -366,10 +367,10 @@ def _of_request(asked: dict[str, Any]) -> dict[str, Any]:
 def _answered(me: Any, asked: dict[str, Any], state: str, participant: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Do what was asked for if it is allowed. Gives the content of the object with the answer, and the `result`."""
     if state == ALLOWED:  # what is done for one is written in it if it is not the program with these arguments
-        path, program, arguments = asked.get("calls") or [asked.get("object", "."), asked["program"].rpartition("/")[2], asked["arguments"]]
+        path, program, arguments = asked.get("calls") or [asked.get("object") or me.path(), asked["program"].rpartition("/")[2], asked["arguments"]]
         if "object" in asked:
             me.change(me.content() | {ANSWERING: participant})
-        done = {"result": me.call(path if path != me.path() else ".", program, arguments)}
+        done = {"result": me.call(path, program, arguments, given_from=asked.get("from"))}
     else:
         done = {}
         if (instead := asked.get("refused")) is not None:

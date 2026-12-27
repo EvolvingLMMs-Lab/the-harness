@@ -10,7 +10,7 @@ from harness_agent.agent import situation
 from harness_agent.agent.adjacent import LISTED
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.nodes import MEASURE
-from harness_agent.app.component import having, native, only, takes
+from harness_agent.app.component import having, mine, native, only, takes
 
 NAME = "blackboard"
 
@@ -21,7 +21,7 @@ def content(agent: str) -> dict[str, Any]:
 
 
 def _write(me: Any, arguments: dict[str, Any]) -> None:
-    only_in(me, me.id(".."), MEASURE)
+    only_in(me, me.id(mine(me, "..")), MEASURE)
     me.change({name: value for name, value in me.content().items() if name != "cause"} | {"items": arguments["items"]})
 
 

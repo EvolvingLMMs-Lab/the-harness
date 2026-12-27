@@ -188,7 +188,7 @@ class WaitTests(EventCase):
         for event in (EXTERNAL_EVENT, SIGNAL):
             self.refused(WorldError, a, "wait", {"event": event, "time": 5}, "only a clock event")
         for program in ("none", "waits", None):
-            self.refused(NoSuchProgram, a, "call", {"path": ".", "program": program})
+            self.refused(NoSuchProgram, a, "call", {"path": "/a", "program": program})
             self.refused(WorldError, a, "wait", {"event": SIGNAL, "program": program}, "no program")
         self.refused(WorldError, a, "cancel", {"event": SIGNAL}, "does not wait")
         for wrong in (lambda: World.event_occurred(self.w, CLOCK_EVENT, 1), lambda: self.w.event_occurred(CLOCK_EVENT, float("nan")),
@@ -392,7 +392,7 @@ class NothingElseTests(EventCase):
             me.change(me.content() | {'next': me.content().get('next', 0) + 10})
             return a.get('value')
         """)
-        self.begun(a=starting("me.wait('external event', 'relay')\nme.call('.', 'relay', {})", relay=relay),
+        self.begun(a=starting("me.wait('external event', 'relay')\nme.call(me.path(), 'relay', {})", relay=relay),
                    log=having(note=NOTE), quiet=having(note=NOTE),
                    b=noting((SIGNAL, "note"), (CLOCK_EVENT, "note", 15)),
                    walker=starting("me.wait('signal', 'walk')", walk=source(
