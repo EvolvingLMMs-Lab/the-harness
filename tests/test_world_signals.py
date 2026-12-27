@@ -229,7 +229,7 @@ class NobodyChangesItTests(SignalCase):
         said = {name: {given: one["required"] for given, one in getattr(Own, name).parameters.items()} for name in ("strength", "received", "signals")}
         self.assertEqual(said, {"strength": {"path": False}, "received": {"path": True, "location": False},
                                 "signals": {"location": False, "limit": False, "offset": False}})
-        self.assertEqual(set(Own.wait.parameters), {"event", "program", "time", "object", "strength", "without", "together"})
+        self.assertEqual(set(Own.wait.parameters), {"event", "program", "time", "object", "strength", "without", "together", "every"})
 
 
 class OnlyInOneFileTests(unittest.TestCase):
