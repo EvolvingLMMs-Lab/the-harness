@@ -1284,6 +1284,11 @@ class WorkDirectory:
 
     @staticmethod
     def _can_name(name: str) -> bool:
+        """Whether a file can have this name here. Not every text can be encoded as the file system has its names: a lone surrogate cannot on Linux."""
+        try:
+            os.fsencode(name)
+        except UnicodeError:
+            return False
         return "\0" not in name and not (os.name == "nt" and ("\\" in name or ":" in name))
 
     def entry(self, key: str) -> tuple[str, str] | None:
@@ -1421,7 +1426,7 @@ class WorkDirectory:
         """Whether an object is there. One that cannot be looked at is taken to be."""
         try:
             return self.entry(key) is not None
-        except (Refused, UnicodeError):
+        except Refused:
             return False
         except OSError:
             return True
