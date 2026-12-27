@@ -141,7 +141,7 @@ class ExecutionTests(ProgramCase):
         with self.assertRaises(ZeroDivisionError), self.w.initial_state() as state:
             state.create(None, "a"), state.create(None, "f", {"data": b"x"}), state.create(self.w.resolve("/src"), "g", {})
             1 / 0
-        self.assertEqual(self.w.programs(self.w.resolve("/src")), ["create", "remove"])
+        self.assertEqual(self.w.programs(self.w.resolve("/src")), ["create", "remove", "change_permissions"])
         self.assertFalse((self.dir / "f").exists() or (self.dir / "src" / "g").exists())
         with self.assertRaises(NoSuchObject):
             self.w.resolve("/a")
@@ -251,7 +251,7 @@ class OwnContentOnlyTests(ProgramCase):
                     me.components('/'), me.components('/src'), me.components(), me.programs('/b'), me.programs('/notes.txt')]
         """)), b=having(fields={"x": 1}, put=PUT, bad="x"))
         self.assertEqual(execute(self.w, a, "look"), [
-            "/a", "/b", None, "/", b.id, None, ["a", "b", "notes.txt", "src"], ["deep", "main.py"], [], ["put"], ["read", "write", "remove", "read_as_text"]])
+            "/a", "/b", None, "/", b.id, None, ["a", "b", "notes.txt", "src"], ["deep", "main.py"], [], ["put"], ["read", "write", "remove", "read_as_text", "change_permissions"]])
 
     def test_a_program_that_never_ends_is_stopped(self):
         [a] = self.begin(a=having(
@@ -398,7 +398,7 @@ class FileTests(ProgramCase):
     def test_a_file_changes_through_its_own_program(self):
         [a] = self.begin(a=having(call=CALL, force=source("me.change({'data': 'x'.encode()})")))
         note = self.w.resolve("/notes.txt")
-        self.assertEqual(self.w.programs(note), ["read", "write", "remove", "read_as_text"])
+        self.assertEqual(self.w.programs(note), ["read", "write", "remove", "read_as_text", "change_permissions"])
         execute(self.w, a, "call", {"path": "/notes.txt", "program": "write", "with": {"data": b"new\r\n"}})
         self.assertEqual((self.dir / "notes.txt").read_bytes(), b"new\r\n")
         outer, inner = self.records()

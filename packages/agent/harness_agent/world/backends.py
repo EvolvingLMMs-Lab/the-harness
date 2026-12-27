@@ -67,6 +67,7 @@ Native = Callable[[Any, dict[str, Any]], Any]
 
 
 READ_AS_TEXT = "read_as_text"  # the name of the program `read_as_text` of every object whose content is a file
+CHANGE_PERMISSIONS = "change_permissions"  # the name of the program `_change_permissions` of every file and directory
 
 
 # What a program takes: for each of its arguments by name, `{"required": true or false, "about": text}`. A native program
@@ -112,6 +113,14 @@ def with_permissions(content: Mapping[str, Any]) -> dict[str, Any]:
     return dict(content) if content.get("permissions") is not None else {**content, "permissions": default_permissions()}
 
 
+def permitting(permissions: Any, program: str, creator: str | None) -> Any:
+    """The permissions of a new object with a `program` that changes them: if they do not name it, only the `creator` may call it, or any object if nobody knows
+    which one that is. It is written there like all else, and can be changed like it."""
+    if not isinstance(permissions, dict) or program in permissions or creator is None and permissions.get(ANY) == {ANY: True}:
+        return permissions
+    return permissions | {program: {ANY if creator is None else creator: True}}
+
+
 def earlier_permissions(written: Any) -> Any:
     """The permissions of an object from before each was created with some. What its content did not say was allowed, and is."""
     if written is None:
@@ -124,6 +133,11 @@ def earlier_permissions(written: Any) -> Any:
 def native_name(program: Any) -> str | None:
     """The name by which a program in a content is a function that comes with the storage; None if it is another program."""
     return program["native"] if isinstance(program, dict) and set(program) == {"native"} and isinstance(program["native"], str) else None
+
+
+def natives(kind: str, names: Iterable[str]) -> dict[str, Any]:
+    """How a content holds programs that come with the storage, by their names, for a `kind` of object."""
+    return {name: {"native": f"{kind}.{name}"} for name in names}
 
 
 class Backend(Protocol):
@@ -190,9 +204,10 @@ class Backend(Protocol):
         """The content of an object: named fields. A reader ignores the fields it does not know. Without `data`, which is only asked of a storage that is
         `shared`, the bytes of a file are not read and left out."""
 
-    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+    def create(self, key: str, name: str, content: Mapping[str, Any], creator: str | None = None) -> str:
         """Create an object in a container and return its key. If the content gives no permissions, the default ones are written into
-        it (`with_permissions`). Raises `Refused`, changing nothing, when the
+        it (`with_permissions`). `creator` is the id of the object that creates it, None if that is not known: a storage that gives an object a program
+        that changes its permissions writes there who may call it (`permitting`). Raises `Refused`, changing nothing, when the
         name is taken, the container is gone, or this storage cannot hold the name or the content."""
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
@@ -299,8 +314,9 @@ class WorldStore:
 
     top = "0"
     shared = False
-    FORMAT = 12
-    UPGRADED = (7, 8, 9, 10, 11)  # the formats that `add_signals`, `add_times`, `add_permissions`, `add_apart` and `add_kept` make the present one of
+    FORMAT = 13
+    # The formats that `add_signals`, `add_times`, `add_permissions`, `add_apart`, `add_kept` and `add_change_permissions` make the present one of.
+    UPGRADED = (7, 8, 9, 10, 11, 12)
     PAGE = 256
     APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
     PLACE = "$apart"  # the field that is in place of a text, with its digest, or of bytes, with these as text
@@ -439,6 +455,18 @@ class WorldStore:
         take each of them for one without permissions and programs of its own."""
         for table in TABLES:
             self._db.execute(table)
+
+    def add_change_permissions(self) -> None:
+        """Give in a file of format 12 each file and directory of which something is kept, and that has the programs of any, the one that changes its
+        permissions. One of which nothing is kept has it already, and one with programs of its own keeps those. Nobody knows who created it."""
+        for number, text in self._db.execute("SELECT number, content FROM kept WHERE inside = 0").fetchall():
+            content = self.of_whole_text(text)
+            for kind, names in (("file", ("read", "write", "remove", READ_AS_TEXT)), ("directory", ("create", "remove"))):
+                if content.get("programs") == natives(kind, names):
+                    content |= {"programs": natives(kind, (*names, CHANGE_PERMISSIONS)),
+                                "permissions": permitting(content.get("permissions"), CHANGE_PERMISSIONS, None)}
+                    self._db.execute("UPDATE kept SET content = ? WHERE number = ?", (self.whole_text(content), number))
+                    break
 
     def set_format(self) -> None:
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
@@ -969,7 +997,7 @@ class WorldStore:
     def _flags(content: Mapping[str, Any]) -> tuple[bool, bool]:
         return content.get("link") is not None, content.get("waits") is not None
 
-    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+    def create(self, key: str, name: str, content: Mapping[str, Any], creator: str | None = None) -> str:
         return self._insert(key, name, with_permissions(content))
 
     def _insert(self, key: str, name: str, content: Mapping[str, Any]) -> str:
@@ -1085,7 +1113,8 @@ def _write_file(me: Any, arguments: dict[str, Any]) -> None:
         "object": "the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
                   "or `object` it is a directory",
         "content": "the other fields of its content by their names, such as `permissions`, `programs` or `link`; without `permissions` every object may call every program "
-                   "of it, and without `programs` it has those of every file or directory"})
+                   "of it, and without `programs` it has those of every file or directory. Only the object that calls this may call `change_permissions` of it, "
+                   "unless `permissions` names that program"})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     if unknown := arguments.keys() - _create_in_directory.parameters.keys():
         raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
@@ -1097,7 +1126,7 @@ def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     held = held_by(me, arguments["object"]) if "object" in arguments else _file_content(arguments)
     if held and "data" in content:
         raise ValueError("what a file is to hold is given once, not in `content` as well")
-    me.create(arguments["name"], content | held)
+    me.create_for_caller(arguments["name"], content | held)
 
 
 def held_by(me: Any, object: Any) -> dict[str, Any]:
@@ -1141,6 +1170,25 @@ def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
         me.remove(arguments["name"])
     else:
         me.remove()
+
+
+@takes({"permissions": 'what is to be different: `{program: {id of an object, "." for this object itself, or "*" for all others: true or false}}`, with "*" in place of a '
+                       "program for all that are not named. What is not given here stays as it is"})
+def _change_permissions(me: Any, arguments: dict[str, Any]) -> None:
+    """Change who may call the programs of this object. Nothing else of it changes."""
+    if unknown := arguments.keys() - _change_permissions.parameters.keys():
+        raise ValueError(f"only permissions are changed, not {', '.join(sorted(unknown))}")
+    given = arguments.get("permissions")
+    if not isinstance(given, dict) or not all(isinstance(who, dict) and all(isinstance(may, bool) for may in who.values()) for who in given.values()):
+        raise ValueError("permissions are given as `{program: {id of an object, \".\" or \"*\": true or false}}`")
+    own = me.content()
+    before = own["permissions"]
+    # CHOICE, REPLACEABLE: what is given is added to what is there, and does not take its place. A program that was not named goes on from what held for it.
+    me.change(own | {"permissions": before | {program: _who(before.get(program, before.get(ANY))) | who for program, who in given.items()}})
+
+
+def _who(written: Any) -> dict[str, Any]:
+    return written if isinstance(written, dict) else {}  # what cannot be read allows nobody (`programs.allows`)
 
 
 class _UndoLog:
@@ -1202,7 +1250,9 @@ class WorkDirectory:
 
     A program in a content is source, or `{"native": name}`: `file.` or `directory.` and the name of one of these. A file has `read()`, `write(data)`
     and `remove()`, a directory `create(name, data)`, which makes a directory when there is no data, and `remove(name)`, without a name of the
-    directory itself. `read(text=True)` gives text and not bytes, and `text` in place of `data` is written in UTF-8.
+    directory itself. `read(text=True)` gives text and not bytes, and `text` in place of `data` is written in UTF-8. Both have `change_permissions(permissions)`.
+    Who may call that is an entry of the permissions like any: what creates the object, if nothing else is given, and every object if nobody knows what
+    created it, as when a command did (CHOICE, REPLACEABLE).
 
     A symbolic link on the disk is not an object, wherever it points: followed, it would lead out of the directory, or give one object two containers.
 
@@ -1218,8 +1268,9 @@ class WorkDirectory:
     top = ""
     shared = True
     HELD = ".harness-removed"
-    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file, READ_AS_TEXT: read_as_text}
-    DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_directory}
+    FILE_PROGRAMS: Mapping[str, Native] = {"read": _read_file, "write": _write_file, "remove": _remove_file, READ_AS_TEXT: read_as_text,
+                                            CHANGE_PERMISSIONS: _change_permissions}
+    DIRECTORY_PROGRAMS: Mapping[str, Native] = {"create": _create_in_directory, "remove": _remove_directory, CHANGE_PERMISSIONS: _change_permissions}
 
     def __init__(self, directory: Path | str) -> None:
         base = os.path.realpath(directory)
@@ -1350,7 +1401,7 @@ class WorkDirectory:
     def _defaults(self, directory: bool) -> dict[str, Any]:
         """The fields of a file or directory of which nothing is kept, but for the bytes."""
         kind, programs = ("directory", self.DIRECTORY_PROGRAMS) if directory else ("file", self.FILE_PROGRAMS)
-        return {"permissions": default_permissions(), "programs": {name: {"native": f"{kind}.{name}"} for name in programs}}
+        return {"permissions": default_permissions(), "programs": natives(kind, programs)}
 
     def content(self, key: str, *, data: bool = True) -> dict[str, Any]:
         kept = self._kept.get(key)
@@ -1470,17 +1521,18 @@ class WorkDirectory:
             raise RuntimeError("files change only as part of a change of the world")
         return self._undo
 
-    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+    def create(self, key: str, name: str, content: Mapping[str, Any], creator: str | None = None) -> str:
         content = with_permissions(content)
         container = self._directory(key)
         if container is None:
-            return self._create_inside(key, name, content)
+            return self._create_inside(key, name, self._permitting(content, creator))
         data = content.get("data")
         if not isinstance(data, bytes):
             data = None
         fields = content if data is None else {field: value for field, value in content.items() if field != "data"}
         if fields.get("programs") is None:
             fields["programs"] = self._defaults(data is None)["programs"]
+        fields = self._permitting(fields, creator)
         self._kept.text(fields)  # it can be kept
         if not key and name.lower() == self.HELD:
             raise Refused(f"the name {name!r} is kept for what a change removes")
@@ -1509,6 +1561,14 @@ class WorkDirectory:
         made = Step(key, name, number, joined(key, name, number))
         self._keep(made, fields, directory=data is None)
         return made.key
+
+    def _permitting(self, content: dict[str, Any], creator: str | None) -> dict[str, Any]:
+        """The content of a new object in which its permissions say who may change them, if it has the program for that."""
+        programs = content.get("programs")
+        for name, program in programs.items() if isinstance(programs, dict) else ():
+            if self._natives.get(native_name(program)) is _change_permissions:
+                content = content | {"permissions": permitting(content["permissions"], name, creator)}
+        return content
 
     def _create_inside(self, key: str, name: str, content: Mapping[str, Any]) -> str:
         """Create an object in one that is no directory."""

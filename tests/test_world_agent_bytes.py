@@ -111,6 +111,15 @@ class InProgressTests(BytesCase):
         self.assertEqual((len(numbers), SIZE in kept, len(self.stand_in.asked)), (1, True, 2))
 
 
+class PermissionTests(BytesCase):
+    def test_the_agent_changes_who_may_call_the_programs_of_a_file_that_it_created(self):
+        def let(may):
+            return call("/a.png", "change_permissions", permissions={"write": {"*": may}})
+
+        self.while_it_goes_on(CREATE, let(False), then=lambda: None)
+        self.assertEqual(self.content("/a.png")["permissions"], {"*": {"*": True}, "change_permissions": {self.agent.id: True}, "write": {"*": False}})
+
+
 class RecordTests(BytesCase):
     def is_recorded(self, record):
         """The call is in the record of the trigger, and the program of the memory gives it."""

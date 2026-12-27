@@ -691,8 +691,9 @@ class World:
                 _LOG.exception("%r is not yet as it was", name)
 
     def _create(self, container: WorldObject | None, name: str, content: Mapping[str, Any],
-                stored_in: str | None = None) -> WorldObject:
-        obj = self._stored(container, name, content, stored_in)
+                stored_in: str | None = None, creator: WorldObject | None = None) -> WorldObject:
+        """`creator` is the object that creates it, None if there is none, as in the initial state."""
+        obj = self._stored(container, name, content, stored_in, None if creator is None else creator.id)
         if self._changes.time is None:
             self._changes.time = self.time()
         self._changes.create(obj, content.get("link"))
@@ -700,7 +701,8 @@ class World:
         self._changes.undetermined.append(obj)
         return obj
 
-    def _stored(self, container: WorldObject | None, name: str, content: Mapping[str, Any], stored_in: str | None) -> WorldObject:
+    def _stored(self, container: WorldObject | None, name: str, content: Mapping[str, Any], stored_in: str | None,
+                creator: str | None) -> WorldObject:
         _check_name(name)
         if not isinstance(content, Mapping):
             raise Refused("the content of an object is named fields")
@@ -714,7 +716,7 @@ class World:
             raise Refused("the field 'startup' is the name of a program")
         if container is not None:
             backend, key = self._container_key(container)
-            return WorldObject(self._id, backend, self._backend(backend).create(key, name, content))
+            return WorldObject(self._id, backend, self._backend(backend).create(key, name, content, creator))
         if self._at_top_level(name) is not None:
             raise Refused(f"the name {name!r} is taken")
         if not is_text(name):
@@ -725,7 +727,7 @@ class World:
         reasons = []
         for backend, storage in storages:  # it is stored by the first that can hold it
             try:
-                return WorldObject(self._id, backend, storage.create(storage.top, name, content))
+                return WorldObject(self._id, backend, storage.create(storage.top, name, content, creator))
             except Refused as err:
                 reasons.append(str(err))
         raise Refused("; ".join(reasons))
@@ -987,6 +989,8 @@ class World:
                     self._adopt([name for name in kept if name not in self._own.storages()])
                 if found in (7, 8, 9):
                     self._own.add_permissions()
+                if found == 12:
+                    self._own.add_change_permissions()
                 if found != self._own.FORMAT:
                     self._own.add_apart()
                     self._own.set_format()

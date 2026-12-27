@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import os
 import sqlite3
 import sys
@@ -61,9 +62,9 @@ class SameRulesCase(WorldCase):
             store.close()
         self.opened()
 
-    def begin(self, kind):
+    def begin(self, kind, folder=None):
         """A world of its own for a kind of object, that has begun. `/hand` and what an object is created in can do all that is tried."""
-        self.kind, self.container, self.at = kind, KINDS[kind], self.base / kind.replace(" ", "_")
+        self.kind, self.container, self.at = kind, KINDS[kind], self.base / (folder or kind).replace(" ", "_")
         self.at.mkdir()
         self.dir = self.at / "work"
         self.opened()
@@ -274,6 +275,185 @@ class SameRulesTests(SameRulesCase):
         self.do("/hand", "own")
 
 
+def for_each_creator(test):
+    """With a new file and a new directory, each created by the Agent, by an object at the top level and by one in the App. The test is given that one and another."""
+    @functools.wraps(test)
+    def tried(self):
+        for kind in ("a file", "a directory"):
+            for creator in ("/Agent", "/hand", "/App/box"):
+                with self.subTest(kind, creator=creator):
+                    self.begin(kind, kind + creator.replace("/", "_"))
+                    self.creator = creator
+                    test(self, creator, "/box")
+
+    return tried
+
+
+class PermissionsOfFilesTests(SameRulesCase):
+    """Who may call the programs of a file or a directory can be changed, by whom its permissions say: at first by what created it. What creates it here is
+    the Agent, an object at the top level and one in the App."""
+
+    CHANGES = "change_permissions"
+
+    def created(self, content=None, name="one"):
+        self.calls(self.creator, "/src", "create", name=name, **({"data": b"bytes"} if self.kind == "a file" else {}), **({} if content is None else {"content": content}))
+        return f"/src/{name}"
+
+    def calls(self, by, path, program, **arguments):
+        return self.do(by, "call", path=path, program=program, **{"with": arguments})
+
+    def denied(self, by, path, program, **arguments):
+        before = self.there(path)
+        with self.assertRaisesRegex(WorldError, f"does not let '{by}' call '{program}'"):
+            self.calls(by, path, program, **arguments)
+        self.assertEqual(self.there(path), before)
+
+    def let(self, by, path, permissions):
+        self.calls(by, path, self.CHANGES, permissions=permissions)
+
+    def uses(self, by, path="/src/one"):
+        """Call a program that another object may call at first: `write` of a file, `create` of a directory."""
+        if self.kind == "a file":
+            self.calls(by, path, "write", text="new")
+            self.assertEqual(self.there(path)["data"], b"new")
+        else:
+            name = f"in{len(list(self.w.components(self.w.resolve(path))))}"
+            self.calls(by, path, "create", name=name)
+            self.assertIn(name, dict(self.w.components(self.w.resolve(path))))
+
+    @property
+    def used(self):
+        return "write" if self.kind == "a file" else "create"
+
+    def id(self, path):
+        return self.w.resolve(path).id
+
+    @for_each_creator
+    def test_what_created_it_changes_who_may_call_a_program_and_changes_it_back(self, creator, other):
+        one = self.created()
+        self.assertEqual(self.there(one)["permissions"], {"*": {"*": True}, self.CHANGES: {self.id(creator): True}})
+        self.uses(other)
+        self.let(creator, one, {self.used: {"*": False}})
+        self.denied(other, one, self.used)
+        self.let(creator, one, {self.used: {"*": True}})
+        self.uses(other)
+
+    @for_each_creator
+    def test_another_object_may_not_change_them_also_if_it_may_write(self, creator, other):
+        one = self.created()
+        self.uses(other)
+        self.denied(other, one, self.CHANGES, permissions={self.CHANGES: {"*": True}})
+        self.let(creator, one, {self.used: {"*": False}})
+        self.denied(other, one, self.CHANGES, permissions={self.used: {"*": True}})
+        self.denied(other, one, self.used)
+
+    @for_each_creator
+    def test_what_created_it_opens_again_what_it_closed_for_all(self, creator, other):
+        one = self.created()
+        self.let(creator, one, {"*": {"*": False}})
+        for by in (creator, other):
+            self.denied(by, one, self.used)
+        self.let(creator, one, {"*": {"*": True}})
+        self.uses(other)
+
+    @for_each_creator
+    def test_who_may_change_them_is_changed_like_the_rest(self, creator, other):
+        one = self.created()
+        self.let(creator, one, {self.CHANGES: {self.id(other): True}})
+        self.let(other, one, {self.used: {self.id(creator): True}, "read": {self.id(creator): False}})
+        self.let(creator, one, {self.CHANGES: {self.id(creator): False}})
+        self.denied(creator, one, self.CHANGES, permissions={self.CHANGES: {"*": True}})
+        self.let(other, one, {self.CHANGES: {"*": True}})
+        self.denied(creator, one, self.CHANGES, permissions={})  # it is named, so it is none of the others
+
+    @for_each_creator
+    def test_only_what_is_given_is_different(self, creator, other):
+        one, third = self.created(), "/hand" if creator != "/hand" else "/Agent"
+        self.let(creator, one, {self.used: {self.id(other): False}})
+        self.denied(other, one, self.used)
+        self.uses(third)  # every object might, and only that one may not any more
+        self.let(creator, one, {self.used: {self.id(third): False, ".": False}, "none": {}})
+        self.assertEqual(self.there(one)["permissions"], {
+            "*": {"*": True}, self.CHANGES: {self.id(creator): True}, "none": {"*": True},
+            self.used: {"*": True, self.id(other): False, self.id(third): False, ".": False}})
+
+    @for_each_creator
+    def test_permissions_that_are_given_stay_and_who_may_change_them_is_added_if_they_do_not_name_it(self, creator, other):
+        mine = {self.CHANGES: {self.id(creator): True}}
+        for number, given in enumerate(({}, {"*": {"*": True}, self.used: {"*": False}}, {"*": {self.id(other): True}})):
+            one = self.created({"permissions": given}, f"some{number}")
+            self.assertEqual(self.there(one)["permissions"], given | mine)
+            self.denied(other, one, self.CHANGES, permissions={self.used: {"*": True}})
+        nobody = self.created({"permissions": {"*": {"*": True}, self.CHANGES: {}}}, "nobody")
+        self.assertEqual(self.there(nobody)["permissions"], {"*": {"*": True}, self.CHANGES: {}})
+        for by in (creator, other):
+            self.denied(by, nobody, self.CHANGES, permissions={self.CHANGES: {"*": True}})
+        own = self.created(OBJECT, "own")  # with programs of its own it has no other
+        self.assertEqual((self.there(own)["programs"], self.there(own)["permissions"]), (OBJECT["programs"], {"*": {"*": True}}))
+        listed = self.created({"programs": {"let": {"native": f"{self.kind[2:]}.{self.CHANGES}"}}}, "listed")
+        self.assertEqual(self.there(listed)["permissions"], {"*": {"*": True}, "let": {self.id(creator): True}})
+
+    @for_each_creator
+    def test_at_the_top_level_it_is_what_executes_the_program(self, creator, other):
+        self.do(creator, "put", field="programs", value=DOES | {"top": source("me.create_at_top_level('top', a.get('content'), directory=True)")})
+        self.do(creator, "top", **({"content": {"data": b"x"}} if self.kind == "a file" else {}))
+        self.assertEqual((self.dir / "top").is_file(), self.kind == "a file")
+        self.assertEqual(self.there("/top")["permissions"], {"*": {"*": True}, self.CHANGES: {self.id(creator): True}})
+        self.let(creator, "/top", {self.used: {"*": False}})
+        self.denied(other, "/top", self.used)
+
+    @for_each_creator
+    def test_nothing_else_of_it_changes(self, creator, other):
+        native = self.there(self.created())["programs"]
+        one, file = self.created({"programs": native | DOES, "text": "x"}, "two"), self.dir / "src" / "two"
+        self.do(one, "wait", event=EXTERNAL_EVENT)
+        self.do(one, "move", step="..")
+        os.utime(file, ns=(10 ** 18, 10 ** 18))
+        before = self.there(one)
+        self.assertTrue({"waits", "location", "programs", "text"} <= set(before))
+        self.let(creator, one, {self.used: {"*": False}})
+        after = {"permissions": before["permissions"] | {self.used: {"*": False}}}
+        self.assertEqual((self.there(one), file.stat().st_mtime_ns), (before | after, 10 ** 18))
+        for wrong in ({}, {"permissions": None}, {"permissions": {"read": True}}, {"permissions": {"read": {"*": 1}, "write": {"*": True}}},
+                      {"permissions": {"read": {"*": None}}}, {"permissions": {}, "programs": {}}):
+            with self.assertRaisesRegex(WorldError, "permissions are"):
+                self.calls(creator, one, self.CHANGES, **wrong)
+        self.reopen()
+        self.assertEqual((self.there(one), file.stat().st_mtime_ns), (before | after, 10 ** 18))
+        self.denied(other, one, self.used)
+
+    @for_each_creator
+    def test_every_object_may_change_them_if_nobody_knows_what_created_it(self, creator, other):
+        path = self.dir / "src" / "one"
+        path.write_bytes(b"x") if self.kind == "a file" else path.mkdir()
+        self.assertEqual(self.there("/src/one")["permissions"], {"*": {"*": True}})
+        self.let(other, "/src/one", {self.used: {self.id(creator): False}})
+        self.denied(creator, "/src/one", self.used)
+        self.let(creator, "/src/one", {self.CHANGES: {"*": False, self.id(creator): True}})
+        self.denied(other, "/src/one", self.CHANGES, permissions={})
+
+    @for_each_creator
+    def test_those_of_which_the_version_before_kept_something_have_the_program_too(self, creator, other):
+        for name, content in (("open", {"text": "x"}), ("shut", {"permissions": {"read": {"*": True}}}), ("own", OBJECT)):
+            self.created(content, name)
+        now = {name: self.there(f"/src/{name}") for name in ("open", "shut", "own")}
+        self.w.close()
+        with contextlib.closing(sqlite3.connect(self.at / "world.db", isolation_level=None)) as db:
+            for number, text in db.execute("SELECT number, content FROM kept").fetchall():
+                content = json.loads(text)
+                for field in ("programs", "permissions"):
+                    content[field].pop(self.CHANGES, None)
+                db.execute("UPDATE kept SET content = ? WHERE number = ?", (json.dumps(content), number))
+            db.execute("PRAGMA user_version=12")
+        for _ in range(2):
+            self.reopen()
+            self.assertEqual({name: self.there(f"/src/{name}") for name in now}, {
+                "open": now["open"] | {"permissions": {"*": {"*": True}}},
+                "shut": now["shut"] | {"permissions": {"read": {"*": True}, self.CHANGES: {"*": True}}}, "own": now["own"]})
+        self.let(other, "/src/shut", {self.used: {"*": True}})
+        self.uses(creator, "/src/shut")
+
+
 class FileTests(SameRulesCase):
     """What only a file has: bytes that are on the disk, where commands read and write them."""
 
@@ -307,7 +487,7 @@ class FileTests(SameRulesCase):
         self.do("/src", "create", name="same", data=b"x")
         self.assertEqual(self.there("/made"), self.there("/src/same"))
         self.assertEqual(self.w._backend("work")._kept.keys(), [])
-        self.assertEqual(sorted(self.there("/made")["programs"]), ["read", "read_as_text", "remove", "write"])
+        self.assertEqual(sorted(self.there("/made")["programs"]), ["change_permissions", "read", "read_as_text", "remove", "write"])
         self.assertEqual(self.there("/made")["permissions"], {"*": {"*": True}})
 
     def test_what_a_command_removes_is_gone_with_all_that_is_kept_of_it(self):
