@@ -28,13 +28,13 @@ from typing import Any
 
 from harness_agent.world import blocks
 from harness_agent.app import attachments, exchange
-from harness_agent.app.component import takes
+from harness_agent.app.component import mine, takes
+from harness_agent.app.attachments import ABOUT
 from harness_agent.app.exchange import created_for, participant_name, remembering
 
 MESSAGE = "message"
 CHANGED = "changed"
 KEPT = "kept"
-ABOUT = "about"  # the field of a content with the path of an object, and the name of the link to it
 
 # What was done with a message that `CHANGED`.
 EDITED = "edited"
@@ -53,7 +53,7 @@ READ_AT_MOST = 100
 # What the programs take that several have.
 CONTENT = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
                       'else an object of the world gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is '
-                      'sent as it is then; or named fields with these as "blocks" or with "text", and "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
+                      'sent as it is then, with "./" before a path that does not begin with "/" if there is a ":" in its first name; or named fields with these as "blocks" or with "text", and "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
                       'a link to that object. The path is not sent'}
 MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
             "before": "only messages that precede the one with this number",
@@ -121,8 +121,8 @@ def _first(own: dict[str, Any], count: int) -> list[list[int]]:
 
 
 def contained(me: Any, path: Any) -> str:
-    """The whole path of an object in this one."""
-    found = me.path(path) if isinstance(path, str) else None
+    """The path from the top level of an object in this one, which the arguments name by its path."""
+    found = me.given_path(path) if isinstance(path, str) else None
     if found is None or not found.startswith(me.path() + "/"):
         raise ValueError(f"{me.path()!r} contains no {path!r}")
     return found
@@ -145,7 +145,7 @@ def create_message(me: Any, made: Made, content: Any, sender: dict[str, str], st
     """Create a message; with `own` this object is that then, with one message more. Gives the path of the message and the content it has."""
     content = blocks.content_of(content)
     if ABOUT in content:
-        content = content | {ABOUT: _whole_path(me, content[ABOUT])}
+        _is_there(me, content[ABOUT])
     own = me.content() if own is None else own
     number = own["messages"] + 1
     content, given = attachments.laid_out(content, f"{me.path()}/{number}")
@@ -153,7 +153,7 @@ def create_message(me: Any, made: Made, content: Any, sender: dict[str, str], st
     me.create(str(number), made(me, {"sender": sender, "content": content, "time": me.time(), "state": state}, given))
     attachments.create_in(me, str(number), given)
     _point(me, number, content)
-    return me.path(str(number)), content
+    return mine(me, str(number)), content
 
 
 def keep(me: Any, made: Made, messages: list[dict[str, Any]]) -> list[str]:
@@ -175,7 +175,7 @@ def keep(me: Any, made: Made, messages: list[dict[str, Any]]) -> list[str]:
     left, later = before, []  # of those that were here only what was said after the first of these has another place
     while left:
         number = number_at(own, left)
-        if (time := _time(me.call(str(number), "read"))) <= found[0][0]:
+        if (time := _time(me.call(mine(me, str(number)), "read"))) <= found[0][0]:
             break
         later.append((time, number))
         left -= 1
@@ -191,17 +191,16 @@ def _time(message: dict[str, Any]) -> float:
     return message["time"] or 0.0
 
 
-def _whole_path(me: Any, about: Any) -> str:
-    """The path of the object a message is about, which is there."""
-    if not isinstance(about, str) or not about.startswith("/") or (path := me.path(about)) in (None, "/"):
-        raise ValueError(f"a message is about an object that is there, given by its path from the top level, not {about!r}")
-    return path
+def _is_there(me: Any, about: str) -> None:
+    """Refuse a message about an object that is not there."""
+    if me.path(about) in (None, "/"):
+        raise ValueError(f"a message is about an object that is there, not {about!r}")
 
 
 def _point(me: Any, number: int, content: dict[str, Any]) -> None:
     """Have a message create the link to what it is about. One to what is gone since an earlier world holds the path and leads nowhere."""
     if (about := content.get(ABOUT)) is not None:
-        me.call(str(number), "point", {"id": me.id(about) or about})
+        me.call(mine(me, str(number)), "point", {"id": me.id(about) or about})
 
 
 def read_messages(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -222,7 +221,7 @@ def read_messages(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     # From the last one back. The time of the world goes on, so what precedes a message is not later.
     for place in range(own["messages"] if before is None or before > own["messages"] else place_of(own, before) - 1, 0, -1):
         number = number_at(own, place)
-        message = me.call(str(number), "read")
+        message = me.call(mine(me, str(number)), "read")
         if since is not None and (message["time"] is None or message["time"] <= since):
             break
         if len(found) == limit:

@@ -19,6 +19,26 @@ def only(id: str) -> dict[str, bool]:
     return NOBODY | {id: True}
 
 
+def mine(me: Any, steps: str) -> str:
+    """The path of what the object `me` itself contains, by its name, or of what contains that object, by `..`. It is the same wherever the current location of the object is."""
+    return f"{me.path()}/{steps}"
+
+
+def given_object(me: Any, path: Any) -> str:
+    """The path from the top level of the object that a path in the arguments names, which is there."""
+    found = me.given_path(path) if isinstance(path, str) and path else None
+    if found in (None, "/"):
+        raise ValueError(f"there is no object {path!r}")
+    return found
+
+
+def given_name(me: Any, given: Any) -> str | None:
+    """The path from the top level of what is given in the arguments by its name in the object `me`, or by a path; None if there is nothing. It is a path if there is a `/` in it."""
+    if not isinstance(given, str) or not given:
+        return None
+    return me.given_path(given) if "/" in given else me.path(mine(me, given))
+
+
 def native(name: str) -> dict[str, str]:
     """A program that is the function registered under this name (`Component.natives`)."""
     return {"native": name}

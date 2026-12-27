@@ -38,10 +38,10 @@ def make(me, value):
     for name in value["content"]["names"]:
         me.create(name, having(read=(native("maker.read"), ANYONE)) | {"name": name})
     if task := value["content"].get("task"):
-        me.call("../tasks", "create", task)
+        me.call("/App/tasks", "create", task)
     if said := value["content"].get("says"):
-        me.call("../chat", "send", said)
-    return {"kind": value["kind"], "object": me.path(value["content"]["about"])}
+        me.call("/App/chat", "send", said)
+    return {"kind": value["kind"], "object": me.path(f"{me.path()}/{value['content']['about']}")}
 
 
 MAKER = Component("maker", lambda app: having(receive=(native("maker.receive"), only(app))), "receive",
@@ -367,7 +367,7 @@ class ShareTests(SignalCase):
             self.w.begin()
             [tick] = left
             first, second = tick.value
-            tick.call(".", "measure", {"came": [first], "signals": [], "rest": [second]})
+            tick.call("/Agent", "measure", {"came": [first], "signals": [], "rest": [second]})
             self.open()
             self.answers()
             self.w.begin()
@@ -846,7 +846,7 @@ class EarlierTests(SignalCase):
     @staticmethod
     def plant_earlier(me, _arguments):
         whole = [behavior_tree.initial(me.drawn)]
-        me.create("1", nodes.content(whole[0] | {"children": []}, me.id(), me.id(".."), me.time()))
+        me.create("1", nodes.content(whole[0] | {"children": []}, me.id(), me.id(me.path() + "/.."), me.time()))
         behavior_tree._put_in(me, FIRST, whole[0]["children"][0], 0)
 
     def grow(self):

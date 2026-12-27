@@ -180,7 +180,7 @@ class StrengthTests(AppCase, SignalCase):
 class NobodyChangesItTests(SignalCase):
     def test_no_program_changes_it(self):
         attempts = [
-            "me.strength = 1", "me.strength('.', 90)", "me.strength(strength=90)", "me.change(me.content() | {'strength': 90})",
+            "me.strength = 1", "me.strength('/a', 90)", "me.strength(strength=90)", "me.change(me.content() | {'strength': 90})",
             "me.call('/b', 'put', {'field': 'strength', 'value': 90})", "me.call('/a/in', 'put', {'field': 'strength', 'value': 90})",
             "me.create('n', {'strength': 90})", "me.create('n', {}, 90)", "me.create('n', {}, strength=90)",
             "me.create_at_top_level('n', {'strength': 90})", "me.create_at_top_level('f', {'data': 'x'.encode(), 'strength': 90})",
@@ -206,10 +206,11 @@ class NobodyChangesItTests(SignalCase):
     def test_what_is_read_in_the_change_it_is_created_in_stays(self):
         a, = self.begun(a=having(go=source("""
             me.create('one')
-            first = me.strength('one')
+            one = me.path() + '/one'
+            first = me.strength(one)
             for n in range(9):
                 me.create('n' + str(n))
-            return [first, me.strength('one'), me.received('one', '.'), me.signals('.')[0]['strength']]
+            return [first, me.strength(one), me.received(one, me.path()), me.signals(me.path())[0]['strength']]
         """)))
         first, *others = execute(self.w, a, "go")
         self.assertEqual(others[:2], [first, first])
@@ -405,8 +406,8 @@ class ArrivalTests(SignalCase):
 
     def test_the_signals_of_an_object_and_of_what_it_contains_can_be_left_out(self):
         waits = source("me.wait('signal', 'note', without=a['without'])\nreturn me.content()['waits']")
-        self.begun(a=ANY | {"programs": ANY["programs"] | {"without": waits, "with": source("me.cancel_wait('signal', 'note', without='.')")}}, b=ANY)
-        self.assertEqual(self.do("/a", "without", without="."), [{"event": SIGNAL, "program": "note", "without": self.w.resolve("/a").id}])
+        self.begun(a=ANY | {"programs": ANY["programs"] | {"without": waits, "with": source("me.cancel_wait('signal', 'note', without=me.path())")}}, b=ANY)
+        self.assertEqual(self.do("/a", "without", without="/a"), [{"event": SIGNAL, "program": "note", "without": self.w.resolve("/a").id}])
         self.do("/a", "make", name="n", content=ANY)
         self.do("/a/n", "make", name="n")
         self.assertEqual(self.seen("/a"), [])
@@ -520,7 +521,7 @@ class ArrivalTests(SignalCase):
     def test_a_new_object_that_waits(self):
         """CHOICE: what is received where it is created arrives once."""
         born = having(note=NOTE, begin=source("me.wait('signal', 'note')"))
-        self.begun(a=having(go=source("me.create('n', a['content'])\nme.call('n', 'begin')\nme.create('later')")), b=ANY)
+        self.begun(a=having(go=source("me.create('n', a['content'])\nme.call(me.path() + '/n', 'begin')\nme.create('later')")), b=ANY)
         self.do("/a", "go", content=born)
         self.assertEqual(sorted(self.seen("/a/n")), sorted({self.w.path(obj) for obj, _ in self.w.signals(self.w.resolve("/a"))}))
         self.assertLessEqual({"/a/n", "/a/later", "/b"}, set(self.seen("/a/n")))
@@ -529,7 +530,7 @@ class ArrivalTests(SignalCase):
 
     def test_a_new_object_whose_location_is_gone_when_the_change_is_complete(self):
         born = having(note=NOTE, go=source("me.create('in', a)\nme.move('n')\nme.move('in')\nme.wait('signal', 'note', object='/b')"))
-        make = source("me.create('n', a['content'])\nme.call('n', 'go', a['in'])\nme.call('n/in', 'leave')")
+        make = source("me.create('n', a['content'])\nme.call(me.path() + '/n', 'go', a['in'])\nme.call(me.path() + '/n/in', 'leave')")
         self.begun(a=having(go=make), b=ANY)
         self.do("/a", "go", content=born, **{"in": {"programs": {"leave": source("me.remove()")}}})
         self.assertEqual([value["strength"] for value in self.values("/a/n")], [self.received("/b", "/a")])
@@ -576,7 +577,7 @@ class ArrivalTests(SignalCase):
         self.do("/a", "move", step="b")
         self.assertEqual(self.seen("/a"), ["/c"])
         near, far = self.received("/b", "/"), self.received("/b", "/b")
-        self.do("/b", "wait", object=".", strength=max(near, far))
+        self.do("/b", "wait", object="/b", strength=max(near, far))
         self.do("/b", "move", step="..")
         self.do("/b", "move", step="b")
         self.assertEqual(set(self.seen("/b")), {"/b"})
@@ -613,7 +614,7 @@ class ArrivalTests(SignalCase):
 
     def test_two_that_never_stop_do_not_hold_the_world(self):
         go = source("me.move('c' if me.location() == '/' else '..')")
-        self.begun(a=having(go=go, begin=source("me.wait('signal', 'go', object='.')")), c=None)
+        self.begun(a=having(go=go, begin=source("me.wait('signal', 'go', object=me.path())")), c=None)
         with mock.patch.object(objects, "ARRIVALS", 10):
             self.do("/a", "begin")
             self.do("/a", "go")

@@ -22,7 +22,8 @@ An action is one of three: `{"kind": "call", "path", "program", "arguments"}` ca
 are where a node writes to the context (`context`): CHOICE, REPLACEABLE, a Sequence of several nodes does the same, as what is written stays until
 the end of the tick and is there for a node that wakes the model later in it. If none does, it is dropped then.
 
-A path in an action that does not begin with `/` goes from the current location of the Agent."""
+An action is a call that the Agent makes each time the node is triggered. So its path and its arguments are kept as they are given, and a path in either that does not begin
+with `/` goes from the current location that the Agent has then. An object in a condition is named when the condition is given, and is kept by its path from the top level."""
 
 from __future__ import annotations
 
@@ -156,7 +157,7 @@ def any_of(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
 def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Callable[[], float], depth: int = 1, was: dict[str, Any] | None = None,
             child: Callable[[Any, int], dict[str, Any]] | None = None) -> dict[str, Any]:
     """The fields of a node as they are kept, with whole nodes as its `children`. `path` gives the path from the top level of what a
-    path names, None if there is nothing, `agent` is the path of the Agent, and `draw` gives another number of the world each time. Of a node that is
+    path in what is given names, None if there is nothing, `agent` is the path of the Agent, and `draw` gives another number of the world each time. Of a node that is
     there already `was` has the fields, and what is not given stays as it was. `child` gives a node that this one contains, if that can be one that is
     there already."""
     if depth > DEPTH:
@@ -215,12 +216,20 @@ def _item(item: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
     if object is not None:
         if what in situation.WITHOUT_OBJECT:
             raise ValueError(f"the {what} is about no object")
-        if not isinstance(object, str) or not object.startswith("/"):
-            raise ValueError("an object is named by its path from the top level")
-        object = path(object) or object
+        object = there_or_gone(path, object)
     if what == situation.RECEIVED and (object is None or field == "in"):
         raise ValueError("which object the signal is of has to be said")
     return {"what": what, field: object}
+
+
+def there_or_gone(path: Callable[[str], str | None], given: Any) -> str:
+    """The path from the top level of an object that is named by its path. One that begins with `/` can also be of an object that is gone, or that is not there yet. `path` is as for
+    `checked`."""
+    if not isinstance(given, str) or not given:
+        raise ValueError("an object is named by its path")
+    if (found := path(given)) is None and not given.startswith("/"):
+        raise ValueError(f"there is no object {given!r}")
+    return found or given
 
 
 def _action(given: Any, path: Callable[[str], str | None], agent: str) -> dict[str, Any]:

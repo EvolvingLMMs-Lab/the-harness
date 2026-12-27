@@ -9,7 +9,7 @@ from typing import Any
 from harness_agent.app import admission, attachments, connected, installing
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
-from harness_agent.app.component import Component, InitialAgent
+from harness_agent.app.component import Component, InitialAgent, mine
 from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, RENEWED, consented, for_the_agent, lacking, permitting, receive_consent, renew
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.app.group_chat import GROUP_CHAT
@@ -79,7 +79,7 @@ def _receiving(component: Component) -> Native:
             raise ValueError(f"no participant brings about what is {value['kind']!r}")
         if value["kind"] == DECIDED:
             return receive_consent(me, value)
-        if renew(me, _content(component, me.id(".."), content["consenting"], me.id(f"/{AGENT}")), component.open) and component.renewed is not None:
+        if renew(me, _content(component, me.id(mine(me, "..")), content["consenting"], me.id(f"/{AGENT}")), component.open) and component.renewed is not None:
             component.renewed(me, content)
         return {"kind": RENEWED, "object": me.path()} if content.get("told") else None
 

@@ -30,7 +30,7 @@ from test_world_programs import CALL, source
 def note(me, value):
     me.create(value["content"]["name"], {"text": value["content"]["text"]})
     me.change(me.content() | {"last": value})
-    told = {"note": {"object": me.path(value["content"]["name"])}, "lost": {"object": None, "more": [1]}}.get(value["kind"])
+    told = {"note": {"object": f"{me.path()}/{value['content']['name']}"}, "lost": {"object": None, "more": [1]}}.get(value["kind"])
     return None if told is None else {"kind": value["kind"]} | told
 
 

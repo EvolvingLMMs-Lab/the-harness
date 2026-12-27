@@ -20,7 +20,7 @@ from harness_agent.agent import adjacent, behavior_tree, blackboard, context, me
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
-from harness_agent.app.component import NOBODY, InitialAgent, having, native, only, takes
+from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
@@ -50,12 +50,12 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
     own = me.content()
     text, earlier = own.pop(FIRST_RECORD, None), own.pop(EARLIER_RECORDS, None)
     if earlier:
-        me.call(memory.NAME, "keep", {"records": earlier})
-    me.call(behavior_tree.NAME, "plant", {} if text is None else {"record": me.call(memory.NAME, "create", {"text": text})})
+        me.call(mine(me, memory.NAME), "keep", {"records": earlier})
+    me.call(mine(me, behavior_tree.NAME), "plant", {} if text is None else {"record": me.call(mine(me, memory.NAME), "create", {"text": text})})
     permissions = {name: rule if name == START else rule | {me.id(): True} for name, rule in own["permissions"].items()}
     me.change(own | {"permissions": permissions})
     me.wait(EXTERNAL_EVENT, TICK, together=True)
-    me.wait(SIGNAL, TICK, without=".", together=True)
+    me.wait(SIGNAL, TICK, without=me.path(), together=True)
     me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL, together=True)
 
 
@@ -81,7 +81,7 @@ def renewed(world: World, given: Callable[[], dict[str, Any]] = dict) -> bool:
             raise WorldError("the Agent is of an earlier version and has no execution that goes on")
         start.revise(lambda own: own | {"programs": own["programs"] | {RENEW: native(f"Agent.{RENEW}")},
                                         "permissions": own["permissions"] | {RENEW: only(agent.id)}})
-        start.call(".", RENEW, given())
+        start.call(world.path(agent), RENEW, given())
     for one in left:
         one.end()
     return earlier
@@ -121,7 +121,7 @@ def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     me.change(context.of_tick(me.content(), number, wakes=arguments.get("wakes", {}), rest=arguments.get("rest", []),
                               participants=[one for place, one in enumerate(of) if one is not None and one not in of[:place]]))
     found = {"items": [*came, *arguments.get("quantities", [])]}
-    me.call(blackboard.NAME, "write", found)
+    me.call(mine(me, blackboard.NAME), "write", found)
     return found
 
 
@@ -134,7 +134,7 @@ def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """A `node` is triggered: it is recorded, and its thresholds change. Gives the path of the `record`, and the `condition` as it was."""
     tick = only_in(me, me.id(), TICK)
     of = me.content().get(TICKS, {}).get(str(tick), {}).get("participants") or [None]
-    record = me.call(memory.NAME, "record", {"node": arguments["node"], "tick": tick, "situation": me.call(blackboard.NAME, "read"),
+    record = me.call(mine(me, memory.NAME), "record", {"node": arguments["node"], "tick": tick, "situation": me.call(mine(me, blackboard.NAME), "read"),
                                              "participant": of[0] if len(of) == 1 else of})
     return {"record": record, "condition": me.call(arguments["node"], "trigger", {"record": record})}
 
@@ -171,7 +171,7 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         for one in [*(each for whole in grows["again"] for each in whole["conditions"]), *grows["fewer"]]:
             me.call(one["node"], "determine", {"condition": one["condition"]})
         grown = [*(one["node"] for one in grows["again"]),
-                 *(me.call(behavior_tree.NAME, "grow", {name: grows[name] for name in ("nodes", "under", "taken")}) if grows["nodes"] else ())]
+                 *(me.call(mine(me, behavior_tree.NAME), "grow", {name: grows[name] for name in ("nodes", "under", "taken")}) if grows["nodes"] else ())]
     if arguments.get("settled"):
         due = arguments["changed"] or bool(grown)
         if me.path(arguments["node"]) is not None:
@@ -182,7 +182,7 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     if participants:
         result = result | {"participants": [one for place, one in enumerate(participants) if one not in participants[:place]]}
     me.call(arguments["record"], "complete", {"result": result})
-    me.call(memory.NAME, "record", {"completed": arguments["record"]})
+    me.call(mine(me, memory.NAME), "record", {"completed": arguments["record"]})
     if str(number) in me.content()[CONTEXTS] and me.execution()["cause"]["program"] == WAKE:
         me.change(context.drop(me.content(), number))
     return {"grown": grown, "due": result.get("due")}
@@ -191,7 +191,7 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
 def _is_as_read(me: Any, arguments: dict[str, Any]) -> bool:
     """Whether the behavior tree was not rewritten since it was read, when that had been done as many times as `rewrites` says."""
     rewrites = arguments.get(behavior_tree.REWRITES)
-    return rewrites is None or me.call(behavior_tree.NAME, "grow", {"nodes": [], behavior_tree.REWRITES: rewrites}) is not None
+    return rewrites is None or me.call(mine(me, behavior_tree.NAME), "grow", {"nodes": [], behavior_tree.REWRITES: rewrites}) is not None
 
 
 def _determine(me: Any, arguments: dict[str, Any]) -> bool:
@@ -208,14 +208,14 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     own = me.content()
     if BROUGHT in arguments:
         me.change(own | {BROUGHT: arguments[BROUGHT]})
-        me.call(behavior_tree.NAME, "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
+        me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
         return True
     new = set(context.PROGRAMS) - set(own["programs"])
     me.change(own | {"programs": own["programs"] | {name: native(f"Agent.{name}") for name in new},
                      "permissions": own["permissions"] | {name: only(me.id()) for name in (*new, TICK)}})
     for node in arguments.get("nodes", ()):
         me.call(node, "determine", {"programs": True})
-    me.call(behavior_tree.NAME, "plant", {"programs": True} | ({"record": arguments["record"]} if arguments.get("record") is not None else {}))
+    me.call(mine(me, behavior_tree.NAME), "plant", {"programs": True} | ({"record": arguments["record"]} if arguments.get("record") is not None else {}))
     return True
 
 
@@ -225,7 +225,7 @@ def _split(me: Any, arguments: dict[str, Any]) -> list[str] | None:
     if not _is_as_read(me, arguments):
         return None
     me.call(arguments["node"], "split")
-    return me.call(behavior_tree.NAME, "grow", {"under": arguments["node"], "nodes": [{"node": one, "position": place} for place, one in enumerate(arguments["nodes"])]})
+    return me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["node"], "nodes": [{"node": one, "position": place} for place, one in enumerate(arguments["nodes"])]})
 
 
 def _wake(me: Any, arguments: dict[str, Any]) -> None:
@@ -255,7 +255,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     if "object" in arguments and "content" in arguments:
         raise ValueError("what an object is to hold is given as `content` or as `object`, not as both")
     me.create_at_top_level(arguments["name"], held_by(me, arguments["object"]) if "object" in arguments else arguments.get("content"))
-    return me.path(f"/{arguments['name']}")
+    return f"/{arguments['name']}"
 
 
 @takes({"step": "the name of an object at the current location, or `..` for what contains the current location"})

@@ -1248,8 +1248,8 @@ class RecordTests(GrowthCase):
         self.open(go_on=left.append)
         self.w.begin()
         self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
-        left[0].call(".", "measure", {"came": left[0].value, "signals": []})
-        record = left[0].call(".", "trigger", {"node": LAST})["record"]
+        left[0].call("/Agent", "measure", {"came": left[0].value, "signals": []})
+        record = left[0].call("/Agent", "trigger", {"node": LAST})["record"]
         self.open()
         self.w.begin()
         self.assertEqual(self.content(record)["result"]["ended"], "interrupted")
@@ -1334,7 +1334,7 @@ class HarderWorldTests(TerminalCase):
     def determine_the_last(self):
         """As a program by which the model changes the tree would: it gives the first node another threshold."""
         def answer(_given, _stopped):
-            self.go.wakes[0].execution.call(".", "determine", {"node": LAST, "condition": self.harder()["condition"]})
+            self.go.wakes[0].execution.call("/Agent", "determine", {"node": LAST, "condition": self.harder()["condition"]})
             return Reply()
 
         self.stand_in.answer = answer

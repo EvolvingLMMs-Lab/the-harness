@@ -1034,7 +1034,7 @@ def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
 
 def held_by(me: Any, object: Any) -> dict[str, Any]:
     """The content of a file that is to hold what the object at a path gives by its program `read`. Whoever called this has to be allowed to read that itself."""
-    path = me.path(object) if isinstance(object, str) and object else None
+    path = me.given_path(object) if isinstance(object, str) and object else None
     if path in (None, "/"):
         raise ValueError(f"there is no object {object!r}")
     if not me.lets(path, "read"):
@@ -1046,7 +1046,7 @@ def held_by(me: Any, object: Any) -> dict[str, Any]:
 def read_as_text(me: Any, _arguments: dict[str, Any]) -> None:
     """Give the text that a program reads out of the file that this object is, as content blocks: what it is and what is missing, the text, and for the pages of a PDF
     that have none their images. It takes longer than a change of the world may, so the execution goes on, and what it gives is the result it ends with."""
-    me.go_on(me.call(".", "read"))
+    me.go_on(me.call(me.path(), "read"))
 
 
 def _file_content(arguments: dict[str, Any]) -> dict[str, Any]:

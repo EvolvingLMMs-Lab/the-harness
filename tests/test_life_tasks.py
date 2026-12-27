@@ -139,7 +139,7 @@ class PutAsideTests(ExchangeCase):
             claim.pop("after"), claim.pop("done", None)
         told = {}
         for number in numbers:
-            told[number] = self.call(self.ada, TASKS, "read", task=number)
+            told[number] = self.call(self.ada, TASKS, "read", task=f"{TASKS}/{number}")
             if told[number]["done"]:
                 told[number]["done"].pop("number", None)
         with self.ada._world_lock:

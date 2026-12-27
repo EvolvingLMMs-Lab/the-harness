@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from harness_agent.app.component import ANYONE, having, native, only, takes
+from harness_agent.app.component import ANYONE, given_name, having, mine, native, only, takes
 from harness_agent.app.consent import ADMIT, ADMITTING, closed, counts, only_these
 from harness_agent.app.exchange import participant_name
 from harness_agent.world.backends import Native
@@ -133,15 +133,15 @@ def arrive(me: Any, what: str, name: str, who: dict[str, Any], held: dict[str, A
         me.create(there, who | {"what": what, "name": name, "time": me.time(), "last": me.time(), "said": 0, "state": WAITING} | having(
             read=(native("admission.request.read"), ANYONE), of=(native("admission.request.of"), only(me.id())), keep=(native("admission.request.keep"), only(me.id())),
             words=(native("admission.request.words"), only(me.id())), settle=(native("admission.request.settle"), only(me.id()))))
-        me.call(there, "keep", {"held": held})
-        return me.path(there), True
-    me.call(there, "keep", {"held": held})
-    return me.path(there), False
+        me.call(mine(me, there), "keep", {"held": held})
+        return mine(me, there), True
+    me.call(mine(me, there), "keep", {"held": held})
+    return mine(me, there), False
 
 
 def _asked(me: Any, name: Any) -> str:
     """The name of a request, from that or from its path."""
-    path = me.path(name) if isinstance(name, str) else None
+    path = given_name(me, name)
     found = path.removeprefix(me.path() + "/") if path is not None else ""
     if not found.startswith(PREFIX) or "/" in found:
         raise ValueError(f"{me.path()!r} has no request {name!r}")
@@ -161,15 +161,15 @@ def natives(name: str, becomes: Becomes) -> dict[str, Native]:
         told = {"kind": ADMIT, "admitted": let_in}
         if "request" in given:
             there = _asked(me, given["request"])
-            what, who, state = me.call(there, "of")
+            what, who, state = me.call(mine(me, there), "of")
             if state == (now := ADMITTED if let_in else REFUSED):
                 return None
             own = _asking({**fields(), **me.content()}, what, who, None)
             me.change((with_admitted if let_in else _with_refused)(own, what, who, {"time": me.time(), "by": by}))
-            held = me.call(there, "words") if let_in and state == WAITING else []
-            me.call(there, "settle", {"state": now, "by": by})
+            held = me.call(mine(me, there), "words") if let_in and state == WAITING else []
+            me.call(mine(me, there), "settle", {"state": now, "by": by})
             into = [becomes(me, one) for one in held]
-            return told | {"object": next((path for path in into if path is not None), me.path(there))}
+            return told | {"object": next((path for path in into if path is not None), mine(me, there))}
         own, before = me.content(), me.content()
         for what in (PEOPLE, GROUPS):
             for one in given.get(what, []):
@@ -214,13 +214,13 @@ def natives(name: str, becomes: Becomes) -> dict[str, Native]:
     def admit(me: Any, arguments: dict[str, Any]) -> str:
         """Gives the path of what the messages are in now that were held."""
         only_these(arguments, "request", "admitted")
-        return (settled(me, arguments, {"object": me.caller()["path"]}) or {"object": me.path(arguments["request"])})["object"]
+        return (settled(me, arguments, {"object": me.caller()["path"]}) or {"object": mine(me, _asked(me, arguments["request"]))})["object"]
 
     @takes({"request": "the name or the path of a request that is in this object"})
     def read_request(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
         """What was said until now by whom a request is of."""
         only_these(arguments, "request")
-        return [{part: one[part] for part in ("sender", "content", "time")} for one in me.call(_asked(me, arguments["request"]), "words")]
+        return [{part: one[part] for part in ("sender", "content", "time")} for one in me.call(mine(me, _asked(me, arguments["request"])), "words")]
 
     return {f"{name}.{ADMITTING}": admitting, f"{name}.admit": admit, f"{name}.read_request": read_request}
 
@@ -240,19 +240,19 @@ def _of(me: Any, _arguments: dict[str, Any]) -> list[str]:
 
 def _keep(me: Any, arguments: dict[str, Any]) -> None:
     own, held = me.content(), arguments["held"]
-    if held.get("event") is not None and any(held["event"] in me.call(name, "events") for name in me.components()):
+    if held.get("event") is not None and any(held["event"] in me.call(mine(me, name), "events") for name in me.components()):
         return  # the platform repeats it
     name = f"words-{own['said'] // WORDS + 1}"
-    if me.path(name) is None:
+    if me.path(mine(me, name)) is None:
         me.create(name, {"said": []} | having(read=(native("admission.words.read"), only(me.id())), events=(native("admission.words.events"), only(me.id())),
                                               add=(native("admission.words.add"), only(me.id()))))
-    me.call(name, "add", held | {"time": me.time()})
+    me.call(mine(me, name), "add", held | {"time": me.time()})
     by = own.get("from", [])
     me.change(own | {"said": own["said"] + 1, "last": me.time()} | ({"from": [*by, held["sender"]]} if "from" in own and held["sender"] not in by else {}))
 
 
 def _words(me: Any, _arguments: dict[str, Any]) -> list[dict[str, Any]]:
-    return [one for name in sorted(me.components(), key=lambda name: int(name.rpartition("-")[2])) for one in me.call(name, "read")]
+    return [one for name in sorted(me.components(), key=lambda name: int(name.rpartition("-")[2])) for one in me.call(mine(me, name), "read")]
 
 
 def _settle(me: Any, arguments: dict[str, Any]) -> None:

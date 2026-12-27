@@ -30,7 +30,7 @@ import binascii
 from typing import Any
 
 from harness_agent.world import blocks
-from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, NOBODY, Component, given_object, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 from harness_agent.world.backends import READ_AS_TEXT
 
@@ -105,12 +105,12 @@ def _comment(fields: dict[str, Any], showcase: str) -> dict[str, Any]:
         "summary": "text", "name": "the name of the file it would be, such as rain.md", "tags": "a list of texts",
         "work": "the path of a work of yours, which this one takes the place of; with nothing else, that work is published as it is"})
 def _publish(me: Any, arguments: dict[str, Any]) -> str:
-    """Publish a work: `title`, `kind`, and its `body` or an `object`, the path of it from the top level; also `summary`, `name` and
+    """Publish a work: `title`, `kind`, and its `body` or an `object`, the path of it; also `summary`, `name` and
     `tags`. With `work`, the path of one of the caller, it takes the place of that; with nothing else, that work is published as it is, such
     as one that was not published before. Gives the path of the work."""
     _check(arguments, ("title", "kind", "body", "object", "work", *MORE))
     if set(arguments) == {"work"}:
-        work = me.call(_name(me, arguments["work"]), "read", {"limit": 1})["work"]
+        work = me.call(mine(me, _name(me, arguments["work"])), "read", {"limit": 1})["work"]
         arguments = {name: work[name] for name in ("title", "kind", "body", "object", *MORE) if name in work} | arguments
     if ("body" in arguments) == ("object" in arguments):
         raise ValueError("a work has a body or is an object, one of them")
@@ -124,24 +124,21 @@ def _publish_as(me: Any, content: dict[str, Any], who: dict[str, str], state: st
     path."""
     target = None
     if "object" in content:
-        path = _text(content, "object")
-        target = me.id(path) if path.startswith("/") else None
-        if target is None:
-            raise ValueError(f"there is no object {path!r}")
-        content = content | {"object": me.path(path)}
+        path = given_object(me, _text(content, "object"))
+        target, content = me.id(path), content | {"object": path}
     name = _create_work(me, content, who, state) if instead is None else _replace_work(me, instead, content, state)
     if target is not None:
-        me.call(name, "point", {"id": target})
+        me.call(mine(me, name), "point", {"id": target})
     if state == PUBLISHING:
-        me.send(exchanged(NAME, WORK, content=content, object=me.path(name)))
-    return me.path(name)
+        me.send(exchanged(NAME, WORK, content=content, object=mine(me, name)))
+    return mine(me, name)
 
 
 @takes(ONE_WORK | {"text": "text"})
 def _comment_on(me: Any, arguments: dict[str, Any]) -> str:
     """Comment on a `work`, given by its path: `text`. Gives the path of the comment."""
     _check(arguments, ("work", "text"))
-    return me.call(_name(me, arguments.get("work")), "comment",
+    return me.call(mine(me, _name(me, arguments.get("work"))), "comment",
                    {"text": _text(arguments, "text"), "commenter": {"object": me.caller()["path"]}})
 
 
@@ -150,8 +147,8 @@ def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove a `work` the caller published, given by its path. It is there until it is gone everywhere."""
     _check(arguments, ("work",))
     name = _own_work(me, arguments.get("work"), {"object": me.caller()["path"]})
-    me.call(name, "change", {"state": REMOVING})
-    me.send(exchanged(NAME, REMOVE, object=me.path(name)))
+    me.call(mine(me, name), "change", {"state": REMOVING})
+    me.send(exchanged(NAME, REMOVE, object=mine(me, name)))
 
 
 @takes(optional={"work": "the path of a work, to read all of it with its last comments; without it the last works"} | LAST)
@@ -162,7 +159,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     more."""
     if "work" in arguments:
         asked = dict(arguments)
-        return me.call(_name(me, asked.pop("work")), "read", asked)
+        return me.call(mine(me, _name(me, asked.pop("work"))), "read", asked)
     works, before = _last(me, WORK, me.content()["works"], arguments, "summary")
     return {"works": works, "before": before}
 
@@ -178,12 +175,12 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("the body of the work is missing")
         event = event_key(value)
         if value["object"] is not None:
-            path = me.path(_replace_work(me, _own_work(me, value["object"], participant), content, PUBLISHED))
+            path = mine(me, _replace_work(me, _own_work(me, value["object"], participant), content, PUBLISHED))
         else:
-            path = me.path(created_for(me.content(), event) or _create_work(me, content, participant, PUBLISHED, event))
+            path = me.path(mine(me, created_for(me.content(), event) or _create_work(me, content, participant, PUBLISHED, event)))
     elif kind == COMMENT:
         _check(content, ("text",))
-        path = me.call(_name(me, value["object"]), "receive",
+        path = me.call(mine(me, _name(me, value["object"])), "receive",
                        {"comment": {"text": _text(content, "text"), "commenter": participant}, "event": event_key(value)})
     elif kind == REMOVE:
         me.remove(_own_work(me, value["object"], participant))
@@ -211,7 +208,7 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
 
 def _offer(me: Any, works: list[dict[str, Any]]) -> None:
     """What can be installed now. One that is here already becomes what it is now. Nobody is told of it."""
-    offers = {what: name for what, name in me.content().get("offers", {}).items() if me.path(name) is not None}
+    offers = {what: name for what, name in me.content().get("offers", {}).items() if me.path(mine(me, name)) is not None}
     for one in works:
         what, content = one[INSTALLS]["what"], {name: value for name, value in one.items() if name != "publisher"}
         if (name := offers.get(what)) is None:
@@ -224,15 +221,16 @@ def _offer(me: Any, works: list[dict[str, Any]]) -> None:
 def _installs(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """What a work installs, by what that is called or by the path of the work; None if it is not offered."""
     own, what = me.content(), arguments["what"]
-    if isinstance(what, str) and (path := me.path(what) if what.startswith("/") else None) is not None:
-        what = next((one for one, name in own.get("offers", {}).items() if me.path(name) == path), None)
-    return me.call(own["offers"][what], "read", {"limit": 1})["work"][INSTALLS] if what in own.get("offered", ()) else None
+    if isinstance(what, str) and "/" in what:
+        path = me.given_path(what)
+        what = next((one for one, name in own.get("offers", {}).items() if mine(me, name) == path), None)
+    return me.call(mine(me, own["offers"][what]), "read", {"limit": 1})["work"][INSTALLS] if what in own.get("offered", ()) else None
 
 
 def _keep(me: Any, kept: dict[str, Any], work: str | None) -> str:
     """Create a work of an earlier world, or a comment on one. Gives its path."""
     if work is not None:
-        return me.call(_name(me, work), "receive", {"comment": kept, "event": None})
+        return me.call(mine(me, _name(me, work)), "receive", {"comment": kept, "event": None})
     publisher, state, reason = kept.pop("publisher"), kept.pop("state"), kept.pop("reason", None)
     path = _publish_as(me, kept, publisher, state)
     if reason is not None:
@@ -253,7 +251,7 @@ def _create_work(me: Any, content: dict[str, Any], publisher: dict[str, str], st
 
 def _replace_work(me: Any, name: str, content: dict[str, Any], state: str) -> str:
     """Have another content in place of what a work has, and give its name."""
-    me.call(name, "change", {"content": _checked_work(content), "state": state})
+    me.call(mine(me, name), "change", {"content": _checked_work(content), "state": state})
     return name
 
 
@@ -287,7 +285,7 @@ def body_of(content: dict[str, Any]) -> str | bytes | None:
 def _own_work(me: Any, path: Any, participant: dict[str, str]) -> str:
     """The name of the work at a path, which this participant published and which is not on its way out."""
     name = _name(me, path)
-    work = me.call(name, "summary")
+    work = me.call(mine(me, name), "summary")
     if work["publisher"] != participant:
         raise ValueError(f"only who published {path!r} can publish another in its place, or remove it")
     if work["state"] in (PUBLISHING, REMOVING):
@@ -297,7 +295,7 @@ def _own_work(me: Any, path: Any, participant: dict[str, str]) -> str:
 
 def _inside(me: Any, path: Any) -> str:
     """The path of something the showcase contains, from the top level."""
-    found = None if path is None else me.path(path)
+    found = None if path is None else me.given_path(path)
     if found is None or not found.startswith(me.path() + "/"):
         raise ValueError(f"the showcase contains no {path!r}")
     return found
@@ -316,7 +314,7 @@ def _name(me: Any, path: Any) -> str:
 
 def _point(me: Any, arguments: dict[str, Any]) -> None:
     """Contain a link to the object that is the work, and no other."""
-    if me.id(LINK) is not None:
+    if me.id(mine(me, LINK)) is not None:
         me.remove(LINK)
     me.create(LINK, {"link": arguments["id"]})
 
@@ -329,7 +327,7 @@ def _change_work(me: Any, arguments: dict[str, Any]) -> None:
         if same and own["state"] == arguments["state"]:
             return
         own = {name: value for name, value in own.items() if name not in _OF_A_WORK} | content | ({} if same else {"changed": me.time()})
-        if "object" not in content and me.id(LINK) is not None:
+        if "object" not in content and me.id(mine(me, LINK)) is not None:
             me.remove(LINK)
     me.change(own | {name: arguments[name] for name in ("state", "reason") if name in arguments})
 
@@ -345,7 +343,7 @@ def _send_comment(me: Any, arguments: dict[str, Any]) -> str:
 def _receive_comment(me: Any, arguments: dict[str, Any]) -> str:
     event = arguments["event"]
     if name := created_for(me.content(), event):
-        return me.path(name)
+        return me.path(mine(me, name))
     comment = dict(arguments["comment"])
     return _create_comment(me, comment, comment.pop("state", RECEIVED), event)
 
@@ -354,8 +352,8 @@ def _create_comment(me: Any, fields: dict[str, Any], state: str, event: str | No
     own = me.content()
     number = own["comments"] + 1
     me.change(remembering(own | {"comments": number}, event, str(number)))
-    me.create(str(number), _comment(fields | {"time": me.time(), "state": state}, me.id("..")))
-    return me.path(str(number))
+    me.create(str(number), _comment(fields | {"time": me.time(), "state": state}, me.id(mine(me, ".."))))
+    return mine(me, str(number))
 
 
 @takes()
@@ -369,7 +367,7 @@ def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     comments, before = _last(me, COMMENT, me.content()["comments"], arguments, "read")
     work = {WORK: me.path()} | _fields(me, "title", "kind", *MORE, "body", "object", "publisher", "time", "changed", "state", "reason", INSTALLS)
     if INSTALLS in work:
-        connections = (me.reads("../..", "connections") or {}).get("connections", [])
+        connections = (me.reads(mine(me, "../.."), "connections") or {}).get("connections", [])
         work["installed"] = [one["connection"] for one in connections if one.get("what") == work[INSTALLS]["what"] and one.get("state") != "disconnected"]
     if "bytes" in (own := me.content()):
         work["body"] = body_of(own)
@@ -380,7 +378,7 @@ def _read_work(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 def _request_install(me: Any, arguments: dict[str, Any]) -> int:
     """Ask for it to be installed. Gives the number of the request, which the App has; a participant answers it, and gives what it `needs`."""
     _check(arguments, ("settings",))
-    return me.call("../..", "request", {"program": "install", "arguments": {"what": me.content()[INSTALLS]["what"]} | arguments, "by": me.caller()})
+    return me.call(mine(me, "../.."), "request", {"program": "install", "arguments": {"what": me.content()[INSTALLS]["what"]} | arguments, "by": me.caller()})
 
 
 @takes()
@@ -430,8 +428,8 @@ def _last(me: Any, what: str, last: int, arguments: dict[str, Any], program: str
     number = last if before is None else max(0, min(before - 1, last))
     found: list[dict[str, Any]] = []
     while number and len(found) < limit:
-        if (path := me.path(str(number))) is not None:
-            found.insert(0, {what: path} | me.call(str(number), program))
+        if (path := me.path(mine(me, str(number)))) is not None:
+            found.insert(0, {what: path} | me.call(path, program))
         number -= 1
     return found, number + 1 if number else None
 

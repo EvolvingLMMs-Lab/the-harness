@@ -310,7 +310,7 @@ class StoppedTests(AgentCase):
         go, act = threading.Event(), self.echo.act
         self.addCleanup(go.set)
         self.echo.act = lambda *given: (go.wait(20), act(*given))[1]
-        path = self.call(self.ada, "/App/echo", "send", to="u1", content={"text": "hey"})
+        path = self.call(self.ada, "/App/echo", "send", account="u1", content={"text": "hey"})
         self.settled(self.ada)
         self.ada.pause()
         go.set()

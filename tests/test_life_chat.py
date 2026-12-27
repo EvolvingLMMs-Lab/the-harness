@@ -232,7 +232,7 @@ class PlatformTests(TalkCase):
         echo = self.connected(self.ada)
 
         def send(text):
-            path = self.call(self.ada, "/App/echo", "send", to="u1", content={"text": text})
+            path = self.call(self.ada, "/App/echo", "send", account="u1", content={"text": text})
             return self.becomes(self.ada, path, "sent", "not sent")
 
         echo.outcome = {"end": "refused", "reason": {"code": "closed", "text": "the place is offline"}}
@@ -294,7 +294,7 @@ class SlackShapeTests(TalkCase):
         self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"))
         self.comes(self.ada, "echo/group:C1", (self.WHO, "all", "received"))
         self.assertEqual((self.names(self.ada, "/App/chat"), self.groups()), ([], []))
-        self.call(self.ada, "/App/echo", "send", to="U2", content={"text": "yes"})
+        self.call(self.ada, "/App/echo", "send", account="U2", content={"text": "yes"})
         self.comes(self.ada, self.NAME, (self.WHO, "hi", "received"), (AGENT, "yes", "sent"))
         self.assertEqual(echo.did, [("echo.send", {"text": "yes"}, "dm:U2")])
         self.assertEqual({(row["title"], row["thing"]) for row in self.ask("chats")["chats"][1:]}, {("Echo · Lin", "dm:U2"), ("Echo · group:C1", "group:C1")})
@@ -467,7 +467,7 @@ class PutAsideTests(TalkCase):
             self.settled_message(self.ada, self.send(self.ada, "bo", "to bo"))
             self.settled(self.ada)
             echo.act = lambda *_: (self.ada.closing.wait(20), {"end": "done"})[1]
-            self.call(self.ada, "/App/echo", "send", to="u1", content={"text": "cut"})
+            self.call(self.ada, "/App/echo", "send", account="u1", content={"text": "cut"})
             self.enters(self.ada, "echo", "admission", participant=PERSON_THERE, object="/App/echo", content={"people": "ask first"})
             everything = {f"{component}/{name}/{number}": self.kept(self.ada, f"/App/{component}/{name}/{number}")
                           for component in ("chat", "group_chat", "echo") for name in self.names(self.ada, f"/App/{component}")

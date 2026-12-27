@@ -21,7 +21,7 @@ import heapq
 from datetime import datetime, timedelta
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, NOBODY, Component, having, mine, native, only, takes
 from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
 from harness_agent.world.events import CLOCK_EVENT, check_time
 
@@ -118,8 +118,8 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     name = str(number)
     me.change(own | {"last": number, "entries": own["entries"] | {name: _times(given["time"], repeat)}})
     me.create(name, _entry(given | {"repeat": repeat, "creator": creator, "created": me.time()}, me.id()))
-    me.call(name, "plan")
-    return me.path(name)
+    me.call(mine(me, name), "plan")
+    return mine(me, name)
 
 
 @takes(ENTRY, TEXT | TIME | MORE)
@@ -134,7 +134,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> None:
     time, repeat = own["entries"][name]
     times = _times(given.get("time", time), given.get("repeat", repeat))
     me.change(own | {"entries": own["entries"] | {name: times}})
-    me.call(name, "plan", given)
+    me.call(mine(me, name), "plan", given)
 
 
 @takes(ENTRY)
@@ -143,7 +143,7 @@ def _remove(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     given, _ = _asked(me, arguments)
     name = _name(me, given.pop("entry"))
     _check(given, ())
-    own, removed = me.content(), me.call(name, "read")
+    own, removed = me.content(), me.call(mine(me, name), "read")
     me.change(own | {"entries": {other: times for other, times in own["entries"].items() if other != name}})
     me.remove(name)
     return removed
@@ -181,7 +181,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         if at is not None and (until is None or at < until) and (after is None or [at, int(name)] > after):
             found.append([at, int(name)])
     found = heapq.nsmallest(limit + 1, found)
-    entries = [{"entry": me.path(str(number)), "at": at} | me.call(str(number), "read") for at, number in found[:limit]]
+    entries = [{"entry": mine(me, str(number)), "at": at} | me.call(mine(me, str(number)), "read") for at, number in found[:limit]]
     return {"entries": entries, "after": found[limit - 1] if len(found) > limit else None}
 
 
@@ -191,7 +191,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     kind, participant = value["kind"], value["participant"]
     if kind == KEPT and participant is None:
         kept = dict(value["content"])
-        return {"kind": kind, "object": me.call(".", CREATE, kept | {"participant": kept.pop("creator")})}
+        return {"kind": kind, "object": me.call(me.path(), CREATE, kept | {"participant": kept.pop("creator")})}
     if kind not in (CREATE, CHANGE, REMOVE):
         raise ValueError(f"nothing of the kind {kind!r} happens to the calendar")
     participant_name(participant)  # it is one
@@ -200,16 +200,16 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     if kind == CREATE:
         path = _create_once(me, given, event_key(value))
     else:
-        path = me.path(value["object"])
-        me.call(".", kind, given | {"entry": value["object"]})
+        path = mine(me, _name(me, value["object"]))
+        me.call(me.path(), kind, given | {"entry": path})
     return {"kind": kind, "object": path}
 
 
 def _create_once(me: Any, given: dict[str, Any], event: str | None) -> str | None:
     """The path of the entry for an event. If the entry was removed since, that stays so, and there is none."""
     if name := created_for(me.content(), event):
-        return me.path(name)
-    path = me.call(".", CREATE, given)
+        return me.path(mine(me, name))
+    path = me.call(me.path(), CREATE, given)
     if event is not None:
         me.change(remembering(me.content(), event, _name(me, path)))
     return path
@@ -226,7 +226,7 @@ def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str
 
 def _name(me: Any, entry: Any) -> str:
     """The name of the entry at a path."""
-    path = me.path(entry)
+    path = me.given_path(entry)
     if path is None or not path.startswith(me.path() + "/"):
         raise ValueError(f"the calendar contains no {entry!r}")
     return path.rpartition("/")[2]
@@ -300,7 +300,7 @@ def _come_due(me: Any, arguments: dict[str, Any]) -> None:
     me.change(own | {"state": DUE, "due": last})
     if following is not None:
         me.wait(CLOCK_EVENT, "come_due", following)
-    if me.path(DUE_NOW) is not None:
+    if me.path(mine(me, DUE_NOW)) is not None:
         me.remove(DUE_NOW)
     me.create(DUE_NOW, _due(last))
 
@@ -308,7 +308,7 @@ def _come_due(me: Any, arguments: dict[str, Any]) -> None:
 @takes()
 def _read_due(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The path of the `entry` that came due, and the time it was `due` at."""
-    return {"entry": me.path(".."), "due": me.content()["due"]}
+    return {"entry": me.path(mine(me, "..")), "due": me.content()["due"]}
 
 
 def _awaited(own: dict[str, Any]) -> float | None:

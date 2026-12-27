@@ -46,7 +46,7 @@ def adjacent_objects(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= LISTED_AT_MOST:
         raise ValueError(f"the offset is 0 or more, and the limit a number from 1 to {LISTED_AT_MOST}")
     location = me.location()
-    listed = me.path(arguments.get("path", location))
+    listed = me.given_path(arguments["path"]) if "path" in arguments else location
     if listed is None:
         raise ValueError(f"there is no object {arguments['path']!r}")
     names, count = there(me, listed, offset, limit)

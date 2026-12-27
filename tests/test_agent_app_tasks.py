@@ -85,7 +85,7 @@ class TasksCase(AppCase):
                 self.use(name)
 
     def all_of(self, path, who="/Agent"):
-        return self.ask("read", who, task=str(path))
+        return self.ask("read", who, task=path if str(path).startswith("/") else f"/App/tasks/{path}")
 
     def state(self, path):
         return self.all_of(path)["state"]
@@ -166,9 +166,9 @@ class IntroductionTests(TasksCase):
 
     def test_an_introduction_task_is_not_claimed_or_delivered(self):
         self.begin()
-        self.fails("claimed", "claim", task="1")
-        self.fails("not appeared", "claim", task="8")
-        self.fails("not completed by acceptance", "create", delivers="1")
+        self.fails("claimed", "claim", task="/App/tasks/1")
+        self.fails("not appeared", "claim", task="/App/tasks/8")
+        self.fails("not completed by acceptance", "create", delivers="/App/tasks/1")
 
     def test_something_is_there_once_all_is_completed(self):
         for read in (True, False):
@@ -232,7 +232,7 @@ class IntroductionTests(TasksCase):
         self.w.begin()
         self.assertEqual(len(self.names("/App/tasks")), 8)
         self.assertEqual(execute(self.w, mover, "go", {"number": "1"}), "/App/chat")
-        with self.assertRaisesRegex(WorldError, "no object with the id"):
+        with self.assertRaisesRegex(WorldError, "contains no 'target'"):
             execute(self.w, self.add_later("second", programs_of), "go", {"number": "2"})
 
     def add_later(self, name, content):
@@ -455,8 +455,8 @@ class CommissionTests(TasksCase):
         self.comes(ADA, text="a")
         self.comes(ADA, text="a")
         self.assertEqual(self.listed("/other")[0], ["a"] * 3)
-        self.ask("claim", "/other", task="9")
-        delivered = self.ask("create", "/other", delivers="9")
+        self.ask("claim", "/other", task="/App/tasks/9")
+        delivered = self.ask("create", "/other", delivers="/App/tasks/9")
         self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/9")
         self.comes(ADA, "claim", delivered)
         self.assertEqual(self.state("/App/tasks/9"), "completed")
@@ -572,8 +572,9 @@ class CommissionTests(TasksCase):
     def test_a_target(self):
         path = self.ask("create", text="look", target="/App/chat")
         self.assertEqual(self.w._followed(self.w.resolve(f"{path}/target")), self.w.resolve("/App/chat"))
-        path = self.ask("create", text="look", target="/App/nothing")
-        self.assertEqual(self.all_of(path)["target"], "/App/nothing")
+        there = self.names("/App/tasks")
+        self.fails("there is no object '/App/nothing'", "create", text="look", target="/App/nothing")
+        self.assertEqual(self.names("/App/tasks"), there)
 
 
 class AcceptanceTests(TasksCase):
@@ -680,7 +681,7 @@ class ReadingTests(TasksCase):
     def test_the_order_and_a_part_at_a_time(self):
         for text, given in (("open", {}), ("assigned", {"assigned_to": ME}), ("taken", {}), ("open too", {}), ("for ada", {"assigned_to": ADA})):
             self.ask("create", "/other", text=text, **given)
-        self.ask("claim", task="12")
+        self.ask("claim", task="/App/tasks/12")
         everything = [TEXTS[name][0] for name in ("terminal", "calendar", "showcase")] + ["assigned", "taken", "mine", "open", "open too"]
         self.assertEqual(self.listed(), (everything, None))
         self.assertEqual(self.ask("read", limit=5)["tasks"][-1], {"task": "/App/tasks/12", "text": "taken", "creator": OTHER, "state": "claimed"})
@@ -713,7 +714,7 @@ class ReadingTests(TasksCase):
             self.assertEqual(self.listed(limit=3, after="created 9"), (["10", "11", "12"], "open 12"))
             self.assertEqual(self.listed(limit=2, after="open 4998"), (["4999", "5000"], None))
             self.assertEqual(self.listed("/other", limit=2, after="created 4998"), (["5000", "mine"], "open 9"))
-            self.ask("claim", task="4000")
+            self.ask("claim", task="/App/tasks/4000")
             self.ask("create", text="new")
         self.assertLess(len(read), 30)
         self.assertLess(self.last() - before, 60)

@@ -31,7 +31,7 @@ from typing import Any
 from harness_agent.agent import nodes, situation, thresholds
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.tick import Node, Tree, reaches
-from harness_agent.app.component import NOBODY, having, native, only, takes
+from harness_agent.app.component import NOBODY, having, mine, native, only, takes
 from harness_agent.world import signals
 
 NAME = "behavior_tree"
@@ -150,14 +150,14 @@ def _plant(me: Any, arguments: dict[str, Any]) -> None:
     earlier version, in which that was a step of others. A tree of an earlier version also gets the `programs` that it has now."""
     own, record = me.content(), arguments.get("record")
     if arguments.get("programs"):
-        me.change(own := with_all(own, content(me.id(".."))))
+        me.change(own := with_all(own, content(me.id(mine(me, "..")))))
         if record is None:
             return
     if "children" in own or me.components() and record is None:
         raise ValueError("the behavior tree has these nodes")
     if not me.components():
         first = initial(me.drawn)
-        me.create(nodes.FIRST, nodes.content(first | {"children": []}, me.id(), me.id(".."), me.time()))
+        me.create(nodes.FIRST, nodes.content(first | {"children": []}, me.id(), me.id(mine(me, "..")), me.time()))
         for child in reversed(first["children"]):  # the last one is named first, as it was the only one in earlier versions
             _put_in(me, f"{me.path()}/{nodes.FIRST}", child, 0)
     if record is not None:
@@ -182,11 +182,11 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
     under, position = given.pop("under", None), given.pop("position", None)
     here, before, time = me.path(), *_as_it_is(me)
     there = {node.path: node for node in before.each()}
-    under = before.selector.path if under is None else me.path(under)
+    under = before.selector.path if under is None else me.given_path(under)
     if under not in there:
         raise ValueError(NO_SUCH_NODE)
     depth = under.count("/") - here.count("/")
-    node = nodes.checked(given, me.path, me.path(".."), _draws(me), depth + 1)
+    node = nodes.checked(given, me.given_path, me.path(mine(me, "..")), _draws(me), depth + 1)
     place = there[under]
     if place.kind == nodes.LEAF:
         raise ValueError("a leaf contains no nodes")
@@ -209,7 +209,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> list[str]:
     """Change a node. The threshold of a judgment that is given without one stays as it is, if the node had the same judgment. Gives the paths of the nodes that are new."""
     before, time = _as_it_is(me)
     there = {node.path: node for node in before.each()}
-    path = me.path(arguments["node"])
+    path = me.given_path(arguments["node"])
     if path not in there:
         raise ValueError(NO_SUCH_NODE)
     given = {name: value for name, value in arguments.items() if name != "node"}
@@ -228,7 +228,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> list[str]:
 def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove a node. Its records stay."""
     before, time = _as_it_is(me)
-    path = me.path(arguments["node"])
+    path = me.given_path(arguments["node"])
     if path not in {node.path for node in before.each()}:
         raise ValueError(NO_SUCH_NODE)
     if path == before.root.path:
@@ -242,7 +242,8 @@ def _permit(me: Any, arguments: dict[str, Any]) -> None:
     """Let another object rewrite this tree, or no longer.
 
     CHOICE, REPLACEABLE: at first only the Agent may, and it can permit any other."""
-    programs, id = arguments.get("programs", list(BY_PERMISSION)), me.id(arguments["object"])
+    programs, path = arguments.get("programs", list(BY_PERMISSION)), me.given_path(arguments["object"])
+    id = None if path is None else me.id(path)
     if not isinstance(programs, list) or not set(programs) <= set(BY_PERMISSION):
         raise ValueError(f"what is permitted here is {', '.join(BY_PERMISSION)}")
     if id is None or type(arguments["allowed"]) is not bool:
@@ -285,7 +286,7 @@ def _rewritten(me: Any, before: Tree, time: float, only_order: bool = False) -> 
         return
     was = {node.path: (node.kind, node.action, reach.written()) for node, reach in reaches(before.root)}
     changed = [(node, reach) for node, reach in reaches(after.root) if was.get(node.path) != (node.kind, node.action, reach.written()) and node.path != me.path()]
-    records = max(map(int, me.components("../memory")), default=0) if changed else 0
+    records = max(map(int, me.components(mine(me, "../memory"))), default=0) if changed else 0
     for node, reach in changed:
         me.call(node.path, "change", {nodes.REWRITTEN: {"records": records, "covered": reach.written()}})
 
@@ -298,7 +299,7 @@ class _Change:
         self._me, self._there, self._path, self._draw = me, there, path, _draws(me)
         self._named = set(self._names(given.get("children")))  # what is said of a node by name counts, and not where it would stay
         self._taken: set[str] = set()
-        self._agent = me.path("..")
+        self._agent = me.path(mine(me, ".."))
         self.moved: list[str] = []
         self.with_parts = False
         depth = path.count("/") - me.path().count("/")
@@ -310,7 +311,7 @@ class _Change:
         for child in children if isinstance(children, list) else ():
             if isinstance(child, dict):
                 if "node" in child:
-                    yield self._me.path(child["node"])
+                    yield self._me.given_path(child["node"])
                 yield from self._names(child.get("children"))
 
     def _whole(self, given: Any, was: Node | None, at: str | None, depth: int) -> dict[str, Any]:
@@ -318,12 +319,12 @@ class _Change:
         fields = None if was is None else {"kind": was.kind, "condition": was.condition, "children": [
             {"node": child.path} for child in was.children if child.path not in self._named]} | {
                 name: value for name, value in (("action", was.action), (nodes.SUCCEEDS, was.succeeds)) if value is not None}
-        return nodes.checked(given, self._me.path, self._agent, self._draw, depth, fields, lambda child, depth: self._child(child, at, depth))
+        return nodes.checked(given, self._me.given_path, self._agent, self._draw, depth, fields, lambda child, depth: self._child(child, at, depth))
 
     def _child(self, given: Any, container: str | None, depth: int) -> dict[str, Any]:
         if not isinstance(given, dict) or "node" not in given:
             return self._whole(given, None, None, depth)
-        path, given = self._me.path(given["node"]), {name: value for name, value in given.items() if name != "node"}
+        path, given = self._me.given_path(given["node"]), {name: value for name, value in given.items() if name != "node"}
         if path not in self._there:
             raise ValueError(NO_SUCH_NODE)
         if path in self._taken or f"{self._path}/".startswith(f"{path}/") and path != self._path:
@@ -397,7 +398,7 @@ def before_the_last(waking: list[bool], wakes: bool) -> int:
 
 
 def _insert_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
-    given = {"content": nodes.content(node, me.id(), me.id(".."), me.time()), "position": position}
+    given = {"content": nodes.content(node, me.id(), me.id(mine(me, "..")), me.time()), "position": position}
     return f"{under}/{_insert(me, given) if under == me.path() else me.call(under, 'insert', given)}"
 
 
@@ -405,7 +406,7 @@ def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
     """Add `nodes`, each {"node", "position"}, `under` the Selector that they grow in, or the node that was split into them, after what is `taken` out of others:
     by the path of a node the names of those that are not among its children any more, as what they are for is in a node that grows. Gives their paths; or None, and adds none, if the
     tree was rewritten since it was read, when that had been done as many times as `rewrites` says."""
-    only_in(me, me.id(".."), nodes.CONCLUDE, nodes.DETERMINE, nodes.SPLIT)
+    only_in(me, me.id(mine(me, "..")), nodes.CONCLUDE, nodes.DETERMINE, nodes.SPLIT)
     if arguments.get(REWRITES) not in (None, me.content().get(REWRITES, 0)):
         return None
     under = arguments.get("under")
@@ -419,7 +420,7 @@ def _read(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
     """The nodes in the order they are walked, each with its path as `node` and its fields; `children` are names. The conditions are as they are
     now: they change by themselves."""
     here = me.path()
-    start = me.path(arguments["node"]) if "node" in arguments else _root(me)
+    start = me.given_path(arguments["node"]) if "node" in arguments else _root(me)
     if start is None or not (start.startswith(here + "/") or start == here and "children" in me.content()):
         raise ValueError(NO_SUCH_NODE)
     found, ahead = [], [start]

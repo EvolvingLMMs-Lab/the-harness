@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from harness_agent.app import AGENT, APP, ObjectStore, exchanged, natives, participant_name
+from harness_agent.app.component import mine
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
 from harness_agent.app.showcase import NAME as SHOWCASE
 from harness_agent.app.tasks import KEPT, NAME, RECEIVE, component_of, done_by_call, shown
@@ -40,7 +41,7 @@ class _Reader:
         self._world, self._tasks = world, world.resolve(TASKS)
 
     def _at(self, path: str) -> Any:
-        return self._world.resolve(path, self._tasks)
+        return self._world.resolve(path, self._world.location(self._tasks))
 
     def time(self) -> float:
         return self._world.time()
@@ -51,14 +52,14 @@ class _Reader:
         except NoSuchObject:
             return None
 
-    def path(self, path: str = ".") -> str | None:
+    def path(self, path: str | None = None) -> str | None:
         try:
-            return self._world.path(self._at(path))
+            return self._world.path(self._tasks if path is None else self._at(path))
         except NoSuchObject:
             return None
 
-    def content(self, path: str = ".") -> dict[str, Any]:
-        return self._world.content(self._at(path))
+    def content(self, path: str | None = None) -> dict[str, Any]:
+        return self._world.content(self._tasks if path is None else self._at(path))
 
     def components(self) -> list[str]:
         return [name for name, _ in self._world.components(self._tasks)]
@@ -105,9 +106,9 @@ class LifeTasks:
                 numbers = {number for name, entries in me.content()["lists"].items() if calls and name.startswith("claimed /") for number in entries}
             found = {}
             for number in numbers:
-                if number in self._done or me.id(number) is None:  # while they are brought here, not all are there
+                if number in self._done or me.id(mine(me, number)) is None:  # while they are brought here, not all are there
                     continue
-                when = me.content(number)["done_when"]
+                when = me.content(mine(me, number))["done_when"]
                 if when and (calls is None or any((when["object"], program) in calls for program in when["programs"]) or (component_of(when["object"]), RECEIVE) in calls) \
                         and (done := done_by_call(me, number)):
                     found[number] = done

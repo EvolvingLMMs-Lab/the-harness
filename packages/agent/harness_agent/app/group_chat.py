@@ -32,12 +32,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness_agent.world import blocks
 from harness_agent.app import admission, attachments, conversations
 from harness_agent.app.admission import GROUPS
 from harness_agent.app.chat import MOVED, contain_where, elsewhere, still_here
 from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message, contained
-from harness_agent.app.component import ANYONE, Component, having, native, only, takes
+from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
 
 NAME = "group_chat"
@@ -80,7 +79,7 @@ def _group(group: dict[str, str], group_chat: str) -> dict[str, Any]:
 def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> dict[str, Any]:
     links = {"point": (native("chat.message.point"), only(me.id()))} if ABOUT in fields["content"] else {}
     return fields | having(**attachments.containing(given, only(me.id())), read=(native("group_chat.message.read"), ANYONE),
-                           settle=(native("group_chat.message.settle"), only(me.id(".."))), **links)
+                           settle=(native("group_chat.message.settle"), only(me.id(mine(me, "..")))), **links)
 
 
 # Programs of the group chat.
@@ -89,7 +88,7 @@ def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> di
 @takes(GROUP | CONTENT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message in a `group`: `content`. Gives the path of the message."""
-    return me.call(_known(me, arguments["group"]), "send",
+    return me.call(mine(me, _known(me, arguments["group"])), "send",
                    {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
 
 
@@ -98,23 +97,23 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Read messages of a `group`, and the `state` of the group; the rest is as for `read_messages`."""
     asked = dict(arguments)
     name = group_name(asked.pop("group"))
-    return {"state": NOT_JOINED, "messages": [], "before": None} if me.path(name) is None else me.call(name, "read", asked)
+    return {"state": NOT_JOINED, "messages": [], "before": None} if me.path(mine(me, name)) is None else me.call(mine(me, name), "read", asked)
 
 
 @takes(GROUP)
 def _join(me: Any, arguments: dict[str, Any]) -> str:
     """Join a `group`. Gives the path of the group."""
     name = _group_of(me, arguments["group"])
-    me.call(name, "join")
-    return me.path(name)
+    me.call(mine(me, name), "join")
+    return me.path(mine(me, name))
 
 
 @takes(GROUP)
 def _leave(me: Any, arguments: dict[str, Any]) -> str:
     """Leave a `group`. Gives the path of the group."""
     name = _known(me, arguments["group"])
-    me.call(name, "leave")
-    return me.path(name)
+    me.call(mine(me, name), "leave")
+    return me.path(mine(me, name))
 
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
@@ -125,6 +124,10 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     if kind == MOVED and value["participant"] is None:
         me.call(contained(me, value["object"]), "receive", {"moved": content["to"]})
         return None
+    if kind == MESSAGE:
+        content = content | {"message": attachments.as_given(me, content["message"])}
+    elif kind == EARLIER:
+        content = content | {"messages": [one | {"message": attachments.as_given(me, one["message"])} for one in content["messages"]]}
     if kind in (MESSAGE, EARLIER) and (now := admission.judged(me.content(), GROUPS, group_name(content["group"]))) != admission.IN:
         _group_of(me, content["group"])
         held = content["messages"] if kind == EARLIER else [{"participant": value["participant"], "id": value.get("id"), "message": content["message"]}]
@@ -136,31 +139,31 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     elif kind == EARLIER:
         name = _group_of(me, content["group"])
         for one in content["messages"]:
-            created += attachments.there(me, me.call(name, "receive", {"content": one["message"], "sender": one["participant"], "event": event_key({"kind": MESSAGE} | one)}))
-        path = me.path(name)
+            created += attachments.there(me, me.call(mine(me, name), "receive", {"content": one["message"], "sender": one["participant"], "event": event_key({"kind": MESSAGE} | one)}))
+        path = me.path(mine(me, name))
     elif kind in (SENT, NOT_SENT):
         path = contained(me, value["object"])
         me.call(path, "settle", {"state": kind, "reason": (content or {}).get("reason"), "message": (content or {}).get("message")})
     elif kind == CHANGED:
         return change_message(me, value)
     elif kind in (JOINED, NOT_JOINED):
-        path = me.path(_group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"]))
+        path = mine(me, _group_of(me, content["group"]) if kind == JOINED else _known(me, content["group"]))
         me.call(path, "settle", {"state": kind, "reason": content.get("reason")})
     elif kind == KEPT and value["participant"] is None:
         name = _group_of(me, content["group"])
-        created = me.call(name, "keep", {"messages": content["messages"], "state": content["state"]})
-        path = me.path(name)
+        created = me.call(mine(me, name), "keep", {"messages": content["messages"], "state": content["state"]})
+        path = me.path(mine(me, name))
     else:
         raise ValueError(f"nothing of the kind {kind!r} happens to the group chat")
     return attachments.happened(kind, path, created)
 
 
 def _said(me: Any, group: Any, held: dict[str, Any]) -> str:
-    return me.call(_group_of(me, group), "receive", {name: held[name] for name in ("content", "sender", "event")})
+    return me.call(mine(me, _group_of(me, group)), "receive", {name: held[name] for name in ("content", "sender", "event")})
 
 
 def _arrive(me: Any, group: Any, one: dict[str, Any]) -> dict[str, Any] | None:
-    held = {"sender": one["participant"], "content": blocks.content_of(one["message"]), "event": event_key({"kind": MESSAGE} | one), "group": group}
+    held = {"sender": one["participant"], "content": one["message"], "event": event_key({"kind": MESSAGE} | one), "group": group}
     path, new = admission.arrive(me, GROUPS, group_name(group), {"group": group, "title": group["group"], "from": []}, held)
     return {"kind": admission.ARRIVED, "object": path} if new else None
 
@@ -172,7 +175,7 @@ def _becomes(me: Any, held: dict[str, Any]) -> str:
 def _group_of(me: Any, group: Any) -> str:
     """The name of the object of a group, which is created if there is none."""
     name = group_name(group)
-    if me.path(name) is None:
+    if me.path(mine(me, name)) is None:
         elsewhere(me, group)
         me.create(name, _group(group, me.id()))
     return name
@@ -181,7 +184,7 @@ def _group_of(me: Any, group: Any) -> str:
 def _known(me: Any, group: Any) -> str:
     """The name of a group that there is an object for."""
     name = group_name(group)
-    if me.path(name) is None:
+    if me.path(mine(me, name)) is None:
         raise ValueError(f"the group {name!r} is not joined")
     return name
 
@@ -240,7 +243,7 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str | None:
     participant_name(arguments["sender"])  # it is one
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
-        return me.path(name)
+        return me.path(mine(me, name))
     return conversations.create_message(me, _message, arguments["content"], arguments["sender"], RECEIVED, event, _settled(own, JOINED))[0]
 
 

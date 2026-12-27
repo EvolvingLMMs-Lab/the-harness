@@ -12,7 +12,7 @@ from harness_agent.app import exchanged
 from harness_agent.app.consent import ALLOW
 from harness_agent.runtime.life_calendar import CALENDAR, PERSON
 from harness_agent.world import Call, Refused
-from harness_agent.world.programs import allows
+from harness_agent.world.programs import From, allows
 
 
 class StandIn:
@@ -59,7 +59,7 @@ def as_agent(life, path, program, /, **arguments):
         if not allows(world._permissions(obj), agent, obj, program):
             raise Refused(f"{path!r} does not let '/Agent' call {program!r}")
         with world._executing() as tree:
-            result = tree.execute(Call(0, agent, "/Agent", WAKE), obj, program, arguments)
+            result = tree.execute(Call(0, agent, "/Agent", WAKE), obj, program, arguments, From(world.location(agent)))
         world._send_out()
         world._arrive()
         life._world_changed()

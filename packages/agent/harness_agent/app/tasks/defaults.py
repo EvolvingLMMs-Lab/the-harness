@@ -35,7 +35,7 @@ def run(me, arguments):
     if "read" not in programs:
         programs = programs | {{"read": {_READ_ONE!r}}}
     me.create(arguments["name"], content | {{"programs": programs}})
-    return me.path(arguments["name"])
+    return me.path() + "/" + arguments["name"]
 """
 _READ = """
 def run(me, arguments):
@@ -44,7 +44,7 @@ def run(me, arguments):
         return me.components()
     if name not in me.components():
         raise ValueError("there is no such object here")
-    return me.call(name, "read")
+    return me.call(me.path() + "/" + name, "read")
 """
 _REMOVE = """
 def run(me, arguments):

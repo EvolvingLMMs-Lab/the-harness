@@ -19,7 +19,7 @@ from typing import Any
 
 from harness_agent.app import admission, connected
 from harness_agent.app.admission import ASK_FIRST, GROUPS, PEOPLE
-from harness_agent.app.component import ANYONE, NOBODY, having, native, takes
+from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, takes
 from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, RENEWED, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, permitting,
                                        receive_consent, renew, requested, requesting_any)
 from harness_agent.app.connected import CONNECT, CONNECTED, CONNECTING, DISCONNECT, DISCONNECTED, NOT_CONNECTED
@@ -69,7 +69,7 @@ def _receive(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
         if happened is not None and is_participant(value["participant"]):
             happened = {"participant": value["participant"]} | happened
     elif isinstance(component, str) and component in receive:
-        happened = me.call(component, receive[component], value)
+        happened = me.call(mine(me, component), receive[component], value, given_from=me.given_from())
     else:
         raise ValueError(f"the App has no component {component!r}")
     return None if happened is None else happened | {"component": component}
@@ -84,7 +84,7 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         if kind == INSTALL:
             path = _installed(me, given, by, [by])
         else:
-            path = me.path(value["object"]) if value["object"] is not None else None
+            path = me.given_path(value["object"]) if value["object"] is not None else None
             _disconnected(me, path) if kind == DISCONNECT else _removed(me, path)
         return {"kind": kind, "object": path if kind != REMOVE else None} | ({"name": path.rpartition("/")[2]} if kind == REMOVE else {})
     if by is not None:
@@ -110,7 +110,7 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 def _connection(me: Any, path: Any) -> str:
     """The name of a connection at a path."""
-    found = me.path(path) if isinstance(path, str) else None
+    found = me.given_path(path) if isinstance(path, str) else None
     name = found.removeprefix(f"{me.path()}/") if found is not None else ""
     if not _is_connection(me, name):
         raise ValueError(f"{path!r} is no connection")
@@ -136,28 +136,36 @@ def _installed(me: Any, given: dict[str, Any], by: Any, consenting: list[dict[st
     own, settings = me.content(), given.get("settings") or {}
     if not isinstance(settings, dict):
         raise ValueError("the settings are named fields")
-    if (again := given.get("connection") or (given.get("name") if _is_connection(me, given.get("name") or "") else None)) is not None:
+    if (again := given.get("connection") or (mine(me, given["name"]) if _is_connection(me, given.get("name") or "") else None)) is not None:
         name = _connection(me, again)
-        state = me.call(name, "read")
+        state = me.call(mine(me, name), "read")
         if state["state"] not in (DISCONNECTED, NOT_CONNECTED):
-            raise ValueError(f"{me.path(name)!r} is {state['state']}")
-        me.call(name, "receive", exchanged(name, CONNECT, content={"settings": state.get("settings", {}) | settings} | ({"connected_by": by, CONSENTING: consenting} if by is not None else {})))
-        return me.path(name)
+            raise ValueError(f"{mine(me, name)!r} is {state['state']}")
+        me.call(mine(me, name), "receive", exchanged(name, CONNECT, content={"settings": state.get("settings", {}) | settings} | ({"connected_by": by, CONSENTING: consenting} if by is not None else {})))
+        return mine(me, name)
     what = given.get("what")
     if not isinstance(what, str) or not what:
         raise ValueError("it is to be said what is installed")
-    offered = me.call(SHOWCASE, INSTALLS, {"what": what}) if me.path(SHOWCASE) is not None and INSTALLS in me.programs(SHOWCASE) else None
+    showcase = me.path(mine(me, SHOWCASE))
+    offered = _offered(me, showcase, what) if showcase is not None and INSTALLS in me.programs(showcase) else None
     if offered is None and "declared" not in given:
         raise ValueError(f"nothing that can be installed is called {what!r}")
     offered = (offered or {}) | {name: given[name] for name in ("what", "title", "declared") if name in given and name != "what" or offered is None and name in given}
     name = given.get("name") or _free(me, offered["what"])
-    if me.path(name) is not None:
-        raise ValueError(f"there is an object {me.path(name)!r} already")
+    if me.path(mine(me, name)) is not None:
+        raise ValueError(f"there is an object {mine(me, name)!r} already")
     _create(me, own, name, {"what": offered["what"], "title": given.get("title") or offered.get("title") or offered["what"], "settings": settings, "declared": offered.get("declared") or {},
                             "connected_by": by, CONSENTING: consenting or own[CONSENTING], "state": NOT_CONNECTED},
             given.get("admission") or {}, given.get("admitted") or {}, ASK_FIRST)
-    me.call(name, "receive", exchanged(name, CONNECT, content={}))
-    return me.path(name)
+    me.call(mine(me, name), "receive", exchanged(name, CONNECT, content={}))
+    return mine(me, name)
+
+
+def _offered(me: Any, showcase: str, what: Any) -> dict[str, Any] | None:
+    """What the showcase says is installed by `what`: what that is called or, with a `/` in it, the path of the work."""
+    if isinstance(what, str) and "/" in what and (what := me.given_path(what)) is None:
+        return None
+    return me.call(showcase, INSTALLS, {"what": what})
 
 
 def _create(me: Any, own: dict[str, Any], name: str, fields: dict[str, Any], ways: dict[str, str], admitted: dict[str, Any], otherwise: str) -> None:
@@ -177,7 +185,7 @@ def _create(me: Any, own: dict[str, Any], name: str, fields: dict[str, Any], way
 
 def _disconnected(me: Any, path: Any) -> None:
     name = _connection(me, path)
-    me.call(name, "receive", exchanged(name, DISCONNECT))
+    me.call(mine(me, name), "receive", exchanged(name, DISCONNECT))
 
 
 def _removed(me: Any, path: Any) -> None:
@@ -190,15 +198,15 @@ def _removed(me: Any, path: Any) -> None:
 def _adopted(me: Any, given: dict[str, Any]) -> None:
     """What was connected before there was an object for it."""
     name, own = given["name"], me.content()
-    if me.path(name) is None:
+    if me.path(mine(me, name)) is None:
         fields = {"what": given["what"], "title": given.get("title") or given["what"], "settings": given.get("settings") or {}, "declared": given.get("declared") or {}, "rules": given.get("rules") or {},
                   "connected_by": given.get("connected_by"), CONSENTING: given.get(CONSENTING) or own[CONSENTING], "state": given.get("state") or CONNECTING, "account": given.get("account")}
         _create(me, own, name, fields | {part: given[part] for part in ("requests", "last_request", "since", "time", "news", "last_news", "reason") if part in given},
                 given.get("admission") or {}, given.get("admitted") or {}, admission.EVERYONE)
     for one in given.get("went_on", []):
-        happened = me.call(name, "receive", exchanged(name, connected.WENT_ON, content={part: one[part] for part in ("in", "person", "group", "before") if part in one}))
+        happened = me.call(mine(me, name), "receive", exchanged(name, connected.WENT_ON, content={part: one[part] for part in ("in", "person", "group", "before") if part in one}))
         component = one["before"].split("/")[2]
-        me.call(component, own["receive"][component], exchanged(component, "moved", object=one["before"], content={"to": me.id(happened["object"])}))
+        me.call(mine(me, component), own["receive"][component], exchanged(component, "moved", object=one["before"], content={"to": me.id(happened["object"])}))
 
 
 # The programs for others.
@@ -207,7 +215,7 @@ def _adopted(me: Any, given: dict[str, Any]) -> None:
 SAID = {"settings": "named fields, of those that it says it has; none of them a secret: what is one is given by a participant, and not here"}
 
 
-@takes(optional={"what": "what a work of the showcase says that it installs", "connection": "in place of `what`: the path of one that is not connected any more, to have it connected again",
+@takes(optional={"what": "what a work of the showcase says that it installs, or the path of that work, which has a / in it", "connection": "in place of `what`: the path of one that is not connected any more, to have it connected again",
                  "title": "what it is called"} | SAID)
 def _install(me: Any, arguments: dict[str, Any]) -> str:
     """Install something. Gives the path of the object of the connection."""
@@ -251,14 +259,14 @@ def _connections(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         if (one := next((one for one in own.get("requests", []) if one["number"] == arguments["request"]), None)) is None:
             raise ValueError(f"the App has no request {arguments['request']!r}, or no longer")
         return one
-    found = [{"connection": me.path(name)} | {part: value for part, value in (me.reads(name, "read") or {}).items() if part in ("what", "title", "state", "reason")} for name in own.get("connections", [])]
+    found = [{"connection": mine(me, name)} | {part: value for part, value in (me.reads(mine(me, name), "read") or {}).items() if part in ("what", "title", "state", "reason")} for name in own.get("connections", [])]
     return {"connections": found, "requests": [{part: one[part] for part in ("number", "program", "arguments", "state")} for one in own.get("requests", [])[-10:]]}
 
 
 def _check(me: Any, own: dict[str, Any], program: Any, arguments: dict[str, Any], path: str) -> str:
     if program not in OPEN or path != me.path():
         raise ValueError(f"of the App {', '.join(OPEN)} are requested, not {program!r}")
-    if program == INSTALL and "what" in arguments and me.path(SHOWCASE) is not None and me.call(SHOWCASE, INSTALLS, {"what": arguments["what"]}) is None:
+    if program == INSTALL and "what" in arguments and (showcase := me.path(mine(me, SHOWCASE))) is not None and _offered(me, showcase, arguments["what"]) is None:
         raise ValueError(f"nothing that can be installed is called {arguments['what']!r}")
     if program != INSTALL:
         _only_connection(arguments)

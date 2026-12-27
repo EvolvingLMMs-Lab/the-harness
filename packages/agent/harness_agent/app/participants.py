@@ -19,6 +19,7 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
+from harness_agent.app.component import mine
 from harness_agent.app.exchange import is_participant
 from harness_agent.world.backends import Native
 
@@ -40,13 +41,13 @@ def reading(function: Native, brought_in: bool = False) -> Native:
             return own(me)
         found = function(me, arguments)
         by = me.caller()
-        if isinstance(found, dict) and "participant" not in found and (by is None or by["id"] != me.id("..")) and (of := own(me)) is not None:
+        if isinstance(found, dict) and "participant" not in found and (by is None or by["id"] != me.id(mine(me, ".."))) and (of := own(me)) is not None:
             return {"participant": of} | found
         return found
 
     def own(me: Any) -> dict[str, str] | None:
         content = {} if brought_in else me.content()
-        return next((content[name] for name in MADE_BY if is_participant(content.get(name))), None) or participant_of(me, "..")
+        return next((content[name] for name in MADE_BY if is_participant(content.get(name))), None) or participant_of(me, mine(me, ".."))
 
     return read
 
