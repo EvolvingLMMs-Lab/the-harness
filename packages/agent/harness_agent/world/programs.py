@@ -204,9 +204,13 @@ class Execution:
     """One execution of a program. Paths are those of the time. One that was read from its record has the arguments,
     the result, the failure and the failed calls as `shortened` kept them.
 
-    With a `failure` nothing of it took effect, and `changed` is empty. That is so for one that failed, for one that was undone since the one that
+    With a `failure` nothing that the program did took effect. That is so for one that failed, for one that was undone since the one that
     called it failed, and for a call that the object did not allow or that asked for no program: the object has the record of that, too. Such
-    records are there only if the caller, or what called that, went on; else the whole change of the world was undone, with its records.
+    records are there only if the caller, or what called that, went on; else the whole change of the world was undone, with its records. But one
+    executed for a startup or a clock event has a record also if it failed, without those of what it called.
+
+    A clock event ends the wait of the object for that time. That is a change by the execution, the first in `changed`, whatever the program does;
+    with a `failure` it is the only one, and for any other cause `changed` is empty then.
 
     `failed_calls` are the calls the program made that were refused or failed, `{"path", "program", "reason", "number"}`, the number of the
     record or None if there was no object to have one. If the execution has no failure, it went on after each of them."""
@@ -221,7 +225,7 @@ class Execution:
     changed: list[Changed] = field(default_factory=list)
     time: float = 0  # the clock of the world showed when it began
     ended: float | None = None  # and when it ended; None while it goes on
-    failure: str | None = None  # why nothing of it took effect; None if it did
+    failure: str | None = None  # why nothing the program did took effect; None if it did
     failed_calls: list[Any] = field(default_factory=list)
 
     @property
@@ -383,23 +387,33 @@ class ExecutionTree:
         finally:
             self._reading = reading
 
-    def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any]) -> Any:
+    def failed(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any], failure: str, began: float, *,
+               changed: bool | None = False) -> None:
+        """Have a record of an execution that `began` before this change and failed, with all it did taken back. `changed` as for `execute`."""
+        execution = self._begun(cause, obj, name, arguments, changed)
+        execution.time, execution.ended, execution.failure = began, execution.time, failure
+
+    def execute(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any], *, changed: bool | None = False) -> Any:
         """Execute a program and give its result. Raises a `WorldError` that says why if that is refused or fails; what was changed until then
-        is still to be taken back."""
+        is still to be taken back. `changed` says that the content of the object was changed by what the program is executed for."""
+        execution = self._begun(cause, obj, name, arguments, changed)
+        try:
+            return self._executed(execution)
+        except WorldError as err:
+            execution.failure, execution.result = str(err), None
+            raise
+
+    def _begun(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any], changed: bool | None) -> Execution:
         world = self._world
         path = world.path(obj)
         if not isinstance(name, str):
             raise NoSuchProgram(f"{path!r} has no program {name!r}")
         execution = Execution(
             self._first + len(self.executions), cause, obj, path, name, copied(dict(arguments)),
-            time=world.time(),
+            changed=[Changed("changed", obj, path)] if changed else [], time=world.time(),
         )
         self.executions.append(execution)
-        try:
-            return self._executed(execution)
-        except WorldError as err:
-            execution.failure, execution.result = str(err), None
-            raise
+        return execution
 
     def _executed(self, execution: Execution) -> Any:
         world, cause, obj, name = self._world, execution.cause, execution.object, execution.program
@@ -671,7 +685,7 @@ class Own:
         What is left out leaves nothing out. There are at most `limit` and never more than 256;
         for those that follow, ask again with `after`, or with `before` if the latest are first, the number of the last.
         Each has the fields `number`, `cause`, `object`, `path`, `program`, `arguments`, `result`, `time` and `ended`, the
-        time it ended, None while it goes on; of a long argument or result only the beginning is recorded. `failure` says why nothing of it took
+        time it ended, None while it goes on; of a long argument or result only the beginning is recorded. `failure` says why nothing the program did took
         effect, None if it did, and `failed_calls` which calls it made that failed: `{"path", "program", "reason", "number"}`. What is
         part of the present change has no record yet."""
         asked: dict[str, Any] = {}
