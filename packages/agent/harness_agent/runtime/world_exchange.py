@@ -73,13 +73,13 @@ class Exchange:
         self.showcase.connect(life)
 
     def event(self, account: str, agent: str, component: str, kind: str, *, content: dict[str, Any] | None = None,
-              object: str | None = None, id: str | None = None) -> Occurred:
+              object: str | None = None, id: str | None = None, hold: bool = True) -> Occurred:
         """The participant with this account did something in the App of an agent. Returns whether it entered the world of the
-        agent, and if not the reason; it is `Held` if that world is stopped. `account` is given by the code that holds the connection the event came by.
+        agent, and if not the reason; it is `Held` if that world is stopped, or without `hold` does not enter then. `account` is given by the code that holds the connection the event came by.
         A `Problem` if it was found outside the world that it is not to enter."""
         if kind in CONSENTS:
             raise Problem(f"{kind!r} does not come in here", "answer the request in the app or the terminal chat", code="consent_elsewhere")
-        return self._enter(account, agent, component, kind, content=content, object=object, id=id)
+        return self._enter(account, agent, component, kind, content=content, object=object, id=id, hold=hold)
 
     def consent(self, account: str, agent: str, object: str, kind: str, content: dict[str, Any], *, id: str | None = None) -> Occurred:
         """The same for one of `CONSENTS`, about the object at a path in the App of an agent."""
@@ -92,14 +92,14 @@ class Exchange:
             raise Problem(f"{object!r} is no object of the App", f"give a path such as /{APP}/{TERMINAL}", code="no_object")
         return self._enter(account, agent, component, kind, content=content, object=object, id=id)
 
-    def _enter(self, account: str, agent: str, component: str, kind: str, *, content: Any, object: str | None, id: str | None) -> Occurred:
+    def _enter(self, account: str, agent: str, component: str, kind: str, *, content: Any, object: str | None, id: str | None, hold: bool = True) -> Occurred:
         life = self._running(agent)
         if life is None:
             return Occurred(False, f"no agent {agent!r} is running here")
         for what, check in self._checks.items():
             if what == (component, kind):
                 content = check(life, content)
-        return self._occur(life, account, component, kind, content=content, object=object, id=id) or Occurred(
+        return self._occur(life, account, component, kind, hold=hold, content=content, object=object, id=id) or Occurred(
             False, f"{agent!r} did not answer in {ANSWER:g} seconds; it can still arrive")
 
     @staticmethod

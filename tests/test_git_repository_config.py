@@ -112,7 +112,7 @@ class GitRepositoryConfigTests(unittest.TestCase):
         self.git("checkout", "HEAD", "--", "edited.txt")
         self.assertTrue(self.marker.exists())
         for name, restore in {
-            "app": lambda: self.app(app_host.place_changes, action="revert", path="edited.txt"),
+            "app": lambda: self.app(app_host.place_changes, action="revert", path="edited.txt", workspace="connected"),
             "ssh": lambda: self.client.call("git_revert", {"root": str(self.repo), "path": "edited.txt"}),
         }.items():
             with self.subTest(name):

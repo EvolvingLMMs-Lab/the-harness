@@ -38,6 +38,9 @@ there is some. What `receive` gives also has the number, as `command`, and what 
 
 Events about a workspace: `CONNECT`, a participant connected a place, with the content `{"place", "title", "system", "shell", "instructions"}`; and
 `DISCONNECT`, a participant disconnected the workspace that is the `object`. No program does either for an object of the world.
+`REVERT`, a participant took back what was changed in a file of the work directory, which is the `object`, with the content `{"files": [{"object": path, "data": bytes
+or None}, ...]}`: what each file is to hold again, or None if it is not to be there. The Terminal calls the programs of these files and of the directories they are in; it
+does so for a participant whose consent counts for it, and for all of the files or for none. CHOICE, REPLACEABLE: that it is the Terminal which takes this event.
 `INSTRUCTIONS`, with `{"text": text or None}`: the instructions were read again. `KEPT` has a workspace of an earlier world, with its fields as they
 were, or without a `place` the commands of the Terminal itself. These two and what became of a command no participant can bring about. What changes nothing, and `INSTRUCTIONS`, is told to nobody.
 """
@@ -48,8 +51,8 @@ import re
 from typing import Any
 
 from harness_agent.app.component import ANYONE, Component, having, native, only, takes
-from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, RENEWED, answer, ask_no_more, asking, by_a_wake, closed, consented, for_the_agent, permitting,
-                                       renew, requested, requesting)
+from harness_agent.app.consent import (AGENT, ASK, ASK_NO_MORE, PERMIT, RENEWED, answer, ask_no_more, asking, by_a_wake, closed, consented, counts, for_the_agent,
+                                       permitting, renew, requested, requesting)
 from harness_agent.app.exchange import exchanged, participant_name
 
 NAME = "terminal"
@@ -59,6 +62,7 @@ ENDED = "ended"
 FAILED = "failed"
 CONNECT = "connect"
 DISCONNECT = "disconnect"
+REVERT = "revert"
 INSTRUCTIONS = "instructions"
 KEPT = "kept"
 NOTE = "model_did"  # the program that writes down what a model did by itself
@@ -250,6 +254,8 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     kind, content = value["kind"], value["content"]
     if kind == CONNECT:
         return _connect(me, value["participant"], content)
+    if kind == REVERT:
+        return _revert(me, value)
     if kind not in (ENDED, FAILED, DISCONNECT, INSTRUCTIONS, KEPT):
         raise ValueError(f"nothing of the kind {kind!r} happens to the Terminal")
     if kind == DISCONNECT:
@@ -269,6 +275,38 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     if path is None or not path.startswith(me.path() + "/"):
         raise ValueError(f"the Terminal contains no {value['object']!r}")
     return me.call(path, "receive", {"kind": kind, "content": content})
+
+
+def _revert(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+    counts(me, me.content(), value["participant"])
+    files = value["content"]["files"]
+    for one in files:
+        _hold(me, one["object"], one["data"])
+    return {"kind": REVERT, "object": me.path(value["object"]), "files": [one["object"] for one in files]}
+
+
+def _hold(me: Any, path: str, data: bytes | None) -> None:
+    """Have the file at a path hold this, or have it removed: by its own program, or if it is not there by that of the directory it is to be in."""
+    first, *steps = path.removeprefix("/").split("/")
+    if f"/{first}" in (AGENT, me.path("..")):
+        raise ValueError(f"{path!r} is no file of the work directory")
+    there = me.path(path) is not None
+    if data is None:
+        if there:
+            me.call(path, "remove")
+    elif there:
+        me.call(path, "write", {"data": data})
+    else:
+        directory = ""
+        for name in (first, *steps):
+            made = f"{directory}/{name}"
+            if me.path(made) is None:
+                content = {"data": data} if made == path else {}
+                if directory:
+                    me.call(directory, "create", {"name": name} | content)
+                else:
+                    me.create_at_top_level(name, content, directory=not content)
+            directory = made
 
 
 def _connect(me: Any, participant: Any, content: dict[str, Any]) -> dict[str, Any] | None:

@@ -885,6 +885,21 @@ class World:
             if self._exists(self._named(id)):
                 self._own.keep_strength(id, strength, time)
 
+    def keep_strengths(self) -> None:
+        """Determine the strength of every object in the shared storages that has none yet, and keep it: when the files are moved to another place their
+        file system can say of them that they appeared at another time."""
+        for name, storage in self._backends():
+            if not storage.shared:
+                continue
+            by_container: defaultdict[WorldObject | None, list[WorldObject]] = defaultdict(list)
+            for obj, container in self._difference(name, {})[0].items():
+                by_container[container].append(obj)
+            for container, objects in by_container.items():
+                self._strengths_of_others(objects, container)
+        with self._own.transaction():
+            self._keep_computed()
+            self._own.commit_only()
+
     def _known(self) -> dict[str, bool]:
         """The id of each object of a shared storage whose strength is known, and whether the world has noticed that it is there."""
         return dict.fromkeys(self._computed, False) | self._own.seen()
@@ -1394,6 +1409,12 @@ class World:
     def _top_level_storages(self) -> Iterator[tuple[str, Backend]]:
         return chain([("", self._own)], self._top_level.items())
 
+    def _files(self) -> str:
+        """The name of the storage of the top level that has files and directories."""
+        if (found := next((name for name, storage in self._top_level.items() if storage.shared), None)) is None:
+            raise Refused("this world has no directories")
+        return found
+
     def _backends(self) -> Iterator[tuple[str, Backend]]:
         return chain(self._top_level_storages(), [(name, self._outside[name]) for name in self._given().values()])
 
@@ -1551,11 +1572,11 @@ class InitialState:
         world._own.set_entrance(obj.id)
 
 
-def open_world(identity, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
+def open_world(identity, *, clock: Callable[[], float], workspace: Path | None = None, top_level: Mapping[str, Backend] | None = None,
                attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None,
                go_on: Callable[[UnfinishedExecution], Any] | None = None, model: Model | None = None) -> World:
     """The world of one agent, kept in its identity's folder. What is in the agent's own work directory are objects
-    of its top level, after those of `top_level`; the rest is as for `World`."""
-    files = {"workspace": WorkDirectory(identity.workspace_dir())}
+    of its top level, after those of `top_level`; that directory is `workspace`, if it is given. The rest is as for `World`."""
+    files = {"workspace": WorkDirectory(workspace or identity.workspace_dir())}
     return World(identity.directory / "world", clock=clock, top_level=dict(top_level or {}) | files, attached=attached,
                  send=send, go_on=go_on, model=model)
