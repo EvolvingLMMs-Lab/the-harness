@@ -117,6 +117,30 @@ test('the list holds the main conversation, the workspaces with their state, and
     }
 })
 
+test('the branches are under the main conversation, each with its own menu, and one that is not to be shown is not', async () => {
+    const { setLanguage } = await import('./i18n.js')
+    const prevDoc = globalThis.document, listEl = { innerHTML: '' }
+    globalThis.document = { documentElement: {}, activeElement: null, querySelector: (sel) => (sel === '.pg-list' ? listEl : null), querySelectorAll: () => [] }
+    const branch = (n, more) => ({ chat: `c-${n}`, kind: 'branch', title: `<${n}>`, updated: n, branched: { chat: 'main' }, ...more })
+    const app = { chats: [{ chat: 'main', kind: 'main', updated: 10 }, branch(1, { unread: 1 }), branch(2), branch(3, { hidden: true }), { chat: 'qq', kind: 'place', title: 'QQ', updated: 1 }],
+        workspaces: [], life: { busy: [] }, identity: { id: 'neon', name: 'Neon' }, chat: 'main', view: 'chat', section: null }
+    const rows = () => [...listEl.innerHTML.matchAll(/class="pg-row([^"]*)" data-chat="([^"]+)"/g)].map((m) => [m[2], m[1].includes('branch')])
+    try {
+        setLanguage('en')
+        prefs.set('side.view', null)
+        sidebar.draw(app)
+        assert.deepEqual(rows(), [['main', false], ['c-2', true], ['c-1', true], ['qq', false]])
+        assert.equal(listEl.innerHTML.match(/data-act="branch-menu"/g).length, 2)
+        assert.match(listEl.innerHTML, /&lt;1&gt;<\/span><span class="chat-meta"><span class="dot"/)
+        app.chat = 'c-3'
+        sidebar.draw(app)
+        assert.deepEqual(rows().map(([chat]) => chat), ['main', 'c-3', 'c-2', 'c-1', 'qq']) // while it is open
+        assert.deepEqual(sidebar.branchItems('neon', app.chats[1], () => {}).map((item) => item.label), ['Rename', 'Hide'])
+    } finally {
+        globalThis.document = prevDoc
+    }
+})
+
 test('a list that could not be read says why and can be tried again', async () => {
     const api = await import('./api.js')
     const prevDoc = globalThis.document

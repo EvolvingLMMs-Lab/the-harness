@@ -115,7 +115,6 @@ export function attachmentUrl(item, ctx = {}) {
     if (item.id) {
         const q = new URLSearchParams()
         if (ctx.identity) q.set('identity', ctx.identity)
-        if (ctx.chat) q.set('chat', ctx.chat)
         const qs = q.toString()
         return appendToken(`/api/app/attachments/${encodeURIComponent(item.id)}${qs ? '?' + qs : ''}`)
     }

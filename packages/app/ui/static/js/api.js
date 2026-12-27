@@ -111,7 +111,7 @@ export const agent = {
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
     pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
-    // What the person says, a text or content blocks (content.js): {message_id}, or {queued: id} while the agent is stopped. `more`: {client_id}.
+    // What the person says, a text or content blocks (content.js): {chat: where it is, message_id}, or {queued: id} while the agent is stopped. `more`: {client_id}.
     say: (identity, chat, content, more = {}) => post('/api/agent/say', { identity, ...at(chat), content, ...more }),
     // Stop what goes on for the conversation: {stopped, stopping}.
     stop: (identity, chat) => post('/api/agent/stop', { identity, ...at(chat) }),
@@ -119,6 +119,9 @@ export const agent = {
     chats: (identity, { q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, q }, opts),
     // {model, effort, model_options}: the entry of the model list the agent uses from now on, null for the one of its settings → the list.
     setModel: (identity, more = {}) => post('/api/agent/chats', { identity, action: 'model', ...more }),
+    // Another title for a branch, its first message again if it is empty; and whether it is left out of the lists.
+    rename: (identity, chat, title) => post('/api/agent/chats', { identity, action: 'rename', chat, title }),
+    hide: (identity, chat, hidden = true) => post('/api/agent/chats', { identity, action: 'hide', chat, hidden }),
     // The workspaces: {workspaces: [{workspace: its path, place: {folder} | {ssh}, title, state, running, last_command, …}]}.
     workspaces: (identity, opts = {}) => get('/api/agent/workspaces', { identity }, opts),
     // One of them with its last commands, {workspace: {…, commands}}; with `number`, all of one command: {command}.

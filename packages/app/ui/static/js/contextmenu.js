@@ -16,6 +16,7 @@ import * as composer from './composer.js'
 import * as commons from './commons.js'
 import { previewQuery } from './shared_preview_logic.js'
 import * as panel from './panel.js'
+import { branchLabel, isOwn } from './branches.js'
 import { localFileContext, revealInFileManager, revealLabel } from './file-reveal.js'
 
 const k = (combo) => keys.label(combo)
@@ -232,6 +233,7 @@ export function buildContextMenuSpec(ctx = {}) {
                 icon: 'copy',
             })
         }
+        if (ctx.message.canBranch) items.push({ id: 'msg-branch', label: branchLabel(), icon: 'branch' })
         items.push('-')
     }
 
@@ -548,6 +550,7 @@ export function mount(app) {
                 seq,
                 role: isUser ? 'user' : 'assistant',
                 hasText: !!(msgRec && msgRec.text),
+                canBranch: !!(msgRec && msgRec.id && isOwn(app)),
             }
         }
 
@@ -623,6 +626,7 @@ export function mount(app) {
                 if (pre) copy(pre.textContent || '', tt('代码已复制', 'Code copied'))
             },
             'msg-copy': () => msgRec && msgRec.text && copy(msgRec.text, tt('已复制', 'Copied')),
+            'msg-branch': () => msgRec && app.branchFrom(msgRec),
             'cm-msg-reply': () => commonsMessage && commons.replyToMessage(commonsMessage.room, commonsMessage.id),
             'cm-msg-preview': () => commons.previewMessage(commonsMessage.room, commonsMessage.id),
             'cm-msg-copy': () => {

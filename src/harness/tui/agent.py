@@ -14,8 +14,9 @@ the session host), so the terminal shows the same ones as the app, the command l
     lines(record)    a record as styled lines
     details(records) the records in full, for the transcript viewer
 
-The person at a frontend has one conversation with an identity, MAIN. The others are those on
-connected platforms: they are read here, and nothing is said in them.
+The person at a frontend has a conversation with an identity, MAIN, and the branches that begin from
+messages of it (BRANCH and the id of a message, before something is said in one). The others are those
+on connected platforms: they are read here, and nothing is said in them.
 
 Its full-screen views are modules of their own: world.py, calendar.py, usage.py, connectors.py,
 settings.py.
@@ -39,6 +40,7 @@ from ..problems import Problem
 from . import requests
 
 MAIN = "main"
+BRANCH = "branch:"
 NOT_SENT = "not sent"
 # How many records of its history a conversation shows when it is opened.
 HISTORY = 40
@@ -87,7 +89,8 @@ class AgentChat:
     directory = None
     session = None
 
-    def __init__(self, host, identity: dict, chat: str = MAIN, title: str | None = None, about: str | None = None):
+    def __init__(self, host, identity: dict, chat: str = MAIN, title: str | None = None, about: str | None = None,
+                 files=()):
         self.host, self.identity, self.chat, self.about = host, identity, chat, about
         self.at = {"chat": chat, **({"about": about} if about else {})}  # which messages, as the routes take it
         self.commands = {}  # of the workspace: the state of each command that was shown, by its number
@@ -109,10 +112,16 @@ class AgentChat:
         self.told = []  # the requests that the last "requests_now" was about
         self.look_now = False
         self.wake = threading.Event()
+        self.files = list(files)  # of the message that a branch begins from: they go with the first that is sent
+        self._streaming = None  # what ends the connection of the stream
 
     @property
     def read_only(self) -> bool:
-        return self.chat != MAIN
+        return self.chat != MAIN and not self.is_branch
+
+    @property
+    def is_branch(self) -> bool:
+        return self.chat.startswith(BRANCH) or self.meta.get("kind") == "branch"
 
     def describe(self):
         self.life = self.client.get("life")
@@ -137,19 +146,21 @@ class AgentChat:
         every LOOK seconds."""
         answer = self.client.get("chat", **self.at, limit=HISTORY)
         rows = answer["records"]
+        self.meta = dict(answer.get("meta") or {})
         cursor = [max(int(answer.get("newest_seq") or 0), max((int(row.get("seq") or 0) for row in rows), default=0))]
         if cursor[0]:
             self._opened(cursor[0])
         since = rows[0].get("time", 0) if rows and answer.get("has_more") else 0
         between = sorted([*self._commands(), *self._answered_before()], key=lambda one: one["time"])
-        for row in _by_time([self._row(row) for row in rows], [one for one in between if one["time"] >= since]):
+        shown = _by_time([self._row(row) for row in rows], [one for one in between if one["time"] >= since])
+        for row in self._with_branch(shown, answer.get("has_more")):
             yield {**row, "history": True}
         yield from self._did_not_enter()
         yield from self._requested()
         yield from self._goes_on(answer)
         others, looked = {}, 0.0
         events, gone = queue_mod.Queue(), threading.Event()
-        cancellation = [None]
+        cancellation = self._streaming = [None]
         streamed = self._can_stream()
         if streamed:
             threading.Thread(target=self._read_stream, args=(cursor, events, stop, gone, cancellation), daemon=True).start()
@@ -175,6 +186,14 @@ class AgentChat:
             gone.set()
             if cancellation[0] is not None:
                 cancellation[0].cancel()
+
+    def _with_branch(self, rows: list, more=False) -> list:
+        """The records with a line before the first that was said in the branch itself, which says what that is from."""
+        if (branched := self.meta.get("branched")) is None:
+            return rows
+        at = next((place for place, row in enumerate(rows) if (row.get("seq") or 0) > branched["after"]), len(rows))
+        line = {"event": "notice", "agent_chat": self.chat, "text": f"Branched from {branched['title']}"}
+        return rows if more and at == 0 else [*rows[:at], line, *rows[at:]]
 
     def _can_stream(self) -> bool:
         return callable(getattr(self.host, "stream", None)) or bool(getattr(self.host, "url", None) and
@@ -393,13 +412,13 @@ class AgentChat:
     def transcript_records(self) -> list[dict]:
         """All its records, for the transcript."""
         found = [self._answer(one) for one in self._answers() if not self.about or one.get("command") is None] if self._read_requests() else []
-        return _by_time([self._row(row) for row in self.client.get("chat", **self.at, all=1)["records"]],
-                        sorted([*self._commands(), *found], key=lambda one: one["time"]))
+        return self._with_branch(_by_time([self._row(row) for row in self.client.get("chat", **self.at, all=1)["records"]],
+                                          sorted([*self._commands(), *found], key=lambda one: one["time"])))
 
     # What the person does.
 
     def send(self, text, files=()):
-        uploaded = []
+        uploaded = [{"type": "resource_link", "uri": f"attachment:{one['id']}", "name": one["name"]} for one in self.files]
         for raw in files or ():
             path = Path(str(raw)).expanduser()
             if not path.is_file():
@@ -421,8 +440,18 @@ class AgentChat:
             uploaded.append({"type": "resource_link", "uri": kept["uri"], "name": kept["name"]})
         said = [{"type": "text", "text": text}] if text.strip() else []
         answer = self.client.post("say", {**self.at, "content": [*said, *uploaded]})
+        self.files = []
+        if self.chat.startswith(BRANCH) and answer.get("chat"):  # it is there now
+            self.chat = answer["chat"]
+            self.at = {"chat": self.chat}
+            if self._streaming and self._streaming[0] is not None:
+                self._streaming[0].cancel()  # and is followed from here
         self.nudge()
         return answer
+
+    def last_message(self) -> dict | None:
+        """The last message, None if there is none."""
+        return next(iter(self.client.get("chat", **self.at, limit=1)["records"]), None)
 
     def stop(self) -> bool:
         """Stop what goes on for it; whether anything did."""
@@ -446,6 +475,13 @@ class AgentChat:
         self.meta = {**self.meta, "model": next_model, "effort": next_effort, "model_options": next_options}
         self.nudge()
         return answer
+
+
+def listed(rows: list) -> list[tuple[dict, str]]:
+    """The conversations as they are listed, each with its name: the branches under the main one, without those that are not to be shown."""
+    branches = [row for row in rows if row.get("kind") == "branch"]
+    return [one for row in rows if row not in branches for one in (
+        (row, str(row["title"])), *(((branch, f"  {branch['title']}") for branch in branches if not branch.get("hidden")) if row["chat"] == MAIN else ()))]
 
 
 def _text(value, limit=160) -> str:
@@ -484,7 +520,7 @@ def _not_sent(record) -> str:
     return NOT_SENT + (f" ({_text(record['reason'], 80)})" if record.get("reason") else "")
 
 
-def _file_badges(files) -> str:
+def file_badges(files) -> str:
     badges = []
     for item in files or ():
         label = str(item.get("name") or item.get("id") or "file")
@@ -527,7 +563,7 @@ def lines(record) -> list:
         return requests.lines(record)
     if kind not in ("user", "reply"):
         return []
-    text, badges = str(record.get("text") or ""), _file_badges(record.get("files"))
+    text, badges = str(record.get("text") or ""), file_badges(record.get("files"))
     if str(record.get("about") or "").startswith("/App/terminal/"):
         badges = " ".join(part for part in (f"[{workspaces.name_of(record['about'])}]", badges) if part)
     if kind == "reply":

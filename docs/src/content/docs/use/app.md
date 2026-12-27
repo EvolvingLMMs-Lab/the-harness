@@ -34,15 +34,16 @@ The edge between two parts can be dragged; a double-click puts it back, and with
 
 ## Workspace
 
-The left column has the main conversation, the workspaces, and the conversations on connected platforms, which are read here.
+The left column has the main conversation with its branches, the workspaces, and the conversations on connected platforms, which are read here.
 
-Each agent has one conversation with you. It is the same one on the Messages page, in the terminal chat and in the command line.
+What you say to an agent and what it answers is the same on the Messages page, in the terminal chat and in the command line.
 
 - **Enter** sends and **Shift+Enter** starts a new line. While you compose with an input method, Enter belongs to it.
 - **Stop** (the square button, or Esc) stops what it is doing for you. What was already done stays.
 - While it works, the last line says which program it called last, and for how long it has been at it.
 - What you send while the agent is paused, or has no model, waits below the conversation and is received when it goes on.
 - **Drafts** and the **reading position** are kept for each window of the list.
+- **Branches.** Point at a message and choose **Branch from here**, or type `/branch` for the last one. A branch has what was said up to that message and goes on by itself; the conversation it is from stays as it is, and both can go on. From a message of your own, the branch ends before it and the message is in the input again, to be changed. The branch is there once you send something in it. It is one agent with one memory, and the files are the same in every branch.
 - **Attachments.** Drop files anywhere on the conversation, paste an image, or use **+**.
 - `@` names a file of the folder that is open beside the conversation, and `/` lists the commands of the composer.
 - In an empty composer, Up and Down bring back what you sent.

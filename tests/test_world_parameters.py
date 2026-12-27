@@ -89,7 +89,7 @@ class AppTests(AppCase):
     def for_others(self, obj):
         """What the programs of an object take that the Agent may call."""
         agent, permissions = self.w.resolve(f"/{AGENT}"), self.w._permissions(obj)
-        return {name: said for name, said in self.w.programs(obj, parameters=True).items() if allows(permissions, agent, obj, name) and name != "inside"}  # what a connection contains calls it
+        return {name: said for name, said in self.w.programs(obj, parameters=True).items() if allows(permissions, agent, obj, name) and name != "inside"}  # what the chat or a connection contains calls it
 
     def test_every_program_for_others_says_what_it_takes(self):
         self.assertEqual(len(COMPONENTS), 8)
@@ -115,6 +115,7 @@ class AppTests(AppCase):
             ("attached",),
             ("/App/chat/mail:ada/2/attachment-1", "read", {}),
             ("/App/chat/mail:ada/2/attachment-1", "read_as_text", {}),
+            ("/App/chat/mail:ada", "send", {"content": text}),
             ("/App/browser", "open", {"url": "https://example.org"}),
             ("/App/browser", "search", {"query": "rain"}),
             ("/App/browser", "subscribe", {"url": "https://example.org/feed"}, {"url": "https://example.org/feed", "title": "news"}),
@@ -262,9 +263,9 @@ class ToolTests(LifeWorldCase):
         life = self.life()
         server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life)})
         view = host.world(server, {"identity": ["ada"], "path": ["/App/chat"]})
-        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "admitting", "admit", "read_request", "permit"])
-        self.assertEqual(set(view["parameters"]), {"send", "read", "accounts", "admit", "read_request"})
-        self.assertEqual(view["parameters"]["send"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
+        self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "inside", "admitting", "admit", "read_request", "permit"])
+        self.assertEqual(set(view["parameters"]), {"send", "read", "accounts", "inside", "admit", "read_request"})
+        self.assertEqual(view["parameters"]["read"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
         self.assertEqual(host.world(server, {"identity": ["ada"]})["parameters"], {})
 
 

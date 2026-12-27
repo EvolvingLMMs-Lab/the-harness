@@ -41,6 +41,17 @@
 .tk-head strong { font:600 var(--fs-14) var(--ar-display); }
 .tk-head small { flex:none; }
 .tk-head .tk-icon { flex:none; margin-left:auto; }
+.msg-main-wrap button.tk-branch { display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:40%; height:26px; padding:0 6px 0 8px; border-radius:var(--r-sm); color:var(--ar-muted); font-size:var(--fs-12); }
+.msg-main-wrap button.tk-branch:hover,.msg-main-wrap button.tk-branch[aria-expanded=true] { color:var(--ar-fg); background:var(--ar-raise); }
+.tk-branch span,.tk-from span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.tk-branch svg,.tk-from svg { flex:none; }
+.tk-branch i { flex:none; width:7px; height:7px; border-radius:var(--r-pill); background:var(--tk-hot); }
+.tk-from { display:flex; align-items:center; gap:10px; margin:14px 0; }
+.tk-from::before,.tk-from::after { content:""; flex:1; height:1px; background:var(--tk-edge); }
+.msg-main-wrap .tk-from button { display:inline-flex; align-items:center; gap:5px; max-width:70%; padding:2px 6px; border-radius:var(--r-sm); color:var(--ar-muted); font-size:var(--fs-12); }
+.msg-main-wrap .tk-from button:hover { color:var(--ar-fg); background:var(--ar-raise); }
+.msg-main-wrap .tk-content .msg-branches { margin-top:4px; padding:0 6px 0 5px; color:var(--ar-muted); font-size:var(--fs-11); }
+.msg-main-wrap .tk-content .msg-branches:hover { color:var(--ar-fg); }
 .tk-flow { position:relative; flex:1; min-height:0; display:flex; }
 .tk-feed { outline:0; overflow-anchor:none; padding:14px 22px; user-select:text; }
 .tk-rows { max-width:880px; margin:0 auto; }

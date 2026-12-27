@@ -39,6 +39,7 @@ import { mountAttachments, openLightboxFromButton } from './attachments.js'
 import { exportChatMarkdown } from './export.js'
 import { localFileContext, revealInFileManager } from './file-reveal.js'
 import { isWorkspace, commandsStamp, nameOf, ordered, stateText, whereOf } from './workspaces.js'
+import { byMessage, draftOf, draftText, isDraft } from './branches.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
 
@@ -52,7 +53,8 @@ const INITIAL_CHAT_LIMIT = 200
 
 const lastChats = perIdentity('identity.lastChat')
 const workspaceOrder = perIdentity('workspaces.order') // paths, as this window lists them
-const rememberIdentityChat = (identityId, chat) => { if (identityId && chat) lastChats.set(identityId, chat) }
+// A branch in which nothing was said is nowhere yet, and is not come back to.
+const rememberIdentityChat = (identityId, chat) => { if (identityId && chat && !isDraft(chat)) lastChats.set(identityId, chat) }
 
 // What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
 const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping', 'commands', 'opened']
@@ -100,7 +102,7 @@ app.setStopping = (chat, on) => { if (on) app.stopping[chat] = true; else delete
 // The list's row of a conversation (the open one by default), or what its own record says of it.
 app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat)
     || (isWorkspace(chat) ? { chat, kind: 'workspace', title: app.workspaceName(chat) || chat } : null)
-    || { chat, kind: chat === 'main' ? 'main' : 'place', title: (app.meta[chat] || {}).title || chat }
+    || { chat, kind: chat === 'main' ? 'main' : isDraft(chat) ? 'branch' : (app.meta[chat] || {}).kind || 'place', title: (app.meta[chat] || {}).title || (isDraft(chat) ? '' : chat), branched: (app.meta[chat] || {}).branched }
 const row = () => app.row()
 
 
@@ -593,6 +595,43 @@ async function openChat(chat) {
     if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { seen(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
 }
 app.openChat = openChat
+
+// ── branches ──
+app.branchFrom = (r) => {
+    const chat = draftOf(r.id)
+    composer.prepare(app.identity.id, chat, draftText(r))
+    return openChat(chat)
+}
+app.branchFromLast = () => {
+    const last = (app.records[app.chat] || []).findLast((r) => r.id)
+    if (last) return app.branchFrom(last)
+    toast(tt('暂无消息', 'No messages'))
+}
+// Something was said in a branch that was not there before: what is kept for it goes to the conversation it is now. Gives that.
+app.branched = (draft, chat) => {
+    const id = app.identity.id
+    if (app.pending[draft]) app.pending[chat] = [...(app.pending[chat] || []), ...app.pending[draft]]
+    delete app.pending[draft]
+    for (let i = 0; i < navHistory.length; i++) if (navHistory[i] === draft) navHistory[i] = chat
+    if (app.view === 'chat' && app.chat === draft) {
+        for (const name of ['records', 'last', 'loaded', 'hasMore', 'meta']) if (app[name][draft] !== undefined) app[name][chat] = app[name][draft]
+        composer.prepare(id, chat, composer.written(app))
+        openChat(chat)
+    }
+    composer.prepare(id, draft, { text: '', files: [] })
+    for (const name of BY_CHAT) delete app[name][draft]
+    return chat
+}
+// A message of a conversation, wherever it is in it.
+async function openAt(chat, seq) {
+    await openChat(chat)
+    const there = () => (app.records[chat] || []).some((r) => r.seq <= seq)
+    for (let count = -1; app.chat === chat && !there() && app.hasMore[chat] && count !== app.records[chat]?.length;) {
+        count = app.records[chat]?.length
+        await app.loadOlder(chat)
+    }
+    if (app.view === 'chat' && app.chat === chat) thread.focusRecord(seq)
+}
 app.openFile = (rel, line = null) => panel.openFile(app, rel, line)
 app.focusComposer = () => composer.focus()
 app.openSettings = (section, opts = null) => { settings.open(app, section, false, opts); panel.syncNativeBrowser(app) }
@@ -1108,7 +1147,7 @@ async function findEverywhere(words, signal) {
             run: async () => {
                 if (m.room || m.chat === 'main') return app.shell?.reveal(m)
                 await app.shell?.openWork(m.identity, m.chat)
-                thread.focusRecord(m.seq)
+                await openAt(m.chat, m.seq)
             },
         })),
         ...got.events.map((e) => ({ title: e.title, icon: 'calendar', group: `${name(e.identity)} · ${when(e.start, { brief: true })}`, run: () => app.shell?.openEvent(e) })),
@@ -1199,6 +1238,13 @@ function actions() {
         if (!r.ok) said(r)
     })
     on('msg-copy', (n) => { const r = record(n.dataset.arg); if (r && r.text) copy(r.text, tt('已复制', 'Copied')) })
+    on('msg-branch', (n) => { const r = record(n.dataset.arg); if (r) app.branchFrom(r) })
+    on('msg-branches', (n) => {
+        const from = byMessage(app.meta[app.chat]).get(record(n.dataset.arg)?.id) || []
+        if (from.length === 1) return openChat(from[0].chat)
+        menu(n, from.map((one) => ({ label: one.title, icon: 'branch', run: () => openChat(one.chat) })), { label: tt('分支', 'Branches') })
+    })
+    on('branch-origin', () => { const { branched } = app.meta[app.chat] || {}; if (branched) openAt(branched.chat, branched.seq) })
     on('model-pick', (n) => composer.pickModel(app, n))
     on('where-pick', (n) => composer.pickWhere(app, n))
     on('reload', () => location.reload())

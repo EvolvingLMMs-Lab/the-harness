@@ -117,7 +117,8 @@ The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`,
 | `/help` | what it is, the shortcuts, the commands and the skills |
 | `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]` (`/workspace`) | the workspaces of the agent ([above](#workspaces)) |
 | `/requests` (`/consent`) | the commands that wait for your consent, and where they are allowed ([above](#command-requests)) |
-| `/sessions` | the main conversation and those on connected platforms, which are read here; in a session, the sessions that run |
+| `/branch` | a branch from the last message: it begins with what you say next, and the conversation it is from stays as it is |
+| `/sessions` | the main conversation, its branches, and those on connected platforms, which are read here; in a session, the sessions that run |
 | `/resume [conversation]` (`/continue`) | the conversation that is named, or pick one |
 | `/tree` | the agent's behavior tree |
 | `/memory` | the records of the agent's memory; in a session, the instruction files (`N`: open that one) |

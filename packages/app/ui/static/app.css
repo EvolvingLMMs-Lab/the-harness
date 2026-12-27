@@ -128,6 +128,7 @@ button.pg-ic:disabled { opacity: .34; cursor: default; }
 .pg-row .more { position: absolute; right: 4px; top: 3px; width: 24px; height: 24px; opacity: 0; background: transparent; border-radius: var(--r-sm); }
 .pg-row:hover .more, .pg-row:focus-within .more, .pg-row .more[aria-expanded="true"] { opacity: 1; }
 .pg-row:not(.main-row):hover .chat-meta, .pg-row:not(.main-row):focus-within .chat-meta { opacity: 0; }
+.pg-row.branch .pg-chat { padding-left: 24px; }
 .pg-chat { display: flex; flex-direction: column; justify-content: center; min-height: 30px; padding: 4px 8px 4px 10px; border-radius: var(--r-sm); position: relative; width: 100%; min-width: 0; outline-offset: -2px; }
 .pg-row:hover .pg-chat:not(.on), .pg-chat:hover { background: color-mix(in srgb, var(--ar-raise) 65%, transparent); }
 .pg-chat.on { background: var(--ar-raise); }
@@ -1523,6 +1524,14 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .pe.say.me.unread { border-style: dashed; border-color: color-mix(in srgb, var(--ar-accent) 34%, var(--ar-line)); }
 .msg-unread-tag { display: inline-flex; align-items: center; padding: 0 6px; height: 18px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--ar-dim) 14%, transparent); color: var(--ar-muted); font: 500 var(--fs-11)/1 var(--ar-body); }
 .msg-failed { color: var(--ar-outcome-failed); }
+.msg-branches { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px 0 5px; border-radius: var(--r-sm); font: 400 var(--fs-11) var(--ar-body); color: var(--ar-muted); }
+.msg-branches:hover { color: var(--ar-fg); background: var(--ar-raise); }
+.branch-line { display: flex; align-items: center; gap: 10px; }
+.branch-line::before, .branch-line::after { content: ""; flex: 1; height: 1px; background: var(--line-card); }
+.branch-line button { display: inline-flex; align-items: center; gap: 5px; max-width: 70%; padding: 2px 6px; border-radius: var(--r-sm); font: 400 var(--fs-12) var(--ar-body); color: var(--ar-muted); }
+.branch-line button:hover { color: var(--ar-fg); background: var(--ar-raise); }
+.branch-line button svg { flex: none; }
+.branch-line button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* which workspace a message is about, and the commands in the window of one */
 .msg-about { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 20px; padding: 0 6px 0 5px; border-radius: var(--r-sm); font: 400 var(--fs-12) var(--ar-body); color: var(--ar-muted); background: color-mix(in srgb, var(--ar-dim) 14%, transparent); }
 .msg-about:hover { color: var(--ar-fg); }
@@ -1559,7 +1568,7 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .ws-tog .dot.ask { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 .ask-add { display: flex; gap: 8px; margin: 10px 0 4px; }
 .ask-add .field { flex: 1; min-width: 0; margin: 0; }
-.pe-user-wrap .pe.say.me > .msg-foot:has(.msg-failed) { opacity: 1; }
+.pe-user-wrap .pe.say.me > .msg-foot:has(.msg-failed, .msg-branches) { opacity: 1; }
 .tk[data-since]:empty { display: none; }
 /* Images and videos in Markdown */
 .md .md-img { display: block; max-width: 100%; max-height: 460px; width: auto; height: auto; margin: 8px 0; border-radius: var(--r-sm); border: 1px solid var(--line-card); }

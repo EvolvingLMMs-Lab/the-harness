@@ -30,9 +30,28 @@ test('a message shows its words, who said it, and what became of it', () => {
     assert.match(sending, /Sending/)
 })
 
-test('the only thing to do with a message is to copy it', () => {
+test('where the person says nothing, the only thing to do with a message is to copy it', () => {
     const html = renderFeed([{ seq: 1, event: 'user', text: 'a' }, { seq: 2, event: 'reply', text: 'b' }], ctx).join('')
     assert.deepEqual([...html.matchAll(/data-act="([^"]+)"/g)].map((m) => m[1]), ['msg-copy', 'msg-copy'])
+})
+
+test('where the person says something, they can branch from each message that the host has', () => {
+    const html = renderFeed([{ seq: 1, id: '/m/1', event: 'user', text: 'a' }, { seq: 2, id: '/m/2', event: 'reply', text: '', files: [{ id: 'f', name: 'a.png', type: 'image/png' }] },
+        { event: 'user', optimistic: true, clientId: 'p', text: 'c' }], { ...ctx, own: true })
+    assert.deepEqual(html.map((row) => [...row.matchAll(/data-act="(msg-[^"]+)"/g)].map((m) => m[1])), [['msg-copy', 'msg-branch'], ['msg-branch'], []])
+})
+
+test('a message from which something branches says how many do, and a branch says where it is from', () => {
+    const said = [1, 2, 3].map((seq) => ({ seq, id: `/m/${seq}`, event: 'reply', text: 'x' }))
+    const [one, two] = renderFeed(said, { ...ctx, own: true, meta: { branches: [{ chat: 'c-1', id: '/m/1' }, { chat: 'c-2', id: '/m/2' }, { chat: 'c-3', id: '/m/2' }] } })
+    assert.match(one, /data-act="msg-branches" data-arg="1".*1 branch</)
+    assert.match(two, /2 branches</)
+    const line = (records, more) => renderFeed(records, { ...ctx, ...more, meta: { branched: { chat: 'main', title: 'Main conversation', seq: 2, after: 2 } } }).findIndex((row) => row.includes('Branched from Main<'))
+    assert.equal(line(said), 2)
+    assert.equal(line(said.slice(0, 2)), 2) // nothing was said in it yet
+    assert.equal(line([...said.slice(0, 2), { event: 'user', optimistic: true, clientId: 'p', text: 'c' }]), 2)
+    assert.equal(line(said.slice(2), { earlier: true }), -1) // it is among what is not loaded
+    assert.equal(line(said.slice(2)), 0)
 })
 
 test('why it takes nothing is one card with what can be done about it', () => {

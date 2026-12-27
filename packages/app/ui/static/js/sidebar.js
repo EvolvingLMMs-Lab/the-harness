@@ -1,13 +1,14 @@
-// The left column of the workspace: the conversation with the agent, the workspaces, and the
+// The left column of the workspace: the conversation with the agent and its branches, the workspaces, and the
 // conversations and groups on connected platforms, which are read here. After Hermes Desktop's session
 // list ("Sessions & profiles", the left sidebar): the search looks in titles and in what was said (the host does it).
 import { esc, tt, when } from './i18n.js'
 import { agent, failed } from './api.js'
-import { $, $$, ic, on, menu, overlayHost, said, toast, loading, empty, problem, copy } from './ui.js'
+import { $, $$, ask, ic, on, menu, overlayHost, said, toast, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import * as keys from './keys.js'
 import * as consent from './consent.js'
+import { titleOf } from './branches.js'
 import { isRemote, moveBy, reorder, stateText, whereOf } from './workspaces.js'
 
 // Milliseconds after the last key before the host is asked to search.
@@ -29,7 +30,7 @@ function setViewPref(patch) {
 }
 const hasCustomView = () => { const v = viewPrefs(); return Object.keys(DEFAULT_VIEW).some((key) => v[key] !== DEFAULT_VIEW[key]) }
 
-export const title = (c) => (c.kind === 'main' ? tt('主对话', 'Main') : c.title || c.chat)
+export const title = titleOf
 
 export function frameHtml() {
     return `<aside class="pg-side" aria-label="${tt('导航', 'Navigation')}">
@@ -79,7 +80,11 @@ export function mount(app) {
     })
     mountWorkspaceDrag(list, app)
     list.addEventListener('contextmenu', (e) => {
-        const head = e.target.closest('.ws-head')
+        const head = e.target.closest('.ws-head'), branch = e.target.closest('.pg-row.branch')
+        if (branch) {
+            e.preventDefault()
+            branchMenu(app, branch.dataset.chat, branch.querySelector('[data-act="branch-menu"]'), { x: e.clientX, y: e.clientY })
+        }
         if (!head) return
         e.preventDefault()
         workspaceMenu(app, head.closest('.pg-ws').dataset.workspace, head.querySelector('[data-act="workspace-menu"]'), { x: e.clientX, y: e.clientY })
@@ -97,6 +102,7 @@ export function actions(app) {
         }
         await app.refreshList()
     })
+    on('branch-menu', (n) => branchMenu(app, n.dataset.arg, n))
     on('workspace-menu', (n) => workspaceMenu(app, n.dataset.arg, n))
 }
 
@@ -138,7 +144,8 @@ const askMark = (app, chat) => (chat !== activeChatOf(app) && consent.waiting(ap
 
 function rowHtml(app, c, busy, extraCls = '') {
     const shown = c.chat === activeChatOf(app)
-    const name = title(c)
+    const name = title(c), menuButton = c.kind === 'branch' ? ic('more', tt(`${name} 菜单`, `${name} menu`), { act: 'branch-menu', cls: 'more', attrs: `data-arg="${esc(c.chat)}"` }) : ''
+    if (c.kind === 'branch') extraCls += ' branch'
     const isBusy = !!(c.busy || busy.has(c.chat))
     const isUnread = !!(c.unread && !shown)
     const rightMeta = (c.kind === 'main' && askMark(app, 'main')) || (isBusy
@@ -149,7 +156,7 @@ function rowHtml(app, c, busy, extraCls = '') {
     const matchLine = q && c.match && c.match !== name ? `<small class="chat-match">${esc(c.match)}</small>` : ''
     return `<div class="pg-row${shown ? ' on' : ''}${extraCls ? ' ' + extraCls : ''}" data-chat="${esc(c.chat)}">`
         + `<button type="button" class="pg-chat${shown ? ' on' : ''}${isUnread ? ' unread' : ''}${isBusy ? ' busy' : ''}${matchLine ? ' has-match' : ''}" data-act="chat-open" data-arg="${esc(c.chat)}" title="${esc(name)}"${shown ? ' aria-current="page"' : ''}>`
-        + `<span class="chat-line"><span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button></div>`
+        + `<span class="chat-line"><span class="chat-name">${esc(name)}</span>${rightMeta}</span>${matchLine}</button>${menuButton}</div>`
 }
 
 // Another order of the workspaces is one that was chosen by hand.
@@ -366,6 +373,25 @@ function mountWorkspaceDrag(list, app) {
     })
 }
 
+// What the person makes of a branch in the lists: the items of its menu. `done` is called once it is so.
+export function branchItems(identity, c, done) {
+    const change = async (going) => { const r = await going; if (r.ok) done(r.data.chats); else said(r) }
+    return [
+        { label: tt('重命名', 'Rename'), icon: 'edit', run: async () => {
+            const name = await ask({ title: tt('重命名', 'Rename'), label: tt('名称', 'Name'), value: title(c) })
+            if (name !== null && name !== title(c)) change(agent.rename(identity, c.chat, name))
+        } },
+        { label: tt('不显示', 'Hide'), icon: 'close', run: async () => {
+            if (c.unread) await agent.opened(identity, c.chat)
+            change(agent.hide(identity, c.chat))
+        } },
+    ]
+}
+function branchMenu(app, chat, anchor, point) {
+    const c = app.chats.find((one) => one.chat === chat)
+    if (c) menu(anchor, branchItems(app.identity.id, c, (chats) => { app.chats = chats; draw(app); if (q) app.refreshList() }), { label: title(c), point })
+}
+
 function workspaceMenu(app, path, anchor, point) {
     const w = app.workspace(path)
     if (!w) return
@@ -416,13 +442,15 @@ export function draw(app) {
         const workspaces = [...app.workspaces]
         if (v.sortWorkspaces === 'name') workspaces.sort((a, b) => a.title.localeCompare(b.title))
         shownWorkspaces = workspaces.map((w) => w.workspace)
-        const others = app.chats.filter((c) => c.kind !== 'main')
+        const others = app.chats.filter((c) => c.kind !== 'main' && c.kind !== 'branch')
+        const branches = app.chats.filter((c) => c.kind === 'branch' && (!c.hidden || c.chat === activeChat) && matches(c)).sort(byChoice)
         const shown = others.filter(matches).sort(byChoice)
         const bits = [
             { unread: tt('仅未读', 'Unread'), busy: tt('进行中', 'Running') }[v.filter],
             { created: tt('按创建', 'Created'), title: tt('按名称', 'A–Z') }[v.sortChats],
         ].filter(Boolean)
         html = app.chats.filter((c) => c.kind === 'main').map((c) => rowHtml(app, c, busy, 'main-row')).join('')
+            + branches.map((c) => rowHtml(app, c, busy)).join('')
             + `<div class="pg-sec"><span>${tt('工作区', 'Workspaces')}</span>`
             + `<span class="sec-acts">${ic('filter', tt('筛选与排序', 'Filter & Sort'), { act: 'chats-filter', cls: hasCustomView() ? 'filter-btn on' : 'filter-btn' })}${ic('server', tt('连接 SSH', 'Connect SSH'), { act: 'workspace-open-ssh' })}${ic('folderPlus', tt('打开文件夹', 'Open folder'), { act: 'workspace-open-folder' })}</span></div>`
             + (bits.length ? `<div class="pg-filter-bar"><span>${esc(bits.join(' · '))}</span><button type="button" data-act="chats-filter-reset">${tt('重置', 'Reset')}</button></div>` : '')
