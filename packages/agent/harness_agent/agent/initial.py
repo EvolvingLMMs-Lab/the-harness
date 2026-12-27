@@ -1,10 +1,11 @@
-"""The Agent as a world begins with it: its content, its own programs, and the three objects it is made of, the behavior tree, the blackboard
-and the memory. Besides these it contains what it wears (`accessories`).
+"""The Agent as a world begins with it: an object with its content and its own programs, which contains the behavior tree, the blackboard
+and the memory, and besides these what it wears, its look among it (`accessories`).
 
 It creates them by `start`, which is executed when the world begins. The Agent of a world that began with an earlier one becomes this one by
 `renew`, once: `renewed` has it executed.
 
-Its programs are for itself, whether a node calls them or the model does, and no other object may call them, but for the App those by which accessories come and go. `tick` is executed for the
+Its programs are for itself, whether a node calls them or the model does. At first no other object may call them, but for the App those by which what it wears comes and goes. Who may is for the
+Agent to say, by `permit`. `tick` is executed for the
 events the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
 Agent itself and of what it contains. What comes by one change of the world has it executed once, and it calls itself for what of that is for another
 tick (`executions`). It only says that it goes on; the walk is done by whoever is handed the execution
@@ -22,15 +23,17 @@ from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, T
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.consent import RENEWED
+from harness_agent.app.given import unused
 from harness_agent.app.installing import APP
 from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
-from harness_agent.world.backends import held_by
+from harness_agent.world.backends import ANY, held_by
 from harness_agent.world.programs import shortened, sizes_for_bytes
 
 START = "start"
 RENEW = "renew"
 CREATE = "create"
+PERMIT = "permit"
 # What whoever has a world begin gives the Agent, the arguments of `renew` and until `start` has made objects of them fields of the content: a
 # text that a node of its own writes to the context of each wake, what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`,
 # and what it wears, `[{"name", "content"}, ...]`.
@@ -40,7 +43,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 3
+VERSION = 4
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
 CLOCK_INTERVAL = 3600.0
@@ -202,8 +205,8 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     """The `condition` of a `node` is determined anew. Or it is of a world that began with an earlier version, and gets the calls `before` it wakes
     the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
     writes the `record` it had at the beginning; or it is written up to which version all was `brought`, and with that the
-    node for what a wake in progress brought about comes first in the Selector at the path `under`, or the Agent gets the programs for its accessories and creates the `accessories` it had
-    before there were objects for them. Gives whether it was done: not if the tree has changed meanwhile."""
+    node for what a wake in progress brought about comes first in the Selector at the path `under`, or the Agent gets the programs for what it wears and `permit`, and creates the `accessories`
+    it had before there were objects for them. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return False
@@ -214,9 +217,10 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     if BROUGHT in arguments:
         me.change(own | {BROUGHT: arguments[BROUGHT]})
         if ACCESSORIES in arguments:
-            for name in accessories.PROGRAMS:
+            for name in (*accessories.PROGRAMS, PERMIT):
                 _gain(me, name)
-            accessories.create(me, arguments[ACCESSORIES])
+            for one in arguments[ACCESSORIES]:
+                accessories.create(me, [one | {"name": unused(me.components(), one["name"])}])
             return True
         me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
         return True
@@ -245,10 +249,10 @@ def _wake(me: Any, arguments: dict[str, Any]) -> None:
     me.go_on({"tick": tick, "node": arguments["node"], "record": arguments["record"], "condition": arguments["condition"]})
 
 
-def _who_may(program: str, app: str) -> dict[str, bool]:
-    """Who may call a program of the Agent besides itself.
+def _at_first(program: str, app: str) -> dict[str, bool]:
+    """Who may call a program of the Agent besides itself until the Agent says otherwise (`_permit`).
 
-    CHOICE, REPLACEABLE: that the App may call those for accessories, so that a participant whose consent counts there can change them."""
+    CHOICE, REPLACEABLE: that of all others only the App may call those for what it wears, so that a participant can put something on it."""
     return only(app) if program in accessories.PROGRAMS else NOBODY
 
 
@@ -256,7 +260,38 @@ def _gain(me: Any, program: str) -> None:
     """The Agent of a world that began before it had a program gets that one, and stays as it is otherwise."""
     own = me.content()
     if program not in own["programs"]:
-        me.change(own | {"programs": own["programs"] | {program: native(f"Agent.{program}")}, "permissions": own["permissions"] | {program: _who_may(program, me.id(f"/{APP}")) | {me.id(): True}}})
+        me.change(own | {"programs": own["programs"] | {program: native(f"Agent.{program}")}, "permissions": own["permissions"] | {program: _at_first(program, me.id(f"/{APP}")) | {me.id(): True}}})
+
+
+@takes(optional={
+    "permissions": '`{name of a program of yours: {path of an object, or "*" for all others: true or false}}`: whether that object may call it',
+    "participants": f'`{{{" or ".join(map(repr, accessories.PROGRAMS))}: {{"platform:account" of a participant, or "*" for all others: true or false}}}}`: whether an object that may call it may do so for '
+                    "that participant. One of whom nothing is said is let"})
+def _permit(me: Any, arguments: dict[str, Any]) -> None:
+    """Say who else may call your programs. All that you do not name stays as it is. You yourself may always call them, and nobody else may call this one.
+
+    CHOICE, REPLACEABLE: its name, and that an object is named by its path."""
+    if not arguments or (unknown := set(arguments) - set(_permit.parameters)):
+        raise ValueError(f"what is said is {' or '.join(_permit.parameters)}" + (f", not {', '.join(sorted(unknown))}" if arguments else ""))
+    own = me.content()
+    permissions, participants = own["permissions"], own.get(accessories.PARTICIPANTS, {})
+    for program, who in _said(arguments, "permissions", set(own["programs"]) - {PERMIT}).items():
+        found = {ANY: ANY} | {path: me.id(at) for path in who if path != ANY and (at := me.given_path(path)) not in (None, "/")}
+        if wrong := next((path for path in who if found.get(path) in (None, me.id())), None):
+            raise ValueError(f"there is no other object {wrong!r}")
+        permissions = permissions | {program: permissions[program] | {found[path]: may for path, may in who.items()}}
+    for program, who in _said(arguments, "participants", set(accessories.PROGRAMS)).items():
+        participants = participants | {program: participants.get(program, {}) | who}
+    me.change(own | {"permissions": permissions} | ({accessories.PARTICIPANTS: participants} if participants else {}))
+
+
+def _said(arguments: dict[str, Any], name: str, programs: set[str]) -> dict[str, dict[str, bool]]:
+    said = arguments.get(name, {})
+    if not isinstance(said, dict) or not all(isinstance(who, dict) and all(type(may) is bool for may in who.values()) for who in said.values()):
+        raise ValueError(f"`{name}` are given as `{{program: {{who: true or false}}}}`")
+    if wrong := sorted(set(said) - programs):
+        raise ValueError(f"that is not to be said of {', '.join(map(repr, wrong))}")
+    return said
 
 
 @takes({"name": "of the object, which is at the top level then"},
@@ -282,13 +317,13 @@ def _move(me: Any, arguments: dict[str, Any]) -> str:
 
 
 _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, DETERMINE: _determine, SPLIT: _split,
-             CREATE: _create, "move": _move, "adjacent_objects": adjacent.adjacent_objects} | accessories.FUNCTIONS | context.PROGRAMS
+             CREATE: _create, "move": _move, "adjacent_objects": adjacent.adjacent_objects, PERMIT: _permit} | accessories.FUNCTIONS | context.PROGRAMS
 
 
 def _content(app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
     return {"startup": START, CONTEXTS: {}, ANSWERED: [], QUEUED: [], OWN_TOOLS: {}, TICKS: {}, BROUGHT: VERSION} | having(
-        **{name: (native(f"Agent.{name}"), _who_may(name, app)) for name in _PROGRAMS})
+        **{name: (native(f"Agent.{name}"), _at_first(name, app)) for name in _PROGRAMS})
 
 
 INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, program in (_PROGRAMS | {RENEW: _renew}).items()}
@@ -298,7 +333,7 @@ INITIAL_AGENT = InitialAgent(_content, {f"Agent.{name}": program for name, progr
 def beginning(text: str | None = None, records: Iterable[dict[str, Any]] = (), worn: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     """What an Agent begins with. A `text` becomes a record of its memory, and a node of its own there is at the beginning writes that record to the
     context of each wake. The `records`, each with a `text` and a `time`, are what it had recorded before: of
-    these a node writes only what `write_records` finds, as of all others. What is `worn`, each a `name` and a `content`, become its accessories."""
+    these a node writes only what `write_records` finds, as of all others. What is `worn`, each a `name` and a `content`, it wears then."""
     given = {FIRST_RECORD: text, EARLIER_RECORDS: list(records), ACCESSORIES: list(worn)}
     return {name: value for name, value in given.items() if value}
 

@@ -169,91 +169,80 @@ def _decode_avatar_png(raw_b64) -> bytes | None:
     return blob
 
 
-def _dress(server, target: Identity, change) -> bool:
-    """The person at the frontend has the agent wear something else. Whether that waits until its world goes on."""
-    from harness_agent.agent.accessories import fields
+def _dress(server, target: Identity, change: dict) -> dict:
+    """The person at the frontend gives the agent something, has it take something off, or puts something on it (`harness_agent.app.installing`). Whether that `waits` until its world goes on,
+    and what the agent `refused`, each `{program, name, reason}`."""
+    from harness_agent.agent.accessories import PROGRAMS
     from harness_agent.app.installing import ACCESSORIES, APP
     from harness_agent.runtime.world_outside import Held
 
-    try:
-        content = {"take_off": [str(name) for name in change.get("take_off", [])],
-                   "wear": [{"name": str(one.get("name") or one["decor"]), "content": fields(one["decor"], one.get("colors"))} for one in change.get("wear", [])]}
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
-        raise Problem(f"no such accessories: {error}", "give {take_off: [name], wear: [{name, decor, colors}]}", code="invalid_avatar") from None
-    if not content["take_off"] and not content["wear"]:
-        return False
-    occurred = _event(server, _service(server).life(target.id), APP)(ACCESSORIES, content=content)
-    if not occurred.entered and not isinstance(occurred, Held):
+    if not any(change.values()):
+        return {"waits": False, "refused": []}
+    life = _service(server).life(target.id)
+    occurred = _event(server, life, APP)(ACCESSORIES, content=change)
+    if isinstance(occurred, Held):
+        return {"waits": True, "refused": []}
+    if not occurred.entered:
         raise Problem(occurred.reason, "the-harness agent about says what the agent does now", code="not_entered")
-    return not occurred.entered
+    with life._world_lock:
+        first, last = min(occurred.executions), max(occurred.executions)
+        refused = [] if life.world is None else [one for one in life.world.executions(first - 1, before=last + 1, failed=True) if one.path == "/Agent" and one.program in PROGRAMS]
+    return {"waits": False, "refused": [{"program": one.program, "name": one.arguments.get("name"), "reason": one.failure} for one in refused]}
+
+
+def _change_of(given) -> dict:
+    """What a frontend gives as `accessories`, as the App takes it."""
+    from harness_agent.agent.accessories import fields
+
+    try:
+        found = {"take_off": [str(name) for name in given.get("take_off", [])]}
+        for what in ("give", "wear"):
+            found[what] = [{"name": str(one["name"]), "content": fields(one)} for one in given.get(what, [])]
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise Problem(f"no such accessories: {error}", "give {take_off: [name], give: [...], wear: [{name, decor, colors}]}", code="invalid_avatar") from None
+    return found
 
 
 def avatar(server, body):
-    """GET {identity}: serve `agents/<id>/avatar.png` as image/png (404 when none).
-    POST {identity, avatar_preset?, avatar_png_b64?, avatar_source?, iris_skin?, clear?, accessories?}: update preset, PNG, or
-    verified M3 iris skin. `accessories`, {take_off: [name], wear: [{name, decor, colors?}]}, is what the person has the agent
-    wear instead. That is changed in its world, as an event; if the world is stopped it `waits` until that goes on."""
+    """GET {identity}: serve the picture that the agent wears as image/png (404 when none).
+    POST {identity, avatar_preset?, avatar_png_b64?, avatar_source?, clear?, accessories?, wear?}: what an agent looks like is what it wears in its world, so
+    each of these gives it something there and puts that on it, as an event; if the world is stopped it `waits` until that goes on, and what the agent does not let is `refused`: then what was given is
+    there, and not worn. With `wear` false all is only given.
+    - `accessories`, {take_off: [name], give: [...], wear: [{name, decor | hair | wear | face | eyes, colors?, ...}]};
+    - `avatar_png_b64` of an uploaded picture, or `avatar_preset`, takes the place of the one that it wears; one that was drawn from a recipe is kept for the card of the agent, and changes nothing;
+    - `clear`: the look that its id gives it.
+    Of an agent whose world has not begun, a picture and a preset are what it begins with."""
     from http import HTTPStatus
-    import json as _json
 
-    write_keys = (
-        "avatar_preset",
-        "avatar_png_b64",
-        "clear",
-        "avatar_source",
-        "iris_skin",
-        "accessories",
-    )
+    write_keys = ("avatar_preset", "avatar_png_b64", "clear", "avatar_source", "accessories")
     is_write = any(k in body for k in write_keys)
     target = _identity(body, allow_retired=not is_write)
     if is_write:
         raw_src = body.get("avatar_source")
-        avatar_src = str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None
-        # Before the picture is another: a world that begins only now begins with what the last one was drawn with.
-        waits = _dress(server, target, body["accessories"]) if body.get("accessories") else False
+        look = {"clear": bool(body.get("clear")), "avatar_preset": str(body.get("avatar_preset") or "").strip() or None, "avatar_bytes": _decode_avatar_png(body.get("avatar_png_b64")),
+                "avatar_source": str(raw_src).strip() if raw_src is not None and str(raw_src).strip() else None}
+        change = _change_of(body.get("accessories") or {})
         try:
-            if body.get("clear"):
-                target.clear_avatar()
-            if body.get("avatar_preset"):
-                target.set_avatar_preset(
-                    str(body["avatar_preset"]),
-                    clear_custom=not bool(body.get("avatar_png_b64")),
-                    avatar_source=avatar_src if not body.get("avatar_png_b64") else None,
-                )
-            if body.get("avatar_png_b64"):
-                blob = _decode_avatar_png(body.get("avatar_png_b64"))
-                if blob is not None:
-                    target.save_avatar_png(blob, avatar_source=avatar_src)
-            has_iris_mutation = "iris_skin" in body or (
-                avatar_src is not None
-                and not body.get("avatar_png_b64")
-                and not body.get("avatar_preset")
-            )
-            if has_iris_mutation:
-                target.update_iris_avatar(
-                    avatar_source=avatar_src,
-                    iris_skin=body.get("iris_skin"),
-                )
+            if target.has_begun() or (getattr(server, "background", None) or {}).get("agent") is not None or any(change.values()):
+                done = _give_look(server, target, change, wear=body.get("wear") is not False, **look)
+            else:
+                _look(target, **look)
+                done = {"waits": False, "refused": []}
         except Problem:
             raise
         except (state.IdentityError, ValueError, TypeError, KeyError, OSError) as err:
-            raise Problem(
-                str(err),
-                "provide a valid avatar_source ('generated'|'uploaded'|'preset') and verified M3 iris skin",
-                code="invalid_avatar",
-            ) from None
-        return {"identity": target.id, "waits": waits, **target.avatar_info()}
+            raise Problem(str(err), "provide a PNG, a valid avatar_preset, and avatar_source 'generated', 'uploaded' or 'preset'", code="invalid_avatar") from None
+        return {"identity": target.id, **done, **target.avatar_info()}
 
-    avatar_path = target.directory / "avatar.png"
-    if not avatar_path.is_file() or avatar_path.is_symlink():
-        payload = _json.dumps({"error": "avatar not found"}).encode("utf-8")
+    data = target.worn_picture()
+    if data is None:
+        payload = json.dumps({"error": "avatar not found"}).encode("utf-8")
 
         def _missing(handler):
             handler._send(HTTPStatus.NOT_FOUND, payload, "application/json; charset=utf-8",
                           [("X-Content-Type-Options", "nosniff")])
 
         return _missing
-    data = avatar_path.read_bytes()
     headers = [
         ("X-Content-Type-Options", "nosniff"),
         ("Cache-Control", "private, max-age=3600"),
@@ -378,14 +367,20 @@ def identity_change(server, body):
         else:
             target = Identity(current, create=False)
             settings = _checked_identity_settings(target, _first_settings(body))
-            if text:
-                if not _is_untouched_default(server, current):
-                    raise Problem("this agent has begun already", "tell it in the conversation", code="begun")
+            look = {"clear": bool(body.get("clear_avatar")), **look}
+            chosen = look["clear"] or look["avatar_preset"] or look["avatar_bytes"] is not None
+            untouched = bool(text or chosen) and _is_untouched_default(server, current)
+            if text and not untouched:
+                raise Problem("this agent has begun already", "tell it in the conversation", code="begun")
+            if untouched:  # it is created only now: its world begins with what was chosen
                 _close_life(server, current)
                 target.begin_anew(text)
             if display:
                 target.rename(display)
-            _look(target, clear=bool(body.get("clear_avatar")), **look)
+            if chosen and target.has_begun():
+                _give_look(server, target, {"take_off": [], "give": [], "wear": []}, wear=True, **look)
+            elif chosen:
+                _look(target, **look)
             for section, key, value in settings:
                 with _workspace_refusals():
                     target.set_setting(key, value, section)
@@ -406,12 +401,44 @@ def identity_change(server, body):
 
 
 def _look(target: Identity, *, clear: bool, avatar_preset, avatar_bytes, avatar_source) -> None:
+    """What an agent whose world has not begun begins with."""
+    if clear:
+        target.clear_avatar()
     if avatar_preset:
-        target.set_avatar_preset(avatar_preset, clear_custom=avatar_bytes is None and clear, avatar_source=avatar_source if avatar_bytes is None else None)
+        target.set_avatar_preset(avatar_preset, clear_custom=avatar_bytes is None, avatar_source=avatar_source if avatar_bytes is None else None)
     if avatar_bytes is not None:
         target.save_avatar_png(avatar_bytes, avatar_source=avatar_source)
-    elif avatar_source is not None:
-        target.update_iris_avatar(avatar_source=avatar_source)
+
+
+def _give_look(server, target: Identity, change: dict, *, wear: bool, clear: bool, avatar_preset, avatar_bytes, avatar_source) -> dict:
+    """The same for one that has: it is given that, and with `wear` it is put on it (`_dress`)."""
+    from harness_agent.agent.accessories import SHOWN
+    from harness_agent.identity import look
+    from harness_agent.identity.presets import normalize_avatar_preset
+
+    worn = target.accessories()
+    drawn = avatar_bytes is not None and (avatar_source == "generated" or avatar_source is None and look.recipe(avatar_bytes) is not None)
+    take_off, new = [*change["take_off"]], [*change["wear"]]
+    if clear:
+        take_off += [one["name"] for one in worn if set(one) & set(SHOWN) - {"title"}]
+        new += look.born_with(target.id)
+    if avatar_preset:
+        if (color := normalize_avatar_preset(avatar_preset)) is None:
+            raise state.IdentityError(f"unknown avatar preset or hex color {avatar_preset!r}")
+        take_off += [one["name"] for one in worn if "color" in one or "picture" in one and avatar_bytes is None]
+        new.append(state.color_to_wear(color))
+    if avatar_bytes is not None and not drawn:
+        take_off += [one["name"] for one in worn if "picture" in one]
+        new.append(state.picture_to_wear(avatar_bytes))
+    if not wear:
+        return _dress(server, target, {"take_off": [], "give": [*change["give"], *new], "wear": []})
+    done = _dress(server, target, {"take_off": list(dict.fromkeys(take_off)), "give": change["give"], "wear": new})
+    if not done["waits"] and not done["refused"]:  # the picture of its card is of what it wears
+        if avatar_bytes is not None:
+            target.save_avatar_png(avatar_bytes, avatar_source=avatar_source)
+        elif clear or any("picture" in one and one["name"] in take_off for one in worn):
+            (target.directory / "avatar.png").unlink(missing_ok=True)
+    return done
 
 
 def _change_quota(identity, body) -> dict:

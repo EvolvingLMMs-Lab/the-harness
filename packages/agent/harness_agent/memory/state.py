@@ -27,6 +27,7 @@ What earlier versions kept there besides stays as it is. USER.md, memory/ and wh
 world once (runtime.earlier_files); the rest (tree/, skills/, worktrees/ and others) is read by nothing here."""
 import base64
 from contextlib import nullcontext
+import hashlib
 import json
 import logging
 import os
@@ -48,6 +49,7 @@ _log = logging.getLogger(__name__)
 FORMAT = 2
 BEGINNING = "beginning.json"
 ACCESSORIES = "accessories.json"
+WORN_PICTURE = "picture.png"  # the picture that is worn, beside that
 
 
 
@@ -427,8 +429,13 @@ class Identity:
                 rmtree_force(file)
             elif file.name != "model.json":
                 file.unlink()
-        (self.directory / ACCESSORIES).unlink(missing_ok=True)
+        for name in (ACCESSORIES, WORN_PICTURE):
+            (self.directory / name).unlink(missing_ok=True)
         self.begin_with(text)
+
+    def has_begun(self) -> bool:
+        """Whether there is an Agent in a world: from then on what it is and what it wears is only changed there."""
+        return (self.directory / "world" / "app.db").is_file() or self._copied() is not None
 
     def beginning(self) -> str | None:
         return read(self.directory / BEGINNING, {}, recover=True).get("text") or persona_text(self.directory / "SOUL.md")
@@ -451,7 +458,10 @@ class Identity:
     def avatar_preset(self) -> str:
         from harness_agent.identity.presets import default_avatar_for_id, normalize_avatar_preset
 
-        stored = normalize_avatar_preset(self.config.get("avatar_preset"))
+        if self._copied() is None:
+            stored = normalize_avatar_preset(self.config.get("avatar_preset"))
+        else:
+            stored = next((found for one in reversed(self.accessories()) if isinstance(one.get("color"), str) and (found := normalize_avatar_preset(one["color"]))), None)
         return stored or default_avatar_for_id(self.id)
 
     @staticmethod
@@ -554,48 +564,57 @@ class Identity:
                 raise ValueError("minted iris_skin failed Ed25519 verification")
             return self._write_avatar_iris_unlocked(skin, self._infer_default_avatar_source())
 
-    def update_iris_avatar(self, *, avatar_source: str | None = None, iris_skin: dict | None = None) -> dict:
-        """Validate with M3 `verify_iris_skin` and atomically persist `avatar_iris.json`. What is worn is not in it, but in the world (`harness_agent.agent.accessories`)."""
-        avatar_iris, _ = self._load_avatar_kernel()
+    def _first_avatar_source(self, avatar_source: str) -> None:
+        """What the picture is that the world begins with."""
         current = self._ensure_avatar_iris()
-        lock_path = self.directory / ".avatar-iris.lock"
-        with file_lock(lock_path):
-            cfg = getattr(self, "config", None)
-            if not isinstance(cfg, dict):
-                cfg = read(self.directory / "identity.json", {})
-            expected_pub = self.public_key.hex() if cfg.get("public_key") else current["iris_skin"]["pubkey_hex"]
-            skin = avatar_iris.IrisSkin.from_dict(current["iris_skin"] if iris_skin is None else iris_skin)
-            if iris_skin is not None:
-                if not avatar_iris.verify_iris_skin(skin):
-                    raise ValueError("iris_skin failed M3 signature verification")
-                if skin.pubkey_hex != expected_pub:
-                    raise ValueError("iris_skin pubkey_hex does not match this identity's Ed25519 key")
-            source = current["avatar_source"] if avatar_source is None else self._normalize_avatar_source(avatar_source)
-            return self._write_avatar_iris_unlocked(skin, source)
+        avatar_iris, _ = self._load_avatar_kernel()
+        with file_lock(self.directory / ".avatar-iris.lock"):
+            self._write_avatar_iris_unlocked(avatar_iris.IrisSkin.from_dict(current["iris_skin"]), self._normalize_avatar_source(avatar_source))
 
-    # What it wears. That is in its world; what is here is for when that is not open, and for a world that is to begin.
+    # What it wears, its look among it. That is in its world; what is here is for when that is not open, and for a world that is to begin.
 
-    def accessories(self) -> list[dict] | None:
-        """What the Agent wears, of each the `name` and the fields a picture is drawn by, as it was in the world last; None if its world has not said it yet."""
+    def _copied(self) -> list[dict] | None:
+        """What was worn in the world last, as `accessories` gives it; None if the world has not said it yet. An earlier version wrote only the accessories, as a list."""
         found = read(self.directory / ACCESSORIES, None, recover=True)
-        return found if isinstance(found, list) else None
+        return found.get("worn") if isinstance(found, dict) else None
+
+    def accessories(self) -> list[dict]:
+        """What the Agent wears, of each the `name` and the fields a picture is drawn by, as it was in the world last, or as it will be when that has begun. Of a `picture` it is the SHA-256
+        that is among them (`worn_picture`)."""
+        return found if (found := self._copied()) is not None else [_as_copied(one)[0] for one in self.worn_at_first()]
 
     def copy_accessories(self, worn: list[dict]) -> None:
         """Only the world calls this, when it has changed (`Life`).
 
-        CHOICE, REPLACEABLE: that the copy is this file, and is compared with each change of the world."""
-        if worn != self.accessories():
-            save(self.directory / ACCESSORIES, worn)
+        CHOICE, REPLACEABLE: that the copy is these files, and is compared with each change of the world."""
+        found = [_as_copied({"name": one["name"], "content": one}) for one in worn]
+        rows, pictures = [row for row, _ in found], [picture for _, picture in found if picture is not None]
+        if rows != self._copied():
+            if pictures:
+                atomic_write(self.directory / WORN_PICTURE, pictures[-1])
+            save(self.directory / ACCESSORIES, {"worn": rows})
+
+    def worn_picture(self) -> bytes | None:
+        """The picture that is shown for the Agent: the last that it wears."""
+        if (worn := self._copied()) is None:
+            return next((one["content"]["picture"] for one in reversed(self.worn_at_first()) if "picture" in one["content"]), None)
+        if not any("picture" in one for one in worn):
+            return None
+        try:
+            return (self.directory / WORN_PICTURE).read_bytes()
+        except OSError:
+            return None
 
     def worn_at_first(self) -> list[dict]:
         """What the Agent wears when its world begins, or gets objects for that, each `{"name", "content"}`: what it wore in a world that was lost, else what its picture was drawn with, or the
         look it has without one."""
-        from harness_agent.identity import look
-
-        if (last := self.accessories()) is not None:
-            return [{"name": one["name"], "content": {name: value for name, value in one.items() if name != "name"}} for one in last]
-        picture = self.directory / "avatar.png"
-        worn = look.worn_in(look.recipe(picture.read_bytes()) or {}) if picture.is_file() else look.born_with(self.id)
+        if (last := self._copied()) is not None:
+            picture = self.worn_picture()
+            return [{"name": one["name"], "content": {name: value for name, value in one.items() if name not in ("name", "picture")} | ({"picture": picture} if "picture" in one and picture else {})}
+                    for one in last]
+        worn = self._look_at_first()
+        if isinstance(last := read(self.directory / ACCESSORIES, None, recover=True), list):  # an earlier version had only these in the world
+            return [{"name": one["name"], "content": {name: value for name, value in one.items() if name != "name"}} for one in last] + _no_accessories(worn)
         names = {one["name"] for one in worn}
         for one in self._mounts_at_first():
             name = str(one["asset"].get("asset_id") or "asset")
@@ -604,6 +623,32 @@ class Identity:
             names.add(name)
             worn.append({"name": name, "content": {"title": name, "asset": one["asset"], "mount": one["mount"]}})
         return worn
+
+    def worn_so_far(self, brought: int) -> list[dict]:
+        """The same for a world with an Agent of an earlier version (`harness_agent.agent.initial.BROUGHT`): what it wore for which that has no objects."""
+        return _no_accessories(self._look_at_first()) if brought == 3 else self.worn_at_first()
+
+    def _look_at_first(self) -> list[dict]:
+        """What its picture was drawn with, or what its id gives it. A picture that was not drawn here is worn itself, over that, and so is a color that was chosen."""
+        from harness_agent.identity import look
+        from harness_agent.identity.presets import normalize_avatar_preset
+
+        source, picture = self._ensure_avatar_iris()["avatar_source"], self._png()
+        worn = None if picture is None or source == "uploaded" else look.worn_in(look.recipe(picture) or {})
+        if worn is not None:
+            return worn
+        worn = look.born_with(self.id)
+        if picture is not None:
+            worn.append(picture_to_wear(picture))
+        elif color := normalize_avatar_preset(self.config.get("avatar_preset")):
+            worn.append(color_to_wear(color))
+        return worn
+
+    def _png(self) -> bytes | None:
+        try:
+            return (self.directory / "avatar.png").read_bytes()
+        except OSError:
+            return None
 
     def _mounts_at_first(self) -> list[dict]:
         self._ensure_avatar_iris()  # an earlier version had them there
@@ -622,6 +667,8 @@ class Identity:
                     continue
         return found
 
+    # What a picture is before the world begins. After that it is given to the Agent (`harness_agent.host.avatar`).
+
     def set_avatar_preset(
         self,
         preset: str,
@@ -638,15 +685,15 @@ class Identity:
         save(self.directory / "identity.json", self.config)
         if clear_custom:
             (self.directory / "avatar.png").unlink(missing_ok=True)
-            self.update_iris_avatar(avatar_source=avatar_source or "preset")
+            self._first_avatar_source(avatar_source=avatar_source or "preset")
         elif avatar_source is not None:
-            self.update_iris_avatar(avatar_source=avatar_source)
+            self._first_avatar_source(avatar_source=avatar_source)
         elif not (self.directory / "avatar.png").is_file():
-            self.update_iris_avatar(avatar_source="preset")
+            self._first_avatar_source(avatar_source="preset")
         return chosen
 
     def save_avatar_png(self, png_bytes: bytes, *, avatar_source: str | None = None) -> Path:
-        """Persist a validated PNG avatar at `agents/<id>/avatar.png` (<= 2 MB)."""
+        """Persist a validated PNG avatar at `agents/<id>/avatar.png` (<= 2 MB). It is what the world begins with, and the picture of a card. What the Agent of a world wears does not change by it."""
         if not isinstance(png_bytes, (bytes, bytearray)) or len(png_bytes) < 24:
             raise IdentityError("avatar image must be a valid PNG")
         if len(png_bytes) > 2 * 1024 * 1024:
@@ -661,31 +708,25 @@ class Identity:
         )
         target = self.directory / "avatar.png"
         atomic_write(target, raw_png)
-        self.update_iris_avatar(avatar_source=eff_source)
+        self._first_avatar_source(avatar_source=eff_source)
         return target
 
     def clear_avatar(self) -> None:
         (self.directory / "avatar.png").unlink(missing_ok=True)
         fallback_source = "preset" if self.config.get("avatar_preset") else "generated"
-        self.update_iris_avatar(avatar_source=fallback_source)
+        self._first_avatar_source(avatar_source=fallback_source)
 
     def avatar_info(self) -> dict:
-        avatar_path = self.directory / "avatar.png"
-        has_custom = avatar_path.is_file()
-        mtime = 0.0
-        if has_custom:
-            try:
-                mtime = round(avatar_path.stat().st_mtime, 3)
-            except OSError:
-                has_custom = False
-        iris_data = self._ensure_avatar_iris()
+        """What it is drawn from: all that it wears. With a `picture` among that, its SHA-256, that is shown."""
+        skin, worn = self._ensure_avatar_iris()["iris_skin"], self.accessories()
+        picture = next((one["picture"] for one in reversed(worn) if "picture" in one), None)
         return {
             "avatar_preset": self.avatar_preset,
-            "has_avatar": has_custom,
-            "avatar_mtime": mtime,
-            "avatar_source": iris_data["avatar_source"],
-            "iris_skin": iris_data["iris_skin"],
-            "iris_mounts": self._drawn_mounts(iris_data["iris_skin"], self._mounts_at_first() if (worn := self.accessories()) is None else worn),
+            "has_avatar": picture is not None,
+            "picture": picture,
+            "avatar_source": "uploaded" if picture is not None else "preset" if any("color" in one for one in worn) else "generated",
+            "iris_skin": skin,
+            "iris_mounts": self._drawn_mounts(skin, worn),
             "accessories": worn,
         }
 
@@ -1179,6 +1220,33 @@ def release(identity) -> None:
         lock.__exit__(None, None, None)
 
 
+def picture_to_wear(png: bytes) -> dict:
+    """What is given to an Agent with a picture, `{"name", "content"}`. CHOICE, REPLACEABLE: that a picture, and a color, is part of the Agent like all else that it wears."""
+    return {"name": "picture", "content": {"title": "Picture", "picture": png}}
+
+
+def color_to_wear(color: str) -> dict:
+    return {"name": "color", "content": {"title": "Color", "color": color}}
+
+
+def _no_accessories(worn: list[dict]) -> list[dict]:
+    return [one for one in worn if "decor" not in one["content"]]
+
+
+def _as_copied(one: dict) -> tuple[dict, bytes | None]:
+    """What a frontend is told of what is worn, `{"name", "content"}`, and the picture that it is, if it is one. What is in an object can be anything."""
+    from harness_agent.agent.accessories import shown
+    from harness_agent.world.programs import sizes_for_bytes
+
+    row, picture = shown(one["content"]), None
+    if isinstance(row.get("picture"), bytes) and row["picture"].startswith(b"\x89PNG\r\n\x1a\n"):
+        picture = row["picture"]
+        row["picture"] = hashlib.sha256(picture).hexdigest()
+    else:
+        row.pop("picture", None)
+    return {"name": one["name"]} | sizes_for_bytes(row), picture
+
+
 def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None) -> Identity:
     """A new identity `name`, with a display name, settings of its own and an avatar if they are given. Its world begins with the `text` as the
     first record in the memory of the Agent, which wears what the picture was drawn with."""
@@ -1225,7 +1293,7 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
         if avatar_bytes is not None:
             identity.save_avatar_png(bytes(avatar_bytes), avatar_source=avatar_source)
         elif avatar_source is not None:
-            identity.update_iris_avatar(avatar_source=avatar_source)
+            identity._first_avatar_source(avatar_source)
         if display:
             identity.rename(display)
         for section_name, key, checked_value in checked_settings:

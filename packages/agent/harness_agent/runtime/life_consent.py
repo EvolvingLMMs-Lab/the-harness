@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent.accessories import WEAR
 from harness_agent.agent.initial import CREATE
+from harness_agent.agent.initial import PERMIT as PERMITTING
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
 from harness_agent.app.connected import RULES
 from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, RENEWED, WAITING, who_may
@@ -167,7 +168,7 @@ class LifeConsent:
         world = life.world
         lacking = [] if not lacks(world.content(world.resolve(f"/{APP}")), None) else [APP]
         lacking += [component.name for component in COMPONENTS if lacks(world.content(world.resolve(f"/{APP}/{component.name}")), component)]
-        told = not {CREATE, WEAR} <= set(world.content(world.resolve(f"/{AGENT}"))["programs"])
+        told = not {CREATE, WEAR, PERMITTING} <= set(world.content(world.resolve(f"/{AGENT}"))["programs"])
         if told and TERMINAL not in lacking:
             lacking.append(TERMINAL)  # the process ended before the Agent had been told
         self.renewing = True

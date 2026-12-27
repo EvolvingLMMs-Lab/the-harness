@@ -140,8 +140,8 @@ def collect(identity) -> dict[str, bytes]:
     for place in _places():
         text = text.replace(place, "~")
     files = {"IDENTITY.md": state.identity_md(identity.name).encode("utf-8")} | ({"SOUL.md": f"{text}\n".encode("utf-8")} if text else {})
-    if (identity.directory / "avatar.png").is_file():
-        files["avatar.png"] = _picture(identity)
+    if (picture := _picture(identity)) is not None:
+        files["avatar.png"] = picture
     for secret in _secrets(identity):
         for relative, raw in files.items():
             if secret.encode("utf-8") in raw:
@@ -149,10 +149,12 @@ def collect(identity) -> dict[str, bytes]:
     return files
 
 
-def _picture(identity) -> bytes:
-    """Its avatar, whose recipe has what the Agent wears now: with that the world of whoever adopts it begins."""
-    raw, worn = (identity.directory / "avatar.png").read_bytes(), identity.accessories()
-    return raw if worn is None else look.wearing(raw, worn)
+def _picture(identity) -> bytes | None:
+    """The picture that the Agent wears, or its avatar with the recipe of what it wears now: with that the world of whoever adopts it begins."""
+    if (worn := identity.worn_picture()) is not None:
+        return worn
+    file = identity.directory / "avatar.png"
+    return look.wearing(file.read_bytes(), identity.accessories()) if file.is_file() else None
 
 
 def preview_of(name, files) -> dict:

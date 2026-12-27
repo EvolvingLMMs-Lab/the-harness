@@ -474,7 +474,7 @@ class EarlierWorldTests(LifeWorldCase):
             self.stayed(life.world, before)
             self.assertEqual(len(before["/App/tasks"]["lists"]) > 0, True)
         self.assertEqual(before["at"], "/App/calendar")
-        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory"])
+        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory", "hair", "clothes", "face", "eyes"])  # and what it looks like
         self.assertEqual(self.names(life, "/Agent/behavior_tree"), ["1"])
         self.assertEqual(self.names(life, "/Agent/behavior_tree/1"), ["1", "2"])
         first = next(iter(self.records(life, after=start - 1)))
@@ -520,7 +520,7 @@ class EarlierWorldTests(LifeWorldCase):
         self.assertEqual(self.names(life, "/Agent"), [])
         self.assertEqual(len(life.world_chat.page(MAIN)["records"]), 4)
         life.resume()
-        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory"])
+        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory", "hair", "clothes", "face", "eyes"])  # and what it looks like
         with life._world_lock:
             self.stayed(life.world, before)
         self.assertEqual(json.loads((identity.directory / "life-state.json").read_text(encoding="utf-8"))["intentions"], ["kept"])

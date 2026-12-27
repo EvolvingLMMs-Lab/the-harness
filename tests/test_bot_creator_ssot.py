@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 from pathlib import Path
 import struct
@@ -101,7 +102,7 @@ class BotCreatorSsotTests(unittest.TestCase):
         b64 = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
         res = host.avatar(SimpleNamespace(), {"identity": "nova", "avatar_png_b64": b64})
         self.assertTrue(res["has_avatar"])
-        self.assertGreater(res["avatar_mtime"], 0.0)
+        self.assertEqual(res["picture"], hashlib.sha256(png).hexdigest())
 
         # GET /api/agent/avatar serves exact PNG bytes
         captured = {}
