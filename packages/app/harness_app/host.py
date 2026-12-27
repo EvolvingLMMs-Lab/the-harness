@@ -946,55 +946,135 @@ def _file_mime(path: str, name: str, pdf_signature: bool) -> str:
     return mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
+def _is_dir_safe(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def _resolve_search_dir(base: Path, dir_prefix: str) -> Path | None:
+    """Resolve a relative directory prefix inside base without following symlinks or traversing out."""
+    clean = dir_prefix.replace("\\", "/").strip("/")
+    if not clean:
+        return base
+    cur = base
+    for part in clean.split("/"):
+        if not part or part in (".", "..") or part in _SKIP_DIRS or part.startswith(".") or ":" in part or "\x00" in part:
+            return None
+        nxt = cur / part
+        try:
+            if nxt.is_symlink() or not nxt.is_dir():
+                return None
+        except (OSError, ValueError):
+            return None
+        cur = nxt
+    try:
+        resolved = cur.resolve()
+    except OSError:
+        return None
+    if resolved != base and base not in resolved.parents:
+        return None
+    return resolved
+
+
 def place_search(server, body):
-    """GET {identity, chat?, workspace?, q}: fuzzy path search inside a workspace (local or SSH) for @ mentions."""
+    """GET {identity, chat?, workspace?, q, limit?}: directory-aware path search inside a workspace (local or SSH) for @ mentions."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
     workspace = _one(body, "workspace") or None
-    query = str(_one(body, "q") or "").strip().lower()
+    raw_query = str(_one(body, "q") or "").strip().replace("\\", "/")
+    while raw_query.startswith("./"):
+        raw_query = raw_query[2:]
+    try:
+        limit = max(1, min(100, int(_one(body, "limit") or 40)))
+    except (TypeError, ValueError):
+        limit = 40
     ssh_row = _workspace_ssh(server, identity, workspace)
     if ssh_row is not None:
         title = str(ssh_row.get("title") or "").removeprefix("ssh · ").strip() or (
             f"{ssh_row.get('target')}:{ssh_row.get('folder') or '~'}"
         )
+        if "\x00" in raw_query or raw_query.startswith("/"):
+            return {"folder": title, "matches": [], "ssh": True, "in_dir": False}
         try:
-            got = _ssh_call(ssh_row, "search", {"root": ssh_row.get("folder", "~"), "query": query, "limit": 40}, timeout=8.0)
+            got = _ssh_call(ssh_row, "search", {"root": ssh_row.get("folder", "~"), "query": raw_query, "limit": limit}, timeout=8.0)
         except Exception:
-            return {"folder": title, "matches": [], "ssh": True}
-        return {"folder": got.get("folder") or title, "matches": got.get("matches", []), "ssh": True}
+            return {"folder": title, "matches": [], "ssh": True, "in_dir": False}
+        out = {"folder": got.get("folder") or title, "matches": got.get("matches", []), "ssh": True}
+        if "in_dir" in got:
+            out["in_dir"] = bool(got["in_dir"])
+        return out
     root = _workspace_folder(server, identity, chat, workspace=workspace)
     if root is None:
         return {"folder": None, "matches": []}
+    if "\x00" in raw_query or raw_query.startswith("/"):
+        return {"folder": root.name, "matches": [], "in_dir": False}
     base = root.resolve()
-    matches, queue, visited = [], [base], 0
-    while queue and visited < 2000 and len(matches) < 40:
-        cur = queue.pop(0)
-        try:
-            def _is_dir_safe(p: Path) -> bool:
-                try:
-                    return p.is_dir()
-                except OSError:
-                    return False
 
-            children = sorted(cur.iterdir(), key=lambda p: (not _is_dir_safe(p), p.name.lower()))
+    def _list_direct(directory: Path) -> list[dict]:
+        rows: list[dict] = []
+        try:
+            children = sorted(directory.iterdir(), key=lambda p: (not _is_dir_safe(p), p.name.lower()))
         except OSError:
-            continue
+            return rows
         for item in children:
-            if item.name in _SKIP_DIRS or item.name.startswith(".") or item.is_symlink():
+            if item.name in _SKIP_DIRS or item.name.startswith("."):
                 continue
-            visited += 1
-            rel = item.relative_to(base).as_posix()
             try:
+                if item.is_symlink():
+                    continue
                 is_dir = item.is_dir()
             except OSError:
                 continue
-            if not query or query in rel.lower():
-                matches.append({"path": rel, "name": item.name, "dir": is_dir})
-                if len(matches) >= 40:
-                    break
-            if is_dir and visited < 1500:
-                queue.append(item)
-    return {"folder": root.name, "matches": matches}
+            rel = item.relative_to(base).as_posix()
+            rows.append({"path": rel, "name": item.name, "dir": is_dir})
+            if len(rows) >= limit:
+                break
+        return rows
+
+    def _bfs_search(start_dir: Path, needle: str, *, rel_from: Path) -> list[dict]:
+        rows, queue, visited = [], [start_dir], 0
+        while queue and visited < 2000 and len(rows) < limit:
+            cur = queue.pop(0)
+            try:
+                children = sorted(cur.iterdir(), key=lambda p: (not _is_dir_safe(p), p.name.lower()))
+            except OSError:
+                continue
+            for item in children:
+                if item.name in _SKIP_DIRS or item.name.startswith("."):
+                    continue
+                visited += 1
+                try:
+                    if item.is_symlink():
+                        continue
+                    is_dir = item.is_dir()
+                except OSError:
+                    continue
+                rel = item.relative_to(base).as_posix()
+                scoped_rel = item.relative_to(rel_from).as_posix()
+                if not needle or needle in scoped_rel.lower():
+                    rows.append({"path": rel, "name": item.name, "dir": is_dir})
+                    if len(rows) >= limit:
+                        break
+                if is_dir and visited < 1500:
+                    queue.append(item)
+        return rows
+
+    if not raw_query:
+        return {"folder": root.name, "matches": _list_direct(base), "in_dir": True}
+
+    if "/" in raw_query:
+        dir_prefix, _, name_filter = raw_query.rpartition("/")
+        target_dir = _resolve_search_dir(base, dir_prefix)
+        if target_dir is not None:
+            if not name_filter:
+                return {"folder": root.name, "matches": _list_direct(target_dir), "in_dir": True}
+            return {"folder": root.name, "matches": _bfs_search(target_dir, name_filter.lower(), rel_from=target_dir), "in_dir": True}
+        if raw_query.endswith("/"):
+            return {"folder": root.name, "matches": [], "in_dir": False}
+
+    return {"folder": root.name, "matches": _bfs_search(base, raw_query.lower(), rel_from=base), "in_dir": False}
 
 
 def place_changes(server, body):

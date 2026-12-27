@@ -124,6 +124,68 @@ class AppHostPathAndSymlinkSafetyTests(unittest.TestCase):
                     for row in changes["files"]:
                         self.assertEqual(row["diff"], "")
 
+    def test_place_search_directory_drilldown_and_symlink_boundary(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "proj"
+            (proj / "packages" / "app" / "ui").mkdir(parents=True)
+            (proj / "packages" / "app" / "host.py").write_text("print(1)\n", encoding="utf-8")
+            (proj / "packages" / "app" / "ui" / "composer.js").write_text("export {}\n", encoding="utf-8")
+            (proj / "README.md").write_text("hi\n", encoding="utf-8")
+            (proj / "link_dir").mkdir()
+            (proj / "link_dir" / "secret.txt").write_text("secret\n", encoding="utf-8")
+
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p):
+                if p.name == "link_dir":
+                    return True
+                return orig_is_symlink(p)
+
+            with (
+                patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
+                patch.object(app_host, "_workspace_ssh", return_value=None),
+                patch.object(app_host, "_workspace_folder", return_value=proj),
+                patch.object(app_host, "_life", return_value=None),
+                patch.object(Path, "is_symlink", fake_is_symlink),
+            ):
+                # Root query lists direct children only
+                top = app_host.place_search(None, {"identity": "default", "q": ""})
+                self.assertTrue(top["in_dir"])
+                top_paths = [m["path"] for m in top["matches"]]
+                self.assertEqual(top_paths, ["packages", "README.md"])
+
+                # Trailing slash drills directly into the directory
+                app_dir = app_host.place_search(None, {"identity": "default", "q": "packages/app/"})
+                self.assertTrue(app_dir["in_dir"])
+                self.assertEqual([m["path"] for m in app_dir["matches"]], ["packages/app/ui", "packages/app/host.py"])
+                self.assertEqual([m["dir"] for m in app_dir["matches"]], [True, False])
+
+                # Prefix + filter searches within that subtree
+                filtered = app_host.place_search(None, {"identity": "default", "q": "packages/app/comp"})
+                self.assertTrue(filtered["in_dir"])
+                self.assertEqual([m["path"] for m in filtered["matches"]], ["packages/app/ui/composer.js"])
+
+                # Traversal, symlink, absolute, drive-letter, and NUL-byte queries are rejected
+                for bad in ("../", "packages/../../", "link_dir/", "missing/", "/", "/packages/", "C:/Windows/", "packages\x00/app/"):
+                    res = app_host.place_search(None, {"identity": "default", "q": bad})
+                    self.assertFalse(res["in_dir"], f"expected in_dir=False for {bad!r}")
+                    self.assertEqual(res["matches"], [], f"expected no matches for {bad!r}")
+
+                # Backslashes normalize to forward slashes and limit is clamped
+                win_dir = app_host.place_search(None, {"identity": "default", "q": "packages\\app\\", "limit": "1"})
+                self.assertTrue(win_dir["in_dir"])
+                self.assertEqual(len(win_dir["matches"]), 1)
+
+            with (
+                patch.object(app_host, "_identity_row", return_value={"id": "default", "folder": str(root)}),
+                patch.object(app_host, "_workspace_ssh", return_value={"target": "box", "folder": "~/repo", "title": "box"}),
+                patch.object(app_host, "_ssh_call", side_effect=RuntimeError("timeout")),
+            ):
+                err = app_host.place_search(None, {"identity": "default", "q": "packages/app/"})
+                self.assertFalse(err["in_dir"])
+                self.assertEqual(err["matches"], [])
+
 
 class AppHostRevealTests(unittest.TestCase):
     def setUp(self):
