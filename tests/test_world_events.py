@@ -391,7 +391,9 @@ class SeveralExecutionsTests(EventCase):
         self.assertEqual((self.seen(a), self.seen(b)), (["e"], ["e"]))
         self.assertEqual(self.w.content(bad), before)
         self.assertNotIn("x", self.w.content(b))
-        self.assertEqual(self.causes(after=3), [("/a", "note", Event(EXTERNAL_EVENT)), ("/b", "note", Event(EXTERNAL_EVENT))])
+        self.assertEqual([(one.path, one.program, one.cause, one.failure) for one in self.w.executions(3)], [
+            ("/a", "note", Event(EXTERNAL_EVENT), None), ("/bad", "bad", Event(EXTERNAL_EVENT), "'bad' of '/bad': ZeroDivisionError: division by zero"),
+            ("/b", "note", Event(EXTERNAL_EVENT), None)])
 
     def test_who_is_reached_is_settled_when_the_event_occurs(self):
         first = source("""
@@ -421,6 +423,77 @@ class SeveralExecutionsTests(EventCase):
             self.w.event_occurred(EXTERNAL_EVENT, "e")
         self.assertEqual(len(logs.output), len(attempts))
         self.assertEqual(contents(), still)
+
+
+class FailedTests(EventCase):
+    """An execution for an external event or a signal that fails has a record, as one for a clock event or a startup has."""
+
+    APP = starting("me.wait('external event', 'note')", note=source("return 1"))
+    MAKER = having(make=source("me.create_at_top_level('new')"))
+    READ = source("return me.executions(me.path(), failed=True)")
+
+    def contents(self):
+        return {path: self.w.content(obj) for path, obj in everything(self.w).items()}
+
+    def occur(self, event):
+        """The event occurs once. Gives the records of the object `/a` that are there with it."""
+        count = len(self.records())
+        if event == SIGNAL:
+            execute(self.w, self.w.resolve("/maker"), "make")
+        else:
+            self.w.event_occurred(event, "e")
+        return [one for one in self.records()[count:] if one.path == "/a"]
+
+    def test_the_record_says_what_failed_and_why_and_that_nothing_changed(self):
+        gone = source("me.change({'programs': {'read': me.content()['programs']['read']}, 'waits': me.content()['waits']})")
+        no = "'react' of '/a': ZeroDivisionError: division by zero"
+        for number, (event, (sources, failure)) in enumerate((event, one) for event in (EXTERNAL_EVENT, SIGNAL) for one in (
+                ({"react": source("me.change(me.content() | {'x': 1})\nme.create('n')\nme.call('/b', 'put', {'field': 'x', 'value': 1})\n1 / 0")}, no),
+                ({"react": source("pass"), "forget": gone}, "'/a' has no program 'react'"))):
+            with self.subTest(event=event, failure=failure):
+                self.w = self.world(f"w{number}")
+                _, a, b, _ = self.begun(app=self.APP, a=starting(f"me.wait({event!r}, 'react')", read=self.READ, **sources), b=having(put=PUT), maker=self.MAKER)
+                if "forget" in sources:
+                    execute(self.w, a, "forget")
+                self.world_clock.now, before = 7, self.contents()
+                with self.assertLogs("harness_agent.world", "WARNING"):
+                    [record] = self.occur(event)
+                self.assertEqual((record.cause, record.object, record.program, record.failure, record.changed, record.result, record.time, record.ended),
+                                 (Event(event), a, "react", failure, [], None, 7, 7))
+                self.assertEqual(record.arguments["event"], event)
+                self.assertEqual({path: content for path, content in self.contents().items() if path != "/new"}, before)
+                still = self.disk()
+                self.w.event_occurred(CLOCK_EVENT, 8)
+                self.w.close()
+                self.w = self.world(f"w{number}")
+                self.w.begin()
+                self.assertEqual(self.disk(), still)
+                [read] = execute(self.w, a, "read")
+                self.assertEqual((read["number"], read["cause"], read["failure"]), (record.number, {"kind": event}, failure))
+
+    def test_the_object_goes_on_waiting(self):
+        for number, event in enumerate((EXTERNAL_EVENT, SIGNAL)):
+            with self.subTest(event):
+                self.w = self.world(f"w{number}")
+                self.begun(app=self.APP, a=starting(f"me.wait({event!r}, 'react')", react=source("1 / 0")),
+                           maker=having(make=source("me.create_at_top_level('new' + str(len(me.executions())))")))
+                for _ in range(2):
+                    with self.assertLogs("harness_agent.world", "WARNING"):
+                        self.assertEqual(len(self.occur(event)), 1)
+
+    def test_what_is_not_executed_has_no_record(self):
+        for number, event in enumerate((EXTERNAL_EVENT, SIGNAL)):
+            wait = f"me.wait({event!r}, 'react')"
+            with self.subTest(event):
+                self.w = self.world(f"w{number}")
+                self.begun(app=self.APP, first=starting(f"me.wait({event!r}, 'go_first')", go_first=source(
+                               f"me.call('/a', 'cancel', {{'event': {event!r}, 'program': 'react'}})\nme.call('/gone', 'leave')")),
+                           a=starting(wait, react=source("1 / 0"), cancel=CANCEL), gone=starting(wait, react=source("1 / 0"), leave=source("me.remove()")),
+                           idle=having(react=source("1 / 0")), maker=self.MAKER)
+                count = len(self.records())
+                self.occur(event)
+                found = [(one.path, one.program, one.failure) for one in self.records()[count:] if one.path not in ("/app", "/maker")]
+                self.assertEqual(found, [("/first", "go_first", None), ("/a", "cancel", None), ("/gone", "leave", None)])
 
 
 class NothingElseTests(EventCase):
@@ -479,11 +552,24 @@ class NothingElseTests(EventCase):
                 differ = {path for path in before | after if before.get(path) != after.get(path)}
                 self.assertEqual({change.path for one in records for change in one.changed}, differ)
                 self.assertEqual("/a" in differ, event == CLOCK_EVENT or name in ("itself", "waits again"))
-                self.assertEqual([one.failure is None for one in records if one.program == "react"],
-                                 [False] * (event == CLOCK_EVENT) if "fails" in name else [True])
+                self.assertEqual([one.failure is None for one in records if one.program == "react"], ["fails" not in name])
                 still = self.disk()
                 self.w.event_occurred(CLOCK_EVENT, 2)
                 self.assertEqual(self.disk(), still)
+
+    def test_the_object_whose_location_is_removed_did_not_change(self):
+        _, a = self.begun(box=having(make=source("me.create('in')"), leave=source("me.remove('in')")), a=having(move=source("return me.move(a['step'])")))
+        box = self.w.resolve("/box")
+        execute(self.w, box, "make")
+        for step in ("box", "in"):
+            execute(self.w, a, "move", {"step": step})
+        contents = lambda: {path: self.w.content(obj) for path, obj in everything(self.w).items()}
+        before, count = contents(), len(self.records())
+        execute(self.w, box, "leave")
+        self.assertEqual(contents(), {path: content for path, content in before.items() if path != "/box/in"})
+        [record] = self.records()[count:]
+        self.assertEqual((record.path, record.program, [(one.how, one.path) for one in record.changed]), ("/box", "leave", [("removed", "/box/in")]))
+        self.assertIsNone(self.w.location(a))
 
     def test_without_an_event_nothing_changes(self):
         [a] = self.begun(a=noting((EXTERNAL_EVENT, "note"), (CLOCK_EVENT, "note", 0)))

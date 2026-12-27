@@ -468,6 +468,11 @@ class ArrivalTests(SignalCase):
             self.w.event_occurred(EXTERNAL_EVENT)
         [given] = self.w.content(self.w.resolve("/both"))["seen"]
         self.assertEqual([one["value"]["object"]["path"] for one in given["events"]], ["/app/n"])
+        self.assertEqual([(one.cause.kind, len(one.arguments["events"]), one.failure) for one in self.w.executions() if one.path == "/both" and one.program == "note"],
+                         [("external event", 2, "'note' of '/both': ValueError: no"), ("signal", 1, None)])
+        still = self.disk()
+        self.w.event_occurred(CLOCK_EVENT, 1)  # and that was once
+        self.assertEqual(self.disk(), still)
 
     def test_an_object_that_moves_near(self):
         self.begun(a=ANY, b=ANY, deep=ANY)

@@ -550,7 +550,8 @@ class EntranceTests(EventCase):
         after = len(self.records())
         with self.assertLogs("harness_agent.world", "WARNING"):
             occurred = self.w.event_occurred(EXTERNAL_EVENT, "e")
-        self.assertEqual((occurred, self.seen(two)), (Occurred(True, None, (after + 1, after + 2)), ["e"]))
+        self.assertEqual((occurred, self.seen(two)), (Occurred(True, None, (after + 1, after + 2, after + 3)), ["e"]))
+        self.assertEqual([(one.path, one.failure is None) for one in self.w.executions(after)], [("/app", True), ("/bad", False), ("/two", True)])
 
     def test_nothing_that_concerns_others_reaches_no_other_object(self):
         app, other = self.begun(app=starting("me.wait('external event', 'take')", take=source("me.create('n')")),
@@ -561,24 +562,41 @@ class EntranceTests(EventCase):
 
     def test_what_waits_at_the_entrance_takes_an_event_together(self):
         app, other = self.begun(
-            app=starting("me.wait('external event', 'one')\nme.wait('external event', 'two')", one=source("me.create(a['value'])\nreturn 1"),
-                         two=source("if a['value'] == 'bad':\n    1 / 0\nreturn 2")), other=noting((EXTERNAL_EVENT, "note")))
-        still = self.disk()
+            app=starting("for program in ('one', 'two', 'three'):\n    me.wait('external event', program)", one=source("me.create(a['value'])\nreturn 1"),
+                         two=source("if a['value'] == 'bad':\n    1 / 0\nreturn 2"), three=source("return 3")), other=noting((EXTERNAL_EVENT, "note")))
+        after, contents = len(self.records()), lambda: {path: self.w.content(obj) for path, obj in everything(self.w).items()}
+        before = contents()
         with self.assertLogs("harness_agent.world", "WARNING"):
-            self.assertFalse(self.w.event_occurred(EXTERNAL_EVENT, "bad").entered)
-        self.assertEqual(self.disk(), still)
-        self.assertEqual(len(self.w.event_occurred(EXTERNAL_EVENT, "good").executions), 4)
-        self.assertEqual(self.seen(other), [1, 2])
+            occurred = self.w.event_occurred(EXTERNAL_EVENT, "bad")
+        why = "'two' of '/app': ZeroDivisionError: division by zero"
+        self.assertEqual((occurred, contents()), (Occurred(False, why, (after + 1, after + 2)), before))
+        # Each record says what became of its own program; `three` was not executed any more.
+        self.assertEqual([(one.path, one.program, one.cause, one.arguments["value"], one.failure, one.changed) for one in self.w.executions(after)],
+                         [("/app", "one", Event(EXTERNAL_EVENT), "bad", f"undone, as another program executed for the same event failed: {why}", []),
+                          ("/app", "two", Event(EXTERNAL_EVENT), "bad", why, [])])
+        self.assertEqual(len(self.w.event_occurred(EXTERNAL_EVENT, "good").executions), 6)
+        self.assertEqual(self.seen(other), [1, 2, 3])
+
+    def test_what_fails_by_the_change_as_a_whole_has_the_same_reason_for_each_program(self):
+        self.begun(app=starting("me.wait('external event', 'one')\nme.wait('external event', 'two')", one=source("pass"), two=source("pass")))
+        after = len(self.records())
+        with mock.patch.object(self.w, "_keep_arrivals", side_effect=[Refused("no room"), None]), self.assertLogs("harness_agent.world", "WARNING"):
+            occurred = self.w.event_occurred(EXTERNAL_EVENT)
+        self.assertEqual((occurred.entered, [(one.program, one.failure) for one in self.w.executions(after)]), (False, [("one", "no room"), ("two", "no room")]))
 
     def test_an_event_that_did_not_enter_reaches_no_other_object(self):
         app, other = self.begun(app=starting("me.wait('external event', 'take')", take=source("1 / 0")),
                                 other=noting((EXTERNAL_EVENT, "note")))
-        still = self.disk()
+        after = len(self.records())
         with self.assertLogs("harness_agent.world", "WARNING"):
             occurred = self.w.event_occurred(EXTERNAL_EVENT, "hi")
-        self.assertEqual((occurred.entered, occurred.executions), (False, ()))
+        self.assertEqual((occurred.entered, occurred.executions), (False, (after + 1,)))
         self.assertRegex(occurred.reason, "'take' of '/app': ZeroDivisionError")
-        self.assertEqual((self.seen(other), self.disk()), ([], still))
+        self.assertEqual([(one.path, one.program, one.failure, one.changed) for one in self.w.executions(after)], [("/app", "take", occurred.reason, [])])
+        self.assertEqual(self.seen(other), [])
+        still = self.disk()
+        self.w.event_occurred(CLOCK_EVENT, 1)
+        self.assertEqual(self.disk(), still)
         app, other = self.world("none"), None
         with app.initial_state() as state:
             state.external_events_enter_at(state.create(None, "app"))
