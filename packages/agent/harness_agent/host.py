@@ -1344,7 +1344,7 @@ def blackboard(server, body):
 def memory(server, body):
     """GET {identity, text?, node?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
     {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
-    the result is None until it is over. `text`: only those that hold it. `before` is what to give for those that follow, None if there are none."""
+    the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `before` is what to give for those that follow, None if there are none."""
     asked = {name: value for name in ("text", "node") if (value := _one(body.get(name)))}
     try:
         asked |= {name: int(value) for name in ("before", "limit") if (value := _one(body.get(name))) not in (None, "")}

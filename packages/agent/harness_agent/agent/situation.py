@@ -1,14 +1,14 @@
 """What is on the blackboard: items, each a measured value. A situation is all of them at the time of a trigger.
 
 An item is `{"what": text, "object": path or None, "value": number}`. What it is of is one of three: a signal, an event that came
-into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event, a clock
-event or a signal that arrived (`arrives`). What came by what the Agent does in a wake that is still in progress is an item of a kind of its own, `OWN`. Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
+into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event
+or a signal that arrived (`arrives`). A clock event has it walked too, but is no item: it is no measured value, and in such a tick nothing came. What came by what the Agent does in a wake that is still in progress is an item of a kind of its own, `OWN`. Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
 world brings can be for several ticks (`executions`). A signal that arrived by the same change and is for another tick is there as one that is
 received, which is another item. The strongest signal received at the current location, but for those of the Agent itself and of what it contains,
 is always one more item.
 
 A situation is `{"items": [item, ...]}`, as the content of the blackboard is. In one of an earlier version there is also `cause`, the number of the only
-item that a condition could judge as what came. It is read as if nothing else had come then (`read`)."""
+item that a condition could judge as what came. It is read as if nothing else had come then (`read`). And there the clock event was an item. It is still read, but is nothing that came."""
 
 from __future__ import annotations
 
@@ -28,13 +28,13 @@ CLOCK = "clock"  # seconds since the epoch
 TIME_OF_DAY = "time of day"  # hours since midnight, 0 to 24
 QUOTA = "remaining quota"  # 0 to 100
 EXTERNAL = EXTERNAL_EVENT + " "  # followed by the component of the App, `/` and the kind, as in "external event chat/message"
-WITHOUT_OBJECT = (CLOCK_EVENT, CLOCK, TIME_OF_DAY, QUOTA)
+WITHOUT_OBJECT = (CLOCK, TIME_OF_DAY, QUOTA)
 
 # CHOICE, REPLACEABLE: an event is not measured. It has the value of the strongest signal there can be.
 EVENT = MOST
 
 
-def item(what: str, value: float, object: str | None = None) -> dict[str, Any]:
+def item(what: str, value: float | None, object: str | None = None) -> dict[str, Any]:
     return {"what": what, "object": object, "value": value}
 
 
@@ -55,23 +55,21 @@ def of_event(event: str, value: Any) -> dict[str, Any]:
         return item(OWN, value["value"], value["object"])
     if event == SIGNAL:
         return item(ARRIVED, value["strength"], value["object"]["path"])
-    if event == CLOCK_EVENT:
-        return item(CLOCK_EVENT, EVENT)
     return item(f"{EXTERNAL}{value['component']}/{value['kind']}", EVENT, value["object"])
 
 
-def as_event(item: dict[str, Any], event: Any, time: float) -> dict[str, Any]:
-    """What a program that waits for it is given, from an item that came (`of_event`), all that the App gave of an external `event`, and the time."""
+def as_event(item: dict[str, Any], event: Any) -> dict[str, Any]:
+    """What a program that waits for it is given, from an item that came (`of_event`), and all that the App gave of an external `event`."""
     if item["what"] == ARRIVED:
         return {"event": SIGNAL, "value": {"object": {"path": item["object"]}, "strength": item["value"]}}
     if item["what"] == OWN:  # that it was so when it came stays, however long it is until its tick
         return {"event": OWN, "value": {"object": item["object"], "value": item["value"]}}
-    return {"event": CLOCK_EVENT, "value": time} if item["what"] == CLOCK_EVENT else {"event": EXTERNAL_EVENT, "value": event}
+    return {"event": EXTERNAL_EVENT, "value": event}
 
 
 def arrives(what: str) -> bool:
     """Whether an item of this came to the Agent, and is not a quantity that is there all the time."""
-    return what in (ARRIVED, OWN, CLOCK_EVENT) or what.startswith(EXTERNAL)
+    return what in (ARRIVED, OWN) or what.startswith(EXTERNAL)
 
 
 def read(situation: dict[str, Any]) -> dict[str, Any]:
@@ -89,15 +87,20 @@ def came(situation: dict[str, Any]) -> list[dict[str, Any]]:
     return [one for one in read(situation)["items"] if arrives(one["what"])]
 
 
+def causes(situation: dict[str, Any]) -> list[dict[str, Any]]:
+    """What had the tick walked: the items that came, or if nothing did the clock event, which has no value."""
+    return came(situation) or [next((one for one in situation["items"] if one["what"] == CLOCK_EVENT), item(CLOCK_EVENT, None))]
+
+
 def alone(situation: dict[str, Any], came: dict[str, Any]) -> dict[str, Any]:
     """The situation as if nothing but this had come."""
     return {"items": [came, *(one for one in situation["items"] if not arrives(one["what"]))]}
 
 
 def cause(situation: dict[str, Any]) -> dict[str, Any]:
-    """What came, in short: the item, or if there are several one for all of them, with the greatest value there is, and `each` of them."""
-    every = came(situation)
-    return every[0] if len(every) == 1 else item(together(one["what"] for one in every), max((one["value"] for one in every), default=0)) | {"each": every}
+    """What had the tick walked (`causes`), in short: the item, or if there are several one for all of them, with the greatest value there is, and `each` of them."""
+    every = causes(situation)
+    return every[0] if len(every) == 1 else item(together(one["what"] for one in every), max(one["value"] for one in every)) | {"each": every}
 
 
 def together(whats: Any) -> str:

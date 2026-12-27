@@ -450,7 +450,7 @@ class MessageTests(WorkspaceCase):
     def test_what_is_sent_to_another_agent_says_nothing_of_it(self):
         path = self.connect(self.folder())["workspace"]
         self.call(self.ada, CHAT, "send", participant=on_host("bo"), content={"text": "hi", "about": path})
-        self.assertTrue(until(lambda: self.names(self.bo, f"{CHAT}")))
+        self.assertTrue(until(lambda: "1" in self.names(self.bo, f"{CHAT}/harness:ada")))  # the conversation is there from the start
         self.assertEqual(self.content(self.bo, f"{CHAT}/harness:ada/1")["content"], {"blocks": [{"type": "text", "text": "hi"}]})
         self.assertEqual(self.content(self.ada, f"{CHAT}/harness:bo/1")["content"]["about"], path)
 

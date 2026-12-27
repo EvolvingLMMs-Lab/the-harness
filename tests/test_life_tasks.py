@@ -80,7 +80,8 @@ class TasksTests(ExchangeCase):
         delivered = self.last()
         self.settled(self.ada)
         still, last = self.disk(self.ada), self.ada._last_execution()
-        with mock.patch.object(self.ada, "clock", lambda: now + 4 * defaults.DAY), \
+        # Meanwhile the loop is not to look at the clock, as it does each second: what others wait for by then would be done.
+        with self.ada._world_lock, mock.patch.object(self.ada, "clock", lambda: now + 4 * defaults.DAY), \
                 mock.patch.object(self.ada.world, "_clock", lambda: now + 4 * defaults.DAY):
             self.assertEqual((self.of(asked["gift"])["state"], self.of(delivered)["delivers"]), ("completed", asked["gift"]))
             self.assertEqual((self.of(asked["claimed"])["state"], self.of(asked["claimed"])["claimed_by"]), ("open", None))

@@ -22,7 +22,7 @@ from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT, KEPT
 from harness_agent.app.tasks import TASKS
 from harness_agent.app.terminal import TERMINAL
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, signals
+from harness_agent.world import EXTERNAL_EVENT, SIGNAL, signals
 from test_world_agent_context import programs_in, records_in
 from test_world_agent_growth import LAST, NOTHING, GrowthCase, grown_earlier
 from test_world_agent_tick import ADA, CAUSED, FIRST, PROBE, happens, judged, leaf
@@ -143,19 +143,18 @@ class PassingTests(SignalCase):
 
     def test_what_the_agent_sent_does_not_take_what_a_participant_sends(self):
         self.stand_in.answer = one_after_another(call(CHATTING, "send", participant=ADA, content={"text": "good morning"}))
-        self.clock_comes()
+        self.sends_by_itself()
         self.assertNotIn({"what": ARRIVED, "in": f"{CHATTING}/test:ada"}, [self.items(path)[0] for path in self.children()])
         for number in (2, 3):
             [given], tick = self.woken(self.comes_from_ada)
             self.assertEqual((caused(given), self.came(tick)), ([f"{CHATTING}/test:ada/{number}"],) * 2)
 
-    def clock_comes(self):
+    def sends_by_itself(self):
         """The model sends a message, and then does nothing for what that brings."""
         sends, answer = self.stand_in.answer, lambda _given, _stopped: Reply()
-        self.stand_in.answer = lambda given, stopped: (sends if "clock event" in cause_in(given) else answer)(given, stopped)
-        self.world_clock.now += initial.CLOCK_INTERVAL
-        self.w.event_occurred(CLOCK_EVENT)
-        self.settled()
+        self.stand_in.answer = lambda given, stopped: (sends if "probe/time" in cause_in(given) else answer)(given, stopped)
+        self.world_clock.now += 3600
+        self.happened("time")
         self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
 
     def comes_from_ada(self):
@@ -288,7 +287,7 @@ class ShareTests(SignalCase):
         self.assertEqual([self.triggered(tick) for tick in ticks], [[both], [LAST]])
         self.assertEqual((caused(given), len(self.came(ticks[0])), self.came(ticks[1])), ([WORKING], 3, [WORKING]))
 
-    def test_an_event_is_not_lost_when_the_agent_moves_for_a_signal_that_comes_first(self):
+    def test_nothing_that_came_is_lost_when_the_agent_moves_for_a_signal_that_comes_first(self):
         move = {"kind": "call", "path": "/Agent", "program": "move", "arguments": {"step": ".."}}
         self.add({"kind": "leaf", "condition": judged(ARRIVED, PROBING), "action": move})
         self.add({"kind": "leaf", "condition": judged(ARRIVED, CHATTING), "action": NOTHING})
@@ -300,8 +299,10 @@ class ShareTests(SignalCase):
         self.assertIn('"more": "all of it"', cause_in(late))
         first = self.ticks(before)[0]
         ticks = {tick.number: tick for tick in self.ticks(before)}
-        self.assertEqual((self.came(first), self.came(ticks[first.result["rest"]])), ([PROBING], ["external event probe/late"]))  # and not the signal that was left
-        self.assertNotIn("rest", ticks[first.result["rest"]].result)
+        second = ticks[first.result["rest"]]
+        third = ticks[second.result["rest"]]
+        self.assertEqual([self.came(tick) for tick in (first, second, third)], [[PROBING], [CHATTING], ["external event probe/late"]])
+        self.assertNotIn("rest", third.result)
 
     def test_while_a_program_goes_on_what_it_is_for_is_handled(self):
         self.add(leaf("long", 1, judged(ARRIVED, CHATTING)))
@@ -919,7 +920,7 @@ class ParallelTests(unittest.TestCase):
             children = tuple(Node(str(place), "leaf", [CAUSED[0]], NOTHING, ()) for place in range(len(results)))
             walked = []
             node = Node("whole", "Parallel", [], None, children, "one")
-            result = walk(node, {"items": [situation.item(CLOCK_EVENT, 1)]}, lambda one, _inside: (walked.append(one.path), results[int(one.path)])[1])
+            result = walk(node, {"items": [situation.item(ARRIVED, 1, "/a")]}, lambda one, _inside: (walked.append(one.path), results[int(one.path)])[1])
             self.assertEqual((result, len(walked)), (expected, len(results)))
 
     def test_what_names_several_is_no_judgment_of_whatever_came(self):

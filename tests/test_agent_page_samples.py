@@ -23,6 +23,7 @@ from harness_agent.runtime.own_tools import OwnTools
 from harness_agent.world import Model
 from test_life_chat import PERSON_THERE
 from test_world_agent_wake import cause_in
+from test_world_objects import nothing_there_at_first
 from world_entries import asked
 
 SAMPLES = Path(__file__).with_name("agent_page_samples.json")
@@ -40,6 +41,12 @@ def shape(value):
 
 
 class SampleTests(AgentCase):
+    def setUp(self):
+        at_first = nothing_there_at_first()  # what is there arrives when the Agent goes there
+        at_first.start()
+        self.addCleanup(at_first.stop)
+        super().setUp()
+
     def kept(self, name, **given):
         """What was given in a situation is as it is kept, but for the numbers, the times and how much there is of it."""
         given = json.loads(json.dumps(given).replace(json.dumps(str(self.root))[1:-1], "/work"))
@@ -97,7 +104,7 @@ class SampleTests(AgentCase):
         self.settled(self.ada)
         gone = next(one["node"] for one in self.ask("behavior_tree")["nodes"] if (judged(one) or {}).get("what") == "external event chat/message").rpartition("/1/1")[0]
         several = {"any": [{"what": "external event chat/message", "in": f"{CHAT}/harness:@user"}, {"what": "signal that arrived", "object": CHAT},
-                           {"what": "signal that arrived", "object": "/App/calendar"}, {"what": "clock event"}]}
+                           {"what": "signal that arrived", "object": "/App/calendar"}, {"what": "external event probe/a"}]}
         self.when(message=[
             asked(TREE, "add", kind="leaf", condition=[{"item": several, "direction": "not below", "threshold": 40}, {"item": {"what": "time of day"}, "direction": "not below", "threshold": 22.5}],
                   action={"kind": "nothing"}, position=0),

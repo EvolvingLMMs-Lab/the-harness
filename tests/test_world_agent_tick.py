@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import sys
 import threading
 import unittest
@@ -168,6 +169,14 @@ class AgentCase(AppCase):
 
     def ticks(self, after=0):
         return list(self.w.executions(after, object=self.agent, program="tick"))
+
+    def clock_wakes(self):
+        """An hour passes in which nothing comes, and then a node that is there for whatever the clock shows wakes the model. It is gone after that."""
+        node = self.add({"kind": "leaf", "condition": judged("remaining quota"), "action": self.content(FIRST + "/1")["action"]})
+        self.world_clock.now += 3600
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+        self.do("/Agent/behavior_tree", "remove", node=node)
 
     def log(self):
         return self.content("/App/probe")["log"]
@@ -386,16 +395,20 @@ class EventTests(AgentCase):
         before = self.last()
         self.happen("a")
         [external] = self.ticks(before)
+        self.settled()
+        always = self.add(leaf("ok", 1, judged("remaining quota")))
         before = self.last()
         self.world_clock.now += initial.CLOCK_INTERVAL
         self.w.event_occurred(CLOCK_EVENT)
         [clock] = self.ticks(before)
         self.assertEqual(self.w.earliest_awaited_time(), self.world_clock.now + initial.CLOCK_INTERVAL)
+        self.do("/Agent/behavior_tree", "remove", node=always)
         before = self.last()
         self.do("/App/probe", "make", name="new")
         [signal] = self.ticks(before)
-        self.assertEqual([one.result["situation"]["items"][0]["what"] for one in (external, clock, signal)],
-                         ["external event probe/a", "clock event", "signal that arrived"])
+        self.assertEqual([[one["what"] for one in situation.came(tick.result["situation"])] for tick in (external, clock, signal)],
+                         [["external event probe/a"], [], ["signal that arrived"]])
+        self.assertEqual(self.log(), [1])
 
     def test_a_situation_of_an_earlier_version_is_read_as_if_only_what_was_said_to_have_caused_it_had_come(self):
         signal = lambda value, object: situation.item(situation.ARRIVED, value, object)
@@ -419,7 +432,7 @@ class EventTests(AgentCase):
         self.happen("a")
         self.settled()
         still, last = self.disk(), self.last()
-        self.world_clock.now += initial.CLOCK_INTERVAL - 1
+        self.world_clock.now += initial.CLOCK_INTERVAL / 2
         self.w.begin()
         self.w.signals(None), self.w.earliest_awaited_time(), self.model.remaining()
         self.assertEqual((self.disk(), self.last(), self.go.wakes), (still, last, []))
@@ -430,48 +443,46 @@ class EventTests(AgentCase):
         return [wait for wait in self.content("/Agent")["waits"] if wait["event"] == CLOCK_EVENT]
 
     def waits_each(self, time):
-        """The one wait of the Agent for the clock: for this time, and then for one after another."""
+        """The one wait of the Agent for the clock: for this time, and for one after another from then on."""
         return [{"event": CLOCK_EVENT, "program": "tick", "together": True, "time": time, "every": initial.CLOCK_INTERVAL}]
 
     def clock(self, later=0, fails=False):
-        """The clock is looked at so much later. Gives the ticks that were caused, as their cause and whether they failed."""
+        """The clock is looked at so much later. Gives how often the Agent looked for something to do, and the ticks that are recorded, as their cause and whether they failed."""
         self.world_clock.now += later
         before = self.last()
-        if fails:  # in the last thing that `tick` does
-            with mock.patch.object(situation, "of_event", side_effect=ValueError("it fails")), self.assertLogs("harness_agent.world", "WARNING"):
-                self.w.event_occurred(CLOCK_EVENT)
-        else:
+        looks = mock.patch.object(initial, "_has_something_to_do", side_effect=ValueError("it fails") if fails else initial._has_something_to_do)
+        with looks as looked, self.assertLogs("harness_agent.world", "WARNING") if fails else contextlib.nullcontext():
             self.w.event_occurred(CLOCK_EVENT)
             self.settled()
-        return [(one.cause, one.failure is not None) for one in self.ticks(before)]
+        return looked.call_count, [(one.cause, one.failure is not None) for one in self.ticks(before)]
 
     def test_after_a_tick_that_failed_the_agent_still_waits_for_the_clock(self):
         clock, each = Event(CLOCK_EVENT), initial.CLOCK_INTERVAL
         self.settled()
-        self.assertEqual(self.clock(each, fails=True), [(clock, True)])
-        failed = self.ticks()[-1]
-        self.assertEqual([(change.how, change.path) for change in failed.changed], [("changed", "/Agent")])
-        self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+        waits = self.clock_waits()
+        self.assertEqual(waits, self.waits_each(waits[0]["time"]))
+        self.assertEqual(self.clock(each, fails=True), (2, [(clock, True)]))  # reading alone, and then as any execution
+        self.assertEqual(self.ticks()[-1].changed, [])
         still = self.disk()
-        self.assertEqual((self.clock(), self.disk()), ([], still))  # the time that was reached does not come again
-        self.assertEqual(self.clock(each), [(clock, False)])  # no message, no change: only time has passed
-        self.assertEqual(self.clock(5 * each), [(clock, False)])  # once, however long nobody looked at the clock
-        self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+        self.assertEqual(self.clock(), (0, []))  # the time that was reached does not come again
+        self.assertEqual(self.clock(each), (1, []))  # no message, no change: only time has passed
+        self.assertEqual(self.clock(5 * each), (1, []))  # once, however long nobody looked at the clock
+        self.assertEqual((self.clock_waits(), self.w.earliest_awaited_time(), self.disk()), (waits, self.world_clock.now + each, still))
 
     def test_however_often_it_fails_it_is_executed_at_each_interval(self):
         clock, each = Event(CLOCK_EVENT), initial.CLOCK_INTERVAL
         for _ in range(4):
-            self.assertEqual(self.clock(each, fails=True), [(clock, True)])
+            self.assertEqual(self.clock(each, fails=True)[1], [(clock, True)])
         self.open()
         self.w.begin()
-        self.assertEqual(self.clock(), [])
-        self.assertEqual([self.clock(each) for _ in range(3)], [[(clock, False)]] * 3)
+        self.assertEqual(self.clock(), (0, []))
+        self.assertEqual([self.clock(each) for _ in range(3)], [(1, [])] * 3)
 
-    def of_version_4(self, *waits):
-        """The world is one of version 4, in which the Agent waits so for the clock."""
+    def of_version(self, version, *waits):
+        """The world is one of an earlier version, in which the Agent waits so for the clock."""
         self.settled()
         with self.w._changing():
-            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: 4})
+            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: version})
             self.w._set_waits(self.agent, [*(wait for wait in self.content("/Agent")["waits"] if wait["event"] != CLOCK_EVENT), *waits])
         self.open()
         self.w.begin()
@@ -480,18 +491,19 @@ class EventTests(AgentCase):
     def test_the_agent_of_an_earlier_version_waits_for_the_clock_again(self):
         each = initial.CLOCK_INTERVAL
         once = lambda: {"event": CLOCK_EVENT, "program": "tick", "together": True, "time": self.world_clock.now + 100}
-        for name, waits, event, after in (("still waits", [once()], lambda: self.happen("a"), 100), ("waits no more", [], lambda: self.happen("a"), each),
-                                          ("the clock comes first", [once()], lambda: self.clock(100), each)):
+        hourly = lambda: once() | {"every": 3600.0}
+        for name, version, waits, event in (("still waits", 4, [once()], lambda: self.happen("a")), ("waits no more", 4, [], lambda: self.happen("a")),
+                                            ("the clock comes first", 4, [once()], lambda: self.clock(100)), ("waits at another interval", 5, [hourly()], lambda: self.happen("a")),
+                                            ("the time of that comes first", 5, [hourly()], lambda: self.clock(100))):
             with self.subTest(name):
-                self.of_version_4(*waits)
+                self.of_version(version, *waits)
                 event()
                 self.settled()
-                self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + after))
-                self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
-                self.assertEqual(self.clock(after), [(Event(CLOCK_EVENT), False)])
                 self.assertEqual(self.clock_waits(), self.waits_each(self.world_clock.now + each))
+                self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
+                self.assertEqual(self.clock(each), (1, []))
         with self.subTest("the clock comes first, and that fails"):
-            self.of_version_4(once())
+            self.of_version(4, once())
             self.clock(100, fails=True)
             self.assertEqual(self.clock_waits(), [])
             self.happen("a")
@@ -578,7 +590,7 @@ class AddTests(AgentCase):
             leaf("ok", 1, judged("signal received", 7)),
             leaf("ok", 1) | {"under": "/App"}, leaf("ok", 1) | {"under": FIRST + "/1"}, leaf("ok", 1) | {"position": 9},
             leaf("ok", 1) | {"position": 2}, leaf("ok", 1, happens("a")) | {"action": wake, "position": 2},  # after the node that handles what no other does
-            leaf("ok", 1, judged("signal that arrived", "/App") + [CAUSED[0] | {"item": {"what": "clock event", "cause": 1}}]),
+            leaf("ok", 1, judged("signal that arrived", "/App") + [CAUSED[0] | {"item": {"what": "clock", "cause": 1}}]),
             leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal that arrived", "object": "/App", "in": "/App"}}]),
             leaf("ok", 1, [CAUSED[0] | {"item": {"what": "signal received", "in": "/App"}}])]
         still = self.disk()

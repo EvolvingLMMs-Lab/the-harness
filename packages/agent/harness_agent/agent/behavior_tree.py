@@ -39,9 +39,9 @@ REWRITES = "rewrites"  # how often the tree was rewritten
 BY_PERMISSION = ("add", "change", "remove")
 
 _NODE = {
-    "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever caused the '
-                 'tick, or {"what", "object"} with what "signal received", "signal that arrived", "done in a wake that goes on", "external event <component>/<kind>", '
-                 '"strongest signal received", "clock event", "clock", "time of day" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
+    "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever came, '
+                 'or {"what", "object"} with what "signal received", "signal that arrived", "done in a wake that goes on", "external event <component>/<kind>", '
+                 '"strongest signal received", "clock", "time of day" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
                  'the path of the object that contains it, or {"any": [...]} for any of several of these; the direction is "not below" or "not '
                  'above"; the threshold is a number, from 0 to 100 but for the clock and for the time of day, which is the hours since midnight, from 0 to 24',
     "action": 'of a leaf: {"kind": "call", "path", "program", "arguments"}, {"kind": "wake", "before": [{"path", "program", "arguments"}, '

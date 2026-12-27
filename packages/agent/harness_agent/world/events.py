@@ -3,8 +3,8 @@
 After the startup of a world's initial objects a program is executed for one of two reasons: a program that
 is being executed calls it, or an event it waits for occurs. What an object waits for is a part of its
 content, the field `waits`: a list of `{"event": kind, "program": name}`, for a clock event with `"time"`. If it also has `"every"`, a
-number of seconds, it is for one time after another: when the time is reached, the world has the wait be for so long after the time
-that the clock shows, whatever becomes of the execution. Without it the wait is over then. For a signal
+number of seconds, it is for that time and all that follow it at this interval: the wait stays as it is, whatever becomes of an execution, and
+the world keeps up to which time it has looked for it (`next_time`). Times that went by while nobody looked are one event. Without it the wait is over then. For a signal
 it can have `"object"`, the id of the only object whose signal is waited for, `"without"`, the id of an object whose signal and
 those of all it contains are not waited for, and `"strength"`, the least that it has to be received with; that number belongs
 to the wait and not to the signal. A wait with `"together": true` has the program executed once for all that one change of the
@@ -71,6 +71,14 @@ def waiting_for(event: Any, program: Any, time: Any = None, object: str | None =
             raise Refused(f"an interval is more than 0 seconds, not {every!r}")
         return wait | {"time": time, "every": every}
     return wait
+
+
+def next_time(wait: dict[str, Any], reached: float | None) -> float:
+    """The next time that a wait for the clock is for, when all up to the one that is `reached` are past; None if none is."""
+    if reached is None or reached < wait["time"]:
+        return wait["time"]
+    following = wait["time"] + (math.floor((reached - wait["time"]) / wait["every"]) + 1) * wait["every"]
+    return following if following > reached else math.nextafter(reached, math.inf)  # the interval is less than what the numbers can tell apart
 
 
 @dataclass(frozen=True)

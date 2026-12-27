@@ -33,13 +33,19 @@ def _read(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
 # What there is besides what came. `me` is the Agent, while it executes a program or as an execution of it that goes on.
 
 
-def quantities(me: Any, asked: list[str], received: dict[str, float]) -> list[dict[str, Any]]:
+def quantities(me: Any, asked: list[str], received: dict[str, float], elsewhere: bool = False) -> list[dict[str, Any]]:
     """The clock, the time of day, the remaining quota, the strongest signal at the current location that is not of the Agent itself or of what it contains, the signals that are
-    `asked` for by the paths of their objects, those of them that are received there, and those that were `received` there when they were measured."""
+    `asked` for by the paths of their objects, those of them that are received there, and those that were `received` there when they were measured.
+
+    With `elsewhere` the Agent was at another location when these arrived. Then all signals are as they were received there, and there are no others: what is received here is not
+    what was there."""
     clock = me.time()
     items = [situation.item(situation.CLOCK, clock), situation.item(situation.TIME_OF_DAY, situation.time_of_day(clock))]
     if (quota := me.quota()) is not None:
         items.append(situation.item(situation.QUOTA, quota["left"]))
+    if elsewhere:
+        strongest = max(received, key=received.__getitem__)
+        return [*items, situation.item(situation.STRONGEST, received[strongest], strongest), *(situation.item(situation.RECEIVED, strength, path) for path, strength in received.items())]
     here, own, offset = me.location(), me.path(), 0
     while page := me.signals(limit=LISTED, offset=offset):
         if one := next((one for one in page if not f"{one['object']['path']}/".startswith(f"{own}/")), None):

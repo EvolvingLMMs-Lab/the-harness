@@ -47,7 +47,8 @@ effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
 takes effect together with what it causes by calls, or not at all, whatever becomes of the others. One that fails has a record too, with the
-reason; only that an object waited for a time is over also then, and this is what the execution that failed has changed. Of a call that fails nothing takes effect,
+reason; only that an object waited for a time is over also then, and this is what the execution that failed has changed. One for a time that comes again at an interval
+has none if it had nothing to change (`World._has_nothing_to_change`). Of a call that fails nothing takes effect,
 and the program that made it can go on; on the disk there is all of such a change or nothing. An execution can also go on after that, in
 further changes that each take effect by themselves, until it is ended (`programs`).
 
@@ -78,7 +79,7 @@ from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, w
 from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
-from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time, next_time
 from harness_agent.world.kept import KeptFields, steps
 from harness_agent.world.model import Model
 from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
@@ -196,9 +197,12 @@ class World:
         # By the number of an execution that goes on and waits for the end of what it calls: what is said of that, `(number, ended, result)`.
         self._awaited: dict[int, queue.SimpleQueue[tuple[int, bool, Any]]] = {}
         self._changes: Changes | None = None  # of the change under way
+        self._starting: WorldObject | None = None  # the object whose startup that is
         self._arriving, self._arriving_lock = False, threading.RLock()
         # By the id of an object that others created: its strength and when it appeared, computed and not yet kept in the world's own storage.
         self._computed: dict[str, tuple[float, float | None]] = {}
+        # Of each wait for the clock with an interval, by the id of the object: up to which time the world has looked. It is kept with the next execution for it that is recorded.
+        self._reached: dict[tuple[str, str], float] = {}
         self._held: set[int] = set()  # the numbers of arrivals that are given to a program with an external event (`_Held`)
         self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
         folder.mkdir(parents=True, exist_ok=True)
@@ -253,6 +257,7 @@ class World:
             def take(id: str = id) -> None:
                 if not self._own.take_startup(id):
                     raise _NotAwaited
+                self._starting = self._named(id)
 
             self._awaken(Startup(), [(self._named(id), program, take)], {})
         self._see_others()
@@ -268,6 +273,10 @@ class World:
         time = self._clock()
         check_time(time)
         return time
+
+    def changes(self) -> int:
+        """How many changes there were in the world until now."""
+        return self._own.changes()
 
     def event_occurred(self, event: str, value: Any = None) -> Occurred:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
@@ -291,8 +300,9 @@ class World:
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
         did, and one that fails is logged, has a record with the failure, changes nothing and keeps no other from being executed. One whose object
         was removed or has cancelled the wait before its turn is left out. What begins to wait meanwhile waits for
-        the next event. A wait for a clock event is over with the execution, or with `every` is for the next time, whether or not that failed: the record of the
-        execution says that it changed the object.
+        the next event. A wait for a clock event is over with the execution, whether or not that failed: the record of the
+        execution says that it changed the object. With `every` it stays as it is, and is for the next time. For such a wait a program is executed as one that only reads first; if it
+        comes to its end, nothing is written and there is no record (`_has_nothing_to_change`).
 
         A program that waits `together` for the external event and for signals is executed once for the event and for the signals that
         arrive by the change with which it entered. A clock event is no change of the world, so nothing arrives with it: what the
@@ -317,7 +327,7 @@ class World:
         self._see_others()
         with self._own.reading():
             awaited = [(obj, wait) for obj, wait in self._waiting()
-                       if wait["event"] == event and (event != CLOCK_EVENT or wait["time"] <= value)]
+                       if wait["event"] == event and (event != CLOCK_EVENT or self._next_time(obj, wait) <= value)]
         executed: list[Execution] = []
         given = [arguments]
         held = _Held({(obj.id, wait["program"]) for obj, wait in awaited if wait.get("together")} if entrance is not None else set())
@@ -332,12 +342,37 @@ class World:
                          if not isinstance(first.cause, Call) and first.result is not None]
             for arguments in given:
                 for obj, wait in awaited:
+                    if "every" in wait:
+                        self._reached[obj.id, written(wait)] = value
+                        if self._has_nothing_to_change(obj, wait, arguments):
+                            continue
                     executed += self._awaken_for(event, obj, wait, arguments, held)
         finally:
             self._held.difference_update([number for number, *_ in held.arrived])  # what is left arrives by itself
         executed += self._arrive()
         self._hand_over([execution.number for execution in executed if execution.ended is None])
         return Occurred(True, None, tuple(execution.number for execution in executed))
+
+    def _next_time(self, obj: WorldObject, wait: dict[str, Any]) -> float:
+        if "every" not in wait:
+            return wait["time"]
+        key = obj.id, written(wait)
+        if (reached := self._reached.get(key)) is None and (reached := self._own.reached(*key)) is not None:
+            self._reached[key] = reached
+        return next_time(wait, reached)
+
+    def _has_nothing_to_change(self, obj: WorldObject, wait: dict[str, Any], arguments: dict[str, Any]) -> bool:
+        """Whether the program that waits for the clock at an interval comes to its end when it is only to read, and nothing in it fails. Then all that it does is done, and nothing is written.
+        Else it is executed as for any event.
+
+        CHOICE, REPLACEABLE: that an execution which changes nothing leaves no record here. There can be one each second, for ever. The price is that nothing says later that there was one."""
+        tree = ExecutionTree(self, 0, reading=True)
+        try:
+            with self._own.reading():
+                tree.execute(Event(CLOCK_EVENT), obj, wait["program"], {"events": [arguments]} if wait.get("together") else arguments)
+        except (Stopped, WorldError):
+            return False
+        return not tree.refused and not any(one.failure is not None or one.failed_calls for one in tree.executions)
 
     def _awaken_for(self, event: str, obj: WorldObject, wait: dict[str, Any], arguments: dict[str, Any], held: _Held) -> list[Execution]:
         """Execute the program that waits for an event, and if it does so `together`, also for what is held for it."""
@@ -396,18 +431,18 @@ class World:
         return executed
 
     def _take(self, obj: WorldObject, wait: dict[str, Any], now: Any = None) -> bool:
-        """What an object waited for occurred. Says whether that changed the content of the object, as it does if a time was waited for: `now`, which the
-        clock showed, has reached it. Then the object waits for the time that is `every` seconds after it, or no longer."""
+        """What an object waited for occurred. Says whether that changed the content of the object, as it does if one time was waited for: it no longer is.
+        Of a wait for one time after another it is kept that all up to `now`, which the clock showed, are past."""
         try:
             waits = self._waits(obj)
         except NoSuchObject:
             raise _NotAwaited from None
         if wait not in waits:
             raise _NotAwaited
-        if wait["event"] == CLOCK_EVENT:
-            left = [other for other in waits if other != wait]
-            following = [wait | {"time": now + wait["every"]}] if "every" in wait else []
-            self._set_waits(obj, left + [one for one in following if one not in left])
+        if "every" in wait:
+            self._own.keep_reached(obj.id, written(wait), now)
+        elif wait["event"] == CLOCK_EVENT:
+            self._set_waits(obj, [other for other in waits if other != wait])
             return True
         return False
 
@@ -654,7 +689,7 @@ class World:
     def _changing(self, held: _Held | None = None) -> Iterator[None]:
         """One change of the world as a whole, over all its storage: committed at the end, or undone."""
         with self._own.transaction():
-            self._changes, computed = Changes(), dict(self._computed)
+            self._changes, self._starting, computed = Changes(), None, dict(self._computed)
             try:
                 self._begin_change()
                 yield
@@ -681,6 +716,10 @@ class World:
 
     def _keep_arrivals(self, held: _Held | None) -> None:
         """Keep what has arrived by the change under way until programs are executed for it."""
+        if self._starting is not None:
+            # CHOICE, REPLACEABLE: for an object that begins to wait by its startup all that is received there arrives once, as for one that does so in the change in which it is
+            # created (`arrivals`). It was created before all that this change does, so nothing arrives from it by that.
+            self._changes.created.setdefault(self._starting, 0)
         together: defaultdict[tuple[str, str], list[Arrival]] = defaultdict(list)
         for one in arrivals(self, self._changes):
             if one.wait.get("together"):
@@ -801,6 +840,9 @@ class World:
         waits = self._waits(obj)
         if wait not in waits:
             raise Refused(f"{self.path(obj)!r} does not wait for {wait!r}")
+        if "every" in wait:
+            self._reached.pop((obj.id, written(wait)), None)
+            self._own.forget_reached([obj.id], written(wait))
         self._set_waits(obj, [other for other in waits if other != wait])
 
     def _set_waits(self, obj: WorldObject, waits: list[dict[str, Any]]) -> None:
@@ -865,6 +907,7 @@ class World:
                 storage.forget({obj.key for obj in outside})
         ids = {obj.id for obj in gone}
         self._own.forget_signals(sorted(ids))
+        self._own.forget_reached(sorted(ids))
         for id in ids & self._computed.keys():
             del self._computed[id]
         self._changes.remove(gone)
@@ -1234,7 +1277,7 @@ class World:
         signals have arrived that still have to have programs executed."""
         with self._own.reading():
             left = [] if self._own.next_arrival() is None else [self.time()]
-            return min((*left, *(wait["time"] for _, wait in self._waiting() if wait["event"] == CLOCK_EVENT)), default=None)
+            return min((*left, *(self._next_time(obj, wait) for obj, wait in self._waiting() if wait["event"] == CLOCK_EVENT)), default=None)
 
     def given_by(self, path: str, program: str, arguments: Mapping[str, Any] | None = None) -> Any:
         """What a program of the object at a path gives, for the code outside that shows the world. Nothing is changed by it and nothing is

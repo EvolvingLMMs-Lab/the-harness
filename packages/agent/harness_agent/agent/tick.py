@@ -15,19 +15,23 @@ before has to succeed. What comes before it in a Selector is not counted.
 
 All conditions of a tick are judged by one situation, which is measured when it begins, and by the tree as it is then, with the thresholds as they were for the first tick
 for what came by the same change (`executions`). What the tick does to the thresholds is there for the next change, and what is done to the tree meanwhile for the
-next tick: CHOICE, REPLACEABLE, this one is walked to its end as it began. Only a node that is gone when the walk comes to it is not triggered, and counts as one that failed."""
+next tick: CHOICE, REPLACEABLE, this one is walked to its end as it began. Only a node that is gone when the walk comes to it is not triggered, and counts as one that failed.
+
+A tick for the clock is one in which nothing came. It is walked by the same rules, with what is there all the time. Whether any node would be triggered in it is found by reading alone (`begins`), and if
+none would nothing else is done (`initial`)."""
 
 from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from harness_agent.agent import nodes
 from harness_agent.agent.situation import RECEIVED, arrives, came
-from harness_agent.world import UnfinishedExecution, World, WorldObject
+from harness_agent.world import Call, UnfinishedExecution, World, WorldError, WorldObject
+from harness_agent.world.programs import shortened
 
 SUCCESS = "success"
 FAILURE = "failure"
@@ -226,6 +230,47 @@ def _walk_inside(node: Node, situation: dict[str, Any], trigger: Callable[[Node,
         if (result := walk(child, situation, trigger, returned)) != goes_on:
             return result
     return goes_on
+
+
+class _Begins(Exception):
+    """A leaf is triggered."""
+
+
+def begins(node: Node, situation: dict[str, Any], in_progress: Callable[[Node], bool]) -> bool:
+    """Whether the walk of a node comes to a leaf that is triggered, so that something is done. `in_progress` says of a leaf that it is not, since what it did before goes on.
+    Nothing is done, and nothing changes."""
+    def trigger(node: Node, inside: Callable[[], str] | None) -> str:
+        if inside is not None:
+            return inside()
+        if in_progress(node):
+            return RUNNING
+        raise _Begins
+
+    try:
+        walk(node, situation, trigger)
+    except _Begins:
+        return True
+    return False
+
+
+def in_progress(world: World, agent: WorldObject, node: Node, nothing_came: bool) -> bool:
+    """Whether what a leaf did when it was triggered before goes on, so that it is running and is not triggered.
+
+    CHOICE, REPLACEABLE: a leaf that wakes the model is only if nothing came. For what comes several wakes can go on at a time."""
+    if node.action["kind"] == nodes.WAKE_MODEL:
+        return nothing_came and any(one.object == agent and one.record.program == nodes.WAKE and one.value["node"] == node.path for one in world.unfinished())
+    return node.action["kind"] == nodes.CALL and not node.only_writes and call_goes_on(world, agent, node.action)
+
+
+def call_goes_on(world: World, agent: WorldObject, call: Mapping[str, Any]) -> bool:
+    """Whether an execution goes on that the same call of a node began."""
+    try:
+        called = world.resolve(call["path"], world.location(agent))
+    except WorldError:
+        return False
+    arguments = shortened(call["arguments"])
+    return any(one.object == called and (one.record.program, one.record.arguments) == (call["program"], arguments) and isinstance(one.record.cause, Call)
+               and (one.record.cause.object, one.record.cause.program) == (agent, nodes.TICK) for one in world.unfinished())
 
 
 def handler(tree: Tree, situation: dict[str, Any]) -> str | None:

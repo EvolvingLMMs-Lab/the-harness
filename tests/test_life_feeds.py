@@ -168,7 +168,7 @@ class SourceTests(FeedsCase):
         life = self.life()
         self.subscribe(life, NEWS)
         self.quiet(life)
-        self.assertEqual((life.feeds.next_due(), life._next_due()), ([START + 900], START + 900))
+        self.assertEqual(life.feeds.next_due(), [START + 900])
         self.web.at[NEWS] = ["c", "b", "a"]
         self.later(life)
         self.assertEqual([(item["id"], item["time"]) for item in self.content(life, PATH)["items"]], [("a", START), ("b", self.now), ("c", self.now)])
@@ -205,11 +205,8 @@ class SourceTests(FeedsCase):
         life = self.life()
         self.subscribe(life, NEWS)
         self.quiet(life)
-        due = []
-        real = life._next_due
-        life._next_due = lambda: due.append(real()) or due[-1]
         self.subscribe(life, NEWS, interval_seconds=60)
-        self.assertTrue(until(lambda: due and due[-1] == START + 60), due)
+        self.assertTrue(until(lambda: life.feeds.next_due() == [START + 60]), life.feeds.next_due())
 
     def test_the_world_is_not_held_meanwhile(self):
         life = self.life()

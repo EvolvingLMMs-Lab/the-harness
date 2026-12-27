@@ -289,32 +289,56 @@ class ClockTests(EventCase):
             self.assertEqual((self.w.content(a)["n"], self.w.earliest_awaited_time()), (now, now))
 
     def test_a_wait_with_an_interval_is_for_one_time_after_another(self):
-        """The next one is for so long after the time that the clock showed, whether or not the program failed."""
+        """The wait stays as it is, whether or not the program failed, and says when each of them is. Several that are past are one."""
         bad = source("me.change(me.content() | {'x': 1})\nif a['value'] < 40: 1 / 0")
-        waits = lambda time: [{"event": CLOCK_EVENT, "program": "bad", "time": time, "every": 10}]
+        waits = [{"event": CLOCK_EVENT, "program": "bad", "time": 5, "every": 10}]
         [a] = self.begun(a=starting("me.wait('clock event', 'bad', 5, every=10)", bad=bad,
                                     cancel=source("me.cancel_wait('clock event', 'bad', a['time'], every=a.get('every'))")))
-        self.assertEqual(self.w.content(a)["waits"], waits(5))
-        for now, failed in ((5, True), (18, True), (28, True), (99, False), (109, False)):
+        self.assertEqual(self.w.earliest_awaited_time(), 5)
+        for now, failed, following in ((5, True, 15), (18, True, 25), (28, True, 35), (99, False, 105), (109, False, 115)):
             count = len(self.records())
             with (self.assertLogs if failed else self.assertNoLogs)("harness_agent.world", "WARNING"):
                 self.w.event_occurred(CLOCK_EVENT, now)
             [record] = self.records()[count:]
             self.assertEqual((record.cause, record.failure is not None, record.arguments["value"]), (Event(CLOCK_EVENT), failed, now))
-            self.assertEqual({(change.how, change.path) for change in record.changed}, {("changed", "/a")})
-            self.assertEqual((self.w.content(a)["waits"], "x" in self.w.content(a)), (waits(now + 10), not failed))
+            self.assertEqual([(change.how, change.path) for change in record.changed], [("changed", "/a")] if now == 99 else [])  # after that it is so already
+            self.assertEqual((self.w.content(a)["waits"], "x" in self.w.content(a), self.w.earliest_awaited_time()), (waits, not failed, following))
             still = self.disk()
             self.w.event_occurred(CLOCK_EVENT, now)
             self.assertEqual(self.disk(), still)
             self.reopen()
-        self.refused(WorldError, a, "cancel", {"time": 119}, "does not wait")
-        execute(self.w, a, "cancel", {"time": 119, "every": 10})
+            self.assertEqual(self.w.earliest_awaited_time(), following)
+        self.refused(WorldError, a, "cancel", {"time": 5}, "does not wait")
+        execute(self.w, a, "cancel", {"time": 5, "every": 10})
         self.assertIsNone(self.w.earliest_awaited_time())
 
-    def test_two_waits_that_come_to_the_same_are_one(self):
+    def test_an_execution_at_an_interval_that_changes_nothing_writes_nothing(self):
+        looks = source("if me.content().get('n') == a['value']: me.change(me.content() | {'found': a['value']})")
+        [a] = self.begun(a=starting("me.wait('clock event', 'look', 10, every=10)", look=looks, put=PUT))
+        still = self.disk()
+        for now, following in ((10, 20), (20, 30), (57, 60)):
+            occurred = self.w.event_occurred(CLOCK_EVENT, now)
+            self.assertEqual((occurred.executions, self.w.earliest_awaited_time(), self.disk()), ((), following, still))
+        execute(self.w, a, "put", {"field": "n", "value": 60})
+        self.w.event_occurred(CLOCK_EVENT, 60)
+        self.assertEqual((self.w.content(a)["found"], self.records()[-1].program), (60, "look"))
+
+    def test_one_that_goes_on_after_a_call_that_failed_is_executed_as_any_other(self):
+        tries = source("try:\n    me.call('/b', a_program, {'field': 'x', 'value': 1})\nexcept Exception:\n    pass".replace("a_program", "me.content()['asks']"))
+        for asks, x in (("put", 1), ("nothing", None)):
+            with self.subTest(asks):
+                self.w = self.world(asks)
+                a, b = self.begun(a=starting("me.wait('clock event', 'try', 1, every=1)", **{"try": tries}) | {"asks": asks}, b=having(put=PUT))
+                count = len(self.records())
+                self.w.event_occurred(CLOCK_EVENT, 1)
+                self.assertEqual((self.w.content(b).get("x"), len(self.records()) > count), (x, True))
+
+    def test_two_waits_that_come_to_the_same_time_are_two(self):
         [a] = self.begun(a=starting("me.wait('clock event', 'note', 1, every=10)\nme.wait('clock event', 'note', 2, every=10)", note=NOTE))
         self.w.event_occurred(CLOCK_EVENT, 3)
-        self.assertEqual((self.seen(a), self.w.content(a)["waits"]), ([3, 3], [{"event": CLOCK_EVENT, "program": "note", "time": 13, "every": 10}]))
+        self.assertEqual((self.seen(a), self.w.content(a)["waits"]), ([3, 3], [{"event": CLOCK_EVENT, "program": "note", "time": time, "every": 10} for time in (1, 2)]))
+        self.w.event_occurred(CLOCK_EVENT, 11)
+        self.assertEqual((self.seen(a), self.w.earliest_awaited_time()), ([3, 3, 11], 12))
 
     def test_only_a_clock_event_has_an_interval_and_it_is_more_than_0(self):
         [a] = self.begun(a=having(note=NOTE, wait=source("me.wait(a['event'], 'note', a.get('time'), every=a['every'])")))

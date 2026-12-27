@@ -191,7 +191,7 @@ class OperationTests(unittest.TestCase):
         self.assertTrue(thresholds.holds(thresholds.initial(WHATEVER, NOT_BELOW, 0.999), WHATEVER, NOT_BELOW, LEAST_RECEIVED))
 
     def test_it_follows_the_least_strength_there_is_and_that_of_the_clock_does_not(self):
-        clock = lambda: [growth.until(1e9, draw) for draw in (0.0, 0.5, 0.999)]
+        clock = lambda: [growth._of_time(thresholds.NOT_ABOVE, 1e9, 1800.0, draw) for draw in (0.0, 0.5, 0.999)]
         before = clock()
         with mock.patch.object(signals, "LEAST_RECEIVED", 0.01):
             self.assertAlmostEqual(thresholds.initial(WHATEVER, NOT_BELOW, 0.5), 0.005)
@@ -269,7 +269,7 @@ class TriggerTests(ThresholdCase):
     def test_each_node_changes_whichever_it_is(self):
         self.happened("a", "/App/chat")
         self.happened("b")
-        self.clock()
+        self.said()
         self.add({"kind": "Selector", "condition": judged("external event probe/c", threshold=40), "children": [leaf("ok", 1, judged("remaining quota", threshold=60, direction="not above"))]})
         self.add(leaf("ok", 2, judged("clock", threshold=2e6)))
         left = []
@@ -381,7 +381,7 @@ class TriggerTests(ThresholdCase):
         self.settled()
         self.assertEqual(sorted(wake.due for wake in self.ended), [False] * 19 + [True])
         self.pass_days(30)
-        self.assertEqual(self.clock(), [LAST])
+        self.assertEqual(self.happened("b"), [LAST])
         self.assertIn(LAST, self.said())
         with mock.patch.object(signals, "received", lambda whole, distance: {0: whole, 1: LEAST_RECEIVED}.get(distance, 0)):
             self.assertEqual(self.signal_of("/App/terminal"), [LAST])
