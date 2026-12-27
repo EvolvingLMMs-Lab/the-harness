@@ -20,12 +20,13 @@ class StandIn:
     nothing else. `asked` has every context it was given."""
 
     def __init__(self, life):
-        self.model, self.asked = life.world_model, []
+        self.life, self.asked = life, []
         self.answer = lambda context, call, stopped: Reply()
 
     def __call__(self, context, *, on_begin, call):
         stopped = threading.Event()
-        execution = self.model.begin(None, on_stop=stopped.set)
+        model = self.life.world_model
+        execution = model.begin(None, on_stop=stopped.set)
         if execution is None:
             raise SpendingLimit()
         on_begin(execution)
@@ -33,7 +34,7 @@ class StandIn:
         try:
             return self.answer(context, call, stopped)
         finally:
-            self.model.report(execution, {"cost_usd": 0.01}, finished=True)
+            model.report(execution, {"cost_usd": 0.01}, finished=True)
 
     def texts(self, records=True):
         """What the nodes wrote for each wake whose first context this was, as one text; or without the records, which have what was there earlier."""

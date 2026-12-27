@@ -2,7 +2,7 @@
 
 A participant connects a folder or a machine, whoever it is: `connect` has it occur in the world, and the Terminal creates the workspace. Before
 that enters it is checked here (`checked`): that the folder is there, and that no agent has it, or a part of it, as its work directory, for the
-files of that one are objects of a world. So it is for a machine that is this computer. `connected_folders` is for the same check the other way round.
+files there are objects of its world. So it is for a machine that is this computer. `connected_folders` is for the same check the other way round.
 
 The instructions of a place are read here, by the rules of `harness.instructions`, and the workspace writes down what they say. They are read when
 the place is connected, and again before a message about the workspace enters (`look`).
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from harness.sdk import Problem, Settings, data, instructions, ssh
 from harness_agent.app import APP, ObjectStore, exchanged, natives
 from harness_agent.app.terminal import (CONNECT, CONNECTED, DISCONNECT, FAILED, HELD, INSTRUCTIONS, KEPT, KNOWN, NAME, STARTED, workspace_name)
-from harness_agent.memory.state import read, save, started_life, work_directory_over
+from harness_agent.memory.state import Identity, read, save, started_life, work_directory_over
 from harness_agent.places import places
 from harness_agent.runtime.life_calendar import PERSON
 from harness_agent.runtime.world_outside import INTERRUPTED, Held
@@ -37,7 +37,6 @@ if TYPE_CHECKING:
 
 _LOG = logging.getLogger(__name__)
 TERMINAL = f"/{APP}/{NAME}"
-FOLDER = "world"  # in the folder of an identity
 ANSWER = 60.0  # seconds a world has to take an event
 PROBE = 18.0  # seconds a machine has to answer when it is connected, the time to connect to it included
 WERE_PLACES = ("folder", "ssh")  # the kinds of the rows of `places.json` that are workspaces now
@@ -287,12 +286,12 @@ def _on_this_computer(own: dict[str, Any]) -> bool:
     return own["here"] if "here" in own else is_here(own["place"].get("ssh"))
 
 
-def connected_folders(directory: Path) -> list[Path]:
-    """The folders of this computer that are connected in the world of the identity in this folder, whether or not it is open."""
-    life = started_life(directory)
+def connected_folders(identity: Identity) -> list[Path]:
+    """The folders of this computer that are connected in the world of an identity, whether or not it is open."""
+    life = started_life(identity.directory)
     if life is not None and life.world is not None:
         found = life.world_terminal.rows()
-    elif (file := directory / FOLDER / "app.db").is_file():
+    elif (file := identity.world_storage / "app.db").is_file():
         try:
             store = ObjectStore(file, natives())
             try:

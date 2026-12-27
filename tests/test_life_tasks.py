@@ -118,7 +118,7 @@ class PutAsideTests(ExchangeCase):
 
     def again(self):
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"not a database" * 999)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"not a database" * 999)
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
             self.ada = self.service.life("ada")
@@ -198,7 +198,7 @@ class PutAsideTests(ExchangeCase):
         self.settled(self.ada)
         groups = [[done["object"] for done in group] for group in self.content(self.ada, TASKS)["introduction"]]
         completed = {number: {"path": TASKS, "program": "create", "number": 1, "time": time.time()} for number in ("1", "2", "3", "4", "5")}
-        with mock.patch.object(life_tasks, "read", lambda file, *_, **__: dict(completed) if file.parent.name.startswith("world-unreadable") else {}):
+        with mock.patch.object(life_tasks, "read", lambda file, *_, **__: dict(completed) if file.parent.name.startswith(".harness-world-unreadable") else {}):
             self.again()
         states = {row["id"]: row["state"] for row in self.shown()}
         self.assertEqual(states, {f"{TASKS}/{number}": "completed" if number < 6 else "claimed" for number in range(1, 7)})

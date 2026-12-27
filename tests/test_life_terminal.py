@@ -118,13 +118,16 @@ class ConnectingTests(WorkspaceCase):
 
     def test_what_is_refused(self):
         Identity("cy", create=True)
-        mine = self.ada.identity.workspace_dir()
+        chosen = self.root / "chosen"
+        state.create("di", work_directory=chosen)
+        (chosen / "in").mkdir()
+        mine = self.ada.identity.world_directory
         (mine / "in").mkdir()
         (self.root / "file").write_text("x")
         for place, reason in (({"folder": str(self.root / "none")}, "no folder"), ({"folder": "papers"}, "no folder"), ({"folder": ""}, "no folder"),
                               ({"folder": str(self.root / "file")}, "no folder"), ({}, "a workspace is"), ("x", "a workspace is"), (None, "a workspace is"),
                               *(({"folder": str(over)}, "work directory of") for over in (
-                                  mine, mine / "in", mine.parent, self.bo.identity.workspace_dir(), Identity("cy").workspace_dir().parent, self.root)),
+                                  mine, mine / "in", mine.parent, self.bo.identity.world_directory, Identity("cy").world_directory.parent, chosen, chosen / "in", self.root)),
                               ({"ssh": {"host": "-x"}}, "valid host"), ({"ssh": {"host": "far", "folder": str(self.root / "none")}}, "no folder")):
             with self.subTest(str(place)), self.assertRaisesRegex(Problem, reason):
                 self.ask("workspaces", action="connect", place=place)
@@ -138,7 +141,7 @@ class ConnectingTests(WorkspaceCase):
     def test_what_is_in_the_work_directory_is_an_object_and_what_is_connected_is_not(self):
         folder = self.folder(owners="mine")
         there = self.connect(folder)["workspace"]
-        (self.ada.identity.workspace_dir() / "d").mkdir()
+        (self.ada.identity.world_directory / "d").mkdir()
         self.executed(TERMINAL, python("open('made.txt','w').write('by a command')"))
         self.call(self.ada, "/d", "create", name="own.txt", text="by a program")
         self.assertEqual(self.names(self.ada), ["App", "Agent", "d", "made.txt"])
@@ -150,7 +153,6 @@ class ConnectingTests(WorkspaceCase):
                 self.content(self.ada, path)
 
     def test_a_connected_folder_is_no_work_directory(self):
-        cy = Identity("cy", create=True)
         for number, far in enumerate((False, True)):
             folder = self.folder(f"connected{number}")
             (folder / "in").mkdir()
@@ -158,33 +160,31 @@ class ConnectingTests(WorkspaceCase):
             for closed in (False, True):  # who connected it is alive here, or is not
                 if closed:
                     self.service.close_life("ada")
-                for identity in (cy, self.bo.identity, self.ada.identity):
-                    for target in (folder, folder / "in", folder / "in" / "deeper"):
-                        with self.subTest(far=far, closed=closed, by=identity.id, target=target.name), self.assertRaisesRegex(ValueError, "connected.*'ada'"):
-                            identity.set_setting("workspace_path", str(target))
-                    self.assertNotIn("agent.workspace_path", identity.own())
+                for target in (folder, folder / "in", folder / "in" / "deeper"):
+                    with self.subTest(far=far, closed=closed, target=target.name), self.assertRaisesRegex(state.WorkspaceError, "connected.*'ada'"):
+                        state.create("cy", work_directory=target)
+                    self.assertNotIn("cy", state.identities())
+            self.assertEqual(([one.name for one in folder.iterdir()], list((folder / "in").iterdir())), (["in"], []))
             self.ada = self.service.life("ada")
             self.settled(self.ada)
             self.ask("workspaces", action="disconnect", workspace=path)
             (folder / "in").rmdir()
-            who = (cy, self.ada.identity)[number]
-            who.set_setting("workspace_path", str(folder))
-            with self.assertRaisesRegex(Problem, f"work directory of {who.id}"):
+            state.create("cy", work_directory=folder)
+            with self.assertRaisesRegex(Problem, "work directory of cy"):
                 self.connect(folder, far)
-            who.set_setting("workspace_path", None)
+            state.delete("cy")
 
     def test_a_backup_restored_where_its_work_directory_is_connected(self):
-        cy, folder = Identity("cy", create=True), self.root / "work"
-        cy.set_setting("workspace_path", str(folder))
+        folder = self.root / "work"
+        cy = state.create("cy", work_directory=folder)
         take.backup(cy, self.root / "cy.backup", "secret")
         state.delete("cy")
-        (folder / "owner.txt").write_bytes(b"mine")
         self.connect(folder)
-        with self.assertLogs("harness_agent.memory.state", "WARNING"):
+        with self.assertLogs("harness_agent.identity.take", "WARNING"):
             take.restore(self.root / "cy.backup", "secret")
         cy = self.service.life("cy")
-        self.assertEqual(cy.identity.workspace_dir(), cy.identity.directory / "workspace")
-        self.assertNotIn("owner.txt", self.names(cy))
+        self.assertEqual((cy.identity.world_directory, cy.identity.chosen_world()), (cy.identity.directory / "world", None))
+        self.assertEqual((self.names(cy), list(folder.iterdir())), (["App", "Agent"], []))
 
     def test_while_the_world_is_stopped(self):
         folder = self.folder(AGENTS="One.")
@@ -456,8 +456,8 @@ class MessageTests(WorkspaceCase):
 
     def test_a_linked_object_that_cannot_be_read_keeps_nobody_from_being_woken(self):
         """What a link leads to is read in the same way whatever it is: here what takes arguments, a file, and a directory."""
-        (self.ada.identity.workspace_dir() / "notes.txt").write_bytes(b"\xff")
-        (self.ada.identity.workspace_dir() / "d").mkdir()
+        (self.ada.identity.world_directory / "notes.txt").write_bytes(b"\xff")
+        (self.ada.identity.world_directory / "d").mkdir()
         for about in (CHAT, "/notes.txt", "/d", "/App", "/Agent/memory"):
             with self.subTest(about):
                 [context] = self.contexts(lambda: self.say("hello", about=about))
@@ -513,7 +513,7 @@ class BroughtTests(WorkspaceCase):
         self.ask("workspaces", action="disconnect", workspace=path)
         self.settled(self.ada)
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         with contextlib.redirect_stdout(io.StringIO()):
             self.ada = self.service.life("ada")
         self.assertEqual([row["state"] for row in self.ask("workspaces")["workspaces"]], ["disconnected"])
@@ -539,7 +539,7 @@ class BroughtTests(WorkspaceCase):
             self.service.close_life("cy")
 
 
-del TalkCase, LifeWorldCase, WorkspaceCase, CommandsCase
+del TalkCase, LifeWorldCase, CommandsCase
 
 
 if __name__ == "__main__":

@@ -29,16 +29,6 @@ about = "per identity: default model options for this identity's model (e.g. con
 title = { en = "Model options", zh = "默认模型选项" }
 about_zh = "这个身份的默认模型选项（如上下文窗口、快速模式、深度思考）；当前模型不支持的选项会被自动忽略。"
 
-[agent.workspace_path]
-default = ""
-kind = "text"
-bounds = [0, 500]
-scope = "identity"
-own_only = true
-about = "per identity: folder for this identity's personal space bound to its main chat (empty: default workspace folder inside the identity directory). It is empty or not there yet; the files of the present one are moved to it"
-title = { en = "Personal space folder", zh = "个人空间目录" }
-about_zh = "绑定到主对话的个人空间目录（留空则使用该身份目录下的默认 workspace 文件夹）。须是空的或还不存在的文件夹，现在目录里的文件会搬过去。"
-
 [agent.wakes_at_once]
 default = 4
 kind = "int"

@@ -307,7 +307,7 @@ test('a new agent: the choices make a draft of who it is, which can be edited, a
         await dlg.querySelector('[data-finish]').click()
         await settle()
         const sent = requests.find((r) => r.url === '/api/agent/identity')
-        assert.deepEqual(sent.body, { action: 'new', id: 'scout', name: 'Scout', text: 'You are Scout.', owner_name: 'Alex', limit: 15, workspace_path: '/tmp/ws' })
+        assert.deepEqual(sent.body, { action: 'new', id: 'scout', name: 'Scout', text: 'You are Scout.', owner_name: 'Alex', limit: 15, work_directory: '/tmp/ws' })
     } finally {
         presetsMockHandler = null
         dlg.remove()

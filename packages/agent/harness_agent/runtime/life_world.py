@@ -27,8 +27,8 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager
+from collections.abc import Callable
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
@@ -42,19 +42,18 @@ from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, Ob
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
-from harness_agent.memory import state
+from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import read, save
 from harness_agent.runtime import contents, earlier_files, group_platforms
 from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.runtime.life_terminal import FOLDER
 from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_model, open_world
 from harness_agent.world.backends import READ_AS_TEXT
 from harness_agent.world.programs import outgoing_text, outgoing_value, shortened, sizes_for_bytes
 
 ENTERING = "world-entering.json"  # beside it: external events that came while the world was stopped
-ASIDE = "to-bring.json"  # in the world: the folder of the one that was put aside, until what can be read there is brought
+ASIDE = "to-bring.json"  # in the storage of the world: the name of that of the one that was put aside, until what can be read there is brought
 RETRY = 60.0  # seconds until the clock is looked at again after that failed
 LOOK_FOR_MODEL = 5.0  # seconds from one look to the next whether there is a model, while the world is stopped for want of one
 CLOSING = 10.0  # seconds that closing and pausing wait for the wakes that were stopped
@@ -72,9 +71,9 @@ _NOT_THE_FILE = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANT
                  sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM, sqlite3.SQLITE_NOMEM}
 
 
-def _unreadable(err: BaseException | None) -> bool:
+def unreadable(err: BaseException | None) -> bool:
     """Whether a world was not opened because its files are damaged. One in another format is not: the world brings an earlier
-    one to the present format itself, and one it cannot is left for a version that can. Nor is one whose work directory is not there."""
+    one to the present format itself, and one it cannot is left for a version that can. Nor is one whose directory is not there."""
     if isinstance(err, (OtherFormat, state.WorkspaceError)) or not isinstance(err, (sqlite3.Error, ValueError, LookupError, TypeError)):
         return False
     while err is not None:
@@ -84,19 +83,13 @@ def _unreadable(err: BaseException | None) -> bool:
     return True
 
 
-def keep_strengths(identity: state.Identity, workspace: Path) -> None:
-    """Determine the strengths of all files of the world of an identity, which is not open, before its work directory is moved from `workspace`. A `WorkspaceError` if
-    that cannot be done."""
-    folder = identity.directory / FOLDER
-    if not (folder / "world.db").is_file():
-        return
-    try:
-        with ExitStack() as held:
-            app, agent = (held.enter_context(closing(ObjectStore(folder / name, functions)))
-                          for name, functions in (("app.db", natives()), ("agent.db", natives([INITIAL_AGENT]))))
-            held.enter_context(open_world(identity, clock=time.time, workspace=workspace, top_level={AGENT_STORAGE: agent}, attached={STORAGE: app})).keep_strengths()
-    except (WorldError, sqlite3.Error) as error:
-        raise state.WorkspaceError(f"the files cannot be moved, the world cannot be read: {error}", "the-harness host restart opens it") from error
+def keep_strengths(identity: state.Identity) -> None:
+    """Determine the strengths of all files of the world of an identity, which is not open, before they are copied to another place."""
+    folder = identity.world_storage
+    with ExitStack() as held:
+        app, agent = (held.enter_context(closing(ObjectStore(folder / name, functions)))
+                      for name, functions in (("app.db", natives()), ("agent.db", natives([INITIAL_AGENT]))))
+        held.enter_context(open_world(identity, clock=time.time, top_level={AGENT_STORAGE: agent}, attached={STORAGE: app})).keep_strengths()
 
 
 def _shown(value: Any) -> Any:
@@ -118,12 +111,16 @@ def _shown(value: Any) -> Any:
 class _LifeWorldMixin:
     # Opening and closing.
 
+    @property
+    def world_folder(self) -> Path:
+        """Where the storage of the world is."""
+        return self.identity.world_storage
+
     def _init_world(self) -> None:
         self.world: World | None = None  # only from `start` to `close`
         self._world_lock = threading.RLock()
         self._world_storages: list[ObjectStore] = []
-        self.world_folder = self.identity.directory / FOLDER
-        self._world_workspace = None
+        self._world_workspace: Path | None = None  # the directory of the world, once it was opened
         self._executions: AgentExecutions | None = None
         self._world_stopped = NOT_OPEN  # why it does not go on; "" while it does
         self._world_taken_up = False  # since it was opened it has gone on
@@ -137,7 +134,7 @@ class _LifeWorldMixin:
         self._at_once = AtOnce(self.identity.wakes_at_once)
         # An external agent said that a limit of the account is reached: the entry of the model list, None for the default one, and until when.
         self._limited: tuple[str | None, float] | None = None
-        # Why the model did not execute the last time it was to, or broke off; or why the world is not open, if its work directory is the reason.
+        # Why the model did not execute the last time it was to, or broke off; or why the world is not open, if its directory is the reason.
         self.problem: dict[str, Any] | None = None
         group_platforms.register(self)
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
@@ -151,19 +148,21 @@ class _LifeWorldMixin:
             if self.problem is not None and self.problem["state"] == NOT_OPEN:
                 self.problem = None
             try:
+                if earlier_world.upgrade(self.identity):
+                    self.world_model = open_model(self.identity, clock=self.clock)  # its quota is at another place now
                 self._build_world()
                 self._change_to(self.why_stopped())
             except Exception as error:
                 self._drop_world()
                 if isinstance(error, state.WorkspaceError):
                     self.problem = {"state": NOT_OPEN, "time": self.clock(), "error": str(error), "fix": error.fix}
-                if not _unreadable(error):
+                if not unreadable(error):
                     self._world_warning(f"the world is not open: {type(error).__name__}: {error}")
                     return
-                # Its files are damaged: they are put aside, and the agent has a new world. The new world gets of the one put
+                # Its storage is damaged: it is put aside, and the agent has a new world with the same files. The new world gets of what is put
                 # aside what a component can still read there (its `bring_from`).
-                folder = self.identity.directory / FOLDER
-                aside = folder.with_name(f"{FOLDER}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
+                folder = self.world_folder
+                aside = folder.with_name(f"{state.STORAGE}-unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000:09d}")
                 self._world_warning(f"the world cannot be read and is now {aside.name}: {type(error).__name__}: {error}")
                 try:
                     os.replace(folder, aside)
@@ -189,17 +188,15 @@ class _LifeWorldMixin:
         print(json.dumps({"agent": self.identity.id, "warn": text}, ensure_ascii=False), flush=True)
 
     def _build_world(self) -> None:
-        folder = self.identity.directory / FOLDER
-        folder.mkdir(parents=True, exist_ok=True)
+        self._world_workspace, folder = self.identity.world_to_open(), self.world_folder
         for name, functions in (("app.db", natives(files=self.chats)), ("agent.db", natives([INITIAL_AGENT]))):
             self._world_storages.append(ObjectStore(folder / name, functions))
         app, agent = self._world_storages
         storages = {"top_level": {AGENT_STORAGE: agent}, "attached": {STORAGE: app}}
-        # Without the work directory: a file there can have the name of one of the initial objects, and does not keep it.
+        # Without the files: one there can have the name of one of the initial objects, and does not keep it.
         with World(folder, clock=self.clock, **storages) as world:
             if not world.begun():
                 create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON], offered=self.connected.offers())
-            self._world_workspace = self.identity.workspace_of_world(begun=world.begun())
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -210,8 +207,7 @@ class _LifeWorldMixin:
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
         self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched(), worn=self.identity.worn_so_far)
-        world = self.world = open_world(self.identity, clock=self.clock, workspace=self._world_workspace, **storages, send=outside.send, go_on=self._world_goes_on,
-                                        model=self.world_model)
+        world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on, model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
         world.resolve(f"/{AGENT}")
@@ -254,18 +250,6 @@ class _LifeWorldMixin:
             left = [item for item in self.inbox.queue if item is not None and item[0] == "world_event"]
         for _, _, answer in left:
             answer(Occurred(False, "the agent is closed"))
-
-    @contextmanager
-    def world_put_down(self) -> Iterator[None]:
-        """Nothing holds the world or the work directory inside this, and nobody looks at them. After it the world is opened again, over the work
-        directory there is then."""
-        with self._world_lock:
-            self._drop_world()
-            try:
-                yield
-            finally:
-                if not self.closing.is_set():
-                    self._open_world()
 
     def _world_settings_changed(self, directory: Any) -> None:
         """A setting of an identity was written."""
@@ -314,7 +298,6 @@ class _LifeWorldMixin:
                     if one.handed_over and one.record.program == READ_AS_TEXT:  # whoever waited for it does not any more
                         one.end(None)
             self.world.begin()
-            self.identity.workspace_of_world(begun=True)  # from now on its files stay with it
             self._world_outside.resume({one["answers"] for one in self._entering})
             self._world_taken_up = True
         try:
@@ -324,9 +307,10 @@ class _LifeWorldMixin:
 
     def _go_on(self) -> None:
         """What waited for the world to go on is done."""
-        folder = self.identity.directory / FOLDER
+        folder = self.world_folder
         if (aside := read(folder / ASIDE, None, recover=True)) is not None:
-            self._bring_from(folder.with_name(aside))
+            before = self.identity.directory / aside  # an earlier version put it aside there
+            self._bring_from(before if before.is_dir() else folder.with_name(aside))
             (folder / ASIDE).unlink()
         self.connected.adopt()  # before whatever comes for what is connected
         self.world_chat.bring_into_blocks()

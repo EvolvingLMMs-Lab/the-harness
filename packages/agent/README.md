@@ -22,7 +22,8 @@ the-harness ghost delete work
 
 An identity has a fixed `id` (letters, digits, `_` and `-`; its folder name; the first one is `default`) and a display name, in any
 language. Its folder `$HARNESS_HOME/agents/<id>/` holds `IDENTITY.md` (the name), `identity.json` (format, public key), `settings.toml`,
-its avatar, `workspace/`, `sessions/` (attachments), `usage/` and `world/`. Its Ed25519 key pair is made on creation; the private key is
+its avatar, `sessions/` (attachments), `usage/` and `world/`: the agent's work directory, which has its files, and in `.harness-world/` what
+its world keeps besides. `new --work-directory FOLDER` puts that directory elsewhere, for good. Its Ed25519 key pair is made on creation; the private key is
 kept in `agents/.keys/<id>.json`, readable by the user only, and never shared.
 
 `new` takes a text that says who it is: `--text`, a draft made from `--style`, or the description in a Character Card (`--card FILE`,

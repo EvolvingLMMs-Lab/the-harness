@@ -730,7 +730,7 @@ app.showStatus = () => {
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
         [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
-        [tt('工作区', 'Workspace'), workspace ? whereOf(workspace) : home ? home.path : '—'],
+        workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [tt('工作目录', 'Work directory'), home ? home.path : '—'],
     ]
     const d = dialog(`<h5>${tt('状态', 'Status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`

@@ -84,7 +84,7 @@ EARLIER_AGENT = InitialAgent(_agent, {f"{AGENT}.start": _start, f"{AGENT}.receiv
 @contextmanager
 def earlier_world(identity, clock):
     """Such a world of an identity, open, and the execution by which its Agent does what it does."""
-    folder = identity.directory / "world"
+    folder = identity.world_storage
     folder.mkdir(parents=True, exist_ok=True)
     app, agent = ObjectStore(folder / "app.db", natives()), ObjectStore(folder / "agent.db", natives([EARLIER_AGENT]))
     world = open_world(identity, clock=clock, top_level={AGENT_STORAGE: agent}, attached={STORAGE: app},

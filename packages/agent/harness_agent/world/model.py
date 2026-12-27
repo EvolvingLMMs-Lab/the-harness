@@ -31,7 +31,7 @@ import math
 import threading
 import weakref
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from pathlib import Path
 from statistics import median
@@ -92,10 +92,13 @@ class Model:
     """The model of the world kept in `folder`, with the quota that is kept there. `clock()` reads the
     clock of the world. `limit` holds when no quota has been kept there yet.
 
-    Openings of the same folder, in this process or another, use the same quota."""
+    Openings of the same folder, in this process or another, use the same quota. A folder that is gone, or not `there` from the first, is not made:
+    nothing is kept then, and the quota cannot be changed."""
 
-    def __init__(self, folder: Path | str, *, clock: Callable[[], float], limit: float | None = None) -> None:
+    def __init__(self, folder: Path | str, *, clock: Callable[[], float], limit: float | None = None, there: bool = True) -> None:
         self._path = Path(folder).resolve() / "model.json"
+        if there:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock
         with _SHARED_LOCK:
             self._shared = _SHARED.get(str(self._path)) or _SHARED.setdefault(str(self._path), _Shared())
@@ -151,6 +154,9 @@ class Model:
                     raise ValueError(f"the 24 hour limit is a number of dollars from {LIMITS[0]:g} to {LIMITS[1]:g}, "
                                      "or none")
                 limit = float(limit)
+        if (fill or limit is not NOT_GIVEN) and not self._path.parent.is_dir():
+            raise ValueError(f"the world is not there: {self._path.parent.parent}")
+        if limit is not NOT_GIVEN:
             with self._changing() as (state, _now):
                 self._limit(state, limit)
         if fill:
@@ -287,9 +293,9 @@ class Model:
     @contextmanager
     def _changing(self):
         """Change what is kept: (it as of now, now). Afterwards the executions that must not go on are stopped."""
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        there = self._path.parent.is_dir()
         with self._shared.lock:
-            with file_lock(self._path.with_suffix(".lock")):
+            with file_lock(self._path.with_suffix(".lock")) if there else nullcontext():
                 kept = self._read()
                 state, now = self._now(kept)
                 before = deepcopy(state)
@@ -297,7 +303,8 @@ class Model:
                 # That time passed is no change, unless the clock went back.
                 if state != before or not kept or now < kept["at"]:
                     self._last = state
-                    atomic_write(self._path, json.dumps(state))
+                    if there:
+                        atomic_write(self._path, json.dumps(state))
             why = "paused" if state["paused"] else "quota" if state["limit"] is not None and state["there"] <= 0 else ""
             running = list(self._shared.running)
         if why:
@@ -385,7 +392,7 @@ def _parameters(function: Callable[..., Any]) -> Callable[[str], bool]:
 def open_model(identity: Any, *, clock: Callable[[], float]) -> Model:
     """The model of one agent's world, its quota kept in that world's folder. The first time, the limit a day that
     earlier versions had in the settings becomes the limit for 24 hours."""
-    folder = identity.directory / "world"
-    if (folder / "model.json").is_file():
-        return Model(folder, clock=clock)
+    folder = identity.world_storage
+    if not (there := identity.world_is_there()) or (folder / "model.json").is_file():
+        return Model(folder, clock=clock, there=there)
     return Model(folder, clock=clock, limit=identity.take_earlier_daily_limit() or None)

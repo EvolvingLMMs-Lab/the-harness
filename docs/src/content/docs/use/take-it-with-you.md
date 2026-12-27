@@ -68,7 +68,7 @@ the-harness agent backup default -o yu.harness-backup
 ```
 
 The backup holds the whole identity: its world with the conversations, the memory, the behavior tree, the calendar and the workspaces,
-the attachments, its spending record, its private key and its channel credentials.
+the files in its work directory, wherever that is, the attachments, its spending record, its private key and its channel credentials.
 The model keys are shared by all identities and go only with `--with-keys`. It asks for a
 passphrase twice; a script sets `HARNESS_BACKUP_PASSPHRASE`. Keep the file private: anyone
 with it and the passphrase can be this identity.
@@ -86,6 +86,8 @@ Restoring asks for the passphrase, puts the identity back with the same id and t
 adds model keys it holds that this computer does not have yet, and lists the channels to log
 in to again. An identity of the same id already here is refused unless you give `--replace`;
 the one that was there is kept aside in `agents/.ID.before-restore-TIME`.
+
+A work directory that was chosen for it is used again if it is empty or not there; else the world is in the identity's own folder.
 
 ## Move to another computer
 

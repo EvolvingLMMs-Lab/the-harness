@@ -57,7 +57,7 @@ the-harness agent adopt card.png
 the-harness agent backup default -o yu.harness-backup
 ```
 
-备份包含整个身份：它的世界（对话、记忆、行为树、日历、工作区）、附件、花费记录、它的私钥和渠道凭据。模型 key 是所有身份共用的，只有加 `--with-keys` 才带上。它会两次询问口令；脚本设置 `HARNESS_BACKUP_PASSPHRASE`。请把文件保管好：拿到文件和口令的人就能成为这个身份。
+备份包含整个身份：它的世界（对话、记忆、行为树、日历、工作区）、工作目录里的文件（不管目录在哪里）、附件、花费记录、它的私钥和渠道凭据。模型 key 是所有身份共用的，只有加 `--with-keys` 才带上。它会两次询问口令；脚本设置 `HARNESS_BACKUP_PASSPHRASE`。请把文件保管好：拿到文件和口令的人就能成为这个身份。
 
 文件只用标准库加密：scrypt 由口令和随机盐派生两把密钥，计数器模式的 HMAC-SHA256 负责加密，覆盖整个文件的 HMAC-SHA256 校验值在解密之前先检查。口令错误或文件被改动时整个拒绝，什么也不写。
 
@@ -66,6 +66,8 @@ the-harness agent restore yu.harness-backup
 ```
 
 恢复时询问口令，用相同的 id 和相同的密钥放回身份，补上备份里有、这台电脑还没有的模型 key，并列出需要重新登录的渠道。这里已经有同 id 的身份时会拒绝，除非给 `--replace`；原来那个会保留在 `agents/.ID.before-restore-TIME`。
+
+为它选定过的工作目录是空的或者不存在时，放回那里；否则它的世界放在身份自己的文件夹里。
 
 ## 搬到另一台电脑
 

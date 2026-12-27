@@ -551,14 +551,14 @@ class OutsideThingsTests(WorldCase):
 
     def test_the_world_of_an_identity_holds_its_own_work_directory(self):
         ada, bob = (Identity(name, root=self.base / "agents") for name in ("ada", "bob"))
-        (ada.workspace_dir() / "plan.md").write_bytes(b"# plan")
+        (ada.world_directory / "plan.md").write_bytes(b"# plan")
         with open_world(ada, clock=self.world_clock) as one, open_world(bob, clock=self.world_clock) as two:
             self.assertEqual(one.content(one.resolve("/plan.md")), a_file(b"# plan"))
             self.assertEqual(list(everything(two)), [])
             with one.initial_state() as state:
                 state.create(None, "note")
             self.assertEqual(list(everything(two)), [])
-        self.assertTrue((ada.directory / "world" / "world.db").is_file())
+        self.assertTrue((ada.world_storage / "world.db").is_file())
 
 
 class ManyComponentsTests(WorldCase):

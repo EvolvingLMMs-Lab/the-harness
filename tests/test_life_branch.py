@@ -156,9 +156,10 @@ class BranchTests(BranchCase):
                 self.ask("chats", action="hide", chat=chat_)
 
     def test_the_work_directory_stays_as_it_is(self):
-        folder = self.ada.identity.workspace_dir()
+        folder, storage = self.ada.identity.world_directory, self.ada.identity.world_storage
         (folder / "a.py").write_bytes(b"print(1)\n")
-        files = lambda: {str(file.relative_to(folder)): hashlib.sha256(file.read_bytes()).hexdigest() for file in folder.rglob("*") if file.is_file()}  # noqa: E731
+        files = lambda: {str(file.relative_to(folder)): hashlib.sha256(file.read_bytes()).hexdigest() for file in folder.rglob("*")
+                         if file.is_file() and storage not in file.parents}  # noqa: E731
         self.talked(("one", "two"))
         before = files()
         self.say("instead", chat=f"branch:{HERE}/2")
@@ -287,11 +288,12 @@ class OtherWorldTests(BranchCase):
         before = {chat: ([{name: row[name] for name in ("seq", "id", "text", "time", "state")} for row in self.ask("chat", chat=chat)["records"]], self.ask("chat", chat=chat)["meta"].get("branched"))
                   for chat in chats}
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
             self.ada = self.service.life("ada")
             self.settled(self.ada)
+        self.assertIn("cannot be read", said.getvalue())
         self.assertNotIn("messages are only in", said.getvalue())
         self.assertEqual({chat: ([{name: row[name] for name in ("seq", "id", "text", "time", "state")} for row in self.ask("chat", chat=chat)["records"]], self.ask("chat", chat=chat)["meta"].get("branched"))
                           for chat in chats}, before)

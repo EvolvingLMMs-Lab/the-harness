@@ -475,7 +475,7 @@ class PutAsideTests(TalkCase):
             self.assertEqual(len(everything), 12)
             self.assertEqual(everything["echo/private:u1/2"]["state"], "sending")
             self.service.close_life("ada")
-            (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+            (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
             said = io.StringIO()
             with contextlib.redirect_stdout(said):
                 ada = self.service.life("ada")
@@ -495,7 +495,7 @@ class PutAsideTests(TalkCase):
         self.say("before")
         self.ada.pause()
         self.service.close_life("ada")
-        (self.ada.identity.directory / "world" / "world.db").write_bytes(b"this is no database" * 100)
+        (self.ada.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
         with contextlib.redirect_stdout(io.StringIO()):
             ada = self.service.life("ada")
         self.say("meanwhile")

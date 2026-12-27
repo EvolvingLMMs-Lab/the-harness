@@ -37,9 +37,10 @@ class Ghost:
         return self._identity.fingerprint
 
     @classmethod
-    def new(cls, id, *, name=None, text=None) -> "Agent":
-        """A new identity (harness agent new). `text` says who it is: its world begins with it as the first record of its memory."""
-        state.create(id, display=name, text=text)
+    def new(cls, id, *, name=None, text=None, work_directory=None) -> "Agent":
+        """A new identity (harness agent new). `text` says who it is: its world begins with it as the first record of its memory.
+        `work_directory` is where its world is and it works, from then on: the whole path of a folder that is empty or not there yet."""
+        state.create(id, display=name, text=text, work_directory=work_directory)
         return cls(id)
 
     @staticmethod

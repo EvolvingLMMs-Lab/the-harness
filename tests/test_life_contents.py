@@ -38,7 +38,7 @@ class ContentCase(TalkCase):
 
     def file(self, name, data):
         """A file of the work directory, as the Agent names it."""
-        (self.ada.identity.workspace_dir() / name).write_bytes(data)
+        (self.ada.identity.world_directory / name).write_bytes(data)
         return {"type": "resource_link", "uri": f"/{name}", "name": name}
 
     def holds(self, life, path):

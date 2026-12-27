@@ -151,44 +151,53 @@ class SettingTests(Base):
     def post(self, **body):
         return self.host.post("/api/agent/settings", {"identity": "default", **body})
 
-    def test_no_frontend_makes_a_folder_with_files_the_work_directory(self):
+    def test_a_work_directory_is_chosen_when_an_agent_is_created_and_no_folder_with_files_can_be(self):
+        import contextlib
+        import io
         from pathlib import Path
 
         from harness.cli import _config
+        from harness.sdk import Agent
+        from harness_agent import cli
         from harness_agent.memory import state
 
         life = self.life()
         mock.patch("harness.host.Host.connect", lambda **_: self.host).start()  # the command line asks this one, and starts none
-        owners = Path(self.folder.name) / "owners"
+        root = Path(self.folder.name).resolve()
+        owners = root / "owners"
         (owners / "src").mkdir(parents=True)
         (owners / "owner.txt").write_bytes(b"mine")
-        name = life.identity.name
-        for own in (False, True):
-            if own:
-                (life.identity.workspace_dir() / "a.txt").write_bytes(b"a")
-            for ask in (lambda: self.post(key="agent.workspace_path", value=str(owners)),
-                        lambda: _config(["set", "agent.workspace_path", str(owners), "--identity", "default"]),
-                        lambda: self.host.post("/api/agent/identity", {"action": "new", "id": "scout", "name": "Scout", "workspace_path": str(owners)}),
-                        lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "workspace_path": str(owners)}),
-                        lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "new_id": "scout", "workspace_path": str(owners)})):
-                with self.assertRaises(Problem) as refused:
-                    ask()
-                self.assertEqual(refused.exception.code, "workspace_refused")
-                self.assertIn("is not empty", str(refused.exception))
-                self.assertIn("Terminal", refused.exception.fix)
-            with life._world_lock:
-                self.assertEqual([name for name, _ in life.world.components()], ["App", "Agent"] + ["a.txt"] * own)
+        name, directory = life.identity.name, life.identity.world_directory
+
+        def new(folder):
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["new", "scout", "--work-directory", str(folder)])
+
+        for ask in (lambda: self.host.post("/api/agent/identity", {"action": "new", "id": "scout", "name": "Scout", "work_directory": str(owners)}),
+                    lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "work_directory": str(owners)}),
+                    lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "new_id": "scout", "work_directory": str(owners)}),
+                    lambda: Agent.new("scout", work_directory=str(owners)), lambda: new(owners)):
+            with self.assertRaises((Problem, state.WorkspaceError)) as refused:
+                ask()
+            self.assertIn("is not empty", str(refused.exception))
+            self.assertIn("Terminal", refused.exception.fix)
         self.assertEqual((state.identities(), life.identity.name, life.identity.own()), (["default"], name, {}))
-        self.assertEqual(sorted(file.name for file in owners.rglob("*")), ["owner.txt", "src"])
-        self.assertEqual((owners / "owner.txt").read_bytes(), b"mine")
-        # One that is empty is, and the files of the Agent come along.
-        empty = Path(self.folder.name).resolve() / "empty"
-        empty.mkdir()
-        self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "workspace_path": str(empty)})
-        self.assertEqual((life.identity.name, life.identity.workspace_dir(), (empty / "a.txt").read_bytes()), ("Changed", empty, b"a"))
-        with self.assertRaises(Problem) as refused:
-            _config(["set", "agent.workspace_path", str(empty)])
-        self.assertIn("--identity", str(refused.exception))
+        self.assertEqual({file.relative_to(owners).as_posix(): file.is_file() and file.read_bytes() for file in owners.rglob("*")}, {"owner.txt": b"mine", "src": False})
+        # Afterwards it cannot be chosen: there is no such setting.
+        for ask in (lambda: self.post(key="agent.workspace_path", value=str(root / "empty")),
+                    lambda: _config(["set", "agent.workspace_path", str(root / "empty"), "--identity", "default"])):
+            with self.assertRaises((Problem, ValueError)) as refused:
+                ask()
+            self.assertIn("workspace_path", str(refused.exception))
+        self.assertEqual((life.identity.world_directory, (root / "empty").exists()), (directory, False))
+        # An empty one can be, by each of the three.
+        for number, ask in enumerate((new, lambda folder: Agent.new("scout", work_directory=folder), lambda folder: self.host.post(
+                "/api/agent/identity", {"action": "new", "id": "scout", "work_directory": str(folder)}))):
+            folder = root / f"chosen{number}"
+            ask(folder)
+            self.assertEqual((state.Identity("scout", create=False).world_directory, [one.name for one in folder.iterdir()]), (folder, [state.STORAGE]))
+            self.host.post("/api/agent/identity", {"action": "delete", "id": "scout"})
+            self.assertEqual(list(folder.iterdir()), [])
 
     def test_an_identitys_own_value_has_one_name_however_a_frontend_writes_it(self):
         from harness.paths import data
@@ -196,16 +205,15 @@ class SettingTests(Base):
 
         life = self.life()
         # The whole name as the key; the section and the key; and the section given twice.
-        folder = str(life.identity.directory.parent.parent / "elsewhere")
-        self.assertEqual(self.post(key="agent.workspace_path", value=folder)["own"], {"agent.workspace_path": folder})
+        self.assertEqual(self.post(key="agent.wakes_at_once", value=2)["own"], {"agent.wakes_at_once": 2})
         self.post(section="agent", key="reasoning_effort", value="default")
         found = self.post(section="agent", key="agent.model_options", value={"thinking": "on"})
-        self.assertEqual(found["own"], {"agent.workspace_path": folder, "agent.reasoning_effort": "default", "agent.model_options": {"thinking": "on"}})
+        self.assertEqual(found["own"], {"agent.wakes_at_once": 2, "agent.reasoning_effort": "default", "agent.model_options": {"thinking": "on"}})
         self.assertEqual(found["values"]["agent.reasoning_effort"], "default")
         self.assertEqual(settings.Settings(data()).get()["agent"]["reasoning_effort"], "")   # the global one is untouched
         self.assertEqual(life.identity.settings()["reasoning_effort"], "default")
         # null: the global value again. Python reads and writes the same.
-        self.assertNotIn("agent.workspace_path", self.post(key="agent.workspace_path", value=None)["own"])
+        self.assertNotIn("agent.wakes_at_once", self.post(key="agent.wakes_at_once", value=None)["own"])
         self.assertEqual(Agent().set("agent.reasoning_effort", "default")["values"]["agent.reasoning_effort"], "default")
         self.assertEqual(Agent().settings()["own"]["agent.reasoning_effort"], "default")
         # A switch for the web that an earlier version kept holds, with the names it had besides.

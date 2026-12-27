@@ -148,10 +148,11 @@ test('Profile shows an id only where it differs from the name, and the working c
     let worktrees = []
     t.mock.method(globalThis, 'fetch', async (url) => ({ ok: true, json: async () => (String(url).startsWith('/api/agent/worktrees') ? { worktrees } : {}) }))
     const draw = (name) => profile.draw({
-        id: 'default', name, app: { identity: { id: 'default' } }, get: async () => ({}), setting: () => '', value: () => '',
+        id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 } } : {}), setting: () => '', value: () => '',
     })
     const html = await draw('default')
-    assert.match(html, /data-ws-pick/)
+    assert.match(html, /Work directory[\s\S]*\/homes\/a &amp; b\/world · 1\.5 MB/)
+    assert.doesNotMatch(html, /data-ws-pick|data-ws-path/) // it cannot be changed
     assert.match(html, /data-face aria-label="Appearance"/)
     assert.doesNotMatch(html, /Worktrees|SOUL|Persona files/)
     assert.match(html, /<small hidden>default<\/small>/)

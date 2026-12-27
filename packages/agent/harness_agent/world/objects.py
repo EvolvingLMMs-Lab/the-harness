@@ -1625,11 +1625,11 @@ class InitialState:
         world._own.set_entrance(obj.id)
 
 
-def open_world(identity, *, clock: Callable[[], float], workspace: Path | None = None, top_level: Mapping[str, Backend] | None = None,
+def open_world(identity, *, clock: Callable[[], float], top_level: Mapping[str, Backend] | None = None,
                attached: Mapping[str, Backend] | None = None, send: Callable[[int, Any], Any] | None = None,
                go_on: Callable[[UnfinishedExecution], Any] | None = None, model: Model | None = None) -> World:
-    """The world of one agent, kept in its identity's folder. What is in the agent's own work directory are objects
-    of its top level, after those of `top_level`; that directory is `workspace`, if it is given. The rest is as for `World`."""
-    files = {"workspace": WorkDirectory(workspace or identity.workspace_dir())}
-    return World(identity.directory / "world", clock=clock, top_level=dict(top_level or {}) | files, attached=attached,
+    """The world of one agent, in the one directory it has (`Identity.world_directory`), which is there. The files there are objects
+    of its top level, after those of `top_level`. The rest is as for `World`."""
+    files = {"workspace": WorkDirectory(identity.world_directory)}
+    return World(identity.world_storage, clock=clock, top_level=dict(top_level or {}) | files, attached=attached,
                  send=send, go_on=go_on, model=model)

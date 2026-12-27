@@ -1,14 +1,11 @@
-"""The files of the work directory change only by programs of the world, whatever a frontend is asked for: taking back what was changed in one, looking at
-what was changed, and having the work directory at another place. Real lives, and the handlers that the frontends call."""
+"""The files of the work directory change only by programs of the world, whatever a frontend is asked for: taking back what was changed in one, and looking at
+what was changed. Real lives, and the handlers that the frontends call."""
 
 from __future__ import annotations
 
-import contextlib
-import io
 import os
 import subprocess
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import helpers  # noqa: F401  (source paths)
@@ -19,14 +16,9 @@ sys.path.insert(0, str(helpers.ROOT / "packages" / "app"))
 from test_life_exchange import ExchangeCase  # first: it finds the packages
 
 from harness.sdk import Problem, hidden_window_kwargs
-from harness_agent import host as agent_host
 from harness_agent.app import AGENT, APP
-from harness_agent.identity import take
-from harness_agent.memory import state
-from harness_agent.memory.state import Identity
-from harness_agent.world import Call, Event, backends
+from harness_agent.world import Call, Event
 from harness_app import host as app_host, overview
-from test_world_objects import A_DIRECTORY, a_file
 
 LINES = b"one\ntwo\n"
 
@@ -38,7 +30,7 @@ class WorkDirectoryCase(ExchangeCase):
         self.enterContext(mock.patch.object(app_host, "_agent", lambda name: (lambda server, body: rows) if name == "identities" else None))
         (self.root / "gitconfig").write_text("", encoding="utf-8")
         self.enterContext(mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}))
-        self.folder = self.ada.identity.workspace_dir()
+        self.folder = self.ada.identity.world_directory
 
     def git(self, *arguments):
         return subprocess.run(["git", *arguments], cwd=self.folder, check=True, capture_output=True, **hidden_window_kwargs()).stdout.decode()
@@ -160,109 +152,6 @@ class RevertTests(WorkDirectoryCase):
                 self.assertIn("/.git/index", before)
                 self.assertTrue(look())
                 self.assertEqual({path: content for path, (content, *_) in self.everything().items() if path.split("/")[1] not in (APP, AGENT)}, before)
-
-
-class PlaceTests(WorkDirectoryCase):
-    def set(self, folder):
-        return agent_host.api["settings"](self.server, {"identity": "ada", "key": "agent.workspace_path", "value": folder and str(folder)})
-
-    def files(self):
-        return {path: one for path, one in self.everything().items() if path.split("/")[1] not in (APP, AGENT)}
-
-    def test_all_objects_are_the_same_at_another_place(self):
-        paths = ("a.txt", "b1.txt", "c12.txt", "d/b.txt", "d/b1.txt", "d/e/c.txt", "f/g.txt")
-        for path in paths:
-            (self.folder / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.folder / path).write_bytes(path.encode())
-        self.settled(self.ada)
-        first, appeared_at = self.folder.resolve(), backends._appeared_at
-        # They appeared long apart from each other, and copies of them appear together.
-        self.enterContext(mock.patch.object(backends, "_appeared_at", lambda file, found: 1e9 + 1e5 * len(file) if f"ada{os.sep}workspace" in file and long_ago
-                                            else appeared_at(file, found)))
-        long_ago = True
-        copied = mock.patch("harness_agent.memory.state.os.rename", side_effect=OSError("another disk"))
-        with self.ada._world_lock:  # what the strengths would be, looked at without the world keeping them
-            world = self.ada.world
-            expected = {f"/{path}": world.strength(world.resolve(f"/{path}")) for path in ("d", "d/e", "f", *paths)}
-            world._computed.clear()
-            world._own._db.execute("DELETE FROM seen")
-        for target in (self.root / "other" / "place", None):
-            with self.subTest(target), copied:
-                self.set(target)
-                long_ago = False
-                self.assertEqual({path: strength for path, (_, _, strength) in self.files().items()}, expected)
-                self.assertEqual({path: content for path, (content, *_) in self.files().items()},
-                                 {f"/{path}": a_file(path.encode()) for path in paths} | dict.fromkeys(("/d", "/d/e", "/f"), A_DIRECTORY))
-        self.assertEqual(self.ada.identity.workspace_dir(), first)
-        before = self.everything()
-        self.settled(self.ada)
-        self.set(self.root / "last")
-        after = self.everything()
-        self.assertEqual({path: one[1:] for path, one in after.items() if path in before}, {path: one[1:] for path, one in before.items()})
-        self.assertEqual(self.ada.identity._kept_workspace(), self.root / "last")
-
-    def test_a_copy_that_is_not_whole_is_not_taken(self):
-        (self.folder / "a.txt").write_bytes(b"a")
-        copytree = state.shutil.copytree
-
-        def partly(old, new, **how):
-            copytree(old, new, **how)
-            (Path(new) / "a.txt").write_bytes(b"")
-
-        with mock.patch("harness_agent.memory.state.os.rename", side_effect=OSError("another disk")), mock.patch("harness_agent.memory.state.shutil.copytree", partly), \
-                self.assertRaisesRegex(Problem, "not all"):
-            self.set(self.root / "other")
-        self.assertEqual((self.files()["/a.txt"][0], (self.root / "other").exists(), self.ada.identity.own()), (a_file(b"a"), False, {}))
-
-    def reopened(self):
-        self.service.close_life("ada")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.ada = self.service.life("ada")
-        return self.ada
-
-    def test_a_work_directory_that_is_gone_is_not_replaced_by_an_empty_one(self):
-        (self.folder / "a.txt").write_bytes(b"a")
-        before = self.files()
-        self.service.close_life("ada")
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy):
-                if legacy:  # an earlier version did not write down where the files are
-                    self.service.close_life("ada")
-                    (self.ada.identity.directory / Identity.WORK_DIRECTORY).unlink()
-                aside = self.folder.with_name("aside")
-                self.folder.rename(aside)
-                life = self.reopened()
-                self.assertEqual((life.world, life.state()), (None, "not open"))
-                self.assertIn(f"{self.folder} is not there", life.status()["problem"]["error"])
-                self.assertIn("is not there", self.service.exchange.event("@user", "ada", "chat", "message", content={"text": "hi"}).reason)
-                self.changes()
-                with self.assertRaisesRegex(Problem, "is not there"):
-                    self.set(self.root / "empty")
-                self.assertFalse(self.folder.exists())
-                self.assertEqual([one.name for one in life.identity.directory.glob("world-unreadable*")], [])
-                aside.rename(self.folder)
-                self.assertEqual((self.reopened().status()["problem"], self.files()), (None, before))
-
-    def test_a_setting_that_somebody_wrote_by_hand_does_not_change_the_world(self):
-        (self.folder / "a.txt").write_bytes(b"a")
-        before, others = self.files(), self.root / "others"
-        others.mkdir()
-        (others / "b.txt").write_bytes(b"b")
-        self.service.close_life("ada")
-        (self.ada.identity.directory / "settings.toml").write_text(f"[agent]\nworkspace_path = '{others}'\n", encoding="utf-8")
-        life = self.reopened()
-        self.assertIsNone(life.world)
-        self.assertIn(str(self.folder), life.status()["problem"]["error"])
-        self.set(None)  # where they are: the world is opened again
-        self.assertEqual((self.files(), life.status()["problem"], [one.name for one in others.iterdir()]), (before, None, ["b.txt"]))
-
-    def test_a_world_that_has_begun_comes_back_from_a_backup(self):
-        self.service.close_life("ada")
-        self.assertEqual(list(self.folder.iterdir()), [])  # a backup has no folder without files
-        take.backup(self.ada.identity, self.root / "ada.backup", "secret")
-        state.delete("ada")
-        take.restore(self.root / "ada.backup", "secret")
-        self.assertIsNotNone(self.reopened().world)
 
 
 if __name__ == "__main__":

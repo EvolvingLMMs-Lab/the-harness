@@ -160,6 +160,7 @@ def _parser(prog: str = "the-harness ghost"):
     new.add_argument("--style", choices=("default", "professional", "friendly", "candid", "efficient", "cynical"), help="a text from this base style")
     new.add_argument("--owner-name", help="what you are called")
     new.add_argument("--avatar", help="ghost preset id, custom #rrggbb hex color, or path to a .png avatar")
+    new.add_argument("--work-directory", type=Path, metavar="FOLDER", help="its work directory: a folder that is empty or not there yet; it never changes (default: world in its own folder)")
     use = commands.add_parser("use", parents=[common], help="choose the current identity")
     use.add_argument("id")
     listed = commands.add_parser("list", parents=[common], help="the identities")
@@ -250,7 +251,8 @@ def _run(args):
             if not Path(preset).is_file():
                 raise IdentityError(f"avatar preset/color or PNG file not found: {preset}")
             preset, avatar = None, Path(preset).read_bytes()
-        identity = state.create(args.id, display=args.name or (card["name"] if card else None), text=text, avatar_preset=preset, avatar_bytes=avatar)
+        identity = state.create(args.id, display=args.name or (card["name"] if card else None), text=text, avatar_preset=preset, avatar_bytes=avatar,
+                                work_directory=args.work_directory and args.work_directory.expanduser().absolute())
         _print(args, identity.to_dict(), f"new identity {identity.id} ({identity.name}): {identity.directory}"
                + ("" if state.current() else f"\nthe-harness agent use {identity.id} makes it the current one"))
         return 0

@@ -147,10 +147,6 @@ function context(app, id) {
             if (!r.ok) return r
             if (mine(name)) {
                 if (r.data && r.data.values) { own = r.data; seen.set('/api/agent/settings' + JSON.stringify({ identity: who.id }), own) }
-                if (name === 'agent.workspace_path') {
-                    c.invalidateCache('/api/app/about')
-                    app.kick?.()
-                }
                 if ((name === 'agent.model' || name === 'agent.reasoning_effort' || name === 'agent.model_options') && app.reloadIdentities) app.reloadIdentities()
             } else {
                 if (r.data && r.data.values) { core = { ...core, values: r.data.values }; seen.set('/api/app/settings{}', core) }

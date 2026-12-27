@@ -368,8 +368,8 @@ class FileTests(TerminalCase):
             self.w.close()
             self.store.close()
         identity = Identity("ada", root=self.base / "agents")
-        self.directory = identity.workspace_dir()
-        self.store = ObjectStore(identity.directory / "world" / "app.db", natives())
+        self.directory = identity.world_directory
+        self.store = ObjectStore(identity.world_storage / "app.db", natives())
         self.addCleanup(self.store.close)
         self.w = open_world(identity, clock=self.world_clock, attached={STORAGE: self.store}, send=self.outside)
         self.addCleanup(self.w.close)
