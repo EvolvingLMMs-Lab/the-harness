@@ -548,8 +548,8 @@ class Own:
 
     @_operation
     def create_at_top_level(self, name: str, content: dict[str, Any] | None = None, *, directory: bool = False) -> str:
-        """Create an object at the top level and return its id. With bytes in the field `data` of the content it is a file, and with `directory`
-        and no content a directory for files."""
+        """Create an object at the top level and return its id. With bytes in the field `data` of the content it is a file, and else with `directory`
+        a directory for files."""
         return self._create(None, name, content, self._world._files() if directory else None)
 
     @_operation
