@@ -355,7 +355,8 @@ class StoppedTests(AgentCase):
         self.assertEqual(self.ask("chat", identity="cy")["records"], [])
         self.ask("say", identity="cy", text="hello")
         state[0] = ""
-        self.assertTrue(until(lambda: self.names(life, "/App/chat") == [f"harness:{USER}"], 15))
+        self.assertTrue(until(lambda: life.world.begun() and self.names(life, f"/App/{PERSON}") == ["1"], 15))
+        self.assertEqual(self.names(life, "/App/chat"), [f"harness:{USER}", "harness:ada", "harness:bo"])
 
     def test_the_quota_is_used_up(self):
         self.ask("usage", limit=1.0)

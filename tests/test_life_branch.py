@@ -9,7 +9,6 @@ import io
 import json
 import threading
 import unittest
-from unittest import mock
 
 from test_life_agent import AgentCase  # first: it finds the packages
 from test_life_chat import AGENT, PERSON, on_host
@@ -17,7 +16,6 @@ from test_life_world import until
 
 from harness.sdk import Problem
 from harness_agent.agent import Reply
-from harness_agent.app import chat
 from harness_agent.app.component import ANYONE, only
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.world_exchange import USER
@@ -77,8 +75,7 @@ class BranchTests(BranchCase):
         self.say("more", chat=branch)
         self.assertEqual((self.shown()[-1], self.shown(branch)[-2:]), ("seven", ["instead", "more"]))
         self.assertEqual(self.shown(branch, limit=["2"], before=["6"]), ["four", "instead"])
-        for row in self.rows().values():
-            self.assertEqual(row.get("branched", {}).get("chat"), None if row["chat"] == MAIN else MAIN)
+        self.assertEqual({chat: row["branched"]["chat"] for chat, row in self.rows().items() if "branched" in row}, {branch: MAIN})
 
     def test_from_a_message_of_the_person(self):
         kept = self.ask("attach", name="shot.png", type="image/png", data="iVBORw==")
@@ -122,12 +119,13 @@ class BranchTests(BranchCase):
             self.ada = self.service.life("ada")
 
     def test_unread_and_found(self):
+        [bo] = set(self.rows()) - {MAIN}  # the conversation with the other agent
         self.talked(("where is it", "in the hall"))
         self.ask("opened")
         branch = self.say("the umbrella", chat=f"branch:{HERE}/2")["chat"]
-        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 0})
+        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 0, bo: 0})
         self.settled_message(self.ada, self.call(self.ada, self.path(branch), "send", content="behind the hall door"))
-        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 1})
+        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 1, bo: 0})
         self.assertEqual(self.ask("chat", chat=branch)["meta"]["last_unread_seq"], 4)
         self.assertEqual([(hit["chat"], hit["seq"]) for hit in self.ask("find", q="hall")["messages"]], [(branch, 4), (MAIN, 2)])
         self.ask("opened", chat=branch, through=2)
@@ -304,20 +302,15 @@ class OtherWorldTests(BranchCase):
 
     def test_a_conversation_of_an_earlier_version(self):
         """Only the chat could send in it. The world goes on with one that the Agent can send in."""
-        def earlier(participant, id):
-            own = made(participant, id)
-            own["permissions"]["send"] = only(id)
-            return own | {field: {name: one for name, one in own[field].items() if name != "say"} for field in ("programs", "permissions")}
-
-        made = chat._conversation
-        with mock.patch.object(chat, "_conversation", earlier):
-            self.say("hello")
-            self.settled(self.ada)
+        self.say("hello")
+        self.settled(self.ada)
         with self.ada._world_lock:  # nor had the chat what it has for that
             world = self.ada.world
-            obj = world.resolve("/App/chat")
-            own = world.content(obj)
+            obj, there = world.resolve("/App/chat"), world.resolve(HERE)
+            own, conversation = world.content(obj), world.content(there)
+            conversation["permissions"]["send"] = only(obj.id)
             with world._changing():
+                self.ada._world_storages[0].change(there.key, conversation | {field: {name: one for name, one in conversation[field].items() if name != "say"} for field in ("programs", "permissions")})
                 self.ada._world_storages[0].change(obj.key, own | {field: {name: one for name, one in own[field].items() if name != "inside"} for field in ("programs", "permissions")})
         with self.assertRaisesRegex(Exception, "does not let"):
             self.call(self.ada, HERE, "send", content="no")

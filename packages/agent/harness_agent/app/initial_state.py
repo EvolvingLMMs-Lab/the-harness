@@ -8,7 +8,7 @@ from typing import Any
 
 from harness_agent.app import admission, attachments, connected, installing
 from harness_agent.app.browser import BROWSER
-from harness_agent.app.chat import CHAT
+from harness_agent.app.chat import CHAT, new_conversation
 from harness_agent.app.component import Component, InitialAgent, mine
 from harness_agent.app.consent import CONSENTS, DECIDED, PERMIT, RENEWED, consented, for_the_agent, lacking, permitting, receive_consent, renew
 from harness_agent.app.terminal import TERMINAL
@@ -128,6 +128,18 @@ def create_initial_objects(world: World, components: Iterable[Component] = COMPO
         for component, obj in created:
             if component.at_first:  # and so do these
                 state.change(obj, _content(component, app.id, consenting, its.id))
+
+
+def create_conversations(world: World, participants: Iterable[dict[str, str]]) -> None:
+    """Give the chat of a world that has its initial objects and has not begun a conversation with each of these participants with whom it has none."""
+    if world.begun():
+        return
+    with world.initial_state() as state:
+        chat = world.resolve(f"/{APP}/{CHAT.name}")
+        there = {name for name, _ in world.components(chat)}
+        for name, content in (new_conversation(participant, chat.id) for participant in participants):
+            if name not in there:
+                state.create(chat, name, content)
 
 
 def _has_app(world: World) -> bool:

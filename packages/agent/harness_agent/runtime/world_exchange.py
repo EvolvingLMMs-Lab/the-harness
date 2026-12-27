@@ -30,7 +30,7 @@ from harness_agent.app.moments import COMMENT, LIKE, NAME as MOMENTS, POST
 from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE, REMOVE, WORK
 from harness_agent.app.tasks import CLAIM, CREATE, NAME as TASKS
 from harness_agent.app.terminal import CONNECT, NAME as TERMINAL
-from harness_agent.memory.state import agents_root
+from harness_agent.memory.state import RETIRED, Identity, agents_root, identities
 from harness_agent.places.showcase import SharedShowcase
 from harness_agent.runtime import contents
 from harness_agent.runtime.world_chat import object_there
@@ -49,6 +49,12 @@ ANSWER = 60.0  # seconds a world has to take an event
 
 # How something reaches a participant from the life whose world sends it. Raises `NotDone` if it does not.
 Way = Callable[["Life", Request], None]
+
+
+def others_here(identity: Identity) -> list[dict[str, str]]:
+    """The participants on this host other than an agent: the person at a frontend, and every other agent, whether it is running or not. One that moved to another computer is not here."""
+    here = {USER} | {id for id in identities(identity.root) if not (identity.root / id / RETIRED).exists()}
+    return [{"platform": PLATFORM, "account": one} for one in sorted(here - {identity.id})]
 
 
 class Exchange:

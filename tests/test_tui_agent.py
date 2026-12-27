@@ -142,8 +142,8 @@ class MainConversationTests(TalkCase):
         again, _ = self.follow(branch.chat)
         self.assertTrue(until(lambda: again.is_branch and not again.read_only))
         rows = main.client.get("chats")["chats"]
-        self.assertEqual([name for _, name in life_view.listed(rows)], ["Main conversation", "  instead"])
-        self.assertEqual([name for _, name in life_view.listed([row | {"hidden": row["chat"] != "main"} for row in rows])], ["Main conversation"])
+        self.assertEqual([name for _, name in life_view.listed(rows)], ["Main conversation", "  instead", "bo"])
+        self.assertEqual([name for _, name in life_view.listed([row | {"hidden": "branched" in row} for row in rows])], ["Main conversation", "bo"])
 
     def test_the_command_branch(self):
         kept = life_view.Client(Routes(self.server), "ada").post("attach", {"name": "shot.png", "type": "image/png", "data": "iVBORw=="})
@@ -203,7 +203,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         self.ada.tell("echo", self.entry("private:u1"))
         listed = life_view.Client(Routes(self.server), "ada")
-        self.assertTrue(until(lambda: len(listed.get("chats")["chats"]) == 2))
+        self.assertTrue(until(lambda: len(listed.get("chats")["chats"]) == 3))
         self.assertTrue(until(lambda: any(row.get("event") == "notice" and "Lin" in row["text"] for row in following.records)))
         other = listed.get("chats")["chats"][1]
         there, _ = self.follow(other["chat"])
