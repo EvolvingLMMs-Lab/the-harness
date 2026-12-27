@@ -199,9 +199,9 @@ const { draw } = await import('./thread.js')
 const { setLanguage } = await import('./i18n.js')
 setLanguage('en')
 
-function makeApp({ chat = 'main', records = [], pending = [], waiting = [], live = null, busy = false, life = {}, hasMore = false } = {}) {
+function makeApp({ chat = 'main', records = [], pending = [], waiting = [], live = null, busy = false, life = {}, hasMore = false, meta = {} } = {}) {
     return {
-        identity: { id: 'default', name: 'Nova' }, chat, view: 'chat',
+        identity: { id: 'default', name: 'Nova' }, chat, view: 'chat', chats: [], meta: { [chat]: meta },
         records: { [chat]: records }, pending: pending.length ? { [chat]: pending } : {}, waiting: { [chat]: waiting }, handoff: {},
         loaded: { [chat]: true }, hasMore: { [chat]: hasMore }, problems: {}, live: { [chat]: live },
         life, busy: () => busy, isStopping: () => false,
@@ -253,6 +253,12 @@ test('what waits is shown after what was said, with nothing to press on it, and 
     assert.match(wait.textContent, /later/)
     assert.match(wait.textContent, /Waiting/)
     assert.equal(wait.querySelectorAll('button').length, 0)
+    assert.match(feed.children.at(-1).textContent, /Identity paused/)
+})
+
+test('a branch says why the agent takes nothing as the main conversation does, and where it is from', () => {
+    draw(makeApp({ chat: 'c-1', records: [said(1), said(2, 'user')], life: { state: 'paused' }, meta: { kind: 'branch', branched: { chat: 'main', seq: 1, after: 1 } } }))
+    assert.match(feed.children[1].textContent, /Branched from Main/)
     assert.match(feed.children.at(-1).textContent, /Identity paused/)
 })
 

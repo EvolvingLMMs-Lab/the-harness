@@ -47,7 +47,8 @@ objects, whose programs are called, in `world/world.db`. At the top level are th
 - **App**: `/App/chat` and `/App/group_chat` (what is said in private and in groups), `/App/moments`, `/App/calendar`, `/App/showcase`,
   `/App/tasks`, `/App/browser`, `/App/terminal`. What happens outside, a message, a post, a change of the calendar, enters as an event by
   the App, and what the agent does there goes out the same way (`runtime/world_exchange.py` and the modules beside it). The name of the
-  agent on each platform is content of `/App/chat`.
+  agent on each platform is content of `/App/chat`. A branch of a conversation there is one more beside it, with a link to the message it begins
+  from; its `read` goes on in the conversation it is from.
   A folder or a machine that is connected is a workspace that `/App/terminal` contains (`runtime/life_terminal.py`): commands are executed
   there, and what is in the folder stays outside the world. A message can be about one, and has a link to it.
 - **Agent**: a behavior tree, a blackboard, a memory and a context. A change that comes to it causes one tick: the blackboard is measured

@@ -37,6 +37,7 @@ COMMANDS = {
     "resume": Command(words="[conversation]", aliases=("continue",),
                       note="Go on with an earlier conversation: the one named, or pick one"),
     "sessions": Command(note="The sessions that run, or an identity's conversations: switch to one"),
+    "branch": Command(note="Branch from the last message of the conversation with an identity"),
     "model": Command(words="[model]", aliases=("models",),
                      note="Switch the model: the one named, or pick one (the picker also edits the list)"),
     "effort": Command(words="[level]", note="Set the reasoning effort of the model"),

@@ -665,13 +665,14 @@ class Commands:
             conversation = self.conversation
 
             async def chats():
-                listed = (await self._request(conversation.client.get, "chats"))["chats"]
+                found = life.listed((await self._request(conversation.client.get, "chats"))["chats"])
+                listed = [row for row, _ in found]
 
                 def state(row):
                     return "working" if row.get("busy") else f"{row['unread']} new" if row.get("unread") else "idle"
 
-                rows = [f"{str(row['title'])[:34]:<34} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} {state(row)}"
-                        for row in listed]
+                rows = [f"{name[:34]:<34} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} {state(row)}"
+                        for row, name in found]
                 current = next((index for index, row in enumerate(listed) if row["chat"] == conversation.chat), 0)
                 picked = await self._view(views.choose(f"Conversations of {self.identity['name']}", rows, current=current,
                                                        hint="↑↓ move · Enter switch · type filter · Esc back"))
@@ -700,6 +701,31 @@ class Commands:
                 self._follow(await self._request(host.conversation, lines[picked]["run"]))
 
         self.app.create_background_task(self._guarded(pick))
+
+    def do_branch(self, _):
+        """/branch: a branch from the last message. It begins with what is said in it next; a message of the person is in the input again, to be changed."""
+        conversation = self.conversation
+        if not isinstance(conversation, life.AgentChat):
+            self.note("/branch is for the conversation with an identity", "red")
+            return
+        if conversation.read_only:
+            self.note("This conversation is read only: /sessions opens the main one", "yellow")
+            return
+
+        async def begin():
+            last = await self._request(conversation.last_message)
+            if last is None:
+                self.note("No messages")
+                return
+            mine = last["event"] == "user"
+            files = last.get("files") or [] if mine else []
+            self._switch(conversation.host, life.BRANCH + last["id"], "Branch", files=files)
+            if mine:
+                self._put(str(last.get("text") or ""))
+            if files:
+                self.note(life.file_badges(files))
+
+        self.app.create_background_task(self._guarded(begin))
 
     def do_resume(self, words):
         """/resume [conversation] (/continue): go on with an earlier conversation: the one whose
@@ -1579,7 +1605,7 @@ class Commands:
                     self._switch(host, life.MAIN, row["title"], row["workspace"])
 
             def main():
-                if here or getattr(self.conversation, "read_only", True):
+                if here or getattr(self.conversation, "chat", None) != life.MAIN:
                     self._switch(host, life.MAIN, "Main conversation")
 
             if what == "main":

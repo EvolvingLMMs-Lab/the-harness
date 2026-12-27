@@ -117,7 +117,8 @@ Agent 请求执行命令时，会出现一个框，显示命令全文、谁请�
 | `/help` | 它是什么、快捷键、命令和技能 |
 | `/workspaces [open NAME \| connect PLACE \| disconnect NAME \| main]`（`/workspace`） | 这个 agent 的工作区（[见上](#工作区)） |
 | `/requests`（`/consent`） | 等你同意的命令，以及哪里已经允许（[见上](#命令请求)） |
-| `/sessions` | 主对话，以及已连接平台上的对话（在这里只读）；在会话里，正在运行的会话 |
+| `/branch` | 从最后一条消息分支：从你接下来说的话开始，原来的对话不变 |
+| `/sessions` | 主对话和它的分支，以及已连接平台上的对话（在这里只读）；在会话里，正在运行的会话 |
 | `/resume [conversation]`（`/continue`） | 指定的那个对话，或者从列表里选 |
 | `/tree` | agent 的行为树 |
 | `/memory` | agent 记忆里的记录；在会话里是指令文件（`N`：打开对应的文件） |

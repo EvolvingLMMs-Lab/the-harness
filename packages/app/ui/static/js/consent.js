@@ -6,6 +6,7 @@ import { icon } from './icons.js'
 import { closeDialog, confirm, dialog, ic, menu, on, press, said, toast } from './ui.js'
 import { commandRow } from './chat.js'
 import { isWorkspace, nameOf } from './workspaces.js'
+import { isOwn } from './branches.js'
 
 export const TERMINAL = '/App/terminal', APP = '/App'
 const EXECUTE = 'execute' // the program that executes a command
@@ -194,9 +195,10 @@ const RULES = { nobody: ['要先同意', 'Ask first'], agent: ['以后都允许'
 const ruleText = (who) => tt(...RULES[who])
 
 // The button beside the workspace under the composer, for the commands where the open window has them executed.
-export const placeOf = (chat) => (isWorkspace(chat) ? chat : chat === 'main' ? TERMINAL : null)
-export function pickHtml(id, chat) {
-    const found = rule(id, placeOf(chat))
+// `own`: the person says something in this conversation.
+export const placeOf = (chat, own = chat === 'main') => (isWorkspace(chat) ? chat : own ? TERMINAL : null)
+export function pickHtml(id, chat, own) {
+    const found = rule(id, placeOf(chat, own))
     return found && `${icon('shield', 13)}<span>${esc(ruleText(found.who))}</span>${found.held ? icon('clock', 12) : ''}`
 }
 export function ruleItems(id, object, title) {
@@ -301,7 +303,7 @@ export function actions(theApp) {
         tell(id)
     })
     on('consent-pick', (node) => {
-        const object = placeOf(app.chat), title = object === TERMINAL ? tt('工作目录', 'Work directory') : app.workspaceName(object) || nameOf(object)
+        const object = placeOf(app.chat, isOwn(app)), title = object === TERMINAL ? tt('工作目录', 'Work directory') : app.workspaceName(object) || nameOf(object)
         menu(node, ruleItems(app.identity.id, object, title), { side: 'top', label: tt('执行命令', 'Run commands') })
     })
 }

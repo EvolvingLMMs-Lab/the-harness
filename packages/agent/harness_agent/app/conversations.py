@@ -128,12 +128,9 @@ def contained(me: Any, path: Any) -> str:
     return found
 
 
-def change_message(me: Any, value: dict[str, Any], within: str = "") -> dict[str, Any] | None:
-    """Have a message do with itself what the event `CHANGED` says. Gives what happened, None if it was so already. `within`: it has to be in the
-    object with this name."""
+def change_message(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
+    """Have a message do with itself what the event `CHANGED` says. Gives what happened, None if it was so already."""
     path = contained(me, value["object"])
-    if within and not path.startswith(f"{me.path()}/{within}/"):
-        raise ValueError(f"{path!r} is not a message of {within!r}")
     change = value["content"] | {"participant": value["participant"]}
     if not me.call(path, "settle", {"change": change}):
         return None

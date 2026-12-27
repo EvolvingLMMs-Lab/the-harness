@@ -13,6 +13,7 @@ import { renderFeed, fmtDur, isMessageRecord } from './chat.js'
 import { label } from './keys.js'
 import { hydrateLocalMedia } from './place_media.js'
 import { isWorkspace } from './workspaces.js'
+import { isOwn } from './branches.js'
 import * as consent from './consent.js'
 
 // Pixels from the bottom within which the chat counts as "at the latest".
@@ -223,7 +224,7 @@ export function draw(app, { anchorPrepend = false } = {}) {
     const pending = (app.pending && app.pending[chat]) || []
     const busy = app.busy(chat)
     const stopping = typeof app.isStopping === 'function' ? app.isStopping(chat) : false
-    const own = chat === 'main' || isWorkspace(chat)
+    const own = isOwn(app)
     const waiting = app.waiting[chat] || []
     const ctx = {
         name: app.identity.name,
@@ -234,6 +235,9 @@ export function draw(app, { anchorPrepend = false } = {}) {
         live: app.live[chat],
         waiting,
         ...(own ? { state: app.life.state, problem: app.life.problem } : {}),
+        own,
+        meta: app.meta[chat],
+        earlier: app.hasMore[chat],
         workspaceName: app.workspaceName,
         asks: own ? consent.rows(app.identity.id, app.identity.name, isWorkspace(chat) ? chat : null) : [],
         ...(isWorkspace(chat) ? { commands: app.commands[chat], opened: app.opened[chat], more: app.hasMore[chat] } : {}),

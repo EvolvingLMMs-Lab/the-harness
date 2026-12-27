@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
     directMessages, directPage, directRoute, directStream, seenAmong, dispatch, groupMessages, mentionAtEnd,
-    newGroupPosts, plain, threadKey, unreadTotal, visibleThreads,
+    branchesUnread, latest, listed, newGroupPosts, plain, threadKey, unread, unreadTotal, visibleThreads,
 } from './talk_logic.js'
 
 globalThis.location = { search: '' }
@@ -185,6 +185,20 @@ describe('Talk conversations', () => {
         assert.deepEqual(visibleThreads([a,b,c]),[b,a])
         assert.deepEqual(visibleThreads([a,b,c],'aVat'),[c])
         assert.equal(unreadTotal([a,b,c]),1)
+    })
+    it('has one row for an agent, with what is new and what was last in all of its conversations', () => {
+        const branches = [{ chat:'c-1', title:'Tea', unread:2, updated:30, preview:'**ready**' }, { chat:'c-2', title:'Hall', unread:1, updated:5, preview:'x' }]
+        const main = { name:'A', chat:'main', time:10, preview:'hi', unread:1, branches }, other = { name:'B', chat:'main', time:20, unread:0 }
+        const branch = { name:'A', chat:'c-1', time:30, unread:2 }
+        assert.deepEqual(listed([main,branch,other]),[main,other])
+        assert.deepEqual(visibleThreads([other,branch,main]),[main,other])
+        assert.deepEqual(visibleThreads([other,branch,main],'tea'),[main])
+        assert.deepEqual(latest(main),{ time:30, preview:'ready' })
+        main.elsewhere = branchesUnread(main)
+        assert.equal(unread(main),4)
+        assert.equal(unreadTotal([main,branch,other]),4)
+        main.elsewhere = branchesUnread(main,'c-1')
+        assert.equal(unread(main),2)
     })
     it('only erases a complete mention of a known member, never part of a user address', () => {
         assert.equal(mentionAtEnd('hi @su ',7,['su']),3)

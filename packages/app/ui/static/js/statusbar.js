@@ -4,6 +4,7 @@ import { esc, tt, usd } from './i18n.js'
 import { $ } from './ui.js'
 import { icon } from './icons.js'
 import * as consent from './consent.js'
+import { isOwn } from './branches.js'
 
 export const frameHtml = () => `<div class="pg-status" aria-label="${tt('工作区与状态', 'Workspace and status')}">`
     + `<button type="button" class="pick where" data-act="where-pick" data-tip="${tt('工作区', 'Workspace')}"></button>`
@@ -13,7 +14,7 @@ export const frameHtml = () => `<div class="pg-status" aria-label="${tt('工作�
 export function draw(app) {
     const meta = $('.pg-status-meta')
     if (!meta) return
-    const rule = $('.pick.consent'), shown = consent.pickHtml(app.identity?.id, app.chat) || ''
+    const rule = $('.pick.consent'), shown = consent.pickHtml(app.identity?.id, app.chat, isOwn(app)) || ''
     if (rule && rule._html !== shown) { rule._html = shown; rule.innerHTML = shown; rule.hidden = !shown }
     const ws = app.workspaceStats || {}
     const day = app.usage.today || {}

@@ -6,7 +6,7 @@
 //     of the next message;
 //   - the model picker beside the input changes the model the agent uses; signed-in agents,
 //     keys and local models are one list. Settings › Model changes the default.
-// The conversation with the agent is written in, and the windows of the workspaces, where it is about these; the conversations
+// The conversation with the agent is written in, its branches, and the windows of the workspaces, where it is about these; the conversations
 // on connected platforms are read.
 import { esc, tt } from './i18n.js'
 import { get, post, failed, agent } from './api.js'
@@ -21,6 +21,7 @@ import * as models from './models.js'
 import * as onboarding from './onboarding.js'
 import * as plugins from './plugins.js'
 import { at, isRemote, isWorkspace, nameOf, whereOf } from './workspaces.js'
+import { isDraft, isOwn } from './branches.js'
 
 const drafts = perChat('draft')
 const state = new Map() // "identity/chat" -> {files: [attachment]}
@@ -87,6 +88,7 @@ const SLASH = [
     ['stop', 'stop', '停止', 'Stop', 'cancel 停止'],
     ['model', 'model', '模型', 'Model', 'models 模型'],
     ['effort', 'sliders', '思考强度', 'Reasoning effort', 'effort 思考 强度', '[level]'],
+    ['branch', 'branch', '从这里分支', 'Branch from here', 'fork 分支'],
     ['workspace', 'folder', '工作区', 'Workspace', 'where 工作区'],
     ['diff', 'changes', '改动', 'Changes', 'diff 改动'],
     ['usage', 'sliders', '用量', 'Usage', 'cost stats 费用'],
@@ -111,7 +113,7 @@ async function runSlashAction(app, name, arg = '') {
         tree: () => app.openCustomizations('tree'), memory: () => app.openCustomizations('memory'), calendar: () => app.openCalendar(),
         export: () => app.exportChat(), copy: () => app.copyLastReply(), rules: () => app.openSettings('rules'), skills: () => app.openSettings('skills'),
         mcp: () => app.openSettings('mcp'), settings: () => app.openSettings('general'), help: () => app.openHelp(),
-        stop: () => stop(app), model: () => pickModel(app), workspace: () => pickWhere(app),
+        stop: () => stop(app), model: () => pickModel(app), workspace: () => pickWhere(app), branch: () => app.branchFromLast(),
     }[cmd]
     if (open) { open(); return true }
     if (cmd === 'effort') {
@@ -332,6 +334,13 @@ export function show(app) {
     inputChanged()
     drawFiles(app)
 }
+// What the field holds when a chat is opened next, instead of what was left there.
+export function prepare(identity, chat, { text, files }) {
+    const there = { identity: { id: identity }, chat }
+    of(there).files = files
+    drafts.set(there, text)
+}
+export const written = (app) => ({ text: area().value, files: of(app).files })
 // Before leaving a chat: what is typed is its draft.
 export function leave(app) { closeAc(); clearTimeout(saving); if (shown === key(app)) drafts.set(app, area().value); shown = null }
 
@@ -407,6 +416,8 @@ export async function send(app, given) {
         if (typed) restoreFailedDraft(app, origin, originKey, text)
         return said(r, tt('发送失败', 'Failed to send'))
     }
+    // The branch is there now, with this message.
+    if (app.identity.id === identity && isDraft(origin.chat) && r.data?.chat) origin.chat = app.branched(origin.chat, r.data.chat)
     // app.js revokes a previewUrl once the host's own picture loads.
     if (app.identity.id === identity) app.confirmPending(origin.chat, clientId, { messageId: r.data?.message_id, queuedId: r.data?.queued })
     if (key(app) === originKey) recall = null
@@ -1089,7 +1100,7 @@ function drawSend(app, usable = ready(app)) {
 export function draw(app) {
     const row = chatRow(app), a = area()
     if (!a) return
-    const own = app.chat === 'main' || isWorkspace(app.chat)
+    const own = isOwn(app)
     $('.pg-compose').classList.toggle('is-read-only', !own)
     const where = $('.pick.where'), workspace = app.workspace(), home = app.life.workspace
     where.hidden = !own

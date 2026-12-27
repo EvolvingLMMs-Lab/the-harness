@@ -20,7 +20,7 @@ from harness_agent.app import NOT_SENT, SENT, exchange, exchanged
 from harness_agent.app.chat import CHANGED, KEPT, MESSAGE, NAMED, _message
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Call, Event, WorldError
 from said import said, words
-from test_agent_app import AppCase
+from test_agent_app import OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -325,10 +325,10 @@ class PermissionTests(ChatCase):
         for path, program, given in (
                 ("/App", "receive", {"event": EXTERNAL_EVENT, "value": value}), ("/App", "start", {}), (chat, "receive", value),
                 (conversation, "receive", {"content": {"text": "forged"}}),
-                (conversation, "send", {"content": {"text": "forged"}, "sender": ADA}),
+                (conversation, "say", {"content": {"text": "forged"}, "sender": ADA}), (chat, "inside", {"participant": ADA}),
                 (message, "settle", {"state": "sent", "reason": None})):
             still = self.disk()
-            with self.subTest(f"{path} {program}"), self.assertRaisesRegex(WorldError, "does not let"):
+            with self.subTest(f"{path} {program}"), self.assertRaisesRegex(WorldError, "does not let|only what '/App/chat' contains"):
                 execute(self.w, self.agent, "call", {"path": path, "program": program, "with": given})
             self.assertEqual(self.disk(), still)
 
@@ -356,6 +356,141 @@ class PermissionTests(ChatCase):
             execute(self.w, other, f"p{number}")
         self.assertEqual([self.content(path) for path in paths], contents)
         self.assertEqual((self.names("/App/chat"), self.names("/App/chat/mail:ada"), self.sent), (["mail:ada"], ["1"], []))
+
+
+class BranchTests(ChatCase):
+    """A participant begins one more conversation from a message of one."""
+
+    MAIN = "/App/chat/mail:ada"
+
+    def setUp(self):
+        super().setUp()
+        self.begin()
+        for number in range(1, 7):  # ada says the odd ones
+            self.w.event_occurred(CLOCK_EVENT, 100 + number)
+            self.comes(ADA, str(number)) if number % 2 else self.say(ADA, str(number))
+
+    def branch(self, object, text, participant=ADA, id=None):
+        """The path of the message that is said with this object."""
+        value = exchanged("chat", MESSAGE, participant=participant, content={"text": text}, object=object, id=id or f"{object} {text}")
+        [happened] = gave(self, "chat", lambda: self.assertTrue((found := self.w.event_occurred(EXTERNAL_EVENT, value)).entered, found.reason))
+        self.assertEqual(happened["kind"], MESSAGE)
+        return happened["object"]
+
+    def there(self, path, **asked):
+        found = self.ask("read", path, **asked)
+        return [words(one["content"]) for one in found["messages"]], found["before"]
+
+    def test_from_a_message_that_was_sent_to_the_participant(self):
+        before = {path: self.content(path) for path in (self.MAIN, *(f"{self.MAIN}/{name}" for name in self.names(self.MAIN)))}
+        self.w.event_occurred(CLOCK_EVENT, 200)
+        said_there = self.branch(f"{self.MAIN}/4", "instead")
+        branch = said_there.rpartition("/")[0]
+        self.assertEqual((said_there, len(self.names("/App/chat"))), (f"{branch}/1", 2))
+        self.assertRegex(branch, "^/App/chat/mail:ada:[0-9a-f]{12}$")
+        self.assertEqual(self.there(branch), (["1", "2", "3", "4", "instead"], None))
+        self.assertEqual(self.ask("read", branch)["branched_from"], {"message": f"{self.MAIN}/4", "time": 200, "with_it": True})
+        self.assertEqual({path: self.content(path) for path in before}, before)
+        self.assertEqual(self.names(self.MAIN), ["1", "2", "3", "4", "5", "6"])
+        self.assertEqual((self.texts()[0], self.names(branch)), (list("123456"), ["branched_from", "1"]))
+        self.comes(ADA, "7")
+        self.branch(branch, "more")
+        self.assertEqual((self.texts()[0], self.there(branch)[0]), (list("1234567"), ["1", "2", "3", "4", "instead", "more"]))
+
+    def test_from_one_that_the_participant_sent_it_takes_its_place(self):
+        branch = self.branch(f"{self.MAIN}/3", "three").rpartition("/")[0]
+        self.assertEqual(self.there(branch), (["1", "2", "three"], None))
+        self.assertFalse(self.ask("read", branch)["branched_from"]["with_it"])
+        self.assertEqual(self.there(self.branch(f"{self.MAIN}/1", "one").rpartition("/")[0]), (["one"], None))
+        self.assertEqual(self.texts()[0], list("123456"))
+
+    def test_a_branch_of_a_branch(self):
+        one = self.branch(f"{self.MAIN}/4", "a").rpartition("/")[0]
+        mine = self.ask("send", one, content="b")
+        two = self.branch(mine, "c").rpartition("/")[0]
+        self.branch(one, "d")
+        for _ in range(2):
+            self.assertEqual((self.texts()[0], self.there(one)[0], self.there(two)[0]), (list("123456"), list("1234abd"), list("1234abc")))
+            self.open()
+            self.w.begin()
+
+    def test_it_is_read_in_parts(self):
+        one = self.branch(f"{self.MAIN}/4", "a").rpartition("/")[0]
+        two = self.branch(self.ask("send", one, content="b"), "c").rpartition("/")[0]
+        for path, whole in ((one, "1234ab"), (two, "1234abc"), (self.branch(f"{self.MAIN}/5", "x").rpartition("/")[0], "1234x")):
+            for limit in range(1, 9):
+                with self.subTest(path, limit=limit):
+                    parts, before = [], None
+                    while True:
+                        texts, before = self.there(path, limit=limit, **({} if before is None else {"before": before}))
+                        parts.insert(0, "".join(texts))
+                        if before is None:
+                            break
+                        self.assertEqual(len(texts), limit)
+                    self.assertEqual("".join(parts), whole)
+        found = self.ask("read", two, limit=4)
+        self.assertEqual([(one_.get("in"), one_["number"]) for one_ in found["messages"]], [(self.MAIN, 4), (one, 1), (one, 2), (None, 1)])
+        self.assertEqual(found["before"], f"{self.MAIN}/4")
+        self.assertEqual(self.there(one, since=103), (["4", "a", "b"], None))
+        self.assertEqual(self.there(one, since=104), (["a", "b"], None))
+        for wrong in (f"{self.MAIN}/6", f"{self.MAIN}/99", self.MAIN, "nothing"):
+            with self.subTest(wrong), self.assertRaises(WorldError):
+                self.there(one, before=wrong)
+
+    def test_messages_that_were_said_before_the_app_had_them(self):
+        """Their numbers are higher than those of what was said after them."""
+        branch = self.branch(f"{self.MAIN}/2", "a").rpartition("/")[0]
+        messages = [{"sender": ADA, "content": {"text": text}, "time": number, "state": "received"} for number, text in enumerate("xyz", 1)]
+        self.external("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": messages}]})
+        self.assertEqual(self.there(branch), (list("xyz12a"), None))
+        texts, before = self.there(branch, limit=4)
+        self.assertEqual((texts, self.there(branch, before=before)), (list("z12a"), (list("xy"), None)))
+
+    def test_the_same_event_again_is_the_same_branch(self):
+        first = self.branch(f"{self.MAIN}/4", "a", id="e")
+        self.assertEqual(self.branch(f"{self.MAIN}/4", "a", id="e"), first)
+        self.open()
+        self.w.begin()
+        self.assertEqual(self.branch(f"{self.MAIN}/4", "a", id="e"), first)
+        self.assertNotEqual(self.branch(f"{self.MAIN}/4", "a", id="f"), first)
+        self.assertEqual(len(self.names("/App/chat")), 3)
+
+    def test_only_from_a_message_of_that_participant(self):
+        for object in ("/App/chat/mail:bob/1", "/App/chat", f"{self.MAIN}/9", f"{self.MAIN}:x", "/caller", "/App/terminal"):
+            for participant in (ADA, BOB):
+                if (participant, object) != (BOB, "/App/chat/mail:bob/1"):
+                    with self.subTest(object, participant=participant):
+                        self.refused(exchanged("chat", MESSAGE, participant=participant, content={"text": "x"}, object=object))
+        self.refused(exchanged("chat", MESSAGE, participant=BOB, content={"text": "x"}, object=f"{self.MAIN}/1"))
+
+    def test_what_is_sent_in_it(self):
+        branch = self.branch(f"{self.MAIN}/4", "a").rpartition("/")[0]
+        self.sent.clear()
+        with self.assertRaisesRegex(WorldError, "no place here for the files"):  # what a link leads to is sent as it is then, and here there is no store
+            self.ask("send", branch, content=[{"type": "resource_link", "uri": f"{self.MAIN}/1", "name": "one"}])
+        path = self.ask("send", branch, content="yes")
+        self.assertEqual((path, self.content(path)["sender"]), (f"{branch}/2", {"object": "/caller"}))
+        self.assertEqual(self.content(path)["content"]["blocks"][0], {"type": "text", "text": "yes"})
+        self.assertEqual([(one["participant"], one["object"]) for one in self.sent], [(ADA, path)])
+        self.assertEqual(self.say(ADA, "there"), f"{self.MAIN}/7")  # who is told no conversation sends in that one
+        self.external("chat", CHANGED, participant=ADA, object=f"{branch}/1", content={"change": "edited", "text": "A"})
+        self.assertEqual(words(self.content(f"{branch}/1")["content"]), "A")
+        self.external("chat", "withdraw", participant=OWNER, content={"program": "send"})
+        with self.assertRaisesRegex(WorldError, "does not let '/caller' call 'send'"):
+            self.ask("send", branch, content="no")
+
+    def test_in_what_was_known_as_the_account_itself_nothing_is_sent(self):
+        self.external("chat", NAMED, participant=ADA, content={"name": "the agent"})
+        with self.assertRaisesRegex(WorldError, "is the account of this Agent itself"):
+            self.ask("send", self.MAIN, content="hi")
+
+    def test_somebody_who_is_not_let_in_yet(self):
+        self.external("chat", "admission", participant=OWNER, content={"people": "ask first"})
+        self.external("chat", MESSAGE, participant=ADA, content={"text": "x"}, object=f"{self.MAIN}/4", id="e")
+        self.assertEqual(self.names("/App/chat"), ["mail:ada", "request-1"])
+        self.external("chat", "admit", participant=OWNER, content={"request": "request-1"})
+        [branch] = [name for name in self.names("/App/chat") if name.startswith("mail:ada:")]
+        self.assertEqual(self.there(f"/App/chat/{branch}")[0], list("1234x"))
 
 
 class AboutTests(ChatCase):

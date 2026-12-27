@@ -82,29 +82,21 @@ def _event(server, found, *component):
     return partial(_service(server).exchange.event, USER, found.identity.id, *component)
 
 
-def _the_conversation(chat) -> str:
-    """There is one conversation with the person at the frontends."""
-    name = str(_one(chat) or MAIN).strip() or MAIN
-    if name != MAIN:
-        raise Problem("messages are sent in the main conversation only", "open the main conversation", code="no_chat")
-    return name
-
-
 def dialogue(server, body):
-    """POST {text, about?, timeout?}: a message to the identity, and what it sent in the conversation until all was over that the message led to:
+    """POST {text, chat?, about?, timeout?}: a message to the identity, and what it sent in the conversation until all was over that the message led to:
     {identity, session, answer, messages}."""
     from harness_agent.runtime.world_outside import Held
 
-    chat = _the_conversation(body.get("session") or body.get("chat"))
     found = _life(server, body)
+    object = found.world_chat.sent_in(_one(body.get("session") or body.get("chat")) or MAIN)
     text = body.get("text")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("say something to the agent")
     about = found.world_chat.object(_one(body.get("about")))
-    occurred, _ = found.world_chat.said(_event(server, found), text, **({} if about is None else {"about": about}))
+    occurred, id = found.world_chat.said(_event(server, found), text, object=object, **({} if about is None else {"about": about}))
     if isinstance(occurred, Held):
         raise Problem(occurred.reason, "the-harness agent about says why it is stopped", code="stopped")
-    return {"identity": found.identity.id, "session": chat, **found.world_chat.answer_to(occurred, float(body.get("timeout") or 900))}
+    return {"identity": found.identity.id, "session": found.world_chat.chat_in(id, object), **found.world_chat.answer_to(occurred, float(body.get("timeout") or 900))}
 
 
 def identities(server, body):
@@ -491,13 +483,19 @@ def _flag(value) -> bool:
 
 def chats(server, body):
     """GET {q}: the conversations in the agent's world, the main one first, then by the last message; `q`: those whose title or messages
-    hold that text. POST {action: "model", model, effort, model_options}: the list after it; the agent uses that entry of the model list from
-    now on (null: the one of its settings again)."""
+    hold that text. A branch has in `branched` the conversation it is from. POST {action: "model", model, effort, model_options}: the list after it; the agent uses that entry of the model list from
+    now on (null: the one of its settings again). {action: "rename", chat, title} gives a branch another title ("": its first message again), {action: "hide", chat, hidden} leaves it out of the
+    lists, as `hidden`, until something new is said in it or it is opened."""
     found = _life(server, body)
     if action := _one(body.get("action")):
-        if action != "model":
-            raise Problem(f"no chat action {action!r}", "the action is model", code="no_action")
-        found.choose_model(body.get("model"), body.get("effort"), body.get("model_options"))
+        if action == "model":
+            found.choose_model(body.get("model"), body.get("effort"), body.get("model_options"))
+        elif action == "rename":
+            found.world_chat.show(str(_one(body.get("chat"))), title=str(_one(body.get("title")) or ""))
+        elif action == "hide":
+            found.world_chat.show(str(_one(body.get("chat"))), hidden=body.get("hidden") is not False)
+        else:
+            raise Problem(f"no chat action {action!r}", "the action is model, rename or hide", code="no_action")
     return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
 
 
@@ -514,10 +512,17 @@ def _going_on(found, chat: str, about: str | None = None) -> dict:
             "state": found.state(), "problem": found.problem, "waiting": chats.waiting(chat, about)}
 
 
+def _meta(found, chat: str, about: str | None = None) -> dict:
+    """What `LifeChat.meta` gives, and the `branches` that begin from messages of the conversation (`LifeChat.branches`), if there are any."""
+    branches = found.world_chat.branches(chat)
+    return found.world_chat.meta(chat, about) | ({"branches": branches} if branches else {})
+
+
 def chat(server, body):
     """GET {chat, about?, after?, before?, all?, limit?}: the messages of a conversation as it is in the agent's world, and what goes on for it.
     A record is {seq, event: "user" | "reply", time, text, id, message_id, state, reason?, files?, ...}: `seq` is the number of the message, `id`
-    its path, and `state` what became of it (received, sending, sent, not sent).
+    its path, and `state` what became of it (received, sending, sent, not sent). `chat` can also be "branch:" and the `id` of a message: what was said
+    until there, and what is then said in that conversation begins a branch.
     - `before=<seq>`: up to `limit` messages before that one (scroll-up history).
     - `after=<seq>`: those after it, the last `limit` of them.
     - `all=1` (or `limit=0`): all.
@@ -536,7 +541,7 @@ def chat(server, body):
         limit = None
     about = _about(found, body)
     page = found.world_chat.page(name, after=after, before=before, limit=limit, about=about)
-    return {"chat": name, **({} if about is None else {"about": about}), "meta": found.world_chat.meta(name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
+    return {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
             "has_more": page["has_more"], **{key: page[key] for key in ("oldest_seq", "newest_seq") if page[key] is not None},
             **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name, about)}
 
@@ -577,7 +582,7 @@ def stream(server, body):
                 cursor = max(cursor, page["newest_seq"] or 0)
                 unsettled |= {row["seq"]: row["state"] for row in records}
                 unsettled = {number: known for number, known in unsettled.items() if known == "sending"}
-                now = {"chat": name, **({} if about is None else {"about": about}), "meta": found.world_chat.meta(name, about),
+                now = {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about),
                        **_going_on(found, name, about)}
                 if not records and now == sent:
                     continue
@@ -674,19 +679,21 @@ def _said_besides(body: dict) -> dict:
 
 
 def say(server, body):
-    """POST {chat: "main", content or text, client_id?, source_moment_id?, burst_id?, burst_index?, uris?, about?}: a message of the person at the frontend
+    """POST {chat, content or text, client_id?, source_moment_id?, burst_id?, burst_index?, uris?, about?}: a message of the person at the frontend
     in the chat of the agent. `content`: content blocks of the Agent Client Protocol in the order they were said; an attachment is `{"type": "resource_link", "uri", "name"}`
     with the `uri` that `attach` gave. A `text` is the same as one block of text. What has the same `client_id` as before is the same message.
     `about`: the path of the object it is about, such as a workspace, to which the message then contains a link.
-    Gives its `message_id`, or `queued`, the id by which it waits, if the world of the agent is stopped."""
+    `chat` can also be a branch, or "branch:" and the `id` of a message, from which this message then begins one.
+    Gives the `chat` in which it is, and its `message_id`, or `queued`, the id by which it waits, if the world of the agent is stopped."""
     from harness_agent.runtime.world_outside import Held
 
-    chat_id = _the_conversation(body.get("chat"))
     found, content = _life(server, body), body.get("content", body.get("text"))
+    object = found.world_chat.sent_in(_one(body.get("chat")) or MAIN)
     if not content or isinstance(content, str) and not content.strip():
         raise ValueError("say something to the agent")
     besides = _said_besides(body) | ({} if (about := _about(found, body)) is None else {"about": about})
-    occurred, id = found.world_chat.said(_event(server, found), content, id=str(body.get("client_id") or "").strip() or None, **besides)
+    occurred, id = found.world_chat.said(_event(server, found), content, id=str(body.get("client_id") or "").strip() or None, object=object, **besides)
+    chat_id = found.world_chat.chat_in(id, object)
     shared = _collect_shared_uris(body)[2]
     if isinstance(occurred, Held):
         return {"chat": chat_id, "queued": id, "has_shared_artifact": shared}
@@ -704,7 +711,7 @@ def attach(server, body):
         content = base64.b64decode(str(body.get("data") or ""), validate=True)
     except (binascii.Error, ValueError):
         raise Problem("the file did not arrive whole", "attach it again", code="attachment_data") from None
-    _the_conversation(body.get("chat"))
+    found.world_chat.sent_in(_one(body.get("chat")) or MAIN)
     row = found.chats.attach(body.get("name"), content, body.get("type"))
     return {key: row[key] for key in ("id", "name", "mime", "type", "size", "url")} | {"uri": STORED + row["id"]}
 

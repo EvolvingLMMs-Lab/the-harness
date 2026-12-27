@@ -95,6 +95,10 @@ test('links, images, selection, code blocks, and messages compose without duplic
         assert.notEqual(list[i] === '-' && list[i - 1] === '-', true, 'no consecutive separators')
     }
 
+    const branch = buildContextMenuSpec({ message: { seq: '4', role: 'assistant', hasText: true, canBranch: true } })
+    assert.deepEqual(ids(branch), ['msg-copy', 'msg-branch'])
+    assert.ok(!list.includes('msg-branch'))
+
     const mail = buildContextMenuSpec({
         link: { href: 'mailto:dev@example.com', external: false, mailto: 'dev@example.com' },
     })

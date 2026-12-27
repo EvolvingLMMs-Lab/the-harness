@@ -119,20 +119,34 @@ export function groupMessages(data, room) {
     return ordered(messages)
 }
 
+// The conversations as they are listed: each room, and one row for each agent. That is the one with the main conversation, which has the others with
+// the agent as `branches`, {chat, title, unread, updated, preview, hidden}.
+export const listed = threads => threads.filter(t => t.group || (t.chat || 'main') === 'main')
+
+// What is new in the branches, but for the one that is read now (`open`: its chat).
+export function branchesUnread(t, open = null) {
+    return (t.branches || []).reduce((sum, b) => sum + (b.chat === open ? 0 : b.unread || 0), 0)
+}
+
+// When something was said last in any of its conversations, and what.
+export function latest(t) {
+    return (t.branches || []).reduce((last, b) => b.updated > last.time ? { time: b.updated, preview: plain(b.preview) } : last, { time: t.time, preview: t.preview })
+}
+
 export function visibleThreads(threads, search = '') {
     const q = search.trim().toLowerCase()
-    return threads.filter(t => q
-        ? [t.name, t.id, t.draft, t.preview].some(s => String(s || '').toLowerCase().includes(q))
-        : !t.hidden || t.asks).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.time - a.time)
+    return listed(threads).filter(t => q
+        ? [t.name, t.id, t.draft, t.preview, ...(t.branches || []).map(b => b.title)].some(s => String(s || '').toLowerCase().includes(q))
+        : !t.hidden || t.asks).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || latest(b).time - latest(a).time)
 }
 
 export function unread(t) {
-    if (t.flagged) return Math.max(1, t.unread)
-    return t.unread
+    const n = t.unread + (t.elsewhere || 0)
+    return t.flagged ? Math.max(1, n) : n
 }
 
 export function unreadTotal(threads) {
-    return threads.reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)) + (t.asks || 0), 0)
+    return listed(threads).reduce((sum, t) => sum + (t.hidden || t.muted ? 0 : unread(t)) + (t.asks || 0), 0)
 }
 
 // The rows of a conversation with those of what was requested (`asks`: {time, key, html}) by time. While there are earlier messages (`more`), none

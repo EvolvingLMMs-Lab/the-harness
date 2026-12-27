@@ -120,6 +120,59 @@ class MainConversationTests(TalkCase):
         self.settled(self.ada)
         self.assertEqual(self.said(following), [("user", "one"), ("user", "two")])
 
+    def test_a_branch_begins_with_what_is_said_in_it_and_is_followed_from_there(self):
+        main, following = self.follow()
+        main.send("one")
+        self.assertTrue(until(lambda: self.said(following) == [("user", "one")]))
+        self.settled_message(self.ada, self.send(self.ada, "@user", "two"))
+        self.assertTrue(until(lambda: self.said(following)[-1] == ("reply", "two")))
+        last = main.last_message()
+        self.assertEqual(last["text"], "two")
+        branch, there = self.follow(life_view.BRANCH + last["id"])
+        self.assertTrue(until(lambda: self.said(there) == [("user", "one"), ("reply", "two")]))
+        self.assertFalse(branch.read_only)
+        branch.send("instead")
+        self.assertTrue(until(lambda: self.said(there)[-1] == ("user", "instead")))
+        self.assertTrue(until(lambda: branch.title == "instead"))
+        self.assertTrue(branch.chat.startswith("c-"))
+        branch.send("more")
+        self.assertTrue(until(lambda: self.said(there)[2:] == [("user", "instead"), ("user", "more")]))
+        self.assertEqual(self.said(following), [("user", "one"), ("reply", "two")])
+        self.assertEqual([row.get("text") for row in branch.transcript_records()], ["one", "two", "Branched from Main conversation", "instead", "more"])
+        again, _ = self.follow(branch.chat)
+        self.assertTrue(until(lambda: again.is_branch and not again.read_only))
+        rows = main.client.get("chats")["chats"]
+        self.assertEqual([name for _, name in life_view.listed(rows)], ["Main conversation", "  instead"])
+        self.assertEqual([name for _, name in life_view.listed([row | {"hidden": row["chat"] != "main"} for row in rows])], ["Main conversation"])
+
+    def test_the_command_branch(self):
+        kept = life_view.Client(Routes(self.server), "ada").post("attach", {"name": "shot.png", "type": "image/png", "data": "iVBORw=="})
+        self.ask("say", content=[{"type": "text", "text": "look"}, {"type": "resource_link", "uri": kept["uri"], "name": "shot.png"}])
+        found, tasks, put = bare_chat(host=Routes(self.server), identity={"id": "ada", "name": "ada"}), [], []
+        found._follow = lambda conversation: setattr(found, "conversation", conversation)
+        found._put, found.app.create_background_task = put.append, tasks.append
+
+        def run():
+            tasks.clear()
+            found.do_branch("")
+            for task in tasks:
+                asyncio.run(task)
+
+        found.conversation = life_view.AgentChat(found.host, found.identity)
+        run()
+        self.assertEqual((put, found.notes), (["look"], ["[image: shot.png]"]))  # it is the person's own, to be sent again
+        self.assertTrue(found.conversation.chat.startswith(life_view.BRANCH))
+        answer = found.conversation.send("look closer")
+        [record] = [row for row in self.ask("chat", chat=answer["chat"])["records"]]
+        self.assertEqual((record["text"], [one["name"] for one in record["files"]]), ("look closer", ["shot.png"]))
+        self.assertEqual([row["text"] for row in self.ask("chat")["records"]], ["look"])
+        self.connected(self.ada)
+        self.ada.tell("echo", self.entry("private:u1"))
+        self.assertTrue(until(lambda: len(self.ask("chats")["chats"]) == 3))
+        found.conversation = life_view.AgentChat(found.host, found.identity, next(row["chat"] for row in self.ask("chats")["chats"] if row["kind"] == "place"))
+        run()
+        self.assertEqual((tasks, found.notes[-1]), ([], "This conversation is read only: /sessions opens the main one"))
+
     def test_why_its_model_does_not_execute_is_in_the_status_line(self):
         conversation, _ = self.follow()
         self.ada.problem = {"error": "no connection", "state": "failed"}
@@ -174,6 +227,16 @@ class Answering:
 
 
 class AgentChatTests(unittest.TestCase):
+    def test_what_waits_for_consent_is_in_a_branch_as_in_the_main_conversation(self):
+        request = {"object": "/App/terminal", "number": 1, "program": "execute", "arguments": {"command": "echo hi"}, "time": 1.0}
+        for kind, here in (("branch", 1), ("place", 0)):
+            with self.subTest(kind):
+                host = Answering(chat={"records": [], "meta": {"kind": kind, "title": "x"}}, consent={"requests": [request], "answered": []}, chats={"chats": []})
+                following = self.follow(life_view.AgentChat(host, {"id": "ada"}, "c-1"))
+                self.assertTrue(until(lambda following=following: any(row["event"] == "requests_now" for row in following.records)))
+                [told] = [row for row in following.records if row["event"] == "requests_now"]
+                self.assertEqual((len(told["requests"]), told["elsewhere"]), (here, 1 - here))
+
     def setUp(self):
         for name, seconds in (("LOOK", 0.1), ("POLL", 0.05)):
             patched = mock.patch.object(life_view, name, seconds)
