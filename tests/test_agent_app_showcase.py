@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, natives
 from harness_agent.app.showcase import COMMENT, REMOVE, WORK, _comment, _work
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
-from test_agent_app import AppCase
+from test_agent_app import ALONE, AppCase
 from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -27,6 +27,8 @@ POEM = {"title": "Rain", "kind": "text/plain", "body": "It rains."}
 
 
 class ShowcaseCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         self.dir = None
         super().setUp()

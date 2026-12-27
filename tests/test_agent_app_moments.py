@@ -18,7 +18,7 @@ from harness_agent.app import NOT_SENT, SENT, exchanged
 from harness_agent.app.moments import COMMENT, LIKE, POST, _comment_or_like, _post, post_name
 from harness_agent.world import CLOCK_EVENT, WorldError
 from said import said, words
-from test_agent_app import AppCase
+from test_agent_app import ALONE, AppCase
 from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -30,6 +30,8 @@ SOURCE = REPO / "packages" / "agent" / "harness_agent" / "app" / "moments.py"
 
 
 class MomentsCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {"call": CALL}})  # what the Agent will be able to do, by an object of the test
