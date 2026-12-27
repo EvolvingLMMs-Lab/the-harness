@@ -210,7 +210,7 @@ class Execution:
     executed for a startup or an event has a record also if it failed, or was undone since another that was executed for the same event failed, without
     those of what it called.
 
-    A clock event ends the wait of the object for that time. That is a change by the execution, the first in `changed`, whatever the program does;
+    A clock event ends the wait of the object for that time, but for one with an interval. That is a change by the execution, the first in `changed`, whatever the program does;
     with a `failure` it is the only one, and for any other cause `changed` is empty then.
 
     `failed_calls` are the calls the program made that were refused or failed, `{"path", "program", "reason", "number"}`, the number of the
@@ -312,6 +312,7 @@ class ExecutionTree:
     def __init__(self, world: World, first: int, inside: int = 0, *, reading: bool = False) -> None:
         self._world = world
         self._reading = reading  # nothing of it may change the world
+        self.refused = False  # whether a program that was only to read was to change anything, and was not asked just for what it gives (`read`)
         self._first = first
         self._depth = inside
         self._steps = 0
@@ -377,7 +378,7 @@ class ExecutionTree:
 
     def read(self, caller: Execution, path: Any, called: Callable[[], WorldObject], name: str, arguments: Mapping[str, Any], origin: Origin) -> Any:
         """The same for a program that may not change anything. None if it does not come to an end; it is not recorded then."""
-        executed, failed, reading = len(self.executions), len(caller.failed_calls), self._reading
+        executed, failed, reading, refused = len(self.executions), len(caller.failed_calls), self._reading, self.refused
         self._reading = True
         try:
             return self.call(caller, path, called, name, arguments, origin)
@@ -386,7 +387,7 @@ class ExecutionTree:
             del caller.failed_calls[failed:]
             return None
         finally:
-            self._reading = reading
+            self._reading, self.refused = reading, refused
 
     def failed(self, cause: Cause, obj: WorldObject, name: str, arguments: Mapping[str, Any], failure: str, began: float, *,
                changed: bool | None = False) -> None:
@@ -616,13 +617,13 @@ class Own:
             "strength": "of a signal: the least that it has to be received with",
             "without": "of a signal: the path of an object; its signal and those of all it contains are not waited for",
             "together": "true to have the program executed once for all that one change of the world has occur",
-            "every": "of a clock event: the seconds from the time that the clock showed then to the next one that is waited for; without it, there is no next one"})
+            "every": "of a clock event: the seconds from that time to the next one that is waited for, and so on; without it, there is no next one. An execution for it that changes nothing is not recorded"})
     def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
              without: Any = None, together: bool = False, every: float | None = None) -> None:
         """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
         when it occurs this program of the object is executed with `{"event": event, "value": value}`. A clock
-        event is waited for with a time. When that is reached the wait is over, or with `every` it is from then on, also if the program fails, for
-        so many seconds after the time that the clock showed; the field `waits` has that time. Such a wait and the other events are waited for until `cancel_wait`. A signal
+        event is waited for with a time. When that is reached the wait is over, or with `every` it is also for each time that is so many seconds after the one before, whether or not the
+        program fails; several that are past at once are one event. Such a wait and the other events are waited for until `cancel_wait`. A signal
         occurs for this object when it arrives at its current location (`arrivals`), and the value is
         `{"object": {"id": id, "path": path}, "strength": what it is received with}`, with `"created": True` if it arrives because the object was created. What is received when the object begins to wait
         has not arrived. `object` and `without` can also be given as an object is in such a value. The field `waits` of the content shows
@@ -808,6 +809,11 @@ class NativeOwn(Own):
 
     __slots__ = ()
 
+    @property
+    def world(self) -> World:
+        """The world as this execution finds it, to read there."""
+        return self._world
+
     @_operation
     def go_on(self, value: Any = None) -> None:
         """This execution does not end when the program returns. After all that this change consists of has taken
@@ -841,6 +847,7 @@ def _refused(name: str) -> Callable[..., Any]:
     @_operation
     @functools.wraps(getattr(SendingOwn, name))
     def refused(self: ReadingOwn, *_values: Any, **_named: Any) -> Any:
+        self._tree.refused = True
         raise Refused(f"{name!r} is not for a program that is only to read")
 
     return refused

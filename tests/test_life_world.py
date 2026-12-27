@@ -24,6 +24,7 @@ for _sub in ("tests", "src", "packages/agent", "packages/external-agents", "pack
 from harness import settings as harness_settings
 from harness.sdk import Problem
 from harness_agent import host
+from harness_agent.agent.initial import CLOCK_INTERVAL
 from harness_agent.app import AGENT, APP, COMPONENTS, NOT_SENT, exchanged
 from harness_agent.identity import take
 from harness_agent.memory import state
@@ -255,7 +256,7 @@ class OpeningTests(LifeWorldCase):
 
 
 class EventTests(LifeWorldCase):
-    def test_the_loop_sleeps_until_an_entry_comes_due(self):
+    def test_the_loop_sleeps_from_one_look_at_the_clock_to_the_next_until_an_entry_comes_due(self):
         life = self.life()
         self.settled(life)
         occurred, looked = [], []
@@ -265,22 +266,23 @@ class EventTests(LifeWorldCase):
         due = time.time() + 4
         entry = self.call(life, "/App/calendar", "create", text="tea", time=due)
         self.settled(life)
-        self.assertEqual(life._next_due(), due)
+        self.assertLessEqual(life._next_due(), time.time() + CLOCK_INTERVAL)
         before = len(looked)
         time.sleep(1)
-        self.assertEqual((len(looked), time.time() < due), (before, True))  # it sleeps
+        self.assertLessEqual(len(looked) - before, 3)  # it sleeps
+        self.assertLess(time.time(), due)
         self.assertTrue(until(lambda: self.content(life, entry)["state"] == "due"))
-        self.assertEqual([(kind, thread) for kind, thread, _ in occurred], [(CLOCK_EVENT, life._loop_thread_ident)])
-        self.assertLess(due, occurred[0][2])
-        self.assertLess(occurred[0][2] - due, 1)
+        self.assertEqual({(kind, thread) for kind, thread, _ in occurred}, {(CLOCK_EVENT, life._loop_thread_ident)})
         came, = self.records(life, program="come_due")
+        self.assertTrue(due <= came.time < due + 1)
         self.assertEqual((came.cause, self.content(life, entry)["due"]), (Event(CLOCK_EVENT), due))
-        self.assertGreater(life._next_world_due(time.time()) - due, 60)  # what the other components wait for
 
         self.settled(life)
         still, seen = self.disk(life), len(looked)
-        time.sleep(2)
-        self.assertEqual((self.disk(life), len(looked)), (still, seen))
+        with mock.patch.object(life, "_world_changed", wraps=life._world_changed) as changed:
+            time.sleep(2.5)
+        self.assertTrue(2 <= len(looked) - seen <= 4, len(looked) - seen)  # it looks each second, and nothing comes of it
+        self.assertEqual((self.disk(life), changed.call_count), (still, 0))
         self.assertEqual(len(self.records(life, program="come_due")), 1)
 
     def test_an_entry_comes_due_after_a_restart(self):

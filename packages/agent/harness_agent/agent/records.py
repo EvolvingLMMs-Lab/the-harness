@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from harness_agent.agent import nodes, situation, thresholds
 from harness_agent.agent.memory import only_wrote
 from harness_agent.agent.wake import DONE, NOT_BEGUN
-from harness_agent.world import World, WorldObject
+from harness_agent.world import CLOCK_EVENT, World, WorldObject
 
 Outcome = frozenset[tuple[Any, Any]]
 CHANGED_NOTHING: Outcome = frozenset()
@@ -116,7 +116,8 @@ class Records:
         point = self._points.get(found["tick"])
         if point is None:
             point = self._points[found["tick"]] = Point(tuple(
-                (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"]) for one in situation.read(found["situation"])["items"]))
+                (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"]) for one in situation.read(found["situation"])["items"]
+                if one["what"] != CLOCK_EVENT))  # that was an item in an earlier version, and no condition holds by it any more
         if point.by:
             for rows, row in self._places(found["tick"], self._rows):
                 rows[point.outcome].remove(row)

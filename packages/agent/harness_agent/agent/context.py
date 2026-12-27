@@ -81,7 +81,7 @@ GO_ON = "Other wakes of {path} that are still in progress as this is written:\n{
 GOES_ON = "- begun at {clock}, caused by: {what}"
 NOT_YET = "- since {clock}, caused by: {what}. The model has not begun to execute in it yet: it waits for others to end"
 CALLS = "  its calls until now: {calls}"
-CAUSED = "What caused this wake: {what}{about}, with the value {value:g}."
+CAUSED = "What caused this wake: {what}{about}{value}."
 HAPPENED = "What the App gave of this event:\n{event}"
 READ = "What the program `read` of {path} gives{asked}:\n{found}"
 OWN_INSTRUCTIONS = "The instructions of {path} itself:\n{text}"
@@ -375,10 +375,10 @@ def _of_this_tick(me: Any) -> dict[str, Any]:
 
 def _about_this(me: Any) -> dict[str, Any]:
     """What a record has to be about to be about this tick, as `find` of the memory takes it: what the tick is about, and what of the objects that
-    contain it is in the context; and for what came and is about no object, the same cause."""
-    came = _came(me)
-    objects = [one["object"] for one in came if one["object"] is not None]
-    causes = [one["what"] for one in came if one["object"] is None]
+    contain it is in the context; and for what came and is about no object, or the clock event if nothing came, the same cause."""
+    causes = situation.causes(me.call(mine(me, "blackboard"), "read"))
+    objects = [one["object"] for one in causes if one["object"] is not None]
+    causes = [one["what"] for one in causes if one["object"] is None]
     return ({"objects": list(dict.fromkeys([*objects, *_of_this_tick(me).get("read", {})]))} if objects else {}) | (
         {"cause": list(dict.fromkeys(causes))} if causes else {})
 
@@ -452,7 +452,7 @@ def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
             now = me.call(mine(me, "memory"), "read", {"record": record})["situation"]
             about_made = memory.about_of({"tick": 0, "cause": situation.cause(now), "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
-            found.append({"time": begun["time"], "came": situation.came(now), "record": record, "calls": made, "queued": number in own.get(QUEUED, []),
+            found.append({"time": begun["time"], "came": situation.causes(now), "record": record, "calls": made, "queued": number in own.get(QUEUED, []),
                           "about_this": memory.is_about(about_made, scope)})
     return found
 
@@ -460,9 +460,9 @@ def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
 @takes()
 def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     """Write what caused the tick, of each thing that came: all that the App gave of it if it was an external event, what the object it is about gives by its program `read`, and
-    the instructions that come with that object (`_instructions`). An object that gives nothing, or is gone, adds nothing."""
+    the instructions that come with that object (`_instructions`). An object that gives nothing, or is gone, adds nothing. If nothing came it was a clock event."""
     page = _Page(me)
-    page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, _came(me))))
+    page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, situation.causes(me.call(mine(me, "blackboard"), "read")))))
     return page.written()
 
 
@@ -492,7 +492,7 @@ def _not_written(page: _Page, came: list[dict[str, Any]]) -> list[dict[str, Any]
 def _what_came(page: _Page, item: dict[str, Any]) -> str:
     """The text about an item of the blackboard that came in this tick. What was read for it is kept, for the record of the trigger."""
     me, object, came = page.me, item["object"], {"object": item["object"]}
-    texts = [CAUSED.format(what=item["what"], about=_about(item), value=item["value"])]
+    texts = [CAUSED.format(what=item["what"], about=_about(item), value="" if item["value"] is None else f", with the value {item['value']:g}")]
     event = (page.kept.get("event") or {}) if item["what"].startswith(situation.EXTERNAL) else {}
     if event:
         came["event"] = event

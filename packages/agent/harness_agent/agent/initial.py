@@ -6,8 +6,9 @@ It creates them by `start`, which is executed when the world begins. The Agent o
 
 Its programs are for itself, whether a node calls them or the model does. At first no other object may call them, but for the App those by which what it wears comes and goes. Who may is for the
 Agent to say, by `permit`. `tick` is executed for the
-events the Agent waits for: an external event, a clock event, and a signal that arrives at its current location, but for those of the
-Agent itself and of what it contains. What comes by one change of the world has it executed once, and it calls itself for what of that is for another
+events the Agent waits for: an external event, a clock event at each interval, and a signal that arrives at its current location, but for those of the
+Agent itself and of what it contains. If it is a clock event and the walk would trigger no node, `tick` changes nothing and does not go on (`_has_something_to_do`); so what is there all the time,
+as a signal is, has a node that waits for it triggered at the next one. What comes by one change of the world has it executed once, and it calls itself for what of that is for another
 tick (`executions`). It only says that it goes on; the walk is done by whoever is handed the execution
 (`executions`). `measure`, `trigger`, `wake`, `conclude`, `determine` and `split` are steps of that."""
 
@@ -21,6 +22,7 @@ from harness_agent.agent import accessories, adjacent, behavior_tree, blackboard
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
+from harness_agent.agent.tick import begins, in_progress, read_tree, signals_asked_for
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.given import unused
@@ -43,10 +45,10 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 5
+VERSION = 6
 
-# CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. Not measured.
-CLOCK_INTERVAL = 3600.0
+# CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
+CLOCK_INTERVAL = 1.0
 
 
 def _start(me: Any, _arguments: dict[str, Any]) -> None:
@@ -67,12 +69,11 @@ def _start(me: Any, _arguments: dict[str, Any]) -> None:
 
 
 def _wait_for_the_clock(me: Any) -> None:
-    """From now on the Agent waits for one time of the clock after another, first for the one that it waits for already if there is one. The world has the
-    wait be for the next, so that no tick that fails keeps the Agent from it."""
-    waits = [wait for wait in me.content().get("waits", []) if wait["event"] == CLOCK_EVENT and wait["program"] == TICK]
-    for wait in waits:
-        me.cancel_wait(**wait)
-    me.wait(CLOCK_EVENT, TICK, time=min((wait["time"] for wait in waits), default=me.time() + CLOCK_INTERVAL), together=True, every=CLOCK_INTERVAL)
+    """From now on the Agent waits for one time of the clock after another, at the present interval, whatever it waited for before."""
+    for wait in me.content().get("waits", []):
+        if wait["event"] == CLOCK_EVENT and wait["program"] == TICK:
+            me.cancel_wait(**wait)
+    me.wait(CLOCK_EVENT, TICK, time=me.time() + CLOCK_INTERVAL, together=True, every=CLOCK_INTERVAL)
 
 
 def _renew(me: Any, arguments: dict[str, Any]) -> None:
@@ -103,24 +104,38 @@ def renewed(world: World, given: Callable[[], dict[str, Any]] = dict) -> bool:
     return earlier
 
 
-def _tick(me: Any, arguments: dict[str, Any]) -> int:
-    """What came goes on as a tick, an item for each. The Agent calls this in a tick for the rest of what came by one change (`executions`); then the external event is as the
+def _has_something_to_do(me: Any) -> bool:
+    """Whether a tick in which nothing came would trigger a node, or has to bring the Agent of an earlier version to this one. This only reads, by the same measures and the same walk as the tick."""
+    if me.content().get(BROUGHT, 0) < VERSION:
+        return True
+    world, agent = me.world, me.world.resolve(me.path())
+    tree = read_tree(world, world.resolve(behavior_tree.NAME, agent))
+    now = {"items": blackboard.quantities(me, signals_asked_for(tree), {})}
+    return begins(tree.root, now, lambda node: in_progress(world, agent, node, nothing_came=True))
+
+
+def _tick(me: Any, arguments: dict[str, Any]) -> int | None:
+    """What came goes on as a tick, an item for each. A clock event is none, and if there is nothing to do by it the execution is over, without a number. The Agent calls this in a tick for the rest of what came by one change (`executions`); then the external event is as the
     first of these ticks was given it. Gives the number of the execution."""
-    events, number, cause = arguments["events"], me.execution()["number"], me.execution()["cause"]
+    events, number, cause = [one for one in arguments["events"] if one["event"] != CLOCK_EVENT], me.execution()["number"], me.execution()["cause"]
+    if not events and not _has_something_to_do(me):
+        return None
     if cause["kind"] == "call":
         before = me.content()[TICKS][str(only_in(me, me.id(), TICK))]
         # From now on this one has the rest, however the other ends.
-        me.change(context.of_tick(context.of_tick(me.content(), cause["number"], rest=[]), number, **{name: before.get(name) for name in ("event", "since", "received")}))
+        me.change(context.of_tick(context.of_tick(me.content(), cause["number"], rest=[]), number, **{name: before.get(name) for name in ("event", "since", "received", "elsewhere")}))
     else:
         for one in events:
             if one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
                 _gain(me, CREATE)
         event = sizes_for_bytes(next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None))
         received = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
+        here = me.location()
+        elsewhere = any(me.path(path) is not None and me.received(path, here) != strength for path, strength in received.items())  # it has gone on already
         # By these it is found what of it a wake in progress brought about (`executions`). There is a context of each until it ends.
         created = [one["value"]["object"]["path"] for one in events if one["event"] == SIGNAL and one["value"].get("created")]
         during = sorted(map(int, me.content()[CONTEXTS]))
-        me.change(context.of_tick(me.content(), number, event=event, since=number, received=received, created=created, during=during))
+        me.change(context.of_tick(me.content(), number, event=event, since=number, received=received, elsewhere=elsewhere, created=created, during=during))
     me.go_on([situation.of_event(one["event"], one["value"]) for one in events])
     return number
 

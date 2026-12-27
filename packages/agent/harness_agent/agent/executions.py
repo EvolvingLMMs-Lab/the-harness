@@ -11,14 +11,18 @@ What one change of the world brings can be several things that come: all signals
 signals of what the App created with it. Each of these is handled as if it had come alone, or comes to the last node of the Selector. So they are for as many
 ticks as that takes, one after another (`_share`): of each it is found, by the same tree, which leaf would handle it alone (`tick.handler`). Those that the same leaf handles are
 for one tick, and so are those that none does. When a tick is over, what it was for and did not handle (`tick.handled_in`) is left with the rest, and that is
-for the next one, which begins with this anew. Each handles something, so there is an end. If the Agent has moved meanwhile no tick follows for the
-signals that are left: all that are received where it is now arrive anew. An external event and a clock event come only once, and are not left out.
+for the next one, which begins with this anew. Each handles something, so there is an end. A signal has arrived once it has: also if the Agent has gone on meanwhile there is a tick
+for it. All signals on the blackboard are of one location, so then they are there as they were received where they arrived, and what is received where the Agent is now is
+not there (`blackboard.quantities`).
 Before each of them it is found anew, by the tree as it is then, for which tick what is left is. But all of them are judged by the thresholds there were when the first of
 them began, but for those of nodes that were rewritten since (`Tree.judged_as`): what came at the same time is judged by the same. Else the node that was triggered for some
 of it, and is easier to hold by that, could take what it did not handle a moment before, and wake the model twice for one change.
 
 CHOICES, REPLACEABLE: which of it is for one tick, which only `_share` says; and which signals are not one more thing that came, which only `_came`
 says. These are on the blackboard all the same. What a call of a wake in progress brought about is there as an item of a kind of its own (`_as_own`). The rules of the walk and what is recorded do not depend on either.
+
+In a tick for the clock nothing came, and it is for all that is there all the time. A node whose action wakes the model, and goes on with that since an earlier tick, is running then and does not begin again
+(`tick.in_progress`). A Selector, a Sequence or a Parallel with a condition is triggered in it only if a leaf in it is: else nothing is begun by it, and it would be recorded each time.
 
 A node that is triggered is recorded, and its thresholds change, before anything is done for it, in one step (`trigger`). When that is over,
 one more step puts the result into the record (`conclude`); for a wake that is at its end, however it ends. If the model has executed, which is
@@ -45,7 +49,7 @@ from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, T
 from harness_agent.agent.initial import ACCESSORIES, BROUGHT
 from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
-from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, Tree, handled_in, handler, read_tree, signals_asked_for, walk
+from harness_agent.agent.tick import FAILURE, RUNNING, SUCCESS, Node, Tick, Tree, begins, call_goes_on, handled_in, handler, in_progress, read_tree, signals_asked_for, walk
 from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given
 from harness_agent.app import SENT
 from harness_agent.app.consent import ASK, ASK_NO_MORE, CANCELLED, WAITING
@@ -166,7 +170,7 @@ class AgentExecutions:
                 return
             tree = self._tree_for(execution)
             wakes = {str(wake.execution.number): self._calls(wake.execution) for wake in self.wakes if wake.execution is not None}
-            asked, received = signals_asked_for(tree), {} if self._has_moved(execution) else self._kept(execution).get("received") or {}
+            asked, kept = signals_asked_for(tree), self._kept(execution)
             came, begun = self._came(execution), {}
             done: dict[str, str] = {}  # what the leaves returned that were triggered
 
@@ -175,6 +179,8 @@ class AgentExecutions:
                     if node.path not in begun:
                         if me.path(node.path) is None:  # it was removed since the tick began
                             return FAILURE
+                        if not came and not begins(node, tick.situation, functools.partial(self._in_progress, tick)):
+                            return inside()
                         begun[node.path] = self._begin_trigger(tick, me, node)
                     result = inside()
                     me.call(AGENT, CONCLUDE, {"record": begun[node.path], "result": {"returned": result}})
@@ -188,7 +194,10 @@ class AgentExecutions:
             def go(me: Own) -> Node | None:
                 """The walk until a node is triggered whose action concerns others, which is given; None if it is over."""
                 if tick.situation is None:
-                    quantities = blackboard.quantities(me, asked, received)
+                    received = kept.get("received") or {}
+                    of_signals = bool(received) and any(one["what"] in (situation.ARRIVED, situation.OWN) for one in came)
+                    elsewhere = bool(received) and (kept.get("elsewhere", False) or self._has_moved(execution))
+                    quantities = blackboard.quantities(me, asked, {} if elsewhere and not of_signals else received, elsewhere and of_signals)
                     now_for = self._share(tree, came, quantities) if len(came) > 1 else came
                     # What came to this tick is not there as received besides, but where a condition asks for that.
                     here = {one["object"] for one in now_for if one["what"] in (situation.ARRIVED, situation.OWN)} - set(asked)
@@ -229,7 +238,8 @@ class AgentExecutions:
         - of one that contains that and was created by the same change, as the conversation is with a new participant;
         - of an object that the one which contains it names by a path in its own content, as a message does what it is about, if that one came too or is
           named by the event (`_goes_with`)."""
-        came, event = execution.value, next((one for one in execution.value if one["what"].startswith(situation.EXTERNAL)), None)
+        came = [one for one in execution.value if situation.arrives(one["what"])]  # from an earlier version there can be a clock event among them
+        event = next((one for one in came if one["what"].startswith(situation.EXTERNAL)), None)
         if isinstance(execution.record.cause, Call):  # that was done for all that came by the change
             return came
         if len(came) == 1:
@@ -302,13 +312,11 @@ class AgentExecutions:
         return any(one.changed for one in execution.world.executions(since, object=execution.object, program="move"))
 
     def _go_on_with(self, execution: UnfinishedExecution, me: UnfinishedExecution | Own, rest: list[dict[str, Any]]) -> int | None:
-        """Another tick follows for the rest of what came. Gives its number, None if there is nothing."""
-        if rest and self._has_moved(execution):
-            rest = [one for one in rest if one["what"] != situation.ARRIVED]
-        if not rest:
+        """Another tick follows for the rest of what came, wherever the Agent is by now. Gives its number, None if there is nothing."""
+        if not (rest := [one for one in rest if situation.arrives(one["what"])]):
             return None
         event = me.content()[TICKS][str(execution.number)].get("event")
-        return me.call(AGENT, TICK, {"events": [situation.as_event(one, event, execution.record.time) for one in rest]})
+        return me.call(AGENT, TICK, {"events": [situation.as_event(one, event) for one in rest]})
 
     def _tree_for(self, execution: UnfinishedExecution) -> Tree:
         """The tree by which a tick is judged: as it is now, but if the tick is for the rest of what came by one change with the thresholds there were for the first."""
@@ -335,7 +343,7 @@ class AgentExecutions:
         - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
         - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
         - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world;
-        - the Agent waits for one time of the clock after another, and not for a single one that a tick has to follow with the next."""
+        - the Agent waits for one time of the clock after another at the interval there is now (`initial.CLOCK_INTERVAL`)."""
         if self._brought:
             return
         brought = execution.content().get(BROUGHT, 0)
@@ -345,8 +353,8 @@ class AgentExecutions:
             execution.call(AGENT, DETERMINE, {BROUGHT: 2, "under": self._tree(execution).selector.path})
         if brought < 4:  # one of version 3 has its accessories
             execution.call(AGENT, DETERMINE, {BROUGHT: 4, ACCESSORIES: self._worn(brought)})
-        if brought < 5:
-            execution.call(AGENT, DETERMINE, {BROUGHT: 5})
+        if brought < 6:  # one of version 5 waits so, at another interval
+            execution.call(AGENT, DETERMINE, {BROUGHT: 6})
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
@@ -407,11 +415,11 @@ class AgentExecutions:
         return record
 
     def _triggered(self, tick: Tick, me: UnfinishedExecution | Own, node: Node) -> str:
-        """Carry out a leaf whose condition holds. While the program that it called before goes on the node is running; its action does not begin, and it is not
+        """Carry out a leaf whose condition holds. While what it did before goes on (`tick.in_progress`) the node is running; its action does not begin, and it is not
         triggered, and neither is one that was removed since the tick began. `me` is the Agent as the execution of the tick, or in a step of that."""
         if me.path(node.path) is None:
             return FAILURE
-        if node.action["kind"] == nodes.CALL and not node.only_writes and self._goes_on(tick, node.action):
+        if self._in_progress(tick, node):
             return RUNNING
         told: dict[str, Any] = {"node": node.path, "result": RUNNING}
         tick.triggered.append(told)
@@ -443,19 +451,11 @@ class AgentExecutions:
             raise
         by = [{"path": made["path"], "program": made["program"], "changed": [AGENT]}] if last is None else _changed_by(self._calls(tick.execution, after=last))
         result |= {"calls": shortened([made]), "changed_by": by}
-        return RUNNING if last is not None and self._goes_on(tick, made) else SUCCESS  # by the path from the top level: the call can have moved the Agent
+        return RUNNING if last is not None and call_goes_on(tick.execution.world, tick.execution.object, made) else SUCCESS  # by the path from the top level: the call can have moved the Agent
 
     @staticmethod
-    def _goes_on(tick: Tick, call: Mapping[str, Any]) -> bool:
-        """Whether an execution goes on that the same call of a node began."""
-        execution, arguments = tick.execution, shortened(call["arguments"])
-        try:
-            id = execution.id(call["path"])
-        except WorldError:  # it is the top level, which is no object
-            return False
-        return any(one.object.id == id and (one.record.program, one.record.arguments) == (call["program"], arguments)
-                   and isinstance(one.record.cause, Call)
-                   and (one.record.cause.object, one.record.cause.program) == (execution.object, TICK) for one in execution.world.unfinished())
+    def _in_progress(tick: Tick, node: Node) -> bool:
+        return in_progress(tick.execution.world, tick.execution.object, node, nothing_came=not situation.came(tick.situation))
 
     @staticmethod
     def _call_once(me: UnfinishedExecution | Own, call: Mapping[str, Any]) -> None:

@@ -237,7 +237,7 @@ class SaidTests(AgentCase):
         self.assertFalse(self.ask("stop")["stopped"])
 
     def test_nothing_goes_on_by_itself(self):
-        """Two hours of the clock of the world: the model executes only for the clock events the Agent waits for."""
+        """Two hours of the clock of the world: the behavior tree is walked by it, and as nothing is to be done nothing is executed."""
         now = [time.time()]
         life = self.made(Identity("cy"), clock=lambda: now[0])
         life.start()
@@ -250,9 +250,7 @@ class SaidTests(AgentCase):
             # The clock event that is due has occurred. `_next_due` does not say that: what is past is due at once, so later than now.
             self.assertTrue(until(lambda: life._world_due is not None and life._world_due > now[0]))
             self.settled(life)
-        ticks = self.records(life, program="tick")[ticks:]
-        self.assertEqual([one.arguments["events"][0]["event"] for one in ticks], ["clock event"] * 2)
-        self.assertLessEqual(len(self.begun), len(ticks))
+        self.assertEqual((self.records(life, program="tick")[ticks:], self.begun), ([], []))
         names = {thread.name for thread in threading.enumerate() if "cy" in thread.name}
         self.assertEqual(names, {"life-cy"})
 

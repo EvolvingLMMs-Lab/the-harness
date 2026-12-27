@@ -17,6 +17,7 @@ from unittest import mock
 from said import words
 from test_life_exchange import ExchangeCase, on_host  # first: it finds the packages
 from test_life_world import until
+from test_world_objects import nothing_there_at_first
 
 from harness.sdk import Problem
 from harness_agent import host
@@ -528,9 +529,10 @@ class FromTheBeginningTests(TalkCase):
         self.assertEqual(self.names(cy, "/App/chat"), ["harness:@user", "harness:ada", "harness:bo", "harness:di"])
 
     def test_nothing_is_executed_for_them(self):
-        with mock.patch.object(life_world, "others_here", lambda _identity: []):
-            without = self.begins("cy")
-        with_them = self.begins("di")
+        with nothing_there_at_first():  # their signals arrive as all others do, and what the Agent does for these is another thing
+            with mock.patch.object(life_world, "others_here", lambda _identity: []):
+                without = self.begins("cy")
+            with_them = self.begins("di")
         self.assertEqual((len(self.names(without, "/App/chat")), len(self.names(with_them, "/App/chat"))), (0, 4))
         done = [[(one.path, one.program) for one in self.records(life)] for life in (with_them, without)]
         self.assertEqual(*done)

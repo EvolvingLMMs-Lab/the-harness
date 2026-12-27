@@ -484,7 +484,7 @@ class _LifeWorldMixin:
             answer(occurred)
 
     def _world_changed(self) -> None:
-        """Something was done in the world. The loop sleeps until the earliest time an object waits for."""
+        """Something was done in the world."""
         self.calendar.world_changed()
         self.feeds.world_changed()
         self.world_terminal.world_changed()
@@ -494,12 +494,16 @@ class _LifeWorldMixin:
             self.world_tasks.world_changed()
         except (WorldError, sqlite3.Error, OSError):  # it is looked at again with the next change
             traceback.print_exc()
+        self.chats.notify()
+        self._find_world_due()
+
+    def _find_world_due(self) -> None:
+        """The loop sleeps until the earliest time an object waits for."""
         try:
             due = None if self.world is None else self.world.earliest_awaited_time()
         except (WorldError, sqlite3.Error):
             traceback.print_exc()
             due = self.clock() + RETRY
-        self.chats.notify()
         if due != self._world_due:
             self._world_due = due
             self._rearm_loop()
@@ -534,7 +538,8 @@ class _LifeWorldMixin:
             return next(self.world.executions(first - 1, before=first + 1)).result
 
     def _world_look(self) -> None:
-        """Have the world go on if it is to, and a clock event occur if an object waits for a time that is reached."""
+        """Have the world go on if it is to, and a clock event occur if an object waits for a time that is reached. That can be each second, and mostly nothing changes by it. Then
+        nobody has to look at the world again."""
         self._go_on_or_stop()
         self.world_chat.name_account()
         due = self._world_due
@@ -544,12 +549,17 @@ class _LifeWorldMixin:
             if self.world is None or self._world_stopped:
                 return
             try:
+                before = self.world.changes()
                 self.world.event_occurred(CLOCK_EVENT)
+                changed = self.world.changes() != before
             except Exception:
                 traceback.print_exc()
                 self._world_due = self.clock() + RETRY
                 return
-            self._world_changed()
+            if changed:
+                self._world_changed()
+            else:
+                self._find_world_due()
 
     # Out of the world.
 

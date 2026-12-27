@@ -626,6 +626,25 @@ class WorldStore:
             if self.take_arrival(number):
                 self._db.execute("COMMIT")
 
+    # Of each wait for the clock with an interval the time up to which the world has looked for it. The table is there once there is something to keep.
+
+    def _keeps_reached(self) -> bool:
+        return self._row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reached'") is not None
+
+    def keep_reached(self, object: str, wait: str, time: float) -> None:
+        self._db.execute("CREATE TABLE IF NOT EXISTS reached (object TEXT NOT NULL, wait TEXT NOT NULL, time REAL NOT NULL, PRIMARY KEY (object, wait))")
+        self._db.execute("INSERT OR REPLACE INTO reached VALUES (?, ?, ?)", (json.dumps(object), wait, time))
+
+    def reached(self, object: str, wait: str) -> float | None:
+        with self._lock:
+            row = self._row("SELECT time FROM reached WHERE object = ? AND wait = ?", json.dumps(object), wait) if self._keeps_reached() else None
+        return None if row is None else row[0]
+
+    def forget_reached(self, objects: list[str], wait: str | None = None) -> None:
+        """These objects are gone, or no longer have this wait."""
+        if self._keeps_reached():
+            self._db.executemany("DELETE FROM reached WHERE object = ? AND ? IN (wait, '')", [(json.dumps(id), wait or "") for id in objects])
+
     def recorded_creations(self) -> dict[str, tuple[float, int]]:
         """For each object that an execution created before its program returned the time of the execution, and its number."""
         found = {}

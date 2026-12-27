@@ -11,8 +11,7 @@ condition are one. What grows is of two forms (`grown`). For what there is nothi
 (`behavior_tree.group`): a node for each that writes what is of it, of which one is enough, and then the node that wakes the model, whose condition is that one of these came. So
 when some of them come again the model is woken once, with what is of those.
 A leaf that does nothing can grow for a situation in which the model changed an object once, or in which a wake was in vain: if there was none of that any more since (`_since_the_last`).
-It holds from a time after that on, so it does not cover what is recorded of that, and until a time (`_times`). So does one that holds for clock events, which holds for the next
-one only. When that is over the last node has the model look again. If there is still nothing to do, the times are determined anew and no other leaf is added
+It holds from a time after that on, so it does not cover what is recorded of that, and until a time (`_times`). When that is over the last node has the model look again. If there is still nothing to do, the times are determined anew and no other leaf is added
 (`there_again`). And what is to wake the model again when a node that did so is not triggered any more is no other node either (`_woken_again`): that node is determined anew, or
 if it is for other things too, what came is taken out of it into the one that grows. So each thing is in one such node at most.
 
@@ -39,10 +38,8 @@ later is, and so is an older one that the node comes to cover only later. None o
 CHOICES, REPLACEABLE, all of them here:
 - what the condition names of the object that something that came is about (`named`);
 - that all that wakes the model grows as one Sequence. The price is that the threshold which rises when the model was not due is one for all of it, until it is split;
-- that a node grown from a clock event, which is about no object, judges nothing but that and the time (`until`). Whatever else was there, such as which signal is the strongest,
-  is another one at another time and does not say that it is another situation. If the records come to show that it does, one more judgment is added (`_apart`). The price is that
-  one that does nothing does so for the next clock event whatever is there then;
-- from when and until when one that does nothing holds (`_times`, `until`), and that it is determined anew when that is over (`there_again`). The price is that what there is
+- that nothing grows from a wake in which nothing came: the node that began it was triggered by what is there all the time, and is there for that already;
+- from when and until when one that does nothing holds (`_times`), and that it is determined anew when that is over (`there_again`). The price is that what there is
   to do in such a situation meanwhile is not done, until the model looks again;
 - which node that woke the model is determined anew (`_woken_again`);
 - what a grown node does, and a part of a split (`action_after`, `_nothing_to_do`);
@@ -66,16 +63,14 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from harness_agent.agent import behavior_tree, nodes, situation, thresholds
-from harness_agent.agent.initial import CLOCK_INTERVAL
 from harness_agent.agent.nodes import TICK
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Point, Records, deciding
 from harness_agent.agent.tick import Node, Reach, Tree, handler, reaches
 from harness_agent.agent.wake import DONE, Wake
-from harness_agent.world import CLOCK_EVENT, SIGNAL, NoSuchObject, World
+from harness_agent.world import SIGNAL, NoSuchObject, World
 
 JUST_CREATED = 600.0  # seconds before the tick
 ENOUGH = 4  # situations with the same outcome, on each side of one more judgment
-HOLDS_FOR = 1.5  # intervals of the clock events, from the last one there was: it holds for the next one, and not for the one after that
 
 
 # Growth.
@@ -84,7 +79,7 @@ HOLDS_FOR = 1.5  # intervals of the clock events, from the last one there was: i
 def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable[[], set[str]]) -> dict[str, Any] | None:
     """What grows from a wake: the `nodes`, each with its `position` in the Selector, which is at the path `under` and whose nodes are `beside` it now; the nodes that are
     determined `again` in place of others, each with the `conditions` that it, or nodes in it, have then; and what is `taken` out of others, as it is in one that grows: by the path of a node the names of those it contains
-    no longer, with the nodes that have `fewer` things in their condition by that. None if all that came is handled. The thresholds are inherited from the node that woke the model, as they were when it was triggered."""
+    no longer, with the nodes that have `fewer` things in their condition by that. None if all that came is handled, or nothing came. The thresholds are inherited from the node that woke the model, as they were when it was triggered."""
     now, source = wake.tick.situation, wake.condition[0]
     left = [one for one in situation.came(now) if handler(tree, situation.alone(now, one)) is None]
     if not left:
@@ -154,24 +149,6 @@ def _resting(condition: list[dict[str, Any]]) -> dict[str, Any]:
     return {"kind": nodes.LEAF, "condition": condition, "action": {"kind": nodes.NOTHING}}
 
 
-def _for_clock_events(condition: list[dict[str, Any]]) -> bool:
-    """Whether a condition can hold when a clock event is what came. An external event or a signal that arrives does not come with one."""
-    return all(what is None or what in (*situation.WITHOUT_OBJECT, situation.RECEIVED, situation.STRONGEST) for what, _ in map(nodes.kind_of, condition))
-
-
-def until(time: float, draw: float) -> dict[str, Any]:
-    """The judgment by which a node that does nothing holds, of the clock events after one at a time, for the next one only. In a world where nothing
-    changes the clock is all that is another one each time: without this such a node would hold for ever, and the Agent would do nothing by itself
-    any more. Its threshold changes as all others do. What is left between the next clock event and the one after is given as the most that can
-    make it easier, so however often the node is triggered it does not come to hold for that one.
-
-    A node that does nothing for clock events and grew in a world of an earlier version has no such judgment, and does not get one by itself. In a
-    world that is to be kept, it has to be given one by the program of the node (`determine`).
-
-    CHOICE, REPLACEABLE: how long that is."""
-    return _of_time(thresholds.NOT_ABOVE, time + HOLDS_FOR * CLOCK_INTERVAL, (2 - HOLDS_FOR) * CLOCK_INTERVAL, draw)
-
-
 def _of_time(direction: str, time: float, seconds: float, draw: float) -> dict[str, Any]:
     """The judgment of the clock with a threshold near a time, that comes to be easier by less than so many seconds."""
     return {"item": {"what": situation.CLOCK, "object": None}, "direction": direction, "threshold": thresholds.initial(situation.CLOCK, direction, draw, time, seconds)}
@@ -185,21 +162,19 @@ def _since_the_last(points: list[Point]) -> tuple[Point | None, list[Point]]:
     return None, points
 
 
-def _times(condition: list[dict[str, Any]], last: Point | None, since: list[Point], for_clock_events: Callable[[], dict[str, Any]], ended: float,
-           draw: Callable[[str], float]) -> list[dict[str, Any]] | None:
-    """The judgments of the clock that a leaf has which does nothing by such a condition; `last` and `since` are of what it covers (`_since_the_last`). None if the clock does not keep these apart.
+def _times(last: Point | None, since: list[Point], ended: float, draw: Callable[[str], float]) -> list[dict[str, Any]] | None:
+    """The judgments of the clock that a leaf has which does nothing; `last` and `since` are of what it covers (`_since_the_last`). None if the clock does not keep these apart.
 
-    If there was never anything to do, it has none, but for clock events `for_clock_events`. Else it holds from a time between that last situation and the one after it on. And it holds
+    If there was never anything to do, it has none. Else it holds from a time between that last situation and the one after it on. And it holds
     as long as nothing was to be done until now, when the wake has `ended`, once more: the longer that is, the later the model looks again.
 
     CHOICE, REPLACEABLE: how long that is. If there is only one situation since, it is counted from the last one before."""
-    rests = [for_clock_events()] if _for_clock_events(condition) else []
     if last is None:
-        return rests
+        return []
     if not since or not (before := _clock(last.situation())) < (first := _clock(since[0].situation())):
         return None
     between, lasted = _between(before, first), ended - (first if first < _clock(since[-1].situation()) else before)
-    return [_of_time(thresholds.NOT_BELOW, between, between - before, draw("from")), *(rests or [_of_time(thresholds.NOT_ABOVE, ended + lasted, lasted, draw("until"))])]
+    return [_of_time(thresholds.NOT_BELOW, between, between - before, draw("from")), _of_time(thresholds.NOT_ABOVE, ended + lasted, lasted, draw("until"))]
 
 
 def _clock(now: dict[str, Any]) -> float:
@@ -215,13 +190,13 @@ def action_after(world: World, wake: Wake, last: Node, points: list[Point], cond
     the same situation. Text that is no call reached no object, and makes no difference. A condition that names whatever is in an object, or an external event, covers more than was there
     this once: the next message is another one. So for such a one, and if the model called something and nothing changed, this one wake does not show that there is nothing to do.
 
-    CHOICE, REPLACEABLE: for a clock event it is so only if there was no text either; and what follows. The node wakes the model
+    CHOICE, REPLACEABLE: what follows. The node wakes the model
     again, and if that goes on to come to nothing its thresholds rise until it is not triggered any more. When the last node is triggered for such
     a situation then, and nothing changes once more, the records show it, and the node that grows does nothing. What was before the last
     situation in which the model changed an object, or a wake was in vain, and that situation itself do not count: the node does not cover it (`_times`). If one takes this for nothing to do at
     once, no wake would ever show that it was wrong; the other way round one does."""
     let_be = wake.ended == DONE and not wake.changed and not any("failed" in one for one in wake.made)
-    called_nothing = not wake.made and (_names_one(condition) or _for_clock_events(condition) and not wake.said)
+    called_nothing = not wake.made and _names_one(condition)
     rests = let_be and (called_nothing or _nothing_to_do(world, _since_the_last(points)[1], last.path))
     return {"kind": nodes.NOTHING} if rests else last.action
 
@@ -237,7 +212,7 @@ def _rests(world: World, wake: Wake, last: Node, records: Records, condition: li
     if action_after(world, wake, last, points, condition)["kind"] != nodes.NOTHING:
         return None
     draw = lambda which: world.drawn(f"{wake.record} {name} {which}")
-    times = _times(condition, *_since_the_last(points), lambda: until(_clock(now), draw("until")), world.time(), draw)
+    times = _times(*_since_the_last(points), world.time(), draw)
     return times if times is not None and nodes.holds(times, now) else None
 
 
@@ -563,7 +538,7 @@ def _by_what_came(world: World, unit: Unit, every: list[Point], covered: Covered
     parts = []
     for name, places in (("first", apart), ("second", set(range(len(unit.covers))) - apart)):
         points = [point for point in every if came[id(point)] & places]
-        parts += _part(world, unit, sorted(places), points, [one for one in covered if came[id(one[0])] & places], last, name, every)
+        parts += _part(world, unit, sorted(places), points, [one for one in covered if came[id(one[0])] & places], last, name)
     return Parts(_waking_first(parts))
 
 
@@ -600,11 +575,11 @@ def _apart(world: World, unit: Unit, every: list[Point], covered: Covered, is_ow
         with_it = [*unit.node.condition, more]
         if any(is_own(*one) for one in side) and drops_none(unit.having(unit.path, with_it)):
             return Anew(unit.path, with_it)
-        parts += _part(world, unit, range(len(unit.covers)), points, side, last, direction, every, more)
+        parts += _part(world, unit, range(len(unit.covers)), points, side, last, direction, more)
     return Parts(_waking_first(parts)) if unit.handles.wakes else None
 
 
-def _part(world: World, unit: Unit, places: Iterable[int], points: list[Point], covered: Covered, last: Node, name: str, every: list[Point],
+def _part(world: World, unit: Unit, places: Iterable[int], points: list[Point], covered: Covered, last: Node, name: str,
           *more: dict[str, Any]) -> list[dict[str, Any]]:
     """The nodes for a part of a unit: for some of the things that can come, by their `places`, for these situations and with `more` judgments. It does what the unit does;
     or if there was nothing to do in any of the situations since the last in which there was (`_since_the_last`), it is a leaf for each thing that does nothing. The thresholds are inherited."""
@@ -619,8 +594,7 @@ def _part(world: World, unit: Unit, places: Iterable[int], points: list[Point], 
     covers = [(unit.covers[place], inherited(unit.covers[place])) for place in places]
     if rests:
         conditions = [([*condition, *whole, *more], leaf) for leaf, condition in covers]
-        times = [_times(condition, before, since, lambda leaf=leaf: _until_after(every, points, world.drawn(f"{leaf.path} {name} until")), world.time(),
-                        lambda which, leaf=leaf: world.drawn(f"{leaf.path} {name} {which}")) for condition, leaf in conditions]
+        times = [_times(before, since, world.time(), lambda which, leaf=leaf: world.drawn(f"{leaf.path} {name} {which}")) for _, leaf in conditions]
         if None not in times:
             return [_resting([*condition, *of_clock]) for (condition, _), of_clock in zip(conditions, times)]
     if is_leaf:
@@ -632,14 +606,6 @@ def _part(world: World, unit: Unit, places: Iterable[int], points: list[Point], 
 
 def _waking_first(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(parts, key=lambda part: part["kind"] == nodes.LEAF and not nodes.wakes(part))
-
-
-def _until_after(every: list[Point], points: list[Point], draw: float) -> dict[str, Any]:
-    """The judgment of the time (`until`) for a part of a node, after the last clock event there was, that holds for all situations of the part."""
-    times = [_clock(now) for now in map(Point.situation, every) if situation.found(now, CLOCK_EVENT)]
-    latest = max(_clock(point.situation()) for point in points)
-    judgment = until(max(times, default=latest), draw)
-    return judgment if thresholds.holds(judgment["threshold"], *nodes.kind_of(judgment), latest) else until(latest, draw)
 
 
 def _cuts(found: Iterable[tuple[float, Hashable]]) -> Iterator[tuple[float, float]]:

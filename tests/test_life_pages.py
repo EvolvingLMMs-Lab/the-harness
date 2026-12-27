@@ -105,7 +105,8 @@ class PagesTests(AgentCase):
         read, execute = [], ExecutionTree.execute
 
         def counted(tree, cause, obj, name, *given):
-            read.append(name)
+            if name != "tick":  # the clock goes on meanwhile
+                read.append(name)
             return execute(tree, cause, obj, name, *given)
 
         with mock.patch.object(ExecutionTree, "execute", counted):

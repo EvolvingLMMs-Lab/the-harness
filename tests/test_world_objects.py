@@ -54,9 +54,22 @@ class Clock:
         return self.now
 
 
+def nothing_there_at_first():
+    """A world begins as if there was nothing yet when an object began to wait by its startup, so nothing arrives for it because of that. For tests about what comes later."""
+    return mock.patch.object(World, "_starting", property(lambda _world: None, lambda _world, _obj: None), create=True)
+
+
 class SetWorld(World):
     """A world whose clock a test sets with the clock event itself: `event_occurred(CLOCK_EVENT, 10)` sets it to 10 and
-    has the world look at it."""
+    has the world look at it.
+
+    Most tests are about what arrives after the beginning. So nothing arrives for an object because it begins to wait by its startup, but with `arrives_at_first`."""
+
+    arrives_at_first = False
+
+    def begin(self):
+        with contextlib.nullcontext() if self.arrives_at_first else nothing_there_at_first():
+            super().begin()
 
     def event_occurred(self, event, value=None):
         if event == CLOCK_EVENT and value is not None:

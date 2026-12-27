@@ -242,15 +242,6 @@ class NothingCalledTests(OwnCase):
                 self.doCleanups()
                 self.setUp()
 
-    def test_for_a_clock_event_it_is_as_it_was(self):
-        for text, action in (("all is quiet", "wake"), ("", "nothing")):
-            with self.subTest(text):
-                self.gives(text)
-                self.assertEqual(self.clock(), [LAST])
-                self.assertEqual(self.action(self.grew()), action)
-                self.doCleanups()
-                self.setUp()
-
 
 del GrowthCase
 

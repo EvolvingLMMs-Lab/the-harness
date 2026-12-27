@@ -69,9 +69,7 @@ class ContextCase(WakeCase):
     def clock_event(self, *calls):
         self.stand_in.answer = one_after_another(*calls)
         before = len(self.stand_in.asked)
-        self.world_clock.now += initial.CLOCK_INTERVAL
-        self.w.event_occurred(CLOCK_EVENT)
-        self.settled()
+        self.clock_wakes()
         self.stand_in.answer = lambda _given, _stopped: Reply()
         return next(iter(self.stand_in.asked[before:]), None)
 
@@ -167,7 +165,7 @@ class EventTests(ContextCase):
 
     def test_a_clock_event_is_about_no_object(self):
         given = self.clock_event()
-        self.assertEqual(cause_in(given), "What caused this wake: clock event, with the value 100.")
+        self.assertEqual(cause_in(given), "What caused this wake: clock event.")
         self.assertEqual((read_in(given), part(given, "What the program `read`")), (None, ""))
 
 
@@ -562,7 +560,7 @@ class AboutTests(ContextCase):
             if "text" in record:
                 holds = wakes.get(path) in about
             else:
-                [cause], result = situation.came(record["situation"]), record["result"] or {}
+                [cause], result = situation.causes(record["situation"]), record["result"] or {}
                 paths = [cause["object"], *(path for one in result.get("changed_by", ()) for how in ("created", "changed", "removed") for path in one.get(how, ()))]
                 holds = cause["what"] == asked.get("cause") or any(
                     path == one or (path or "").startswith(one + "/") for path in paths for one in asked.get("objects", ()))
@@ -803,8 +801,8 @@ class NothingCalledTests(ContextCase):
                 (False, [{"path": "/p"}], [rested | {"changed_by": [made]}, rested], "nothing"), (True, [], [rested | {"failed": 1}, rested], "nothing"),
                 (False, [{"path": "/p"}], [rested, rested | {"ended": "stopped"}], "wake"),
                 (False, [{"path": "/p"}], [rested, {"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "wake")):  # another node changes it
-            # `kind` is for a clock event. Without a call the signal of an object that was there is enough, with a text or without; whatever is in an object is more than was there this once.
-            for condition, kind in ((judged("clock event"), kind), (judged("signal that arrived", "/App/terminal"), kind if calls else "nothing"),
+            # Without a call the signal of an object that was there is enough, with a text or without; whatever is in an object is more than was there this once.
+            for condition, kind in ((judged("signal that arrived", "/App/terminal"), kind if calls else "nothing"),
                                     ([{"item": {"what": "external event chat/message", "in": "/App/chat/test:ada"}, "direction": "not below", "threshold": 0}], kind if calls or said else "wake")):
                 with self.subTest(said=said, calls=calls, results=results, condition=condition):
                     points = [SimpleNamespace(by={FIRST: did(result)}) for result in results]

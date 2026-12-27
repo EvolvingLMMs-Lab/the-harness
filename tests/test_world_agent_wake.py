@@ -366,8 +366,8 @@ class TogetherTests(WakeCase):
         self.message("one")
         self.world_clock.now += 60
         self.happen("a")
-        self.world_clock.now += initial.CLOCK_INTERVAL
-        self.w.event_occurred(CLOCK_EVENT)
+        self.world_clock.now += 60
+        self.happen("b")
         third = self.stand_in.asked[-1]
         self.assertEqual([line.partition(", caused by: ")[::2] for line in part(third, "Other wakes").splitlines()[1:]], [
             (f"- begun at {context._clock(1_000_000.0)}", "external event chat/message, about /App/chat/test:ada/1"),
@@ -378,14 +378,14 @@ class TogetherTests(WakeCase):
 
     def test_events_occur_during_a_wake(self):
         self.add(leaf("ok", "event", happens("b")))
-        self.add(leaf("ok", "clock", judged("clock event")))
+        self.add(leaf("ok", "clock", judged("clock", threshold=self.world_clock.now + initial.CLOCK_INTERVAL / 2)))
         asked, release = self.held()
         self.message()
         self.assertTrue(asked.wait(20))
         self.assertEqual(self.happen("b").result["result"], "success")
         self.world_clock.now += initial.CLOCK_INTERVAL
         self.w.event_occurred(CLOCK_EVENT)
-        self.assertEqual((self.log(), len(self.go.wakes)), (["event", "clock"], 1))
+        self.assertEqual((self.log()[:2], len(self.go.wakes)), (["event", "clock"], 1))
         release.set()
         self.settled()
 
