@@ -46,10 +46,11 @@ from .core import atomic_read_bytes, atomic_write
 # with `about_zh`, and for a choice `labels`
 # ({value: {en, zh}}), what each value is called. `shown` false: a key that is read and kept but
 # not for a person to see (it has no effect any more, or it only carries what an earlier version
-# kept); `advanced`: tuning few people need, which a frontend may fold away.
+# kept); `advanced`: tuning few people need, which a frontend may fold away. `own_only`: there is
+# no global value of it, only that of each identity; one in config.toml is not read.
 Setting = namedtuple("Setting", "default kind bounds about applies fields example fields_when system scope title "
-                                "about_zh labels shown advanced hint placeholder",
-                     defaults=("next_conversation", None, None, None, None, "global", None, None, None, True, False, None, None))
+                                "about_zh labels shown advanced hint placeholder own_only",
+                     defaults=("next_conversation", None, None, None, None, "global", None, None, None, True, False, None, None, False))
 # (default, kind, choices or (min, max), what it is[, applies]). Kinds: choice, bool, int,
 # float, text, rules (a list of the section's rules, at most max of them, checked by the row's check).
 _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for section, rows in {
@@ -339,7 +340,8 @@ class _Schema(Mapping):
         about = "how fast the kit moves"
 
     with applies, fields, example, fields_when and system as in Setting (a section's applies: its
-    rows' default). `scope = "identity"` says that an agent identity may have its own value.
+    rows' default). `scope = "identity"` says that an agent identity may have its own value, and
+    with `own_only = true` that there is no global one, only the default.
     What a person reads: title = { en = "...", zh = "..." }, an optional one-line
     hint = { en = "...", zh = "..." }, an optional placeholder in the same form for input
     formats, the full reference about and about_zh, and for a
@@ -378,7 +380,8 @@ class _Schema(Mapping):
                        row.get("about_zh"), row.get("labels") if isinstance(row.get("labels"), dict) else None,
                        row.get("shown", True) is not False, row.get("advanced") is True,
                        row.get("hint") if isinstance(row.get("hint"), dict) else None,
-                       row.get("placeholder") if isinstance(row.get("placeholder"), dict) else None)
+                       row.get("placeholder") if isinstance(row.get("placeholder"), dict) else None,
+                       row.get("own_only") is True)
 
     @staticmethod
     def _resolve_options(reference: str, spec: Setting) -> Setting:
@@ -928,8 +931,8 @@ class Settings:
             saved.setdefault("approvals", {})["ask"] = "programs"
         values = defaults()
         for section, keys in SCHEMA.items():
-            for key in keys:
-                if key in (saved.get(section) or {}):
+            for key, spec in keys.items():
+                if key in (saved.get(section) or {}) and not spec.own_only:
                     try:
                         values[section][key] = check(section, key, saved[section][key])
                     except ValueError:
@@ -960,6 +963,9 @@ class Settings:
             bucket = checked.setdefault(section, {})
             for key, value in values.items():
                 bucket[key] = check(section, key, value)
+                if SCHEMA[section][key].own_only:
+                    raise ValueError(f"{section}.{key} has no global value, only that of an identity: "
+                                     f"the-harness config set {section}.{key} VALUE --identity ID")
         for section, values in checked.items():
             for key in [key for key in values if SCHEMA[section][key].system]:
                 _system(SCHEMA[section][key].system)(values.pop(key))

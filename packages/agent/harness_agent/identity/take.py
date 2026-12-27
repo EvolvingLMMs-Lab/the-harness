@@ -503,6 +503,7 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
                     credentials.keep(key, value)
                     keys.append(key)
     identity = Identity(name, root=root, create=False)
+    identity.check_restored_workspace()
     return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint,
             "channels": _channels(identity.directory), "model_keys": keys}
 

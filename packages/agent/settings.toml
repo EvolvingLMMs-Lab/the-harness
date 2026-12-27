@@ -34,9 +34,10 @@ default = ""
 kind = "text"
 bounds = [0, 500]
 scope = "identity"
-about = "per identity: folder for this identity's personal space bound to its main chat (empty: default workspace folder inside the identity directory)"
+own_only = true
+about = "per identity: folder for this identity's personal space bound to its main chat (empty: default workspace folder inside the identity directory). It is empty or not there yet; the files of the present one are moved to it"
 title = { en = "Personal space folder", zh = "个人空间目录" }
-about_zh = "绑定到主对话的个人空间目录（留空则使用该身份目录下的默认 workspace 文件夹）。"
+about_zh = "绑定到主对话的个人空间目录（留空则使用该身份目录下的默认 workspace 文件夹）。须是空的或还不存在的文件夹，现在目录里的文件会搬过去。"
 
 [agent.wakes_at_once]
 default = 4

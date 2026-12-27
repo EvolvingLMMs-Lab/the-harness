@@ -26,6 +26,7 @@ from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.app import AGENT, APP, COMPONENTS, NOT_SENT, exchanged
 from harness_agent.identity import take
+from harness_agent.memory import state
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.life import Life
@@ -186,20 +187,127 @@ class OpeningTests(LifeWorldCase):
         with self.assertRaisesRegex(ValueError, "internal"):
             bo.set_setting("workspace_path", str(bo.directory / "world"))
 
-    def test_the_world_follows_the_work_directory(self):
+    def files(self, life):
+        """The paths of the top level, and of all that the folders there contain, with what the files hold."""
+        found = {}
+        with life._world_lock:
+            ahead = [(f"/{name}", obj) for name, obj in life.world.components() if name not in (APP, AGENT)]
+            while ahead:
+                path, obj = ahead.pop()
+                found[path] = life.world.content(obj)
+                ahead += [(f"{path}/{name}", inside) for name, inside in life.world.components(obj)]
+        return found
+
+    def test_the_world_stays_the_same_in_another_work_directory(self):
         life = self.life()
-        entry = self.call(life, "/App/calendar", "create", text="stays", time=time.time() + 9000)
-        (life.identity.workspace_dir() / "old.txt").write_bytes(b"old")
-        elsewhere = self.root / "elsewhere"
-        elsewhere.mkdir()
-        (elsewhere / "new.txt").write_bytes(b"new")
-        Identity("ada").set_setting("workspace_path", str(elsewhere))
-        self.assertEqual(self.names(life), [APP, AGENT, "new.txt"])
-        self.assertEqual(self.call(life, "/new.txt", "read"), b"new")
+        first = life.identity.workspace_dir()
+        (first / "d").mkdir()
+        (first / "a.txt").write_bytes(b"a")
+        (first / "d" / "b.txt").write_bytes(b"b")
+        entry = self.call(life, "/App/calendar", "create", text="stays", time=time.time() + 9000)  # with it the world notices them
+        self.settled(life)
+        while life.world.unfinished():  # a tick can be left that goes on when the world is opened: it is over before anything is moved
+            life.close()
+            life = self.life()
+            self.settled(life)
+        before, asked, ticks = self.files(life), len(life.given_ask.asked), len(self.records(life, program="tick"))
+        self.assertGreater(ticks, 0)
+        self.assertEqual(before, {"/a.txt": {"data": b"a"}, "/d": {}, "/d/b.txt": {"data": b"b"}})
+        with life._world_lock:
+            seen = life.world._own.seen()
+        empty = self.root / "empty"
+        empty.mkdir()
+        other_disk = mock.patch("harness_agent.memory.state.os.rename", side_effect=OSError("another disk"))
+        for number, (target, how) in enumerate(((empty, contextlib.nullcontext()), (None, contextlib.nullcontext()), (self.root / "x" / "new", other_disk),
+                                                ("", other_disk))):
+            with self.subTest(number):
+                old = life.identity.workspace_dir()
+                with how:
+                    Identity("ada").set_setting("workspace_path", target and str(target))
+                self.assertEqual(life.identity.workspace_dir(create=False), target or first)
+                self.assertFalse(old.exists())
+                self.assertEqual(self.files(life), before)
+                self.settled(life)
+                self.assertEqual((len(life.given_ask.asked), len(self.records(life, program="tick"))), (asked, ticks))
+                with life._world_lock:
+                    self.assertEqual(life.world._own.seen(), seen)
+        self.assertNotIn("agent.workspace_path", life.identity.own())
         self.assertEqual(self.content(life, entry)["text"], "stays")
-        Identity("ada").move_workspace(str(self.root / "moved"))
-        self.assertFalse(elsewhere.exists())
-        self.assertEqual(self.call(life, "/new.txt", "read"), b"new")
+        self.call(life, "/a.txt", "write", text="more")
+        self.assertEqual((first / "a.txt").read_bytes(), b"more")
+
+    def test_a_move_that_fails_leaves_all_as_it_was(self):
+        life = self.life()
+        (life.identity.workspace_dir() / "a.txt").write_bytes(b"a")
+        target = self.root / "target"
+        target.mkdir()
+        rename, copy = "harness_agent.memory.state.os.rename", "harness_agent.memory.state.shutil.copytree"
+        write = mock.patch.object(Identity, "_write_setting", side_effect=OSError("the disk is full"))
+        for how in ((write,), (write, mock.patch(rename, side_effect=OSError("another disk"))),
+                    (mock.patch(rename, side_effect=OSError("another disk")), mock.patch(copy, side_effect=OSError("the disk is full")))):
+            with self.subTest(len(how)), contextlib.ExitStack() as held:
+                for one in how:
+                    held.enter_context(one)
+                with self.assertRaises(OSError):
+                    life.identity.set_setting("workspace_path", str(target))
+            self.assertEqual((list(target.iterdir()), self.files(life), life.identity.own()), ([], {"/a.txt": {"data": b"a"}}, {}))
+
+    def test_a_folder_with_something_in_it_is_no_work_directory(self):
+        owners = self.root / "owners"
+        (owners / "src").mkdir(parents=True)
+        (owners / "owner.txt").write_bytes(b"mine")
+        hidden = self.root / "hidden"
+        hidden.mkdir()
+        (hidden / ".kept").write_bytes(b"")
+        life = self.life()
+        for own in (False, True):
+            if own:
+                (life.identity.workspace_dir() / "a.txt").write_bytes(b"a")
+            for folder in (owners, hidden):
+                for change in (lambda: life.identity.set_setting("workspace_path", str(folder)),
+                               lambda: state.create("new", settings={"agent.workspace_path": str(folder)})):
+                    with self.subTest(own=own, folder=folder.name), self.assertRaisesRegex(state.WorkspaceError, "is not empty") as refused:
+                        change()
+                    self.assertIn("Terminal", refused.exception.fix)
+            self.assertEqual(self.names(life), [APP, AGENT] + ["a.txt"] * own)
+        self.assertEqual(state.identities(), ["ada"])
+        self.assertEqual({file.relative_to(owners).as_posix(): file.is_file() and file.read_bytes() for file in owners.rglob("*")},
+                         {"owner.txt": b"mine", "src": False})
+        life.identity.workspace_dir()
+        with self.assertRaisesRegex(state.WorkspaceError, "outside|in the present|internal"):
+            life.identity.set_setting("workspace_path", str(life.identity.workspace_dir() / "in"))
+
+    def test_there_is_no_work_directory_for_all_agents(self):
+        store = harness_settings.Settings(self.root / "data")
+        with self.assertRaisesRegex(ValueError, "--identity"):
+            store.update({"agent": {"workspace_path": str(self.root / "all")}})
+        harness_settings.change(store.directory, lambda saved: saved.setdefault("agent", {}).update(workspace_path=str(self.root / "all")))
+        for name in ("ada", "bo"):
+            one = Identity(name)
+            self.assertEqual(one.workspace_dir(), one.directory / "workspace")
+            self.assertEqual((one.settings()["workspace_path"], one.effective()["agent.workspace_path"]), ("", ""))
+
+    def test_a_backup_restored_where_its_work_directory_is_that_of_another(self):
+        for number, taken in enumerate(("another", "gone", "empty", "something")):
+            with self.subTest(taken):
+                name, folder = f"ada{number}", self.root / f"work{number}"
+                ada = Identity(name)
+                ada.set_setting("workspace_path", str(folder))
+                take.backup(ada, self.root / f"{name}.backup", "secret")
+                state.delete(name)
+                folder.rmdir()
+                if taken == "another":
+                    Identity("bo").set_setting("workspace_path", str(folder))
+                    (folder / "bo.txt").write_bytes(b"bo")
+                elif taken != "gone":
+                    folder.mkdir()
+                    if taken == "something":
+                        (folder / "ada.txt").write_bytes(b"ada")
+                with contextlib.nullcontext() if taken != "another" else self.assertLogs("harness_agent.memory.state", "WARNING"):
+                    take.restore(self.root / f"{name}.backup", "secret")
+                life = self.life(name)
+                self.assertEqual(life.identity.workspace_dir(), life.identity.directory / "workspace" if taken == "another" else folder)
+                self.assertEqual(self.names(life), [APP, AGENT] + ["ada.txt"] * (taken == "something"))
 
     def test_a_world_that_cannot_be_read_is_put_aside(self):
         def garbage(folder):

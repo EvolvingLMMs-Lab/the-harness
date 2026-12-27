@@ -27,7 +27,8 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -43,13 +44,13 @@ from harness_agent.memory import state
 from harness_agent.memory.state import read, save
 from harness_agent.runtime import contents, earlier_files, group_platforms
 from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.life_terminal import FOLDER
 from harness_agent.runtime.world_ask import AtOnce, ask_of
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_world
 from harness_agent.world.backends import READ_AS_TEXT
 from harness_agent.world.programs import outgoing_text, outgoing_value, shortened, sizes_for_bytes
 
-FOLDER = "world"  # in the folder of the identity
 ENTERING = "world-entering.json"  # beside it: external events that came while the world was stopped
 ASIDE = "to-bring.json"  # in the world: the folder of the one that was put aside, until what can be read there is brought
 RETRY = 60.0  # seconds until the clock is looked at again after that failed
@@ -127,6 +128,7 @@ class _LifeWorldMixin:
 
     def _open_world(self) -> None:
         """Open the world of this identity, or a new one. A life without a world is alive all the same."""
+        state.life_started(self.identity.directory, self)
         with self._world_lock:
             try:
                 workspace = self.identity.workspace_dir()
@@ -228,6 +230,7 @@ class _LifeWorldMixin:
     def _close_world(self) -> None:
         """After this nothing holds a file of the world, or the work directory for it."""
         state.remove_settings_listener(self._world_settings_changed)
+        state.life_closed(self.identity.directory)
         with self._world_lock:
             self._drop_world()
         with self.inbox.mutex:
@@ -235,14 +238,22 @@ class _LifeWorldMixin:
         for _, _, answer in left:
             answer(Occurred(False, "the agent is closed"))
 
+    @contextmanager
+    def world_put_down(self) -> Iterator[None]:
+        """Nothing holds the world or the work directory inside this, and nobody looks at them. After it the world is opened again, over the work
+        directory there is then."""
+        with self._world_lock:
+            self._drop_world()
+            try:
+                yield
+            finally:
+                if not self.closing.is_set():
+                    self._open_world()
+
     def _world_settings_changed(self, directory: Any) -> None:
-        """A setting of an identity was written. With another work directory the world is opened anew, over that one."""
+        """A setting of an identity was written."""
         if Path(directory).resolve() != self.identity.directory.resolve() or self.closing.is_set():
             return
-        with self._world_lock:
-            if self.world is not None and self.identity.workspace_dir(create=False) != self._world_workspace:
-                self._drop_world()
-                self._open_world()
         self._rearm_loop()  # it can be another model, or another name
 
     # Going on and stopping.
