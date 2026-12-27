@@ -90,10 +90,20 @@ class StartupTests(EventCase):
                 missing={"startup": "none"}, last=starting("me.change(me.content() | {'x': 1})"))
         self.assertEqual(len(logs.output), 2)
         self.assertEqual([self.w.content(obj).get("x") for obj in (a, bad, missing, last)], [1, None, None, 1])
-        self.assertEqual([path for path, *_ in self.causes()], ["/a", "/last"])
+        # What changed nothing but failed is recorded as well: nothing is changed by it, as it takes no wait away.
+        self.assertEqual([(one.path, one.cause, [change.path for change in one.changed], one.failure) for one in self.records()], [
+            ("/a", Startup(), ["/a"], None), ("/bad", Startup(), [], "'go' of '/bad': ZeroDivisionError: division by zero"),
+            ("/missing", Startup(), [], "'/missing' has no program 'none'"), ("/last", Startup(), ["/last"], None)])
+        still = self.disk()
         self.reopen()
         self.w.begin()
-        self.assertEqual(len(self.records()), 2)
+        self.assertEqual((len(self.records()), self.disk()), (4, still))
+
+    def test_a_startup_of_an_object_that_is_gone_has_no_record(self):
+        with self.assertLogs("harness_agent.world", "WARNING"):
+            self.begun(a=starting("me.call('/b', 'leave')"), b=starting("pass", leave=source("me.remove()")))
+        self.assertEqual([(path, program) for path, program, _ in self.causes()], [("/a", "go"), ("/b", "leave")])
+        self.assertEqual(self.w._own.startups_left(), [])
 
     def test_startups_cut_short_are_executed_when_the_world_is_opened_again(self):
         self.begin(**{name: starting("me.change(me.content() | {'x': 1})") for name in "abc"})
@@ -287,12 +297,46 @@ class ClockTests(EventCase):
         self.assertEqual(self.disk(), still)
 
     def test_a_time_is_past_even_if_the_program_fails(self):
-        [a] = self.begun(a=starting("me.wait('clock event', 'bad', 1)", bad=source("me.change(me.content() | {'x': 1})\n1 / 0")))
-        with self.assertLogs("harness_agent.world", "WARNING"):
-            self.w.event_occurred(CLOCK_EVENT, 1)
-        self.assertEqual((self.w.content(a).get("x"), self.w.earliest_awaited_time(), len(self.records())), (None, None, 1))
-        self.w.event_occurred(CLOCK_EVENT, 2)
-        self.assertEqual(len(self.records()), 1)
+        """The execution that fails has a record, and that it took the wait away is what it changed."""
+        gone = source("me.change({'programs': {}, 'waits': me.content()['waits']})")
+        for name, sources, failure in (
+                ("fails", {"bad": source("me.change(me.content() | {'x': 1})\n1 / 0")}, "'bad' of '/a': ZeroDivisionError: division by zero"),
+                ("calls first", {"bad": source("me.call('/b', 'put', {'field': 'x', 'value': 1})\n1 / 0")},
+                 "'bad' of '/a': ZeroDivisionError: division by zero"),
+                ("is gone", {"bad": source("pass"), "forget": gone}, "'/a' has no program 'bad'")):
+            with self.subTest(name):
+                self.w = self.world(name)
+                a, b = self.begun(a=starting("me.wait('clock event', 'bad', 1)", **sources), b=having(put=PUT))
+                if "forget" in sources:
+                    execute(self.w, a, "forget")
+                before, other, count = self.w.content(a), self.w.content(b), len(self.records())
+                with self.assertLogs("harness_agent.world", "WARNING"):
+                    occurred = self.w.event_occurred(CLOCK_EVENT, 1)
+                self.assertEqual((self.w.content(a), self.w.content(b)), ({key: value for key, value in before.items() if key != "waits"}, other))
+                self.assertIsNone(self.w.earliest_awaited_time())
+                [record] = self.records()[count:]
+                self.assertEqual((record.cause, record.object, record.path, record.program, record.arguments, record.failure, record.time, record.ended),
+                                 (Event(CLOCK_EVENT), a, "/a", "bad", {"event": CLOCK_EVENT, "value": 1}, failure, 1, 1))
+                self.assertEqual([(change.how, change.object, change.path) for change in record.changed], [("changed", a, "/a")])
+                self.assertEqual((occurred.executions, record.number), ((record.number,), count + 1))
+                still = self.disk()
+                self.w.event_occurred(CLOCK_EVENT, 2)
+                self.assertEqual((self.disk(), len(self.records())), (still, count + 1))
+
+    def test_what_takes_a_wait_away_has_changed_the_object(self):
+        [a] = self.begun(a=starting("me.wait('clock event', 'idle', 1)", idle=source("pass")))
+        self.w.event_occurred(CLOCK_EVENT, 1)
+        record = self.records()[-1]
+        self.assertEqual((record.program, record.failure, [(change.how, change.object) for change in record.changed]), ("idle", None, [("changed", a)]))
+
+    def test_a_wait_that_is_over_before_its_turn_has_no_record(self):
+        wait = "me.wait('clock event', 'note', 1)"
+        self.begun(first=starting("me.wait('clock event', 'go_first', 1)", go_first=source(
+                       "me.call('/cancelled', 'cancel', {'event': 'clock event', 'time': 1})\nme.call('/gone', 'leave')")),
+                   cancelled=starting(wait, note=NOTE, cancel=CANCEL), gone=starting(wait, note=NOTE, leave=source("me.remove()")))
+        after = len(self.records())
+        self.w.event_occurred(CLOCK_EVENT, 1)
+        self.assertEqual([(path, program) for path, program, _ in self.causes(after)], [("/first", "go_first"), ("/cancelled", "cancel"), ("/gone", "leave")])
 
 
 class SeveralExecutionsTests(EventCase):
@@ -374,6 +418,33 @@ class NothingElseTests(EventCase):
         self.assertEqual(kinds, {Startup, Call, *EVENTS})
         self.reopen()
         self.assertEqual({record.number: record for record in self.records()}, records)
+
+    def test_whatever_changed_is_in_the_record_of_an_execution(self):
+        programs = {"nothing": "pass", "itself": "me.change(me.content() | {'x': 1})", "another": "me.call('/b', 'put', {'field': 'x', 'value': 1})",
+                    "waits again": "me.wait('clock event', 'react', 99)"}
+        programs |= {f"{name}, and fails": f"{text}\n1 / 0" for name, text in programs.items()}
+        for number, (event, (name, text)) in enumerate((event, one) for event in EVENTS for one in programs.items()):
+            with self.subTest(event=event, program=name):
+                self.w = self.world(f"w{number}")
+                time = ", 1" if event == CLOCK_EVENT else ""
+                self.begun(app=starting("me.wait('external event', 'note')", note=source("return 1")),
+                           a=starting(f"me.wait({event!r}, 'react'{time})", react=source(text)), b=having(put=PUT),
+                           maker=having(make=source("me.create_at_top_level('new')")))
+                contents = lambda: {path: self.w.content(obj) for path, obj in everything(self.w).items()}
+                before, count = contents(), len(self.records())
+                if event == SIGNAL:
+                    execute(self.w, self.w.resolve("/maker"), "make")
+                else:
+                    self.w.event_occurred(event, *([1] if event == CLOCK_EVENT else []))
+                after, records = contents(), self.records()[count:]
+                differ = {path for path in before | after if before.get(path) != after.get(path)}
+                self.assertEqual({change.path for one in records for change in one.changed}, differ)
+                self.assertEqual("/a" in differ, event == CLOCK_EVENT or name in ("itself", "waits again"))
+                self.assertEqual([one.failure is None for one in records if one.program == "react"],
+                                 [False] * (event == CLOCK_EVENT) if "fails" in name else [True])
+                still = self.disk()
+                self.w.event_occurred(CLOCK_EVENT, 2)
+                self.assertEqual(self.disk(), still)
 
     def test_without_an_event_nothing_changes(self):
         [a] = self.begun(a=noting((EXTERNAL_EVENT, "note"), (CLOCK_EVENT, "note", 0)))

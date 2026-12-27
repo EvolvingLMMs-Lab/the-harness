@@ -45,7 +45,8 @@ one contained there, send something out: it is handed to the code outside after 
 effect.
 
 A world changes only while a program of one of its objects is executed. An execution for a startup or an event
-takes effect together with what it causes by calls, or not at all, whatever becomes of the others. Of a call that fails nothing takes effect,
+takes effect together with what it causes by calls, or not at all, whatever becomes of the others; only that an object waited for a time is
+over also if the program fails, and this is what the execution that failed has changed. Of a call that fails nothing takes effect,
 and the program that made it can go on; on the disk there is all of such a change or nothing. An execution can also go on after that, in
 further changes that each take effect by themselves, until it is ended (`programs`).
 
@@ -111,8 +112,9 @@ class _Savepoint:
 
 
 # A program to execute for a startup or an event: its object, its name, and what is called first as part of the same
-# change: it raises `_NotAwaited`, changing nothing, when there is nothing to execute any more.
-_Awaited = tuple["WorldObject", str, Callable[[], None]]
+# change: it raises `_NotAwaited`, changing nothing, when there is nothing to execute any more, and else says whether it
+# changed the content of the object, which the execution has done then.
+_Awaited = tuple["WorldObject", str, Callable[[], bool | None]]
 
 
 @dataclass(frozen=True)
@@ -225,7 +227,7 @@ class World:
     def begin(self) -> None:
         """The world begins: the program that an initial object names under `startup` is executed, one object after
         another. A world begins once, so in one that has begun this does nothing, except for the startups that a
-        crash kept from being executed. A startup that fails is logged and changes nothing. What was still to be
+        crash kept from being executed. A startup that fails is logged, has a record with the failure, and changes nothing. What was still to be
         sent out of the world is sent first. Then the programs are executed that wait for a signal that has arrived, and the
         executions that go on and were not taken are handed over last."""
         self._send_out()
@@ -275,7 +277,8 @@ class World:
         the order their objects were created, each as a change of its own: a later one finds what the earlier ones
         did, and one that fails is logged, changes nothing and keeps no other from being executed. One whose object
         was removed or has cancelled the wait before its turn is left out. What begins to wait meanwhile waits for
-        the next event. A wait for a clock event is over with the execution, whether or not that failed.
+        the next event. A wait for a clock event is over with the execution, whether or not that failed: the record of the
+        execution says that it changed the object, and is there also if it failed. An execution for another event that fails has none.
 
         A program that waits `together` for the external event and for signals is executed once for the event and for the signals that
         arrive by the change with which it entered. A clock event is no change of the world, so nothing arrives with it: what the
@@ -329,10 +332,11 @@ class World:
             with_it = next((row for row in held.arrived if (row[1], row[2]["program"]) == (obj.id, wait["program"]) and self._awaits(obj, row[2])), None)
             arguments = {"events": [arguments, *({"event": SIGNAL, "value": value} for value in (with_it[3] if with_it else ()))]}
 
-        def take() -> None:
-            self._take(obj, wait)
+        def take() -> bool:
+            changed = self._take(obj, wait)
             if with_it is not None:
                 self._own.take_arrival(with_it[0])
+            return changed
 
         executed, _ = self._awaken(Event(event), [(obj, wait["program"], take)], arguments, once=event == CLOCK_EVENT)
         if executed and with_it is not None:
@@ -382,8 +386,8 @@ class World:
             self._arriving = False
         return executed
 
-    def _take(self, obj: WorldObject, wait: dict[str, Any]) -> None:
-        """What an object waited for occurred."""
+    def _take(self, obj: WorldObject, wait: dict[str, Any]) -> bool:
+        """What an object waited for occurred. Says whether that changed the content of the object, as it does if a time was waited for."""
         try:
             waits = self._waits(obj)
         except NoSuchObject:
@@ -392,11 +396,15 @@ class World:
             raise _NotAwaited
         if wait["event"] == CLOCK_EVENT:
             self._set_waits(obj, [other for other in waits if other != wait])
+            return True
+        return False
 
     def _awaken(self, cause: Cause, programs: list[_Awaited], arguments: Mapping[str, Any], *,
                 once: bool = False, held: _Held | None = None) -> tuple[list[Execution], str | None]:
         """Execute programs for a startup or an event, as one change. If what they are executed for happens only
-        `once`, it has also happened when they fail. Returns the executions, or why there are none."""
+        `once`, it has also happened when they fail, and that they failed is recorded with it. Returns the executions that are recorded, and
+        why the programs were not executed to their end if so."""
+        began = self.time() if once else 0
         try:
             return self._execute_programs(cause, programs, arguments, **({} if held is None else {"held": held})), None
         except _NotAwaited:
@@ -406,9 +414,12 @@ class World:
             _LOG.warning("%s: %s was not executed: %s", cause, ", ".join(repr(program) for _, program, _ in programs), reason)
             if once:
                 try:
-                    with self._changing():
-                        for _, _, take in programs:
-                            take()
+                    with self._executing() as tree:
+                        for obj, program, take in programs:
+                            changed = take()
+                            if self._exists(obj):  # one that another startup removed has no record
+                                tree.failed(cause, obj, program, arguments, str(err), began, changed=changed)
+                    return tree.executions, reason
                 except _NotAwaited:
                     pass
             return [], reason
@@ -420,15 +431,15 @@ class World:
 
         `permissions` is about objects that call, so it does not apply here; it does to every call this causes.
         Raises `WorldError` when one of the programs fails, as it does if it calls one that fails or is refused and does not go on. Whatever is raised, the
-        world is as it was and nothing is recorded.
+        world is as it was and nothing is recorded; what is to be recorded of a failure all the same, `_awaken` does in a change of its own.
         """
         with self._executing(held=held) as tree:
             for obj, program, take in programs:
                 try:
-                    take()
+                    changed = take()
                 except _NotAwaited:
                     continue
-                tree.execute(cause, obj, program, arguments)
+                tree.execute(cause, obj, program, arguments, changed=changed)
             if not tree.executions:
                 raise _NotAwaited
         self._send_out()
