@@ -479,7 +479,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
                 toggle(t,'hidden')
                 if (t === current) select(visibleThreads([...threads.values()])[0])
             } },
-            deletable(t) && { label:tt('删除群聊','Delete room'), danger:true, run:() => removeRoom(t) },
+            deletable(t) && { label:tt('删除群聊','Delete group'), danger:true, run:() => removeRoom(t) },
         ].filter(Boolean)
     }
     // The first room is the host's own and stays.
@@ -672,14 +672,14 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (!e.dataTransfer.files.length) return
         e.preventDefault()
         e.stopPropagation()
-        if (current.group) toast(tt('共享群聊只支持文字','Shared rooms support text only'))
+        if (current.group) toast(tt('共享群聊只支持文字','Shared groups support text only'))
         else upload(current,[...e.dataTransfer.files])
     }
     input.onpaste = e => {
         if (e.clipboardData.files.length) {
             e.preventDefault()
             e.stopPropagation()
-            if (current.group) toast(tt('共享群聊只支持文字','Shared rooms support text only'))
+            if (current.group) toast(tt('共享群聊只支持文字','Shared groups support text only'))
             else upload(current,[...e.clipboardData.files])
         }
     }
@@ -741,7 +741,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
             kinds + (t.group ? ''
                 : go('profile','user',tt('档案','Profile')) + go('invite','userPlus',tt('新建群聊','New group'))),
             t.group ? `<header><span>${tt('成员','Members')}</span>${canAdd(t.access) ? btn('invite','plus',tt('添加成员','Add members')) : ''}</header><ul>${inside.map(member).join('')}</ul>` : '',
-            deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete room')) : '',
+            deletable(t) ? go('delete-room','trash',tt('删除群聊','Delete group')) : '',
         ]
         const content = parts.filter(Boolean).map(p => `<section>${p}</section>`).join('')
         if (drawer._tkMarkup === content) return

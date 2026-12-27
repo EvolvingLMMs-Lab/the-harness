@@ -994,7 +994,7 @@ def commons(server, body):
                 actor_id=actor_id,
             )
         except CommonsAccessError as err:
-            raise Problem(str(err), "join the room or ask its creator/owner for access", code="forbidden") from None
+            raise Problem(str(err), "join the group or ask its creator/owner for access", code="forbidden") from None
         return {
             "rooms": rooms,
             "room": detail["room"],
@@ -1014,16 +1014,16 @@ def commons(server, body):
     if action == "create_room":
         try:
             info = space.create_room(
-                raw_room or str(body.get("title") or "room"),
+                raw_room or str(body.get("title") or "group"),
                 str(body.get("title") or ""),
                 creator_id=actor_id,
                 actor_id=actor_id,
                 members=body.get("members"),
             )
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may reconfigure this room", code="forbidden") from None
+            raise Problem(str(err), "only the group creator or owner may reconfigure this group", code="forbidden") from None
         except (ValueError, TypeError) as err:
-            raise Problem(str(err), "check room name and members list", code="bad_room") from None
+            raise Problem(str(err), "check group name and members list", code="bad_room") from None
         return {
             "ok": True,
             "room": info,
@@ -1035,63 +1035,63 @@ def commons(server, body):
         }
     if action == "room_info":
         if not raw_room:
-            raise Problem("room is required", "specify the room id to inspect", code="bad_room")
+            raise Problem("group is required", "specify the group id to inspect", code="bad_room")
         try:
             return space.room_info(raw_room, actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+            raise Problem(str(err), "you are not a member of this explicit group", code="forbidden") from None
         except ValueError as err:
-            raise Problem(str(err), "pick an existing room", code="bad_room") from None
+            raise Problem(str(err), "pick an existing group", code="bad_room") from None
     if action == "add_room_member":
         if not raw_room:
-            raise Problem("room is required", "specify the room id", code="bad_room")
+            raise Problem("group is required", "specify the group id", code="bad_room")
         try:
             res = space.add_room_member(raw_room, str(body.get("member_id") or ""), actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
+            raise Problem(str(err), "only the group creator or owner may manage group members", code="forbidden") from None
         except ValueError as err:
-            raise Problem(str(err), "provide an existing room and valid member_id", code="bad_room") from None
+            raise Problem(str(err), "provide an existing group and valid member_id", code="bad_room") from None
         return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
     if action == "remove_room_member":
         if not raw_room:
-            raise Problem("room is required", "specify the room id", code="bad_room")
+            raise Problem("group is required", "specify the group id", code="bad_room")
         try:
             res = space.remove_room_member(raw_room, str(body.get("member_id") or ""), actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
+            raise Problem(str(err), "only the group creator or owner may manage group members", code="forbidden") from None
         except ValueError as err:
-            raise Problem(str(err), "provide an existing explicit room and removable member_id", code="bad_room") from None
+            raise Problem(str(err), "provide an existing explicit group and removable member_id", code="bad_room") from None
         return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
     if action == "rename_room":
         if not raw_room:
-            raise Problem("room is required", "specify the room id to rename", code="bad_room")
+            raise Problem("group is required", "specify the group id to rename", code="bad_room")
         try:
             info = space.rename_room(raw_room, str(body.get("title") or ""), actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may rename this room", code="forbidden") from None
+            raise Problem(str(err), "only the group creator or owner may rename this group", code="forbidden") from None
         except ValueError as err:
-            raise Problem(str(err), "provide an existing room and a non-empty title", code="bad_room") from None
+            raise Problem(str(err), "provide an existing group and a non-empty title", code="bad_room") from None
         return {"ok": True, "room": info, "rooms": space.list_rooms(actor_id=actor_id)}
     if action == "delete_room":
         if not raw_room:
-            raise Problem("room is required", "specify a non-default room id to delete", code="bad_room")
+            raise Problem("group is required", "specify a non-default group id to delete", code="bad_room")
         try:
             res = space.delete_room(raw_room, actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may delete this room", code="forbidden") from None
+            raise Problem(str(err), "only the group creator or owner may delete this group", code="forbidden") from None
         except ValueError as err:
-            raise Problem(str(err), "pick an existing non-default room to delete", code="bad_room") from None
+            raise Problem(str(err), "pick an existing non-default group to delete", code="bad_room") from None
         return {"ok": True, **res}
     if action == "delete_message":
         if not raw_room:
-            raise Problem("room is required", "specify the room containing the message", code="bad_room")
+            raise Problem("group is required", "specify the group containing the message", code="bad_room")
         mid = str(body.get("message_id") or "").strip()
         try:
             res = space.delete_message(raw_room, mid, actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+            raise Problem(str(err), "you are not a member of this explicit group", code="forbidden") from None
         except ValueError as err:
-            raise Problem(str(err), "provide an existing room and message_id to delete", code="no_message") from None
+            raise Problem(str(err), "provide an existing group and message_id to delete", code="no_message") from None
         return {"ok": True, **res}
     if action == "send":
         from harness_agent.places.commons import CommonsStaleConflict
@@ -1115,7 +1115,7 @@ def commons(server, body):
                 uris=uris or None,
             )
         except CommonsAccessError as err:
-            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+            raise Problem(str(err), "you are not a member of this explicit group", code="forbidden") from None
         except CommonsStaleConflict as conflict:
             return conflict.to_dict()
         except ValueError as err:
@@ -1143,7 +1143,7 @@ def commons(server, body):
                 from_owner=(actor_id == "owner"),
             )
         except CommonsAccessError as err:
-            raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
+            raise Problem(str(err), "you are not a member of this explicit group", code="forbidden") from None
         except StaleReaction as err:
             raise Problem(str(err), "refresh the message and check your reaction", code="stale_reaction") from None
         except ValueError as err:

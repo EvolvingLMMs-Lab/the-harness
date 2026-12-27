@@ -129,7 +129,7 @@ export function buildViewCommands({
 }) {
     return [
         { title: t('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() },
-        { title: t('公共空间', 'Commons'), group: go, icon: 'chat', also: 'commons rooms spaces 公共空间 空间 房间', run: () => openCommons('commons') },
+        { title: t('公共空间', 'Commons'), group: go, icon: 'chat', also: 'commons groups spaces 公共空间 空间 群聊', run: () => openCommons('commons') },
         ...commonsTabs
             .filter(([id]) => id !== 'commons')
             .map(([id, zh, en, icName]) => ({

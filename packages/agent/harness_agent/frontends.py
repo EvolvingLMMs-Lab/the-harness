@@ -697,23 +697,23 @@ def library_main(words) -> int:
 
 
 def commons_main(arguments=None) -> int:
-    """the-harness commons rooms | read [ROOM] | send ROOM TEXT | react ROOM MSG_ID REACTION | create ROOM."""
+    """the-harness commons groups | read [GROUP] | send GROUP TEXT | react GROUP MSG_ID REACTION | create GROUP."""
     common = _common()
     parser = argparse.ArgumentParser(prog="the-harness commons", parents=[common],
-                                     description="Local multi-agent Commons rooms")
+                                     description="Local multi-agent Commons groups")
     sub = parser.add_subparsers(dest="what")
-    sub.add_parser("rooms", parents=[common], help="list rooms and members")
-    rd = sub.add_parser("read", parents=[common], help="read room messages")
-    rd.add_argument("room", nargs="?", default="lounge")
+    sub.add_parser("groups", parents=[common], help="list groups and members")
+    rd = sub.add_parser("read", parents=[common], help="read group messages")
+    rd.add_argument("room", metavar="GROUP", nargs="?", default="lounge")
     sd = sub.add_parser("send", parents=[common], help="post a message as owner")
-    sd.add_argument("room")
+    sd.add_argument("room", metavar="GROUP")
     sd.add_argument("text", nargs="+")
     rc = sub.add_parser("react", parents=[common], help="react to a message")
-    rc.add_argument("room")
+    rc.add_argument("room", metavar="GROUP")
     rc.add_argument("message_id")
     rc.add_argument("reaction")
-    cr = sub.add_parser("create", parents=[common], help="create a room")
-    cr.add_argument("room")
+    cr = sub.add_parser("create", parents=[common], help="create a group")
+    cr.add_argument("room", metavar="GROUP")
     cr.add_argument("--title", default="")
     sub.add_parser("files", parents=[common], help="list files in the shared Commons directory")
     rf = sub.add_parser("read-file", parents=[common], help="read a shared Commons file")
@@ -725,11 +725,11 @@ def commons_main(arguments=None) -> int:
 
     def run():
         client = _client(args)
-        what = args.what or "rooms"
-        if what == "rooms":
+        what = args.what or "groups"
+        if what == "groups":
             data_res = client.get("commons")
             lines = [f"#{r['id']} ({r.get('title', '')}) · {r.get('message_count', 0)} messages" for r in (data_res.get("rooms") or [])]
-            _print(args, data_res, lines or ["(no rooms)"])
+            _print(args, data_res, lines or ["(no groups)"])
         elif what == "read":
             data_res = client.get("commons", room=args.room)
             lines = [f"[{m['id']}] {m.get('name') or m.get('sender')}: {m.get('text', '')}" for m in (data_res.get("messages") or [])]

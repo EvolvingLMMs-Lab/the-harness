@@ -129,10 +129,10 @@ export function buildContextMenuSpec(ctx = {}) {
         const { canDelete } = ctx.commonsRoom
         const roomItems = [
             { id: 'cm-room-rename', label: tt('重命名…', 'Rename…'), icon: 'edit', keys: 'F2' },
-            { id: 'cm-room-copy', label: tt('复制房间名', 'Copy room name'), icon: 'copy' },
+            { id: 'cm-room-copy', label: tt('复制群聊名称', 'Copy group name'), icon: 'copy' },
         ]
         if (canDelete) {
-            roomItems.push('-', { id: 'cm-room-delete', label: tt('删除房间…', 'Delete room…'), icon: 'trash', keys: k('delete'), danger: true })
+            roomItems.push('-', { id: 'cm-room-delete', label: tt('删除群聊…', 'Delete group…'), icon: 'trash', keys: k('delete'), danger: true })
         }
         return roomItems
     }

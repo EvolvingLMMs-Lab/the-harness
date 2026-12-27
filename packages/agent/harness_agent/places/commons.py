@@ -82,17 +82,17 @@ VOCABULARY: dict[str, Any] = {
     "namespaces": {
         "commons": {
             "version": "0.1.0",
-            "line": "Local shared rooms where multiple local agents and their owner converse naturally.",
+            "line": "Local shared groups where multiple local agents and their owner converse naturally.",
         }
     },
     "types": {
-        "commons.room": {"line": "A shared room identified by slug (`id`), `title`, and recent messages."},
-        "commons.message": {"line": "A message in a room: `id`, `room`, `sender`, `name`, `text`, `time`, `reactions`."},
+        "commons.room": {"line": "A shared group identified by slug (`id`), `title`, and recent messages."},
+        "commons.message": {"line": "A message in a group: `id`, `room`, `sender`, `name`, `text`, `time`, `reactions`."},
         "commons.member": {"line": "A participant present in Commons with optional ambient `presence`."},
     },
     "verbs": {
         "commons.send": {
-            "line": "Post a message into a Commons room (optionally replying to a specific message via reply_to).",
+            "line": "Post a message into a Commons group (optionally replying to a specific message via reply_to).",
             "params": {
                 "type": "object",
                 "properties": {
@@ -114,7 +114,7 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.react": {
-            "line": "Attach a lightweight non-turn-taking reaction onto a message in a Commons room.",
+            "line": "Attach a lightweight non-turn-taking reaction onto a message in a Commons group.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -132,7 +132,7 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.create_room": {
-            "line": "Create a new shared or explicit-member room in Commons.",
+            "line": "Create a new shared or explicit-member group in Commons.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -148,7 +148,7 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.room_info": {
-            "line": "Inspect single-room membership mode, explicit members, and management rights.",
+            "line": "Inspect single-group membership mode, explicit members, and management rights.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -162,7 +162,7 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.add_room_member": {
-            "line": "Add a member to an explicit-membership Commons room without altering global space residents.",
+            "line": "Add a member to an explicit-membership Commons group without altering global space residents.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -177,7 +177,7 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.remove_room_member": {
-            "line": "Remove a member from an explicit-membership Commons room without altering global space residents.",
+            "line": "Remove a member from an explicit-membership Commons group without altering global space residents.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -192,13 +192,13 @@ VOCABULARY: dict[str, Any] = {
             "stale": "allow",
         },
         "commons.list_rooms": {
-            "line": "List all rooms in Commons with message counts and active participants.",
+            "line": "List all groups in Commons with message counts and active participants.",
             "effect": "read",
             "default": {"end": "done"},
             "stale": "allow",
         },
         "commons.read": {
-            "line": "Read recent messages and reactions in a Commons room.",
+            "line": "Read recent messages and reactions in a Commons group.",
             "params": {
                 "type": "object",
                 "properties": {
@@ -308,18 +308,18 @@ VOCABULARY: dict[str, Any] = {
         },
     },
     "events": {
-        "commons.message": {"line": "A message was posted in a Commons room.", "perceived": "all"},
+        "commons.message": {"line": "A message was posted in a Commons group.", "perceived": "all"},
         "commons.reaction": {"line": "A reaction was added to or removed from a Commons message.", "perceived": "all"},
-        "commons.room_created": {"line": "A new room was created in Commons.", "perceived": "all"},
-        "commons.room_renamed": {"line": "A Commons room title was updated.", "perceived": "all"},
-        "commons.room_deleted": {"line": "A Commons room was deleted.", "perceived": "all"},
-        "commons.members_changed": {"line": "Who is in a Commons room was changed.", "perceived": "all"},
-        "commons.message_deleted": {"line": "A message was deleted from a Commons room.", "perceived": "all"},
+        "commons.room_created": {"line": "A new group was created in Commons.", "perceived": "all"},
+        "commons.room_renamed": {"line": "A Commons group title was updated.", "perceived": "all"},
+        "commons.room_deleted": {"line": "A Commons group was deleted.", "perceived": "all"},
+        "commons.members_changed": {"line": "Who is in a Commons group was changed.", "perceived": "all"},
+        "commons.message_deleted": {"line": "A message was deleted from a Commons group.", "perceived": "all"},
         "commons.presence": {"line": "A participant updated their ambient presence in Commons.", "perceived": "all"},
         "commons.board_updated": {"line": "A shared coordination board in Commons was updated.", "perceived": "all"},
         "commons.file_updated": {"line": "A shared file in Commons was created, updated, or removed.", "perceived": "all"},
     },
-    "forms": {"text": {"media": "text/plain", "line": "Recent room messages, one per line."}},
+    "forms": {"text": {"media": "text/plain", "line": "Recent group messages, one per line."}},
 }
 
 
@@ -428,7 +428,7 @@ class CommonsStaleConflict(ValueError):
         self.hint = str(
             hint
             or (
-                f"room #{self.room} moved from seq {self.expected_seq} to {self.current_seq}; "
+                f"group #{self.room} moved from seq {self.expected_seq} to {self.current_seq}; "
                 "read newer messages before retrying or pass force=True"
             )
         )
@@ -486,7 +486,7 @@ def _normalize_room_members(raw: Any, *, creator_id: str = "") -> list[str]:
         if not mid:
             continue
         if "\x00" in mid or any(ord(ch) < 32 for ch in mid) or len(mid) > 80:
-            raise ValueError(f"invalid room member id {item!r}")
+            raise ValueError(f"invalid group member id {item!r}")
         if mid not in seen:
             seen.add(mid)
             out.append(mid)
@@ -633,7 +633,7 @@ class CommonsSpace:
                 "participants": {
                     "roles": {
                         "member": {
-                            "line": "A local identity or owner participating in Commons rooms.",
+                            "line": "A local identity or owner participating in Commons groups.",
                             "verbs": list(VOCABULARY["verbs"].keys()),
                         },
                     },
@@ -1461,10 +1461,10 @@ class CommonsSpace:
         self._sync_rooms_meta_from_disk_unlocked()
         info = self._rooms.get(slug)
         if info is None:
-            raise ValueError(f"unknown room {slug!r}")
+            raise ValueError(f"unknown group {slug!r}")
         if not self._can_access_room_info(info, actor_id):
             raise CommonsAccessError(
-                f"actor {str(actor_id or '')!r} is not a member of explicit room {slug!r} ({op} denied)"
+                f"actor {str(actor_id or '')!r} is not a member of explicit group {slug!r} ({op} denied)"
             )
         return info
 
@@ -1472,10 +1472,10 @@ class CommonsSpace:
         self._sync_rooms_meta_from_disk_unlocked()
         info = self._rooms.get(slug)
         if info is None:
-            raise ValueError(f"unknown room {slug!r}")
+            raise ValueError(f"unknown group {slug!r}")
         if not self._can_manage_room_info(info, actor_id):
             raise CommonsAccessError(
-                f"actor {str(actor_id or '')!r} cannot {op} room {slug!r} (only creator or owner may manage)"
+                f"actor {str(actor_id or '')!r} cannot {op} group {slug!r} (only creator or owner may manage)"
             )
         return info
 
@@ -1550,7 +1550,7 @@ class CommonsSpace:
                     or self._can_manage_room_info(existing_row, eff_actor)
                 ):
                     raise CommonsAccessError(
-                        f"actor {str(eff_actor or '')!r} is not a member of explicit room {slug!r}"
+                        f"actor {str(eff_actor or '')!r} is not a member of explicit group {slug!r}"
                     )
                 return self._project_room_info_unlocked(slug, existing_row, actor_id=eff_actor)
 
@@ -1614,7 +1614,7 @@ class CommonsSpace:
                 )
             ):
                 raise CommonsAccessError(
-                    f"actor {eff_actor!r} is not permitted to inspect explicit room {slug!r}"
+                    f"actor {eff_actor!r} is not permitted to inspect explicit group {slug!r}"
                 )
             projected = self._project_room_info_unlocked(slug, raw_info, actor_id=eff_actor)
         return {"ok": True, **projected}
@@ -1635,7 +1635,7 @@ class CommonsSpace:
             slug = self._require_existing_room_unlocked(room)
             if clean_member == str(actor_id or "").strip() and not self._can_manage_room_info(self._rooms[slug], actor_id):
                 return self._come_back_unlocked(slug, clean_member)
-            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="add_room_member")
+            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="add_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
             creator = str(raw_info.get("creator") or "owner").strip() or "owner"
             cur_members = list(raw_info.get("members") or ()) if cur_mode == "explicit" else []
@@ -1670,15 +1670,15 @@ class CommonsSpace:
             slug = self._require_existing_room_unlocked(room)
             if clean_member == str(actor_id or "").strip() and not self._can_manage_room_info(self._rooms[slug], actor_id):
                 return self._leave_unlocked(slug, clean_member)
-            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="remove_room_member")
+            raw_info = self._require_room_manage_unlocked(slug, actor_id, op="remove_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
             if cur_mode != "explicit":
                 raise ValueError(
-                    f"room {slug!r} uses membership_mode='open_default'; set explicit members before removing"
+                    f"group {slug!r} uses membership_mode='open_default'; set explicit members before removing"
                 )
             creator = str(raw_info.get("creator") or "").strip()
             if creator and clean_member == creator:
-                raise ValueError(f"cannot remove room creator {creator!r} from room {slug!r}")
+                raise ValueError(f"cannot remove group creator {creator!r} from group {slug!r}")
             cur_members = [m for m in (raw_info.get("members") or ()) if m != clean_member]
             raw_info["members"] = cur_members
             self._forget_left(raw_info, clean_member)
@@ -1688,7 +1688,7 @@ class CommonsSpace:
         return {"ok": True, **projected}
 
     def _leave_unlocked(self, slug: str, member: str) -> dict[str, Any]:
-        info = self._require_room_access_unlocked(slug, member, op="remove_room_member")
+        info = self._require_room_access_unlocked(slug, member, op="remove_member")
         info["members"] = [one for one in info.get("members") or () if one != member]
         info["left"] = [*(info.get("left") or ()), member]
         self._save_meta()
@@ -1703,7 +1703,7 @@ class CommonsSpace:
                 info["members"] = [*(info.get("members") or ()), member]
             self._save_meta()
             self._emit_members_changed(slug)
-        self._require_room_access_unlocked(slug, member, op="add_room_member")
+        self._require_room_access_unlocked(slug, member, op="add_member")
         return {"ok": True, **self._project_room_info_unlocked(slug, info, actor_id=member)}
 
     @staticmethod
@@ -1732,10 +1732,10 @@ class CommonsSpace:
         self._sync_rooms_meta_from_disk_unlocked()
         norm = str(room or "").strip()
         if not norm:
-            raise ValueError("room is required")
+            raise ValueError("group is required")
         slug = self._resolve_room_slug(norm)
         if slug not in self._rooms:
-            raise ValueError(f"unknown room {norm!r}")
+            raise ValueError(f"unknown group {norm!r}")
         return slug
 
     def _rewrite_room_log_unlocked(self, slug: str, msgs: list[dict[str, Any]]) -> None:
@@ -1781,13 +1781,13 @@ class CommonsSpace:
         """Rename an existing Commons room's display title (keeping its slug id intact)."""
         clean_title = str(title or "").strip()
         if not clean_title:
-            raise ValueError("room title must be non-empty")
+            raise ValueError("group title must be non-empty")
         if len(clean_title) > 120:
-            raise ValueError("room title must be <= 120 characters")
+            raise ValueError("group title must be <= 120 characters")
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
             if actor_id is not None:
-                self._require_room_manage_unlocked(slug, actor_id, op="rename_room")
+                self._require_room_manage_unlocked(slug, actor_id, op="rename")
             self._rooms[slug]["title"] = clean_title
             self._save_meta()
             info = self._project_room_info_unlocked(slug, self._rooms[slug], actor_id=actor_id)
@@ -1809,9 +1809,9 @@ class CommonsSpace:
         with self._lock:
             slug = self._require_existing_room_unlocked(room)
             if slug == DEFAULT_ROOM:
-                raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
+                raise ValueError(f"cannot delete default group {DEFAULT_ROOM!r}")
             if actor_id is not None:
-                self._require_room_manage_unlocked(slug, actor_id, op="delete_room")
+                self._require_room_manage_unlocked(slug, actor_id, op="delete")
             with self._room_lock(slug), self._meta_txn():
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
@@ -1853,7 +1853,7 @@ class CommonsSpace:
                 msgs = list(self._messages.get(slug) or ())
                 idx = next((i for i, m in enumerate(msgs) if str(m.get("id") or "") == target_id), -1)
                 if idx < 0:
-                    raise ValueError(f"no message {target_id!r} in room {slug!r}")
+                    raise ValueError(f"no message {target_id!r} in group {slug!r}")
                 deleted_seq = int(msgs[idx].get("seq") or 0)
                 remaining = msgs[:idx] + msgs[idx + 1 :]
                 self._messages[slug] = remaining
@@ -2027,7 +2027,7 @@ class CommonsSpace:
             self._sync_rooms_meta_from_disk_unlocked()
             info = self._rooms.get(slug)
             if info is None:
-                raise ValueError(f"unknown room {slug!r}")
+                raise ValueError(f"unknown group {slug!r}")
             self._require_room_access_unlocked(slug, actor_id, op="read")
             self._sync_room_from_disk_unlocked(slug)
             msgs = [m for m in (self._messages.get(slug) or []) if int(m.get("seq") or 0) > int(after_seq or 0)]
@@ -2196,7 +2196,7 @@ class CommonsSpace:
             if reply_id is not None:
                 target = next((m for m in reversed(msgs) if str(m.get("id")) == reply_id), None)
                 if target is None:
-                    raise ValueError(f"no message {reply_id!r} in room {slug!r}")
+                    raise ValueError(f"no message {reply_id!r} in group {slug!r}")
                 reply_id = str(target["id"])
                 reply_preview = {
                     "id": reply_id,
@@ -2303,11 +2303,11 @@ class CommonsSpace:
             self._sync_room_from_disk_unlocked(slug)
             msgs = self._messages.get(slug) or []
             if not msgs:
-                raise ValueError(f"no messages in room {slug!r}")
+                raise ValueError(f"no messages in group {slug!r}")
             if message_id:
                 target = next((m for m in reversed(msgs) if str(m.get("id")) == str(message_id)), None)
                 if target is None:
-                    raise ValueError(f"no message {message_id!r} in room {slug!r}")
+                    raise ValueError(f"no message {message_id!r} in group {slug!r}")
             elif target_seq is not None:
                 try:
                     wanted_seq = int(target_seq)
@@ -2315,7 +2315,7 @@ class CommonsSpace:
                     raise ValueError(f"invalid target_seq {target_seq!r}") from exc
                 target = next((m for m in reversed(msgs) if int(m.get("seq") or 0) == wanted_seq), None)
                 if target is None:
-                    raise ValueError(f"no message seq {wanted_seq} in room {slug!r}")
+                    raise ValueError(f"no message seq {wanted_seq} in group {slug!r}")
             else:
                 target = msgs[-1]
             state = {(r["sender"], r["reaction"]): r for r in target["reactions"]}

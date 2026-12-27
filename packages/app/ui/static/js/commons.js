@@ -14,7 +14,7 @@ import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { participantLabel, renderTasksHtml, taskActions, writeDialog } from './tasks.js'
 
 export const TABS = [
-    ['commons', '房间', 'Rooms', 'chat'],
+    ['commons', '群聊', 'Groups', 'chat'],
     ['showcase', '作品橱窗', 'Showcase', 'model'],
     ['tasks', '任务', 'Tasks', 'plan'],
     ['feeds', '世界订阅', 'Feeds', 'browser'],
@@ -387,7 +387,7 @@ export function mentionCandidates(app, data, query = '') {
             out.push(item)
         }
     }
-    pushItem({ id: 'all', name: 'all', label: tt('所有人', 'Everyone'), sub: tt('通知房间内全部成员', 'Notify everyone in room'), isAll: true, online: true })
+    pushItem({ id: 'all', name: 'all', label: tt('所有人', 'Everyone'), sub: tt('通知群内全部成员', 'Notify everyone in the group'), isAll: true, online: true })
     const members = roomPeople(data, app?.identities)
     for (const m of members) {
         if (!m || !m.id || String(m.id).toLowerCase() === 'owner') continue
@@ -457,7 +457,7 @@ function renderFileViewer(file) {
             : `<button type="button" class="b sm" data-act="commons-file-toggle-edit">${icon('edit', 12)}<span>${esc(tt('编辑', 'Edit'))}</span></button>
                <button type="button" class="b sm" data-act="commons-file-delete" data-arg="${esc(file.path)}">${icon('trash', 12)}<span>${esc(tt('删除', 'Delete'))}</span></button>`)
     return `<div class="cm-room-bar">
-      ${ic('arrowLeft', tt('返回房间对话', 'Back to room'), { act: 'commons-file-close', cls: 'pa' })}
+      ${ic('arrowLeft', tt('返回群聊', 'Back to group'), { act: 'commons-file-close', cls: 'pa' })}
       <b>${esc(file.path)}</b>
       <span class="cm-muted">${esc(meta)}</span>
       <span class="grow"></span>
@@ -476,7 +476,7 @@ function renderRoomListHtml(rooms, curRoomId) {
           <span class="cm-room-name">${esc(r.title || r.id)}</span>
           <span class="cm-count">${Number(r.message_count || 0)}</span>
         </button>
-        ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: r.id, cls: 'cm-room-more' })}
+        ${ic('more', tt('群聊操作', 'Group actions'), { act: 'commons-room-menu', arg: r.id, cls: 'cm-room-more' })}
       </div>
     `
     }).join('')
@@ -745,7 +745,7 @@ function renderRoomBarHtml(curRoom, msgCount) {
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
           ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员', 'Members'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
-          ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
+          ${ic('more', tt('群聊操作', 'Group actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
 
 function replyExcerpt(text, limit = 100) {
@@ -822,7 +822,7 @@ function reconcileFeedMessages(feed, app, curRoomId, messages) {
     if (!feed) return
     if (!messages.length) {
         if (!Array.isArray(feed._msgIds) || feed._msgIds.length > 0 || !feed.children.length) {
-            feed.innerHTML = empty(tt('房间里还没有消息', 'No messages yet'))
+            feed.innerHTML = empty(tt('群聊里还没有消息', 'No messages yet'))
         }
         feed._msgIds = []
         feed._msgHtml = []
@@ -895,7 +895,7 @@ function renderCommonsBody(app) {
         const byId = new Map(messages.map((m) => [String((m && m.id) || ''), m]))
         const msgHtml = messages.length
             ? messages.map((m) => renderMessageHtml(app, curRoom.id, m, byId)).join('')
-            : empty(tt('房间里还没有消息', 'No messages yet'))
+            : empty(tt('群聊里还没有消息', 'No messages yet'))
         const replyBarHtml = renderReplyBarHtml(curRoom.id)
 
         stageHtml = `<div class="cm-room-bar">
@@ -918,8 +918,8 @@ function renderCommonsBody(app) {
     return `<div class="cm-layout">
       <aside class="cm-rail">
         <div class="cm-rail-head">
-          <span>${esc(tt('房间', 'Rooms'))}</span>
-          ${ic('plus', tt('新建房间', 'New room'), { act: 'commons-new-room', cls: 'pa' })}
+          <span>${esc(tt('群聊', 'Groups'))}</span>
+          ${ic('plus', tt('新建群聊', 'New group'), { act: 'commons-new-room', cls: 'pa' })}
         </div>
         <div class="cm-rooms">${roomListHtml}</div>
         <div class="cm-rail-head cm-files-head">
@@ -1179,15 +1179,15 @@ export async function renameRoom(app = boundApp, roomId = activeRoom) {
     const cur = getRoomById(roomId) || { id: roomId, title: roomId }
     const curTitle = cur.title || cur.id
     const name = await ask({
-        title: tt('重命名房间', 'Rename room'),
-        label: tt('房间名', 'Room name'),
+        title: tt('重命名群聊', 'Rename group'),
+        label: tt('群聊名称', 'Group name'),
         value: curTitle,
         yes: tt('重命名', 'Rename'),
     })
     const clean = name === null ? '' : String(name).trim()
     if (!clean || clean === curTitle) return
     const r = await agent.commonsAct('rename_room', { room: roomId, title: clean })
-    if (!r.ok) return toast(r.error || tt('重命名失败', 'Failed to rename room'))
+    if (!r.ok) return toast(r.error || tt('重命名失败', 'Failed to rename group'))
     await refresh(app)
     draw(app, { force: true })
 }
@@ -1197,14 +1197,14 @@ export async function deleteRoom(app = boundApp, roomId = activeRoom) {
     const cur = getRoomById(roomId) || { id: roomId, title: roomId }
     const label = cur.title || cur.id
     const ok = await confirm({
-        title: tt(`删除房间“#${label}”？`, `Delete "#${label}"?`),
-        text: tt('该房间的历史消息将被永久删除，无法恢复。', 'All messages in this room will be permanently deleted.'),
+        title: tt(`删除群聊“#${label}”？`, `Delete "#${label}"?`),
+        text: tt('该群聊的历史消息将被永久删除，无法恢复。', 'All messages in this group will be permanently deleted.'),
         yes: tt('删除', 'Delete'),
         danger: true,
     })
     if (!ok) return
     const r = await agent.commonsAct('delete_room', { room: roomId })
-    if (!r.ok) return toast(r.error || tt('删除房间失败', 'Failed to delete room'))
+    if (!r.ok) return toast(r.error || tt('删除群聊失败', 'Failed to delete group'))
     roomScroll.delete(String(roomId))
     roomDrafts.delete(String(roomId))
     initializedRooms.delete(String(roomId))

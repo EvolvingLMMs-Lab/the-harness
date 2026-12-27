@@ -173,7 +173,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
     find('[data-discard]').onclick = async () => {
         const view = ownerView
         if ((input.value || picture || reading) && !await confirm({
-            title: tt('丢弃动态草稿？', 'Discard draft?'), yes: tt('丢弃', 'Discard'), danger: true,
+            title: tt('丢弃朋友圈草稿？', 'Discard draft?'), yes: tt('丢弃', 'Discard'), danger: true,
         })) return
         if (view === ownerView) clearDraft()
     }
@@ -224,7 +224,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         + (opened ? `<div class="mom-news-list">${opened.map(row => `<button type="button" data-goto="${esc(row.post.id)}"><span class="mom-avatar">${avatar(row.author_id, 28)}</span>
             <span><b>${esc(name(row))}</b> ${esc(row.kind === 'like' ? tt('赞了', 'liked') + ' ' + (row.post.text || tt('[图片]', '[Photo]')) : row.text)}</span>${row.time ? `<time>${esc(when(row.time, { age: true, brief: true }))}</time>` : ''}</button>`).join('')}</div>` : '')
     async function deleteOwn(post, comment) {
-        if (!await confirm({ title: comment ? tt('删除这条评论？', 'Delete this comment?') : tt('删除这条动态？', 'Delete this moment?'),
+        if (!await confirm({ title: comment ? tt('删除这条评论？', 'Delete this comment?') : tt('删除这条朋友圈？', 'Delete this moment?'),
             text: tt('不能恢复。', 'It cannot be restored.'), yes: tt('删除', 'Delete'), danger: true })) return
         write(comment ? 'delete_comment' : 'delete', { moment_id: post.id, ...(comment ? { comment_id: comment.id } : {}) })
     }
@@ -236,7 +236,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             <span class="mom-avatar">${avatar(author(p), 42)}${p.unread ? '<i></i>' : ''}</span>
             <span>${esc(name(p))}</span></button>`).join('')
         top.innerHTML = newsHtml() + (strip ? `<div class="mom-unread-strip">${strip}</div>` : '')
-            + (active ? `<div class="mom-author-bar"><button type="button" data-back>${icon('arrowLeft')} ${esc(tt('全部动态', 'All moments'))}</button>
+            + (active ? `<div class="mom-author-bar"><button type="button" data-back>${icon('arrowLeft')} ${esc(tt('全部朋友圈', 'All moments'))}</button>
                 <span class="mom-avatar">${avatar(active, 24)}</span>${esc(selected ? name(selected) : identity(active)?.name || active)}</div>` : '')
         compose.hidden = !!active
         find('.mom-self').innerHTML = avatar('owner', 36)
@@ -277,7 +277,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
                     <button type="button" data-heart aria-pressed="${liked}" aria-label="${esc(tt('点赞', 'Like'))}" title="${esc(people)}">${heart}${likes.length || ''}</button>
                     <button type="button" data-reply aria-label="${esc(tt('回复', 'Reply'))}">${icon('chat', 16)}${comments.length || ''}</button>
                     ${openDirect && !isOwner(author(p)) ? '<button type="button" data-direct>' + esc(tt('私聊', 'Message')) + '</button>' : ''}
-                    ${isOwner(author(p)) ? `<button type="button" data-delete aria-label="${esc(tt('删除动态', 'Delete moment'))}">${icon('trash', 15)}</button>` : ''}
+                    ${isOwner(author(p)) ? `<button type="button" data-delete aria-label="${esc(tt('删除朋友圈', 'Delete moment'))}">${icon('trash', 15)}</button>` : ''}
                 </div>
                 ${lines ? `<div class="mom-reply-well">${lines}</div>` : ''}
             </div>
@@ -316,7 +316,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         notice.textContent = ''
         if (!connected) {
             notice.textContent = unavailable ? tt('朋友圈服务未连接', 'Moments service unavailable')
-                : tt('动态加载失败', 'Could not load moments')
+                : tt('朋友圈加载失败', 'Could not load moments')
             const retry = document.createElement('button')
             retry.type = 'button'
             retry.textContent = tt('重试', 'Retry')
@@ -370,7 +370,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             const result = await agent.moments(ownerView, { before: cursor, limit: PAGE_SIZE })
             if (version !== pageVersion) return
             if (!Array.isArray(result?.moments)) {
-                said(null, tt('加载更多动态失败', 'Could not load older moments'))
+                said(null, tt('加载更多朋友圈失败', 'Could not load older moments'))
                 return
             }
             cursor = result.cursor !== cursor ? result.cursor : null
@@ -524,7 +524,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         } else {
             if (source.text) items.push({ label: tt('复制', 'Copy'), icon: 'copy', run: () => copy(source.text) })
             items.push({ label: tt('回复', 'Reply'), run: () => startReply(row, post, c) })
-            items.push({ label: tt('查看动态', 'View moments'), run: () => openAuthor(author(source)) })
+            items.push({ label: tt('查看朋友圈', 'View moments'), run: () => openAuthor(author(source)) })
             if (!c && previewQuery('moment', post)) items.push({
                 label: tt('预览共享文件', 'Preview shared file'), icon: 'file',
                 run: () => { if (row.isConnected) showSharedPreview('moment', postIn(row)) },

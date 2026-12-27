@@ -6,7 +6,7 @@ import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 
 const unsupported = () => tt('请更新服务端以指定成员', 'Update the host to select members')
-const conflict = () => tt('群设置已变更，请重新打开核对', 'Room settings changed. Reopen to check.')
+const conflict = () => tt('群设置已变更，请重新打开核对', 'Group settings changed. Reopen to check.')
 const everyone = () => tt('全体成员', 'Everyone')
 const names = ids => [...new Set(ids.filter(id => id !== 'owner'))]
 const isId = id => typeof id === 'string' && !!id.trim()
@@ -71,11 +71,11 @@ export async function createRoom(api, { title, members }) {
     // Older hosts ignore unknown arguments to create_room and would silently
     // expose a restricted room. Check capabilities again at submit time.
     const snapshot = await api.commons('lounge', { limit:1 })
-    if (!snapshot?.room?.id) throw new Error(tt('群聊服务未连接', 'Rooms unavailable'))
+    if (!snapshot?.room?.id) throw new Error(tt('群聊服务未连接', 'Groups unavailable'))
     const supported = !!roomAccess(snapshot)
     if (!supported && restricted) throw new Error(unsupported())
     const rooms = snapshot.rooms || []
-    const duplicate = () => new Error(tt('群聊已存在，请换一个名称', 'Room already exists. Choose another name.'))
+    const duplicate = () => new Error(tt('群聊已存在，请换一个名称', 'Group already exists. Choose another name.'))
     if (rooms.some(r => [r.id, r.title].some(s => s?.toLowerCase() === title.toLowerCase()))) throw duplicate()
     const ids = restricted ? names(members) : null
     const payload = { room:title, title, ...(supported ? { members:ids } : {}) }
@@ -103,7 +103,7 @@ function canEditMember(info, id) {
 export async function updateRoom(api, room, action, value) {
     if (!['add_room_member','remove_room_member'].includes(action) || !isId(value) || value === 'owner') throw new Error(conflict())
     const current = await readAccess(api, room)
-    if (!current.can_manage) throw new Error(tt('没有群管理权限', 'No permission to manage this room'))
+    if (!current.can_manage) throw new Error(tt('没有群管理权限', 'No permission to manage this group'))
     if (!canEditMember(current, value)) throw new Error(conflict())
     const info = roomAccess(receipt(await api.commonsAct(action, { room, member_id:value })), room)
     if (!info || info.membership_mode !== 'explicit' || info.members.includes(value) !== (action === 'add_room_member')) throw new Error(conflict())
@@ -111,7 +111,7 @@ export async function updateRoom(api, room, action, value) {
 }
 
 export function roomLabel(info) {
-    return !info ? tt('共享房间','Shared room') : info.membership_mode === 'explicit'
+    return !info ? tt('共享群聊','Shared group') : info.membership_mode === 'explicit'
         ? tt('指定成员可见','Selected members only') : tt('全员可见','Everyone in Commons')
 }
 
@@ -219,7 +219,7 @@ export function newRoomDialog(app, { members = [] } = {}) {
         d.querySelector('[data-no]').onclick = closeDialog
         agent.commons('lounge', { limit:1 }).then(data => {
             if (!d.isConnected) return
-            if (!data?.room?.id) { box.innerHTML = `<div class="ra-none">${tt('群聊服务未连接','Rooms unavailable')}</div>`; return }
+            if (!data?.room?.id) { box.innerHTML = `<div class="ra-none">${tt('群聊服务未连接','Groups unavailable')}</div>`; return }
             supported = !!roomAccess(data)
             taken = (data.rooms || []).flatMap(r => [r.id,r.title])
             const title = tt('群聊名称','Group name')

@@ -23,7 +23,7 @@ desktop shell (`shell/`, a Tauri window) is installed, it opens the shell's wind
 | Chat | Title bar, messages (sent, waiting, received) with attachments, what the model is doing now, why the agent takes nothing (paused, no model, out of quota), composer (workspace, model, effort), and status bar. The window of a workspace has the messages about it and the commands that were executed there |
 | Right panel & terminal | Resizable panel (`Overview`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``), of the workspace whose window is open, or the agent's work directory |
 | Calendar | Day, week, month, year, and schedule views of agent activity, refusals, sleep windows, and scheduled events |
-| Commons | Local multi-agent rooms and shared files (`Rooms`), shared works and comments (`Showcase`), the tasks of the Ghost Bot (`Tasks`), and RSS/Atom/JSON/webpage subscriptions (`Feeds`) |
+| Commons | Local multi-agent groups and shared files (`Groups`), shared works and comments (`Showcase`), the tasks of the Ghost Bot (`Tasks`), and RSS/Atom/JSON/webpage subscriptions (`Feeds`) |
 | Behavior tree | Read-only: the nodes with their judgments and actions, and the `Blackboard` as its second view |
 | Memory | Read-only: the records by time, with search |
 | Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile`, `Channels`, `Budget`, `Usage`), with live cross-page search |

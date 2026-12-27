@@ -103,7 +103,7 @@ try {
             if (body.action === 'rename_room') {
                 mgmtActions.push(body)
                 const hit = rooms.find((r) => r.id === body.room)
-                if (!hit) return Response.json({ ok: false, error: 'unknown room' }, { status: 400 })
+                if (!hit) return Response.json({ ok: false, error: 'unknown group' }, { status: 400 })
                 hit.title = body.title
                 return Response.json({ ok: true, room: { ...hit }, rooms: rooms.map((r) => ({ ...r, message_count: (roomMessages[r.id] || []).length })) })
             }
@@ -352,20 +352,20 @@ try {
     const cs = getComputedStyle(msgTextEl)
     check(cs.userSelect === 'text' || cs.webkitUserSelect === 'text', 'Commons message text must be selectable, got ' + cs.userSelect)
 
-    // 14. Right-click #lounge omits Delete room; right-click #scratch shows Rename + Copy + Delete room
+    // 14. Right-click #lounge omits Delete group; right-click #scratch shows Rename + Copy + Delete group
     const loungeBtn = document.querySelector('.cm-room-btn[data-arg="lounge"]')
     loungeBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }))
     await nextFrame()
     let menuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
     check(menuLabels.some((t) => t.includes('Rename')), 'lounge menu includes Rename, got ' + JSON.stringify(menuLabels))
-    check(!menuLabels.some((t) => t.includes('Delete room')), 'lounge menu must omit Delete room')
+    check(!menuLabels.some((t) => t.includes('Delete group')), 'lounge menu must omit Delete group')
 
     // Right-click #scratch -> Rename -> verify dialog & live DOM update
     const scratchBtn = document.querySelector('.cm-room-btn[data-arg="scratch"]')
     scratchBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 150 }))
     await nextFrame()
     menuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
-    check(menuLabels.some((t) => t.includes('Delete room')), 'non-default room menu includes Delete room')
+    check(menuLabels.some((t) => t.includes('Delete group')), 'non-default room menu includes Delete group')
     const renameItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Rename'))
     renameItem.click()
     await nextFrame()
@@ -380,15 +380,15 @@ try {
     check(mgmtActions.some((a) => a.action === 'rename_room' && a.room === 'scratch' && a.title === 'Scratchpad'), 'rename_room POST fired')
     check(document.querySelector('.cm-room-btn[data-arg="scratch"] .cm-room-name').textContent.trim() === 'Scratchpad', 'renamed room title updated in rail')
 
-    // Switch to #scratch, right-click it -> Delete room -> confirm -> falls back to #lounge
+    // Switch to #scratch, right-click it -> Delete group -> confirm -> falls back to #lounge
     document.querySelector('.cm-room-btn[data-arg="scratch"]').click()
     await new Promise((r) => setTimeout(r, 60))
     await nextFrame()
     check(document.querySelector('.cm-feed').dataset.room === 'scratch', 'switched to scratch room')
     document.querySelector('.cm-room-btn[data-arg="scratch"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 150 }))
     await nextFrame()
-    const delRoomItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Delete room'))
-    check(delRoomItem, 'Delete room menu item present')
+    const delRoomItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Delete group'))
+    check(delRoomItem, 'Delete group menu item present')
     delRoomItem.click()
     await nextFrame()
     const confirmDelBtn = document.querySelector('.pg-layer .dlg [data-yes]')

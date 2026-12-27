@@ -102,7 +102,7 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         space._emit_asp = lambda ev, data, source=None: emitted.append((ev, dict(data)))
 
         # Refuses default room and unknown rooms
-        with self.assertRaisesRegex(ValueError, "cannot delete default room 'lounge'"):
+        with self.assertRaisesRegex(ValueError, "cannot delete default group 'lounge'"):
             space.delete_room(DEFAULT_ROOM)
         with self.assertRaises(ValueError):
             space.delete_room("does-not-exist")

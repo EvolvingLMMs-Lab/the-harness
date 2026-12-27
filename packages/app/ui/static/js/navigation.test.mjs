@@ -104,26 +104,26 @@ const settings = await import('./settings.js')
 
 test('commons.js names its tabs once', () => {
     assert.deepEqual(commons.TABS, [
-        ['commons', '房间', 'Rooms', 'chat'],
+        ['commons', '群聊', 'Groups', 'chat'],
         ['showcase', '作品橱窗', 'Showcase', 'model'],
         ['tasks', '任务', 'Tasks', 'plan'],
         ['feeds', '世界订阅', 'Feeds', 'browser'],
     ])
 })
 
-test('Commons names the page once and keeps the rooms route in both languages', async (t) => {
+test('Commons names the page once and keeps the groups route in both languages', async (t) => {
     const { setLanguage } = await import('./i18n.js')
     const root = new MiniEl()
     t.mock.method(doc, 'querySelector', (sel) => sel === '.pg-commons' ? root : null)
     t.after(() => setLanguage('en'))
-    for (const [locale, title, rooms] of [['en', 'Commons', 'Rooms'], ['zh', '公共空间', '房间']]) {
+    for (const [locale, title, groups] of [['en', 'Commons', 'Groups'], ['zh', '公共空间', '群聊']]) {
         setLanguage(locale)
         commons.draw({ identity: { id: 'default' } }, { force: true })
         const head = root.innerHTML.split('</header>')[0]
         assert.ok(head.includes(`<h2>${title}</h2>`))
         assert.equal(head.split(`>${title}<`).length - 1, 1)
         assert.match(head, /data-act="commons-tab" data-arg="commons"/)
-        assert.ok(head.includes(`<span>${rooms}</span>`))
+        assert.ok(head.includes(`<span>${groups}</span>`))
         assert.doesNotMatch(head, /commons-refresh/)
     }
 })
