@@ -266,7 +266,7 @@ def _write_record(me: Any, arguments: dict[str, Any]) -> str:
     page = _Page(me)
     if path in (before := page.kept.get("records", [])):
         return ""
-    record = me.call(mine(me, "memory"), "read", {"record": path})
+    record = _read_only(me, mine(me, "memory"), "read", {"record": path})
     page.kept["records"] = [*before, path]
     page.write(RECORD_KIND, RECORDED.format(path=path, text=record["text"]) if "text" in record else TRIGGERED.format(path=path, record=_json(memory.in_brief(record))))
     return page.written()
@@ -367,7 +367,7 @@ def _read(page: _Page, path: str, found: Any, whole: bool = True) -> str:
 
 
 def _came(me: Any) -> list[dict[str, Any]]:
-    return situation.came(me.call(mine(me, "blackboard"), "read"))
+    return situation.came(_read_only(me, mine(me, "blackboard"), "read"))
 
 
 def _of_this_tick(me: Any) -> dict[str, Any]:
@@ -422,8 +422,8 @@ def _write_records(me: Any, arguments: dict[str, Any]) -> str:
 
 def _of_other_nodes(me: Any) -> list[str]:
     """The records that nodes write which are, in a Parallel, beside the way to the node that handles what no other does, each a certain one."""
-    [root] = me.call(mine(me, behavior_tree.NAME), "read", {"only": True})
-    read = functools.cache(lambda path: root if path == root["node"] else me.call(mine(me, behavior_tree.NAME), "read", {"node": path, "only": True})[0])
+    [root] = _read_only(me, mine(me, behavior_tree.NAME), "read", {"only": True})
+    read = functools.cache(lambda path: root if path == root["node"] else _read_only(me, mine(me, behavior_tree.NAME), "read", {"node": path, "only": True})[0])
     way = way_to_the_rest(root["node"], read, lambda path, own: [f"{path}/{name}" for name in own["children"]]) or []
     beside = [read(f"{path}/{name}") for path, following in zip(way, way[1:]) if read(path)["kind"] == PARALLEL
               for name in read(path)["children"] if f"{path}/{name}" != following]
@@ -451,7 +451,7 @@ def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
         [begun] = me.executions(after=number - 1, limit=1)
         if begun["program"] == WAKE:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
-            now = me.call(mine(me, "memory"), "read", {"record": record})["situation"]
+            now = _read_only(me, mine(me, "memory"), "read", {"record": record})["situation"]
             about_made = memory.about_of({"tick": 0, "cause": situation.cause(now), "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
             found.append({"time": begun["time"], "came": situation.causes(now), "record": record, "calls": made, "queued": number in own.get(QUEUED, []),
                           "about_this": memory.is_about(about_made, scope)})
@@ -550,6 +550,12 @@ def _instructions(page: _Page, object: str) -> list[str]:
             texts.append((OWN_INSTRUCTIONS if path == own else INSTRUCTED).format(path=path, object=object, text=found["instructions"]))
             page.kept["read"] = page.kept.get("read", {}) | {path: [True, whole]}
     return texts
+
+
+def _read_only(me: Any, path: str, program: str, arguments: dict[str, Any] | None = None) -> Any:
+    """Call a read-only program without creating savepoints when it succeeds, raising the same error if it fails."""
+    found = me.reads(path, program, arguments)
+    return found if found is not None else me.call(path, program, arguments)
 
 
 # Which node calls which of them is in `behavior_tree`.

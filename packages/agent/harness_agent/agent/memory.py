@@ -104,7 +104,7 @@ def _record(me: Any, arguments: dict[str, Any]) -> str | None:
         only_in(me, me.id(mine(me, "..")), CONCLUDE)
         before, number = me.content(), _number(path)
         own = _with_lines(me, before)
-        line = _line(number, about_of(me.call(path, "read", {"brief": True}), me.path(mine(me, ".."))))
+        line = _line(number, about_of(_read_one(me, path, brief=True), me.path(mine(me, ".."))))
         lines = own[LINES]
         if (start := f"\n{lines}".rfind(f"\n{number} ")) < 0:
             lines += line  # the one there was is put away already
@@ -175,7 +175,7 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     if before is not None:
         last = min(last, before - 1)
     if until is not None:  # the time of the world goes on, so the records are in the order of their times
-        last = bisect_right(range(1, last + 1), until, key=lambda number: me.call(mine(me, str(number)), "read", {"brief": True})["time"])
+        last = bisect_right(range(1, last + 1), until, key=lambda number: _read_one(me, mine(me, str(number)), brief=True)["time"])
 
     def found_by(lines: Lines) -> dict[str, Any]:
         found: list[dict[str, Any]] = []
@@ -186,7 +186,7 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         for looked_at, number in enumerate(numbers):
             if len(found) == limit or not narrowed and looked_at == LOOKED_AT:
                 return {"records": found, "before": number + 1}
-            record = me.call(mine(me, str(number)), "read", {"brief": True})
+            record = _read_one(me, mine(me, str(number)), brief=True)
             if since is not None and record["time"] < since:
                 break
             if text is None or text.casefold() in (record["text"] if "text" in record else json.dumps(record, ensure_ascii=False)).casefold():
@@ -446,7 +446,7 @@ def _with_lines(me: Any, own: dict[str, Any]) -> dict[str, Any]:
         unasked, lines = {"until": number}, {}
         wakes = {one: of for one, wake in _created_in_wakes(me) if (of := _began(me, wake)) is not None}
         for one in range(1, number + 1):
-            record = me.call(mine(me, str(one)), "read", {"brief": True})
+            record = _read_one(me, mine(me, str(one)), brief=True)
             lines[one] = None if "text" in record else about_of(record, me.path(mine(me, "..")))
             if lines[one] is not None:
                 wakes |= {_number(path): one for path in lines[one].paths if path.rpartition("/")[0] == me.path()}
@@ -501,7 +501,14 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     path = me.given_path(arguments["record"])
     if path is None or path.rpartition("/")[0] != me.path():
         raise ValueError(f"the memory contains no {arguments['record']!r}")
-    return me.call(path, "read")
+    return _read_one(me, path)
+
+
+def _read_one(me: Any, path: str, *, brief: bool = False) -> dict[str, Any]:
+    """Read a record without savepoints when it succeeds; fall back to `call` if it fails so the error is raised."""
+    arguments = {"brief": True} if brief else {}
+    found = me.reads(path, "read", arguments)
+    return found if found is not None else me.call(path, "read", arguments)
 
 
 @takes(optional={"brief": "true for only what caused the tick, as `cause`, in place of the situation"})

@@ -41,8 +41,10 @@ from __future__ import annotations
 import functools
 import logging
 import threading
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
@@ -84,6 +86,7 @@ class AgentExecutions:
         self._left: frozenset[int] = frozenset()  # what was unfinished when the world was opened
         self._closed = False
         self._wakes: dict[Wake, threading.Thread] = {}
+        self._scan = _WakeScan()
 
     def __call__(self, execution: UnfinishedExecution) -> None:
         """Take an execution that goes on."""
@@ -154,11 +157,18 @@ class AgentExecutions:
             self._walking = True
         try:
             while True:
+                clear_scan = False
                 with self._lock:
                     if not self._ahead or self._closed:
                         self._walking = False
-                        return
-                    execution = self._ahead.popleft()
+                        clear_scan = not self._wakes
+                        execution = None
+                    else:
+                        execution = self._ahead.popleft()
+                if execution is None:
+                    if clear_scan:
+                        self._scan.clear()
+                    return
                 try:
                     self._walk(execution)
                 except Exception:
@@ -176,7 +186,9 @@ class AgentExecutions:
                 return
             tree = self._tree_for(execution)
             waited = awaited(execution.world, execution.content().get(GOING_ON, {}), tree)
-            wakes = {str(wake.execution.number): self._calls(wake.execution) for wake in self.wakes if wake.execution is not None}
+            active_wakes = [wake for wake in self.wakes if wake.execution is not None]
+            begun_calls = self._scan.calls_for([wake.execution for wake in active_wakes if wake.begun])
+            wakes = {str(wake.execution.number): begun_calls.get(wake.execution.number, []) for wake in active_wakes}
             asked, kept = signals_asked_for(tree), self._kept(execution)
             came, begun = self._came(execution), {}
             done: dict[str, str] = {}  # what the leaves returned
@@ -323,31 +335,12 @@ class AgentExecutions:
         What failed, and what has a result, has another kind of event: that the model does not know yet.
 
         A file in the work directory that no execution created was written by a tool of the model itself, or by a command: only the Agent changes what is there."""
-        kept, world = self._kept(execution), execution.world
+        kept = self._kept(execution)
         during, created = set(kept.get("during", ())), set(kept.get("created", ()))
         sent = next((one for one in came if one["what"].startswith(situation.EXTERNAL) and one["what"].endswith(f"/{SENT}")), None)
         if not during or not created and sent is None:
             return came
-        wakes, by, made, about = set(), set(), {}, None
-        for one in world.executions(min(during) - 1, before=execution.number):
-            if one.number in during and one.program == WAKE and one.object == execution.object:
-                wakes.add(one.number)
-                by.add(one.number)
-            elif isinstance(one.cause, Call):
-                if one.cause.number in by:
-                    by.add(one.number)
-            elif sent is not None and f"{one.path}/" == memory.APP and isinstance(one.cause, Event) and (value := one.arguments.get("value") or {}).get("kind") == SENT:
-                about = value["object"]  # the event does not say that of an object which is gone by it
-            for change in one.changed:
-                if change.how == "created" or one.number in by:
-                    made[change.path] = one.number in by
-
-        def is_own(one: dict[str, Any]) -> bool:
-            if one is sent:
-                return made.get(one["object"] or about, False)
-            return one["what"] == situation.ARRIVED and one["object"] in created and made.get(one["object"], bool(wakes) and _is_file(world, one["object"]))
-
-        return [situation.item(situation.OWN, one["value"], one["object"], one.get("id")) if is_own(one) else one for one in came]
+        return self._scan.as_own(execution, came, during, created, sent)
 
     @staticmethod
     def _goes_with(execution: UnfinishedExecution, arrived: set[str], there: set[str]) -> set[str]:
@@ -637,6 +630,9 @@ class AgentExecutions:
         finally:
             with self._lock:
                 del self._wakes[wake]
+                idle = not self._wakes and not self._ahead and not self._walking
+            if idle:
+                self._scan.clear()
             known.set()
 
     def _conclude(self, wake: Wake) -> None:
@@ -645,7 +641,7 @@ class AgentExecutions:
         world = wake.execution.world
         _ask_no_more(wake.execution)
         # The steps of the Agent itself are not brought about by the model.
-        calls = [one for one in self._calls(wake.execution) if not (one["path"] == AGENT and one["program"] in nodes.STEPS)]
+        calls = [one for one in (self._wake_calls(wake) if wake in self.wakes else self._calls(wake.execution)) if not (one["path"] == AGENT and one["program"] in nodes.STEPS)]
         by = _changed_by(calls) + wake.changed_by
         wake.changed = list(dict.fromkeys(path for one in by for how in memory.CHANGES for path in one.get(how, ())))
         given = {"record": wake.record, "node": wake.node, "condition": wake.condition, "changed": bool(wake.changed), "settled": wake.executed,
@@ -827,6 +823,11 @@ class AgentExecutions:
             return context.of_call(asked, failed=str(err))
         return context.of_result(asked, result, whole)
 
+    def _wake_calls(self, wake: Wake) -> list[dict[str, Any]]:
+        """The calls that an active `wake` has made until now, read incrementally across ticks."""
+        assert wake.execution is not None
+        return self._scan.calls_of(wake.execution)
+
     @staticmethod
     def _calls(execution: UnfinishedExecution, after: int | None = None) -> list[dict[str, Any]]:
         """The calls that a wake or a tick has made until now, as the world recorded them but with the sizes of bytes in their place, each with the paths of the objects that were `created`,
@@ -967,6 +968,159 @@ def _calls_by(world: World, number: int, after: int, only: int | None = None) ->
             if change.path not in (paths := call.setdefault(change.how, [])):
                 paths.append(change.path)
     return found
+
+
+@dataclass
+class _TrackedWake:
+    """Incremental call and touched-path index for one `WAKE` execution."""
+
+    found: list[dict[str, Any]] = field(default_factory=list)
+    call_of: dict[int, dict[str, Any]] = field(default_factory=dict)
+    touched: dict[str, list[int]] = field(default_factory=dict)
+
+
+class _WakeScan:
+    """Incremental cursor over `world.executions` shared by `_walk`, `_as_own`, and `_conclude` while wakes are active."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._world: World | None = None
+        self._from: int | None = None
+        self._last: int = 0
+        self._open: set[int] = set()
+        self._wake_of: dict[int, int] = {}
+        self._wakes: dict[int, _TrackedWake] = {}
+        self._created: dict[str, list[tuple[int, int | None]]] = {}
+        self._sent: list[tuple[int, str | None]] = []
+
+    def clear(self) -> None:
+        with self._lock:
+            self._reset(None, None)
+
+    def _reset(self, world: World | None, start_after: int | None) -> None:
+        self._world = world
+        self._from = start_after
+        self._last = 0 if start_after is None else start_after
+        self._open.clear()
+        self._wake_of.clear()
+        self._wakes.clear()
+        self._created.clear()
+        self._sent.clear()
+
+    def _advance(self, execution: UnfinishedExecution, start_after: int) -> None:
+        world, agent = execution.world, execution.object
+        if world is not self._world or self._from is None or start_after < self._from:
+            self._reset(world, start_after)
+        with world.reading():
+            for number in list(self._open):
+                found = list(world.executions(number - 1, before=number + 1))
+                if not found:
+                    self._open.discard(number)
+                    continue
+                [one] = found
+                self._record_changes(one)
+                if one.ended is not None:
+                    self._open.discard(number)
+            for one in world.executions(self._last):
+                self._last = one.number
+                if one.program == WAKE and one.object == agent:
+                    self._wake_of[one.number] = one.number
+                    self._wakes.setdefault(one.number, _TrackedWake())
+                elif isinstance(one.cause, Call) and (wake_num := self._wake_of.get(one.cause.number)) is not None:
+                    self._wake_of[one.number] = wake_num
+                    tracked = self._wakes[wake_num]
+                    if one.cause.number == wake_num:
+                        entry: dict[str, Any] = {"path": one.path, "program": one.program, "arguments": sizes_for_bytes(one.arguments)}
+                        tracked.found.append(entry)
+                        tracked.call_of[one.number] = entry
+                    elif (parent_entry := tracked.call_of.get(one.cause.number)) is not None:
+                        tracked.call_of[one.number] = parent_entry
+                if f"{one.path}/" == memory.APP and isinstance(one.cause, Event) and (value := one.arguments.get("value") or {}).get("kind") == SENT:
+                    self._sent.append((one.number, value["object"]))
+                self._record_changes(one)
+                if one.ended is None and (one.number in self._wake_of or not (one.object == agent and one.program == TICK)):
+                    self._open.add(one.number)
+
+    def _record_changes(self, one: Any) -> None:
+        wake_num = self._wake_of.get(one.number)
+        tracked = None if wake_num is None else self._wakes.get(wake_num)
+        call = None if tracked is None else tracked.call_of.get(one.number)
+        for change in one.changed:
+            if call is not None and change.path not in (paths := call.setdefault(change.how, [])):
+                paths.append(change.path)
+            if tracked is not None:
+                nums = tracked.touched.setdefault(change.path, [])
+                idx = bisect_left(nums, one.number)
+                if idx == len(nums) or nums[idx] != one.number:
+                    nums.insert(idx, one.number)
+            if change.how == "created":
+                creations = self._created.setdefault(change.path, [])
+                idx = bisect_left(creations, one.number, key=lambda item: item[0])
+                if idx == len(creations) or creations[idx][0] != one.number:
+                    creations.insert(idx, (one.number, wake_num))
+
+    def _copied_calls(self, wake_number: int) -> list[dict[str, Any]]:
+        tracked = self._wakes.get(wake_number)
+        if tracked is None:
+            return []
+        return [{name: list(value) if name in memory.CHANGES else value for name, value in call.items()} for call in tracked.found]
+
+    def calls_of(self, execution: UnfinishedExecution) -> list[dict[str, Any]]:
+        with self._lock:
+            self._advance(execution, execution.number - 1)
+            return self._copied_calls(execution.number)
+
+    def calls_for(self, executions: Iterable[UnfinishedExecution]) -> dict[int, list[dict[str, Any]]]:
+        found = list(executions)
+        if not found:
+            return {}
+        with self._lock:
+            self._advance(found[0], min(one.number for one in found) - 1)
+            return {one.number: self._copied_calls(one.number) for one in found}
+
+    def as_own(self, execution: UnfinishedExecution, came: list[dict[str, Any]], during: set[int], created: set[str],
+               sent: dict[str, Any] | None) -> list[dict[str, Any]]:
+        world, before, first = execution.world, execution.number, min(during)
+        with self._lock:
+            self._advance(execution, first - 1)
+            wakes = {number for number in during if first <= number < before and number in self._wakes}
+            about = None
+            if sent is not None and self._sent:
+                idx = bisect_left(self._sent, before, key=lambda item: item[0]) - 1
+                if idx >= 0 and self._sent[idx][0] >= first:
+                    about = self._sent[idx][1]
+
+            def made_by_wakes(path: str | None) -> bool | None:
+                if path is None:
+                    return None
+                last_by = -1
+                for wake_num in wakes:
+                    if nums := self._wakes[wake_num].touched.get(path):
+                        pos = bisect_left(nums, before) - 1
+                        if pos >= 0 and nums[pos] >= first and nums[pos] > last_by:
+                            last_by = nums[pos]
+                last_other_create = -1
+                if creations := self._created.get(path):
+                    pos = bisect_left(creations, before, key=lambda item: item[0]) - 1
+                    while pos >= 0 and creations[pos][0] >= first:
+                        if creations[pos][1] not in wakes:
+                            last_other_create = creations[pos][0]
+                            break
+                        pos -= 1
+                if last_by < 0 and last_other_create < 0:
+                    return None
+                return last_by > last_other_create
+
+            has_wakes = bool(wakes)
+            own_sent = False if sent is None else bool(made_by_wakes(sent["object"] or about))
+            own_created = {path: found for path in created if (found := made_by_wakes(path)) is not None}
+
+        def is_own(one: dict[str, Any]) -> bool:
+            if one is sent:
+                return own_sent
+            return one["what"] == situation.ARRIVED and one["object"] in created and own_created.get(one["object"], has_wakes and _is_file(world, one["object"]))
+
+        return [situation.item(situation.OWN, one["value"], one["object"], one.get("id")) if is_own(one) else one for one in came]
 
 
 def _changed_by(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
