@@ -8,21 +8,20 @@ import { derive } from '../../../../avatar/packs/iris-studio-v1/look/portrait.mj
 import { gene } from '../../../../avatar/packs/iris-studio-v1/look/field.mjs'
 import daily from '../../../../avatar/packs/iris-studio-v1/look/seeds.mjs'
 import { Face } from './partner_face.js'
-import { addRecipe, birthFace, initialFace, readRecipe, wearing } from './partner_recipe.js'
+import { birthFace, faceOf, initialFace, wornBy } from './partner_recipe.js'
 
 globalThis.location = { search: '' }
 globalThis.navigator ??= { language: 'en' }
 globalThis.crypto ??= webcrypto
 const {
-    avatarPayload, avatarRevision, renderAvatarHtml, portraitUrl, currentPortraitUrl, mountFingerprint, refreshPortraitTheme,
+    avatarPayload, avatarRevision, renderAvatarHtml, portraitUrl, currentPortraitUrl, refreshPortraitTheme,
 } = await import('./avatars.js')
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 
 // Public gallery fixture. Issuance and signature verification belong to the host.
 function outfit(seed = daily[0]) {
     const plan = createPortraitPlan(derive(seed, 'portrait'))
     return {
-        id: 'river', avatar_source: 'generated', has_avatar: true, avatar_mtime: 2,
+        id: 'river', avatar_source: 'generated', has_avatar: false, picture: null,
         iris_skin: { iris_genome: gene(seed), skeleton_3d: plan.skeleton_3d },
         iris_mounts: plan.assets.map((asset, i) => ({ asset, mount: plan.mounts[i] })),
     }
@@ -41,11 +40,9 @@ test('a studio recipe and a user picture are distinct on write', () => {
     assert.deepEqual(avatarPayload({ upload: 'image' }), { avatar_source: 'uploaded', avatar_png_b64: 'image' })
 })
 
-test('a saved picture is shown as it is; without one a partner has the look its id gives it', async () => {
+test('a picture that is worn is shown as it is; without one a partner has its look, or that of its id', async () => {
     const who = outfit()
-    for (const avatar_source of ['uploaded', 'preset', undefined]) {
-        assert.match(renderAvatarHtml({ ...who, avatar_source }), /^<img .*src="\/api\/app\/avatar\?identity=river/)
-    }
+    assert.match(renderAvatarHtml({ ...who, avatar_source: 'uploaded', has_avatar: true, picture: 'abc', accessories: [] }), /^<img .*src="\/api\/app\/avatar\?identity=river&(amp;)?v=abc"/)
     assert.match(renderAvatarHtml(who, { previewDataUrl: 'picked' }), /^<img .*src="picked"/)
     globalThis.requestAnimationFrame = () => {}
     const bare = { id: 'bare', name: 'Bare', avatar_source: 'preset', avatar_preset: 'ghost-mint' }
@@ -79,65 +76,46 @@ test('only a supported mounted portrait can supersede the generated PNG', () => 
     }
 })
 
-test('saving a new outfit pins only its current mount revision across reloads', async () => {
+test('a change of what is worn is another picture', async () => {
     const who = outfit()
-    const marker = await mountFingerprint(who)
-    const bytes = addRecipe(png, initialFace('local', 'abc'), marker)
-    assert.equal(readRecipe(bytes).mountFingerprint, marker)
-    assert.ok(!Buffer.from(bytes).includes(who.iris_mounts[0].asset.asset_id))
-    const reloaded = structuredClone(who)
-    reloaded.avatar_mtime++
-    assert.equal(await mountFingerprint(reloaded), marker)
-    assert.notEqual(avatarRevision(reloaded), avatarRevision(who))
-    const previous = avatarRevision(reloaded)
-    reloaded.iris_mounts[0].mount.opacity = .45
-    assert.notEqual(avatarRevision(reloaded), previous)
-    assert.notEqual(await mountFingerprint(reloaded), marker)
-    assert.equal(await mountFingerprint({ ...who, iris_mounts: [] }), undefined)
-    assert.notEqual(avatarRevision({ ...who, avatar_source: 'uploaded' }), avatarRevision(who))
-})
-
-test('a studio save survives reopening, and moving a mount revives the live portrait', async t => {
-    const who = outfit(daily[3])
-    const marker = await mountFingerprint(who)
-    const data = addRecipe(png, initialFace('local', 'abc'), marker)
-    const fetchPng = t.mock.method(globalThis, 'fetch', async () => new Response(data))
-
-    assert.equal(await currentPortraitUrl(who, 34, runtime), '')
-    assert.match(await drawn(who), /src="blob:/)
     const next = structuredClone(who)
-    next.iris_mounts[0].mount.opacity = 0.45
-    const urls = await Promise.all([currentPortraitUrl(next, 34, runtime), currentPortraitUrl(next, 24, runtime)])
-    assert.notEqual(urls[0], urls[1])
-    assert.equal(urls[0], portraitUrl(runtime, next, 34, 'dark'))
-    assert.match(renderAvatarHtml(next, { size: 34 }), /src="data:image\/svg\+xml.*data-iris-id="river"/)
-    assert.equal(await currentPortraitUrl(who, 34, runtime), '')
-    assert.equal(fetchPng.mock.callCount(), 1) // of one picture
+    next.iris_mounts[0].mount.opacity = .45
+    assert.notEqual(avatarRevision(next), avatarRevision(who))
+    const urls = await Promise.all([currentPortraitUrl(who, 34, runtime), currentPortraitUrl(next, 34, runtime), currentPortraitUrl(next, 24, runtime)])
+    assert.equal(new Set(urls).size, 3)
+    assert.equal(urls[1], portraitUrl(runtime, next, 34, 'dark'))
+    assert.match(await drawn(next), /src="data:image\/svg\+xml.*data-iris-id="river"/)
+    assert.notEqual(avatarRevision({ ...who, avatar_source: 'uploaded', has_avatar: true, picture: 'abc' }), avatarRevision(who))
+    assert.equal(await currentPortraitUrl({ ...who, avatar_source: 'uploaded' }, 34, runtime), '')
 })
 
-test('a saved look is drawn with what the partner wears in its world, and an uploaded picture as it is', async t => {
-    const face = Face.tint(Face.pick(Face.pick(initialFace('claude', 'abc'), 'decor', 'round'), 'decor', 'beret'), 'decor', 'beret', '#336699')
-    t.mock.method(globalThis, 'fetch', async () => new Response(addRecipe(png, face)))
+test('a partner is drawn from what it wears alone, and nothing is asked for that', async t => {
+    const fetched = t.mock.method(globalThis, 'fetch', async () => { throw new Error('nothing') })
     const blobs = new Map()
     t.mock.method(URL, 'createObjectURL', blob => { const url = `blob:${blobs.size}`; blobs.set(url, blob); return url })
-    const row = { id: 'worn', avatar_source: 'generated', has_avatar: true, avatar_mtime: 7, iris_mounts: [] }
+    const row = { id: 'worn', avatar_source: 'generated', has_avatar: false, iris_mounts: [] }
     const picture = async accessories => blobs.get((await drawn({ ...row, accessories })).match(/src="([^"]+)"/)[1]).text()
-    const svg = worn => decodeURIComponent(Face.url(worn, 384).split(',').slice(1).join(','))
-    assert.equal(await picture(null), svg(face)) // its world has not said it yet
-    assert.equal(await picture([]), svg(wearing(face, [])))
-    assert.notEqual(await picture([]), svg(face))
-    assert.equal(await picture([{ name: 'mine', decor: 'music' }, { name: 'song' }]), svg(Face.pick(wearing(face, []), 'decor', 'music')))
+    const svg = face => decodeURIComponent(Face.url(face, 384, true).split(',').slice(1).join(','))
+    for (const model of ['claude', 'local']) {
+        const face = Face.tint(Face.pick(initialFace(model, 'abc'), 'decor', 'beret'), 'decor', 'beret', '#336699')
+        const worn = wornBy(face)
+        assert.equal(await picture(worn), svg(face))
+        // Another cut and other clothes, as the agent puts them on itself, over those it has.
+        const other = Face.pick(Face.pick(Face.pick(face, 'hair', 'bob'), 'bangs', 'bowl'), 'wear', 'robe')
+        assert.equal(await picture([...worn, { name: 'mine', hair: 'bob', bangs: 'bowl' }, { name: 'robe', wear: 'robe' }, { name: 'song' }]), svg(other))
+        for (const gone of worn) assert.notEqual(await picture(worn.filter(one => one !== gone)), svg(face), gone.name)
+    }
+    assert.ok(await picture([]))
     assert.notEqual(avatarRevision({ ...row, accessories: [] }), avatarRevision({ ...row, accessories: [{ name: 'round', decor: 'round' }] }))
-    assert.match(renderAvatarHtml({ ...row, avatar_source: 'uploaded', accessories: [] }), /^<img .*src="\/api\/app\/avatar/)
+    assert.equal(fetched.mock.callCount(), 0)
 })
 
 // Start a real lazy load before the DOM requests the same portrait. Holding
-// its PNG response lets a newer request finish first, without wall-clock races.
+// the runtime lets a newer request finish first, without wall-clock races.
 function holdPortrait(t, row) {
     let resume
     const wait = new Promise(resolve => { resume = resolve })
-    t.mock.method(globalThis, 'fetch', async () => { await wait; return new Response(png) })
-    const pending = currentPortraitUrl(row, 34, runtime)
+    const pending = currentPortraitUrl(row, 34, { then: (...given) => wait.then(() => runtime).then(...given) })
     return async () => {
         resume()
         await pending

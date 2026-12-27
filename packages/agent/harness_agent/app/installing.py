@@ -12,23 +12,25 @@ External events for the App itself (`APP` as the component): `INSTALL`, `DISCONN
 can bring about: something that was connected before there were objects for that has one now, once, with what was decided on it then, and what was said by way of it goes on there; and `SAME`, which neither can:
 what was installed turned out to be the account of a connection that was disconnected, so it is that one again, and there is no other. It sends out `REMOVE`.
 
-And `ACCESSORIES`, of a participant whose consent counts here: the Agent wears something else (`harness_agent.agent.accessories`). The content is `{"take_off": [name, ...], "wear": [{"name", "content"}, ...]}`.
-The App calls the programs of the Agent for that, in this order, so that one can be worn in place of another of that name. One that the Agent has taken off itself meanwhile is not taken off again, and one whose
-name it has given to something else gets a number."""
+And `ACCESSORIES`, of any participant: something is given to the Agent, and what it wears is changed (`harness_agent.agent.accessories`). The content is
+`{"take_off": [name, ...], "give": [{"name", "content"}, ...], "wear": [{"name", "content"}, ...]}`. For each that is to `give` or to `wear` the App creates an object at the top level (`given`). To have one
+taken off or worn it calls the programs of the Agent, in this order, so that one can be worn in place of another of that name, and says for whom. Whether that is done is for the Agent to say: if it does
+not let it, what was given is there all the same, and what is told says so, `refused`. One that the Agent has taken off itself meanwhile is not taken off again, and one whose name it has given to
+something else gets a number."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from harness_agent.app import admission, connected
+from harness_agent.app import admission, connected, given as gifts
 from harness_agent.app.admission import ASK_FIRST, GROUPS, PEOPLE
 from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, takes
 from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, RENEWED, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, only_these, permitting,
                                        receive_consent, renew, requested, requesting_any)
 from harness_agent.app.connected import CONNECT, CONNECTED, CONNECTING, DISCONNECT, DISCONNECTED, NOT_CONNECTED
 from harness_agent.app.exchange import exchanged, is_participant, participant_name
-from harness_agent.world.backends import Native
+from harness_agent.world.backends import Native, WorldError
 
 APP = "App"
 INSTALL = "install"
@@ -93,8 +95,7 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
             _disconnected(me, path) if kind == DISCONNECT else _removed(me, path)
         return {"kind": kind, "object": path if kind != REMOVE else None} | ({"name": path.rpartition("/")[2]} if kind == REMOVE else {})
     if kind == ACCESSORIES:
-        counts(me, me.content(), by)
-        return _worn(me, given)
+        return _worn(me, given, by)
     if by is not None:
         raise ValueError(f"no participant brings about what is {kind!r}")
     if kind == ADOPTED:
@@ -113,20 +114,34 @@ def _receive_own(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     raise ValueError(f"nothing of the kind {kind!r} happens to the App")
 
 
-def _worn(me: Any, given: dict[str, Any]) -> dict[str, Any] | None:
-    """Have the Agent take accessories off and wear others. None if there is nothing to do."""
-    only_these(given, "take_off", "wear")
-    there = set(me.components(AGENT))
-    taken = [name for name in given.get("take_off", []) if name in there]
-    for name in taken:
-        me.call(AGENT, "take_off", {"name": name})
-        there.remove(name)
-    worn = []
+def _worn(me: Any, given: dict[str, Any], by: Any) -> dict[str, Any] | None:
+    """Give the Agent something, and have it take off and wear what it lets. Gives the paths of what is `taken_off`, of what is `given` and not worn, and of what is `worn`, and what was `refused`;
+    None if there was nothing to do."""
+    only_these(given, "take_off", "give", "wear")
+    there, told = set(me.components(AGENT)), {"taken_off": [], "given": [], "worn": [], "refused": []}
+
+    def asked(program: str, arguments: dict[str, Any]) -> str | None:
+        try:
+            return me.call(AGENT, program, arguments | ({} if by is None else {"participant": by}))
+        except WorldError as error:
+            told["refused"].append({"program": program, **arguments, "reason": str(error)})
+            return None
+
+    for name in given.get("take_off", []):
+        if name in there and (path := asked("take_off", {"name": name})) is not None:
+            there.remove(name)
+            told["taken_off"].append(path)
+    told["given"] += [gifts.give(me, one["name"], one["content"]) for one in given.get("give", [])]
     for one in given.get("wear", []):
-        name = _unused(there, one["name"])
-        there.add(name)
-        worn.append(me.call(AGENT, "wear", {"name": name, "content": one["content"]}))
-    return {"kind": ACCESSORIES, "object": None, "taken_off": taken, "worn": worn} if taken or worn else None
+        path, name = gifts.give(me, one["name"], one["content"]), gifts.unused(there, one["name"])
+        if (worn := asked("wear", {"name": name, "object": path})) is None:
+            told["given"].append(path)
+        else:
+            there.add(name)
+            told["worn"].append(worn)
+    told = {what: found for what, found in told.items() if found}
+    new = [*told.get("given", []), *told.get("worn", [])]
+    return {"kind": ACCESSORIES, "object": new[0] if len(new) == 1 else None} | told if told else None
 
 
 # Installing.
@@ -147,16 +162,7 @@ def _is_connection(me: Any, name: str) -> bool:
 
 def _free(me: Any, what: str) -> str:
     """The name of a new object for what is installed: none here has it."""
-    return _unused(set(me.components()), what)
-
-
-def _unused(names: set[str], what: str) -> str:
-    number = 2
-    if what not in names:
-        return what
-    while f"{what}-{number}" in names:
-        number += 1
-    return f"{what}-{number}"
+    return gifts.unused(me.components(), what)
 
 
 def _installed(me: Any, given: dict[str, Any], by: Any, consenting: list[dict[str, str]]) -> str:

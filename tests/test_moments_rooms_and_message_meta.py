@@ -460,17 +460,14 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
         legacy_gen = state.create("legacy-gen", root=self.agents_dir)
         (legacy_gen.directory / "avatar_iris.json").unlink()
         (legacy_gen.directory / "avatar.png").write_bytes(
-            _make_png_bytes(recipe={"version": 1, "preset": "studio"})
+            _make_png_bytes(recipe={"version": 6, "variation": 1, "hair": "bob", "wear": "tee", "face": "base", "eyes": "base", "decor": [], "colors": {}})
         )
         reopened_gen = state.Identity("legacy-gen", root=self.agents_dir, create=False)
         self.assertEqual(reopened_gen.avatar_info()["avatar_source"], "generated")
 
-        # Reject tampered skin signature and wrong-owner asset via host.api["avatar"].
-        bad_skin = dict(info["iris_skin"])
-        bad_skin["sig_hex"] = "0" * 128
-        with self.assertRaises(Problem) as ctx_skin:
-            agent_host.avatar(None, {"identity": "neon", "iris_skin": bad_skin})
-        self.assertEqual(ctx_skin.exception.code, "invalid_avatar")
+        # The skin comes from the key alone: none is taken from a frontend.
+        agent_host.avatar(None, {"identity": "neon", "avatar_source": "generated", "iris_skin": create_iris_skin(generate_keypair()[0]).to_dict()})
+        self.assertEqual(ident.avatar_info()["iris_skin"], info["iris_skin"])
 
         # A shape of another owner is worn like anything else, and is not in the picture.
         other_seed, _ = generate_keypair()
@@ -556,7 +553,7 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
         default_frame = project_iris_embodiment(default_state.to_dict(), phys)
         self.assertNotEqual(expected_frame["projection_hash"], default_frame["projection_hash"])
 
-        # The skin is saved via host.api["avatar"], and what is worn comes out of the world (`test_life_accessories`).
+        # What is worn comes out of the world (`test_life_accessories`).
         [worn] = expected_state.to_dict()["mounts"]
         ident.copy_accessories([{"name": "hood"} | worn])
         saved = agent_host.avatar(
@@ -564,7 +561,6 @@ class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
             {
                 "identity": "astra-bot",
                 "avatar_source": "generated",
-                "iris_skin": skin.to_dict(),
             },
         )
         self.assertEqual(saved["avatar_source"], "generated")

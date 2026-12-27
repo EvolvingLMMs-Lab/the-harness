@@ -10,6 +10,9 @@ from harness_agent.app import AGENT, AGENT_STORAGE, NOBODY, STORAGE, InitialAgen
 from harness_agent.agent import accessories, executions, initial
 from harness_agent.app import ANYONE, admission, initial_state, installing, terminal
 from harness_agent.app.consent import CONSENT, CONSENTING, PERMIT, REQUEST
+from harness_agent.memory.state import ACCESSORIES, Identity, save
+from harness_agent.runtime import life_world
+from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.world import EXTERNAL_EVENT, open_world
 
 
@@ -28,8 +31,8 @@ def run(me, arguments):
 
 @contextmanager
 def before_consent():
-    """What is created meanwhile, a world or a workspace, is as before that, and an Agent lacks the program that creates objects and those for
-    accessories, and has none."""
+    """What is created meanwhile, a world or a workspace, is as before that, and an Agent lacks the program that creates objects, those for what it wears and the one that says who may call them, and
+    wears nothing."""
     content, workspace = initial_state._content, terminal._workspace
 
     def open_to_all(content):
@@ -43,8 +46,26 @@ def before_consent():
           mock.patch.object(initial, "VERSION", 2), mock.patch.object(accessories, "create", lambda *_: None),
           mock.patch.object(executions.AgentExecutions, "_bring", lambda *_: None),
           mock.patch.dict(initial._PROGRAMS)):
-        for name in (initial.CREATE, *accessories.PROGRAMS):
+        for name in (initial.CREATE, *accessories.PROGRAMS, initial.PERMIT):
             del initial._PROGRAMS[name]
+        yield
+
+
+@contextmanager
+def only_accessories():
+    """An Agent that is created meanwhile is as the version that had objects for its accessories and for nothing else of its look: they have no program but one to read them, and it cannot say who
+    may call its programs. The frontends are told of these alone, by a list."""
+    def earlier(me, worn):
+        for one in worn:
+            if "decor" in one["content"]:
+                me.create(one["name"], having(read=(native("Agent.accessories.read"), ANYONE)) | one["content"])
+
+    def copied(identity, worn):
+        save(identity.directory / ACCESSORIES, worn)
+
+    with (mock.patch.object(initial, "VERSION", 3), mock.patch.object(accessories, "create", earlier), mock.patch.object(executions.AgentExecutions, "_bring", lambda *_: None),
+          mock.patch.object(Identity, "copy_accessories", copied), mock.patch.object(life_world, "PERMIT", accessories.WEAR), mock.patch.object(LifeConsent, "renew"), mock.patch.dict(initial._PROGRAMS)):
+        del initial._PROGRAMS[initial.PERMIT]
         yield
 
 

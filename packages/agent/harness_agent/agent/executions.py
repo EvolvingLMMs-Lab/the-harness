@@ -61,11 +61,11 @@ _LOG = logging.getLogger(__name__)
 
 class AgentExecutions:
     """Given to `open_world` as `go_on`. `ask` has the model execute (`wake.Ask`). `on_end(wake)` is given each wake that ends, in its
-    thread, when its context is gone. `worn` gives what the Agent of an earlier version wore before there were objects for that (`initial.beginning`).
+    thread, when its context is gone. `worn` gives, for up to which version the Agent was brought, what it wore for which there were no objects then (`initial.beginning`).
 
     With a world that was open before, `resume` is called before `World.begin`. Before the world is closed, `close`."""
 
-    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[], list[dict[str, Any]]] = list) -> None:
+    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[int], list[dict[str, Any]]] = lambda _brought: []) -> None:
         self._ask, self._on_end, self._worn = ask, on_end, worn
         self._lock = threading.Lock()
         self._changing = threading.RLock()  # held while thresholds change and conditions are determined anew at the end of a wake or a tick
@@ -334,7 +334,7 @@ class AgentExecutions:
         - no condition says of an item that it has to be the only one that caused the tick;
         - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
         - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
-        - the Agent gets the programs for its accessories, and creates those it had outside of the world."""
+        - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world."""
         if self._brought:
             return
         brought = execution.content().get(BROUGHT, 0)
@@ -342,8 +342,8 @@ class AgentExecutions:
             self._bring_to_the_first(execution)
         if brought < 2:
             execution.call(AGENT, DETERMINE, {BROUGHT: 2, "under": self._tree(execution).selector.path})
-        if brought < 3:
-            execution.call(AGENT, DETERMINE, {BROUGHT: 3, ACCESSORIES: self._worn()})
+        if brought < 4:  # one of version 3 has its accessories
+            execution.call(AGENT, DETERMINE, {BROUGHT: 4, ACCESSORIES: self._worn(brought)})
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:

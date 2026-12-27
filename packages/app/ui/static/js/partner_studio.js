@@ -1,9 +1,9 @@
 import { Face } from './partner_face.js'
-import { birthFace, dressing, faceModel, initialFace, newId, portraitPng, readRecipe, switchFace, validUpload, wearing } from './partner_recipe.js'
+import { birthFace, dressing, faceModel, faceOf, initialFace, newId, portraitPng, switchFace, validUpload } from './partner_recipe.js'
 import { esc, tt } from './i18n.js'
 import { post, agent } from './api.js'
 import { closeDialog, ic, menu, refocus, toast } from './ui.js'
-import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl, mountFingerprint } from './avatars.js'
+import { avatarPayload, avatarUrl, currentPortraitUrl, imageFileToPngDataUrl } from './avatars.js'
 import * as models from './models.js'
 
 const nameOf = item => tt(item.zh, item.en)
@@ -54,6 +54,7 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
             || upload || Face.url(face, 384, document.documentElement.dataset.theme === 'dark')
         view.innerHTML = `<header><strong>${esc(title)}</strong>
             ${label('back', existingId ? tt('还原','Revert') : tt('返回','Back'), existingId ? (state.manual ? '' : 'disabled') : 'data-cancel')}
+            ${existingId ? label('give', tt('送出','Give'), state.manual ? '' : 'disabled') : ''}
             <button class="btn" type="button" data-ps="save" ${existingId && !state.manual ? 'disabled' : ''}>${existingId ? tt('保存','Save') : tt('完成','Done')}</button>
             </header>
             <div class="ps-columns">
@@ -115,17 +116,17 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
             if (!button || pending) return
             const { ps, value } = button.dataset
             if (ps === 'back') return onBack()
-            if (ps === 'save') {
+            if (ps === 'save' || ps === 'give') {
                 if (existingId && !state.manual) return
                 pending = true
                 view.inert = true
                 ++ticket
-                $('.ps-status').textContent = tt('保存中…', 'Saving…')
+                $('.ps-status').textContent = ps === 'give' ? tt('送出中…', 'Giving…') : tt('保存中…', 'Saving…')
                 try {
-                    await onSave()
+                    const status = await onSave(ps === 'save')
                     if (active()) {
-                        button.disabled = existingId && !state.manual
-                        $('.ps-status').textContent = state.waits ? tt('已保存，配饰待更换', 'Saved. Accessories pending') : tt('已保存', 'Saved')
+                        if (existingId) draw()
+                        $('.ps-status').textContent = status || tt('已保存', 'Saved')
                     }
                 } catch (err) {
                     if (active()) $('.ps-status').textContent = err.message || tt('保存失败，请重试','Could not save. Try again')
@@ -164,42 +165,40 @@ function editor(host, state, { title, onChange, onBack, onSave, existingId = '' 
 
 const fresh = (face, upload = '') => ({ face, upload, tab:'hair', channel:'', filter:'', manual:false })
 
+// What is given to a partner by the edits, as the host takes it. What covers its look, a picture or an
+// outfit that is `shown`, goes off when another look is put on.
+export function outfitChange(state) {
+    if (state.upload) return {}
+    const change = dressing(state.was, state.face, state.accessories)
+    const covering = state.accessories.filter(one => one.picture || state.shown && one.asset).map(one => one.name)
+    return { accessories: { ...change, take_off: [...new Set([...change.take_off, ...covering])] } }
+}
+
+// What became of it, in the words of the page.
+export function outfitStatus(result, wear) {
+    if (result?.waits) return wear ? tt('已保存，待更换', 'Saved. Change pending') : tt('待送出', 'Pending')
+    if (result?.refused?.length) return result.refused.some(one => one.program === 'wear') ? tt('已送到，未戴上', 'Given, not worn') : tt('未摘下', 'Not taken off')
+    return wear ? tt('已保存', 'Saved') : tt('已送到', 'Given')
+}
+
 export async function mountAppearance(app, host) {
-    const identity = app.identity
+    const { identity } = app
     if (!identity?.id) return
     const { id } = identity
-    let key = id + '/' + (identity.avatar_mtime || 0)
+    const keyOf = accessories => id + '/' + JSON.stringify(accessories || null)
+    // What the partner wears now. A picture has no parts to choose, so what is under it is offered.
+    const worn = async row => {
+        const accessories = Array.isArray(row.accessories) ? row.accessories : null
+        const state = fresh(accessories ? faceOf(accessories) : birthFace(id))
+        const currentPortrait = await currentPortraitUrl(row, 384)
+        return Object.assign(state, { was: state.face, accessories: accessories || [], currentPortrait: currentPortrait || avatarUrl(row), shown: !!currentPortrait })
+    }
+    let key = keyOf(identity.accessories)
     const loading = document.createElement('span')
     loading.textContent = tt('加载中…', 'Loading…')
     host.replaceChildren(loading)
-    let state = structuredClone(sources.get(key))
-    if (!state) {
-        const url = avatarUrl(identity)
-        let face = null
-        if (url) {
-            try {
-                const r = await fetch(url, { credentials: 'same-origin' })
-                if (!r.ok) throw new Error()
-                face = readRecipe(new Uint8Array(await r.arrayBuffer()))
-            } catch {
-                if (!host.contains(loading)) return
-                loading.textContent = tt('头像加载失败 ', 'Avatar unavailable ')
-                const retry = document.createElement('button')
-                retry.type = 'button'
-                retry.className = 'btn quiet'
-                retry.textContent = tt('重试','Retry')
-                retry.onclick = () => mountAppearance(app, host)
-                loading.append(retry)
-                return
-            }
-        }
-        if (!host.contains(loading) || app.identity?.id !== id) return
-        state = fresh(wearing(face || birthFace(id), identity.accessories), face ? '' : url)
-        state.was = state.face
-        state.accessories = identity.accessories
-        state.currentPortrait = await currentPortraitUrl(identity, 384)
-        if (!host.contains(loading) || app.identity?.id !== id) return
-    }
+    const state = structuredClone(sources.get(key)) || await worn(identity)
+    if (!host.contains(loading) || app.identity?.id !== id) return
     editor(host, state, {
         title: identity.name || id,
         existingId: id,
@@ -208,26 +207,24 @@ export async function mountAppearance(app, host) {
             sources.delete(key)
             return mountAppearance(app, host)
         },
-        onSave: async () => {
-            const png = state.upload || await portraitPng(state.face, await mountFingerprint(identity))
-            if (!png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
-            const accessories = state.upload ? null : dressing(state.was, state.face, state.accessories)
+        onSave: async wear => {
+            const png = state.upload || (wear ? await portraitPng(state.face) : '')
+            if (png && !png.startsWith('data:image/png;base64,')) throw new Error(tt('请重新选图', 'Choose another image'))
+            const change = outfitChange(state)
             const result = await post('/api/app/avatar', {
-                identity: id, ...avatarPayload({ upload: state.upload, recipe: png }), ...(accessories ? { accessories } : {}),
+                identity: id, wear, ...change, ...(png ? avatarPayload({ upload: state.upload, recipe: png }) : {}),
             })
             if (!result.ok) throw new Error(result.error || tt('保存失败，请重试', 'Save failed. Try again'))
-            state.manual = false
-            state.currentPortrait = ''
-            state.waits = !!result.data?.waits
-            if (accessories) {
-                state.was = state.face
-                state.accessories = !state.waits && result.data?.accessories
-                    || [...(state.accessories || []).filter(one => !accessories.take_off.includes(one.name)), ...accessories.wear]
-            }
             sources.delete(key)
-            key = id + '/' + (result.data?.avatar_mtime || 0)
+            key = keyOf(result.data?.accessories)
+            // While its world is stopped the page shows what is to be worn then.
+            if (result.data?.waits && wear) {
+                const { take_off, wear: on } = change.accessories || { take_off: state.accessories.filter(one => one.picture).map(one => one.name), wear: [{ name: 'picture', picture: true }] }
+                Object.assign(state, { manual: false, currentPortrait: '', shown: false, was: state.face, accessories: [...state.accessories.filter(one => !take_off.includes(one.name)), ...on] })
+            } else Object.assign(state, await worn({ ...identity, ...result.data, id }))
             await app.reloadIdentities?.()
             app.refreshShell?.()
+            return outfitStatus(result.data, wear)
         },
     })
 }

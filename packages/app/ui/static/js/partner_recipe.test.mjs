@@ -2,32 +2,61 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Face } from './partner_face.js'
 import { readFileSync } from 'node:fs'
-import { faceModel, addRecipe, birthFace, dressing, readRecipe, initialFace, switchFace, validUpload, wearing, wornBy, newId } from './partner_recipe.js'
+import { faceModel, addRecipe, birthFace, dressing, faceOf, initialFace, switchFace, validUpload, wornBy, newId } from './partner_recipe.js'
+
+globalThis.location ??= { search: '' }
+globalThis.navigator ??= { language: 'en' }
+const { outfitChange, outfitStatus } = await import('./partner_studio.js')
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const seed = '12345678-0000-4000-a000-123456789abc'
 const deep = initialFace('deepseek', seed)
 
-test('generated avatars can be reopened from the served PNG alone', () => {
+// The recipe in a PNG, as the host reads it.
+function recipeIn(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+    for (let i = 8; i < bytes.length; i += 12 + view.getUint32(i)) {
+        if (view.getUint32(i + 4) === 0x67625243) return JSON.parse(new TextDecoder().decode(bytes.subarray(i + 8, i + 8 + view.getUint32(i))))
+    }
+}
+
+test('a look goes into objects and out of them as it was, and into the picture for its card', () => {
     for (const model of ['DeepSeek', 'Claude', 'gpt-5', 'Gemini', 'Grok', 'Qwen', 'Kimi', '豆包', 'local']) {
         const face = initialFace(model, seed)
-        const custom = Face.tint(face, 'eyes', 'left', '#123456')
-        const img = addRecipe(png, { ...custom, model: 'secret-provider', name: 'secret-holder' })
-        assert.ok(!Buffer.from(img).includes('secret-'))
-        const reopened = readRecipe(img)
-        assert.deepEqual(reopened.colors, custom.colors)
-        assert.equal(Face.url(reopened), Face.url(custom))
-        assert.deepEqual(readRecipe(addRecipe(png, Face.random(custom, seed))).birthSeed, custom.birthSeed)
+        for (const one of [face, Face.tint(face, 'eyes', 'left', '#123456'), Face.random(face, seed), Face.pick(face, 'hair', 'bare'), Face.pick(face, 'face', 'slim')]) {
+            const worn = wornBy(one)
+            assert.deepEqual(worn.slice(0, 4).map(thing => thing.name), ['hair', 'clothes', 'face', 'eyes'])
+            assert.equal(Face.url(faceOf(worn)), Face.url(one))
+            assert.deepEqual(wornBy(faceOf(worn)), worn)
+        }
+        const recipe = recipeIn(addRecipe(png, { ...face, model: 'secret-provider', name: 'secret-holder' }))
+        assert.ok(!JSON.stringify(recipe).includes('secret-'))
+        assert.deepEqual(wornBy(recipe), wornBy(face))
     }
 })
-test('other images and damaged or unsupported recipes are ignored', () => {
-    const img = addRecipe(png, deep)
-    assert.equal(readRecipe(png), null)
-    assert.equal(readRecipe(img.slice(0, -30)), null)
-    img[img.length - 20] ^= 1
-    assert.equal(readRecipe(img), null)
-    assert.equal(readRecipe(addRecipe(png, { ...deep, template: 333 })), null)
-    assert.equal(readRecipe(addRecipe(png, { ...deep, colors: { 'eyes.left': 'broken' } })), null)
+test('what is worn can hold anything, and only what can be drawn is', () => {
+    const bad = [{ name: 'a', hair: 'nothing known', seed: 7 }, { name: 'b', wear: ['robe'], colors: 'red' }, { name: 'c', eyes: 'p1', seed: '"><b>', template: 99, birthSeed: 'x', colors: { left: '"><b>', 'x"': '#112233' } }, { name: 'd', decor: 3 }]
+    const face = faceOf(bad)
+    assert.deepEqual([face.hair, face.wear, face.eyes, face.seed, face.template, face.birthSeed, face.colors, face.decor], ['bare', '', 'p1', '', -1, '', {}, []])
+    assert.match(Face.url(face), /^data:image/)
+    assert.match(Face.url(faceOf([])), /^data:image/)
+})
+test('each part that is not worn is not drawn, and the rest stays as it was', () => {
+    const svg = face => decodeURIComponent(Face.url(face))
+    for (const model of ['claude', 'grok', 'local']) {
+        const worn = wornBy(Face.pick(initialFace(model, 'abcd'), 'decor', 'round'))
+        const whole = svg(faceOf(worn))
+        const paths = new Set(whole.match(/ d="[^"]+"/g))
+        for (const { name } of worn) {
+            const rest = faceOf(worn.filter(one => one.name !== name))
+            assert.notEqual(svg(rest), whole, model + ' ' + name)
+            assert.equal(rest.seed, 'abcd')
+            for (const tab of Face.tabs) Face.colors(rest, tab.id) // the page can still offer all
+        }
+        const undressed = svg(faceOf(worn.filter(one => one.name !== 'clothes'))).match(/ d="[^"]+"/g)
+        assert.ok(undressed.filter(path => paths.has(path)).length > undressed.length * .7)
+        assert.ok(undressed.length < paths.size)
+    }
 })
 test('changing model keeps manual choices and birth pigment, automatic shape follows model', () => {
     const changed = switchFace(deep, 'claude', false)
@@ -54,7 +83,7 @@ test('fringe, cut and accents survive saving and a reversible shaved style', () 
     face = Face.tint(face, 'bangs', 'shine', '#ffc099')
     const cut = Face.pick(face, 'hair', 'bob')
     assert.equal(cut.bangs, face.bangs)
-    const shaved = readRecipe(addRecipe(png, Face.pick(cut, 'hair', 'bare')))
+    const shaved = faceOf(wornBy(Face.pick(cut, 'hair', 'bare')))
     const restored = Face.pick(shaved, 'bangs', 'bowl')
     assert.equal(restored.hair, 'bob')
     assert.equal(restored.bangs, 'bowl')
@@ -66,7 +95,7 @@ test('one accessory region and one eye can be recolored independently', () => {
     const face = initialFace('claude', 'abcd')
     const color = (f, id) => Face.colors(f, 'decor').find(c => c.id === id).value
     const edited = Face.tint(face, 'decor', 'sun', '#123456')
-    const persisted = readRecipe(addRecipe(png, Face.tint(edited, 'eyes', 'right', '#dc7522')))
+    const persisted = faceOf(wornBy(Face.tint(edited, 'eyes', 'right', '#dc7522')))
     assert.equal(color(persisted, 'sun'), '#123456')
     for (const other of ['sunCore', 'goldDrop']) assert.equal(color(persisted, other), color(face, other))
     const removed = Face.pick(persisted, 'decor', 'sun')
@@ -101,35 +130,40 @@ test('a model is known by its own short name, and an unnamed one by the plan it 
     for (const name of ['octopus', 'magnum-opusculum', 'glm-5', 'default']) assert.equal(Face.template(faceModel([name])), -1, name)
 })
 
-test('what is worn in the world takes the place of what a recipe has', () => {
-    let face = Face.tint(initialFace('claude', 'abcd'), 'decor', 'sunCore', '#123456')
-    face = Face.tint(face, 'hair', 'main', '#ee7711')
-    const worn = wornBy(face)
-    assert.deepEqual(worn.find(one => one.decor === 'sun'), { name: 'sun', decor: 'sun', colors: { sunCore: '#123456' } })
-    assert.equal(Face.url(wearing(face, worn)), Face.url(face)) // the same picture
-    assert.equal(wearing(face, null), face)
-    const bare = wearing(face, [])
-    assert.deepEqual([bare.decor, bare.colors, bare.hair], [[], { 'hair.main': '#ee7711' }, face.hair])
-    const one = wearing(face, [{ name: 'gift', title: 'A song', song: 'la' }, { name: 'mine', decor: 'round', colors: { round: '#abcdef' } }, { name: 'too', decor: 'nothing known' }])
-    assert.deepEqual([one.decor, one.colors], [['round'], { 'hair.main': '#ee7711', 'decor.round': '#abcdef' }])
-})
-
 test('only what was changed is taken off and worn, by the names it has', () => {
-    const worn = [{ name: 'mine', decor: 'round' }, { name: 'gift', title: 'A song' }, { name: 'cap', decor: 'beret', colors: { beret: '#112233' } }]
-    const was = wearing(initialFace('local', 'abcd'), worn)
+    const born = wornBy(initialFace('local', 'abcd')).filter(one => !one.decor)
+    const worn = [...born, { name: 'mine', decor: 'round' }, { name: 'gift', title: 'A song' }, { name: 'cap', decor: 'beret', colors: { beret: '#112233' } }, { name: 'cut', hair: 'bob' }]
+    const was = faceOf(worn)
     assert.deepEqual(dressing(was, was, worn), { take_off: [], wear: [] })
-    assert.deepEqual(dressing(was, Face.pick(was, 'hair', 'bob'), worn), { take_off: [], wear: [] })
+    const next = Face.pick(was, 'hair', 'long')
+    assert.deepEqual(dressing(was, next, worn), { take_off: ['cut'], wear: [{ ...wornBy(next)[0], name: 'cut' }] })
+    assert.deepEqual(dressing(was, Face.pick(was, 'wear', 'robe'), worn).take_off, ['clothes'])
     assert.deepEqual(dressing(was, Face.pick(Face.pick(was, 'decor', 'round'), 'decor', 'music'), worn), { take_off: ['mine'], wear: [{ name: 'music', decor: 'music' }] })
     assert.deepEqual(dressing(was, Face.tint(was, 'decor', 'beret', '#445566'), worn), { take_off: ['cap'], wear: [{ name: 'cap', decor: 'beret', colors: { beret: '#445566' } }] })
-    const born = initialFace('claude', 'abcd') // of an agent whose world has not said it yet
-    assert.deepEqual(dressing(born, Face.pick(born, 'decor', 'sun'), null), { take_off: ['sun'], wear: [] })
+    const bare = faceOf([]) // it wears nothing: then nothing has to go for what is put on
+    assert.deepEqual(dressing(bare, Face.pick(bare, 'wear', 'robe'), []), { take_off: [], wear: [{ name: 'clothes', wear: 'robe', template: -1 }] })
 })
 
-test('the accessories that can be drawn are the same for the host', () => {
+test('another look takes the place of the picture that covers it, and what became of it is said', () => {
+    const worn = [...wornBy(initialFace('local', 'abcd')), { name: 'photo', picture: 'abc' }, { name: 'hood', asset: {}, mount: {} }]
+    const face = faceOf(worn)
+    const state = { was: face, face, accessories: worn, upload: '' }
+    assert.deepEqual(outfitChange(state), { accessories: { take_off: ['photo'], wear: [] } })
+    assert.deepEqual(outfitChange({ ...state, shown: true }).accessories.take_off, ['photo', 'hood'])
+    assert.deepEqual(outfitChange({ ...state, upload: 'data:' }), {})
+    const said = [outfitStatus({}, true), outfitStatus({}, false), outfitStatus({ waits: true }, true), outfitStatus({ refused: [{ program: 'wear' }] }, true), outfitStatus({ refused: [{ program: 'take_off' }] }, true)]
+    assert.equal(new Set(said).size, 5)
+})
+
+test('what can be drawn is the same for the host', () => {
     const source = readFileSync(new URL('../../../../agent/harness_agent/agent/accessories.py', import.meta.url), 'utf8')
-    const table = source.slice(source.indexOf('DRAWN = {'), source.indexOf('PARTS = {'))
-    const host = Object.fromEntries([...table.matchAll(/"([^"]+)": "([^"]+)"/g)].map(found => found.slice(1)))
-    const faces = Array.from({ length: 200 }, (_, i) => birthFace('partner-' + i))
-    const here = Object.fromEntries([initialFace('claude', 'a'), ...faces].flatMap(face => Face.options(face, 'decor')).map(one => [one.id, one.en]))
-    assert.deepEqual(host, here)
+    const table = source.slice(source.indexOf('DRAWN = {'), source.indexOf('ALSO = {'))
+    const host = Object.fromEntries([...table.matchAll(/^    "(\w+)": \{([\s\S]*?)\}/gm)].map(([, field, rows]) =>
+        [field, Object.fromEntries([...rows.matchAll(/"([^"]+)": "([^"]+)"/g)].map(found => found.slice(1)))]))
+    const faces = [initialFace('claude', 'a'), ...Array.from({ length: 200 }, (_, i) => birthFace('partner-' + i))]
+    const here = tab => Object.fromEntries(faces.flatMap(face => Face.options(face, tab)).map(one => [one.id, one.en]))
+    for (const field of ['decor', 'wear', 'face', 'eyes']) assert.deepEqual(host[field], here(field))
+    for (const id of Object.keys({ ...here('hair'), ...here('bangs') })) assert.ok(host.hair[id], id)
+    for (const id of Object.keys(host.hair)) assert.ok(Face.knows('hair', id), id)
+    for (const face of faces) assert.ok(wornBy(face).every(one => Object.keys(host).some(field => host[field][one[field]])))
 })

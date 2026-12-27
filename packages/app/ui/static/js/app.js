@@ -746,7 +746,7 @@ function avatarFields(current) {
         iris_mounts: current.iris_mounts,
         accessories: current.accessories,
         has_avatar: !!current.has_avatar,
-        avatar_mtime: current.avatar_mtime || 0,
+        picture: current.picture || '',
     }
 }
 

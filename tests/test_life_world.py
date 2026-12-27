@@ -144,7 +144,7 @@ class OpeningTests(LifeWorldCase):
         self.assertEqual((started.program, started.cause), ("start", Startup()))
         self.assertEqual(life.world.unfinished(), [])
         self.assertEqual([wait["program"] for wait in life.world.content(me)["waits"]], ["tick"] * 3)
-        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory"])
+        self.assertEqual(self.names(life, "/Agent"), ["behavior_tree", "blackboard", "memory", "hair", "clothes", "face", "eyes"])
         records = len(self.records(life))
         life.close()
         self.assertIsNone(life.world)

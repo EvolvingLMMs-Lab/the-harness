@@ -561,7 +561,7 @@ class EarlierWorldTests(ConsentCase):
                 self.assertEqual({name: now[path][name] for name in kept}, kept, path)
                 self.assertLessEqual(own["programs"].items(), now[path]["programs"].items())
             elif path == "/Agent":
-                new_ones = ("create", *accessories.PROGRAMS)
+                new_ones = ("create", *accessories.PROGRAMS, "permit")
                 self.assertEqual({name: value for name, value in now[path]["programs"].items() if name not in new_ones}, own["programs"])
                 self.assertEqual({name: value for name, value in now[path]["permissions"].items() if name not in new_ones}, own["permissions"])
             elif path.startswith("/Agent/behavior_tree/"):  # but for the thresholds of what the tick triggered

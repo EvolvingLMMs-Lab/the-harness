@@ -1,6 +1,5 @@
-// The one portrait of a partner, wherever it is drawn: the outfit it wears, else the look that was
-// saved for it or that it was born with, with the accessories it has in its world, else its uploaded picture,
-// else its initial.
+// The one portrait of a partner, wherever it is drawn, is what it wears in its world: a picture that it
+// was given, else its outfit of signed shapes, else its look, else its initial.
 import { esc, tt } from './i18n.js'
 import { icon } from './icons.js'
 import { sessionKey } from './api.js'
@@ -8,7 +7,7 @@ import { sessionKey } from './api.js'
 export function avatarUrl(identity) {
     if (!identity || !identity.id || !identity.has_avatar) return ''
     const q = new URLSearchParams({ identity: identity.id })
-    if (identity.avatar_mtime) q.set('v', String(identity.avatar_mtime))
+    if (identity.picture) q.set('v', identity.picture)
     const tok = sessionKey()
     if (tok) q.set('token', tok)
     return `/api/app/avatar?${q.toString()}`
@@ -33,21 +32,12 @@ function mountRevision(row) {
 }
 
 function revision(row, includeTheme) {
-    return JSON.stringify([row?.id, row?.avatar_source, !!row?.has_avatar, row?.avatar_mtime,
-        includeTheme && isDrawn(row) ? [row?.has_avatar ? null : theme(), row?.name, row?.accessories, looks.get(lookKey(row))?.loaded] : null,
+    return JSON.stringify([row?.id, row?.avatar_source, !!row?.has_avatar, row?.picture,
+        includeTheme && isDrawn(row) ? [theme(), row?.name, row?.accessories, looks.get(lookKey(row))?.loaded] : null,
         canProject(row) ? [includeTheme ? theme() : null, mountRevision(row)] : null])
 }
 
 export const avatarRevision = row => revision(row, true)
-
-// A studio save supersedes the outfit visible at edit time. Remember just
-// its digest on the recipe so a later change of mounts can go live again.
-export async function mountFingerprint(row) {
-    if (!hasMounts(row)) return
-    const bytes = new TextEncoder().encode(JSON.stringify(mountRevision(row)))
-    const digest = await crypto.subtle.digest('SHA-256', bytes)
-    return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('')
-}
 
 export function portraitUrl(runtime, identity, size, theme) {
     if (!canProject(identity)) return ''
@@ -71,36 +61,13 @@ export function portraitUrl(runtime, identity, size, theme) {
     } catch { return '' }
 }
 
-// The recipe that a saved picture was drawn from, null if there is none in it.
-const recipes = new Map()
-function recipeOf(url) {
-    if (recipes.has(url)) return recipes.get(url)
-    const found = (async () => {
-        const { readRecipe } = await import('./partner_recipe.js')
-        const r = await fetch(url, { credentials: 'same-origin' })
-        if (!r.ok) throw new Error('Avatar unavailable')
-        return readRecipe(new Uint8Array(await r.arrayBuffer()))
-    })()
-    if (recipes.size >= 64) recipes.delete(recipes.keys().next().value)
-    recipes.set(url, found)
-    found.catch(() => { if (recipes.get(url) === found) recipes.delete(url) })
-    return found
-}
-
 const portraits = new Map()
 let nextSlot = 0
 function portrait(identity, runtime) {
     const key = revision(identity, false)
     if (portraits.has(key)) return portraits.get(key)
     const entry = { urls: new Map() }
-    const load = async () => {
-        const url = avatarUrl(identity)
-        if (url) {
-            const recipe = await recipeOf(url)
-            if (recipe?.mountFingerprint && recipe.mountFingerprint === await mountFingerprint(identity)) return
-        }
-        entry.runtime = runtime || await import('/api/app/iris_projection_runtime.mjs')
-    }
+    const load = async () => { entry.runtime = await (runtime || import('/api/app/iris_projection_runtime.mjs')) }
     entry.ready = load().catch(() => {
         if (portraits.get(key) === entry) portraits.delete(key)
     }).finally(() => { entry.loaded = true })
@@ -124,27 +91,23 @@ export async function currentPortraitUrl(identity, size, runtime) {
 }
 
 // Drawing a face takes several milliseconds and the drawing itself is large, so each is made once
-// per theme, one after another between frames, and named by a short address. A saved look is the same in both themes.
+// per theme, one after another between frames, and named by a short address.
 const looks = new Map(), shownLook = new Map()
 let studio, line = Promise.resolve()
-const isDrawn = row => !row?.has_avatar || row.avatar_source === 'generated'
-const lookKey = row => JSON.stringify([row?.id, row?.has_avatar ? row.avatar_mtime || 0 : null, row?.accessories])
+const isDrawn = row => !row?.has_avatar
+const lookKey = row => JSON.stringify([row?.id, row?.accessories])
 function look(identity) {
     const key = lookKey(identity)
     let entry = looks.get(key)
     if (!entry) {
-        const { id, accessories } = identity, url = avatarUrl(identity)
-        entry = { urls: new Map(), themed: !url }
-        const saved = url ? recipeOf(url) : null
-        saved?.catch(() => {})
+        const { id, accessories } = identity
+        entry = { urls: new Map() }
         entry.ready = line = line.then(async () => {
             studio ||= Promise.all([import('./partner_recipe.js'), import('./partner_face.js')]).catch(err => { studio = undefined; throw err })
-            const [{ birthFace, wearing }, { Face }] = await studio
-            const face = url ? await saved : birthFace(id)
+            const [{ birthFace, faceOf }, { Face }] = await studio
             await new Promise(resolve => setTimeout(resolve))
-            if (!face) return
-            const worn = wearing(face, accessories)
-            entry.draw = dark => Face.url(worn, 384, dark)
+            const face = Array.isArray(accessories) ? faceOf(accessories) : birthFace(id)
+            entry.draw = dark => Face.url(face, 384, dark)
             lookUrl(entry)
         }).catch(() => { if (looks.get(key) === entry) looks.delete(key) }).finally(() => { entry.loaded = true })
         if (looks.size >= 256) looks.delete(looks.keys().next().value)
@@ -155,7 +118,7 @@ function look(identity) {
 }
 function lookUrl(entry) {
     if (!entry.draw) return ''
-    const now = entry.themed && theme()
+    const now = theme()
     if (!entry.urls.has(now)) {
         const svg = decodeURIComponent(entry.draw(now === 'dark').split(',').slice(1).join(','))
         entry.urls.set(now, URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })))

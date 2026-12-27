@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from harness_agent.app import given
+
 DAY = 86_400  # seconds; the time of the world is counted in them
 
 # The suggestions of the App.
@@ -24,15 +26,7 @@ ACCEPTANCE = "领取即认可。"  # ends the text of every task to accept what 
 # What is created at the top level once the introduction is completed: a name and a content. No text mentions it. Its programs are source, as those
 # of any object that a program creates: they create objects in it, read them and remove them. What it is given to create can have programs of its own;
 # one that has none to read it gets one. Who may call them it does not say, so that is as the world has it for every object.
-_READ_ONE = """
-def run(me, arguments):
-    return {name: value for name, value in me.content().items() if name not in ("programs", "parameters", "permissions", "location", "waits")}
-"""
-# What is attached to a task and has no programs gets these: whoever is given it can read it and remove it, and so can wear it (`harness_agent.agent.accessories`).
-ATTACHED = {"read": _READ_ONE, "remove": """
-def run(me, arguments):
-    me.remove()
-"""}
+_READ_ONE = given.PROGRAMS[given.READ]
 _CREATE = f"""
 def run(me, arguments):
     content = arguments.get("content") or {{}}

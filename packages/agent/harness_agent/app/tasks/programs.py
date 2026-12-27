@@ -35,6 +35,7 @@ from harness_agent.app import browser, chat, group_chat, showcase, terminal
 from harness_agent.app.component import ANYONE, NOBODY, Component, given_object, having, mine, native, only, takes
 from harness_agent.app.consent import REQUEST
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, participant_name, remembering
+from harness_agent.app.given import to_give
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
 from harness_agent.world.events import CLOCK_EVENT, check_time
@@ -454,7 +455,7 @@ def _looked_at(me: Any, own: dict[str, Any], number: str, groups: list[float] | 
     state, done = _judged(me, own, task, groups)
     attached = task["attached"]
     if state == COMPLETED and attached and "path" not in attached:
-        task["attached"] = attached | {"path": _create_at_top_level(me, attached["name"], {"programs": defaults.ATTACHED} | attached["content"])}
+        task["attached"] = attached | {"path": _create_at_top_level(me, attached["name"], to_give(attached["content"]))}
         me.call(mine(me, number), "note", {"attached": task["attached"]})
     return task, state, done
 
