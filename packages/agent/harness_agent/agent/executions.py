@@ -67,10 +67,16 @@ class AgentExecutions:
     """Given to `open_world` as `go_on`. `ask` has the model execute (`wake.Ask`). `on_end(wake)` is given each wake that ends, in its
     thread, when its context is gone. `worn` gives, for up to which version the Agent was brought, what it wore for which there were no objects then (`initial.beginning`).
 
+    Ticks are walked one after the other, by one thread. `walk_by(walk)` is asked by a thread that is given a tick while none walks: if it
+    returns true it has taken `walk`, to call it once in a thread that waits for nothing of this one; if not, or without it, the thread that
+    was given the tick walks, and returns when none is left. A thread that makes a call for a wake is not to: it holds what the wake needs to
+    go on and to end, and with ticks that keep coming it would not return.
+
     With a world that was open before, `resume` is called before `World.begin`. Before the world is closed, `close`."""
 
-    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[int], list[dict[str, Any]]] = lambda _brought: []) -> None:
-        self._ask, self._on_end, self._worn = ask, on_end, worn
+    def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[int], list[dict[str, Any]]] = lambda _brought: [],
+                 walk_by: Callable[[Callable[[], Any]], bool] | None = None) -> None:
+        self._ask, self._on_end, self._worn, self._walk_by = ask, on_end, worn, walk_by
         self._lock = threading.Lock()
         self._changing = threading.RLock()  # held while thresholds change and conditions are determined anew at the end of a wake or a tick
         self._records: Records | None = None  # read when they are needed for the first time
@@ -146,6 +152,16 @@ class AgentExecutions:
             if self._walking:
                 return
             self._walking = True
+        try:
+            if self._walk_by is not None and self._walk_by(self._walk_ahead):
+                return
+        except BaseException:
+            self._walking = False
+            raise
+        self._walk_ahead()
+
+    def _walk_ahead(self) -> None:
+        """Walk the ticks that wait, and those that come meanwhile, until none is left. Whoever calls it has set `_walking`."""
         try:
             while True:
                 with self._lock:

@@ -24,6 +24,8 @@ for _sub in ("tests", "src", "packages/agent", "packages/external-agents", "pack
 from harness import settings as harness_settings
 from harness.sdk import Problem
 from harness_agent import host
+from harness_agent.agent import Reply
+from harness_agent.agent.executions import AgentExecutions
 from harness_agent.agent.initial import CLOCK_INTERVAL
 from harness_agent.app import AGENT, APP, COMPONENTS, NOT_SENT, exchanged
 from harness_agent.identity import take
@@ -35,7 +37,7 @@ from harness_agent.runtime.life_connected import LifeConnected
 from harness_agent.world import CLOCK_EVENT, Event, NoSuchObject, Startup
 from said import words
 from test_world_objects import A_DIRECTORY, a_file
-from world_entries import StandIn, as_agent
+from world_entries import StandIn, as_agent, asked as asked_call
 
 ADA = {"platform": "test", "account": "ada"}
 PAGE = "https://example.org/a"
@@ -318,6 +320,92 @@ class EventTests(LifeWorldCase):
         self.assertEqual(len(self.records(life, object=me, program="tick")), before + 1)
         life.close()
         self.assertFalse(life.world_event({}, wait=20).entered)
+
+    def test_a_call_of_a_wake_leaves_the_ticks_it_brings_about_to_the_loop(self):
+        """The thread that makes a call for a wake is handed the ticks for what the call brought about, and for what came meanwhile. Were it to walk
+        them it would return only when none is left, however many come, and until then the model has no result and the wake cannot end."""
+        life = self.life()
+        self.settled(life)
+        walk, walked, calling, returned = AgentExecutions._walk, [], threading.Event(), threading.Event()
+
+        def answer(context, _call, _stopped):
+            if any(entry["from"] == "call" for entry in context):
+                returned.set()
+                return Reply()
+            calling.set()
+            return Reply([asked_call("/App/calendar", "create", text="tea", time=life.clock() + 86400)])  # its signal arrives, which is a tick
+
+        def held(executions, execution):
+            """A tick that comes once the model has asked for the call is walked when the model has what the call returned, by whoever walks it."""
+            walked.append((threading.current_thread(), returned.wait(20) if calling.is_set() else None))
+            return walk(executions, execution)
+
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.assertTrue(returned.wait(60))
+            self.settled(life)
+        after_the_call = [in_time for _, in_time in walked if in_time is not None]
+        self.assertTrue(after_the_call)  # the call did bring a tick about
+        self.assertEqual(set(after_the_call), {True})
+        self.assertEqual({thread for thread, _ in walked}, {life._loop_thread})
+
+    def test_a_tick_walked_by_the_loop_holds_the_world_lock_and_notifies_what_changed(self):
+        """Ticks handed over from a wake thread run on the loop under `_world_lock` and run `_world_changed` afterwards, even when no
+        `world_touched` item follows them in the inbox."""
+        life = self.life()
+        self.settled(life)
+        due = life.clock() + 86400
+        self.call(life, "/Agent/behavior_tree", "add", position=0, kind="leaf",
+                  condition=[{"item": {"what": "done in a wake that goes on", "object": "/note.txt"}, "direction": "not below", "threshold": 1}],
+                  action={"kind": "call", "path": "/App/calendar", "program": "create", "arguments": {"text": "from tick", "time": due}})
+        walk, lock_free = AgentExecutions._walk, []
+
+        def probe_lock() -> bool:
+            got = life._world_lock.acquire(blocking=False)
+            if got:
+                life._world_lock.release()
+            return got
+
+        def held(executions, execution):
+            if any(one.get("object") == "/note.txt" for one in execution.value):
+                t = threading.Thread(target=lambda: lock_free.append(probe_lock()))
+                t.start()
+                t.join(5)
+                self.assertEqual(life.calendar.rows(), [])  # warm the frontend cache right before the tick creates the entry
+            return walk(executions, execution)
+
+        def answer(context, _call, _stopped):
+            if any(entry["from"] == "call" for entry in context):
+                return Reply()
+            life._world_touch_told.set()  # simulate `_loop` having dequeued `world_touched` before clearing the flag
+            return Reply([asked_call("/Agent", "create", name="note.txt", content={"data": b"hi"})])
+
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.settled(life)
+        self.assertEqual(lock_free, [False])
+        self.assertEqual([row["title"] for row in life.calendar.rows()], ["from tick"])
+
+    def test_resuming_walks_each_held_event_before_the_next_enters(self):
+        """`resume` enters what waited while holding `_world_lock` on the caller's thread: each event's tick is walked before the next enters."""
+        life = self.life()
+        self.settled(life)
+        seen_counts = []
+        walk = AgentExecutions._walk
+
+        def observe(executions, execution):
+            if any("chat/message" in str(one) for one in execution.value):
+                seen_counts.append(len(self.names(life, "/App/chat/test:ada")))
+            return walk(executions, execution)
+
+        life.pause()
+        for text in ("first", "second"):
+            life.world_event(exchanged("chat", "message", participant=ADA, content={"text": text}), wait=20)
+        with mock.patch.object(AgentExecutions, "_walk", observe):
+            life.resume()
+        self.assertEqual(seen_counts, [1, 2])
 
 
 class OutsideTests(LifeWorldCase):

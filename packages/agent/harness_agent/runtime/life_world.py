@@ -110,6 +110,40 @@ def _shown(value: Any) -> Any:
     return value
 
 
+class _WorldLock:
+    """An `RLock` that knows whether the current thread holds it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._owner: int | None = None
+        self._depth = 0
+
+    def held_here(self) -> bool:
+        return self._owner == threading.get_ident()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not self._lock.acquire(blocking, timeout):
+            return False
+        self._owner = threading.get_ident()
+        self._depth += 1
+        return True
+
+    def release(self) -> None:
+        if self._owner != threading.get_ident():
+            self._lock.release()
+            return
+        self._depth -= 1
+        if self._depth == 0:
+            self._owner = None
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_: Any) -> None:
+        self.release()
+
+
 class _LifeWorldMixin:
     # Opening and closing.
 
@@ -120,7 +154,7 @@ class _LifeWorldMixin:
 
     def _init_world(self) -> None:
         self.world: World | None = None  # only from `start` to `close`
-        self._world_lock = threading.RLock()
+        self._world_lock = _WorldLock()
         self._world_storages: list[ObjectStore] = []
         self._world_workspace: Path | None = None  # the directory of the world, once it was opened
         self._executions: AgentExecutions | None = None
@@ -208,7 +242,7 @@ class _LifeWorldMixin:
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
-        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched(), worn=self.identity.worn_so_far)
+        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched(), worn=self.identity.worn_so_far, walk_by=self._walk_in_loop)
         world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on, model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
@@ -372,6 +406,41 @@ class _LifeWorldMixin:
             threading.Thread(target=contents.read_as_text, args=(execution, self.closing.is_set), name="read-as-text", daemon=True).start()
         else:  # nothing outside goes on with another
             execution.end()
+
+    def _walk_in_loop(self, walk: Callable[[], Any]) -> bool:
+        """Have the loop walk the ticks that wait, if a thread without `_world_lock` was given one (`AgentExecutions`): a step of a call that a
+        wake makes hands over what it brought about, and what others did meanwhile. Whether it was taken from this thread; it is not while no
+        loop runs yet or while this thread holds `_world_lock` (opening, resuming, or an event occurring here). While closing, the next opening
+        walks them (`AgentExecutions.resume`).
+
+        The loop walks them under `_world_lock` before all that waits for it: they are for what took effect already, and what waits has not
+        entered the world. So they are walked when they would have been by the thread that was given them, but for what the loop is doing just then."""
+        if self._world_lock.held_here():
+            return False
+        if self.closing.is_set():
+            return True
+        loop = getattr(self, "_loop_thread", None)
+        if loop is None or loop is threading.current_thread() or not loop.is_alive():
+            return False
+
+        def walked() -> None:
+            with self._world_lock:
+                if self.world is None:
+                    walk()
+                    return
+                try:
+                    walk()
+                finally:
+                    if self.world is not None:
+                        self._world_changed()
+
+        with self.inbox.mutex:
+            if self.closing.is_set():
+                return True
+            self.inbox.queue.appendleft(("in_turn", walked))
+            self.inbox.unfinished_tasks += 1
+            self.inbox.not_empty.notify()
+        return True
 
     def limited_until(self) -> float | None:
         """Until when the model that is chosen now does not execute, since it said that a limit of the account is reached; None if it can. It has nothing to do with the

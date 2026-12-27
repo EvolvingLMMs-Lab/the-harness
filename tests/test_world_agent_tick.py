@@ -294,6 +294,21 @@ class WalkTests(AgentCase):
         _, last = self.ticks()[-2:]
         self.assertEqual(last.result["situation"]["items"][0]["object"], "/App/probe/new")
 
+    def test_whoever_takes_the_walk_walks_all_that_wait(self):
+        """With `walk_by`, the thread that is given a tick does not walk it: the one that took the walk does, once, with all that came by then in their order."""
+        self.add(leaf("ok", 1, happens("a")))
+        self.add(leaf("ok", 2, happens("b")))
+        taken = []
+        self.go._walk_by = lambda walk: not taken.append(walk)
+        for kind in "ab":
+            self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", kind))
+        self.assertEqual((len(taken), self.log(), len(self.w.unfinished())), (1, [], 2))
+        taken.pop()()
+        self.assertEqual((self.log(), self.w.unfinished(), taken), ([1, 2], [], []))
+        self.go._walk_by = lambda walk: False  # nobody takes it: the thread that is given the tick walks
+        self.happen("a")
+        self.assertEqual((self.log(), self.w.unfinished()), ([1, 2, 1], []))
+
     def test_a_node_added_in_a_tick_is_there_in_the_next(self):
         node = leaf("ok", "new", happens("a"))
         self.add({"kind": "leaf", "condition": happens("a"), "action": {"kind": "call", "path": "/Agent/behavior_tree", "program": "add",
