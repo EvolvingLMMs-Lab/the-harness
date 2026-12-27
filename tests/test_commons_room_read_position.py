@@ -153,7 +153,7 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
         self.a.post_message(self.room, "x0", sender_id="a", sender_name="A")
         tail = self.b.post_message(self.room, "x1", sender_id="b", sender_name="B")
         worker = self.while_a_is_mid_change(lambda: self.b.delete_message(self.room, tail["id"]))
-        self.a.create_room("side", "Side")  # A pauses on its clock with the metadata it read before B's delete
+        self.a.create_room("side", "Side", creator_id="owner")  # A pauses on its clock with the metadata it read before B's delete
         worker.join(5)
         self.assertFalse(worker.is_alive())
         meta = json.loads((self.root / "rooms.json").read_text(encoding="utf-8"))
@@ -166,8 +166,8 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
                          [nxt["id"]])
 
     def test_two_instances_creating_rooms_at_once_keep_both(self) -> None:
-        worker = self.while_a_is_mid_change(lambda: self.b.create_room("beta", "Beta"))
-        self.a.create_room("alpha", "Alpha")
+        worker = self.while_a_is_mid_change(lambda: self.b.create_room("beta", "Beta", creator_id="owner"))
+        self.a.create_room("alpha", "Alpha", creator_id="owner")
         worker.join(5)
         self.assertFalse(worker.is_alive())
         fresh = CommonsSpace(self.root, clock=lambda: self.T)
@@ -176,13 +176,13 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
 
     def test_a_rename_does_not_undo_another_instances_new_members(self) -> None:
         self.a.create_room("crew", "Crew", creator_id="owner", members=["owner", "x"])
-        self.b.room_info("crew")
-        worker = self.while_a_is_mid_change(lambda: self.b.add_room_member("crew", "y"))
+        self.b.room_info("crew", actor_id="owner")
+        worker = self.while_a_is_mid_change(lambda: self.b.add_room_member("crew", "y", actor_id="owner"))
         self.a.ensure_room("crew2", "Crew Two")  # any change by A that reads the clock mid-transaction
         worker.join(5)
-        self.a.rename_room("crew", "Crew Renamed")
+        self.a.rename_room("crew", "Crew Renamed", actor_id="owner")
         fresh = CommonsSpace(self.root, clock=lambda: self.T)
-        info = fresh.room_info("crew")
+        info = fresh.room_info("crew", actor_id="owner")
         self.assertEqual(info["title"], "Crew Renamed")
         self.assertIn("y", info["members"])
         self.assertIn("crew2", {r["id"] for r in fresh.list_rooms()})
@@ -198,17 +198,17 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
         meta_path.write_text(json.dumps(stale), encoding="utf-8")
         nxt = self.a.post_message(self.room, "x2", sender_id="a", sender_name="A")
         self.assertGreater(nxt["seq"], tail["seq"])
-        self.assertEqual(self.a.room_info(self.room)["title"], "Lounge (stale writer)")  # other fields: disk wins
+        self.assertEqual(self.a.room_info(self.room, actor_id="owner")["title"], "Lounge (stale writer)")  # other fields: disk wins
 
     def test_a_room_deleted_while_another_instance_loads_stays_deleted(self) -> None:
-        self.a.create_room("gone", "Gone")
+        self.a.create_room("gone", "Gone", creator_id="owner")
         self.a.post_message("gone", "m0", sender_id="a", sender_name="A")
         real_glob = Path.glob
         state = {"armed": True}
         done = threading.Event()
 
         def delete_now() -> None:
-            self.a.delete_room("gone")
+            self.a.delete_room("gone", actor_id="owner")
             done.set()
 
         def glob(path, pattern, *args, **kwargs):
@@ -230,7 +230,7 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
         self.assertNotIn("gone", meta)
 
     def test_a_load_that_starts_while_a_delete_is_unlinking_does_not_revive_the_room(self) -> None:
-        self.a.create_room("gone", "Gone")
+        self.a.create_room("gone", "Gone", creator_id="owner")
         self.a.post_message("gone", "m0", sender_id="a", sender_name="A")
         gone_log = self.root / "rooms" / "gone.jsonl"
         real_unlink = Path.unlink
@@ -250,7 +250,7 @@ class CommonsMetaLostUpdateTests(unittest.TestCase):
             return real_unlink(path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", unlink):
-            self.a.delete_room("gone")
+            self.a.delete_room("gone", actor_id="owner")
             self.assertTrue(done.wait(5))
         self.assertFalse(gone_log.exists())
         self.assertNotIn("gone", {r["id"] for r in CommonsSpace(self.root, clock=lambda: self.T).list_rooms()})

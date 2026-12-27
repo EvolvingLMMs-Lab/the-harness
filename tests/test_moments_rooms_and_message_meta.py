@@ -194,99 +194,48 @@ class CommonsSingleRoomAclTests(unittest.TestCase):
     def test_atomic_explicit_room_creation_acl_enforcement_and_global_member_isolation(self) -> None:
         initial_global_ids = [m["id"] for m in self.space.members()]
 
-        created = agent_host.commons(
-            self.server,
-            {
-                "action": "create_room",
-                "actor_id": "carbon",
-                "room": "w2-review",
-                "title": "W2 Review",
-                "members": ["carbon", "astra"],
-            },
-        )
-        self.assertTrue(created["ok"])
+        created = self.space.create_room("w2-review", "W2 Review", creator_id="carbon", members=["carbon", "astra"])
         self.assertEqual(created["membership_mode"], "explicit")
         self.assertEqual(created["members"], ["carbon", "astra"])
         self.assertTrue(created["can_manage"])
 
-        # Default #lounge remains open_default and visible to non-member fable.
-        fable_view = agent_host.commons(self.server, {"actor_id": "fable"})
-        self.assertEqual(
-            fable_view["capabilities"],
-            {"room_membership": True},
-        )
-        fable_room_ids = [r["id"] for r in fable_view["rooms"]]
-        self.assertIn("lounge", fable_room_ids)
-        self.assertNotIn("w2-review", fable_room_ids)
-
-        # Non-member fable is refused on room_info, read_room, send, react, delete_message.
-        for bad_call in (
-            {"action": "room_info", "room": "w2-review", "actor_id": "fable"},
-            {"action": "send", "room": "w2-review", "text": "peek", "actor_id": "fable"},
-            {"action": "react", "room": "w2-review", "reaction": "ok", "actor_id": "fable"},
-            {"action": "delete_message", "room": "w2-review", "message_id": "m1", "actor_id": "fable"},
-        ):
-            with self.subTest(bad_call=bad_call), self.assertRaises(Problem) as ctx:
-                agent_host.commons(self.server, bad_call)
-            self.assertEqual(ctx.exception.code, "forbidden")
-
-        with self.assertRaises(CommonsAccessError):
-            self.space.read_room("w2-review", actor_id="fable")
+        # Default #lounge remains open_default and visible to who is not in the room, an agent or the person.
+        self.assertEqual(agent_host.commons(self.server, {})["capabilities"], {"room_membership": True})
+        for outsider in ("fable", "owner"):
+            with self.subTest(outsider):
+                self.assertEqual([r["id"] for r in self.space.list_rooms(actor_id=outsider)], ["lounge"])
+                for refused in (
+                    lambda: self.space.room_info("w2-review", actor_id=outsider),
+                    lambda: self.space.read_room("w2-review", actor_id=outsider),
+                    lambda: self.space.post_message("w2-review", "peek", sender_id=outsider, sender_name=outsider),
+                    lambda: self.space.set_reaction("w2-review", "ok", active=True, sender_id=outsider, sender_name=outsider),
+                    lambda: self.space.delete_message("w2-review", "m1", actor_id=outsider),
+                ):
+                    with self.assertRaises(CommonsAccessError):
+                        refused()
 
         # Member astra can read & post, sees can_manage=False, and cannot alter members.
-        astra_info = agent_host.commons(
-            self.server,
-            {"action": "room_info", "room": "w2-review", "actor_id": "astra"},
-        )
-        self.assertFalse(astra_info["can_manage"])
-        sent = agent_host.commons(
-            self.server,
-            {"action": "send", "room": "w2-review", "text": "UI-2 ready", "actor_id": "astra"},
-        )
-        self.assertTrue(sent["ok"])
+        self.assertFalse(self.space.room_info("w2-review", actor_id="astra")["can_manage"])
+        sent = self.space.post_message("w2-review", "UI-2 ready", sender_id="astra", sender_name="Astra")
         self.assertIs(sent["has_shared_artifact"], False)
-        self.assertIs(sent["message"]["has_shared_artifact"], False)
+        with_art = self.space.post_message("w2-review", "attached spec", sender_id="carbon", sender_name="Carbon",
+                                           uris=[(self.root / "spec.md").resolve().as_uri()])
+        self.assertIs(with_art["has_shared_artifact"], True)
+        self.assertEqual([m["has_shared_artifact"] for m in self.space.read_room("w2-review", actor_id="carbon")["messages"]], [False, True])
 
-        sent_with_art = agent_host.commons(
-            self.server,
-            {
-                "action": "send",
-                "room": "w2-review",
-                "text": "attached spec",
-                "actor_id": "carbon",
-                "uris": [(self.root / "spec.md").resolve().as_uri()],
-            },
-        )
-        self.assertIs(sent_with_art["has_shared_artifact"], True)
-        self.assertIs(sent_with_art["message"]["has_shared_artifact"], True)
-        room_listing = agent_host.commons(self.server, {"room": "w2-review", "actor_id": "carbon"})
-        self.assertEqual(
-            [m["has_shared_artifact"] for m in room_listing["messages"]],
-            [False, True],
-        )
+        # Only its creator manages it: neither a member nor the person.
+        for other in ("astra", "owner"):
+            for refused in (
+                lambda: self.space.add_room_member("w2-review", "opus", actor_id=other),
+                lambda: self.space.remove_room_member("w2-review", "carbon", actor_id=other),
+                lambda: self.space.rename_room("w2-review", "Hijack", actor_id=other),
+                lambda: self.space.delete_room("w2-review", actor_id=other),
+            ):
+                with self.subTest(other), self.assertRaises(CommonsAccessError):
+                    refused()
 
-        for unauthorized_mgmt in (
-            {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "astra"},
-            {"action": "remove_room_member", "room": "w2-review", "member_id": "carbon", "actor_id": "astra"},
-            {"action": "rename_room", "room": "w2-review", "title": "Hijack", "actor_id": "astra"},
-            {"action": "delete_room", "room": "w2-review", "actor_id": "astra"},
-        ):
-            with self.subTest(mgmt=unauthorized_mgmt), self.assertRaises(Problem) as ctx:
-                agent_host.commons(self.server, unauthorized_mgmt)
-            self.assertEqual(ctx.exception.code, "forbidden")
-
-        # Creator carbon adds opus, owner removes astra.
-        added = agent_host.commons(
-            self.server,
-            {"action": "add_room_member", "room": "w2-review", "member_id": "opus", "actor_id": "carbon"},
-        )
-        self.assertEqual(added["members"], ["carbon", "astra", "opus"])
-
-        removed = agent_host.commons(
-            self.server,
-            {"action": "remove_room_member", "room": "w2-review", "member_id": "astra", "actor_id": "owner"},
-        )
-        self.assertEqual(removed["members"], ["carbon", "opus"])
+        self.assertEqual(self.space.add_room_member("w2-review", "opus", actor_id="carbon")["members"], ["carbon", "astra", "opus"])
+        self.assertEqual(self.space.remove_room_member("w2-review", "astra", actor_id="carbon")["members"], ["carbon", "opus"])
 
         # Global resident directory must remain completely untouched by single-room edits.
         self.assertEqual([m["id"] for m in self.space.members()], initial_global_ids)
@@ -302,126 +251,47 @@ class CommonsSingleRoomAclTests(unittest.TestCase):
         finally:
             reloaded.close()
 
-    def test_explicit_room_can_read_flag_and_non_member_manager_activity_redaction(self) -> None:
+    def test_who_is_in_an_explicit_room_sees_it_and_nobody_else(self) -> None:
         self.space.register_member("reed", "Reed")
         self.space.register_member("luna", "Luna")
-        created_ts = self.clock()
-
-        created = agent_host.commons(
-            self.server,
-            {
-                "action": "create_room",
-                "actor_id": "reed",
-                "room": "peers",
-                "title": "Peers Only",
-                "members": ["reed", "luna"],
-            },
-        )
-        self.assertTrue(created["ok"])
-        self.assertTrue(created["can_manage"])
-        self.assertTrue(created["can_read"])
-        self.assertTrue(created["room"]["can_read"])
-
+        created = self.space.create_room("peers", "Peers Only", creator_id="reed", members=["reed", "luna"])
+        self.assertTrue(created["can_manage"] and created["can_read"])
         self.clock.advance(42.0)
-        msg_res = agent_host.commons(
-            self.server,
-            {
-                "action": "send",
-                "actor_id": "reed",
-                "owner_name": "Reed",
-                "room": "peers",
-                "text": "TOP_SECRET_PEER_SUMMARY",
-            },
-        )
-        msg_ts = msg_res["message"]["time"]
-        self.assertGreater(msg_ts, created_ts)
+        message = self.space.post_message("peers", "TOP_SECRET_PEER_SUMMARY", sender_id="reed", sender_name="Reed")
 
-        # Unauthenticated / empty actor_id must NOT bypass explicit room membership.
-        for empty_actor in (None, ""):
-            self.assertNotIn(
-                "peers",
-                [r["id"] for r in self.space.list_rooms(actor_id=empty_actor)],
-            )
-            with self.assertRaises(CommonsAccessError):
-                self.space.read_room("peers", actor_id=empty_actor)
-            with self.assertRaises(CommonsAccessError):
-                self.space.room_info("peers", actor_id=empty_actor)
-            with self.assertRaises(CommonsAccessError):
-                self.space.ensure_room("peers", actor_id=empty_actor)
+        # Nobody in particular, the person, and an agent that is not in it are refused alike.
+        for outsider in (None, "", "owner", "fable"):
+            with self.subTest(outsider):
+                self.assertNotIn("peers", [r["id"] for r in self.space.list_rooms(actor_id=outsider)])
+                for refused in (self.space.read_room, self.space.room_info, self.space.ensure_room):
+                    with self.assertRaises(CommonsAccessError):
+                        refused("peers", actor_id=outsider)
 
-        # Owner has management rights (can_manage=True) but is NOT in explicit members:
-        # can_read MUST be False and 100% of message activity MUST be redacted to 0-message defaults!
-        owner_rooms = self.space.list_rooms(actor_id="owner")
-        lounge_row = next(r for r in owner_rooms if r["id"] == "lounge")
-        peers_row = next(r for r in owner_rooms if r["id"] == "peers")
-        self.assertTrue(lounge_row["can_read"])
-        self.assertTrue(peers_row["can_manage"])
-        self.assertFalse(peers_row["can_read"])
-        self.assertEqual(peers_row["members"], ["reed", "luna"])
-        self.assertEqual(peers_row["message_count"], 0)
-        self.assertEqual(peers_row["last_at"], created_ts)
-        self.assertIsNone(peers_row["last_speaker"])
-        self.assertEqual(peers_row["last_preview"], "")
-        self.assertNotIn("high_seq", peers_row)
-        self.assertNotIn("TOP_SECRET_PEER_SUMMARY", json.dumps(owner_rooms))
-
-        owner_info = self.space.room_info("peers", actor_id="owner")
-        self.assertTrue(owner_info["can_manage"])
-        self.assertFalse(owner_info["can_read"])
-        self.assertNotIn("high_seq", owner_info)
-
-        # A deleted message leaves its seq in the room metadata (high_seq): members see it, the
-        # non-member manager must not, or deletions would leak the room's activity.
-        doomed = agent_host.commons(
-            self.server,
-            {"action": "send", "actor_id": "reed", "owner_name": "Reed", "room": "peers", "text": "to delete"},
-        )
-        self.space.delete_message("peers", doomed["message"]["id"], actor_id="reed")
+        # A deleted message leaves its seq in the room metadata, which only who is in the room sees.
+        doomed = self.space.post_message("peers", "to delete", sender_id="reed", sender_name="Reed")
+        self.space.delete_message("peers", doomed["id"], actor_id="reed")
         self.assertGreater(self.space.room_info("peers", actor_id="reed").get("high_seq", 0), 0)
-        self.assertNotIn("high_seq", self.space.room_info("peers", actor_id="owner"))
-        self.assertNotIn("high_seq", next(r for r in self.space.list_rooms(actor_id="owner") if r["id"] == "peers"))
         self.assertEqual(
             self.space.room_relay_state("peers", identity_id="owner"),
             {"status": "empty", "new_after_me": 0, "addressed_after_me": 0, "summary": ""},
         )
 
-        # Host GET without room selects readable #lounge while listing redacted peers;
-        # explicit GET ?room=peers for non-member owner raises forbidden!
-        owner_overview = agent_host.commons(self.server, {"actor_id": "owner"})
-        self.assertEqual(owner_overview["room"]["id"], "lounge")
-        overview_peers = next(r for r in owner_overview["rooms"] if r["id"] == "peers")
-        self.assertFalse(overview_peers["can_read"])
-        self.assertEqual(overview_peers["last_preview"], "")
+        overview = agent_host.commons(self.server, {})
+        self.assertEqual(overview["room"]["id"], "lounge")
+        self.assertNotIn("TOP_SECRET_PEER_SUMMARY", json.dumps(overview))
         with self.assertRaises(Problem) as ctx_forbid:
-            agent_host.commons(self.server, {"room": "peers", "actor_id": "owner"})
+            agent_host.commons(self.server, {"room": "peers"})
         self.assertEqual(ctx_forbid.exception.code, "forbidden")
 
-        # Adding owner makes can_read=True and reveals activity; removing owner redacts again!
-        added_owner = agent_host.commons(
-            self.server,
-            {"action": "add_room_member", "room": "peers", "member_id": "owner", "actor_id": "owner"},
-        )
-        self.assertTrue(added_owner["can_manage"])
-        self.assertTrue(added_owner["can_read"])
-        peers_readable = next(r for r in added_owner["rooms"] if r["id"] == "peers")
-        self.assertTrue(peers_readable["can_read"])
-        self.assertEqual(peers_readable["message_count"], 1)
-        self.assertEqual(peers_readable["last_speaker"], "Reed")
-        self.assertEqual(peers_readable["last_preview"], "TOP_SECRET_PEER_SUMMARY")
-        self.assertEqual(peers_readable["last_at"], msg_ts)
+        # Its creator lets the person in, who then reads what every member reads, and removes them again.
+        self.space.add_room_member("peers", "owner", actor_id="reed")
+        peers = next(r for r in agent_host.commons(self.server, {})["rooms"] if r["id"] == "peers")
+        self.assertEqual({name: peers[name] for name in ("can_manage", "can_read", "message_count", "last_speaker", "last_preview", "last_at")},
+                         {"can_manage": False, "can_read": True, "message_count": 1, "last_speaker": "Reed",
+                          "last_preview": "TOP_SECRET_PEER_SUMMARY", "last_at": message["time"]})
+        self.space.remove_room_member("peers", "owner", actor_id="reed")
+        self.assertNotIn("peers", [r["id"] for r in agent_host.commons(self.server, {})["rooms"]])
 
-        removed_owner = agent_host.commons(
-            self.server,
-            {"action": "remove_room_member", "room": "peers", "member_id": "owner", "actor_id": "owner"},
-        )
-        self.assertTrue(removed_owner["can_manage"])
-        self.assertFalse(removed_owner["can_read"])
-        peers_redacted_again = next(r for r in removed_owner["rooms"] if r["id"] == "peers")
-        self.assertFalse(peers_redacted_again["can_read"])
-        self.assertEqual(peers_redacted_again["message_count"], 0)
-        self.assertEqual(peers_redacted_again["last_at"], created_ts)
-        self.assertIsNone(peers_redacted_again["last_speaker"])
-        self.assertEqual(peers_redacted_again["last_preview"], "")
 
 class IdentityM3IrisPersistenceAndProjectionTests(unittest.TestCase):
     """Contract §2.6 + #756/#757: M3 Ed25519 avatar_iris.json persistence, tamper checks, and non-default mount projection."""

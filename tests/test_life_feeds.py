@@ -70,7 +70,7 @@ class FeedsCase(LifeWorldCase):
     def subscribe(self, life, url, **given):
         """The person at a frontend does it."""
         event = lambda kind, **more: life.world_event(exchanged("browser", kind, participant=on_host(USER), **more), wait=20)  # noqa: E731
-        return life.feeds.subscribe(life.feeds.by_events(event), url, **given)
+        return life.feeds.subscribe(life.feeds.by_events(event), url, by=on_host(USER), **given)
 
     def later(self, life, seconds=901):
         """So much later, and the loop has looked at the time and the sources, and has nothing to do."""

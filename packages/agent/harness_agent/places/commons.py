@@ -680,7 +680,8 @@ class CommonsSpace:
             slug = slugify_room(rid)
             raw_mode = str(info.get("membership_mode") or "").strip().lower()
             mode = raw_mode if raw_mode in ROOM_MEMBERSHIP_MODES else "open_default"
-            creator = str(info.get("creator") or "owner").strip() or "owner"
+            # Nobody created the default room. An earlier version wrote down that the person did.
+            creator = None if slug == DEFAULT_ROOM else str(info.get("creator") or "").strip() or None
             raw_members = info.get("members")
             norm_members = (
                 _normalize_room_members(raw_members, creator_id="")
@@ -769,7 +770,7 @@ class CommonsSpace:
                     "id": slug,
                     "title": slug.capitalize(),
                     "created": self.clock(),
-                    "creator": "owner",
+                    "creator": None,  # it is not known who did
                     "membership_mode": "open_default",
                     "members": [],
                 }
@@ -1408,11 +1409,8 @@ class CommonsSpace:
 
     @staticmethod
     def _can_manage_room_info(info: dict[str, Any], actor_id: str | None) -> bool:
+        """Only who created a room manages it, whoever that is; nobody does if nobody created it."""
         actor = str(actor_id or "").strip()
-        if not actor:
-            return False
-        if actor == "owner":
-            return True
         creator = str(info.get("creator") or "").strip()
         return bool(creator and actor == creator)
 
@@ -1447,7 +1445,7 @@ class CommonsSpace:
             "room": slug,
             "title": str(info.get("title") or slug),
             "created": float(info.get("created") or 0.0),
-            "creator": str(info.get("creator") or "owner"),
+            "creator": info.get("creator") or None,
             "membership_mode": mode,
             "members": members if expose_config else [],
             "can_manage": can_manage,
@@ -1475,7 +1473,7 @@ class CommonsSpace:
             raise ValueError(f"unknown room {slug!r}")
         if not self._can_manage_room_info(info, actor_id):
             raise CommonsAccessError(
-                f"actor {str(actor_id or '')!r} cannot {op} room {slug!r} (only creator or owner may manage)"
+                f"actor {str(actor_id or '')!r} cannot {op} room {slug!r} (only its creator may manage)"
             )
         return info
 
@@ -1492,10 +1490,10 @@ class CommonsSpace:
         clean_title = str(title or "").strip()[:120]
         effective_title = clean_title or (norm_room[:120] if (norm_room and not norm_room.isascii()) else "")
         slug = slugify_room(norm_room)
-        eff_creator = str(creator_id or actor_id or "owner").strip() or "owner"
+        eff_creator = str(creator_id or actor_id or "").strip() or None
         eff_actor = actor_id if actor_id is not None else creator_id
         norm_members = (
-            _normalize_room_members(members, creator_id=eff_creator) if members is not None else None
+            _normalize_room_members(members, creator_id=eff_creator or "") if members is not None else None
         )
         created = False
         with self._lock, self._meta_txn():
@@ -1535,11 +1533,7 @@ class CommonsSpace:
                 slug = matched_slug
                 existing_row = self._rooms[slug]
                 if norm_members is not None:
-                    self._require_room_manage_unlocked(
-                        slug,
-                        eff_actor if eff_actor is not None else "owner",
-                        op="configure",
-                    )
+                    self._require_room_manage_unlocked(slug, eff_actor, op="configure")
                     existing_row["membership_mode"] = "explicit"
                     existing_row["members"] = norm_members
                     existing_row.pop("left", None)
@@ -1586,11 +1580,13 @@ class CommonsSpace:
         room: str,
         title: str = "",
         *,
-        creator_id: str | None = "owner",
+        creator_id: str,
         actor_id: str | None = None,
         members: list[str] | tuple[str, ...] | set[str] | None = None,
     ) -> dict[str, Any]:
         """Atomically create (or configure) a room with optional explicit ``members``."""
+        if not str(creator_id or "").strip():
+            raise ValueError("creator_id is required")
         return self.ensure_room(
             room,
             title,
@@ -1599,7 +1595,7 @@ class CommonsSpace:
             members=members,
         )
 
-    def room_info(self, room: str, *, actor_id: str | None = "owner") -> dict[str, Any]:
+    def room_info(self, room: str, *, actor_id: str | None) -> dict[str, Any]:
         """Return single-room membership mode, explicit members, ``can_manage``, and ``can_read``."""
         eff_actor = str(actor_id or "").strip()
         with self._lock:
@@ -1624,7 +1620,7 @@ class CommonsSpace:
         room: str,
         member_id: str,
         *,
-        actor_id: str = "owner",
+        actor_id: str,
     ) -> dict[str, Any]:
         """Add ``member_id`` to a single room's explicit member list (never alters global space members). Who left a room by
         itself (`remove_room_member`) can come back by itself; everybody else is added by who may manage it."""
@@ -1637,13 +1633,8 @@ class CommonsSpace:
                 return self._come_back_unlocked(slug, clean_member)
             raw_info = self._require_room_manage_unlocked(slug, actor_id, op="add_room_member")
             cur_mode = str(raw_info.get("membership_mode") or "open_default")
-            creator = str(raw_info.get("creator") or "owner").strip() or "owner"
-            cur_members = list(raw_info.get("members") or ()) if cur_mode == "explicit" else []
-            seed = [*cur_members]
-            if cur_mode != "explicit":
-                for auto_id in (creator, str(actor_id).strip()):
-                    if auto_id and auto_id not in seed:
-                        seed.append(auto_id)
+            # Who manages it created it, and is in it from the beginning.
+            seed = list(raw_info.get("members") or ()) if cur_mode == "explicit" else [str(raw_info["creator"])]
             if clean_member not in seed:
                 seed.append(clean_member)
             raw_info["membership_mode"] = "explicit"
@@ -1659,7 +1650,7 @@ class CommonsSpace:
         room: str,
         member_id: str,
         *,
-        actor_id: str = "owner",
+        actor_id: str,
     ) -> dict[str, Any]:
         """Remove ``member_id`` from an explicit room's member list (never alters global space members). Every participant can
         remove itself from a room it is in, also from an open one, and is then kept in its `left`."""
@@ -1775,7 +1766,7 @@ class CommonsSpace:
         room: str,
         title: str,
         *,
-        actor_id: str | None = None,
+        actor_id: str,
         source: str | None = None,
     ) -> dict[str, Any]:
         """Rename an existing Commons room's display title (keeping its slug id intact)."""
@@ -1786,8 +1777,7 @@ class CommonsSpace:
             raise ValueError("room title must be <= 120 characters")
         with self._lock, self._meta_txn():
             slug = self._require_existing_room_unlocked(room)
-            if actor_id is not None:
-                self._require_room_manage_unlocked(slug, actor_id, op="rename_room")
+            self._require_room_manage_unlocked(slug, actor_id, op="rename_room")
             self._rooms[slug]["title"] = clean_title
             self._save_meta()
             info = self._project_room_info_unlocked(slug, self._rooms[slug], actor_id=actor_id)
@@ -1802,7 +1792,7 @@ class CommonsSpace:
         self,
         room: str,
         *,
-        actor_id: str | None = None,
+        actor_id: str,
         source: str | None = None,
     ) -> dict[str, Any]:
         """Delete a non-default Commons room along with its persisted message log."""
@@ -1810,8 +1800,7 @@ class CommonsSpace:
             slug = self._require_existing_room_unlocked(room)
             if slug == DEFAULT_ROOM:
                 raise ValueError(f"cannot delete default room {DEFAULT_ROOM!r}")
-            if actor_id is not None:
-                self._require_room_manage_unlocked(slug, actor_id, op="delete_room")
+            self._require_room_manage_unlocked(slug, actor_id, op="delete_room")
             with self._room_lock(slug), self._meta_txn():
                 self._rooms.pop(slug, None)
                 self._messages.pop(slug, None)
@@ -2643,10 +2632,17 @@ class CommonsSpace:
         from_owner: bool = False,
         source: str | None = None,
     ) -> dict[str, Any]:
+        """Delete a shared file. Only who wrote it does, whoever that is; one of which it is not known who wrote it can be deleted by all."""
         rel, target = self._resolve_shared_path(path)
         with self._lock, self._file_lock(rel):
             if not target.is_file():
                 raise ValueError(f"shared file not found: {rel}")
+            meta = self._files_meta.get(rel) or {}
+            author = str(meta.get("author") or "")
+            if author and author != str(sender_id):
+                raise CommonsAccessError(
+                    f"you can only delete shared files you authored yourself ({rel!r} was authored by {meta.get('author_name') or author})"
+                )
             target.unlink()
             # Clean empty parent directories up to files_dir
             base = self.files_dir.resolve()
@@ -2925,17 +2921,9 @@ class CommonsSpace:
         sid, sname, src = self._caller_identity(ctx, args)
         path = str(args.get("path") or "")
         try:
-            existing = self.read_file(path)
-        except ValueError as exc:
-            raise Refused("commons.unknown_file", str(exc)) from None
-        author = str(existing.get("author") or "")
-        if sid != "owner" and author and author != sid:
-            raise Refused(
-                "commons.not_author",
-                f"you can only delete shared files you authored yourself ({existing['path']!r} was authored by {existing.get('author_name') or author})",
-            )
-        try:
             res = self.delete_file(path, sender_id=sid, sender_name=sname, source=src)
+        except CommonsAccessError as exc:
+            raise Refused("commons.not_author", str(exc)) from None
         except ValueError as exc:
             raise Refused("commons.unknown_file", str(exc)) from None
         return {"result": {"ok": True, **res}}

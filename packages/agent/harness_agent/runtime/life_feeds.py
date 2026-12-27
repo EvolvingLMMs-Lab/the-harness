@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_agent.app import APP, ObjectStore, exchanged, natives
 from harness_agent.app.browser import KEPT, NAME, NEW_ITEM, SOURCE, SUBSCRIBE, UNSUBSCRIBE, subscription_name
+from harness_agent.app.consent import CONSENTING
 from harness_agent.memory.state import read, save
 from harness_agent.places import feeds
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON, _creator_name
@@ -208,8 +209,13 @@ class LifeFeeds:
                 self._life._world_event(exchanged(NAME, UNSUBSCRIBE, participant=SHARED_BY, content={"url": row["url"]}), hold=False)
 
     def _trusted(self, creator: dict[str, str]) -> bool:
-        """Whether a URL may be one on this computer or in its network: not if somebody elsewhere chose it."""
-        return creator in (AGENT_ITSELF, PERSON)
+        """Whether a URL that this one chose may be one on this computer or in its network. The Agent itself may choose such a one, and of the participants those whose
+        consent counts for the browser, as its content says. CHOICE, REPLACEABLE."""
+        if creator == AGENT_ITSELF:
+            return True
+        with self._life._world_lock:
+            world = self._life.world
+            return world is not None and creator in world.content(world.resolve(BROWSER)).get(CONSENTING, ())
 
     def _look(self, row: dict[str, Any]) -> list[dict[str, Any]]:
         """Fetch a source and have what is new occur in the world. If it cannot be fetched nothing occurs there."""
@@ -264,8 +270,8 @@ class LifeFeeds:
 
         return does
 
-    def subscribe(self, does: Does, url: Any, *, title: Any = "", interval_seconds: Any = None, seed_existing: bool = True) -> dict[str, Any]:
-        """Subscribe to what is at a URL, or to the feed that the page there names. What it has already is not new, unless
+    def subscribe(self, does: Does, url: Any, *, by: dict[str, str], title: Any = "", interval_seconds: Any = None, seed_existing: bool = True) -> dict[str, Any]:
+        """Subscribe to what is at a URL, or to the feed that the page there names, as `by` does, whom `does` has it done as. What it has already is not new, unless
         `seed_existing` is False: then the loop looks at it after this, and all of it is new."""
         url, title = feeds._validate_url(url), str(title or "").strip()[:TITLE]
         interval = max(feeds.MIN_INTERVAL_SECONDS, float(interval_seconds or feeds.DEFAULT_INTERVAL_SECONDS))
@@ -275,7 +281,7 @@ class LifeFeeds:
             look |= {"all_new": True}
         elif already is None:
             try:
-                got = feeds.find_source(url, self._fetcher)
+                got = feeds.find_source(url, self._fetcher, trusted=self._trusted(by))
                 look |= {"checked": now, "error": None}
             except Exception as error:
                 look |= {"checked": now, "error": str(error)[:240]}

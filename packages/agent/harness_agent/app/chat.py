@@ -7,8 +7,9 @@ A participant can branch from any message of a conversation with it: that begins
 messages. What was said up to there is not copied: it is still in the conversation in which it was said, whose program `read` gives it (`_read_branch`). So a branch can be branched from too. The message
 itself is part of what was said before the branch, unless the participant sent it: then what the branch begins with is in its place. Nothing in the other conversation is changed, and both go on.
 Within a branch `content["branched"]` says since when it is there, `time`, and whether that message is part of it, `with_it`.
-CHOICES, REPLACEABLE: a branch is beside the conversation that it is from, and not in it; it begins with its first message, by one event, and is not there before; `send` of the chat, which is told a
-participant and no conversation, sends in the one that is no branch.
+An object of this world begins one in the same way, by `send` of the chat with that message as the `object`; for this world it is then who sent what the branch begins with.
+CHOICES, REPLACEABLE: a branch is beside the conversation that it is from, and not in it; it begins with its first message, by one event, and is not there before; `send` of the chat without an
+`object` sends in the one that is no branch.
 
 The program `send` of the chat sends a message and `read` reads messages; both are for every object. A conversation has both too, and its `send` is for whoever may call that of the chat. Nothing is sent to the account that this App itself is of: that is no other
 participant. A message whose content names an object
@@ -18,7 +19,7 @@ of what the App hands in, and only the object that needs a step may call it.
 
 External events for the chat: `MESSAGE`, a participant sent a message, whose fields are the content; it is in the conversation that is the `object`, in a branch from the message that is the `object`, or
 without one in the conversation that is no branch (`said_in`). `SENT` or
-`NOT_SENT` for a message that was sent out, with `{"message": fields}` if the platform says what else belongs to it now, such as what it is called
+`NOT_SENT` for a message that was sent out, with `{"id": id}` if that is the `id` of the event with which it came to the participant, which both messages hold then, and with `{"message": fields}` if the platform says what else belongs to it now, such as what it is called
 there; and `CHANGED`, a message became another where it was said. The object of these is the message. The chat sends out `MESSAGE`. `KEPT`, which
 no participant can bring about, has what was said before this world had it, `{"conversations": [{"participant": participant,
 "messages": [...]}, ...]}`, each message with its fields as they were and the `event` it was created for, and of a branch also `"branch"`, `{"name", "from_": the path of the message, "time", "with_it"}`;
@@ -34,6 +35,7 @@ can bring about, it contains a link to where that is, `NOW_IN`, and nothing is s
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from harness_agent.app import admission, attachments, conversations
@@ -52,7 +54,8 @@ _INSIDE = "inside"  # the program of the chat that is for what it contains
 _RENEWED = "renewed"
 
 PARTICIPANT = {"participant": '{"platform": text, "account": text}'}
-SENT_TO = {"participant": PARTICIPANT["participant"] + "; it is sent in the conversation with that one which is no branch, and in a branch by the program `send` of the branch"}
+SENT_TO = {"participant": PARTICIPANT["participant"] + "; it is sent in the conversation with that one which is no branch, if there is no `object`"}
+OBJECT = {"object": "the path of a conversation with that one, to send in this, or of a message in one: this begins a branch from there"}
 
 
 def _chat(app: str) -> dict[str, Any]:
@@ -96,11 +99,20 @@ def goes_with(message: dict[str, Any], participant: dict[str, str]) -> bool:
 # Programs of the chat.
 
 
-@takes(SENT_TO | CONTENT)
+@takes(SENT_TO | CONTENT, OBJECT)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
-    """Send one message: `participant`, `content`. Gives the path of the message."""
-    _another(me, arguments["participant"])
-    name = _conversation_with(me, arguments["participant"])
+    """Send one message: `participant`, `content`. With an `object`, a message in a conversation with that one, it begins a branch from there. Gives the path of the message."""
+    participant = arguments["participant"]
+    if unknown := set(arguments) - {"participant", "content", "object"}:
+        raise ValueError(f"a message is not sent with {', '.join(sorted(unknown))}")
+    _another(me, participant)
+    if (object := arguments.get("object")) is None:
+        name = _conversation_with(me, participant)
+    else:
+        object, execution = contained(me, object), me.execution()
+        name, begins = said_in(participant, object, hashlib.blake2b(f"{execution['number']} {me.time()}".encode()).hexdigest())
+        if begins:
+            _branch(me, participant, name, object, me.time(), "object" not in me.call(object, "read")["sender"])
     return me.call(mine(me, name), "say", {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
 
 
@@ -151,7 +163,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return attachments.all_as_now(me, value)
     created: list[str] = []
     if value["kind"] == MESSAGE:
-        held = {"sender": value["participant"], "content": attachments.as_given(me, value["content"]), "event": event_key(value)} | (
+        held = {"sender": value["participant"], "id": value.get("id"), "content": attachments.as_given(me, value["content"]), "event": event_key(value)} | (
             {} if value["object"] is None else {"object": contained(me, value["object"])})
         if (now := admission.judged(me.content(), PEOPLE, name := participant_name(value["participant"]))) != admission.IN:
             return _ask(me, name, held) if now == admission.ASKS else None
@@ -159,7 +171,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         created = attachments.there(me, path)
     elif value["kind"] in (SENT, NOT_SENT):
         path, content = contained(me, value["object"]), value["content"] or {}
-        me.call(path, "settle", {"state": value["kind"], "reason": content.get("reason"), "message": content.get("message")})
+        me.call(path, "settle", {"state": value["kind"], "reason": content.get("reason"), "message": content.get("message"), "id": content.get("id")})
     elif value["kind"] == CHANGED:
         said_in(value["participant"], contained(me, value["object"]), "")  # a message of that one
         return change_message(me, value)
@@ -189,7 +201,7 @@ def _said(me: Any, held: dict[str, Any]) -> str:
         _conversation_with(me, held["sender"])
     elif begins:
         _branch(me, held["sender"], name, object, me.time(), goes_with(me.call(object, "read"), held["sender"]))
-    return me.call(mine(me, name), "receive", {"content": held["content"], "event": held["event"]})
+    return me.call(mine(me, name), "receive", {"content": held["content"], "event": held["event"], "id": held.get("id")})
 
 
 # CHOICE, REPLACEABLE: a branch has a name of its own as an object, and no title here; the frontends call it by its first message as long as nobody calls it something else.
@@ -242,7 +254,7 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str | None:
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
         return me.path(mine(me, name))
-    return conversations.create_message(me, _message, arguments["content"], own["participant"], RECEIVED, event)[0]
+    return conversations.create_message(me, _message, arguments["content"], own["participant"], RECEIVED, event, id=arguments.get("id"))[0]
 
 
 def contain_where(me: Any, id: str) -> None:

@@ -1020,14 +1020,15 @@ def commons(server, body):
     and selected room messages (or read one shared file when `path` is set).
     POST {action|op: send | react | create_room | room_info | add_room_member | remove_room_member |
     rename_room | delete_room | delete_message | read_file | write_file |
-    delete_file, ...}: owner/participant actions in the shared local multi-agent Commons."""
+    delete_file, ...}: what the person at the frontend does in the shared local multi-agent Commons. Who it is follows from this
+    route, and nothing in the request says it."""
     from harness_agent.places.commons import CommonsAccessError
 
     space = _commons_space(server)
     action = str(_one(body.get("action") if body.get("action") is not None else body.get("op")) or "").strip().lower()
     raw_room = str(_one(body.get("room")) or "").strip()
     room = raw_room or "lounge"
-    actor_id = str(_one(body.get("actor_id")) or "owner").strip() or "owner"
+    actor_id = "owner"  # what the Commons calls the person at a frontend
 
     if not action:
         file_path = str(_one(body.get("path")) or "").strip()
@@ -1054,7 +1055,7 @@ def commons(server, body):
                 actor_id=actor_id,
             )
         except CommonsAccessError as err:
-            raise Problem(str(err), "join the room or ask its creator/owner for access", code="forbidden") from None
+            raise Problem(str(err), "ask its creator for access", code="forbidden") from None
         return {
             "rooms": rooms,
             "room": detail["room"],
@@ -1081,7 +1082,7 @@ def commons(server, body):
                 members=body.get("members"),
             )
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may reconfigure this room", code="forbidden") from None
+            raise Problem(str(err), "only the room creator may reconfigure this room", code="forbidden") from None
         except (ValueError, TypeError) as err:
             raise Problem(str(err), "check room name and members list", code="bad_room") from None
         return {
@@ -1108,7 +1109,7 @@ def commons(server, body):
         try:
             res = space.add_room_member(raw_room, str(body.get("member_id") or ""), actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
+            raise Problem(str(err), "only the room creator may manage room members", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "provide an existing room and valid member_id", code="bad_room") from None
         return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
@@ -1118,7 +1119,7 @@ def commons(server, body):
         try:
             res = space.remove_room_member(raw_room, str(body.get("member_id") or ""), actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may manage room members", code="forbidden") from None
+            raise Problem(str(err), "only the room creator may manage room members", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "provide an existing explicit room and removable member_id", code="bad_room") from None
         return {**res, "rooms": space.list_rooms(actor_id=actor_id)}
@@ -1128,7 +1129,7 @@ def commons(server, body):
         try:
             info = space.rename_room(raw_room, str(body.get("title") or ""), actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may rename this room", code="forbidden") from None
+            raise Problem(str(err), "only the room creator may rename this room", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "provide an existing room and a non-empty title", code="bad_room") from None
         return {"ok": True, "room": info, "rooms": space.list_rooms(actor_id=actor_id)}
@@ -1138,7 +1139,7 @@ def commons(server, body):
         try:
             res = space.delete_room(raw_room, actor_id=actor_id)
         except CommonsAccessError as err:
-            raise Problem(str(err), "only the room creator or owner may delete this room", code="forbidden") from None
+            raise Problem(str(err), "only the room creator may delete this room", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "pick an existing non-default room to delete", code="bad_room") from None
         return {"ok": True, **res}
@@ -1159,7 +1160,7 @@ def commons(server, body):
         text = str(body.get("text") or "").strip()
         if not text:
             raise Problem("message text is required", "type a message to post in Commons", code="empty_message")
-        owner_name = str(body.get("owner_name") or ("Owner" if actor_id == "owner" else actor_id)).strip()[:80] or "Owner"
+        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         uris, _source_ref, has_art = _collect_shared_uris(body)
         try:
             msg = space.post_message(
@@ -1167,7 +1168,7 @@ def commons(server, body):
                 text,
                 sender_id=actor_id,
                 sender_name=owner_name,
-                from_owner=(actor_id == "owner"),
+                from_owner=True,
                 reply_to=body.get("reply_to"),
                 idempotency_key=body.get("idempotency_key"),
                 expected_seq=body.get("expected_seq"),
@@ -1189,7 +1190,7 @@ def commons(server, body):
     if action == "react":
         from harness_agent.places.commons import StaleReaction
 
-        owner_name = str(body.get("owner_name") or ("Owner" if actor_id == "owner" else actor_id)).strip()[:80] or "Owner"
+        owner_name = str(body.get("owner_name") or "Owner").strip()[:80] or "Owner"
         try:
             rec = space.set_reaction(
                 room,
@@ -1200,7 +1201,7 @@ def commons(server, body):
                 expected_reaction_rev=body.get("expected_reaction_rev"),
                 sender_id=actor_id,
                 sender_name=owner_name,
-                from_owner=(actor_id == "owner"),
+                from_owner=True,
             )
         except CommonsAccessError as err:
             raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
@@ -1223,7 +1224,7 @@ def commons(server, body):
             row = space.write_file(
                 str(body.get("path") or ""),
                 str(body.get("content") if body.get("content") is not None else ""),
-                sender_id="owner",
+                sender_id=actor_id,
                 sender_name=owner_name,
                 append=append_flag,
                 expected_sha=body.get("expected_sha"),
@@ -1239,10 +1240,12 @@ def commons(server, body):
         try:
             res = space.delete_file(
                 str(body.get("path") or ""),
-                sender_id="owner",
+                sender_id=actor_id,
                 sender_name=owner_name,
                 from_owner=True,
             )
+        except CommonsAccessError as err:
+            raise Problem(str(err), "only who wrote a shared file may delete it", code="forbidden") from None
         except ValueError as err:
             raise Problem(str(err), "pick an existing file to delete", code="no_file") from None
         return {"ok": True, **res, "files": space.list_files()}
@@ -1536,12 +1539,13 @@ def feeds(server, body):
                 space.emit_feed_deltas(deltas)
             return {"ok": True, "scope": "shared", "new_items": deltas, "count": len(deltas)}
         found = _life(server, body)
+        from harness_agent.runtime.life_calendar import PERSON
         from harness_agent.world import WorldError
 
         does = found.feeds.by_events(_event(server, found, "browser"))
         try:
             if action == "subscribe":
-                res = found.feeds.subscribe(does, body.get("url"), title=body.get("title"), interval_seconds=body.get("interval_seconds"),
+                res = found.feeds.subscribe(does, body.get("url"), by=PERSON, title=body.get("title"), interval_seconds=body.get("interval_seconds"),
                                             seed_existing=bool(body.get("seed_existing", True)))
             elif action == "unsubscribe":
                 res = found.feeds.unsubscribe(does, body.get("id") or body.get("url"))
@@ -1564,10 +1568,11 @@ def _moments_store(server):
 
 
 def moments(server, body):
-    """GET {viewer?, identity?, before?, limit?}: shared bidirectional Moments timeline.
-    POST {op: publish | like | comment | delete | delete_comment | mark_read, actor_id?, ...}: Moments actions."""
+    """GET {identity?, before?, limit?}: shared bidirectional Moments timeline, as the person at the frontend has it.
+    POST {op: publish | like | comment | delete | delete_comment | mark_read, ...}: what the person at the frontend does there. Who it is
+    follows from this route, and nothing in the request says it."""
     store = _moments_store(server)
-    req = dict(body or {})
+    req = dict(body or {}) | {"actor_id": "owner", "viewer": "owner"}  # what Moments calls the person at a frontend
     req.pop("_write", None)
     try:
         result = store.dispatch(req)
@@ -1622,16 +1627,6 @@ def moment_media(server, body):
                      ("Cache-Control", "private, max-age=31536000, immutable")])
 
 
-def _owner_is_member_of_room(space, slug: str) -> bool:
-    from harness_agent.places.commons import CommonsAccessError
-
-    try:
-        info = space.room_info(slug, actor_id="owner")
-    except (CommonsAccessError, ValueError, KeyError):
-        return False
-    return info.get("membership_mode") != "explicit" or "owner" in (info.get("members") or ())
-
-
 def _owner_may_see_message(server, message_id: str, chat_hint: str | None = None) -> bool:
     """False for a message of a room the owner is not a member of."""
     try:
@@ -1639,7 +1634,7 @@ def _owner_may_see_message(server, message_id: str, chat_hint: str | None = None
     except (OSError, ValueError, KeyError, RuntimeError, AttributeError):
         return True
 
-    if chat_hint and chat_hint.startswith("room:") and not _owner_is_member_of_room(space, chat_hint.split(":", 1)[1]):
+    if chat_hint and chat_hint.startswith("room:") and not space.has_member(chat_hint.split(":", 1)[1], "owner"):
         return False
     try:
         with space._lock:
@@ -1648,7 +1643,7 @@ def _owner_may_see_message(server, message_id: str, chat_hint: str | None = None
         return True
     for slug in room_slugs:
         if space.get_message(message_id, room=slug) is not None:
-            return _owner_is_member_of_room(space, slug)
+            return space.has_member(slug, "owner")
     return True
 
 

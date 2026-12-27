@@ -7,6 +7,7 @@ import { icon } from './icons.js'
 
 const STATES = {
     open: ['待领取', 'Open'], claimed: ['进行中', 'Claimed'], completed: ['已完成', 'Completed'], expired: ['已过期', 'Expired'],
+    sending: ['发送中', 'Sending'], sent: ['已发送', 'Sent'], 'not sent': ['没有发出', 'Not sent'],
 }
 
 export const stateLabel = (state) => STATES[state] ? tt(...STATES[state]) : String(state || '')

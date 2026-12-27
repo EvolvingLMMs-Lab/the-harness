@@ -56,7 +56,7 @@ def fill(server):
         tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
     connected(lives.life("long"), exchanged)
     for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
-        agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members, "actor_id": "owner"})
+        agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members})
 
 
 def connected(life, exchanged):

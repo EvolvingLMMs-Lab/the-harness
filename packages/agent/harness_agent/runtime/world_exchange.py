@@ -28,13 +28,16 @@ from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.consent import CONSENTS
 from harness_agent.app.moments import COMMENT, LIKE, NAME as MOMENTS, POST
 from harness_agent.app.showcase import COMMENT as WORK_COMMENT, NAME as SHOWCASE, REMOVE, WORK
+from harness_agent.app.tasks import CLAIM, CREATE, NAME as TASKS
 from harness_agent.app.terminal import CONNECT, NAME as TERMINAL
 from harness_agent.memory.state import agents_root
 from harness_agent.places.showcase import SharedShowcase
 from harness_agent.runtime import contents
+from harness_agent.runtime.world_chat import object_there
 from harness_agent.runtime.world_moments import Moments
 from harness_agent.runtime.world_outside import Held, NotDone, Request
 from harness_agent.runtime.world_showcase import ShowcasePlatform
+from harness_agent.runtime.world_tasks import TaskBoards
 from harness_agent.world import Occurred
 
 if TYPE_CHECKING:
@@ -64,6 +67,8 @@ class Exchange:
         self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"), partial(self._occur, hold=False))
         self._performers |= {(SHOWCASE, WORK): self.showcase.send_work, (SHOWCASE, WORK_COMMENT): self.showcase.send_comment,
                              (SHOWCASE, REMOVE): self.showcase.send_removal}
+        self.tasks = TaskBoards(PLATFORM, lambda *who, **value: self.event(*who, **value), partial(self._occur, hold=False))
+        self._performers |= {(TASKS, CREATE): self.tasks.send_created, (TASKS, CLAIM): self.tasks.send_claimed}
 
     def connect(self, life: Life) -> None:
         """From now on what the world of this life sends to participants here is sent by this."""
@@ -71,6 +76,7 @@ class Exchange:
             life.register_outside(component, kind, partial(performer, life))
         self.moments.connect(life)
         self.showcase.connect(life)
+        self.tasks.connect(life)
 
     def event(self, account: str, agent: str, component: str, kind: str, *, content: dict[str, Any] | None = None,
               object: str | None = None, id: str | None = None, hold: bool = True) -> Occurred:
@@ -115,15 +121,16 @@ class Exchange:
         if participant["platform"] != PLATFORM:
             raise NotDone(f"nothing here sends to the platform {participant['platform']!r}")
         self._ways.get(participant["account"], self._into_the_world)(sender, request)
-        return SENT, {}
+        return SENT, {"id": request.id}
 
     def _into_the_world(self, sender: Life, request: Request) -> None:
         value = request.value
-        account, content = value["participant"]["account"], value["content"]
+        account, content, object = value["participant"]["account"], value["content"], None
         receiver = self._running(account)
         if receiver is not None:
             content = contents.handed_on(sender, receiver, content)
-        occurred = self.event(sender.identity.id, account, value["component"], value["kind"], content=content, id=request.id)
+            object = object_there(sender, receiver, value["object"], PLATFORM)
+        occurred = self.event(sender.identity.id, account, value["component"], value["kind"], content=content, object=object, id=request.id)
         if not occurred.entered and not isinstance(occurred, Held):
             raise NotDone(occurred.reason or "it did not enter")
 

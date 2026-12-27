@@ -15,7 +15,20 @@ A participant is `{"object": path}` in this world and `{"platform": text, "accou
 claims is the object that calls, or for an external event the participant it is from, in no case what an argument says.
 
 External events for the tasks: `CREATE`, whose content is what `create` is given, and `CLAIM` with the task as the
-`object`. The object of each is the task. The tasks send nothing out. `KEPT`, which no participant can bring about, has the
+`object`. The object of each is the task.
+
+The tasks here are a board, and every agent has one in its own world. An object of this world creates a task on the board of another participant by
+`create` with `board`, and claims one that is there by `claim`. The tasks send that out, as `CREATE` with what the task is to be and as `CLAIM` with
+`{"task": its path there}`, and there it is what it is from everybody. The `object` that is sent is the task here, which waits to know what became of it: `sent` in its content has the `kind`,
+the `state` and the `reason` if it was not done. `SENT` answers `CREATE` with `{"event": what that board remembers the event by}`.
+
+`TOLD` has a task of the board of the participant it is from, as it is now, if it concerns the account of this world or did: whoever hands it on calls that account `/Agent` and all of
+that world by its account. That is a task here, too, whose content says in `board` where it is and what is only a text here, since it is about objects of that world: its `task`, `target`, `done_when`,
+`delivers` and `attached`; the tasks that its `delivery` names are there too. Whether it can be claimed and whether it is completed is for that board, which says in `ended` how it ended. It is handed on to nobody, and who is
+outside of this world claims it there. `told_to` gives the contents of `TOLD` for who hands them on.
+CHOICES, REPLACEABLE: whoever a task concerns is told of it without asking; a task that is the answer to what was delivered is for the board where that is, without a `board` given.
+
+`KEPT`, which no participant can bring about, has the
 tasks of an earlier world, which take the place of those there are: `{"own": the content of the object of the tasks, "waits":
 what it waited for}` first, and then, as often as it takes, `{"tasks": {number: {"content": content, "links": {name: path},
 "nowhere": {name: path}}}}`, the lower numbers first. The records of that world are not in this one, so a claim there has `done`, the
@@ -24,6 +37,8 @@ call that completed the task.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from datetime import time as time_of_day
@@ -34,7 +49,7 @@ from typing import Any
 from harness_agent.app import browser, chat, group_chat, showcase, terminal
 from harness_agent.app.component import ANYONE, NOBODY, Component, given_object, having, mine, native, only, takes
 from harness_agent.app.consent import REQUEST
-from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, participant_name, remembering
+from harness_agent.app.exchange import EVENTS_KEPT, NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 from harness_agent.app.given import to_give
 from harness_agent.app.tasks import defaults
 from harness_agent.world.backends import is_text
@@ -44,6 +59,7 @@ NAME = "tasks"
 CREATE = "create"
 CLAIM = "claim"
 KEPT = "kept"
+TOLD = "told"
 RECEIVE = "receive"  # the program by which a component of the App takes the external events for it and for all it contains
 AGENT = "/Agent"  # whose the tasks are that the App itself creates
 
@@ -58,6 +74,8 @@ EXPIRED = "expired"
 DONE = {SENT: True, browser.OPENED: True, terminal.ENDED: True, NOT_SENT: False, browser.NOT_OPENED: False, terminal.FAILED: False}
 UNDER_WAY = (chat.SENDING, browser.OPENING, browser.SEARCHING, group_chat.JOINING, group_chat.LEAVING, showcase.PUBLISHING, showcase.REMOVING, terminal.STARTED)
 
+ENDED_KNOWN = EVENTS_KEPT  # tasks of a board that have ended, of which it is still known which ones they are here
+
 LISTS = ("assigned", "claimed", "created", "open")  # what a reader is given, in this order
 
 
@@ -66,7 +84,9 @@ def _tasks(app: str) -> dict[str, Any]:
     group of it, `days` which component each task of the day was about and when, `gift` the path of what was created
     after the introduction, `due` when to look at a task again. `lists` has the tasks that may not have ended, by
     number, for each participant what is assigned to, claimed by and created by it, and what is open: from when, and
-    until when, each belongs there (`_place`). So a few are found without reading the others."""
+    until when, each belongs there (`_place`). So a few are found without reading the others. `boards` has for each participant whose
+    board one here is on, by its name, `tasks`: by the path there the number here, what it was when that board told of it last (`_mark`) and whether it has ended; `created`: the
+    number of those that were created there from here and not told of yet, by the event; and `sending`: the numbers of those of which it is not known yet what became of them."""
     return {"tasks": 0, "began": None, "introduction": [], "days": [], "gift": None, "due": {}, "lists": {}, "startup": "start"} | having(
         create=(native("tasks.create"), ANYONE), claim=(native("tasks.claim"), ANYONE), read=(native("tasks.read"), ANYONE),
         receive=(native("tasks.receive"), only(app)), start=(native("tasks.start"), NOBODY), day=(native("tasks.day"), NOBODY),
@@ -88,35 +108,40 @@ def _task(fields: dict[str, Any], tasks: str) -> dict[str, Any]:
     "open_until": "a time, in seconds since the epoch",
     "deliver_within": "seconds after the claim",
     "attached": '{"name": name, "content": fields}: an object that is created at the top level when the task is completed',
-    "delivers": "the path of the task you claimed, which this one delivers; besides it only `text` and `target`"})
+    "delivers": "the path of the task you claimed, which this one delivers; besides it only `text` and `target`",
+    "board": 'the participant on whose board of tasks it is to be, {"platform": text, "account": text}; without it, on yours. `target`, `done_when` and `attached` are then about the objects of that world'})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create a task: its `text`. Also, where it is not to be as `defaults` says: the `target`, a path the task contains a
     link to; `assigned_to`, the only participant who can claim it; `done_when`, `{"object": path, "program": name}`,
     the call that completes it; `appears` and `open_until`, times; `deliver_within`, seconds after the claim;
     `attached`, `{"name": name, "content": fields}`, an object that is created at the top level when the task is
     completed. A task that `delivers` another, given by its path, has besides only a `text` and a `target`, what was
-    made. Gives the path of the task."""
+    made. With `board`, another participant, it is on the board of that one. Gives the path of the task."""
     who, asked = _participant(me, arguments)
     now = _time(me)
+    if (board := _board(me, who, asked)) is not None:
+        return _create_there(me, who, asked, board, now)
     if "delivers" in asked:
         return _deliver(me, who, asked, now)
     task = _asked_for(me, who, asked, now)
     own = me.content()
     number = _add(me, own, task, {"target": task["target"]})
     _return(me, own, task, mine(me, number), now)
-    _change(me, own)
+    _change(me, own, number, task["appears"] if task["appears"] > now else None)
     return mine(me, number)
 
 
 @takes({"task": "the path of a task"})
-def _claim(me: Any, arguments: dict[str, Any]) -> None:
-    """Claim the `task` at a path."""
+def _claim(me: Any, arguments: dict[str, Any]) -> str | None:
+    """Claim the `task` at a path. If it is on the board of another participant that one is asked for it, and this gives its path."""
     who, asked = _participant(me, arguments)
     _only(asked, "task")
     now = _time(me)
     number = _number(me, asked["task"])
     own = me.content()
     task = me.call(mine(me, number), "tell")
+    if task.get("board"):
+        return _claim_there(me, own, who, number, task)
     state, _ = _judged(me, own, task)
     if state != OPEN:
         raise ValueError(f"only a task that is {OPEN} can be claimed, and this one is {state!r}")
@@ -131,6 +156,7 @@ def _claim(me: Any, arguments: dict[str, Any]) -> None:
     if task["delivers"]:
         _accept(me, own, task["delivers"], mine(me, number), now)
     _change(me, own, number, task["claim"]["until"] if task["done_when"] and task["attached"] else None)
+    return None
 
 
 @takes(optional={
@@ -154,14 +180,18 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return _listed(me, own, who, asked, groups)
 
 
-def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
+def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought: the same as a call, for the participant it is from. Gives its kind and the
     task."""
     if value["kind"] == KEPT and value["participant"] is None:
         _keep(me, value["content"])
         return {"kind": KEPT, "object": me.path()}
+    if value["kind"] in (SENT, NOT_SENT):
+        return {"kind": value["kind"], "object": _became(me, value["object"], value["kind"], value["content"] or {})}
     participant_name(value["participant"])
     event = None
+    if value["kind"] == TOLD:
+        return _told(me, value["participant"], value["content"])
     if value["kind"] == CREATE:
         given, event = value["content"], event_key(value)
         _only(given, *_ASKED, "delivers")
@@ -333,11 +363,193 @@ def _check_attached(attached: Any) -> None:
         raise ValueError("the content of what is attached is named fields, without a location, waits or a startup")
 
 
+# The boards of others.
+
+
+def _board(me: Any, who: dict[str, str], asked: dict[str, Any]) -> dict[str, str] | None:
+    """The participant on whose board a task is to be created, which is no longer in what is `asked` then; None for this board."""
+    given = asked.pop("board", None)
+    if given is not None:
+        participant_name(given)  # it is one
+        if _is_own(me, given):
+            given = None
+    there = None
+    if "delivers" in asked and (task := _task_there(me, asked["delivers"])) is not None:
+        if "object" not in who:
+            raise ValueError(f"{asked['delivers']!r} is on the board of {participant_name(task['board']['participant'])!r}, and is delivered there")
+        there = task["board"]["participant"]
+    elif given is None and "object" in who and asked.get("target") is not None and (task := _task_there(me, asked["target"])) is not None \
+            and task["board"]["delivers"] and (task["assigned_to"], task["creator"]) == ({"object": AGENT}, asked.get("assigned_to")):
+        there = task["board"]["participant"]  # it is the answer of a creator who does not accept what was delivered
+    if there is not None and given not in (None, there):
+        raise ValueError(f"that task is on the board of {participant_name(there)!r}")
+    return there or given
+
+
+def _is_own(me: Any, participant: dict[str, str]) -> bool:
+    """Whether this App itself has that account."""
+    accounts = me.reads(f"{me.path(mine(me, '..'))}/{chat.NAME}", "accounts") or {}
+    return accounts.get(participant["platform"], {}).get("account") == participant["account"]
+
+
+def _task_there(me: Any, path: Any) -> dict[str, Any] | None:
+    """The task at a path here, if it is on the board of another and that one has told of it."""
+    number = _number_or_none(me, path) if isinstance(path, str) and path else None
+    task = None if number is None else me.call(mine(me, number), "tell")
+    return task if task and (task.get("board") or {}).get("task") else None
+
+
+def _create_there(me: Any, who: dict[str, str], asked: dict[str, Any], board: dict[str, str], now: float) -> str:
+    """Send out a task for the board of another participant. What that one refuses is known later."""
+    _only(asked, *_ASKED, "delivers")
+    text = asked.get("text", "")
+    if not isinstance(text, str) or not (text.strip() or "delivers" in asked):
+        raise ValueError("the text of a task is text and not empty")
+    content, here = dict(asked), {}
+    for name in ("delivers", "target"):
+        if asked.get(name) is not None and (task := _task_there(me, asked[name])) is not None and task["board"]["participant"] == board:
+            content[name], here[name] = task["board"]["task"], me.given_path(asked[name])
+        elif name == "delivers" and name in asked:
+            raise ValueError(f"there is no task {asked[name]!r} on the board of {participant_name(board)!r}")
+    task = _fields(text, who, delivers=here.get("delivers"), assigned_to=asked.get("assigned_to"), appears=now) | {
+        "board": _on_board(board), "sent": {"kind": CREATE, "state": chat.SENDING}, "ended": None, "done": None}
+    own = me.content()
+    number = _add(me, own, task, here)
+    _known_of(own, board)["sending"].append(number)
+    _change(me, own)
+    me.send(exchanged(NAME, CREATE, participant=board, content=content, object=mine(me, number)))
+    return mine(me, number)
+
+
+def _on_board(participant: dict[str, str], **others: Any) -> dict[str, Any]:
+    """Where a task is, and what of it is about the objects of that world."""
+    return {"participant": participant} | dict.fromkeys(("task", "target", "done_when", "delivers", "attached")) | others
+
+
+def _known_of(own: dict[str, Any], participant: dict[str, str]) -> dict[str, Any]:
+    """What the content of the tasks has of the board of a participant, from now on."""
+    return own.setdefault("boards", {}).setdefault(participant_name(participant), {"tasks": {}, "created": {}, "sending": []})
+
+
+def _claim_there(me: Any, own: dict[str, Any], who: dict[str, str], number: str, task: dict[str, Any]) -> str:
+    board, path = task["board"], mine(me, number)
+    if "object" not in who:
+        raise ValueError(f"{path!r} is on the board of {participant_name(board['participant'])!r}, and is claimed there")
+    if board["task"] is None or (task.get("sent") or {}).get("state") == chat.SENDING:
+        raise ValueError(f"{path!r} cannot be claimed now: it is {task['sent']['state']!r}")
+    me.call(path, "note", {"sent": {"kind": CLAIM, "state": chat.SENDING}})
+    _known_of(own, board["participant"])["sending"].append(number)
+    _change(me, own)
+    me.send(exchanged(NAME, CLAIM, participant=board["participant"], content={"task": board["task"]}, object=path))
+    return path
+
+
+def _became(me: Any, path: Any, kind: str, content: dict[str, Any]) -> str:
+    """What became of what was sent out for a task."""
+    number = _number(me, path)
+    sent, own = (task := me.call(mine(me, number), "tell")).get("sent"), me.content()
+    if not sent or sent["state"] != chat.SENDING:
+        raise ValueError(f"nothing is being sent for {path!r}")
+    known = _known_of(own, task["board"]["participant"])
+    known["sending"].remove(number)
+    if kind == SENT and sent["kind"] == CREATE and content.get("event"):
+        known["created"][content["event"]] = number
+    me.call(mine(me, number), "note", {"sent": {"kind": sent["kind"], "state": kind} | ({"reason": content["reason"]} if content.get("reason") else {})})
+    _change(me, own)
+    return mine(me, number)
+
+
+def _told(me: Any, board: dict[str, str], told: dict[str, Any]) -> dict[str, Any] | None:
+    """A task of the board of a participant as it is now. Gives what happened, None if it is nothing that others did and that concerns this one."""
+    told = dict(told)
+    event, there, own = told.pop("event", None), told["task"], me.content()
+    known, mark = _known_of(own, board), _mark(told)
+    number, before, _ = known["tasks"].pop(there, None) or (known["created"].pop(event, None), None, False)
+    if before == mark:
+        return None
+    delivery, delivered = told["delivery"], known["tasks"].get(told["delivers"])
+    fields = {name: told[name] for name in ("text", "creator", "assigned_to", "appears", "open_until", "deliver_within", "claim", "ended", "done")} | {
+        "delivers": delivered and mine(me, delivered[0]), "delivery": delivery,
+        "board": _on_board(board, task=there, target=told["target"], done_when=told["done_when"], delivers=told["delivers"], attached=told["attached"])}
+    was = None if number is None else me.call(mine(me, number), "tell")
+    if number is None:
+        number = _add(me, own, _fields(**{"creator": None, "text": None} | fields), {"delivers": fields["delivers"]})
+    else:
+        me.call(mine(me, number), "note", fields)
+        _place(own, number, was | fields)
+    known["tasks"][there] = [number, mark, told["ended"] is not None]
+    ended = [one for one, (_, _, over) in known["tasks"].items() if over]
+    for one in ended[:-ENDED_KNOWN]:
+        del known["tasks"][one]
+    _change(me, own)
+    if was is None:
+        return {"kind": CREATE, "object": mine(me, number)}
+    return {"kind": TOLD, "object": mine(me, number)} if (now := _by_others(fields)) and now != _by_others(was) else None
+
+
+def _by_others(task: dict[str, Any]) -> list[Any]:
+    """What others have done with a task that is on the board of another, if this one created or claimed it."""
+    me, claimed, delivery = {"object": AGENT}, task["claim"] and task["claim"]["participant"], task["delivery"] or {}
+    if me not in (task["creator"], claimed):
+        return []
+    answered = task["creator"] != me
+    found = {"claimed": claimed if claimed != me else None, "accepted": answered and delivery.get("accepted"), "returned": answered and delivery.get("returned"),
+             "completed": task["ended"] == COMPLETED and (answered or not delivery.get("accepted"))}
+    return [[what, value] for what, value in found.items() if value]
+
+
+def _mark(told: dict[str, Any]) -> str:
+    """What says whether two contents of `TOLD` are the same."""
+    return hashlib.blake2b(json.dumps(told, sort_keys=True).encode(), digest_size=8).hexdigest()
+
+
+def told_to(me: Any, participant: dict[str, str]) -> Iterator[dict[str, Any]]:
+    """The contents of `TOLD` for a participant, of the tasks that concern it, in the order they were created, with every participant and path as this world has it. `me` reads as in `shown`."""
+    own, now, name = me.content(), _now(me), _name(participant)
+    concerned = {number for kind in LISTS for number, (since, until) in own["lists"].get(kind if kind == OPEN else f"{kind} {name}", {}).items()
+                 if _or(since, -inf) <= now < _or(until, inf)}
+    for number in sorted(concerned, key=int):
+        if (one := told_of(me, number)) is not None and one["ended"] is None:
+            yield one
+
+
+def told_of(me: Any, number: str) -> dict[str, Any] | None:
+    """The content of `TOLD` for a task; None if it is on the board of another or has not appeared."""
+    if me.path(mine(me, number)) is None:
+        return None
+    own, task = me.content(), me.content(mine(me, number))
+    if task.get("board") or (judged := _judged(me, own, task))[0] == NOT_APPEARED:
+        return None
+    state, done = judged
+    claim, delivery = task["claim"], task["delivery"]
+    event = next((event for event, name in own.get("events", ()) if name == number), None)
+    return {"task": mine(me, number), **{name: task[name] for name in ("text", "creator", "assigned_to", "target", "done_when", "delivers", "appears", "open_until", "deliver_within")},
+            "attached": task["attached"] and {name: task["attached"][name] for name in ("name", "content")},
+            "claim": claim and {name: claim[name] for name in ("participant", "time", "until")}, "delivery": delivery,
+            "ended": state if state in (COMPLETED, EXPIRED) else None, "done": done and {"time": done["time"]}} | ({} if event is None else {"event": event})
+
+
+def told_before(me: Any, participant: dict[str, str]) -> dict[str, str] | None:
+    """What this world has of the board of a participant: by the path there the mark of each task that has not ended. None as long as it is not known what became of something that
+    was sent there: what that board tells of it could not be told from another."""
+    known = me.content().get("boards", {}).get(participant_name(participant), {"tasks": {}, "sending": []})
+    return None if known["sending"] else {there: mark for there, (_, mark, ended) in known["tasks"].items() if not ended}
+
+
+def is_new(told: dict[str, Any], mark: str | None) -> bool:
+    return _mark({name: value for name, value in told.items() if name != "event"}) != mark
+
+
 # The state of a task.
 
 
 def _judged(me: Any, own: dict[str, Any], task: dict[str, Any], groups: list[float] | None = None) -> tuple[str, dict[str, Any] | None]:
     """The state of a task, and if it is completed, what completed it."""
+    if board := task.get("board"):
+        if board["task"] is None:
+            return task["sent"]["state"], None
+        if task["ended"]:
+            return task["ended"], task["done"]
     now, claim, delivery = _now(me), task["claim"], task["delivery"]
     if _appears(me, own, task, groups) > now:
         return NOT_APPEARED, None
@@ -433,8 +645,9 @@ def _came_about(me: Any, call: dict[str, Any]) -> bool:
         value = event["arguments"]
         if value.get("object") == given and value.get("kind") in DONE and (number is None or value["content"]["number"] == number):
             return DONE[value["kind"]]
-    there = me.reads(given, "read", {} if number is None else {"number": number})
+    there = me.reads(given, "tell") if path == me.path() else me.reads(given, "read", {} if number is None else {"number": number})
     there = there if isinstance(there, dict) else {}
+    there = there.get("sent") or there
     return there.get(showcase.WORK, there).get("state") not in UNDER_WAY  # a work is given beside its comments
 
 
@@ -478,7 +691,8 @@ def _listed(me: Any, own: dict[str, Any], who: dict[str, str], asked: dict[str, 
                 continue
             if len(found) == limit:
                 return {"tasks": found, "after": last}
-            found.append({"task": mine(me, str(number)), "text": task["text"], "creator": task["creator"], "state": state})
+            found.append({"task": mine(me, str(number)), "text": task["text"], "creator": task["creator"], "state": state}
+                         | ({"board": task["board"]["participant"]} if task.get("board") else {}))
             last = f"{name} {number}"
         passed.update(here)
     return {"tasks": found, "after": None}
@@ -501,14 +715,17 @@ def done_by_call(me: Any, number: str) -> dict[str, Any] | None:
 
 
 def _all_of(me: Any, path: str, task: dict[str, Any], state: str, done: Any, groups: list[float]) -> dict[str, Any]:
+    if (board := task.get("board")) and task["delivery"]:  # it names tasks of that board: those that are here have another path
+        known = _known_of(me.content(), board["participant"])["tasks"]
+        task["delivery"] |= {name: mine(me, known[there][0]) if (there := task["delivery"][name]) in known else None for name in ("task", "returned")}
     if task["group"] is not None:
         appears = groups[task["group"] - 1]
         task["appears"] = None if appears in (inf, -inf) else appears
     del task["group"]
     if task["claim"]:
-        del task["claim"]["after"]
+        task["claim"].pop("after", None)
         task["claim"].pop("done", None)  # it is `done` besides
-    return {"task": path, "state": state, "done": done} | task
+    return {"task": path} | task | {"state": state, "done": done}
 
 
 def shown(me: Any, participant: dict[str, str]) -> list[dict[str, Any]]:
@@ -528,7 +745,7 @@ def shown(me: Any, participant: dict[str, str]) -> list[dict[str, Any]]:
         found.append({"task": mine(me, number), "text": task["text"], "state": state, "creator": task["creator"],
                       "claimed_by": claim and claim["participant"], "assigned_to": task["assigned_to"], "delivers": task["delivers"],
                       "appeared": None if appeared in (inf, -inf) else appeared,
-                      "claimable": state == OPEN and task["assigned_to"] in (None, participant)
+                      "claimable": state == OPEN and not task.get("board") and task["assigned_to"] in (None, participant)
                       and not (task["done_when"] and "object" not in participant)})
     return found
 
@@ -554,6 +771,8 @@ def _place(own: dict[str, Any], number: str, task: dict[str, Any]) -> None:
         entries.pop(number, None)
     if claim and task["delivers"] or delivery and delivery["accepted"] is not None:
         return  # completed
+    if (board := task.get("board")) and (task["ended"] or board["task"] is None):
+        return  # it ended there, or is not there
 
     def put(name: str, since: float | None, until: float | None) -> None:
         lists.setdefault(name, {})[number] = [since, until]
@@ -652,7 +871,7 @@ def _return(me: Any, own: dict[str, Any], task: dict[str, Any], made: str, now: 
     if answered is None:
         return
     acceptance = me.call(mine(me, answered), "tell")
-    if not acceptance["delivers"] or (acceptance["assigned_to"], acceptance["creator"]) != (task["creator"], task["assigned_to"]):
+    if acceptance.get("board") or not acceptance["delivers"] or (acceptance["assigned_to"], acceptance["creator"]) != (task["creator"], task["assigned_to"]):
         return
     number = _number(me, acceptance["delivers"])
     delivered = me.call(mine(me, number), "tell")

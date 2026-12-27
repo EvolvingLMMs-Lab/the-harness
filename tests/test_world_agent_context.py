@@ -194,7 +194,7 @@ class ProgramTests(ContextCase):
             if calls_in(given) or "chat/message" not in cause_in(given):
                 return Reply()
             for path, has in programs_in(given).items():
-                if (has.get("send") or "").startswith("send(participant, content)\nparticipant: "):
+                if (has.get("send") or "").startswith("send(participant, content, object?)\nparticipant: "):
                     return Reply([call(path, "send", participant=ADA, content={"text": "hello"})])
             return Reply()
 

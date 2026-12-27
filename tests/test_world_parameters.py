@@ -107,14 +107,14 @@ class AppTests(AppCase):
                 "deliver_within": 9}
         # Calls in this order, each with arguments that are all valid. The first of a program has what is required.
         calls = [
-            ("/App/chat", "send", {"participant": ADA, "content": text}),
+            ("/App/chat", "send", {"participant": ADA, "content": text}, {"participant": ADA, "content": text, "object": "/App/chat/mail:ada"}),
             ("/App/chat", "read", {"participant": ADA}, {"participant": ADA, "before": 9} | back),
             ("/App/chat", "accounts", {}),
             ("/App/chat/mail:ada", "read", {}, {"before": 9} | back),
             ("/App/chat/mail:ada/1", "read", {}),
             ("attached",),
-            ("/App/chat/mail:ada/2/attachment-1", "read", {}),
-            ("/App/chat/mail:ada/2/attachment-1", "read_as_text", {}),
+            ("/App/chat/mail:ada/3/attachment-1", "read", {}),
+            ("/App/chat/mail:ada/3/attachment-1", "read_as_text", {}),
             ("/App/chat/mail:ada", "send", {"content": text}),
             ("/App/browser", "open", {"url": "https://example.org"}),
             ("/App/browser", "search", {"query": "rain"}),
@@ -167,7 +167,7 @@ class AppTests(AppCase):
             ("/App/showcase/1/1", "read", {}),
             ("/App/showcase", "remove", {"work": "/App/showcase/1"}),
             ("/App/tasks", "create", {"text": "a"}, task | {"attached": {"name": "b", "content": {}}},
-             {"text": "a", "done_when": {"object": "/App/chat", "program": "send"}}),
+             {"text": "a", "done_when": {"object": "/App/chat", "program": "send"}}, {"text": "a", "board": ADA}),
             ("/App/tasks", "claim", {"task": "TASK"}),
             ("/App/tasks", "create", {"text": "b", "delivers": "TASK"}),
             ("/App/tasks", "read", {}, {"after": "open 0", "limit": 1}, {"task": "TASK"}),
