@@ -21,7 +21,7 @@ from typing import Any
 
 from harness.sdk import Preempted, SpendingLimit
 
-from .acp import CLOSE_SECONDS, TERMINAL_EXIT, TERMINAL_OUTPUT, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool, refusal
+from .acp import CLOSE_SECONDS, TERMINAL_EXIT, TERMINAL_OUTPUT, TERMINAL_WHOLE, AcpError, Connection, PermissionRequest, is_acp_host_bridge_tool, refusal
 from .acp_runtime import apply_claude_model_env, configure_session, is_claude_agent
 from .codex_config import is_codex_agent, parse_codex_config_env
 from .content import Takes, folder_of_one, for_prompt, only_reads, takes
@@ -36,10 +36,12 @@ REPORT_SECONDS = 5.0
 CANCEL_SECONDS = 8.0
 # Seconds for an agent to open a session (`session/new`) before its process is ended.
 OPEN_SECONDS = 90.0
-# Seconds of complete silence during a prompt (no ACP updates, no host tool call or permission wait in flight)
-# before cancelling; `TOOL_IDLE_SECONDS` applies while an own tool call of the agent is in progress.
+# Seconds of complete silence during a prompt (no forward-progress ACP updates, no host tool call or permission wait
+# in flight) before cancelling; `TOOL_IDLE_SECONDS` applies while an own tool call of the agent is in progress, and
+# `HOST_BUSY_SECONDS` bounds an in-flight host tool call or permission wait (longer than max `terminal.execute` 600s).
 IDLE_SECONDS = 600.0
 TOOL_IDLE_SECONDS = 1800.0
+HOST_BUSY_SECONDS = 1800.0
 # Tokens of one result that the agent hands to its model whole. What a call returns is cut before it gets there, to
 # `tool_bridge.MAX_RESULT_CHARS`; no character is more tokens than this counts.
 RESULT_TOKENS = 480_000
@@ -95,52 +97,115 @@ def _told(tool: dict[str, Any]) -> dict[str, Any]:
     return told | ({"failed": _text_of(tool) or "it failed"} | ended if tool.get("status") == "failed" else {})
 
 
+def _is_progress_update(update: dict[str, Any], tool: dict[str, Any] | None = None) -> bool:
+    """Whether an ACP `session/update` represents forward progress rather than metadata/heartbeat noise
+    (such as `claude-agent-acp`'s periodic `tool_progress` `_meta.claudeCode.toolResponse.elapsedTimeSeconds`)."""
+    if tool is not None:
+        return True
+    kind = update.get("sessionUpdate")
+    if kind in ("agent_message_chunk", "agent_thought_chunk"):
+        given = update.get("content")
+        if not isinstance(given, dict):
+            return False
+        return given.get("type") not in (None, "text") or bool(given.get("text"))
+    if kind == "tool_call":
+        return True
+    if kind == "tool_call_update":
+        meta = update.get("_meta")
+        if isinstance(meta, dict):
+            delta, whole, ended, mcp = (
+                meta.get(TERMINAL_OUTPUT),
+                meta.get(TERMINAL_WHOLE),
+                meta.get(TERMINAL_EXIT),
+                meta.get("mcp_output_delta"),
+            )
+            has_stream = (
+                (isinstance(delta, dict) and bool(delta.get("data")))
+                or (isinstance(whole, dict) and bool(whole.get("data")))
+                or isinstance(ended, dict)
+                or (isinstance(mcp, dict) and bool(mcp.get("data")))
+                or (isinstance(mcp, str) and bool(mcp))
+            )
+        else:
+            has_stream = False
+        return (
+            has_stream
+            or update.get("status") in ("completed", "failed")
+            or bool(update.get("content"))
+            or bool(update.get("locations"))
+            or update.get("rawOutput") not in (None, "", [], {})
+        )
+    if kind == "plan":
+        return bool(update.get("entries"))
+    return False
+
+
+def _host_tool_label(name: str, kwargs: dict[str, Any]) -> str:
+    """Short diagnostic label for an in-flight host tool call (omits argument payloads)."""
+    path, program = kwargs.get("path"), kwargs.get("program")
+    if isinstance(path, str) and isinstance(program, str) and path and program:
+        return f"{name}({path}.{program})"[:120]
+    return str(name)[:120]
+
+
 class _Activity:
-    """Tracks the last moment of progress in a prompt and whether the host itself is busy (in a host tool call or permission wait)."""
+    """Tracks the last moment of forward progress in a prompt and any in-flight host work (host tool call or permission wait)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._busy = 0
+        self._busy: dict[object, tuple[str, float]] = {}
         self._last = time.monotonic()
 
     def touch(self) -> None:
         with self._lock:
             self._last = time.monotonic()
 
-    def begin_busy(self) -> None:
+    def begin_busy(self, label: str = "host") -> object:
+        token = object()
+        now = time.monotonic()
         with self._lock:
-            self._busy += 1
-            self._last = time.monotonic()
+            self._busy[token] = (label, now)
+            self._last = now
+        return token
 
-    def end_busy(self) -> None:
+    def end_busy(self, token: object) -> None:
+        now = time.monotonic()
         with self._lock:
-            self._busy = max(0, self._busy - 1)
-            self._last = time.monotonic()
+            self._busy.pop(token, None)
+            self._last = now
 
     @contextmanager
-    def busy(self) -> Iterator[None]:
-        self.begin_busy()
+    def busy(self, label: str = "host") -> Iterator[None]:
+        token = self.begin_busy(label)
         try:
             yield
         finally:
-            self.end_busy()
+            self.end_busy(token)
 
     def idle_for(self, now: float) -> float:
-        """Seconds since the last activity, or 0.0 while a host tool call or permission prompt is in flight."""
+        """Seconds since the last progress, or 0.0 while host work is in flight."""
         with self._lock:
-            if self._busy > 0:
+            if self._busy:
                 return 0.0
             return max(0.0, now - self._last)
 
+    def oldest_busy(self, now: float) -> tuple[str, float] | None:
+        """The oldest in-flight host operation `(label, elapsed_seconds)`, or None when none is active."""
+        with self._lock:
+            if not self._busy:
+                return None
+            label, started = min(self._busy.values(), key=lambda item: item[1])
+            return label, max(0.0, now - started)
+
 
 def _tracked_tools(tools: dict[str, Any], activity: _Activity) -> dict[str, Any]:
-    """Wrap host tool callables so in-flight host calls pause the prompt silence watchdog while preserving MCP metadata."""
+    """Wrap host tool callables so in-flight host calls are tracked by the silence watchdog while preserving MCP metadata."""
     tracked: dict[str, Any] = {}
     for name, fn in tools.items():
         if callable(fn):
             @functools.wraps(fn)
-            def wrapped(*args: Any, _fn: Callable[..., Any] = fn, **kwargs: Any) -> Any:
-                with activity.busy():
+            def wrapped(*args: Any, _fn: Callable[..., Any] = fn, _name: str = name, **kwargs: Any) -> Any:
+                with activity.busy(_host_tool_label(_name, kwargs)):
                     return _fn(*args, **kwargs)
 
             tracked[name] = wrapped
@@ -161,7 +226,8 @@ class _Handler:
         self._agent, self._permit, self._files, self._activity = agent, permit, files, activity
 
     def on_update(self, update: dict, tool: dict | None) -> None:
-        self._activity.touch()
+        if _is_progress_update(update, tool):
+            self._activity.touch()
         self.updates.put((update, tool))
 
     def on_lost(self, _reason: str) -> None:
@@ -173,14 +239,15 @@ class _Handler:
         if once is not None and (is_acp_host_bridge_tool(request.tool) or only_reads(request.tool, self._files)):
             request.answer(once)  # whether a program may be called is for the world to say
         else:
-            self._activity.begin_busy()
+            title = str(request.tool.get("title") or request.tool.get("name") or request.tool.get("kind") or "tool")
+            token = self._activity.begin_busy(f"permission:{title}"[:120])
             try:
-                threading.Thread(target=self._ask, args=(request,), name="acp-permission", daemon=True).start()
+                threading.Thread(target=self._ask, args=(request, token), name="acp-permission", daemon=True).start()
             except BaseException:
-                self._activity.end_busy()
+                self._activity.end_busy(token)
                 raise
 
-    def _ask(self, request: PermissionRequest) -> None:
+    def _ask(self, request: PermissionRequest, token: object) -> None:
         try:
             try:
                 chosen = None if self._permit is None else self._permit(_told(request.tool), request.options, ANSWER_SECONDS)
@@ -193,7 +260,7 @@ class _Handler:
             with suppress(OSError, RuntimeError):
                 request.answer(chosen)
         finally:
-            self._activity.end_busy()
+            self._activity.end_busy(token)
 
 
 def complete_acp_with_tool(
@@ -223,8 +290,8 @@ def complete_acp_with_tool(
     Preempted when it is stopped, each once the agent has said that it is over. `on_begin(execution)` is called before anything that
     takes long: only then `launch()` gives the command, the environment and the way to sign in, and the process starts.
     `charge(chat, usage)` is given what it used, once, if the agent was asked. There is no total wall-clock limit while the agent makes progress,
-    but a stalled session open (`OPEN_SECONDS`) or silent prompt (`IDLE_SECONDS`, or `TOOL_IDLE_SECONDS` while an own tool call is open) is cancelled
-    and its process ended. When this returns or raises, the process has ended with all that it started.
+    but a stalled session open (`OPEN_SECONDS`), silent prompt (`IDLE_SECONDS`, or `TOOL_IDLE_SECONDS` while an own tool call is open), or
+    stuck host tool call / permission wait (`HOST_BUSY_SECONDS`) is cancelled and its process ended. When this returns or raises, the process has ended with all that it started.
 
     `on_tool(told)` is given each of its own tools that it says is over, as it says so (`_told`). `permit(told, options, seconds)` is asked, in a thread of
     its own, when it asks for a permission: it gives the id of the option that is chosen, or None if nobody answered in so many seconds. That
@@ -302,9 +369,16 @@ def complete_acp_with_tool(
                         raise
                 else:
                     if cancelled is None and not answering.done():
-                        limit = TOOL_IDLE_SECONDS if connection.has_active_own_tools() else IDLE_SECONDS
-                        if limit > 0 and (idle := activity.idle_for(now)) >= limit:
-                            timed_out = f"{agent} made no progress for {int(idle)}s"
+                        stuck = activity.oldest_busy(now)
+                        if stuck is not None:
+                            label, elapsed = stuck
+                            if HOST_BUSY_SECONDS > 0 and elapsed >= HOST_BUSY_SECONDS:
+                                timed_out = f"{agent} host call {label!r} made no progress for {int(elapsed)}s"
+                        else:
+                            limit = TOOL_IDLE_SECONDS if connection.has_active_own_tools() else IDLE_SECONDS
+                            if limit > 0 and (idle := activity.idle_for(now)) >= limit:
+                                timed_out = f"{agent} made no progress for {int(idle)}s"
+                        if timed_out is not None:
                             LOG.warning("cancelling stalled wake: %s", timed_out)
                             cancelled = now
                             with suppress(OSError, RuntimeError):

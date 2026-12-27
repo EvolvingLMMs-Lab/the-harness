@@ -162,6 +162,35 @@ def prompt(ident, sid, blocks):
     if then == "hold":
         while not os.path.exists(os.path.join(here, "go-" + str(does["go"]))):
             time.sleep(0.02)
+    if then == "noisy_wait":
+        noise = [
+            {"sessionUpdate": "usage_update", "used": 10, "size": 100},
+            {"sessionUpdate": "notice", "severity": "info", "title": "ping"},
+            {"sessionUpdate": "session_info_update", "title": "still here"},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ""}},
+        ]
+        idx = 0
+        while not cancelled[sid].wait(0.08):
+            update = noise[idx % len(noise)]
+            send({"method": "session/update", "params": {"sessionId": sid, "update": update}})
+            log("noise", session=sid, update=update["sessionUpdate"])
+            idx += 1
+        log("stopped", session=sid)
+        return send({"id": ident, "result": {"stopReason": "cancelled"}})
+    if then == "tool_progress_wait":
+        idx = 1
+        while not cancelled[sid].wait(0.08):
+            update = {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "own_stuck",
+                **({"status": "in_progress"} if idx % 2 == 0 else {}),
+                "_meta": {"claudeCode": {"toolResponse": {"elapsedTimeSeconds": idx}}},
+            }
+            send({"method": "session/update", "params": {"sessionId": sid, "update": update}})
+            log("noise", session=sid, elapsed=idx)
+            idx += 1
+        log("stopped", session=sid)
+        return send({"id": ident, "result": {"stopReason": "cancelled"}})
     if then in ("wait", "deaf"):
         cancelled[sid].wait(60)
         if then == "deaf":
@@ -1235,6 +1264,81 @@ class EndTests(ExternalCase):
             wake = self.wake()
         self.assertEqual(wake.ended, "failed")
         self.assertIn("made no progress", wake.reason)
+        self.assertNothingLeft()
+
+    def test_stuck_host_tool_call_triggers_host_busy_watchdog(self):
+        import threading
+
+        self.plays(ada={"calls": [[call("/App/probe", "ok", n=1)]]})
+        orig_ask = self.go._ask
+        entered, release = threading.Event(), threading.Event()
+
+        def stuck_ask(ctx, *, on_begin, call):
+            def blocked(_self, given):
+                entered.set()
+                release.wait(15)
+                return {"path": given.get("path"), "program": given.get("program"), "arguments": given.get("arguments"), "failed": "aborted"}
+
+            with mock.patch.object(type(call), "__call__", blocked):
+                return orig_ask(ctx, on_begin=on_begin, call=call)
+
+        self.go._ask = stuck_ask
+        try:
+            with (
+                mock.patch.object(conversation, "IDLE_SECONDS", 1.5),
+                mock.patch.object(conversation, "HOST_BUSY_SECONDS", 2.2),
+                mock.patch.object(conversation, "CANCEL_SECONDS", 0.4),
+                self.assertLogs(conversation.LOG, level="WARNING") as logs,
+            ):
+                self.message()
+                self.assertTrue(entered.wait(10), "host tool call did not start")
+                self.settled()
+                wake = self.ended[-1]
+            self.assertEqual(wake.ended, "failed")
+            self.assertIn("call(/App/probe.ok)", wake.reason)
+            self.assertIn("made no progress", wake.reason)
+            self.assertTrue(any("call(/App/probe.ok)" in line for line in logs.output), logs.output)
+            self.assertEqual((self.at_once._going, len(self.at_once._ahead)), (0, 0))
+        finally:
+            release.set()
+        self.assertNothingLeft()
+
+    def test_non_progress_updates_do_not_reset_idle_watchdog(self):
+        self.assertTrue(conversation._is_progress_update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}))
+        self.assertFalse(conversation._is_progress_update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": ""}}))
+        self.assertTrue(conversation._is_progress_update({"sessionUpdate": "tool_call", "toolCallId": "t1"}))
+        self.assertTrue(conversation._is_progress_update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "_meta": {"terminal_output_delta": {"data": "x"}}}))
+        self.assertTrue(conversation._is_progress_update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "_meta": {"mcp_output_delta": {"data": "y"}}}))
+        self.assertTrue(conversation._is_progress_update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}))
+        self.assertFalse(conversation._is_progress_update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"}))
+        self.assertFalse(conversation._is_progress_update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "_meta": {"claudeCode": {"toolResponse": {"elapsedTimeSeconds": 42}}}}))
+        self.assertFalse(conversation._is_progress_update({"sessionUpdate": "tool_call_update", "toolCallId": "t1"}))
+        self.assertFalse(conversation._is_progress_update({"sessionUpdate": "usage_update", "used": 1, "size": 10}))
+        self.assertFalse(conversation._is_progress_update({"sessionUpdate": "notice", "title": "ping"}))
+
+        self.plays(ada={"then": "noisy_wait"})
+        with mock.patch.object(conversation, "IDLE_SECONDS", 1.2), mock.patch.object(conversation, "CANCEL_SECONDS", 0.4):
+            wake = self.wake()
+        self.assertEqual(wake.ended, "failed")
+        self.assertIn("made no progress", wake.reason)
+        self.assertGreaterEqual(len(self.came("noise")), 3)
+        self.assertEqual(len(self.came("received", "session/cancel")), 1)
+        self.assertTrue(self.came("stopped"))
+        self.assertNothingLeft()
+
+        self.forget()
+        self.steps(used("execute", "stuck build", status="in_progress", id="own_stuck"), then="tool_progress_wait")
+        with (
+            mock.patch.object(conversation, "IDLE_SECONDS", 0.8),
+            mock.patch.object(conversation, "TOOL_IDLE_SECONDS", 1.5),
+            mock.patch.object(conversation, "CANCEL_SECONDS", 0.4),
+        ):
+            wake = self.wake()
+        self.assertEqual(wake.ended, "failed")
+        self.assertIn("made no progress", wake.reason)
+        self.assertGreaterEqual(len(self.came("noise")), 5)
+        self.assertEqual(len(self.came("received", "session/cancel")), 1)
+        self.assertTrue(self.came("stopped"))
         self.assertNothingLeft()
 
     def nothing_grew(self, wake):
