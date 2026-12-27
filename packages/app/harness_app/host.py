@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.parse import unquote, urlencode, urlparse
 
 from harness import sdk
@@ -378,10 +379,19 @@ def _safe_inside(root: Path, rel: str) -> Path:
     return target
 
 
-def _git_run(folder: Path, *args: str) -> subprocess.CompletedProcess:
+def _git_run(folder: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(git_command(*args, folder=folder), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL,
+                          encoding="utf-8", errors="replace", timeout=15, stdin=subprocess.DEVNULL, env=env,
                           **hidden_window_kwargs())
+
+
+def _git_gave(folder: Path, *args: str) -> bytes:
+    """What a git command gives, as bytes. A ValueError with its reason if it fails."""
+    done = subprocess.run(git_command(*args, folder=folder), capture_output=True, timeout=15, stdin=subprocess.DEVNULL,
+                          **hidden_window_kwargs())
+    if done.returncode != 0:
+        raise ValueError(done.stderr.decode("utf-8", "replace").strip()[:300] or f"git {args[0]} failed")
+    return done.stdout
 
 
 _GIT_CONFLICT_CODES = frozenset({"UU", "AA", "DD", "AU", "UA", "DU", "UD", "U"})
@@ -997,9 +1007,85 @@ def place_search(server, body):
     return {"folder": root.name, "matches": matches}
 
 
+def _committed(root: Path, rel: str) -> bytes | None:
+    """What a file held in the last commit, as git would write it here; None if it was not there."""
+    if _git_run(root, "rev-parse", "-q", "--verify", "HEAD").returncode != 0:  # there is no commit yet
+        return None
+    if not (entry := _git_gave(root, "--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", rel)):
+        return None
+    mode = entry.split(b" ", 1)[0]
+    if mode == b"160000" or mode == b"120000" and _git_run(root, "config", "--type=bool", "core.symlinks").stdout.strip() != "false":
+        raise ValueError(f"{rel} is {'another repository' if mode == b'160000' else 'a link'}, and no file")
+    return _git_gave(root, "cat-file", "--filters", f"HEAD:{rel}")
+
+
+def _unstage(root: Path, paths: list[str], env: dict | None = None) -> None:
+    """Have the index say of these files what the last commit does, and nothing of how large they are: with another size than the one it knows git
+    takes a file for changed, whatever is in it."""
+    for command in (("rm", "--cached", "-f", "-q", "--ignore-unmatch"), ("reset", "-q")):
+        done = _git_run(root, "--literal-pathspecs", *command, "--", *paths, env=env)
+        if done.returncode != 0:
+            raise ValueError(done.stderr.strip()[:300] or f"git {command[0]} failed")
+
+
+def _index_without(root: Path, index: Path, paths: list[str]) -> bytes:
+    """What the index of a repository holds once nothing of these files is staged. That is found with a copy of it."""
+    with tempfile.TemporaryDirectory(prefix="harness-index-", ignore_cleanup_errors=True) as folder:
+        copy = Path(folder) / "index"
+        shutil.copyfile(index, copy)
+        _unstage(root, paths, os.environ | {"GIT_INDEX_FILE": str(copy)})
+        return copy.read_bytes()
+
+
+def _index_expects(root: Path, rel: str, size: int) -> bool:
+    """Whether a file of this size can be the one that the index knows (`_unstage`)."""
+    known = re.search(rb"\bsize: (\d+)", _git_gave(root, "--literal-pathspecs", "ls-files", "--debug", "--", rel))
+    return known is None or int(known[1]) in (0, size)
+
+
+def _revert_in_world(server, identity: str, root: Path, rel: str) -> None:
+    """Take back what was changed in a file of the work directory since the last commit. The file is an object of the agent's world, and so is the
+    index of a repository there: here it is only read what they are to hold, and the App has their own programs do it. CHOICE, REPLACEABLE: that a person can do this at all."""
+    from harness_agent.runtime.world_exchange import USER
+
+    root, changed = root.resolve(), _git_gave(root, "status", "--porcelain", "-z", "-uall").decode("utf-8", "surrogateescape").split("\0")
+    codes, paths = set(), [rel]
+    while changed:
+        entry = changed.pop(0)
+        origin = changed.pop(0) if entry[:1] in ("R", "C") else None
+        if entry[3:].rstrip("/") == rel:
+            codes.add(entry[:2])
+            if origin is not None and entry[0] == "R":
+                paths.append(origin)
+    if not codes:
+        return
+    prefix, index = _git_gave(root, "rev-parse", "--show-prefix", "--git-path", "index").decode("utf-8", "surrogateescape").splitlines()
+    if prefix:
+        raise ValueError(f"the repository of {rel} is not the work directory, but around it")
+    index = (root / index).resolve()
+    files = {}
+    for path in paths:
+        target, data = _safe_inside(root, path), _committed(root, path)
+        if data is None and target.exists() or data is not None and not (target.is_file() and target.read_bytes() == data):
+            files[f"/{path}"] = data
+    index_too = any(code[0] not in " ?" or code == " A" for code in codes) or any(
+        data is not None and not _index_expects(root, path.removeprefix("/"), len(data)) for path, data in files.items())
+    if index_too and root in index.parents:
+        files[f"/{index.relative_to(root).as_posix()}"] = _index_without(root, index, paths)
+    if files:
+        occurred = server.background["agent"].exchange.event(
+            USER, identity, "terminal", "revert", object=f"/{rel}", hold=False,
+            content={"files": [{"object": path, "data": data} for path, data in files.items()]})
+        if not occurred.entered:
+            raise sdk.Problem(f"{rel} is as it was: {occurred.reason}", code="not_reverted")
+    if index_too and root not in index.parents:  # it is no object, as that of a worktree whose repository is elsewhere
+        _unstage(root, paths)
+
+
 def place_changes(server, body):
     """GET {identity, chat?, workspace?}: structured per-file git diff (local or SSH).
-    POST {action: revert, identity, chat?, workspace?, path}: revert one file."""
+    POST {action: revert, identity, chat?, workspace?, path}: revert one file. One of the work directory is reverted in the agent's
+    world; while that is stopped it is not (a Problem)."""
     identity = _identity_row(server, _one(body, "identity"))["id"]
     chat = _one(body, "chat") or None
     workspace = _one(body, "workspace") or None
@@ -1023,8 +1109,9 @@ def place_changes(server, body):
         if not rel:
             raise ValueError("path is required")
         target = _safe_inside(root, rel)
-        status = _git_status_map(root)
-        if status.get(rel) == "??":
+        if not workspace:
+            _revert_in_world(server, identity, root, rel)
+        elif _git_status_map(root).get(rel) == "??":
             if target.is_dir():
                 shutil.rmtree(target)
             elif target.exists():

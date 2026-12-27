@@ -28,7 +28,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -72,14 +72,29 @@ _NOT_THE_FILE = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANT
 
 def _unreadable(err: BaseException | None) -> bool:
     """Whether a world was not opened because its files are damaged. One in another format is not: the world brings an earlier
-    one to the present format itself, and one it cannot is left for a version that can."""
-    if isinstance(err, OtherFormat) or not isinstance(err, (sqlite3.Error, ValueError, LookupError, TypeError)):
+    one to the present format itself, and one it cannot is left for a version that can. Nor is one whose work directory is not there."""
+    if isinstance(err, (OtherFormat, state.WorkspaceError)) or not isinstance(err, (sqlite3.Error, ValueError, LookupError, TypeError)):
         return False
     while err is not None:
         if isinstance(err, sqlite3.OperationalError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in _NOT_THE_FILE:
             return False
         err = err.__cause__ or err.__context__
     return True
+
+
+def keep_strengths(identity: state.Identity, workspace: Path) -> None:
+    """Determine the strengths of all files of the world of an identity, which is not open, before its work directory is moved from `workspace`. A `WorkspaceError` if
+    that cannot be done."""
+    folder = identity.directory / FOLDER
+    if not (folder / "world.db").is_file():
+        return
+    try:
+        with ExitStack() as held:
+            app, agent = (held.enter_context(closing(ObjectStore(folder / name, functions)))
+                          for name, functions in (("app.db", natives()), ("agent.db", natives([INITIAL_AGENT]))))
+            held.enter_context(open_world(identity, clock=time.time, workspace=workspace, top_level={AGENT_STORAGE: agent}, attached={STORAGE: app})).keep_strengths()
+    except (WorldError, sqlite3.Error) as error:
+        raise state.WorkspaceError(f"the files cannot be moved, the world cannot be read: {error}", "the-harness host restart opens it") from error
 
 
 def _shown(value: Any) -> Any:
@@ -120,7 +135,8 @@ class _LifeWorldMixin:
         self._at_once = AtOnce(self.identity.wakes_at_once)
         # An external agent said that a limit of the account is reached: the entry of the model list, None for the default one, and until when.
         self._limited: tuple[str | None, float] | None = None
-        self.problem: dict[str, Any] | None = None  # why the model did not execute the last time it was to, or broke off
+        # Why the model did not execute the last time it was to, or broke off; or why the world is not open, if its work directory is the reason.
+        self.problem: dict[str, Any] | None = None
         group_platforms.register(self)
         self.register_outside(BROWSER, OPEN, open_page(self.identity))
         self.register_outside(BROWSER, SEARCH, search_web(self.identity))
@@ -130,17 +146,15 @@ class _LifeWorldMixin:
         """Open the world of this identity, or a new one. A life without a world is alive all the same."""
         state.life_started(self.identity.directory, self)
         with self._world_lock:
-            try:
-                workspace = self.identity.workspace_dir()
-            except (OSError, ValueError) as error:
-                self._world_warning(f"the world is not open, there is no work directory: {error}")
-                return
-            self._world_workspace = workspace
+            if self.problem is not None and self.problem["state"] == NOT_OPEN:
+                self.problem = None
             try:
                 self._build_world()
                 self._change_to(self.why_stopped())
             except Exception as error:
                 self._drop_world()
+                if isinstance(error, state.WorkspaceError):
+                    self.problem = {"state": NOT_OPEN, "time": self.clock(), "error": str(error), "fix": error.fix}
                 if not _unreadable(error):
                     self._world_warning(f"the world is not open: {type(error).__name__}: {error}")
                     return
@@ -183,6 +197,7 @@ class _LifeWorldMixin:
         with World(folder, clock=self.clock, **storages) as world:
             if not world.begun():
                 create_initial_objects(world, agent=initial_agent(self._beginning()), consenting=[PERSON], offered=self.connected.offers())
+            self._world_workspace = self.identity.workspace_of_world(begun=world.begun())
         self.calendar.world_changed()
         self.feeds.open(folder)
         self.showcase.open(folder)
@@ -193,7 +208,7 @@ class _LifeWorldMixin:
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
         self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched())
-        world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on,
+        world = self.world = open_world(self.identity, clock=self.clock, workspace=self._world_workspace, **storages, send=outside.send, go_on=self._world_goes_on,
                                         model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
@@ -297,6 +312,7 @@ class _LifeWorldMixin:
                     if one.handed_over and one.record.program == READ_AS_TEXT:  # whoever waited for it does not any more
                         one.end(None)
             self.world.begin()
+            self.identity.workspace_of_world(begun=True)  # from now on its files stay with it
             self._world_outside.resume({one["answers"] for one in self._entering})
             self._world_taken_up = True
         try:
@@ -444,7 +460,8 @@ class _LifeWorldMixin:
         """`answers`: it answers what was sent out with this number."""
         with self._world_lock:
             if self.world is None:
-                return Occurred(False, "this agent has no open world")
+                why = self.problem["error"] if self.problem is not None and self.problem["state"] == NOT_OPEN else ""
+                return Occurred(False, "this agent has no open world" + (f": {why}" if why else ""))
             if self._world_stopped:
                 return self._held(value, answers) if hold else Occurred(False, f"the world is stopped: {self._world_stopped}")
             try:

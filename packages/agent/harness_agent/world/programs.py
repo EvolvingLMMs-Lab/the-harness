@@ -494,8 +494,8 @@ class Own:
     def _did(self, how: str, obj: WorldObject, path: str) -> None:
         self._execution.changed.append(Changed(how, obj, path))
 
-    def _create(self, container: WorldObject | None, name: str, content: Any) -> str:
-        made = self._world._create(container, name, copied({} if content is None else content))
+    def _create(self, container: WorldObject | None, name: str, content: Any, stored_in: str | None = None) -> str:
+        made = self._world._create(container, name, copied({} if content is None else content), stored_in)
         self._did("created", made, self._world.path(made))
         return made.id
 
@@ -526,9 +526,10 @@ class Own:
         return self._create(self._execution.object, name, content)
 
     @_operation
-    def create_at_top_level(self, name: str, content: dict[str, Any] | None = None) -> str:
-        """Create an object at the top level and return its id. With the content `{"data": bytes}` it is a file."""
-        return self._create(None, name, content)
+    def create_at_top_level(self, name: str, content: dict[str, Any] | None = None, *, directory: bool = False) -> str:
+        """Create an object at the top level and return its id. With the content `{"data": bytes}` it is a file, and with `directory` and no content
+        a directory for files."""
+        return self._create(None, name, content, self._world._files() if directory else None)
 
     @_operation
     def remove(self, name: str | None = None) -> None:

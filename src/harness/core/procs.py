@@ -318,13 +318,15 @@ def hidden_window_kwargs(*, new_process_group: bool = False) -> dict[str, int]:
 
 def git_command(*arguments, folder=None):
     """The command line of a git the harness runs by itself in a user's folder (`folder`, or the
-    process's own): the repository's hooks, file system monitor and external diff programs do not run.
+    process's own): the repository's hooks, file system monitor and external diff programs do not run,
+    and one that only reads does not write the index anew.
 
     The remote agent of `ssh.py` carries this function's source, so it uses only `os`."""
     if arguments[0] == "diff":
         arguments = ("diff", "--no-ext-diff", "--no-textconv", *arguments[1:])
     place = () if folder is None else ("-C", str(folder))
-    return ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *place, *arguments]
+    return ["git", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=" + os.devnull,
+            "-c", "core.fsmonitor=false", *place, *arguments]
 
 
 def _apply_hidden_window_flag(flags):
