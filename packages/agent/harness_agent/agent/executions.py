@@ -334,7 +334,8 @@ class AgentExecutions:
         - no condition says of an item that it has to be the only one that caused the tick;
         - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
         - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
-        - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world."""
+        - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world;
+        - the Agent waits for one time of the clock after another, and not for a single one that a tick has to follow with the next."""
         if self._brought:
             return
         brought = execution.content().get(BROUGHT, 0)
@@ -344,10 +345,12 @@ class AgentExecutions:
             execution.call(AGENT, DETERMINE, {BROUGHT: 2, "under": self._tree(execution).selector.path})
         if brought < 4:  # one of version 3 has its accessories
             execution.call(AGENT, DETERMINE, {BROUGHT: 4, ACCESSORIES: self._worn(brought)})
+        if brought < 5:
+            execution.call(AGENT, DETERMINE, {BROUGHT: 5})
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
-        """All that `_bring` does but for the last two, each of which is a version of its own."""
+        """All that `_bring` does but for the last three, each of which is a version of its own."""
         tree = self._tree(execution)
         record = next((call["arguments"]["record"] for call in tree.last.action["before"] if call["program"] == "write_record"), None) if tree.root is tree.selector else None
         execution.call(AGENT, DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
