@@ -227,12 +227,20 @@ class ThreeLevelsTests(EventCase):
         self.assertEqual([value["object"]["path"] for value in self.seen(eve)],
                          ["/app/chats/new", "/agent", "/app/chats/again"])  # the agent was at `ada`, and with that gone is elsewhere
 
-    def test_an_object_stays_while_components_in_it_are_stored_elsewhere(self):
-        for obj, given in ((self.app, {}), (self.w.resolve("/app"), {"name": "chats"}), (self.w.resolve("/app/chats"), {})):
-            with self.assertRaisesRegex(WorldError, "stays"):
-                execute(self.w, obj, "leave", given)
-        execute(self.w, self.app, "leave", {"name": "tasks"})
-        self.assertEqual(len(self.check_tree(self.w)), 5)
+    def test_an_object_is_removed_with_the_components_in_it_that_are_stored_elsewhere(self):
+        there = everything(self.w)
+        with self.assertRaises(WorldError):
+            execute(self.w, self.agent, "call", {"path": "/app", "program": "leave", "with": {"name": "none"}})
+        with mock.patch.object(self.w._own, "record", side_effect=Refused("no")), self.assertRaises(WorldError):
+            execute(self.w, self.app, "leave")
+        self.assertEqual(everything(self.w), there)
+        execute(self.w, self.app, "leave", {"name": "chats"})
+        self.assertEqual((set(self.check_tree(self.w)), self.two.rows), ({"/app", "/app/tasks", "/agent"}, {}))
+        execute(self.w, self.app, "leave")
+        self.assertEqual((set(self.check_tree(self.w)), self.one.rows), ({"/agent"}, {}))
+        self.w.close()
+        self.w = self.world("three", attached={"one": self.one, "two": self.two})
+        self.assertEqual(set(self.check_tree(self.w)), {"/agent"})
 
     def test_what_cannot_be_attached(self):
         three, top = Shelf({"x": {}}), Shelf({"y": {}})

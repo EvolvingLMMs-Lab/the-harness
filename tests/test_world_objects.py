@@ -86,6 +86,18 @@ def link(at: Path, target: Path) -> None:
         _winapi.CreateJunction(str(target), str(at))  # needs no privilege, and leads out just the same
 
 
+def of_every(kind, *names):
+    """The fields of a file or directory that were not given any."""
+    return {"permissions": default_permissions(), "programs": {name: {"native": f"{kind}.{name}"} for name in names}}
+
+
+A_DIRECTORY = of_every("directory", "create", "remove")
+
+
+def a_file(data):
+    return {"data": data} | of_every("file", "read", "write", "remove", "read_as_text")
+
+
 class Records:
     """A backend over storage that already exists: `counts` maps a container's name to its number of records."""
 
@@ -119,7 +131,25 @@ class Records:
         inside = ((name, name) for name in self.counts) if key == "all" else self.components(key)
         return ((name, found, None) for name, found in inside)
 
-    def content(self, key):
+    def keep_in(self, kept):
+        pass
+
+    def moved(self):
+        return iter(())
+
+    def note(self, key):
+        pass
+
+    def lost(self, keys):
+        return set()
+
+    def forget(self, keys):
+        pass
+
+    def file_size(self, key):
+        return None
+
+    def content(self, key, *, data=True):
         return {"text": key}
 
     def programs(self, key):
@@ -240,12 +270,15 @@ class ContainmentTests(WorldCase):
             lambda: self.made(world, WorldObject(a.world, "", "999"), "child"),
             lambda: self.made(world, WorldObject(a.world, "", "0"), "child"),
             lambda: self.made(world, WorldObject(a.world, "nowhere", "1"), "child"),
-            lambda: self.made(world, world.resolve("/notes.txt"), "child"),  # a file contains nothing
+            lambda: self.made(world, world.resolve("/notes.txt"), "child"),  # no program of a file creates something
             lambda: execute(world, gone, "remove"),
             lambda: self.made(world, a, "n", {"number": float("nan")}),
             lambda: self.made(world, a, "n", {1: "x"}),
-            lambda: self.made(world, a, "n", {"data": b"x"}),
+            lambda: self.made(world, a, "n", {"data": {1: b"x"}}),
             lambda: execute(world, src, "create", {"name": "n", "data": "x"}),
+            lambda: execute(world, src, "create", {"name": "n", "text": "x", "content": {"data": b"x"}}),
+            lambda: execute(world, src, "create", {"name": "n", "text": "x", "content": {"number": float("nan")}}),
+            lambda: execute(world, src, "create", {"name": "n", "text": "x", "content": {"strength": 1}}),
             lambda: self.made(world, a, "\ud800"),
             lambda: self.made(world, src, "a\0b"),
             *(lambda name=name, at=at: self.made(world, at, name)
@@ -262,9 +295,9 @@ class ContainmentTests(WorldCase):
         src = world.resolve("/src")
         before = self.check_tree(world)
         with world.initial_state() as state:
-            for wrong in (lambda: state.create(None, "src"), lambda: state.create(world.resolve("/notes.txt"), "child"),
-                          lambda: state.create(src, "main.py", {"data": b"x"}), lambda: state.create(src, "n", {"text": "x"}),
-                          lambda: state.create(None, "n", {"data": b"x", "text": "x"}),
+            for wrong in (lambda: state.create(None, "src"),
+                          lambda: state.create(src, "main.py", {"data": b"x"}), lambda: state.create(src, "n", {"text": {"x"}}),
+                          lambda: state.create(None, "n", {"data": b"x", "text": {"x"}}),
                           lambda: state.create(None, WorkDirectory.HELD, {"data": b"x"}),
                           lambda: state.create(None, "n", {1: "x"}), lambda: state.create(None, "n", ["x"]),
                           lambda: state.create(WorldObject(src.world, "", "999"), "n")):
@@ -398,9 +431,9 @@ class WorkDirectoryTests(WorldCase):
         self.assertEqual(set(self.check_tree(self.w)), {
             "/notes.txt", "/src", "/src/main.py", "/src/deep", "/src/deep/empty"})
         read = lambda path: self.w.content(self.w.resolve(path))
-        self.assertEqual(read("/src/main.py"), {"data": b"print(1)\r\n"})
-        self.assertEqual(read("/src/deep/empty"), {"data": b""})
-        self.assertEqual(read("/src"), {})
+        self.assertEqual(read("/src/main.py"), a_file(b"print(1)\r\n"))
+        self.assertEqual(read("/src/deep/empty"), a_file(b""))
+        self.assertEqual(read("/src"), A_DIRECTORY)
         (self.dir / "later").mkdir()  # made by the agent's own programs, not through the world
         self.assertEqual(self.w.path(self.w.resolve("/later")), "/later")
 
@@ -494,7 +527,7 @@ class WorkDirectoryTests(WorldCase):
 class OutsideThingsTests(WorldCase):
     def test_an_open_world_has_no_operation_that_brings_in_what_others_change(self):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
-        self.assertEqual(operations, {"adjacent_objects", "begin", "begun", "close", "components", "container", "content", "drawn",
+        self.assertEqual(operations, {"adjacent_objects", "begin", "beside_file", "begun", "close", "components", "container", "content", "drawn",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions", "given_by",
                                       "initial_state", "keep_strengths", "linked", "links", "location", "path", "programs", "reading", "received", "resolve", "signals", "strength",
                                       "time", "unfinished"})
@@ -520,7 +553,7 @@ class OutsideThingsTests(WorldCase):
         ada, bob = (Identity(name, root=self.base / "agents") for name in ("ada", "bob"))
         (ada.workspace_dir() / "plan.md").write_bytes(b"# plan")
         with open_world(ada, clock=self.world_clock) as one, open_world(bob, clock=self.world_clock) as two:
-            self.assertEqual(one.content(one.resolve("/plan.md")), {"data": b"# plan"})
+            self.assertEqual(one.content(one.resolve("/plan.md")), a_file(b"# plan"))
             self.assertEqual(list(everything(two)), [])
             with one.initial_state() as state:
                 state.create(None, "note")

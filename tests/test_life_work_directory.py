@@ -26,6 +26,7 @@ from harness_agent.memory import state
 from harness_agent.memory.state import Identity
 from harness_agent.world import Call, Event, backends
 from harness_app import host as app_host, overview
+from test_world_objects import A_DIRECTORY, a_file
 
 LINES = b"one\ntwo\n"
 
@@ -190,7 +191,8 @@ class PlaceTests(WorkDirectoryCase):
                 self.set(target)
                 long_ago = False
                 self.assertEqual({path: strength for path, (_, _, strength) in self.files().items()}, expected)
-                self.assertEqual({path: content for path, (content, *_) in self.files().items() if content}, {f"/{path}": {"data": path.encode()} for path in paths})
+                self.assertEqual({path: content for path, (content, *_) in self.files().items()},
+                                 {f"/{path}": a_file(path.encode()) for path in paths} | dict.fromkeys(("/d", "/d/e", "/f"), A_DIRECTORY))
         self.assertEqual(self.ada.identity.workspace_dir(), first)
         before = self.everything()
         self.settled(self.ada)
@@ -210,7 +212,7 @@ class PlaceTests(WorkDirectoryCase):
         with mock.patch("harness_agent.memory.state.os.rename", side_effect=OSError("another disk")), mock.patch("harness_agent.memory.state.shutil.copytree", partly), \
                 self.assertRaisesRegex(Problem, "not all"):
             self.set(self.root / "other")
-        self.assertEqual((self.files()["/a.txt"][0], (self.root / "other").exists(), self.ada.identity.own()), ({"data": b"a"}, False, {}))
+        self.assertEqual((self.files()["/a.txt"][0], (self.root / "other").exists(), self.ada.identity.own()), (a_file(b"a"), False, {}))
 
     def reopened(self):
         self.service.close_life("ada")

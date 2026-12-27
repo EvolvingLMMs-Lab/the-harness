@@ -22,7 +22,8 @@ worlds, and an object of one is refused by the other.
 
 Objects can be stored elsewhere than in the world's own storage, by a backend. It gives objects of the top level,
 next to those of the world's own storage, or all components of one object, which may itself be one that a
-backend gives. The rules are the same for all of them.
+backend gives. The rules are the same for all of them: what an object may be created with, what it can wait for, that it moves, points to another
+object, contains some and is removed does not depend on where it is stored.
 
 A world is given its initial objects, `World.initial_state`, and then begins, `World.begin`: each of them
 whose content names a program under `startup` has it executed. From then on a program is executed for two
@@ -64,7 +65,7 @@ import queue
 import sqlite3
 import threading
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -78,6 +79,7 @@ from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSu
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time
+from harness_agent.world.kept import KeptFields, steps
 from harness_agent.world.model import Model
 from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_value, shortened)
@@ -127,8 +129,8 @@ class WorldObject:
 
     @property
     def id(self) -> str:
-        """Names the object within its world, in contents and records. Never given to another object by the
-        world's own storage; a file has its place for an id."""
+        """Names the object within its world, in contents and records. Never given to another object. The id of a file tells its place, and
+        if there was another object there before, which of them it is."""
         return f"{self.backend}/{self.key}" if self.backend else self.key
 
 
@@ -194,6 +196,9 @@ class World:
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
         self._own = WorldStore(folder / "world.db")
+        for name, backend in self._outside.items():
+            if backend.shared:
+                backend.keep_in(KeptFields(self._own, name))
         try:
             for obj, name in self._given().items():
                 if name not in inside:
@@ -616,7 +621,7 @@ class World:
     def _rollback_to(self, savepoint: _Savepoint) -> None:
         for storage, at in savepoint.storages:
             storage.rollback_to(at)
-        self._changes, self._computed, self._ways = savepoint.changes, savepoint.computed, None
+        self._changes, self._computed, self._ways, self._places = savepoint.changes, savepoint.computed, None, None
 
     @staticmethod
     def _release(savepoint: _Savepoint) -> None:
@@ -643,7 +648,7 @@ class World:
                 if ways is not None:
                     self._ways = number + 1, ways
             except BaseException:
-                self._ways, self._computed = None, computed  # they can have what is undone
+                self._ways, self._computed, self._places = None, computed, None  # they can have what is undone
                 self._rollback()
                 raise
             finally:
@@ -691,6 +696,7 @@ class World:
         if self._changes.time is None:
             self._changes.time = self.time()
         self._changes.create(obj, content.get("link"))
+        self._note_pointed(content.get("link"))
         self._changes.undetermined.append(obj)
         return obj
 
@@ -713,10 +719,11 @@ class World:
             raise Refused(f"the name {name!r} is taken")
         if not is_text(name):
             raise Refused(f"the name {name!r} is not valid text")
+        storages = [(backend, storage) for backend, storage in self._top_level_storages() if stored_in in (None, backend)]
+        if stored_in is None and isinstance(content.get("data"), bytes):  # it is to be a file, if there is a place for files
+            storages = [one for one in storages if one[1].shared] or storages
         reasons = []
-        for backend, storage in self._top_level_storages():  # it is stored by the first that can hold it
-            if stored_in not in (None, backend):
-                continue
+        for backend, storage in storages:  # it is stored by the first that can hold it
             try:
                 return WorldObject(self._id, backend, storage.create(storage.top, name, content))
             except Refused as err:
@@ -740,6 +747,14 @@ class World:
         backend.change(obj.key, content if waits is None else {**content, "waits": waits})
         if content.get("link") != pointed:
             self._changes.point(obj, pointed)
+            self._note_pointed(content.get("link"))
+
+    def _note_pointed(self, id: Any) -> None:
+        """A content says from now on that an object is what it points to, or where it is. If others can remove that one, the world has to know
+        that it was there, to tell it from what comes to its place."""
+        obj = self._named(id) if isinstance(id, str) else None
+        if obj is not None and obj.backend in self._outside and self._outside[obj.backend].shared and self._exists(obj):
+            self._outside[obj.backend].note(obj.key)
 
     def _wait(self, obj: WorldObject, wait: dict[str, Any]) -> bool:
         """Have an object wait for an event. False if it already does."""
@@ -790,44 +805,54 @@ class World:
         self._own.note_moved(obj.id, "location" in content)
         if there != here:
             self._changes.move(obj, here, there)
+            self._note_pointed(content.get("location"))
         return True
 
     def _remove(self, obj: WorldObject) -> None:
         self._entry(obj)
-        for place, name in self._given().items():
-            here: WorldObject | None = place
-            while here is not None:
-                if here == obj:
-                    raise Refused(f"{self.path(obj)!r} stays: the components of {self.path(place)!r} are stored in {name!r}")
-                here = self.container(here)
-        backend = self._backend(obj.backend)
         gone = {obj, *self._inside(obj)}
-        if backend.shared:  # the world can know some in there that others have removed
-            gone |= {self._named(id) for id in self._known() if id.startswith(obj.id + "/")}
-        backend.remove(obj.key)
+        for place, name in [one for one in self._given().items() if one[0] in gone]:  # what is stored elsewhere goes with it
+            storage = self._outside[name]
+            for _, key in list(storage.components(storage.top)):
+                storage.remove(key)
+            self._own.detach(place.id)
+        self._backend(obj.backend).remove(obj.key)
+        self._places = None  # asked again, as some can be given no longer
         self._forget(gone)
 
     def _inside(self, obj: WorldObject) -> Iterator[WorldObject]:
-        """Every object that one contains, however deep, in the storage that it is in itself."""
-        backend, ahead = self._backend(obj.backend), [obj.key]
+        """Every object that one contains, however deep, whichever storage it is in."""
+        ahead = [obj]
         while ahead:
-            key = ahead.pop()
+            name, key = self._components_key(ahead.pop())
+            backend = self._backend(name)
             inside = [found for _, found in backend.components(key)]
-            yield from (self._object(obj.backend, found) for found in inside)
-            ahead += backend.containers(key) if backend.shared else inside
+            yield from (self._object(name, found) for found in inside)
+            ahead += [self._object(name, found) for found in (backend.containers(key) if backend.shared else inside)]
 
     def _forget(self, gone: set[WorldObject]) -> None:
-        """These objects are not there any more, and neither are their signals. What had its current location in one of them is
-        somewhere else now."""
+        """These objects are not there any more, and neither are their signals or what is kept of those in a shared storage. What had its current location in one
+        of them is somewhere else now."""
+        for name, storage in self._outside.items():
+            if storage.shared and (outside := {obj for obj in gone if obj.backend == name}):
+                # The world can know some in there that others have removed.
+                known = (self._named(id) for id in self._known())
+                gone = gone | {obj for obj in known if obj.backend == name and any(self._object(name, step.container) in outside for step in steps(obj.key))}
+                storage.forget({obj.key for obj in outside})
         ids = {obj.id for obj in gone}
         self._own.forget_signals(sorted(ids))
         for id in ids & self._computed.keys():
             del self._computed[id]
         self._changes.remove(gone)
-        for obj in [*(self._named(id) for id, _ in self._own.moved()), *self._changes.undetermined]:
+        for obj in [*self._moved(), *self._changes.undetermined]:
             left = self._backend(obj.backend).location(obj.key)
             if left in ids and self._exists(obj):
                 self._changes.move(obj, self._named(left), self.location(obj))
+
+    def _moved(self) -> Iterator[WorldObject]:
+        """Each object with a current location other than its container."""
+        yield from (self._named(id) for id in self._own.moved())
+        yield from (self._object(name, key) for name, storage in self._backends() if storage.shared for key in storage.moved())
 
     # Signals.
 
@@ -952,6 +977,7 @@ class World:
         try:
             with self._own.transaction():
                 found = self._own.format()  # another opening of it can have done it meanwhile
+                self._own.add_kept()  # what follows can look at files
                 if found == 7:
                     self._own.add_signals()
                     self._adopt([name for name, _ in self._backends()])
@@ -963,6 +989,7 @@ class World:
                     self._own.add_permissions()
                 if found != self._own.FORMAT:
                     self._own.add_apart()
+                    self._own.set_format()
                 self._own.commit_only()
         except Exception as err:
             if isinstance(err, sqlite3.DatabaseError) and getattr(err, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
@@ -1008,20 +1035,30 @@ class World:
         return any(wait["event"] == SIGNAL for _, wait in self._waiting())
 
     def _see_others(self) -> None:
-        """While an object waits for signals: note what others created and removed in the shared storages since the last time."""
+        """Note what others removed in the shared storages since the last time and, while an object waits for signals, what they created there. Without
+        that only those are looked at of which a strength or a field is kept, or that a content pointed to."""
         shared = [name for name, storage in self._backends() if storage.shared]
         if not shared:
             return
         with self._own.reading():
-            if not self._signals_awaited():
-                return
-            known, storages = self._known(), self._own.storages()
-            differs = any(name not in storages or any(self._difference(name, known)) for name in shared)
+            awaited, known, storages = self._signals_awaited(), self._known(), self._own.storages()
+            lost = set() if awaited else self._lost(shared, known)
+            differs = awaited and any(name not in storages or any(self._difference(name, known)) for name in shared)
+        if lost:
+            with self._changing():
+                self._forget(self._lost(shared, self._known()))
         if differs:
             with self._changing():
                 for name in shared:
                     self._see(name, arrives=name in self._own.storages())
             self._hand_over([execution.number for execution in self._arrive() if execution.ended is None])
+
+    def _lost(self, shared: list[str], known: Collection[str]) -> set[WorldObject]:
+        """What is gone from the shared storages, of what is `known` to have been there."""
+        asked: defaultdict[str, set[str]] = defaultdict(set)
+        for obj in map(self._named, known):
+            asked[obj.backend].add(obj.key)
+        return {self._object(name, key) for name in shared for key in self._backend(name).lost(asked[name])}
 
     def _see(self, name: str, *, arrives: bool) -> None:
         """Note what is in a shared storage now. An object is created, for the world, when it is seen for the first time; without
@@ -1048,6 +1085,7 @@ class World:
         """Each object in a shared storage that is not noticed according to what is `known`, with its container, and the ids that are known of
         what is not there any more."""
         storage, gone = self._backend(name), {id for id in known if id.startswith(name + "/")}
+        gone |= {self._object(name, key).id for key in storage.lost(())}
         new: dict[WorldObject, WorldObject | None] = {}
         ahead = [storage.top]
         while ahead:
@@ -1203,9 +1241,16 @@ class World:
         return self._backend(obj.backend).waits(obj.key) or []
 
     def content(self, obj: WorldObject) -> dict[str, Any]:
-        """The content of an object: named fields, those that its storage keeps."""
+        """The content of an object: named fields."""
         self._entry(obj)
         return self._backend(obj.backend).content(obj.key)
+
+    def beside_file(self, obj: WorldObject) -> tuple[int, dict[str, Any]] | None:
+        """For an object that is a file how many bytes it has, and its content without these, which are not read. None if it is no file."""
+        self._entry(obj)
+        backend = self._backend(obj.backend)
+        size = backend.file_size(obj.key) if backend.shared else None
+        return None if size is None else (size, backend.content(obj.key, data=False))
 
     def programs(self, obj: WorldObject, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
         """The names of the programs of an object, and nothing else of its content. With `parameters`, for each name what
@@ -1354,18 +1399,19 @@ class World:
         return self._ways[1], new
 
     def _leads_to_others(self, link: WorldObject) -> bool:
-        """Whether a link points, directly or through others, into a shared storage."""
+        """Whether a link is in a shared storage or points, directly or through others, into one."""
         passed: set[WorldObject] = set()
         while link not in passed:
+            if link.backend in self._outside and self._outside[link.backend].shared:
+                return True
             passed.add(link)
             pointed = self._backend(link.backend).link(link.key)
             if not isinstance(pointed, str):
                 return False
             link = self._named(pointed)
-            if link.backend in self._outside and self._outside[link.backend].shared:
-                return True
             try:
-                self._entry(link)
+                if link.backend not in self._outside or not self._outside[link.backend].shared:
+                    self._entry(link)
             except (WorldError, ValueError, OverflowError):
                 return False
         return False
@@ -1384,7 +1430,7 @@ class World:
     # One tree over the world's own storage and the backends.
 
     def _given(self) -> dict[WorldObject, str]:
-        """The objects whose components a backend gives, and the name of the backend."""
+        """The objects whose components a backend gives, and the name of the backend. Once the world has begun this changes only when one is removed."""
         if self._places is not None:
             return self._places
         settled = self._own.begun()  # asked first: another opening of the world may begin it now
@@ -1421,6 +1467,9 @@ class World:
     def _container_key(self, container: WorldObject) -> tuple[str, str]:
         """The name of the backend that stores the components of an object, and the key of their container there."""
         self._entry(container)
+        return self._components_key(container)
+
+    def _components_key(self, container: WorldObject) -> tuple[str, str]:
         given = self._given().get(container)
         return (container.backend, container.key) if given is None else (given, self._outside[given].top)
 
@@ -1537,7 +1586,7 @@ class InitialState:
     def create(self, container: WorldObject | None, name: str, content: Mapping[str, Any] | None = None, *,
                stored_in: str | None = None) -> WorldObject:
         """Create an object. One of the top level can be `stored_in` a backend of `top_level`, by its name, and with
-        it all that is ever created in the object."""
+        it all that is ever created in the object. Without that one with bytes as `data` is a file."""
         world = self._changing()
         if stored_in is not None and (container is not None or stored_in not in world._top_level):
             raise Refused(f"no storage of the top level is named {stored_in!r}")
@@ -1550,7 +1599,7 @@ class InitialState:
     def attach(self, obj: WorldObject, backend: str) -> None:
         """From now on the components of an object are those that a backend gives, one of `attached` by its name:
         what the backend contains outermost. What is created in the object is stored there. The object itself stays
-        where it is stored, and stays in the world."""
+        where it is stored. If it is removed, what the backend contains is removed with it."""
         world = self._changing()
         given = world._given()
         if backend not in world._outside or backend in world._top_level:

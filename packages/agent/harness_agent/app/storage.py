@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from harness_agent.world.backends import Native, WorldError, WorldStore, with_permissions
+from harness_agent.world.backends import Native, WorldError, WorldStore, native_name, with_permissions
 
 _LOG = logging.getLogger(__name__)
 
@@ -53,8 +53,8 @@ class ObjectStore(WorldStore):
 
     def function(self, found: Any) -> Any:
         """The function that a program is, or the program as it is written."""
-        if isinstance(found, dict) and set(found) == {"native"} and isinstance(found["native"], str):
-            return self._natives.get(found["native"], found)
+        if (name := native_name(found)) is not None:
+            return self._natives.get(name, found)
         return self._natives.get(found, found) if isinstance(found, str) else found
 
     # A change of the world. The lock keeps other threads from reading what is not decided yet.

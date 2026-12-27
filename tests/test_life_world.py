@@ -33,6 +33,7 @@ from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_connected import LifeConnected
 from harness_agent.world import CLOCK_EVENT, Event, NoSuchObject, Startup
 from said import words
+from test_world_objects import A_DIRECTORY, a_file
 from world_entries import StandIn, as_agent
 
 ADA = {"platform": "test", "account": "ada"}
@@ -212,7 +213,7 @@ class OpeningTests(LifeWorldCase):
             self.settled(life)
         before, asked, ticks = self.files(life), len(life.given_ask.asked), len(self.records(life, program="tick"))
         self.assertGreater(ticks, 0)
-        self.assertEqual(before, {"/a.txt": {"data": b"a"}, "/d": {}, "/d/b.txt": {"data": b"b"}})
+        self.assertEqual(before, {"/a.txt": a_file(b"a"), "/d": A_DIRECTORY, "/d/b.txt": a_file(b"b")})
         with life._world_lock:
             seen = life.world._own.seen()
         empty = self.root / "empty"
@@ -250,7 +251,7 @@ class OpeningTests(LifeWorldCase):
                     held.enter_context(one)
                 with self.assertRaises(OSError):
                     life.identity.set_setting("workspace_path", str(target))
-            self.assertEqual((list(target.iterdir()), self.files(life), life.identity.own()), ([], {"/a.txt": {"data": b"a"}}, {}))
+            self.assertEqual((list(target.iterdir()), self.files(life), life.identity.own()), ([], {"/a.txt": a_file(b"a")}, {}))
 
     def test_a_folder_with_something_in_it_is_no_work_directory(self):
         owners = self.root / "owners"
@@ -609,8 +610,10 @@ class RouteTests(LifeWorldCase):
         self.assertEqual((conversation["objects"], conversation["content"]["participant"]), (["1"], ADA))
         text = words(get(path="/App/chat/test:ada/1")["content"]["content"])
         self.assertTrue(text.startswith("long long") and text.endswith("... [5000 characters]") and len(text) < 2100, text[-40:])
-        self.assertEqual(get(path="/picture")["content"], {"data": "[3 bytes]"})
-        self.assertEqual(get(path="/photo")["content"], {"data": "[6000 bytes]"})
+        self.assertEqual(get(path="/picture")["content"], a_file("[3 bytes]"))
+        self.assertEqual(get(path="/photo")["content"], a_file("[6000 bytes]"))
+        with mock.patch("harness_agent.runtime.life_world.SHOWN_FILE", 5000):
+            self.assertEqual(get(path="/photo")["content"], a_file("... [6000 bytes]"))
         for wrong in ({"path": "/App/none"}, {"limit": "0"}, {"offset": "x"}):
             with self.subTest(wrong), self.assertRaises(Problem):
                 get(**wrong)

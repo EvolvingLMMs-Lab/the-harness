@@ -140,10 +140,9 @@ class Surroundings(Distances):
     def __init__(self, world: World, pointed: Mapping[WorldObject, Any] | None = None) -> None:
         super().__init__(world, pointed)
         self._moved: defaultdict[Location, list[tuple[float, WorldObject]]] = defaultdict(list)
-        for id, strength in world._own.moved():
-            obj = world._named(id)
+        for obj in world._moved():
             try:
-                location = world.location(obj)
+                location, strength = world.location(obj), world._strength(obj)
                 self._include(location)
             except WorldError:
                 continue  # it is not in the world: another object of the top level has its name
@@ -190,10 +189,12 @@ class _Place:
         return heapq.merge(*streams, key=itemgetter(0), reverse=True)
 
     def _of_others(self, name: str, key: str) -> Iterator[tuple[float, WorldObject]]:
-        """All that others may have put there has to be looked at, to know which of it is the strongest."""
+        """All that others may have put there has to be looked at, to know which of it is the strongest. What has moved elsewhere, or back, is among
+        those that have."""
         world = self._around._world
         try:
-            found = [world._object(name, inside) for _, inside in world._backend(name).components(key)]
+            moved = set(world._backend(name).moved())
+            found = [world._object(name, inside) for _, inside in world._backend(name).components(key) if inside not in moved]
         except (OSError, WorldError):
             return  # it cannot be looked at now
         yield from sorted(zip(world._strengths_of_others(found, self._location), found), key=itemgetter(0), reverse=True)

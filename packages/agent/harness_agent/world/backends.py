@@ -8,6 +8,7 @@ of the top level or the components of one object, as the world says.
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import errno
 import hashlib
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from harness_agent.world import blocks
+from harness_agent.world.kept import TABLES, KeptFields, Step, joined, steps
 
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
@@ -119,6 +121,11 @@ def earlier_permissions(written: Any) -> Any:
     return {program: {ANY: True} | who if isinstance(who, dict) else who for program, who in written.items()} | default_permissions()
 
 
+def native_name(program: Any) -> str | None:
+    """The name by which a program in a content is a function that comes with the storage; None if it is another program."""
+    return program["native"] if isinstance(program, dict) and set(program) == {"native"} and isinstance(program["native"], str) else None
+
+
 class Backend(Protocol):
     """Storage of a tree of objects.
 
@@ -132,13 +139,17 @@ class Backend(Protocol):
     `savepoint`; these are inside one another, and each is ended by `rollback_to` or by `release`, the last one first.
 
     `shared` says whether others than the world create and remove objects in this storage too. Then the world looks at what is
-    there whenever it has to know, and an object there has no current location but its container and is no link.
+    there whenever it has to know. Such a storage is given where to keep what it has no place for (`keep_in`), as the others have a place for
+    whatever a content holds. The rules are the same for the objects of both.
 
     The strength of a signal is no part of a content, and no storage is given one: the world keeps them itself.
     """
 
     top: str
     shared: bool
+
+    def keep_in(self, kept: KeptFields) -> None:
+        """What this storage has no place for is kept there, from before anything else is asked of it. Only of a storage that is `shared`."""
 
     def entry(self, key: str) -> tuple[str, str] | None:
         """The key of the container of an object and the object's name in it; None if the object is gone.
@@ -157,12 +168,31 @@ class Backend(Protocol):
         """The name and the key of each object in a container and when it appeared there, in seconds since the epoch, None if this storage does not
         know. It stays the same as long as the object is there. Only asked of a storage that is `shared`."""
 
-    def content(self, key: str) -> dict[str, Any]:
-        """The content of an object: named fields. A reader ignores the fields it does not know."""
+    def moved(self) -> Iterator[str]:
+        """The key of each object whose content says where it is. Only asked of a storage that is `shared`: of the others the world notes it."""
+
+    def note(self, key: str) -> None:
+        """This object is there, and something points to it, so it is to be among those that are `lost` once it is not. Only asked of a storage that is `shared`,
+        in a change."""
+
+    def lost(self, keys: Iterable[str]) -> set[str]:
+        """The keys, of these and of the objects of which something is kept or noted, of those that are not there any more and were not forgotten. Only asked
+        of a storage that is `shared`."""
+
+    def forget(self, keys: Collection[str]) -> None:
+        """The world knows from now on that these objects are gone. Nothing of them is kept any more, and what is found at the place of one is
+        another object, with another key. Only asked of a storage that is `shared`, in a change."""
+
+    def file_size(self, key: str) -> int | None:
+        """How many bytes the file has that an object is; None if it is none. Only asked of a storage that is `shared`."""
+
+    def content(self, key: str, *, data: bool = True) -> dict[str, Any]:
+        """The content of an object: named fields. A reader ignores the fields it does not know. Without `data`, which is only asked of a storage that is
+        `shared`, the bytes of a file are not read and left out."""
 
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
         """Create an object in a container and return its key. If the content gives no permissions, the default ones are written into
-        it, where it has a place for them (`with_permissions`). Raises `Refused`, changing nothing, when the
+        it (`with_permissions`). Raises `Refused`, changing nothing, when the
         name is taken, the container is gone, or this storage cannot hold the name or the content."""
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
@@ -180,8 +210,8 @@ class Backend(Protocol):
         take different things: then the content does."""
 
     def permissions(self, key: str) -> Any:
-        """Who may call the programs of an object (`programs.allows`): what its content says. Of an object whose content has no place for that,
-        and of one from before it was written into each, this storage gives the default. None: nobody may call any."""
+        """Who may call the programs of an object (`programs.allows`): what its content says. Of an object from before it was written into
+        each, this storage gives the default. None: nobody may call any."""
 
     def location(self, key: str) -> str | None:
         """What the content says about the object's current location: `World.TOP_LEVEL` or an id; None if nothing."""
@@ -253,6 +283,8 @@ class WorldStore:
     A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
     that is rolled back: hence a rollback journal, not a write-ahead log.
 
+    Bytes in a content are written as `{PLACE: {"bytes": base64}}`.
+
     A text in a content that is longer than `APART` is kept by itself, in `apart`, with the object it is of, and in the content its digest is in its
     place. Whoever reads the content or writes it finds no difference. A change that leaves such a text in the content does not write it again, and one
     that leaves it out removes it.
@@ -262,16 +294,16 @@ class WorldStore:
 
     The strength of every signal is here, whichever storage the object is in: a change of the world determines it or
     does not in one place, and so does the upgrade of a world from before there were signals. It is inserted once, and nothing
-    here changes it.
+    here changes it. What the storages that are `shared` have no place for is here, too (`kept`).
     """
 
     top = "0"
     shared = False
-    FORMAT = 11
-    UPGRADED = (7, 8, 9, 10)  # the formats that `add_signals`, `add_times`, `add_permissions` and `add_apart` make the present one of
+    FORMAT = 12
+    UPGRADED = (7, 8, 9, 10, 11)  # the formats that `add_signals`, `add_times`, `add_permissions`, `add_apart` and `add_kept` make the present one of
     PAGE = 256
     APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
-    PLACE = "$apart"  # the field that is in place of a text, with its digest
+    PLACE = "$apart"  # the field that is in place of a text, with its digest, or of bytes, with these as text
     FEW = 32  # the signals that are read at once
 
     def __init__(self, file: Path | str) -> None:
@@ -347,6 +379,8 @@ class WorldStore:
         self.note_storage("")
         self.add_permissions()
         self.add_apart()
+        self.add_kept()
+        self.set_format()
 
     # Signals. Every object that a change of the world created in a storage that is not shared has a row in `signals`. In `seen`
     # are the objects of shared storages whose strength was computed. Those that are `noticed` the world knows to be there: the ones it created,
@@ -399,6 +433,14 @@ class WorldStore:
     def add_apart(self) -> None:
         """Add to a file of format 10 the place for long texts. An earlier version would take a digest for what the content is, and does not open the file."""
         self._add_place_apart()
+
+    def add_kept(self) -> None:
+        """Add to a file of format 11 the place for what files have no place for. Nothing is written of the files that are there. An earlier version would
+        take each of them for one without permissions and programs of its own."""
+        for table in TABLES:
+            self._db.execute(table)
+
+    def set_format(self) -> None:
         self._db.execute(f"PRAGMA user_version={self.FORMAT}")
 
     def _add_place_apart(self) -> None:
@@ -489,11 +531,10 @@ class WorldStore:
         row = self._row("SELECT within FROM signals WHERE object = ?", json.dumps(object))
         return None if row is None else row[0]
 
-    def moved(self) -> list[tuple[str, float]]:
-        """The id and the strength of each object with a current location other than its container."""
+    def moved(self) -> list[str]:
+        """The id of each object with a current location other than its container, but for those of storages that are `shared`."""
         with self._lock:
-            rows = self._db.execute("SELECT object, strength FROM signals WHERE moved = 1 ORDER BY number").fetchall()
-        return [(json.loads(id), strength) for id, strength in rows]
+            return [json.loads(id) for id, in self._db.execute("SELECT object FROM signals WHERE moved = 1 ORDER BY number")]
 
     def strongest_in(self, container: str) -> Iterator[tuple[str, float]]:
         """The same of what a container contains and that is there, the strongest first, read as it is asked for."""
@@ -663,6 +704,9 @@ class WorldStore:
     def attach(self, id: str, backend: str) -> None:
         self._db.execute("INSERT INTO attached VALUES (?, ?)", (json.dumps(id), json.dumps(backend)))
 
+    def detach(self, id: str) -> None:
+        self._db.execute("DELETE FROM attached WHERE object = ?", (json.dumps(id),))
+
     def executions(self, after: int, before: int | None, limit: int, latest_first: bool, *, object: str = NOT_GIVEN,
                    program: str = NOT_GIVEN, caller: str | None = NOT_GIVEN, since: float = NOT_GIVEN,
                    failed: bool = NOT_GIVEN) -> list[tuple[int, str]]:
@@ -783,22 +827,26 @@ class WorldStore:
             return self._whole(int(key), kept) if apart else kept
 
     def _whole(self, key: int, value: Any) -> Any:
-        """A value of a content with the texts that are kept apart."""
+        """A value of a content with its bytes and with the texts that are kept apart."""
         if isinstance(value, list):
             return [self._whole(key, item) for item in value]
         if not isinstance(value, dict):
             return value
         if set(value) == {self.PLACE}:
+            if isinstance(value[self.PLACE], dict):
+                return base64.b64decode(self._whole(key, value[self.PLACE]["bytes"]))
             name = key, value[self.PLACE]
             if name not in self._texts:
                 self._texts[name] = json.loads(self._row("SELECT value FROM apart WHERE object = ? AND digest = ?", *name)[0])
             return self._texts[name]
         return {name.replace("$$", "$", 1) if name.lstrip("$") == "apart" else name: self._whole(key, item) for name, item in value.items()}
 
-    def _parted(self, value: Any, apart: dict[str, str]) -> Any:
-        """A value of a content as it is stored. The long texts of it are added to `apart`, by their digests."""
+    def _parted(self, value: Any, apart: dict[str, str] | None) -> Any:
+        """A value of a content as it is stored. The long texts of it are added to `apart`, by their digests; without that they stay in it."""
+        if isinstance(value, bytes):
+            return {self.PLACE: {"bytes": self._parted(base64.b64encode(value).decode("ascii"), apart)}}
         if isinstance(value, str):
-            if len(value) <= self.APART:
+            if apart is None or len(value) <= self.APART:
                 return value
             digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
             apart[digest] = value
@@ -818,13 +866,23 @@ class WorldStore:
         except RecursionError as err:
             raise Refused(f"the content is not JSON: {err}") from None
 
+    def whole_text(self, content: Mapping[str, Any]) -> str:
+        """A content as one text, with nothing kept apart."""
+        try:
+            return self._text(self._parted(dict(content), None))
+        except RecursionError as err:
+            raise Refused(f"the content is not JSON: {err}") from None
+
+    def of_whole_text(self, text: str) -> dict[str, Any]:
+        return self._whole(0, json.loads(text))
+
     def _keep_apart(self, key: int, kept: Any, texts: Mapping[str, str]) -> dict[str, str]:
         """An object has this content as it is stored from now on, so the long texts whose digests are in it and no other. `texts` has those that it did not have
         before. Gives these, which are all that is written of them."""
         wanted: set[str] = set()
 
         def look(value: Any) -> None:
-            if isinstance(value, dict) and set(value) == {self.PLACE}:
+            if isinstance(value, dict) and set(value) == {self.PLACE} and isinstance(value[self.PLACE], str):
                 wanted.add(value[self.PLACE])
             elif isinstance(value, (dict, list)):
                 for item in value.values() if isinstance(value, dict) else value:
@@ -1001,7 +1059,9 @@ def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
     as_text = arguments.get("text", False)
     if not isinstance(as_text, bool):
         raise ValueError("text is true or false")
-    data = me.content()["data"]
+    data = me.content().get("data")
+    if not isinstance(data, bytes):
+        raise ValueError("there are no bytes in it")
     if not as_text:
         return data
     try:
@@ -1016,20 +1076,28 @@ def _write_file(me: Any, arguments: dict[str, Any]) -> None:
     given = _file_content(arguments)
     if not given:
         raise ValueError("what the file is to hold is given as `text` or as `data`")
-    me.change(given)
+    me.change(me.content() | given)
 
 
 @takes({"name": "the name of the new file or directory"},
        {"text": "what the new file is to hold, as text, which is written in UTF-8",
         "data": "the same as bytes",
         "object": "the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
-                  "or `object` it is a directory"})
+                  "or `object` it is a directory",
+        "content": "the other fields of its content by their names, such as `permissions`, `programs` or `link`; without `permissions` every object may call every program "
+                   "of it, and without `programs` it has those of every file or directory"})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     if unknown := arguments.keys() - _create_in_directory.parameters.keys():
         raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
     if "object" in arguments and {"text", "data"} & set(arguments):
         raise ValueError("what a file is to hold is given as `text`, as `data` or as `object`, not as several")
-    me.create(arguments["name"], held_by(me, arguments["object"]) if "object" in arguments else _file_content(arguments))
+    content = arguments.get("content", {})
+    if not isinstance(content, dict):
+        raise ValueError("the other fields of the content are given by their names")
+    held = held_by(me, arguments["object"]) if "object" in arguments else _file_content(arguments)
+    if held and "data" in content:
+        raise ValueError("what a file is to hold is given once, not in `content` as well")
+    me.create(arguments["name"], content | held)
 
 
 def held_by(me: Any, object: Any) -> dict[str, Any]:
@@ -1052,6 +1120,8 @@ def read_as_text(me: Any, _arguments: dict[str, Any]) -> None:
 def _file_content(arguments: dict[str, Any]) -> dict[str, Any]:
     """The content of a file from the bytes or the text that is given; no field if neither is."""
     if "text" not in arguments:
+        if not isinstance(arguments.get("data", b""), bytes):
+            raise ValueError("`data` is bytes; text is given as `text`")
         return {"data": arguments["data"]} if "data" in arguments else {}
     if "data" in arguments:
         raise ValueError("what a file is to hold is given as `text` or as `data`, not as both")
@@ -1097,10 +1167,10 @@ class _UndoLog:
     def kept(self, name: str) -> bytes:
         return (self.folder / name).read_bytes()
 
-    def note(self, did: str, key: str, held: str = "") -> None:
+    def note(self, did: str, place: str, held: str = "") -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         with open(self._log, "ab") as out:
-            out.write(json.dumps([did, key, held]).encode() + b"\n")
+            out.write(json.dumps([did, place, held]).encode() + b"\n")
             out.flush()
             os.fsync(out.fileno())
 
@@ -1124,20 +1194,25 @@ class WorkDirectory:
     """A directory on disk: each file and directory in it is an object, looked up when asked for. The directory
     itself is none.
 
-    The content of a file is `{"data": bytes}`, that of a directory is `{}`. A key is the path below
-    the directory. A link is not an object, wherever it points: followed, it would lead out of the
-    directory, or give one object two containers.
+    The content of an object here is named fields, as that of any. Of a file the bytes are one of them, `data`, and are on the disk; all other fields are
+    kept in the world's own file (`kept.KeptFields`), and so is what an object has that no file system holds: what a file contains, and the
+    `data` of a directory. A file of which nothing is kept has the default permissions and the programs of every file, as a file system gives each
+    file some permissions, and a directory those of every directory; so one that a command makes needs nothing written. When an object is created
+    with bytes as `data` it is a file, and else a directory. A file whose content is given no bytes is empty, and has the bytes again that others write into it.
 
-    A file has the programs `read()`, `write(data)` and `remove()`, a directory `create(name, data)`, which
-    makes a directory when there is no data, and `remove(name)`, without a name of the directory itself. `read(text=True)`
-    gives text and not bytes, and `text` in place of `data` is written in UTF-8. Files have no place for a current location other
-    than their container, for what a link of the world points to, for a startup, or for events to wait for. Nor have they one for who may call
-    them: the permissions of each are the default ones, as a file system gives each file some.
+    A program in a content is source, or `{"native": name}`: `file.` or `directory.` and the name of one of these. A file has `read()`, `write(data)`
+    and `remove()`, a directory `create(name, data)`, which makes a directory when there is no data, and `remove(name)`, without a name of the
+    directory itself. `read(text=True)` gives text and not bytes, and `text` in place of `data` is written in UTF-8.
 
-    An object here is its place: a file that takes the place of another between two looks of the world is the same object with another
-    content, as when an editor saves by putting a new file there. One that is moved to another place is another object there.
+    A symbolic link on the disk is not an object, wherever it points: followed, it would lead out of the directory, or give one object two containers.
+
+    A file that takes the place of another between two looks of the world is the same object with another content, as when an editor saves by putting a
+    new file there. If the world knows that the one before is gone, or creates the new one itself, that is another object: a key says which one it is of those that
+    were at its place (`kept`). A file that a command moves to another place is another object there.
 
     What a change removes waits in the directory `HELD` until the change is committed. `HELD` is no object.
+
+    A `place` below is the path of a file below the directory, which a key names as long as the object is there.
     """
 
     top = ""
@@ -1155,22 +1230,28 @@ class WorkDirectory:
             base = "\\\\?\\UNC\\" + base[2:] if base.startswith("\\\\") else "\\\\?\\" + base
         self._base = base
         self._undo: _UndoLog | None = None
+        self._natives = {f"{kind}.{name}": program for kind, programs in (("file", self.FILE_PROGRAMS), ("directory", self.DIRECTORY_PROGRAMS))
+                         for name, program in programs.items()}
+        self._numbered = 0  # the last number that an object was given in the change under way
 
-    def _file(self, key: str) -> str:
-        return os.path.join(self._base, *key.split("/")) if key else self._base
+    def keep_in(self, kept: KeptFields) -> None:
+        self._kept = kept
 
-    def _found(self, key: str) -> os.stat_result | None:
-        """The state of the file or directory behind a key. The real path must be the one the key spells:
+    def _file(self, place: str) -> str:
+        return os.path.join(self._base, *place.split("/")) if place else self._base
+
+    def _found(self, place: str) -> os.stat_result | None:
+        """The state of the file or directory at a place. The real path must be the one the place spells:
         a link on the way, or another spelling of a name (its case, a short name), makes them differ."""
-        file = self._file(key)
-        if key.partition("/")[0] == self.HELD:
+        file = self._file(place)
+        if place.partition("/")[0] == self.HELD:
             return None
         try:
             if os.path.realpath(file) != file:
-                steps = key.split("/")
-                for end in range(1, len(steps) + 1):
-                    if _is_link(os.lstat(self._file("/".join(steps[:end])))):
-                        raise Refused(f"{'/'.join(steps[:end])!r} is a link; a link is not followed")
+                names = place.split("/")
+                for end in range(1, len(names) + 1):
+                    if _is_link(os.lstat(self._file("/".join(names[:end])))):
+                        raise Refused(f"{'/'.join(names[:end])!r} is a link; a link is not followed")
                 return None
             found = os.lstat(file)
         except OSError as err:
@@ -1179,42 +1260,69 @@ class WorkDirectory:
             raise
         return found if stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode) else None
 
-    def _is_directory(self, key: str) -> bool:
-        found = self._found(key)
+    def _is_directory(self, place: str) -> bool:
+        found = self._found(place)
         return found is not None and stat.S_ISDIR(found.st_mode)
 
-    @staticmethod
-    def _join(key: str, name: str) -> str:
-        return f"{key}/{name}" if key else name
+    def _place(self, key: str) -> str | None:
+        """Where the file with this key is, if it is there. None if the world knows it to be gone, and for what is no file."""
+        way = steps(key) if key else []
+        if key and not way or any(not self._can_name(step.name) or self._kept.number(step.container, step.name) != step.number for step in way):
+            return None
+        return "/".join(step.name for step in way)
+
+    def _state(self, key: str) -> tuple[str, os.stat_result] | None:
+        """The place of a file or directory and its state; None if no such object is there."""
+        place = self._place(key)
+        found = None if place is None else self._found(place)
+        return None if found is None else (place, found)
+
+    def _directory(self, key: str) -> str | None:
+        """The place of a directory; None if the object is none."""
+        found = self._state(key)
+        return found[0] if found is not None and stat.S_ISDIR(found[1].st_mode) else None
 
     @staticmethod
     def _can_name(name: str) -> bool:
+        """Whether a file can have this name here. Not every text can be encoded as the file system has its names: a lone surrogate cannot on Linux."""
+        try:
+            os.fsencode(name)
+        except UnicodeError:
+            return False
         return "\0" not in name and not (os.name == "nt" and ("\\" in name or ":" in name))
 
     def entry(self, key: str) -> tuple[str, str] | None:
-        if self._found(key) is None:
+        if not (way := steps(key)):
             return None
-        container, _, name = key.rpartition("/")
-        return container, name
+        container, name, _, _ = way[-1]
+        if self._kept.is_inside(key):
+            there = (container == self.top or self.entry(container) is not None) and self.component(container, name) == key
+        else:
+            there = self._state(key) is not None
+        return (container, name) if there else None
 
     def component(self, key: str, name: str) -> str | None:
-        if not self._can_name(name) or not self._is_directory(key):
-            return None
-        if sys.platform == "darwin" and name not in os.listdir(self._file(key)):
-            return None  # the real path keeps the asked spelling there, so compare with the names themselves
-        found = self._join(key, name)
-        return found if self._found(found) is not None else None
+        if self._can_name(name) and (place := self._directory(key)) is not None:
+            # The real path keeps the asked spelling on a Mac, so there it is compared with the names themselves.
+            if (sys.platform != "darwin" or name in os.listdir(self._file(place))) and self._found(joined(place, name)) is not None:
+                return joined(key, name, self._kept.number(key, name))
+        return self._kept.component(key, name)
 
     def components(self, key: str) -> Iterator[tuple[str, str]]:
-        if self._is_directory(key):
-            yield from ((entry.name, self._join(key, entry.name)) for entry, _ in self._entries(key))
+        files = set()
+        if (place := self._directory(key)) is not None:
+            numbers = self._kept.numbers_in(key)
+            for entry, _ in self._entries(place):
+                files.add(entry.name)
+                yield entry.name, joined(key, entry.name, numbers.get(entry.name))
+        yield from ((name, found) for name, found in self._kept.components(key) if name not in files)
 
-    def _entries(self, key: str) -> Iterator[tuple[os.DirEntry, os.stat_result]]:
+    def _entries(self, place: str) -> Iterator[tuple[os.DirEntry, os.stat_result]]:
         """Each file and directory in a directory, in the order of their names, with its state."""
-        with os.scandir(self._file(key)) as listing:
+        with os.scandir(self._file(place)) as listing:
             entries = sorted(listing, key=lambda entry: entry.name)
         for entry in entries:
-            if not key and entry.name == self.HELD:
+            if not place and entry.name == self.HELD:
                 continue
             try:
                 found = entry.stat(follow_symlinks=False)
@@ -1224,53 +1332,138 @@ class WorkDirectory:
                 yield entry, found
 
     def containers(self, key: str) -> Iterator[str]:
-        if self._is_directory(key):
-            yield from (self._join(key, entry.name) for entry, found in self._entries(key) if stat.S_ISDIR(found.st_mode))
+        holding = self._kept.containers()
+        if (place := self._directory(key)) is not None:
+            numbers = self._kept.numbers_in(key)
+            for entry, found in self._entries(place):
+                inside = joined(key, entry.name, numbers.get(entry.name))
+                if stat.S_ISDIR(found.st_mode) or inside in holding:
+                    yield inside
+        yield from (found for _, found in self._kept.components(key) if found in holding)
 
     def appeared(self, key: str) -> Iterator[tuple[str, str, float | None]]:
-        if self._is_directory(key):
-            yield from ((entry.name, self._join(key, entry.name), _appeared_at(entry.path, found)) for entry, found in self._entries(key))
+        if (place := self._directory(key)) is not None:
+            numbers = self._kept.numbers_in(key)
+            yield from ((entry.name, joined(key, entry.name, numbers.get(entry.name)), _appeared_at(entry.path, found)) for entry, found in self._entries(place))
+        yield from ((name, found, None) for name, found in self._kept.components(key))
 
-    def content(self, key: str) -> dict[str, Any]:
-        found = self._found(key)
+    def _defaults(self, directory: bool) -> dict[str, Any]:
+        """The fields of a file or directory of which nothing is kept, but for the bytes."""
+        kind, programs = ("directory", self.DIRECTORY_PROGRAMS) if directory else ("file", self.FILE_PROGRAMS)
+        return {"permissions": default_permissions(), "programs": {name: {"native": f"{kind}.{name}"} for name in programs}}
+
+    def content(self, key: str, *, data: bool = True) -> dict[str, Any]:
+        kept = self._kept.get(key)
+        if kept is not None and kept.inside:
+            return kept.content
+        found = self._state(key)
         if found is None:
             raise NoSuchObject("the object is gone")
-        return {} if stat.S_ISDIR(found.st_mode) else {"data": Path(self._file(key)).read_bytes()}
+        place, state = found
+        directory = stat.S_ISDIR(state.st_mode)
+        fields = self._defaults(directory) if kept is None else kept.content
+        if directory or kept is not None and kept.bare and state.st_size == 0:
+            return fields
+        fields.pop("data", None)
+        return {"data": Path(self._file(place)).read_bytes()} | fields if data else fields
+
+    def file_size(self, key: str) -> int | None:
+        kept, found = self._kept.get(key), self._state(key)
+        if found is None or not stat.S_ISREG(found[1].st_mode) or kept is not None and kept.bare and found[1].st_size == 0:
+            return None
+        return found[1].st_size
 
     def programs(self, key: str) -> Mapping[str, Any]:
-        return self.DIRECTORY_PROGRAMS if self._is_directory(key) else self.FILE_PROGRAMS
+        found = self._fields(key).get("programs")
+        return {name: self._natives.get(native_name(program), program) for name, program in found.items()} if isinstance(found, dict) else {}
 
     def parameters(self, key: str) -> Mapping[str, Any]:
-        return {}
+        found = self._fields(key).get("parameters")
+        return found if isinstance(found, dict) else {}
 
     def permissions(self, key: str) -> Any:
-        return default_permissions()
+        return self._fields(key).get("permissions")
+
+    def _fields(self, key: str) -> dict[str, Any]:
+        return self.content(key, data=False)
+
+    def _field(self, key: str, name: str) -> Any:
+        """A field that a file has only if it is kept, without looking at the file."""
+        kept = self._kept.get(key)
+        return None if kept is None else kept.content.get(name)
 
     def location(self, key: str) -> str | None:
-        return None
+        return self._field(key, "location")
 
     def link(self, key: str) -> Any:
-        return None
+        return self._field(key, "link")
+
+    def waits(self, key: str) -> list[dict[str, Any]] | None:
+        return self._field(key, "waits")
 
     def links(self) -> Iterator[str]:
-        return iter(())
+        return self._kept.having("link")
+
+    def waiting(self) -> Iterator[str]:
+        return self._kept.having("waits")
+
+    def moved(self) -> Iterator[str]:
+        return self._kept.having("moved")
+
+    def startups(self) -> Iterator[tuple[str, str]]:
+        return ((key, self._field(key, "startup")) for key in self._kept.having("startup"))
 
     def links_in(self, key: str) -> Iterator[tuple[str, str]]:
-        return iter(())
+        return ((name, found) for name, found in self._kept.links_in(key) if self._is_there(found))
 
-    linked = links_in
+    def linked(self, key: str) -> Iterator[tuple[str, Any]]:
+        for link in self.links():
+            way = steps(link)
+            if len(way) > 1 and way[-2].container == key and self._is_there(link):
+                yield way[-2].name, self.link(link)
 
-    def waits(self, key: str) -> None:
-        return None
+    def _is_there(self, key: str) -> bool:
+        """Whether an object is there. One that cannot be looked at is taken to be."""
+        try:
+            return self.entry(key) is not None
+        except Refused:
+            return False
+        except OSError:
+            return True
 
-    waiting = startups = links
+    def note(self, key: str) -> None:
+        self._kept.note(key)
 
-    @staticmethod
-    def _data(content: Mapping[str, Any]) -> bytes | None:
-        data = content.get("data")
-        if content and (set(content) != {"data"} or not isinstance(data, bytes)):
-            raise Refused("a file holds {'data': bytes}, a directory holds nothing")
-        return data
+    def lost(self, keys: Iterable[str]) -> set[str]:
+        kept = {*self._kept.keys(), *self._kept.noted()}
+        return {key for key in kept if not self._is_there(key)} | {key for key in keys if self._place(key) is not None and not self._is_there(key)}
+
+    def forget(self, keys: Collection[str]) -> None:
+        keys = set(keys)
+        for key in keys:
+            way = steps(key)
+            if any(step.container in keys for step in way):
+                continue  # it is forgotten with that
+            if self._is_there(key):
+                continue  # only hidden, by an object of the top level with its name
+            self._kept.forget(key)
+            for step in way:
+                if self._kept.number(step.container, step.name) != step.number:
+                    break
+                if not self._is_there(step.key):
+                    self._kept.forget(step.key)
+                    self._number(step.container, step.name)
+                    break
+
+    def _new_number(self) -> int:
+        self._numbered = self._kept.new_number()
+        return self._numbered
+
+    def _number(self, container: str, name: str) -> int:
+        """What is found at a place from now on is another object than what was there."""
+        number = self._new_number()
+        self._kept.set_number(container, name, number)
+        return number
 
     def _changing(self) -> _UndoLog:
         if self._undo is None:
@@ -1278,23 +1471,31 @@ class WorkDirectory:
         return self._undo
 
     def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
-        data = self._data(content)
-        if not self._is_directory(key):
-            raise Refused("only a directory contains objects here")
+        content = with_permissions(content)
+        container = self._directory(key)
+        if container is None:
+            return self._create_inside(key, name, content)
+        data = content.get("data")
+        if not isinstance(data, bytes):
+            data = None
+        fields = content if data is None else {field: value for field, value in content.items() if field != "data"}
+        if fields.get("programs") is None:
+            fields["programs"] = self._defaults(data is None)["programs"]
+        self._kept.text(fields)  # it can be kept
         if not key and name.lower() == self.HELD:
             raise Refused(f"the name {name!r} is kept for what a change removes")
-        if not self._can_name(name) or os.name == "nt" and not self._opens_plainly(key, name):
+        if not self._can_name(name) or os.name == "nt" and not self._opens_plainly(container, name):
             raise Refused(f"the name {name!r} cannot name a file here")
-        made = self._join(key, name)
-        if os.path.lexists(self._file(made)):
+        place = joined(container, name)
+        if os.path.lexists(self._file(place)) or self._kept.component(key, name) is not None:
             raise Refused(f"the name {name!r} is taken")
         undo = self._changing()
-        undo.note("created", made)
+        undo.note("created", place)
         try:
             if data is None:
-                os.mkdir(self._file(made))
+                os.mkdir(self._file(place))
             else:
-                self._write_new(self._file(made), data)
+                self._write_new(self._file(place), data)
         except FileExistsError:
             undo.forget_last()
             raise Refused(f"the name {name!r} is taken") from None
@@ -1303,11 +1504,35 @@ class WorkDirectory:
             if isinstance(err, UnicodeError) or err.errno in _NOT_THERE:
                 raise Refused(f"the name {name!r} cannot name a file here") from None
             raise
-        return made
+        self._kept.forget(joined(key, name, self._kept.number(key, name)))  # what was there before, if that is gone unnoticed
+        number = self._number(key, name)
+        made = Step(key, name, number, joined(key, name, number))
+        self._keep(made, fields, directory=data is None)
+        return made.key
 
-    def _opens_plainly(self, key: str, name: str) -> bool:
+    def _create_inside(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+        """Create an object in one that is no directory."""
+        if self.entry(key) is None:
+            raise Refused("the container is gone")
+        if not is_text(name):
+            raise Refused(f"the name {name!r} is not valid text")
+        if self.component(key, name) is not None:
+            raise Refused(f"the name {name!r} is taken")
+        number = self._new_number()
+        made = Step(key, name, number, joined(key, name, number))
+        self._kept.put(made, content, inside=True)
+        return made.key
+
+    def _keep(self, at: Step, fields: Mapping[str, Any], *, directory: bool, bare: bool = False) -> None:
+        """Keep the fields of a file or directory, unless they are those of any."""
+        if not bare and fields == self._defaults(directory):
+            self._kept.drop(at.key)
+        else:
+            self._kept.put(at, fields, bare=bare)
+
+    def _opens_plainly(self, place: str, name: str) -> bool:
         """Whether other Windows programs reach the name as it is: not a device, no dot or space at the end."""
-        file = os.path.join(self._plain, *key.split("/"), name) if key else os.path.join(self._plain, name)
+        file = os.path.join(self._plain, *place.split("/"), name) if place else os.path.join(self._plain, name)
         return os.path.abspath(file) == file
 
     @staticmethod
@@ -1322,21 +1547,34 @@ class WorkDirectory:
                 raise
 
     def change(self, key: str, content: Mapping[str, Any]) -> None:
-        data = self._data(content)
-        found = self._found(key)
+        self._changing()
+        if self._kept.is_inside(key):
+            self._kept.put(steps(key)[-1], content, inside=True)
+            return
+        found = self._state(key)
         if found is None:
             raise NoSuchObject("the object is gone")
-        if stat.S_ISDIR(found.st_mode) != (data is None):
-            raise Refused("a file holds {'data': bytes}, a directory holds nothing")
-        if data is None:
+        (place, state), at = found, steps(key)[-1]
+        if stat.S_ISDIR(state.st_mode):
+            self._keep(at, content, directory=True)
+            return
+        bare = not isinstance(content.get("data"), bytes)
+        fields = content if bare else {field: value for field, value in content.items() if field != "data"}
+        self._kept.text(fields)  # it can be kept
+        self._write(place, b"" if bare else content["data"])
+        self._keep(at, fields, directory=False, bare=bare)
+
+    def _write(self, place: str, data: bytes) -> None:
+        """Give a file other bytes. If they are the same nothing is written, and the time at which the file was changed stays."""
+        if Path(self._file(place)).read_bytes() == data:
             return
         undo = self._changing()
         try:
-            out = open(self._file(key), "r+b")
+            out = open(self._file(place), "r+b")
         except PermissionError as err:
-            raise Refused(f"{key!r} may not be changed: {err.strerror}") from None
+            raise Refused(f"{place!r} may not be changed: {err.strerror}") from None
         with out:  # the same file with other bytes: who may open it and what runs it stay as they are
-            undo.note("changed", key, undo.keep(out.read()))
+            undo.note("changed", place, undo.keep(out.read()))
             self._overwrite(out, data)
 
     @staticmethod
@@ -1347,21 +1585,25 @@ class WorkDirectory:
         out.flush()
 
     def remove(self, key: str) -> None:
-        if self._found(key) is None:
+        undo = self._changing()
+        if self._kept.is_inside(key):
+            self._kept.forget(key)
+            return
+        found = self._state(key)
+        if found is None:
             raise NoSuchObject("the object is gone")
-        held = os.path.join(self._base, self.HELD)
+        place, held, name = found[0], os.path.join(self._base, self.HELD), uuid.uuid4().hex
         os.makedirs(held, exist_ok=True)
         if os.path.realpath(held) != held:
             raise Refused(f"{self.HELD!r} is a link; a link is not followed")
-        undo, name = self._changing(), uuid.uuid4().hex
-        undo.note("removed", key, name)
+        undo.note("removed", place, name)
         # Taken out of the tree in one step: a file still in use refuses the whole removal, not half of it.
         try:
-            os.rename(self._file(key), os.path.join(held, name))
+            os.rename(self._file(place), os.path.join(held, name))
         except OSError as err:
             undo.forget_last()
             if isinstance(err, PermissionError):
-                raise Refused(f"{key!r} is in use or may not be removed: {err.strerror}") from None
+                raise Refused(f"{place!r} is in use or may not be removed: {err.strerror}") from None
             raise
 
     def begin(self, folder: Path, number: int) -> None:
@@ -1370,7 +1612,7 @@ class WorkDirectory:
             if int(left.name) >= number:
                 self._take_back(undo)
             self._discard(undo)
-        self._undo = _UndoLog(folder / str(number))
+        self._undo, self._numbered = _UndoLog(folder / str(number)), 0
 
     def reading(self) -> AbstractContextManager[None]:
         return nullcontext()
@@ -1380,6 +1622,7 @@ class WorkDirectory:
 
     def rollback_to(self, savepoint: int) -> None:
         self._take_back(self._changing(), savepoint)
+        self._kept.give_no_number_up_to(self._numbered)  # the world's own file is as it was at the savepoint
 
     def release(self, savepoint: int) -> None:
         pass
@@ -1400,11 +1643,11 @@ class WorkDirectory:
     def _take_back(self, undo: _UndoLog, but: int = 0) -> None:
         """Undo the noted steps `but` for so many of the first, the last one first. Each is forgotten once undone, so this can be cut short
         and done again. What another program changed in the meantime is left as it is."""
-        for did, key, name in reversed(undo.notes()[but:]):
-            file, held = self._file(key), os.path.join(self._base, self.HELD, name)
+        for did, place, name in reversed(undo.notes()[but:]):
+            file, held = self._file(place), os.path.join(self._base, self.HELD, name)
             try:
-                in_place = self._is_directory(key.rpartition("/")[0])
-                found = self._found(key) if in_place else None
+                in_place = self._is_directory(place.rpartition("/")[0])
+                found = self._found(place) if in_place else None
             except Refused:
                 in_place, found = False, None
             if did == "created" and found is not None:
@@ -1419,7 +1662,7 @@ class WorkDirectory:
                 if in_place and not os.path.lexists(file):
                     os.rename(held, file)
                 else:
-                    _LOG.warning("%r cannot be put back: its place was changed by another program", key)
+                    _LOG.warning("%r cannot be put back: its place was changed by another program", place)
                     self._delete(held)
             undo.forget_last()
 

@@ -405,7 +405,8 @@ class FileTests(ProgramCase):
         self.assertEqual((inner.cause.object, inner.object, inner.arguments), (a, note, {"data": b"new\r\n"}))
         self.assertEqual([(change.how, change.object) for change in inner.changed], [("changed", note)])
         self.assertEqual(execute(self.w, note, "read"), b"new\r\n")
-        self.refused(Refused, a, "force")
+        execute(self.w, a, "force")  # it is an object of the world's own storage all the same
+        self.assertEqual((self.w.content(a), execute(self.w, note, "read")), ({"data": b"x"}, b"new\r\n"))
         for wrong in ({}, {"data": "text"}, {"data": None}):
             self.refused(WorldError, note, "write", wrong)
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["notes.txt", "src"])

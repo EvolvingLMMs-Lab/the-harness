@@ -33,6 +33,7 @@ from harness_agent.runtime import world_outside
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.world import NoSuchObject
 from test_world_agent_wake import cause_in
+from test_world_objects import a_file
 from world_entries import asked
 
 TERMINAL = "/App/terminal"
@@ -141,7 +142,7 @@ class ConnectingTests(WorkspaceCase):
         self.executed(TERMINAL, python("open('made.txt','w').write('by a command')"))
         self.call(self.ada, "/d", "create", name="own.txt", text="by a program")
         self.assertEqual(self.names(self.ada), ["App", "Agent", "d", "made.txt"])
-        self.assertEqual([self.content(self.ada, path) for path in ("/made.txt", "/d/own.txt")], [{"data": b"by a command"}, {"data": b"by a program"}])
+        self.assertEqual([self.content(self.ada, path) for path in ("/made.txt", "/d/own.txt")], [a_file(b"by a command"), a_file(b"by a program")])
         for path in ("/App/made.txt", f"{TERMINAL}/made.txt", "/owners.md", f"{there}/owners.md", (folder / "owners.md").as_posix(),
                      "https://example.org/a", "/https://example.org/a", "/App/browser/https://example.org/a", "/App/chat/https://discord.com"):
             with self.subTest(path), self.assertRaises(NoSuchObject):
