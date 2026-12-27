@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections.abc import Mapping
 from typing import Any
 
 from harness_agent.world import blocks
@@ -275,6 +276,16 @@ def _checked_work(content: dict[str, Any]) -> dict[str, Any]:
     return content
 
 
+def same_work_content(own: Mapping[str, Any], content: Mapping[str, Any], *, checked: bool = False) -> bool:
+    """Whether `own` holds the same work fields (other than `reason` and `state`) as `content`."""
+    if not checked:
+        try:
+            content = _checked_work(dict(content))
+        except ValueError:
+            return False
+    return {name: own[name] for name in _OF_A_WORK if name in own and name != "reason"} == content
+
+
 def body_of(content: dict[str, Any]) -> str | bytes | None:
     """The body of a work with this content; None if the work is an object."""
     if "bytes" not in content:
@@ -326,7 +337,7 @@ def _change_work(me: Any, arguments: dict[str, Any]) -> None:
     """Have this state, and with a `content` that in place of the one it has. The same content is no change."""
     own, content = me.content(), arguments.get("content")
     if content is not None:
-        same = {name: own[name] for name in _OF_A_WORK if name in own and name != "reason"} == content
+        same = same_work_content(own, content, checked=True)
         if same and own["state"] == arguments["state"]:
             return
         own = {name: value for name, value in own.items() if name not in _OF_A_WORK} | content | ({} if same else {"changed": me.time()})

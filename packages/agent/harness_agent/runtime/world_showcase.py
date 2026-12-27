@@ -153,6 +153,7 @@ class ShowcasePlatform:
             self._catching_up.discard(life)
             connected = life in self._lives
         if not life.closing.is_set() and not life._world_stopped and life.world is not None:
+            # Call through `life.showcase.catch_up` while connected so tests can intercept catch-up cleanly.
             if connected:
                 life.showcase.catch_up()
             else:
@@ -176,6 +177,8 @@ class ShowcasePlatform:
             if thing["work"] not in known["paths"] and (on := shared.thing(thing["work"])) is not None:
                 self._enter(life, known, shared, WORK, thing["work"], on["account"])
             if (work := known["paths"].get(thing["work"])) is None:
+                return
+            if not own and mine.created_comment(work, account, id, known) is not None:
                 return
         if own:  # its world was begun anew
             try:

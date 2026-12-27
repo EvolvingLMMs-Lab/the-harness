@@ -15,7 +15,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, natives
 from harness_agent.app.exchange import event_key, remembering
-from harness_agent.app.showcase import COMMENT, REMOVE, WORK, _comment, _work
+from harness_agent.app.showcase import COMMENT, REMOVE, WORK, _comment, _work, same_work_content
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
 from test_agent_app import AppCase
 from test_agent_app_chat import comes_twice, gave
@@ -334,6 +334,12 @@ class ReplacingTests(ShowcaseCase):
             [{"kind": WORK, "object": None}],
         )
         self.assertEqual(self.names(SHOWCASE), [])
+
+    def test_same_work_content_normalizes_bytes_and_ignores_state_and_reason(self):
+        stored = {"title": "Dot", "kind": "image", "bytes": "AP8=", "tags": ["t"], "state": "not published", "reason": "closed", "comments": 2}
+        self.assertTrue(same_work_content(stored, {"title": "Dot", "kind": "image", "body": b"\x00\xff", "tags": ["t"]}))
+        self.assertFalse(same_work_content(stored, {"title": "Dot", "kind": "image", "body": b"\x00\xfe", "tags": ["t"]}))
+        self.assertFalse(same_work_content(stored, {"title": "", "kind": "image", "body": b"\x00\xff"}))
 
 
 class PermissionTests(ShowcaseCase):

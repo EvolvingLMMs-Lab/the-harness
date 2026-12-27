@@ -405,6 +405,46 @@ class MissedTests(SharedCase):
         ]
         self.assertEqual(len(work_receives), 1)
 
+        # 3) Symmetric comment catch-up: when an incoming comment also timed out waiting on `inbox` and
+        #    later entered `app.db`, catch-up heals `known["paths"][comment_id]` without firing a second
+        #    `showcase/comment` event, and `created_work` resolves only the matched work rather than scanning all works.
+        for idx in range(4):
+            self.publish(self.ada, f"Extra {idx}", f"extra-{idx}")
+        self.arrives(self.bo, 6)
+
+        in_busy3, gate3 = threading.Event(), threading.Event()
+        self.addCleanup(gate3.set)
+        with mock.patch.object(world_exchange, "ANSWER", 0.05):
+            self.bo.in_turn(lambda: (in_busy3.set(), gate3.wait(10)))
+            self.assertTrue(in_busy3.wait(5))
+            ada_comment = self.call(self.ada, SHOWCASE, "comment", work=second, text="once only")
+            self.assertTrue(until(lambda: self.content(self.ada, ada_comment)["state"] == "sent", 5.0))
+            self.assertTrue(until(no_delivery_threads, 3.0))
+            id_comment = self.ada.showcase.id_of(ada_comment)
+            self.assertNotIn(id_comment, self.bo.showcase._known["paths"])
+
+        resolved: list[str] = []
+        orig_resolve = self.bo.world.resolve
+        with mock.patch.object(self.bo.world, "resolve", side_effect=lambda path, *a, **k: (resolved.append(path), orig_resolve(path, *a, **k))[1]):
+            self.assertIsNone(self.bo.showcase.created_work("ada", "missing-work-id", self.bo.showcase._known))
+            self.assertEqual(resolved, [SHOWCASE])
+            resolved.clear()
+            self.assertEqual(self.bo.showcase.created_work("ada", id_second, self.bo.showcase._known), f"{SHOWCASE}/2")
+            self.assertEqual(resolved, [SHOWCASE, f"{SHOWCASE}/2"])
+
+        gate3.set()
+        latest_number = self.shared._shared.after(0)[-1][0]
+        self.assertTrue(until(lambda: self.bo.showcase._known["seen"] == latest_number and no_delivery_threads(), 10.0))
+        self.settled(self.bo)
+        self.assertEqual(self.bo.showcase._known["paths"].get(id_comment), f"{SHOWCASE}/2/1")
+        self.assertEqual(self.comments(self.bo, "2"), [("harness:ada", "once only")])
+        comment_receives = [
+            rec for rec in self.records(self.bo)
+            if rec.path == SHOWCASE and rec.program == "receive"
+            and (rec.result or {}).get("kind") == "comment" and (rec.result or {}).get("object") == f"{SHOWCASE}/2/1"
+        ]
+        self.assertEqual(len(comment_receives), 1)
+
 
 class BroughtOverTests(SharedCase):
     def old(self):
