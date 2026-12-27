@@ -136,14 +136,14 @@ class LifeShowcase:
             except NoSuchObject:
                 raise NotDone(f"there is no object {path!r}") from None
             step = path.rpartition("/")[2]
-            if found.backend != "workspace":
+            file = world.beside_file(found)
+            if file is None and found.backend == "workspace" and (self._life._world_workspace / world.path(found)[1:]).is_dir():
+                raise NotDone(f"{path!r} is a directory")
+            if file is None:
                 return {"name": f"{step}.json"} | rest | {"body": json.dumps(json.loads(outgoing_text(world.content(found))), ensure_ascii=False, indent=2)}
-            size = os.path.getsize(self._life._world_workspace / found.key)
-            data = None if size > LARGEST else world.content(found).get("data")
-        if size > LARGEST:
-            raise NotDone(f"{path!r} has {size} bytes, and a work has at most {LARGEST}")
-        if data is None:
-            raise NotDone(f"{path!r} is a directory")
+            if file[0] > LARGEST:
+                raise NotDone(f"{path!r} has {file[0]} bytes, and a work has at most {LARGEST}")
+            data = world.content(found)["data"]
         return {"name": step} | rest | {"body": body_from(data, rest.get("name") or step)}
 
     # Which works and comments of the shared showcase are here.

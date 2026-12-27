@@ -237,15 +237,17 @@ class WaitTests(EventCase):
         execute(self.w, a, "put", {"field": "waits", "value": [{"event": CLOCK_EVENT, "program": "note", "time": True}]})
         self.assertIs(type(self.w.content(a)["waits"][0]["time"]), int)
 
-    def test_a_file_waits_for_nothing(self):
+    def test_a_file_waits_like_any_object(self):
         class Waiting(WorkDirectory):
-            FILE_PROGRAMS = WorkDirectory.FILE_PROGRAMS | {"wait": lambda me, a: me.wait(EXTERNAL_EVENT, "read")}
+            FILE_PROGRAMS = WorkDirectory.FILE_PROGRAMS | {"wait": lambda me, a: me.wait(CLOCK_EVENT, "read", 3)}
 
         world = self.world("files", top_level={"work": Waiting(self.dir)})
-        with self.assertRaises(WorldError):
-            execute(world, world.resolve("/notes.txt"), "wait")
-        world.event_occurred(CLOCK_EVENT)
-        self.assertEqual(list(world.executions()), [])
+        note = world.resolve("/notes.txt")
+        execute(world, note, "wait")
+        self.assertEqual(world.earliest_awaited_time(), 3)
+        world.event_occurred(CLOCK_EVENT, 3)
+        world.event_occurred(CLOCK_EVENT, 4)
+        self.assertEqual([(one.object, one.program, one.cause) for one in world.executions()][1:], [(note, "read", Event(CLOCK_EVENT))])
 
     def test_waits_are_there_when_the_world_is_opened_again(self):
         a, b = self.begun(a=noting((EXTERNAL_EVENT, "note"), (CLOCK_EVENT, "note", 7)), b=noting((SIGNAL, "note")))
@@ -491,7 +493,7 @@ class NothingElseTests(EventCase):
         self.w.event_occurred(EXTERNAL_EVENT)
         self.w.earliest_awaited_time()
         self.w._own._db.set_trace_callback(None)
-        self.assertLess(len(asked), 30)
+        self.assertLess(len(asked), 60)  # some for each directory on the disk, and none for an object in the box
         plan = self.w._own._db.execute("EXPLAIN QUERY PLAN SELECT id FROM objects WHERE waits = 1 AND id > 0 ORDER BY id")
         self.assertIn("waiting", str(plan.fetchall()))
 

@@ -593,10 +593,8 @@ class _LifeWorldMixin:
             programs = world.programs(obj, parameters=True)
             view["programs"] = list(programs)
             view["parameters"] = shortened({name: takes for name, takes in programs.items() if takes is not None})
-            if obj.backend == "workspace":
-                size = os.path.getsize(self._world_workspace / obj.key)
-                if size > SHOWN_FILE:
-                    return view | {"content": {"data": f"... [{size} bytes]"}}
+            if (file := world.beside_file(obj)) is not None and file[0] > SHOWN_FILE:
+                return view | {"content": _shown(shortened({"data": f"... [{file[0]} bytes]"} | file[1]))}
             return view | {"content": _shown(shortened(world.content(obj)))}
 
 
