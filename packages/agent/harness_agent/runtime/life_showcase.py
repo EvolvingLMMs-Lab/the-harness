@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
-from harness_agent.app.showcase import (COMMENT, KEPT, MORE, NAME, NOT_PUBLISHED, PUBLISHED, PUBLISHING, READ_AT_MOST, REMOVING, WORK,
-                                        body_of)
+from harness_agent.app.exchange import created_for, event_key
+from harness_agent.app.showcase import (_OF_A_WORK, COMMENT, KEPT, MORE, NAME, NOT_PUBLISHED, PUBLISHED, PUBLISHING, READ_AT_MOST,
+                                        REMOVING, WORK, _checked_work, body_of)
 from harness_agent.memory.state import read, save
 from harness_agent.places.showcase import LARGEST, body_from, mime_of, work_of
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
@@ -193,6 +194,47 @@ class LifeShowcase:
             if known is self._known and self._life.world is not None and (path := self._life.world_happened(occurred)["object"]) is not None:
                 known["paths"][id] = path
                 self._save()
+
+    def created_work(self, account: str, id: str, known: dict[str, Any] | None = None) -> str | None:
+        """Where a work from `account` with `id` is in the world, when `arrived` did not note it yet."""
+        with self._life._world_lock:
+            world = self._life.world
+            if world is None or known is not None and known is not self._known:
+                return None
+            showcase = world.resolve(SHOWCASE)
+            own = world.content(showcase)
+            for _, name in reversed(own.get("events", ())):
+                try:
+                    work = world.resolve(path := f"{SHOWCASE}/{name}")
+                except NoSuchObject:
+                    continue
+                publisher = world.content(work).get("publisher") or {}
+                if publisher.get("account") == account and created_for(
+                    own, event_key(exchanged(NAME, WORK, participant=publisher, id=id))
+                ) == name:
+                    if known is not None and known["paths"].get(id) != path:
+                        known["paths"][id] = path
+                        self._save()
+                    return path
+            return None
+
+    def same_published_work(self, path: str, content: dict[str, Any]) -> bool:
+        """Whether the work at `path` is already `PUBLISHED` with this exact content."""
+        with self._life._world_lock:
+            world = self._life.world
+            if world is None:
+                return False
+            try:
+                own = world.content(world.resolve(path))
+            except (NoSuchObject, WorldError):
+                return False
+        try:
+            checked = _checked_work(dict(content))
+        except ValueError:
+            return False
+        return own.get("state") == PUBLISHED and {
+            name: own[name] for name in _OF_A_WORK if name in own and name != "reason"
+        } == checked
 
     @contextmanager
     def sending(self, path: str, id: str) -> Iterator[str]:

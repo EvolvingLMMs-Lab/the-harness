@@ -32,7 +32,7 @@ MISSED = 100  # works and comments at most that an agent gets of those that happ
 
 
 class _NotNow(Exception):
-    """The world of an agent takes nothing now. It is told again when something happens, and when it starts."""
+    """The world of an agent took nothing just now. If it goes on, the loop asks again once what is before it in the inbox is done."""
 
 
 class ShowcasePlatform:
@@ -42,6 +42,7 @@ class ShowcasePlatform:
     def __init__(self, shared: SharedShowcase, occur: Callable[..., Occurred | None]) -> None:
         self._shared, self._occur = shared, occur
         self._lives: weakref.WeakSet[Life] = weakref.WeakSet()
+        self._catching_up: weakref.WeakSet[Life] = weakref.WeakSet()
         self._lock = threading.Lock()
 
     def connect(self, life: Life) -> None:
@@ -79,12 +80,22 @@ class ShowcasePlatform:
 
     def send_comment(self, sender: Life, request: Request) -> tuple[str, dict[str, Any]]:
         mine, path = sender.showcase, request.value["object"]
-        work = mine.shared_id(path.rpartition("/")[0])
+        work = self._shared_work_id(sender, path.rpartition("/")[0])
         if work is None:
             raise NotDone("the work is not published")
         with mine.sending(path, request.id) as id, _refusing():
             self.comment(sender.identity.id, work, request.content["text"], id)
         return SENT, {}
+
+    def _shared_work_id(self, life: Life, work_path: str) -> str | None:
+        mine = life.showcase
+        if (work := mine.shared_id(work_path)) is not None:
+            return work
+        known = mine.known_of(self._shared.name())
+        for _, kind, id, account in self._shared.after(known["seen"]):
+            if kind == WORK and account != life.identity.id and mine.created_work(account, id, known) == work_path:
+                return id
+        return None
 
     def send_removal(self, sender: Life, request: Request) -> tuple[str, dict[str, Any]]:
         if (id := sender.showcase.id_of(request.value["object"])) is not None:  # else it was never published
@@ -110,6 +121,9 @@ class ShowcasePlatform:
         if life._world_stopped:  # it is told when the world goes on
             return
         with mine.delivering:
+            with self._lock:
+                if life in self._catching_up:  # an earlier event is still in the inbox; `_catch_up` runs after it
+                    return
             try:
                 known = mine.known_of(shared.name())
                 while happened := shared.after(known["seen"]):
@@ -120,18 +134,42 @@ class ShowcasePlatform:
                             raise _NotNow
                 mine.bring_comments()
             except _NotNow:
-                return
+                self._catch_up_later(life)
             except Exception:
                 _LOG.warning("%s does not have all of the showcase", life.identity.id, exc_info=True)
 
+    def _catch_up_later(self, life: Life) -> None:
+        """Have the loop ask again once what is before it in the inbox has occurred."""
+        if life.closing.is_set() or life._world_stopped or life.world is None:
+            return
+        with self._lock:
+            if life in self._catching_up:
+                return
+            self._catching_up.add(life)
+        life.in_turn(lambda: self._catch_up(life))
+
+    def _catch_up(self, life: Life) -> None:
+        with self._lock:
+            self._catching_up.discard(life)
+            connected = life in self._lives
+        if not life.closing.is_set() and not life._world_stopped and life.world is not None:
+            if connected:
+                life.showcase.catch_up()
+            else:
+                self._tell(life)
+
     def _enter(self, life: Life, known: dict[str, Any], shared: SharedShowcase, kind: str, id: str, account: str) -> None:
         mine, path, own = life.showcase, known["paths"].get(id), account == life.identity.id
+        if path is None and not own and kind in (WORK, REMOVE):
+            path = mine.created_work(account, id, known)
         if kind == REMOVE:
             if path is not None and not own:
                 self._occurs(life, known, account, REMOVE, object=path)
             mine.forget(id)
             return
         if path is not None and (own or kind == COMMENT) or (thing := shared.thing(id)) is None:
+            return
+        if kind == WORK and path is not None and mine.same_published_work(path, thing["content"]):
             return
         work = None
         if kind == COMMENT:
