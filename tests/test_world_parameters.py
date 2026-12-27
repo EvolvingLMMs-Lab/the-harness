@@ -66,9 +66,10 @@ class SayingTests(ProgramCase):
         self.begin()
         file, folder = self.w.resolve("/notes.txt"), self.w.resolve("/src")
         self.assertEqual({name: sorted(one) for name, one in self.w.programs(folder, parameters=True).items()},
-                         {"create": ["content", "data", "name", "object", "text"], "remove": ["name"]})
+                         {"create": ["content", "data", "name", "object", "text"], "remove": ["name"], "change_permissions": ["permissions"]})
         given = self.w.programs(file, parameters=True)
-        self.assertEqual({name: sorted(one) for name, one in given.items()}, {"read": ["text"], "write": ["data", "text"], "remove": [], "read_as_text": []})
+        self.assertEqual({name: sorted(one) for name, one in given.items()}, {"read": ["text"], "write": ["data", "text"], "remove": [], "read_as_text": [],
+                                                                                        "change_permissions": ["permissions"]})
         given["write"]["data"]["about"] = "spoiled"  # a copy
         self.assertNotEqual(self.w.programs(file, parameters=True), given)
 

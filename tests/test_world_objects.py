@@ -91,11 +91,11 @@ def of_every(kind, *names):
     return {"permissions": default_permissions(), "programs": {name: {"native": f"{kind}.{name}"} for name in names}}
 
 
-A_DIRECTORY = of_every("directory", "create", "remove")
+A_DIRECTORY = of_every("directory", "create", "remove", "change_permissions")
 
 
 def a_file(data):
-    return {"data": data} | of_every("file", "read", "write", "remove", "read_as_text")
+    return {"data": data} | of_every("file", "read", "write", "remove", "read_as_text", "change_permissions")
 
 
 class Records:
@@ -166,7 +166,7 @@ class Records:
     def links(self):
         return iter(())
 
-    def create(self, key, name, content):
+    def create(self, key, name, content, creator=None):
         raise Refused("read only")
 
     def change(self, key, content):

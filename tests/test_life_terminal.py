@@ -142,7 +142,8 @@ class ConnectingTests(WorkspaceCase):
         self.executed(TERMINAL, python("open('made.txt','w').write('by a command')"))
         self.call(self.ada, "/d", "create", name="own.txt", text="by a program")
         self.assertEqual(self.names(self.ada), ["App", "Agent", "d", "made.txt"])
-        self.assertEqual([self.content(self.ada, path) for path in ("/made.txt", "/d/own.txt")], [a_file(b"by a command"), a_file(b"by a program")])
+        self.assertEqual([self.content(self.ada, path) for path in ("/made.txt", "/d/own.txt")], [
+            a_file(b"by a command"), a_file(b"by a program") | {"permissions": {"*": {"*": True}, "change_permissions": {self.ada.world.resolve("/Agent").id: True}}}])
         for path in ("/App/made.txt", f"{TERMINAL}/made.txt", "/owners.md", f"{there}/owners.md", (folder / "owners.md").as_posix(),
                      "https://example.org/a", "/https://example.org/a", "/App/browser/https://example.org/a", "/App/chat/https://discord.com"):
             with self.subTest(path), self.assertRaises(NoSuchObject):

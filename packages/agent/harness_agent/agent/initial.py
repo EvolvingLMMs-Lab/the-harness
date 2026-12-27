@@ -264,7 +264,7 @@ def _gain(me: Any, program: str) -> None:
                   "an attachment of a message",
         "content": "named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
                    "defines `run(me, arguments)`, and `parameters` says what they take. `permissions` says who may call them, "
-                   '`{program: {id of an object, "." for the object itself, or "*" for all others: true or false}}`; without it every object may call all of them'})
+                   '`{program: {id of an object, "." for the object itself, or "*" for all others: true or false}}`; without it every object may call all of them, but only the Agent `change_permissions` of a file'})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create an object. Gives its path."""
     if unknown := set(arguments) - set(_create.parameters):

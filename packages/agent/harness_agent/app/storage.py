@@ -163,7 +163,7 @@ class ObjectStore(WorldStore):
         except OSError:
             pass  # not empty, or still in use: looked at again when the next change begins
 
-    def create(self, key: str, name: str, content: Mapping[str, Any]) -> str:
+    def create(self, key: str, name: str, content: Mapping[str, Any], creator: str | None = None) -> str:
         if self._last_earlier() is None:
             self._note_earlier()
             self._note("note earlier")

@@ -506,8 +506,8 @@ class Own:
     def _did(self, how: str, obj: WorldObject, path: str) -> None:
         self._execution.changed.append(Changed(how, obj, path))
 
-    def _create(self, container: WorldObject | None, name: str, content: Any, stored_in: str | None = None) -> str:
-        made = self._world._create(container, name, copied({} if content is None else content), stored_in)
+    def _create(self, container: WorldObject | None, name: str, content: Any, creator: WorldObject | None, stored_in: str | None = None) -> str:
+        made = self._world._create(container, name, copied({} if content is None else content), stored_in, creator)
         self._did("created", made, self._world.path(made))
         return made.id
 
@@ -544,13 +544,13 @@ class Own:
         """Create an object in this one and return its id. Without `permissions` in the content it is given those by which every object may call
         every program of it, `{"*": {"*": true}}`: by the name of a program, and of a program that is not named, whether each object may call it, by
         its id, the new object itself, by `"."`, and one that is not named. What they do not allow is refused, and only programs of the new object change them."""
-        return self._create(self._execution.object, name, content)
+        return self._create(self._execution.object, name, content, self._execution.object)
 
     @_operation
     def create_at_top_level(self, name: str, content: dict[str, Any] | None = None, *, directory: bool = False) -> str:
         """Create an object at the top level and return its id. With bytes in the field `data` of the content it is a file, and else with `directory`
-        a directory for files."""
-        return self._create(None, name, content, self._world._files() if directory else None)
+        a directory for files. Of these only this object may call `change_permissions`, unless the permissions that are given name that program."""
+        return self._create(None, name, content, self._execution.object, self._world._files() if directory else None)
 
     @_operation
     def remove(self, name: str | None = None) -> None:
@@ -815,6 +815,12 @@ class NativeOwn(Own):
         self._tree.unfinished[self._execution.number] = outgoing_text(value)
 
 
+    @_operation
+    def create_for_caller(self, name: str, content: dict[str, Any] | None = None) -> str:
+        """Like `create`, for the object whose program called this one: that one has created the new object, and not this one."""
+        return self._create(self._execution.object, name, content, self._execution.caller)
+
+
 class SendingOwn(NativeOwn):
     """What a program is given that comes with its storage and belongs to the object external events enter at, or
     to one contained there: it can also send out of the world."""
@@ -842,7 +848,7 @@ class ReadingOwn(SendingOwn):
 
     __slots__ = ()
 
-    change, create, create_at_top_level, remove = map(_refused, ("change", "create", "create_at_top_level", "remove"))
+    change, create, create_at_top_level, create_for_caller, remove = map(_refused, ("change", "create", "create_at_top_level", "create_for_caller", "remove"))
     wait, cancel_wait, move, go_on, send = map(_refused, ("wait", "cancel_wait", "move", "go_on", "send"))
 
 

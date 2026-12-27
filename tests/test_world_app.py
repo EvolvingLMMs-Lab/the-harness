@@ -70,7 +70,7 @@ class Shelf:
     def startups(self):
         return iter([(key, row[2]["startup"]) for key, row in self.rows.items() if "startup" in row[2]])
 
-    def create(self, key, name, content):
+    def create(self, key, name, content, creator=None):
         if self.component(key, name) is not None:
             raise Refused(f"the name {name!r} is taken")
         if any(isinstance(value, bytes) for value in content.values()):
