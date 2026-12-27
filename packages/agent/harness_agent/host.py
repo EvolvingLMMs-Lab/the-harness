@@ -8,6 +8,7 @@ these by name, harness/extensions.py, and imports nothing of this package):
 import hashlib
 import json
 import time
+from contextlib import contextmanager
 from functools import partial
 
 from harness.sdk import Problem
@@ -276,9 +277,20 @@ def _first_settings(body: dict) -> dict:
     return found
 
 
-def _apply_identity_settings(target: Identity, init_settings: dict) -> None:
+@contextmanager
+def _workspace_refusals():
+    """Why a folder cannot be the work directory, in a frontend's words."""
+    try:
+        yield
+    except state.WorkspaceError as error:
+        raise Problem(str(error), error.fix, code="workspace_refused") from None
+
+
+def _checked_identity_settings(target: Identity, init_settings: dict) -> list[tuple]:
+    """(section, key, value) of each setting that an identity can have; raises, before anything is changed, if it cannot have that value."""
     from harness.sdk import check_setting, settings_schema
 
+    found = []
     for full_key, raw_value in init_settings.items():
         if raw_value is None or raw_value == "":
             continue
@@ -288,8 +300,11 @@ def _apply_identity_settings(target: Identity, init_settings: dict) -> None:
         spec = (settings_schema.get(section_name) or {}).get(key)
         if spec is None or spec.scope != "identity":
             continue
-        checked = check_setting(section_name, key, raw_value)
-        target.set_setting(key, checked, section_name=section_name)
+        found.append((section_name, key, check_setting(section_name, key, raw_value)))
+        if (section_name, key) == ("agent", "workspace_path"):
+            with _workspace_refusals():
+                target.check_workspace(raw_value)
+    return found
 
 
 def _begin_life(server, ident_id: str) -> None:
@@ -315,7 +330,8 @@ def identity_change(server, body):
 
     def created(id, display):
         try:
-            return state.create(id, display=display, settings=_first_settings(body) or None, text=body.get("text"), **look)
+            with _workspace_refusals():
+                return state.create(id, display=display, settings=_first_settings(body) or None, text=body.get("text"), **look)
         except state.IdentityError:
             raise
         except (ValueError, TypeError, KeyError, OSError) as err:
@@ -349,6 +365,7 @@ def identity_change(server, body):
                 _detach_commons(server, current)
         else:
             target = Identity(current, create=False)
+            settings = _checked_identity_settings(target, _first_settings(body))
             if text:
                 if not _is_untouched_default(server, current):
                     raise Problem("this agent has begun already", "tell it in the conversation", code="begun")
@@ -357,7 +374,9 @@ def identity_change(server, body):
             if display:
                 target.rename(display)
             _look(target, clear=bool(body.get("clear_avatar")), **look)
-            _apply_identity_settings(target, _first_settings(body))
+            for section, key, value in settings:
+                with _workspace_refusals():
+                    target.set_setting(key, value, section)
         if display or new_id or text or look["avatar_preset"] or look["avatar_bytes"] is not None:
             state.save(target.directory / "named.json", {"at": time.time(), "source": "onboarding"})
         _change_quota(target, body)
@@ -808,7 +827,7 @@ def settings(server, body):
         identity = found.identity
         section, key = setting_name(body)
         try:
-            _set(found, section, key, body.get("value"), move=body.get("move") is True or _flag(body.get("move")))
+            _set(found, section, key, body.get("value"))
         except ValueError as error:
             spec = (settings_schema.get(section) or {}).get(key)
             raise Problem(str(error), "" if spec is None else
@@ -821,7 +840,7 @@ def settings(server, body):
     return {"identity": identity.id, "values": identity.effective(), "own": identity.own(), "schema": schema}
 
 
-def _set(found, section: str, key: str, value, *, move: bool) -> None:
+def _set(found, section: str, key: str, value) -> None:
     """Give the identity of a life a value of its own of a setting. A ValueError says why it cannot have it."""
     from harness.sdk import check_setting, data as harness_data, model_list
 
@@ -839,17 +858,16 @@ def _set(found, section: str, key: str, value, *, move: bool) -> None:
     elif (section, key) == ("agent", "model_options") and value is not None:
         if (checked := check_setting(section, key, value)) and (chosen := entry()) is not None:
             value = model_list.validate_model_options(chosen, checked)
-    if (section, key) == ("agent", "workspace_path") and move:
+    if (section, key) == ("agent", "workspace_path"):
         if found.executing():
             raise Problem("the agent is executing", "stop it, or wait until it is over, before moving the personal space folder", code="workspace_busy")
         try:
-            identity.move_workspace(value)
-        except (ValueError, OSError) as error:
-            raise Problem(str(error), "choose an empty or unused target folder", code="workspace_move_failed") from None
+            with _workspace_refusals():
+                identity.set_setting(key, value, section)
+        except OSError as error:
+            raise Problem(str(error), "close what uses the files of the work directory, or choose another folder", code="workspace_move_failed") from None
     else:
         identity.set_setting(key, value, section)
-        if (section, key) == ("agent", "workspace_path"):
-            identity.workspace_dir(create=True)
     if (section, key) == ("agent", "model") and (chosen := entry()) is not None:
         own = identity.own()
         if "agent.reasoning_effort" in own and (effort := identity.model_effort()) \

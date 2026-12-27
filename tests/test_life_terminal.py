@@ -25,10 +25,13 @@ from harness.core import ssh
 from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.agent import Reply, context as context_module
+from harness_agent.identity import take
+from harness_agent.memory import state
 from harness_agent.memory.state import Identity
 from harness_agent.places import places
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.world_exchange import USER
+from harness_agent.world import NoSuchObject
 from test_world_agent_wake import cause_in
 from world_entries import asked
 
@@ -130,6 +133,56 @@ class ConnectingTests(WorkspaceCase):
         for body in ({"action": "disconnect", "workspace": "/App/terminal/none"}, {"workspace": "/App/chat"}, {"action": "none"}):
             with self.assertRaises(Problem):
                 self.ask("workspaces", **body)
+
+    def test_what_is_in_the_work_directory_is_an_object_and_what_is_connected_is_not(self):
+        folder = self.folder(owners="mine")
+        there = self.connect(folder)["workspace"]
+        (self.ada.identity.workspace_dir() / "d").mkdir()
+        self.executed(TERMINAL, python("open('made.txt','w').write('by a command')"))
+        self.call(self.ada, "/d", "create", name="own.txt", text="by a program")
+        self.assertEqual(self.names(self.ada), ["App", "Agent", "d", "made.txt"])
+        self.assertEqual([self.content(self.ada, path) for path in ("/made.txt", "/d/own.txt")], [{"data": b"by a command"}, {"data": b"by a program"}])
+        for path in ("/App/made.txt", f"{TERMINAL}/made.txt", "/owners.md", f"{there}/owners.md", (folder / "owners.md").as_posix(),
+                     "https://example.org/a", "/https://example.org/a", "/App/browser/https://example.org/a", "/App/chat/https://discord.com"):
+            with self.subTest(path), self.assertRaises(NoSuchObject):
+                self.content(self.ada, path)
+
+    def test_a_connected_folder_is_no_work_directory(self):
+        cy = Identity("cy", create=True)
+        for number, far in enumerate((False, True)):
+            folder = self.folder(f"connected{number}")
+            (folder / "in").mkdir()
+            path = self.connect(folder, far)["workspace"]
+            for closed in (False, True):  # who connected it is alive here, or is not
+                if closed:
+                    self.service.close_life("ada")
+                for identity in (cy, self.bo.identity, self.ada.identity):
+                    for target in (folder, folder / "in", folder / "in" / "deeper"):
+                        with self.subTest(far=far, closed=closed, by=identity.id, target=target.name), self.assertRaisesRegex(ValueError, "connected.*'ada'"):
+                            identity.set_setting("workspace_path", str(target))
+                    self.assertNotIn("agent.workspace_path", identity.own())
+            self.ada = self.service.life("ada")
+            self.settled(self.ada)
+            self.ask("workspaces", action="disconnect", workspace=path)
+            (folder / "in").rmdir()
+            who = (cy, self.ada.identity)[number]
+            who.set_setting("workspace_path", str(folder))
+            with self.assertRaisesRegex(Problem, f"work directory of {who.id}"):
+                self.connect(folder, far)
+            who.set_setting("workspace_path", None)
+
+    def test_a_backup_restored_where_its_work_directory_is_connected(self):
+        cy, folder = Identity("cy", create=True), self.root / "work"
+        cy.set_setting("workspace_path", str(folder))
+        take.backup(cy, self.root / "cy.backup", "secret")
+        state.delete("cy")
+        (folder / "owner.txt").write_bytes(b"mine")
+        self.connect(folder)
+        with self.assertLogs("harness_agent.memory.state", "WARNING"):
+            take.restore(self.root / "cy.backup", "secret")
+        cy = self.service.life("cy")
+        self.assertEqual(cy.identity.workspace_dir(), cy.identity.directory / "workspace")
+        self.assertNotIn("owner.txt", self.names(cy))
 
     def test_while_the_world_is_stopped(self):
         folder = self.folder(AGENTS="One.")

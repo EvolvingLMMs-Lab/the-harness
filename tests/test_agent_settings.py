@@ -5,6 +5,7 @@ named by its path."""
 from datetime import date, timedelta
 import json
 import time
+from unittest import mock
 
 import helpers  # noqa: F401  (source paths)
 
@@ -149,6 +150,45 @@ class TakeTests(Base):
 class SettingTests(Base):
     def post(self, **body):
         return self.host.post("/api/agent/settings", {"identity": "default", **body})
+
+    def test_no_frontend_makes_a_folder_with_files_the_work_directory(self):
+        from pathlib import Path
+
+        from harness.cli import _config
+        from harness_agent.memory import state
+
+        life = self.life()
+        mock.patch("harness.host.Host.connect", lambda **_: self.host).start()  # the command line asks this one, and starts none
+        owners = Path(self.folder.name) / "owners"
+        (owners / "src").mkdir(parents=True)
+        (owners / "owner.txt").write_bytes(b"mine")
+        name = life.identity.name
+        for own in (False, True):
+            if own:
+                (life.identity.workspace_dir() / "a.txt").write_bytes(b"a")
+            for ask in (lambda: self.post(key="agent.workspace_path", value=str(owners)),
+                        lambda: _config(["set", "agent.workspace_path", str(owners), "--identity", "default"]),
+                        lambda: self.host.post("/api/agent/identity", {"action": "new", "id": "scout", "name": "Scout", "workspace_path": str(owners)}),
+                        lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "workspace_path": str(owners)}),
+                        lambda: self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "new_id": "scout", "workspace_path": str(owners)})):
+                with self.assertRaises(Problem) as refused:
+                    ask()
+                self.assertEqual(refused.exception.code, "workspace_refused")
+                self.assertIn("is not empty", str(refused.exception))
+                self.assertIn("Terminal", refused.exception.fix)
+            with life._world_lock:
+                self.assertEqual([name for name, _ in life.world.components()], ["App", "Agent"] + ["a.txt"] * own)
+        self.assertEqual((state.identities(), life.identity.name, life.identity.own()), (["default"], name, {}))
+        self.assertEqual(sorted(file.name for file in owners.rglob("*")), ["owner.txt", "src"])
+        self.assertEqual((owners / "owner.txt").read_bytes(), b"mine")
+        # One that is empty is, and the files of the Agent come along.
+        empty = Path(self.folder.name).resolve() / "empty"
+        empty.mkdir()
+        self.host.post("/api/agent/identity", {"action": "setup", "id": "default", "name": "Changed", "workspace_path": str(empty)})
+        self.assertEqual((life.identity.name, life.identity.workspace_dir(), (empty / "a.txt").read_bytes()), ("Changed", empty, b"a"))
+        with self.assertRaises(Problem) as refused:
+            _config(["set", "agent.workspace_path", str(empty)])
+        self.assertIn("--identity", str(refused.exception))
 
     def test_an_identitys_own_value_has_one_name_however_a_frontend_writes_it(self):
         from harness.paths import data

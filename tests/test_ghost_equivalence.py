@@ -109,11 +109,11 @@ class GhostEquivalenceTests(unittest.TestCase):
         self.assertEqual(harness_settings.page_of("ghost", "reasoning_effort"), harness_settings.page_of("agent", "reasoning_effort"))
 
         store = harness_settings.Settings(self.home)
-        updated = store.update({"ghost": {"workspace_path": "C:/somewhere"}})
-        self.assertEqual(updated["agent"]["workspace_path"], "C:/somewhere")
-        self.assertEqual(store.get()["agent"]["workspace_path"], "C:/somewhere")
-        store.reset("ghost", "workspace_path")
-        self.assertEqual(store.get()["agent"]["workspace_path"], harness_settings.SCHEMA["agent"]["workspace_path"].default)
+        updated = store.update({"ghost": {"wakes_at_once": 7}})
+        self.assertEqual(updated["agent"]["wakes_at_once"], 7)
+        self.assertEqual(store.get()["agent"]["wakes_at_once"], 7)
+        store.reset("ghost", "wakes_at_once")
+        self.assertEqual(store.get()["agent"]["wakes_at_once"], harness_settings.SCHEMA["agent"]["wakes_at_once"].default)
 
         # Identity-scoped settings accept both ghost.* and agent.*
         ident = agent_state.Identity("default")
