@@ -45,6 +45,20 @@ class ConversationTest(unittest.TestCase):
             self.assertEqual(_the_chat(_Host(), "default", SimpleNamespace(continue_last=False, session=name), ask=False), "c-1")
 
 
+    def test_a_digit_that_is_no_number_is_asked_again(self):
+        # "²" is a digit to str.isdigit and no number to int: the prompts ask again, as for 99.
+        from harness.cli import _choose_identity
+        from harness_agent.memory import state
+
+        chosen = SimpleNamespace(continue_last=False, session="")
+        for ask, expected in ((lambda: _the_chat(_Host(), "default", chosen, ask=True), "c-1"),
+                              (lambda: _choose_identity(["ada", "lin"]), "lin"),
+                              (lambda: state.terminal_choice(["ada", "lin"]), "lin")):
+            with patch("builtins.input", side_effect=["²", "99", "2"]), patch("sys.stderr", io.StringIO()), \
+                    patch("harness_agent.memory.state.display_name", return_value="x"):
+                self.assertEqual(ask(), expected)
+
+
 class CommandTest(unittest.TestCase):
     def said(self, *words):
         out = io.StringIO()

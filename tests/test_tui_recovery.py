@@ -143,6 +143,15 @@ class SessionTests(unittest.TestCase):
             end(found)
             self.assertEqual(found.echoed, [])
 
+    def test_copy_and_memory_take_a_digit_that_is_no_number_as_no_number(self):
+        found = chat(answers=['the answer'])
+        found.app.create_background_task = lambda work: work.close()
+        found._guarded = lambda work: work()
+        found.do_copy('²')   # as /copy alone: the last response
+        found.do_copy('9')
+        self.assertEqual(found.notes, ['There are only 1 responses'])
+        found.do_memory('²')   # as /memory alone: the list
+
     def test_shell_result_goes_to_origin_after_switch(self):
         entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
         origin, other = object(), object()

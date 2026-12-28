@@ -296,7 +296,7 @@ class FrontendChoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("*3.", shown.getvalue())
 
     def test_cli_without_a_last_choice_requires_a_number(self):
-        with mock.patch("builtins.input", side_effect=["", "1"]), mock.patch("sys.stderr", io.StringIO()):
+        with mock.patch("builtins.input", side_effect=["", "²", "1"]), mock.patch("sys.stderr", io.StringIO()):
             self.assertEqual(cli._choose_environment({**self.CHOICE, "selected": None}), ("none", None))
 
     def test_noninteractive_run_fails_with_the_flag_and_chooses_nothing(self):

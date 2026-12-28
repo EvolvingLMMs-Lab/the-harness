@@ -1197,7 +1197,7 @@ def _choose_first_use(choice):
             raise UsageError("choice cancelled; task not started") from None
         if answer.lower() == "q":
             raise UsageError("choice cancelled; task not started")
-        if answer.isdigit() and 1 <= int(answer) <= len(choice["options"]):
+        if answer.isdecimal() and 1 <= int(answer) <= len(choice["options"]):
             value = choice["options"][int(answer) - 1]["value"]
             Host.connect().post("/api/app/settings", {choice["section"]: {choice["key"]: value}})
             return
@@ -1223,7 +1223,7 @@ def _choose_environment(choice):
             raise UsageError("choice cancelled; task not started")
         if not answer and default:
             answer = str(default)
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
+        if answer.isdecimal() and 1 <= int(answer) <= len(options):
             row = options[int(answer) - 1]
             break
     if not row.get("folder"):
@@ -1920,7 +1920,7 @@ def _choose_identity(found):
             raise UsageError("no identity chosen") from None
         if answer.lower() == "q":
             raise UsageError("no identity chosen")
-        if answer.isdigit() and 1 <= int(answer) <= len(found):
+        if answer.isdecimal() and 1 <= int(answer) <= len(found):
             return found[int(answer) - 1]
         if answer in found:
             return answer
@@ -2118,7 +2118,7 @@ def _the_chat(host, identity: str, args, *, ask: bool) -> str | None:
                 raise UsageError("no chat chosen") from None
             if answer.lower() == "q":
                 raise UsageError("no chat chosen")
-            if answer.isdigit() and 1 <= int(answer) <= len(rows):
+            if answer.isdecimal() and 1 <= int(answer) <= len(rows):
                 return rows[int(answer) - 1]["chat"]
     exact = [row for row in rows if wanted in (row["chat"], row["title"])]
     near = exact or [row for row in rows if wanted.casefold() in str(row["title"]).casefold()]

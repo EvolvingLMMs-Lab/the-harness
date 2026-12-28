@@ -1155,7 +1155,7 @@ class Commands:
         for label, path in (("yours", data() / "AGENTS.md"), ("this folder", Path.cwd() / "AGENTS.md")):
             if str(path) not in [found for _, found in files]:
                 files.append((label + ("" if Path(path).exists() else " (not written yet)"), str(path)))
-        if words.strip().isdigit() and 1 <= int(words) <= len(files):
+        if words.strip().isdecimal() and 1 <= int(words) <= len(files):
             path = files[int(words) - 1][1]
             self.app.create_background_task(self._guarded(lambda: self._edit(path)))
             return
@@ -1231,7 +1231,7 @@ class Commands:
     def do_copy(self, words):
         """/copy [N]: the last response (the Nth latest) to the clipboard; when it has code
         blocks, pick the whole response or one block (Claude Code's /copy)."""
-        number = int(words) if words.strip().isdigit() and int(words) > 0 else 1
+        number = int(words) if words.strip().isdecimal() and int(words) > 0 else 1
         if number > len(self.answers):
             self.note("Nothing to copy yet" if not self.answers else f"There are only {len(self.answers)} responses",
                       "yellow")

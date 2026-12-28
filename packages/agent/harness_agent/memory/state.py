@@ -307,7 +307,7 @@ def terminal_choice(found):
             answer = "q"
         if answer.lower() == "q":
             raise IdentityError("no identity chosen")
-        if answer.isdigit() and 1 <= int(answer) <= len(found):
+        if answer.isdecimal() and 1 <= int(answer) <= len(found):
             return found[int(answer) - 1]
         if answer in found:
             return answer

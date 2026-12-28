@@ -123,7 +123,7 @@ class FirstUseTests(unittest.TestCase):
         choice = self.missing(lambda: require(self.settings, 'privacy', 'level'), 'privacy', 'level')
         host = mock.Mock()
         with mock.patch('harness.host.Host.connect', return_value=host), \
-                mock.patch('builtins.input', side_effect=['', '99', '1']), \
+                mock.patch('builtins.input', side_effect=['', '²', '99', '1']), \
                 mock.patch('sys.stderr', io.StringIO()):
             cli._choose_first_use(choice)
         host.post.assert_called_once_with('/api/app/settings', {'privacy': {'level': 'none'}})
