@@ -182,6 +182,17 @@ class LookTests(Base):
         self.assertEqual(status, 1)
         self.assertIn("the-harness logs list", err)
 
+    def test_a_long_last_line_of_a_log_is_shown_whole(self):
+        logs = Path(self.folder.name) / "logs"
+        logs.mkdir()
+        long = "中" * 200  # 600 bytes: more than a line was taken to have
+        (logs / "host.log").write_text(f"header\n{long}\n", encoding="utf-8")
+        self.assertEqual(run("logs", "-n", "1")[1], long + "\n")
+        self.assertEqual(run("logs", "-n", "2")[1], f"header\n{long}\n")
+        (logs / "big.log").write_text("first\n" + "x" * 200_000 + "\nlast", encoding="utf-8")
+        self.assertEqual(run("logs", "big", "-n", "2")[1], "x" * 200_000 + "\nlast\n")
+        self.assertEqual(run("logs", "big", "-n", "9")[1], "first\n" + "x" * 200_000 + "\nlast\n")
+
     def test_completion_names_the_commands_and_their_first_words(self):
         for shell in ("bash", "zsh", "fish"):
             status, out, _ = run("completion", shell)

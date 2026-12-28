@@ -2615,6 +2615,27 @@ def _config(words) -> int:
     return 0
 
 
+def _last_lines(stream, count: int) -> list[str]:
+    """The last `count` whole lines of a file opened in binary, however long they are; the
+    stream is left at the end that was read, where following goes on."""
+    stream.seek(0, 2)
+    start = end = stream.tell()
+    if count <= 0:
+        return []
+    pieces, breaks = [], 0
+    while start > 0 and breaks <= count:  # one break more: the one before the first line
+        step = min(65536, start)
+        start -= step
+        stream.seek(start)
+        pieces.append(stream.read(step))
+        breaks += pieces[-1].count(b"\n")
+    stream.seek(end)
+    lines = b"".join(reversed(pieces)).split(b"\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    return [line.decode("utf-8", "replace").rstrip("\r") for line in lines[-count:]]
+
+
 def _logs(words) -> int:
     """harness logs [NAME] [-n N] [-f], harness logs list: the logs in the data folder
     (hermes logs). NAME: host (default), or another log there by its name."""
@@ -2645,11 +2666,7 @@ def _logs(words) -> int:
                       "the-harness logs list shows the ones there are" if files else
                       "none was written yet: the session host writes host.log when it starts", code="no_log")
     with path.open("rb") as stream:
-        stream.seek(0, 2)
-        size = stream.tell()
-        stream.seek(max(0, size - max(1, args.lines) * 400))
-        tail = stream.read().decode("utf-8", "replace").splitlines()[-max(1, args.lines):]
-        print("\n".join(tail), flush=True)
+        print("\n".join(_last_lines(stream, max(1, args.lines))), flush=True)
         if not args.follow:
             return 0
         try:
