@@ -66,7 +66,7 @@ def chunk_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
             if split_at <= 0:
                 split_at = budget
             piece = remaining[:split_at]
-            remaining = remaining[split_at:].lstrip("\n")
+            remaining = remaining[split_at:]
 
         # Track fenced code block state across lines in this piece.
         fence_state = open_fence
@@ -80,7 +80,12 @@ def chunk_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
 
         full_piece = prefix + piece
         if fence_state is not None and remaining:
-            full_piece = full_piece.rstrip("\n") + "\n```"
+            # Inside a code block every line is content: the line break at the split is the one that closing
+            # the fence here and opening it again there writes, and the empty lines around it stay.
+            full_piece += "\n```"
+            remaining = remaining.removeprefix("\n")
+        else:
+            remaining = remaining.lstrip("\n")
         chunks.append(full_piece)
         open_fence = fence_state
 

@@ -357,6 +357,17 @@ class GatewayTests(unittest.TestCase):
 
 
 class GuildChunkingAndOutcomesTests(unittest.TestCase):
+    def test_chunk_message_keeps_the_blank_lines_of_a_code_block(self):
+        for lines in (1, 2, 4):
+            for n in (1930, 1960, 1978):  # the longest line that one message takes
+                with self.subTest(lines=lines, n=n):
+                    code = 's = """' + "A" * n + "\n" * lines + "B" * 200 + '"""'
+                    chunks = chunk_message(f"```python\n{code}\n```")
+                    self.assertTrue(all(len(chunk) <= 2000 and chunk.startswith("```python\n") and chunk.endswith("\n```") for chunk in chunks), chunks)
+                    self.assertEqual("\n".join(chunk[len("```python\n"):-len("\n```")] for chunk in chunks), code)
+        # Between paragraphs a message ends, and the next one does not begin with empty lines.
+        self.assertEqual(chunk_message("a" * 30 + "\n\n\n" + "b" * 30, limit=40), ["a" * 30 + "\n\n", "b" * 30])
+
     def test_guild_mention_chunked_reply_and_react(self):
         async def go():
             async with World() as w:
