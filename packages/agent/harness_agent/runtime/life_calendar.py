@@ -135,8 +135,8 @@ class LifeCalendar:
         start = seconds(start, now)
         if end is None:
             end = (datetime.fromtimestamp(start) + timedelta(days=7)).timestamp()  # the same local time a week later
-        else:
-            end = seconds(end, now)
+        elif (end := seconds(end, now)) < start:
+            raise Problem("a stretch of the calendar ends after it starts", "give an end later than its start", code="calendar_time")
 
         def holds(*texts):
             return not wanted or any(wanted in str(text or "").casefold() for text in texts)

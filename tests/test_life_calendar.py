@@ -114,6 +114,15 @@ class RouteTests(ExchangeCase):
                 self.ask(action=action, id=f"{CALENDAR}/9", title="x")
         self.assertEqual((self.names(self.ada, CALENDAR), self.content(self.ada, path)), (["1"], before))
 
+    def test_a_stretch_that_ends_before_it_starts_is_refused(self):
+        soon = (int(time.time()) // 60 + 100) * 60
+        self.ask(action="add", title="long", at=iso(soon), until=iso(soon + 4 * 3600))
+        self.assertEqual(len(self.ask(**{"from": iso(soon + 3600), "to": iso(soon + 3 * 3600)})["entries"]), 1)
+        for stretch in ({"from": iso(soon + 3 * 3600), "to": iso(soon + 3600)}, {"from": iso(soon + 2 * DAY), "to": iso(soon + DAY)}):
+            with self.subTest(stretch), self.assertRaises(Problem) as refused:
+                self.ask(**stretch)
+            self.assertEqual(refused.exception.code, "calendar_time")
+
     def test_a_time_that_has_passed_is_missed(self):
         past = time.time() - 3600
         made = self.ask(action="add", title="was yesterday", at=past - DAY)["result"]
