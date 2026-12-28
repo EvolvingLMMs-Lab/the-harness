@@ -313,8 +313,8 @@ class _LifeWorldMixin:
         """What waited for the world to go on is done."""
         folder = self.world_folder
         if (aside := read(folder / ASIDE, None, recover=True)) is not None:
-            before = self.identity.directory / aside  # an earlier version put it aside there
-            self._bring_from(before if before.is_dir() else folder.with_name(aside))
+            for one in self._put_aside(aside):
+                self._bring_from(one)
             (folder / ASIDE).unlink()
         self.connected.adopt()  # before whatever comes for what is connected
         self.world_chat.bring_into_blocks()
@@ -336,6 +336,19 @@ class _LifeWorldMixin:
             save(self._entering_file, self._entering)
         for function in self._when_world_goes_on:
             function()
+
+    def _put_aside(self, name: Any) -> list[Path]:
+        """The storage that was put aside under a name, and before it each one that was put aside earlier and had not been brought when the
+        next one was: it is named in the one after it, which never went on. The earliest is the first."""
+        folder, found = self.world_folder, []
+        while isinstance(name, str) and name:
+            before = self.identity.directory / name  # an earlier version put it aside there
+            one = before if before.is_dir() else folder.with_name(name)
+            if one in found or found and not one.is_dir():
+                break
+            found.append(one)
+            name = read(one / ASIDE, None, recover=True)
+        return found[::-1]
 
     def _bring_from(self, aside: Path) -> None:
         """What can still be read of a world that was put aside comes into this one."""

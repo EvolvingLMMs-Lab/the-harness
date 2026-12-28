@@ -214,6 +214,45 @@ class OpeningTests(LifeWorldCase):
                 self.assertEqual((new / "world.db").read_bytes(), spoiled["world.db"], new.name)
                 life.close()
 
+    def test_a_model_whose_state_cannot_be_told_does_not_put_the_world_aside(self):
+        life = self.life()
+        entry = self.call(life, "/App/calendar", "create", text="kept", time=time.time() + 9000)
+        life.close()
+
+        def state_of_model(name=None):
+            raise TypeError("unhashable type: 'list'")  # what a setting of the wrong type makes of looking up the provider
+
+        for _ in range(2):  # the second start is not to lose what the first one put aside either
+            life = self.made(Identity("ada"), model_state=state_of_model)
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                life.start()
+                life._go_on_or_stop()
+            self.assertEqual(said.getvalue().count("unhashable"), 1, said.getvalue())  # said once, not at each look
+            self.assertNotIn("-unreadable-", said.getvalue())
+            self.assertEqual((life._world_stopped, life.why_stopped()), ("no model", "no model"))
+            self.assertEqual(self.content(life, entry)["text"], "kept")
+            life.close()
+        self.assertEqual(list(life.identity.world_directory.glob(f"{state.STORAGE}-unreadable-*")), [])
+        self.assertEqual(self.content(self.life(), entry)["text"], "kept")
+
+    def test_a_world_put_aside_again_before_it_went_on_has_what_the_first_one_had(self):
+        life = self.life()
+        self.call(life, "/App/calendar", "create", text="kept", time=time.time() + 9000)
+        life.close()
+        (life.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
+        life = self.made(Identity("ada"), model_state=lambda name=None: "no model")  # it is stopped, and brings nothing yet
+        with contextlib.redirect_stdout(io.StringIO()):
+            life.start()
+        self.assertEqual(self.names(life, "/App/calendar"), [])
+        life.close()
+        (life.identity.world_storage / "world.db").write_bytes(b"this is no database" * 100)
+        with contextlib.redirect_stdout(io.StringIO()):
+            life = self.life()
+        self.assertEqual(len(list(life.identity.world_directory.glob(f"{state.STORAGE}-unreadable-*"))), 2)
+        [entry] = self.names(life, "/App/calendar")
+        self.assertEqual(self.content(life, f"/App/calendar/{entry}")["text"], "kept")
+        self.assertFalse((life.identity.world_storage / "to-bring.json").exists())
+
     def test_a_world_in_use_is_not_put_aside(self):
         import sqlite3
 

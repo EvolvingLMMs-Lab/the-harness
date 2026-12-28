@@ -161,6 +161,7 @@ class Life(_LifeWorldMixin):
                  ask: Any = None, clock: Callable[[], float] = time.time, commons_space: CommonsSpace | None = None, feed_fetcher: Any = None):
         self.identity, self.clock, self.commons_space = identity, clock, commons_space
         self.model_factory, self._model_state, self.given_ask = model, model_state, ask
+        self._model_untold: str | None = None  # why the state of the model could not be told the last time, if it could not
         # What lets a model execute, and its quota. It is given to the world.
         self.world_model = open_model(identity, clock=clock)
         self.chats = Chats(identity)  # the files of the messages, the model chosen in the main conversation, and what tells the frontends
@@ -263,8 +264,18 @@ class Life(_LifeWorldMixin):
         return resolve_chat_model_settings(self.identity, self.chats.meta())
 
     def model_state(self) -> str:
-        """Why no model can execute here now, "" if one can."""
-        return "" if self._model_state is None else self._model_state(self._chosen_model()[0])
+        """Why no model can execute here now, "" if one can. If that cannot be told, none can: the reason is what is configured, which says
+        nothing about the files of the world (`unreadable`)."""
+        if self._model_state is None:
+            return ""
+        try:
+            why, untold = self._model_state(self._chosen_model()[0]), None
+        except Exception as error:
+            why, untold = NO_MODEL, f"{type(error).__name__}: {error}"
+        if untold is not None and untold != self._model_untold:  # once, not at each look
+            self._world_warning(f"no model can execute: what is configured for it cannot be read: {untold}")
+        self._model_untold = untold
+        return why
 
     def _model(self) -> Any:
         """The model that is configured now."""
