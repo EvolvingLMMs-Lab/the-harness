@@ -23,12 +23,13 @@ is taken for a slip: `harness udpate` prints `Did you mean harness update?` and 
 status 2, starting nothing. `the-harness --help` lists the commands on one screen, and
 `the-harness COMMAND --help` describes one.
 
-`-p` (`--print`) answers without the chat on screen: the agent identity takes the question
-in a chat of its own (`-c`: in its most recent chat, `-r CHAT`: in that one), and the
-command ends when its turn is over, with status 0 when it answered. `--output-format` is
+`-p` (`--print`) answers without the chat on screen: the question is a message in the main
+conversation with the agent identity, and the command ends when what it led to is over,
+with status 0 when it answered. `--output-format` is
 `text` (the answer), `json` (one object: `result`, `is_error`, `session_id`, `identity`) or
-`stream-json` (every message it sent as a line, then that object). `--model ENTRY` uses
-another model of the model list for that chat. Ctrl+C stops the turn.
+`stream-json` (every message it sent as a line, then that object). The identity answers
+with its own model: `-r` and `--model` are refused with `-p`. Ctrl+C stops the turn.
+After `--` every word is the question, also one that is a command's name: `the-harness -p -- status`.
 
 | Command | |
 |---|---|
