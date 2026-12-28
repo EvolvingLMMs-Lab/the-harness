@@ -926,7 +926,7 @@ def take(server, body):
     it along, as harness agent share / adopt / backup / restore / retire / unretire do (a
     frontend shows share's preview first: preview true). restore takes the backup's file as the
     page read it ({name, data: its content in base64, passphrase, replace}), as harness agent
-    restore FILE takes the file."""
+    restore FILE takes the file; a program of this computer names the file instead ({path, passphrase, replace})."""
     from harness_agent.identity import take as taking
 
     action = _one(body.get("action"))
@@ -980,8 +980,9 @@ def _restore(server, body, taking):
     from harness_agent.memory.state import IdentityError
 
     try:
-        blob = base64.b64decode(str(body.get("data") or ""), validate=True)
-    except (binascii.Error, ValueError):
+        blob = Path(given).read_bytes() if (given := _one(body.get("path"))) else \
+            base64.b64decode(str(body.get("data") or ""), validate=True)
+    except (binascii.Error, ValueError, OSError):
         raise Problem("the backup did not arrive whole", "choose the file again", code="backup_data") from None
     try:
         name = state.identifier(taking.header_of(blob).get("identity") or "")
@@ -996,7 +997,7 @@ def _restore(server, body, taking):
             taking.decrypt(blob, str(body.get("passphrase") or ""))
             if body.get("replace"):
                 _close_life(server, name)   # the one that lives here gives way to the one restored
-            result = taking.restore(path, str(body.get("passphrase") or ""), replace=bool(body.get("replace")))
+            result = taking.restore(path, str(body.get("passphrase") or ""), replace=bool(body.get("replace")), notify_host=False)
         except (IdentityError, ValueError) as error:
             raise taking.refusal(error) from None
     if service is not None:

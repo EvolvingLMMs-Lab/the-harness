@@ -503,10 +503,12 @@ def _channels(directory) -> list:
             if isinstance(row, dict) and row.get("kind") == "space"]
 
 
-def restore(path, passphrase, *, replace=False, root=None) -> dict:
+def restore(path, passphrase, *, replace=False, root=None, notify_host: bool = True) -> dict:
     """Restore a backup here: the identity (same id, same key), and the model keys it holds.
     An identity of that id here is refused unless it was retired here or `replace`; the one
-    that was here is kept beside it (agents/.<id>.before-restore-<time>).
+    that was here is kept beside it (agents/.<id>.before-restore-<time>). One whose life a
+    running host of this data directory holds is restored by that host, which closes the life
+    first and begins the restored one; one that is alive in another process is refused.
 
     CHOICE, REPLACEABLE: a world that was in a directory chosen for it is there again, if that can be the directory of a new world now; else it is at the default place."""
     blob = Path(path).read_bytes()
@@ -532,6 +534,9 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
             if not (replace or (destination / state.RETIRED).exists()):
                 raise IdentityError(f"identity {name} is here already: give --replace to restore over it (the one here "
                                     "is kept aside)")
+            if notify_host and (host := _holding_host(destination, name, root)) is not None:
+                return host.post("/api/agent/take", {"action": "restore", "path": str(Path(path).resolve()),
+                                                     "passphrase": passphrase, "replace": True}, timeout=600.0)
             os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
         agents.mkdir(parents=True, exist_ok=True)
         chosen = _place_again(temporary / "identity" / "identity.json", name, root)
@@ -556,6 +561,29 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
     identity = Identity(name, root=root, create=False)
     return {"identity": identity.id, "name": identity.name, "fingerprint": identity.fingerprint,
             "channels": _channels(identity.directory), "model_keys": keys}
+
+
+def _holding_host(destination: Path, name: str, root):
+    """The running host that holds the life of the identity in `destination`, which a restore is about to set aside: it
+    restores, since it has that world open. None if nothing holds the life; IdentityError if another process does."""
+    if (destination / state.RETIRED).exists() or not (destination / "identity.json").is_file():
+        return None
+    identity = Identity(name, root=root, create=False)
+    claim = identity.live()
+    if not claim.get("attached"):
+        state.release(identity)
+        return None
+    if root is None:
+        from harness.sdk import Host
+
+        try:
+            host = Host.connect(start=False)
+        except Exception:
+            host = None
+        if host is not None:
+            return host
+    raise IdentityError(f"identity {name} is alive in process {(claim.get('holder') or {}).get('pid')}; "
+                        "stop it before restoring over it")
 
 
 def _place_again(file: Path, name: str, root) -> Path | None:

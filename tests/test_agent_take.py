@@ -178,6 +178,52 @@ class Take(TestCase):
             self.assertIn(CHANNEL_TOKEN, (there / "agents" / "yu" / "channels" / "qq-10001.json").read_text(encoding="utf-8"))
             agent._identity.live()  # it lives there now
 
+    def test_restore_over_an_identity_that_a_host_holds_is_done_by_that_host(self):
+        """The host that has the world of an identity open closes it before the folder is set aside, and begins the restored one."""
+        from types import SimpleNamespace
+        from harness_agent import host
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+        from harness_agent.memory.state import Identity, IdentityError
+
+        identity, _ = self.identity()
+        file = self.root / "yu.harness-backup"
+        take.backup(identity, file, "correct horse")
+        identity.rename("Changed since")
+        state._release_all()
+        state._LIVES.clear()
+        steps = []
+
+        class _FakeService:
+            def close_life(self, ident_id):
+                steps.append(("closed", ident_id, Identity(ident_id, create=False).name))
+
+            def life(self, ident_id):
+                steps.append(("begun", ident_id, Identity(ident_id, create=False).name))
+
+        server = SimpleNamespace(background={"agent": _FakeService()})
+
+        def route(path, body, timeout=None):  # the host that runs: a path names the handler that answers it
+            self.assertTrue(path.startswith("/api/agent/"), path)
+            return host.api[path[len("/api/agent/"):]](server, body)
+
+        running = mock.MagicMock()
+        running.post.side_effect = route
+        held = mock.patch.object(Identity, "live", lambda found: {"attached": True, "holder": {"pid": 4242}})
+        with held, mock.patch("harness.sdk.Host.connect", return_value=None):
+            with self.assertRaisesRegex(IdentityError, "alive in process 4242"):
+                take.restore(file, "correct horse", replace=True)
+        self.assertEqual(Identity("yu", create=False).name, "Changed since")   # nothing was set aside
+        self.assertEqual(list((self.here / "agents").glob(".yu.before-restore-*")), [])
+        with held, mock.patch("harness.sdk.Host.connect", return_value=running):
+            with self.assertRaisesRegex(ValueError, "passphrase is wrong"):
+                take.restore(file, "wrong horse", replace=True)
+            self.assertEqual(steps, [])
+            restored = take.restore(file, "correct horse", replace=True)
+        self.assertEqual(steps, [("closed", "yu", "Changed since"), ("begun", "yu", "小鱼")])
+        self.assertEqual((restored["identity"], restored["name"]), ("yu", "小鱼"))
+        self.assertEqual(len(list((self.here / "agents").glob(".yu.before-restore-*"))), 1)
+
     def test_retired_identity_says_it_moved(self):
         from harness_agent.identity import take
         from harness_agent.memory import state
