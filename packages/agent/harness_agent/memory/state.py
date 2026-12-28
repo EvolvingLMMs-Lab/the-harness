@@ -26,6 +26,7 @@ the lock of a process that died).
 What earlier versions kept there besides stays as it is. USER.md, memory/ and what was said, in sessions/, come into the
 world once (runtime.earlier_files); the rest (tree/, skills/, worktrees/ and others) is read by nothing here."""
 import base64
+import functools
 import hashlib
 import json
 import logging
@@ -1147,6 +1148,20 @@ def _as_copied(one: dict) -> tuple[dict, bytes | None]:
     return {"name": one["name"]} | sizes_for_bytes(row), picture
 
 
+def _one_at_a_time(create):
+    """Creations in one folder of identities run one after another, in every process: the second of two for one id finds the
+    first's identity there and is refused, and does not open that identity as the one it made."""
+    @functools.wraps(create)
+    def locked(name, *, root=None, **given):
+        identifier(name)
+        base = agents_root(root)
+        base.mkdir(parents=True, exist_ok=True)
+        with file_lock(base / ".create.lock"):
+            return create(name, root=root, **given)
+    return locked
+
+
+@_one_at_a_time
 def create(name, *, display=None, root=None, settings=None, text=None, avatar_preset=None, avatar_bytes=None, avatar_source=None, work_directory=None) -> Identity:
     """A new identity `name`, with a display name, settings of its own and an avatar if they are given. Its world begins with the `text` as the
     first record in the memory of the Agent, which wears what the picture was drawn with. The world is at `work_directory`, a path, if that is given, and stays there."""
