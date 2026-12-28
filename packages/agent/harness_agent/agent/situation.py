@@ -9,7 +9,10 @@ received, which is another item. All signals are of one location and as they are
 it contains, is always one more item.
 
 A situation is `{"items": [item, ...]}`, as the content of the blackboard is. In one of an earlier version there is also `cause`, the number of the only
-item that a condition could judge as what came. It is read as if nothing else had come then (`read`). And there the clock event was an item. It is still read, but is nothing that came."""
+item that a condition could judge as what came. It is read as if nothing else had come then (`read`). And there the clock event was an item. It is still read, but is nothing that came.
+
+One change of the world can bring very many things, each of which is judged alone, by every node, beside all signals that are received (`executions`). So that this does not take
+as long as the square of what came, a situation can keep where its items are (`Kept`). What is found in it is the same."""
 
 from __future__ import annotations
 
@@ -36,6 +39,50 @@ RANGES = {TIME_OF_DAY: 24.0, QUOTA: 100.0}
 
 # CHOICE, REPLACEABLE: an event is not measured. It has the value of the strongest signal there can be.
 EVENT = MOST
+
+
+class Kept(dict):
+    """A situation that keeps by what its items are found (`found`), which of them came (`came`), and what there is besides (`alone`), each from when that is asked for first. Nothing
+    of it changes after that. It is the same dict as without this, and a copy of it is a plain one."""
+
+    def __init__(self, situation: dict[str, Any], only: dict[str, Any] | None = None, besides: Kept | None = None) -> None:
+        super().__init__(situation)
+        self._only, self._besides = only, besides  # as `alone` makes it: the one thing that came, and the situation without anything that came
+        self._by: dict[Any, list[dict[str, Any]]] | None = None
+        self._came: list[dict[str, Any]] | None = None
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return dict, (dict(self),)
+
+    def named(self, what: str, object: str | None) -> list[dict[str, Any]]:
+        """The items of this, in their order: those about an object if one is given, else whatever they are about."""
+        if self._only is not None:
+            rest = self._besides.named(what, object)
+            return [self._only, *rest] if self._only["what"] == what and object in (None, self._only["object"]) else rest
+        if self._by is None:
+            by: dict[Any, list[dict[str, Any]]] = {}
+            for one in self["items"]:
+                by.setdefault(one["what"], []).append(one)
+                by.setdefault((one["what"], one.get("object")), []).append(one)
+            self._by = by
+        return self._by.get(what if object is None else (what, object), [])
+
+    def came(self) -> list[dict[str, Any]]:
+        if self._came is None:
+            self._came = [one for one in ([self._only] if self._only is not None else read(self)["items"]) if arrives(one["what"])]
+        return self._came
+
+    def besides(self) -> Kept:
+        """This without anything that came."""
+        if self._besides is None:
+            besides = Kept({"items": [one for one in self["items"] if not arrives(one["what"])]})
+            self._besides = besides._besides = besides
+        return self._besides
+
+
+def kept(situation: dict[str, Any]) -> Kept:
+    """A situation as one that keeps where its items are. It is not to change from then on."""
+    return situation if isinstance(situation, Kept) else Kept(situation)
 
 
 def item(what: str, value: float | None, object: str | None = None, id: str | None = None) -> dict[str, Any]:
@@ -88,7 +135,7 @@ def read(situation: dict[str, Any]) -> dict[str, Any]:
 
 def came(situation: dict[str, Any]) -> list[dict[str, Any]]:
     """The items that came, in the order they came."""
-    return [one for one in read(situation)["items"] if arrives(one["what"])]
+    return list(situation.came()) if isinstance(situation, Kept) else [one for one in read(situation)["items"] if arrives(one["what"])]
 
 
 def causes(situation: dict[str, Any]) -> list[dict[str, Any]]:
@@ -98,6 +145,9 @@ def causes(situation: dict[str, Any]) -> list[dict[str, Any]]:
 
 def alone(situation: dict[str, Any], came: dict[str, Any]) -> dict[str, Any]:
     """The situation as if nothing but this had come."""
+    if isinstance(situation, Kept):
+        besides = situation.besides()
+        return Kept({"items": [came, *besides["items"]]}, came, besides)
     return {"items": [came, *(one for one in situation["items"] if not arrives(one["what"]))]}
 
 
@@ -123,7 +173,8 @@ def known(what: Any) -> bool:
 def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None, id: str | None = None, no_object: bool = False) -> list[dict[str, Any]]:
     """The items of this about an object, about any that is contained `inside` one, about none with `no_object`, or whatever they are about if nothing of that is given. With an `id`
     the object has to have that one; of an item without one that is not known, and then the path says which it is."""
-    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"]) and (id is None or one.get("id") in (None, id))
+    among = situation.named(what, object) if isinstance(situation, Kept) else situation["items"]
+    return [one for one in among if one["what"] == what and object in (None, one["object"]) and (id is None or one.get("id") in (None, id))
             and (not no_object or one["object"] is None) and (inside is None or one["object"] is not None and container(one["object"]) == inside)]
 
 

@@ -885,6 +885,24 @@ class RepeatedTests(GrowthCase):
                     self.doCleanups()
                     self.setUp()
 
+    def test_the_leaf_that_failed_is_looked_for_without_going_through_all_that_was_measured_for_each_thing(self):
+        """Very many things can have come with the one it failed for (`growth._yields`)."""
+        alone, kept = situation.alone, []
+
+        def one_alone(now, came):
+            if "_yields" in [sys._getframe(depth).f_code.co_name for depth in range(1, 4)]:
+                kept.append(isinstance(now, situation.Kept))
+            return alone(now, came)
+
+        self.does(self.USE)
+        self.comes()
+        first = self.grew()
+        self.without_the_tool()
+        self.does()
+        with mock.patch.object(situation, "alone", one_alone):
+            self.assertEqual(self.comes(), ([first, LAST], 1))
+        self.assertEqual((bool(kept), all(kept)), (True, True))
+
     def test_when_it_fails_and_it_is_not_known_what_the_model_would_do_the_next_time_wakes_it(self):
         self.does(self.USE)
         self.comes()
@@ -1107,6 +1125,32 @@ class RecordsTests(unittest.TestCase):
             self.assertEqual(list(records.covered(condition)), [point for point in known if nodes.holds(condition, point.situation())])
             self.assertEqual(list(records.covered(condition, but=frozenset())),
                              [point for point in known if point.outcome != frozenset() and nodes.holds(condition, point.situation())])
+
+    def test_what_many_conditions_ask_for_is_found_by_going_through_the_situations_once(self):
+        dice = random.Random(5)
+        item = lambda: situation.item(dice.choice(("signal that arrived", "external event a/b")), dice.randrange(100), f"/{dice.choice('ab')}/{dice.randrange(30)}", dice.choice((None, "1")))
+        contents = {str(number): {"node": "/n", "tick": number, "situation": {"items": [item() for _ in range(dice.randrange(1, 9))]}, "result": {"calls": []}} for number in range(1, 80)}
+        world = mock.Mock(components=lambda _: [(name, name) for name in contents], resolve=lambda name, _: name, content=contents.__getitem__)
+        conditions = [[{"item": situation.itself(one), "direction": "not below", "threshold": dice.randrange(100)}] for found in contents.values() for one in found["situation"]["items"]][:120]
+
+        def covered(together):
+            records, went = Records(world, None), [0]
+            places = records._places
+
+            def counting(tick, among):
+                went[0] += 1
+                return places(tick, among)
+
+            records._places = counting
+            if together:
+                records.together(conditions)
+            return [list(records.covered(condition)) for condition in conditions], went[0]
+
+        one_by_one, each_time = covered(False)
+        at_once, once = covered(True)
+        self.assertEqual(at_once, one_by_one)
+        self.assertEqual(at_once, [[point for _, point in sorted(Records(world, None)._points.items()) if nodes.holds(condition, point.situation())] for condition in conditions])
+        self.assertEqual((once, each_time > 50 * once), (len(contents), True))
 
     def test_what_is_recorded_of_a_trigger(self):
         made, read, vain = {"path": "/p", "program": "make"}, {"path": "/p", "program": "read"}, {"path": "/p", "program": "make", "failed": "no"}

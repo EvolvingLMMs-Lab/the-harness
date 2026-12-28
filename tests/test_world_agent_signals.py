@@ -510,6 +510,48 @@ class GroupTests(SignalCase):
         by_object = lambda items: sorted(items, key=lambda one: one["object"])
         self.assertEqual(by_object(self.content(group)["condition"][0]["item"]["any"]), new)
 
+    def test_what_very_many_that_come_at_once_take_grows_as_they_do_and_not_as_their_square(self):
+        """Each is judged alone, beside all there is besides, and has a node afterwards. What there is besides is gone through once for all of them, and so are the nodes there are for the names of those that grow."""
+        def asking_in(frame, most):
+            """The names of what is being executed, from a frame up, so many at most."""
+            names = []
+            while frame is not None and len(names) < most:
+                names.append(frame.f_code.co_name)
+                frame = frame.f_back
+            return names
+
+        def come(names):
+            counted, arrives, last_name, find = [0, 0, 0], situation.arrives, behavior_tree._last_name, situation.found
+
+            def arriving(what):
+                asking = asking_in(sys._getframe(1), 4)
+                counted[0] += "not_handled" not in asking  # what this test itself looks at when a wake ends (GrowthCase) is not counted
+                return arrives(what)
+
+            def named(me, own):
+                counted[1] += 1
+                return last_name(me, own)
+
+            def finding(now, *asked):
+                """In the walk of a tick, and when it is found what the tick is for, what grows and what is to be determined anew, no situation is gone through item by item."""
+                within = set(asking_in(sys._getframe(1), 11))
+                counted[2] += not isinstance(now, situation.Kept) and bool(within & {"go", "_share", "grown", "_review"}) and not within & {"_ticks", "_times"}
+                return find(now, *asked)
+
+            event = exchanged("maker", "made", content={"names": names, "about": names[0]})
+            with mock.patch.object(signals, "received", lambda whole, _distance: whole), mock.patch.object(situation, "arrives", arriving), mock.patch.object(behavior_tree, "_last_name", named),                     mock.patch.object(situation, "found", finding):
+                self.w.event_occurred(EXTERNAL_EVENT, event)
+                self.settled()
+            return counted, self.ended[-1].grown
+
+        few, _ = come([f"a{number}" for number in range(8)])
+        many, grown = come([f"b{number}" for number in range(64)])
+        print(f"\n8 and 64 things at once: {few} and {many}")
+        names = [int(path.rpartition("/")[2]) for path in grown]
+        self.assertEqual((names, [self.content(path)["action"] for path in grown]), (list(range(names[0], names[0] + 64)), [NOTHING] * 64))
+        self.assertEqual((many[1], many[2]), (few[1], 0))
+        self.assertLess(many[0], 8 * few[0])  # eight times as many came
+
     def test_what_grew_to_wake_the_model_is_taken_out(self):
         """In a world of an earlier version. What the model added stays, and so does what it rewrote."""
         with mock.patch.object(growth, "_leaf", group_earlier):

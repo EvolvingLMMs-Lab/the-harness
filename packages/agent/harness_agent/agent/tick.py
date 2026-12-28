@@ -102,9 +102,12 @@ class Tree:
 
     def before(self) -> Iterator[Node]:
         """What comes before the way in the Selectors on it, in the order in which that is walked."""
-        for node, on_the_way in zip(self.way, self.way[1:]):
-            if node.kind == nodes.SELECTOR:
-                yield from node.children[:node.children.index(on_the_way)]
+        return iter(self._before)
+
+    @functools.cached_property
+    def _before(self) -> tuple[Node, ...]:
+        return tuple(child for node, on_the_way in zip(self.way, self.way[1:]) if node.kind == nodes.SELECTOR
+                     for child in node.children[:next(place for place, one in enumerate(node.children) if one is on_the_way)])
 
     def judged_as(self, earlier: Tree) -> Tree:
         """This tree with the thresholds that its nodes had in an earlier one, but for nodes that were rewritten since, or judge something else."""

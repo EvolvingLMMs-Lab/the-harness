@@ -218,8 +218,9 @@ class AgentExecutions:
                     arrived = {one["object"] for one in now_for if is_signal(one)} - set(asked)
                     quantities = [one for one in quantities if one["what"] != situation.RECEIVED or one["object"] not in arrived]
                     tick.situation = me.call(AGENT, MEASURE, {"came": now_for, "quantities": quantities, "wakes": wakes, "rest": [one for one in came if one not in now_for]})
+                measured = situation.kept(tick.situation)  # what is recorded of the tick stays a plain one
                 try:
-                    tick.result = walk(tree.root, tick.situation, functools.partial(trigger, me), tick.returned, waited)
+                    tick.result = walk(tree.root, measured, functools.partial(trigger, me), tick.returned, waited)
                 except _Outward as outward:
                     return outward.node
                 handled = handled_in(tree, tick.situation, tick.returned)
@@ -241,7 +242,15 @@ class AgentExecutions:
     def _share(tree: Tree, came: list[dict[str, Any]], quantities: Callable[[dict[str, Any]], list[dict[str, Any]]], waited: Waited) -> list[dict[str, Any]]:
         """What of all that came the next tick is for: the first, and all else that the same leaf handles, or if none handles the first all that none does.
         `quantities` gives for each what there is besides."""
-        by = [handler(tree, situation.alone({"items": quantities(one)}, one), waited) for one in came]
+        besides: dict[int, situation.Kept] = {}  # there are two at most: where the Agent is, and where it was
+
+        def alone(one: dict[str, Any]) -> dict[str, Any]:
+            there = quantities(one)
+            if id(there) not in besides:
+                besides[id(there)] = situation.kept({"items": there})
+            return situation.alone(besides[id(there)], one)
+
+        by = [handler(tree, alone(one), waited) for one in came]
         return [one for one, node in zip(came, by) if node == by[0]]
 
     def _leave_what_is_of_no_node(self, tick: Tick, me: Own, waited: Waited) -> None:
@@ -665,14 +674,15 @@ class AgentExecutions:
         whose thresholds have `changed`, those that cover one of the new `records`, and those that were not looked at yet."""
         world, recorded = execution.world, self._recorded(execution)
         names = [path.rpartition("/")[2] for path in records]
-        points = [point.situation() for point in [recorded.add(name) for name in names] if point is not None]
+        points = [situation.kept(point.situation()) for point in [recorded.add(name) for name in names] if point is not None]
         tree = self._tree(execution)
-        ahead = deque(unit.path for unit in growth.units(tree) if unit.path not in self._reviewed or unit.path in changed or any(map(unit.holds, points)))
+        units = {unit.path: unit for unit in growth.units(tree)}  # of the tree as it was read last
+        ahead = deque(path for path, unit in units.items() if path not in self._reviewed or path in changed or any(map(unit.holds, points)))
         while ahead:
             path = ahead.popleft()
             self._reviewed.add(path)
             while True:
-                unit = next((unit for unit in growth.units(tree) if unit.path == path), None)
+                unit = units.get(path)
                 if unit is None:  # it was removed since
                     break
                 found = growth.determined(world, tree, unit, recorded, self._own_outcome(execution, unit.node))
@@ -684,6 +694,7 @@ class AgentExecutions:
                 else:
                     parts = execution.call(AGENT, DETERMINE, as_read | {"node": found.node, "condition": found.condition}) and None
                 tree = self._tree(execution)
+                units = {unit.path: unit for unit in growth.units(tree)}
                 if parts:
                     ahead += parts
                     break

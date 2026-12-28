@@ -97,6 +97,7 @@ class Records:
         self._points: dict[int, Point] = {}
         self._rows: dict[Name, Rows] = {}
         self._nodes: dict[str, Outcome] = {}
+        self._together: set[Name] = set()
         for name, record in world.components(memory):
             self._take(name, world.content(record))
 
@@ -147,14 +148,20 @@ class Records:
             if not others or nodes.holds(others, self._points[tick].situation()):
                 yield tick
 
+    def together(self, conditions: Iterable[list[dict[str, Any]]]) -> None:
+        """What the judgments of these conditions ask for is found together, by going through all situations once, when one of them is asked for first. Else it is once for
+        each that was not asked for before (`_named`), and a wake for very many things has a condition for each."""
+        self._together = {name for condition in conditions for judgment in condition for item in _each(judgment["item"]) for name in _names(item)}
+
     def _named(self, name: Name) -> Rows:
         if name not in self._rows:
-            rows = {name: defaultdict(list)}
+            rows: dict[Name, Rows] = {one: defaultdict(list) for one in (self._together if name in self._together else {name}) if one not in self._rows}
             for tick, point in self._points.items():
                 for found, row in self._places(tick, rows):
                     found[point.outcome].append(row)
-            for found in rows[name].values():
-                found.sort()
+            for of_name in rows.values():
+                for found in of_name.values():
+                    found.sort()
             self._rows |= rows
         return self._rows[name]
 

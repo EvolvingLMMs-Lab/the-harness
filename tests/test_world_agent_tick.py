@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import itertools
+import json
+import random
 import sys
 import threading
 import unittest
@@ -626,6 +629,69 @@ class AddTests(AgentCase):
     def test_a_threshold_that_is_not_given_is_easy_to_hold(self):
         path = self.add(leaf("ok", 1, [{"item": {"what": "remaining quota"}, "direction": direction} for direction in thresholds.DIRECTIONS]))
         self.assertTrue(nodes.holds(self.content(path)["condition"], {"items": [situation.item("remaining quota", 50)], "cause": 0}))
+
+
+class KeptTests(unittest.TestCase):
+    """A situation that keeps where its items are (`situation.Kept`) is the same situation, and is not gone through for each thing that is asked of it."""
+
+    WHATS = (situation.ARRIVED, situation.OWN, situation.RECEIVED, "external event a/b", "external event a/c")
+
+    def a_situation(self, dice, count):
+        items = [situation.item(situation.CLOCK, 5.0), situation.item(situation.TIME_OF_DAY, 1.0)]
+        for _ in range(count):
+            what = dice.choice(self.WHATS)
+            path = None if what.startswith("external") and dice.random() < 0.3 else f"/{dice.choice('ab')}/{dice.choice('xyz')}"
+            items.append(situation.item(what, dice.randrange(100), path, dice.choice((None, "1", "2")) if path and what != situation.RECEIVED else None))
+        dice.shuffle(items)
+        return {"items": items}
+
+    def asked(self, now):
+        """All that can be asked of a situation, with what that gives."""
+        paths = (None, "/a/x", "/b/z", "/c")
+        return [situation.came(now), *(situation.found(now, what, object, inside, id, no_object) for what in (*self.WHATS, situation.CLOCK, "external event a/d")
+                                       for object in paths for inside in (None, "/a", "/b") for id in (None, "1") for no_object in (False, True))]
+
+    def test_what_is_found_in_it_is_the_same(self):
+        dice = random.Random(2)
+        for count in (0, 1, 7, 40):
+            plain = self.a_situation(dice, count)
+            for now in (plain, plain | {"cause": dice.randrange(len(plain["items"]))}):  # also one of an earlier version
+                kept = situation.kept(now)
+                self.assertEqual((kept, self.asked(kept), situation.kept(kept) is kept), (now, self.asked(now), True))
+                for one, same in zip(self.asked(kept)[1], self.asked(now)[1]):
+                    self.assertIs(one, same)
+                for came in situation.came(now):
+                    alone, as_before = situation.alone(kept, came), situation.alone(now, came)
+                    self.assertEqual((alone, self.asked(alone), situation.came(alone)), (as_before, self.asked(as_before), [came]))
+                    again = situation.alone(alone, situation.came(now)[0])
+                    self.assertEqual((again, self.asked(again)), (situation.alone(as_before, situation.came(now)[0]), self.asked(situation.alone(as_before, situation.came(now)[0]))))
+                    for judgment in ({"item": "cause", "direction": "not below", "threshold": 40}, {"item": {"what": came["what"], "in": "/a"}, "direction": "not above", "threshold": 60},
+                                     {"item": nodes.any_of([situation.itself(came), {"what": situation.RECEIVED, "object": "/b/y"}]), "direction": "not below", "threshold": 50}):
+                        self.assertEqual(nodes.holds([judgment], alone), nodes.holds([judgment], as_before))
+
+    def test_it_is_not_gone_through_for_each_thing_that_is_asked(self):
+        class Counted(list):
+            gone_through = 0
+
+            def __iter__(self):
+                Counted.gone_through += 1
+                return super().__iter__()
+
+        plain = self.a_situation(random.Random(3), 60)
+        kept = situation.kept({"items": Counted(plain["items"])})
+        first = [self.asked(situation.alone(kept, came)) for came in situation.came(kept)]
+        once = Counted.gone_through
+        self.assertEqual([self.asked(situation.alone(kept, came)) for came in situation.came(kept)] + self.asked(kept), first + self.asked(plain))
+        self.assertEqual((Counted.gone_through, once <= 3, len(first) > 20), (once + 1, True, True))  # once more for where its own items are
+        self.assertIs(situation.alone(kept, plain["items"][0]).besides(), kept.besides())
+
+    def test_a_copy_of_it_is_a_plain_one(self):
+        plain = self.a_situation(random.Random(4), 9)
+        kept = situation.kept(plain)
+        situation.found(kept, situation.ARRIVED), situation.alone(kept, situation.came(kept)[0])
+        for copied in (copy.deepcopy(kept), copy.copy(kept), json.loads(json.dumps(kept)), dict(kept), situation.alone(kept, situation.came(kept)[0]) | {}):
+            self.assertIs(type(copied), dict)
+        self.assertEqual((copy.deepcopy(kept), json.dumps(kept)), (plain, json.dumps(plain)))
 
 
 class SourceTests(unittest.TestCase):

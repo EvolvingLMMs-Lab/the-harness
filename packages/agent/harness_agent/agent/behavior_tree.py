@@ -358,15 +358,15 @@ def _draws(me: Any) -> Callable[[], float]:
     return lambda: me.drawn(f"{number} {next(numbers)}")
 
 
-def _put_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
-    """Create a node, with those it contains, in the one at a path. Gives its path."""
+def _put_in(me: Any, under: str, node: dict[str, Any], position: int, named: dict[str, int] | None = None) -> str:
+    """Create a node, with those it contains, in the one at a path. Gives its path. `named` has, by the path of a node, the name of the last one that this step created in it (`_insert`)."""
     added = None
     ahead = deque([(under, node, position)])
     while ahead:
         under, node, position = ahead.popleft()
         children = node.get("children", [])
         kept = node | {"children": []} if "children" in node else node
-        path = _insert_in(me, under, kept, position)
+        path = _insert_in(me, under, kept, position, named)
         added = added or path
         ahead += [(path, child, number) for number, child in enumerate(children)]
     return added
@@ -384,9 +384,14 @@ def before_the_last(waking: list[bool], wakes: bool) -> int:
     return len(waking) - 1 if wakes else waking.index(True)
 
 
-def _insert_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
+def _insert_in(me: Any, under: str, node: dict[str, Any], position: int, named: dict[str, int] | None = None) -> str:
     given = {"content": nodes.content(node, me.id(), me.id(mine(me, "..")), me.time()), "position": position}
-    return f"{under}/{_insert(me, given) if under == me.path() else me.call(under, 'insert', given)}"
+    if named is not None and under in named:
+        given["after"] = named[under]
+    name = _insert(me, given) if under == me.path() else me.call(under, "insert", given)
+    if named is not None:
+        named[under] = int(name)
+    return f"{under}/{name}"
 
 
 def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
@@ -399,7 +404,8 @@ def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
     under = arguments.get("under")
     for path, names in arguments.get("taken", {}).items():
         _change_node(me, {"without": names}) if path == me.path() else me.call(path, "change", {"without": names})
-    return [_put_in(me, under, one["node"], one["position"]) for one in arguments["nodes"]]
+    named: dict[str, int] = {}
+    return [_put_in(me, under, one["node"], one["position"], named) for one in arguments["nodes"]]
 
 
 @takes(optional={"node": "the path of a node, for only this one and those it contains", "only": "true for none of those that it contains"})
@@ -423,11 +429,12 @@ def _read(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _insert(me: Any, arguments: dict[str, Any]) -> str:
-    """Create a node in this one. Gives its name."""
+    """Create a node in this one. Gives its name. That comes after the greatest that ever named one here; `after` is that, if the same step has just created that one, so that
+    it is not found once more by going through all there are: very many can grow in one step."""
     own = me.content()
     if own["kind"] == nodes.LEAF:
         raise ValueError("a leaf contains no nodes")
-    name = str(_last_name(me, own) + 1)
+    name = str((arguments["after"] if "after" in arguments else _last_name(me, own)) + 1)
     children = list(own["children"])
     children.insert(arguments["position"], name)
     me.change(own | {"children": children})

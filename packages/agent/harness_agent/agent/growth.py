@@ -81,7 +81,7 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
     """What grows from a wake: the `nodes`, each with its `position` in the Selector, which is at the path `under` and whose nodes are `beside` it now; the nodes that are
     determined `again` in place of others, each with the `condition` that it has then; and so those of which each `yields` the situation. None if the situation is handled. `calls` are those by which all changed that did in the wake,
     whole, None if it was not only by calls; `made()` gives the paths of the nodes that grew. The thresholds are inherited from the node that woke the model, as they were when it was triggered."""
-    now, source = wake.tick.situation, wake.condition[0]
+    now, source = situation.kept(wake.tick.situation), wake.condition[0]  # very many things can have come: where its items are is found once for all of them
     failed = {told["node"] for told in wake.tick.triggered if told["result"] == FAILURE}
     left = [one for one in situation.came(now) if handler(tree, situation.alone(now, one), failed=failed) is None]
     if not left:
@@ -98,6 +98,7 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
             source["threshold"], nodes.kind_of(source), kind, world.drawn(f"{wake.record} {name}"), [one["value"] for one in ones])}]
 
     grows, again = [], []
+    records.together([{"item": situation.itself(one)}] for one in left)  # what is recorded of each is found by going through the records once
     if wake.ended == DONE and (calls if wake.changed else not any("failed" in one for one in wake.made)):
         action = nodes.repeating(calls) if wake.changed else {"kind": nodes.NOTHING}
         own = frozenset((one["path"], one["program"]) for one in calls) if wake.changed else CHANGED_NOTHING
@@ -109,11 +110,11 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
             if (same := there_again(tree, condition, action, own, records, made, alone, failed)) is not None:
                 again.append(same)
             else:
-                grows.append(_leaf([*condition, *_since(world, wake, tree, records, condition, own, alone, number)], action))
+                grows.append(_leaf([*condition, *_since(world, wake, now, tree, records, condition, own, alone, number)], action))
     else:
         condition = condition_for(left, 0)
         grows.append(_leaf([*condition, *_only_then(world, wake, records, [condition], MOMENT)]))
-    return _all_that_grows(tree, grows, again, _yields(world, wake, tree, records, made, failed, left))
+    return _all_that_grows(tree, grows, again, _yields(world, wake, now, tree, records, made, failed, left))
 
 
 def _all_that_grows(tree: Tree, grows: list[dict[str, Any]], again: Iterable[dict[str, Any]] = (), yields: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
@@ -175,12 +176,12 @@ def _clock(now: dict[str, Any]) -> float:
     return situation.found(now, situation.CLOCK)[0]["value"]
 
 
-def _since(world: World, wake: Wake, tree: Tree, records: Records, condition: list[dict[str, Any]], own: Outcome, alone: list[dict[str, Any]], name: Any) -> list[dict[str, Any]]:
+def _since(world: World, wake: Wake, measured: dict[str, Any], tree: Tree, records: Records, condition: list[dict[str, Any]], own: Outcome, alone: list[dict[str, Any]], name: Any) -> list[dict[str, Any]]:
     """The judgment of the clock that a leaf by this condition has besides, if it would cover situations with another outcome than its `own`: it holds from a time between the last of them and what it
     covers after that. None if there are none, if the clock does not keep them apart, or if the values that it judges do and another node handles them: then its condition is determined anew by these
-    (`determined`)."""
+    (`determined`). `measured` is the situation of the tick that began the wake."""
     covered = [(point.situation(), point.outcome) for point in records.covered(condition)]
-    at = _clock(wake.tick.situation)
+    at = _clock(measured)
     others = [(now, outcome) for now, outcome in covered if outcome not in (own, None) and _clock(now) < at]
     if not others:
         return []
@@ -194,11 +195,10 @@ def _since(world: World, wake: Wake, tree: Tree, records: Records, condition: li
     return [_of_time(thresholds.NOT_BELOW, since, since - before, world.drawn(f"{wake.record} {name} from"))]
 
 
-def _yields(world: World, wake: Wake, tree: Tree, records: Records, made: Callable[[], set[str]], failed: set[str], left: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _yields(world: World, wake: Wake, now: dict[str, Any], tree: Tree, records: Records, made: Callable[[], set[str]], failed: set[str], left: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The leaves that grew and `failed` for what is `left`, each with a condition that holds no longer from a time between the last situation it covers and this tick on. One stays as it is if it covers none before, or one after
-    this tick. What the model added or rewrote stays as well: the leaf that grows is walked after it."""
-    now, found = wake.tick.situation, []
-    at = _clock(now)
+    this tick, whose situation is `now`. What the model added or rewrote stays as well: the leaf that grows is walked after it."""
+    found, at = [], _clock(now)
     for node, reach in reaches(tree.root) if failed else ():
         if node.path not in failed or node.path not in made() or node.rewritten is not None or not any(nodes.holds(node.condition, situation.alone(now, one)) for one in left):
             continue
