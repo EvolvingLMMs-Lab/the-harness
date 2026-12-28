@@ -1,9 +1,13 @@
 """New terminal conversations use the TUI and defer task creation until input."""
 
+from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -62,7 +66,7 @@ class NewChatTests(unittest.TestCase):
                                            "--workspace", "apps", "--think", "off"]), 0)
             task.assert_called_once_with("inspect this folder", "apps", runtime={"think_while_acting": "off"},
                                          files=["note.txt"], log=None, agent="harness", folder=Path(folder).resolve(),
-                                         model_entry=None, reasoning_effort=None)
+                                         frontend="terminal", model_entry=None, reasoning_effort=None)
 
     def test_native_first_message_uses_selected_model(self):
         with mock.patch("harness.model_list.select", return_value={"id": "chosen", "provider": "openrouter"}), \
@@ -74,6 +78,30 @@ class NewChatTests(unittest.TestCase):
                 self.assertEqual(cli.main([]), 0)
             self.assertEqual(task.call_args.kwargs["model_entry"], "chosen")
             self.assertEqual(task.call_args.kwargs["reasoning_effort"], "medium")
+
+    def test_run_and_rpc_say_what_started_the_session(self):
+        """A session is listed as started from the command that started it, not from the app."""
+        conversation = SimpleNamespace(run="conversations/one", close=lambda: None,
+                                       records=lambda **_: [{"event": "finish", "text": "ok"},
+                                                            {"event": "state", "status": "FINISHED"}])
+        prompt = io.StringIO(json.dumps({"type": "prompt", "text": "hello"}) + "\n")
+        for words, frontend, stdin in ((["run", "hello", "-p"], "run", sys.stdin), (["run", "rpc"], "rpc", prompt)):
+            with self.subTest(words=words), mock.patch("harness.cli._task", return_value=(object(), conversation)) as task, \
+                    mock.patch("harness.cli._watch_sub_agents", return_value=threading.Event()), \
+                    mock.patch("sys.stdin", stdin), redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main([*words, "--agent", "harness", "--workspace", "none"]), 0)
+            self.assertEqual(task.call_args.kwargs["frontend"], frontend)
+
+    def test_host_lists_the_frontend_a_task_names(self):
+        from harness.host import Host
+
+        host = Host("http://127.0.0.1:1", "key")
+        for given, agent, sent in (("run", None, "run"), ("terminal", "acp:tool", "terminal"), (None, "acp:tool", "python"),
+                                   (None, None, None)):
+            with self.subTest(given=given, agent=agent), \
+                    mock.patch.object(Host, "post", return_value={"run": "conversations/one"}) as post:
+                host.task("hello", "none", agent=agent, frontend=given)
+            self.assertEqual(post.call_args.args[1].get("frontend"), sent)
 
     def test_redirected_input_or_output_does_not_open_chat(self):
         for stream in ("stdin", "stdout"):

@@ -1097,10 +1097,11 @@ def _coding(args):
                                            "mcp_tools": getattr(args, "mcp_tools", None)}.items() if value is not None}
 
 
-def _starter(args):
+def _starter(args, frontend=None):
     """The terminal chat's start(text, files, log, learn): a conversation of the app's agent with
     the options harness was given (--workspace, --physical, ...); `learn` (/learn): one that learns
-    its environment for that many minutes. It keeps the last it started."""
+    its environment for that many minutes. It keeps the last it started. `frontend`: what
+    its sessions are listed as started from."""
     def start(text, files=(), log=None, learn=None, model_entry=None, reasoning_effort=None, workspace=None,
               folder=None, agents=None):
         # Effort belongs to the startup route. A route picked in the TUI with no
@@ -1142,6 +1143,7 @@ def _starter(args):
                 coding["folder"] = Path.cwd()
         start.host, start.conversation = _task(text, workspace,
                                                            runtime=runtime, files=files, log=log, **coding,
+                                                           frontend=frontend,
                                                            model_entry=model_entry, reasoning_effort=reasoning_effort)
         return start.host, start.conversation
 
@@ -1253,7 +1255,7 @@ def _run_task(args):
         _ready_model(interactive=True)
     from .settings import ChoiceRequired
 
-    start = _starter(args)
+    start = _starter(args, "run")
     place = {}
     continued = _continued(args)
     after = -1
@@ -1401,7 +1403,7 @@ def _rpc(args):
         raise UsageError("--model selects its own provider; use either --model or --agent")
     if not _coding(args).get("agent") and not args.model:
         _ready_model(interactive=False)
-    start = _starter(args)
+    start = _starter(args, "rpc")
     lock = threading.Lock()
 
     def send(message):
@@ -1535,7 +1537,7 @@ def _default(args):
         if not getattr(args, "continue_last", False) and not args.session:
             raise UsageError("-r needs the session: the-harness -r SESSION (the-harness sessions ls lists them)")
         continued = _continued(args)
-    start = _starter(args)
+    start = _starter(args, "terminal")
     start.warning = None
     start.prompt = getattr(args, "first_message", "") or None
     start.chat = None
