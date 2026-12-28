@@ -438,3 +438,25 @@ class Take(TestCase):
                 self.assertTrue(errors.getvalue().startswith(f"the-harness agent adopt: {said}"), errors.getvalue())
                 self.assertNotIn("archive", errors.getvalue())
         self.assertEqual(state.identities(), [])
+
+    def test_a_character_card_is_written_only_to_a_name_that_adopting_reads_as_one(self):
+        """A card is a .png or a .json file: another name is refused before anything is shown or written."""
+        from harness_agent import cli
+        from harness_agent.identity import cards, take
+
+        identity, _ = self.identity()
+        for name in ("yu.txt", "yu", "yu.tar.gz"):
+            with self.subTest(name):
+                asked = []
+                with self.assertRaisesRegex(ValueError, r"a character card is a \.png or a \.json file"):
+                    take.share_card(identity, self.root / name, confirm=lambda preview: asked.append(preview) or True)
+                with self.assertRaisesRegex(ValueError, r"a character card is a \.png or a \.json file"):
+                    cards.write(self.root / name, name="yu")
+                self.assertEqual((asked, (self.root / name).exists()), ([], False))
+        errors, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["share", "yu", "--card", "--to", str(self.root / "yu.txt"), "--yes"]), 2)
+            self.assertEqual(cli.main(["share", "yu", "--card", "--to", str(self.root / "YU.JSON"), "--yes"]), 0)
+            self.assertEqual(cli.main(["adopt", str(self.root / "YU.JSON"), "--id", "copy"]), 0)
+        self.assertIn("a character card is a .png or a .json file", errors.getvalue())
+        self.assertNotIn("yu.txt", out.getvalue())

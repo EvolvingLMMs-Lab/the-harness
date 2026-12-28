@@ -89,10 +89,18 @@ def persona(soul_text: str) -> dict:
     return found
 
 
+def named(path) -> Path:
+    """`path`, if a card can be there: only a file named so is read as one (read(), and adopting)."""
+    path = Path(path)
+    if path.suffix.lower() not in SUFFIXES:
+        raise ValueError(f"a character card is a .png or a .json file: {path.name} is neither")
+    return path
+
+
 def write(path, *, name: str, soul_text: str = "", avatar=None) -> Path:
     """A Character Card V3 at `path`: a .png (the avatar with the card inside; `avatar`, its path or its bytes, is
     needed) or .json, holding only the name and the persona of SOUL.md."""
-    path = Path(path)
+    path = named(path)
     card = {"spec": "chara_card_v3", "spec_version": "3.0",
             "data": {"name": name, **persona(soul_text), "scenario": "", "first_mes": "", "mes_example": "",
                      "creator_notes": "", "post_history_instructions": "", "alternate_greetings": [],

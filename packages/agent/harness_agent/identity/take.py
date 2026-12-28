@@ -220,6 +220,7 @@ def write_package(identity, folder, *, name, version, files, source) -> dict:
 def share_card(identity, path, *, confirm=None) -> dict:
     """A Character Card V3 at `path` (.png: inside its avatar; .json) with its name and the text its world began with, after
     `confirm(preview)`."""
+    cards.named(path)
     files = collect(identity)
     text = files.get("SOUL.md", b"").decode("utf-8")
     preview = {"identity": identity.id, "destination": str(path),
