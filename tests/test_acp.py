@@ -14,7 +14,7 @@ import helpers  # noqa: F401  (the repository on sys.path)
 
 sys.path.insert(0, str(helpers.ROOT / "packages" / "acp"))
 
-from harness_acp.agent import Agent, METHOD_NOT_FOUND, prompt_text  # noqa: E402
+from harness_acp.agent import Agent, INVALID_REQUEST, METHOD_NOT_FOUND, prompt_text  # noqa: E402
 
 TIMEOUT = 5.0
 
@@ -386,6 +386,21 @@ class AcpTest(unittest.TestCase):
         self.assertEqual(response["error"]["code"], METHOD_NOT_FOUND)
         response = client.call("session/prompt", {"sessionId": "nope", "prompt": [{"type": "text", "text": "hi"}]})
         self.assertEqual(response["error"]["code"], -32602)
+
+    def test_a_method_that_is_no_string_is_an_invalid_request_and_the_connection_goes_on(self):
+        """JSON-RPC 2.0: a request's method is a string. Any other value is answered with
+        -32600 under the request's id, and so is a response whose id cannot be one of the
+        agent's own; the messages that follow are still answered."""
+        client = self.client(FakeHost())
+        for identifier, method in enumerate(([], {}, 7, True), 100):
+            client.send({"id": identifier, "method": method})
+            self.assertEqual(client.wait(identifier)["error"]["code"], INVALID_REQUEST, method)
+        client.send({"id": [], "result": {}})
+        client.send({"id": {}, "error": {"code": -32000, "message": "no"}})
+        client.send({"id": True, "result": {}})
+        result = client.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})["result"]
+        self.assertEqual(result["protocolVersion"], 1)
+        self.assertTrue(client.serving.is_alive())
 
     def test_prompt_text(self):
         self.assertEqual(prompt_text([{"type": "text", "text": "open"}, {"type": "image", "data": "..."},

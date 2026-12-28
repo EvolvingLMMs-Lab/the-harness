@@ -250,8 +250,10 @@ class Connection:
 
     def answered(self, message: dict) -> None:
         """A response of the client to one of the agent's requests."""
+        identifier = message.get("id")
         with self._lock:
-            waiter = self._pending.pop(message.get("id"), None)
+            # The agent's own ids are integers: any other value answers no request of its.
+            waiter = self._pending.pop(identifier, None) if type(identifier) is int else None
         if waiter is None:
             self.log(f"a response to no request: {message.get('id')!r}")
             return
@@ -593,6 +595,9 @@ class Agent:
                 self.connection.answered(message)
             else:
                 self.connection.fail(message.get("id"), INVALID_REQUEST, "neither a request nor a response")
+            return
+        if not isinstance(method, str):
+            self.connection.fail(message.get("id"), INVALID_REQUEST, "method is a string")
             return
         identifier = message.get("id")
         request = "id" in message
