@@ -348,3 +348,28 @@ class Take(TestCase):
         self.assertNotIn(CHANNEL_TOKEN.encode(), raw)
         self.assertNotIn(MODEL_KEY.encode(), raw)
         self.assertNotIn(b"Name is Sam", raw)
+
+    def test_the_key_of_an_identity_that_a_restore_replaces_is_kept_with_its_folder(self):
+        """The restored identity gets the key of the backup under the same id: the key that was there goes aside with the folder."""
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+
+        identity, seed = self.identity()
+        take.backup(identity, self.root / "yu.harness-backup", "correct horse")
+        there = self.root / "there"
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": str(there), "HARNESS_DATA": str(there)}):
+            other = state.create("yu", display="Another")
+            key = there / "agents" / ".keys" / "yu.json"
+            was = key.read_bytes()
+            self.assertNotEqual(json.loads(was)["seed"], seed)
+            with self.assertRaises(state.IdentityError):
+                take.restore(self.root / "yu.harness-backup", "correct horse")
+            self.assertEqual((key.read_bytes(), list(other.directory.glob("key*"))), (was, []))  # refused: nothing changed
+            take.restore(self.root / "yu.harness-backup", "correct horse", replace=True)
+            self.assertEqual(json.loads(key.read_bytes())["seed"], seed)
+            aside, = (there / "agents").glob(".yu.before-restore-*")
+            self.assertEqual((aside / "key.json").read_bytes(), was)
+            self.assertEqual(state.display_name(aside), "Another")
+            if os.name != "nt":
+                self.assertEqual((aside / "key.json").stat().st_mode & 0o077, 0)
+            self.assertEqual(state.identities(), ["yu"])

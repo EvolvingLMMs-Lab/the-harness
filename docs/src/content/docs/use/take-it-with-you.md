@@ -85,7 +85,7 @@ the-harness agent restore yu.harness-backup
 Restoring asks for the passphrase, puts the identity back with the same id and the same key,
 adds model keys it holds that this computer does not have yet, and lists the channels to log
 in to again. An identity of the same id already here is refused unless you give `--replace`;
-the one that was there is kept aside in `agents/.ID.before-restore-TIME`.
+the one that was there is kept aside in `agents/.ID.before-restore-TIME`, with its private key in `key.json` there.
 
 A work directory that was chosen for it is used again if it is empty or not there; else the world is in the identity's own folder.
 

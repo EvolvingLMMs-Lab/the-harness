@@ -528,12 +528,14 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
         about = json.loads((temporary / "backup.json").read_text(encoding="utf-8"))
         name = state.identifier(about["identity"])
         destination = agents / name
+        here = destination.stat() if destination.is_dir() else None
         if destination.exists():
             if not (replace or (destination / state.RETIRED).exists()):
                 raise IdentityError(f"identity {name} is here already: give --replace to restore over it (the one here "
                                     "is kept aside)")
             os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
         agents.mkdir(parents=True, exist_ok=True)
+        _keep_key(agents, name, here)
         chosen = _place_again(temporary / "identity" / "identity.json", name, root)
         if chosen is not None:
             _put_world(temporary / "identity" / "world", chosen)
@@ -584,6 +586,18 @@ def _put_world(world: Path, directory: Path) -> None:
             state.remove(one)
         raise
     state.rmtree_force(world)
+
+
+def _keep_key(agents: Path, name: str, here) -> None:
+    """The private key of the identity that a restore set aside goes with it, as `key.json` in the folder that it is kept in
+    (a backup has it under the same name): the key of the backup takes its place under the id, and that was the only place of the
+    other. `here` is what the folder of the identity was (os.stat) before it was set aside, None if there was none."""
+    key = agents / ".keys" / f"{name}.json"
+    if here is None or not key.is_file():
+        return
+    for aside in agents.glob(f".{name}.before-restore-*"):
+        if aside.is_dir() and os.path.samestat(aside.stat(), here):
+            atomic_write(aside / "key.json", key.read_bytes(), private=True)
 
 
 def refusal(error) -> Problem:

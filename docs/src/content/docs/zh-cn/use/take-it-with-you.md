@@ -65,7 +65,7 @@ the-harness agent backup default -o yu.harness-backup
 the-harness agent restore yu.harness-backup
 ```
 
-恢复时询问口令，用相同的 id 和相同的密钥放回身份，补上备份里有、这台电脑还没有的模型 key，并列出需要重新登录的渠道。这里已经有同 id 的身份时会拒绝，除非给 `--replace`；原来那个会保留在 `agents/.ID.before-restore-TIME`。
+恢复时询问口令，用相同的 id 和相同的密钥放回身份，补上备份里有、这台电脑还没有的模型 key，并列出需要重新登录的渠道。这里已经有同 id 的身份时会拒绝，除非给 `--replace`；原来那个会保留在 `agents/.ID.before-restore-TIME`，它的私钥在其中的 `key.json`。
 
 为它选定过的工作目录是空的或者不存在时，放回那里；否则它的世界放在身份自己的文件夹里。
 
