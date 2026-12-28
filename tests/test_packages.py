@@ -486,6 +486,25 @@ class InstallTests(Temporary):
                          '[agent]\nmodel = "x"\n\n[packages]\nkit = "^1"\n[[runs]]\nn = 1\n')
         self.assertEqual(set_table("", "packages", ["[packages]"]), "[packages]\n")
 
+    def test_set_table_finds_a_header_that_ends_in_a_comment(self):
+        lines = ["[packages]", 'kit = "^1"']
+        self.assertEqual(set_table('[packages] # keep tools here\nold = "1"\n\n[agent]\nmodel = "x"\n', "packages", lines),
+                         '[packages] # keep tools here\nkit = "^1"\n[agent]\nmodel = "x"\n')
+        self.assertEqual(set_table('[ packages ]\t# [agent]\n[packages.extra] # more\nx = 1\n', "packages", lines),
+                         '[ packages ]\t# [agent]\nkit = "^1"\n')
+        self.assertEqual(set_table('[agent] # [packages]\nmodel = "x"\n', "packages", lines),
+                         '[agent] # [packages]\nmodel = "x"\n\n[packages]\nkit = "^1"\n')
+
+    def test_a_project_install_keeps_a_commented_packages_header_readable(self):
+        source = make_package(self.root / "source", "local")
+        project = Project(self.work)
+        project.file.write_text("[packages] # keep tools here\n", encoding="utf-8")
+        self.packages().install([str(source)], project=True, consent=lambda _: True, log=self.quiet)
+        self.assertEqual(project.file.read_text(encoding="utf-8").count("[packages]"), 1)
+        self.assertEqual(project.wanted(), {"local": {"range": "", "source": f"path:{source.resolve()}"}})
+        self.packages().install(project=True, consent=lambda _: True, log=self.quiet)
+        self.assertEqual(set(project.locked()), {"local"})
+
 
 class FirstUseTests(Temporary):
     def test_default_installs_only_the_requested_capability(self):

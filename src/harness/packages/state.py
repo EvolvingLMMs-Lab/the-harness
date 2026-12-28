@@ -14,6 +14,7 @@ has [packages]. Its packages are used only once the user trusted the project (th
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
@@ -160,16 +161,21 @@ class Project:
         atomic_write(self.lock_file, dumps({"version": LOCK_VERSION, "package": rows}, comment))
 
 
+_HEADER = re.compile(r"^\[\s*(.*?)\s*\]\s*(?:#.*)?$")
+
+
 def set_table(text: str, table: str, lines: list[str]) -> str:
     """`text` (TOML) with table [table] replaced by `lines` (or appended)."""
     out, skipping, done = [], False, False
     for line in text.splitlines():
         header = line.strip()
         if header.startswith("[") and not header.startswith("[["):
-            name = header.strip("[]").strip()
+            # A header may end in a comment: [packages] # the project's tools
+            found = _HEADER.match(header)
+            name = found.group(1) if found else header.strip("[]").strip()
             if name == table or name.startswith(table + "."):
                 if not done:
-                    out += lines
+                    out += [line, *lines[1:]] if found and name == table else lines
                     done = True
                 skipping = True
                 continue
