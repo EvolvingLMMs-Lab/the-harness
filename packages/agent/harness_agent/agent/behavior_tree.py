@@ -486,12 +486,12 @@ def _agent(me: Any) -> str:
     return me.id("/" + me.path().split("/")[1])
 
 
-def _change_thresholds(me: Any, change: Callable[..., Any]) -> list[dict[str, Any]]:
-    """Have an operation of `thresholds` applied to each threshold of this node, after they are computed up to now. Reading, computing and
+def _change_thresholds(me: Any, change: Callable[[int, dict[str, Any]], Any]) -> list[dict[str, Any]]:
+    """Have each threshold of this node be what `change` gives for the place of its judgment and the judgment, after they are computed up to now. Reading, computing and
     writing are one step. Gives the condition as it was."""
     own, now = me.content(), me.time()
     before = nodes.up_to(own["condition"], now - own["computed_until"])
-    condition = [judgment | {"threshold": change(judgment["threshold"], *nodes.kind_of(judgment))} for judgment in before]
+    condition = [judgment | {"threshold": change(place, judgment)} for place, judgment in enumerate(before)]
     me.change(own | {"condition": condition, "computed_until": max(now, own["computed_until"])})
     return before
 
@@ -500,13 +500,20 @@ def _trigger(me: Any, _arguments: dict[str, Any]) -> list[dict[str, Any]]:
     """This node is triggered. Gives its condition as it was then. By the argument, the path of the `record`, the records of this node are
     found (`memory`)."""
     only_in(me, _agent(me), nodes.TRIGGER)
-    return _change_thresholds(me, thresholds.triggered)
+    return _change_thresholds(me, lambda _place, judgment: thresholds.triggered(judgment["threshold"], *nodes.kind_of(judgment)))
 
 
 def _settle(me: Any, arguments: dict[str, Any]) -> None:
-    """A wake that this node began has ended, and the model was `due` to be woken or was not."""
+    """A wake that this node began has ended, and the model was `due` to be woken or was not. `condition` is that of this node when it was triggered. If it was
+    determined anew or rewritten since, what a judgment was then is known only if the one at its place judges the same."""
     only_in(me, _agent(me), nodes.CONCLUDE)
-    _change_thresholds(me, lambda threshold, what, direction: thresholds.after_wake(threshold, what, direction, arguments["due"]))
+    then = arguments["condition"]
+
+    def changed(place: int, judgment: dict[str, Any]) -> Any:
+        same = place < len(then) and all(then[place][name] == judgment[name] for name in ("item", "direction"))
+        return thresholds.after_wake(judgment["threshold"], *nodes.kind_of(judgment), arguments["due"], then[place]["threshold"] if same else None)
+
+    _change_thresholds(me, changed)
 
 
 def _determine(me: Any, arguments: dict[str, Any]) -> None:

@@ -191,7 +191,7 @@ def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` its `nodes` grow
     (`behavior_tree`), those that are to be determined `again` have the given `conditions` from now on, and what is `taken` out of others is not in them any more; with `settled` it is judged whether
-    the model was due to be woken, and the thresholds of the `node` that woke it change; and after the record the context of the wake is
+    the model was due to be woken, and the thresholds of the `node` that woke it change, by its `condition` when it was triggered; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
     All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None. If the `node` is gone, or contains others now and has no
     condition, there is no threshold of it to change, and all else is done.
@@ -224,7 +224,7 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     if arguments.get("settled"):
         due = arguments["changed"] or bool(grown)
         if me.path(arguments["node"]) is not None:
-            me.call(arguments["node"], "settle", {"due": due})
+            me.call(arguments["node"], "settle", {"due": due, "condition": arguments["condition"]})
         result = result | {"due": due}
     changed = dict.fromkeys(path for one in result.get("changed_by", ()) for how in memory.CHANGES for path in one.get(how, ()))
     participants = [of for path in changed if (of := _participant(me, path)) is not None]

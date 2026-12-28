@@ -104,6 +104,7 @@ class AgentCase(AppCase):
     COMPONENTS = (CHAT, BROWSER, TERMINAL, PROBE)
     FAR = "/"  # a location that is there too, so many steps from the App that no signal from there is received
     AT = "/"  # where the Agent is when the world begins
+    BEGINS = 1_000_000.0  # what the clock shows then
     SEED = 0  # of the world, a byte: what it draws is the same in every run
 
     def setUp(self):
@@ -120,7 +121,7 @@ class AgentCase(AppCase):
             self.store.close()
             self.agents.close()
         else:
-            self.world_clock.now = 1_000_000.0
+            self.world_clock.now = self.BEGINS
         self.store = ObjectStore(self.base / "world" / "app.db", natives(self.COMPONENTS))
         self.agents = ObjectStore(self.base / "world" / "agent.db", natives([INITIAL_AGENT]))
         self.addCleanup(self.store.close)

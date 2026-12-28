@@ -515,6 +515,7 @@ class PermissionTests(RewriteCase):
 
 class TimeOfDayTests(RewriteCase):
     HOUR, WHAT = 3600.0, "time of day"
+    BEGINS = datetime(2027, 1, 1).timestamp()  # so that no years pass before the first of these days, in which nothing comes
 
     def at(self, day, hour):
         """The clock shows this hour of a day, as the computer that the world is on has it."""
