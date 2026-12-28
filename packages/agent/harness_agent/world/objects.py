@@ -76,7 +76,7 @@ from typing import Any
 
 from harness_agent.world import signals
 from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
-from harness_agent.world.backends import (NOT_GIVEN, Backend, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
+from harness_agent.world.backends import (NOT_GIVEN, Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time, next_time
@@ -194,7 +194,8 @@ class World:
         self.model = model
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
-        # By the number of an execution that goes on and waits for the end of what it calls: what is said of that, `(number, ended, result)`.
+        # By the number of an execution that goes on and waits for the end of what it calls: what is said of that, `(number, ended, result)`, with a `Failed` as the result if it
+        # ended in failure.
         self._awaited: dict[int, queue.SimpleQueue[tuple[int, bool, Any]]] = {}
         self._changes: Changes | None = None  # of the change under way
         self._starting: WorldObject | None = None  # the object whose startup that is
@@ -612,21 +613,24 @@ class World:
                 if not ended:
                     goes_on.add(one)
                 elif one in goes_on:
+                    if isinstance(given, Failed):
+                        raise given
                     return given
         finally:
             del self._awaited[number]
 
-    def _end(self, number: int, result: Any) -> None:
+    def _end(self, number: int, result: Any, failed: str | None) -> None:
         with self._executing():
             execution, whole = self._going_on(number), None
             if result is not NOT_GIVEN:
                 whole = copied(result)
                 execution.result = shortened(whole)
             execution.ended = self.time()
+            execution.failed_later = None if failed is None else shortened(str(failed))
             self._own.record_again(number, execution.text())
             self._own.forget_unfinished(number)
         if isinstance(execution.cause, Call) and (awaited := self._awaited.get(execution.cause.number)) is not None:
-            awaited.put((number, True, whole if result is not NOT_GIVEN else execution.result))
+            awaited.put((number, True, Failed(str(failed)) if failed is not None else whole if result is not NOT_GIVEN else execution.result))
 
     def _hand_over(self, numbers: list[int]) -> None:
         """Give the code outside executions that go on, each once unless it is not taken."""
