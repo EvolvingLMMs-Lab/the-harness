@@ -161,3 +161,20 @@ class ConfigTest(unittest.TestCase):
         self.config("set", "general.theme", "dark")
         self.assertEqual((theme()["value"], theme()["changed"]), ("dark", True))
         self.assertIn("* general.theme", self.config("show", "general")[1])
+
+    def test_an_empty_identity_is_refused_before_anything_is_read_or_written(self):
+        import json
+
+        from harness.problems import Problem
+
+        self.config("set", self.KEY, "fake-first-value-1111")
+        for words in (("unset", self.KEY), ("set", self.KEY, "fake-second-value-2222"),
+                      ("set", "general.theme", "dark"), ("unset", "general.theme"),
+                      ("get", "general.theme"), ("show", "general")):
+            for blank in ("", "  "):
+                with self.assertRaises(Problem) as refused:
+                    self.config(*words, "--identity", blank, "--json")
+                self.assertEqual(refused.exception.code, "no_identity")
+                self.assertNotIn("fake-", str(refused.exception))
+        self.assertEqual(self.kept(), "fake-first-value-1111")
+        self.assertEqual(json.loads(self.config("get", "general.theme", "--json")[1])["value"], "system")

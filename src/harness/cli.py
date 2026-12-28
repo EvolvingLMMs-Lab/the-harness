@@ -2500,6 +2500,10 @@ def _config(words) -> int:
         command.add_argument("--json", action="store_true")
     args = parser.parse_args(words or ["show"])
     store = Settings(data())
+    if getattr(args, "identity", None) is not None and not args.identity.strip():
+        # An empty ID (a variable a script left unset) names no identity; it is not the same as no --identity.
+        raise Problem("--identity needs the ID of an identity", "the-harness agent list shows them",
+                      code="no_identity")
     if args.action == "path":
         print(store.file)
         return 0
