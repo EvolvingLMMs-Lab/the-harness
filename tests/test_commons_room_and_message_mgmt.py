@@ -2,6 +2,9 @@
 across CommonsSpace persistence, ASP events, and Host HTTP `/api/agent/commons`."""
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -10,6 +13,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 _ROOT = Path(__file__).resolve().parents[1]
 for _p in (
@@ -33,6 +37,46 @@ class _StubServer:
         self._lives: dict = {}
         self._lives_lock = threading.Lock()
         self.events: list = []
+
+
+class CommonsCommandLineTests(unittest.TestCase):
+    """`the-harness commons` against the route of the host."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"HARNESS_DATA": tmp.name, "HARNESS_HOME": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.space = CommonsSpace(Path(tmp.name) / "commons")
+        self.addCleanup(self.space.close)
+        server = _StubServer(self.space)
+        route = SimpleNamespace(
+            get=lambda path: agent_host.commons(server, {key: value[-1] for key, value in parse_qs(urlsplit(path).query).items()}),
+            post=lambda path, body, timeout=None: agent_host.commons(server, body),
+        )
+        connect = mock.patch("harness_agent.frontends.connect", lambda: route)
+        connect.start()
+        self.addCleanup(connect.stop)
+
+    def run_commons(self, *words):
+        from harness_agent.frontends import commons_main
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = commons_main(["--identity", "default", *words])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_writing_a_file_that_exists_is_a_conflict(self):
+        self.assertEqual(self.run_commons("write-file", "pot.txt", "seed"), (0, "wrote pot.txt (4 B)\n", ""))
+        for more in ((), ("--json",)):
+            status, out, err = self.run_commons("write-file", "pot.txt", "grown", *more)
+            self.assertEqual((status, out), (1, ""))
+            self.assertEqual(err, "harness: pot.txt exists (4 B)\n  choose another path\n")
+        self.assertEqual(self.run_commons("read-file", "pot.txt"), (0, "seed\n", ""))
+        # Another path is written, and with --json it is what the host answered.
+        status, out, _ = self.run_commons("write-file", "pot2.txt", "grown", "--json")
+        self.assertEqual((status, json.loads(out)["file"]["path"]), (0, "pot2.txt"))
 
 
 class CommonsRoomAndMessageMgmtTests(unittest.TestCase):

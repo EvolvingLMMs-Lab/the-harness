@@ -754,6 +754,10 @@ def commons_main(arguments=None) -> int:
             _print(args, res, str(f.get("content") or "").splitlines() or ["(empty)"])
         elif what == "write-file":
             res = client.post("commons", {"action": "write_file", "path": args.path, "content": " ".join(args.content)})
+            if res.get("error") == "conflict":  # the host answers this one as data: the app goes on from it
+                from harness.sdk import Problem
+
+                raise Problem(f"{res.get('path') or args.path} exists ({res.get('size', 0)} B)", "choose another path", code="conflict")
             _print(args, res, [f"wrote {res['file']['path']} ({res['file']['size']} B)"])
         return 0
 
