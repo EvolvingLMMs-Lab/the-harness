@@ -249,5 +249,30 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         for name in ("rename_room", "delete_room", "delete_message"):
             self.assertIn(name, hint)
 
+    def test_05_reading_a_room_that_does_not_exist_is_refused(self):
+        space = CommonsSpace(self.root / "commons")
+        server = _StubServer(space)
+        agent_host.commons(server, {"action": "create_room", "room": "ops", "title": "Ops Desk"})
+        agent_host.commons(server, {"action": "send", "room": DEFAULT_ROOM, "text": "lounge-only"})
+
+        # A room that was named and is not there is never answered with another one.
+        for missing in ("lougne", "opz"):
+            with self.assertRaises(Problem) as ctx:
+                agent_host.commons(server, {"room": missing})
+            self.assertEqual(ctx.exception.code, "bad_room")
+            self.assertIn(missing, str(ctx.exception))
+
+        # No room named: the default one. A room by its id, its title or another case: that room.
+        self.assertEqual(agent_host.commons(server, {})["room"]["id"], DEFAULT_ROOM)
+        self.assertEqual(agent_host.commons(server, {"room": DEFAULT_ROOM})["messages"][-1]["text"], "lounge-only")
+        for named in ("ops", "Ops Desk", "OPS"):
+            found = agent_host.commons(server, {"room": named})
+            self.assertEqual((found["room"]["id"], found["messages"]), ("ops", []))
+
+        # A shared file is read whatever room the frontend has open.
+        agent_host.commons(server, {"action": "write_file", "path": "note.md", "content": "hi"})
+        self.assertEqual(agent_host.commons(server, {"room": "lougne", "path": "note.md"})["file"]["content"], "hi")
+
+
 if __name__ == "__main__":
     unittest.main()

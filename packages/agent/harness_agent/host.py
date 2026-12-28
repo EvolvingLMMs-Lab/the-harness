@@ -1044,7 +1044,9 @@ def commons(server, body):
             with space._lock:
                 space._sync_rooms_meta_from_disk_unlocked()
                 exists_on_space = slug_cand in space._rooms
-            target = slug_cand if exists_on_space else (readable_ids[0] if readable_ids else "lounge")
+            if not exists_on_space:  # a room that was named is never answered with another one
+                raise Problem(f"unknown room {raw_room!r}", "pick an existing room", code="bad_room")
+            target = slug_cand
         else:
             target = room if room in readable_ids else (readable_ids[0] if readable_ids else "lounge")
         try:

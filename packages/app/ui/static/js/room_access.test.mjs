@@ -46,6 +46,9 @@ describe('Room-specific access', () => {
         code = 'forbidden'
         assert.equal(await read('other'), null)
         assert.deepEqual(denied, ['other'])
+        code = 'bad_room'  // a room that was deleted elsewhere
+        assert.equal(await read('gone'), null)
+        assert.deepEqual(denied, ['other', 'gone'])
     })
     it('rechecks member changes against the room mode and creator on flat receipts', async () => {
         for (const state of [lobby, { ...blue, creator:'a' }]) {

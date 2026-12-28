@@ -143,7 +143,8 @@ export const agent = {
     momentsAct: (op, body = {}) => post('/api/app/moments', { ...body, op, actor_id: 'owner', _write: true }),
     commons: async (room = 'lounge', more = {}, onForbidden) => {
         const data = await get('/api/agent/commons', { room, ...more }, {
-            onProblem: issue => { if (issue.code === 'forbidden') onForbidden?.() },
+            // A room that is gone is left like one that may no longer be read.
+            onProblem: issue => { if (issue.code === 'forbidden' || issue.code === 'bad_room') onForbidden?.() },
         })
         // Management rights alone do not grant the desktop owner a conversation.
         if (!Array.isArray(data?.rooms)) return data
