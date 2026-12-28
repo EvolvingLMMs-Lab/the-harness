@@ -796,7 +796,7 @@ def showcase_main(arguments=None) -> int:
                    + ["", *(f"{one['by']}: {one['text']}" for one in it["comments"])] * bool(it.get("comments")))
         elif what == "publish":
             res = client.post("showcase", {"action": "publish", "title": args.title, "path": args.path, "content": args.content, "name": args.name, "summary": args.summary})
-            _print(args, res, [f"published {_number(res['item']['id'])}: {res['item']['title']}"])
+            _print(args, res, [f"published {_number(res['item']['id'])}: {res['item']['title']}" if res.get("item") else f"published: {args.title} · pending"])
         elif what == "comment":
             res = client.post("showcase", {"action": "comment", "id": args.id, "text": args.text})
             _print(args, res, [f"commented on {args.id}"])

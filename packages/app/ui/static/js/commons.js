@@ -1877,6 +1877,7 @@ export function actions(app) {
         submit: async (content, title) => {
             const r = await agent.showcaseAct(app.identity.id, 'publish', { title, content })
             if (!r.ok) return r.error || tt('发布失败', 'Failed to publish')
+            if (r.data && r.data.pending) toast(tt('已发布，尚未显示', 'Published, not shown yet'))
             selectedShowcaseId = (r.data && r.data.item && r.data.item.id) || selectedShowcaseId
             refresh(app)
         },

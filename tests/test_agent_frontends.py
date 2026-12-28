@@ -137,6 +137,10 @@ class FrontendTests(Base):
         self.assertEqual(run(showcase_main, "read", work)[1], "Rain · owner\n\nIt rains.\n\nowner: still raining\n")
         self.assertEqual(run(showcase_main, "remove", work)[0], 0)
         self.assertEqual(run(showcase_main)[1], "(empty)\n")
+        life.pause()  # what is published now is in the world when it goes on, and has no path until then
+        self.assertEqual(run(showcase_main, "publish", "Snow", "--content", "It snows.")[:2], (0, "published: Snow · pending\n"))
+        self.assertEqual(run(showcase_main)[1], "(empty)\n")
+        life.resume()
 
         self.assertEqual(run(tasks_main, "create", "water the plants")[:2], (0, "created water the plants\n"))
         number = run(tasks_main, "list")[1].splitlines()[0].partition(" ")[0]

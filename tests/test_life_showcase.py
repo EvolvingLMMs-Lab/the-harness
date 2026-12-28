@@ -173,6 +173,20 @@ class PersonTests(SharedCase):
         self.assertEqual(self.route()["items"], [])
         self.assertTrue(until(lambda: not self.bo.showcase.rows()))
 
+    def test_what_is_published_while_the_world_is_stopped_is_published_once(self):
+        self.ada.pause()
+        self.assertTrue(until(lambda: self.ada._world_stopped))
+        self.assertEqual(self.route(action="publish", title="Glow", content="sandbox"), {"ok": True, "pending": True})
+        there, = self.arrives(self.bo)
+        self.assertEqual((there["title"], there["by"]), ("Glow", "owner"))
+        self.assertEqual(self.route(identity="bo", action="comment", id=there["id"], text="bright")["item"]["comments"][0]["text"], "bright")
+        self.assertEqual(self.route()["items"], [])
+        self.ada.resume()
+        here, = self.arrives(self.ada)
+        self.assertEqual((here["title"], here["by"], here["state"]), ("Glow", "owner", "published"))
+        self.assertEqual(self.comments(self.ada, here["id"]), [("owner", "bright")])
+        self.assertEqual((self.names(self.ada, SHOWCASE), self.names(self.bo, SHOWCASE)), (["1"], ["1"]))
+
     def test_what_cannot_be_done(self):
         path = self.publish(self.ada)
         for body, code in (({"action": "remove", "id": path}, "bad_showcase"), ({"action": "comment", "id": path, "text": " "}, "bad_showcase"),

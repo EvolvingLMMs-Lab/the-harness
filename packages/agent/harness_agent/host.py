@@ -1261,7 +1261,8 @@ def showcase(server, body):
     An `id` is the path of the work; the last step of it will do. Nothing is executed for it.
     POST {identity, action: publish | comment | remove, ...}: the person at the frontend publishes a work {title, content | path, name, summary,
     tags; id: of one they published, which it takes the place of}, comments on one {id, text}, or removes one they published {id}.
-    It is in the showcase of every agent here."""
+    It is in the showcase of every agent here. Gives the `item`, or `pending` for a work that is published and that the world of this agent
+    takes when it goes on."""
     from harness_agent.places.showcase import work_of
     from harness_agent.runtime.world_exchange import USER
 
@@ -1298,8 +1299,8 @@ def showcase(server, body):
     shared.deliver(found)  # the others are told meanwhile
     if action == "remove":
         return {"ok": True, "removed": path}
-    if (path := mine.path(id)) is None:
-        raise Problem("it is published, and the world of this agent did not take it yet", "look again in a moment", code="showcase_late")
+    if (path := mine.path(id)) is None:  # it is published: said again, it would be published twice
+        return {"ok": True, "pending": True}
     return {"ok": True, "item": mine.item(path)}
 
 
