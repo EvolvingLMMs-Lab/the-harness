@@ -1241,7 +1241,7 @@ def _choose_environment(choice):
 def _run_task(args):
     """harness run "task": the agent on this computer does it and the command ends with the
     turn (its answer, or the limit, error or interrupt that ended it), closing the
-    conversation; -p prints only the answer, --json every record."""
+    conversation; -p prints only the answer, --json every record, to the last one of the close."""
     from .terminal import Printer
     from .transcript import answer_of
 
@@ -1290,6 +1290,7 @@ def _run_task(args):
                 print(f"harness: {error}", file=sys.stderr, flush=True)
 
     watch = _watch_sub_agents(host, conversation, sub_agent)
+    closed = False
     try:
         for record in conversation.records(after=after):
             if args.json:
@@ -1320,14 +1321,24 @@ def _run_task(args):
             if found is not None:
                 answer = found
             failed = failed or (record.get("event") == "state" and record.get("status") == "ERROR")
-            if _turn_over(record, answer is not None):
-                break
+            ended = record.get("event") == "state" and record.get("status") in ENDED
+            if ended or (not closed and _turn_over(record, answer is not None)):
+                if ended or not args.json:
+                    break
+                # --json prints every record: those of the conversation's end follow its close.
+                watch.set()
+                try:
+                    conversation.close()
+                except Exception:
+                    break
+                closed = True
     finally:
         watch.set()
-        try:
-            conversation.close()
-        except Exception:
-            pass
+        if not closed:
+            try:
+                conversation.close()
+            except Exception:
+                pass
     if args.print:
         print(answer or "")
     return 1 if failed or answer is None else 0
