@@ -117,13 +117,11 @@ class LifeCalendar:
                 "note": note, "created": own["created"], "done": own["due"],
                 **({"missed": own["created"]} if own["time"] <= own["created"] else {})}
 
-    def week(self, start=None, end=None, q=None) -> dict[str, Any]:
-        """The entries between two times (default: this week, Monday first), with what happened then and what goes on. `q`: only
-        those whose title or note holds that text (then the default stretch is a year back to a year ahead, and an entry
-        that repeats is there once: its next time, or its last in the stretch)."""
+    def stretch(self, start=None, end=None, q=None) -> tuple[float, float]:
+        """The two times that `week` shows the entries between. A route reads them before it does anything, so that a request
+        whose stretch cannot be read changes nothing."""
         now = self._life.clock()
-        wanted = str(q or "").strip().casefold()
-        if start is None and wanted:
+        if start is None and str(q or "").strip():
             start, end = now - 366 * 86400, (end if end is not None else now + 366 * 86400)
         if start is None:
             day = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -133,7 +131,15 @@ class LifeCalendar:
                 # A local week can be shorter or longer than 168 hours.
                 end = (monday + timedelta(days=7)).timestamp()
         start = seconds(start, now)
-        end = seconds(end, now) if end is not None else start + 7 * 86400
+        return start, seconds(end, now) if end is not None else start + 7 * 86400
+
+    def week(self, start=None, end=None, q=None) -> dict[str, Any]:
+        """The entries between two times (default: this week, Monday first), with what happened then and what goes on. `q`: only
+        those whose title or note holds that text (then the default stretch is a year back to a year ahead, and an entry
+        that repeats is there once: its next time, or its last in the stretch)."""
+        now = self._life.clock()
+        wanted = str(q or "").strip().casefold()
+        start, end = self.stretch(start, end, q)
 
         def holds(*texts):
             return not wanted or any(wanted in str(text or "").casefold() for text in texts)

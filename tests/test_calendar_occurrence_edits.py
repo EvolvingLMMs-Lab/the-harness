@@ -83,3 +83,15 @@ class OccurrenceTests(OccurrenceCase):
         long = (self.second + 1800 - self.first) / 60
         self.assertEqual(self.shown(self.ask(action="update", id=path, until=self.second + 1800), path), [(self.first, long)])
         self.assertEqual(self.shown(self.ask(action="update", id=path, at=self.second), path), [(self.second, long)])
+
+
+class RefusedTests(OccurrenceCase):
+    def test_a_stretch_that_cannot_be_read_changes_nothing(self):
+        path = self.daily()
+        before = self.content(self.ada, path)
+        for body in ({"action": "add", "title": "partial", "at": self.first}, {"action": "update", "id": path, "title": "partial"},
+                     {"action": "remove", "id": path}):
+            for stretch in ({"from": "oops"}, {"to": "oops"}):
+                with self.subTest(body=body, stretch=stretch), self.assertRaises(ValueError):
+                    self.ask(**body, **stretch)
+        self.assertEqual((self.names(self.ada, CALENDAR), self.content(self.ada, path)), (["1"], before))

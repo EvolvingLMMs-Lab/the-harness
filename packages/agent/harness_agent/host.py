@@ -843,11 +843,13 @@ def calendar(server, body):
     found = _life(server, body)
     action = _one(body.get("action"))
     result = None
+    stretch = (_one(body.get("from")), _one(body.get("to")))
     if action in ("add", "update", "move", "remove", "restore"):
+        found.calendar.stretch(*stretch)  # one that cannot be read refuses the request before anything is done
         result = found.calendar.do(action, body, _event(server, found, "calendar"))
     elif action:
         raise Problem(f"no calendar action {action!r}", "the actions are add, update, move, remove and restore", code="no_action")
-    week = found.calendar.week(_one(body.get("from")), _one(body.get("to")), q=_one(body.get("q")) if not action else None)
+    week = found.calendar.week(*stretch, q=_one(body.get("q")) if not action else None)
     return {**week, **({"result": result} if result is not None else {})}
 
 
