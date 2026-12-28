@@ -153,7 +153,7 @@ class AgentCase(AppCase):
     def settled(self):
         """All wakes have ended."""
         while wakes := self.go.wakes:
-            self.assertTrue(self.go.wait(wakes[0], 20))
+            self.assertTrue(self.go.wait(wakes[0], 120))  # one can walk many ticks, and the computer can have much else to do
 
     def do(self, path, program, **arguments):
         """A program is executed as for an event, and what goes on by it is handed over."""

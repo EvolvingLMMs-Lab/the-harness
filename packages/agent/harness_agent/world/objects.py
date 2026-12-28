@@ -203,6 +203,7 @@ class World:
         self._computed: dict[str, tuple[float, float | None]] = {}
         # Of each wait for the clock with an interval, by the id of the object: up to which time the world has looked. It is kept with the next execution for it that is recorded.
         self._reached: dict[tuple[str, str], float] = {}
+        self._read_once: tuple[int, dict[str, Any]] = (-1, {})  # with how many changes the world had had
         self._held: set[int] = set()  # the numbers of arrivals that are given to a program with an external event (`_Held`)
         self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
         folder.mkdir(parents=True, exist_ok=True)
@@ -278,6 +279,20 @@ class World:
         """How many changes there were in the world until now."""
         return self._own.changes()
 
+    def read_once(self, name: str, read: Callable[[], Any]) -> Any:
+        """What `read` gives, which only reads the world: neither its clock, nor anything outside. It is read again only when the world has changed since, and whoever is given it changes nothing in
+        it. For what is looked at again and again while nothing happens: each question to a storage lets another thread go first, so many of them take long when one is busy."""
+        if self._changes is not None:  # it is not known yet whether what is there now stays
+            return read()
+        with self._own.reading():
+            if self._read_once[0] != (changes := self.changes()):
+                self._read_once = changes, {}
+            kept = self._read_once[1]
+            if name not in kept:
+                with self.reading():
+                    kept[name] = read()
+            return kept[name]
+
     def event_occurred(self, event: str, value: Any = None) -> Occurred:
         """An event occurred: every program that waits for it is executed with `{"event": event, "value": value}`.
         This is the only way from outside to have a program executed. Returns what became of the event; raises
@@ -326,7 +341,7 @@ class World:
             self._entry(entrance)  # it exists
         self._see_others()
         with self._own.reading():
-            awaited = [(obj, wait) for obj, wait in self._waiting()
+            awaited = [(obj, wait) for obj, wait in self._waits_there()
                        if wait["event"] == event and (event != CLOCK_EVENT or self._next_time(obj, wait) <= value)]
         executed: list[Execution] = []
         given = [arguments]
@@ -1101,7 +1116,7 @@ class World:
             self._determine(container, created, time)
 
     def _signals_awaited(self) -> bool:
-        return any(wait["event"] == SIGNAL for _, wait in self._waiting())
+        return any(wait["event"] == SIGNAL for _, wait in self._waits_there())
 
     def _see_others(self) -> None:
         """Note what others removed in the shared storages since the last time and, while an object waits for signals, what they created there. Without
@@ -1277,7 +1292,7 @@ class World:
         signals have arrived that still have to have programs executed."""
         with self._own.reading():
             left = [] if self._own.next_arrival() is None else [self.time()]
-            return min((*left, *(self._next_time(obj, wait) for obj, wait in self._waiting() if wait["event"] == CLOCK_EVENT)), default=None)
+            return min((*left, *(self._next_time(obj, wait) for obj, wait in self._waits_there() if wait["event"] == CLOCK_EVENT)), default=None)
 
     def given_by(self, path: str, program: str, arguments: Mapping[str, Any] | None = None) -> Any:
         """What a program of the object at a path gives, for the code outside that shows the world. Nothing is changed by it and nothing is
@@ -1292,6 +1307,10 @@ class World:
                 return tree.execute(Startup(), obj, program, {} if arguments is None else arguments)
             except Stopped as stopped:
                 raise tree.failure from stopped.__cause__
+
+    def _waits_there(self) -> tuple[tuple[WorldObject, dict[str, Any]], ...]:
+        """The same as `_waiting`, read again only when the world has changed."""
+        return self.read_once("waits", lambda: tuple(self._waiting()))
 
     def _waiting(self) -> Iterator[tuple[WorldObject, dict[str, Any]]]:
         """Every wait of every object."""

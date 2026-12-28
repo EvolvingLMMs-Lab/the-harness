@@ -542,7 +542,7 @@ class OutsideThingsTests(WorldCase):
         operations = {name for name, _ in inspect.getmembers(World, callable) if not name.startswith("_")}
         self.assertEqual(operations, {"adjacent_objects", "begin", "beside_file", "begun", "changes", "close", "components", "container", "content", "drawn",
                                       "distance", "earliest_awaited_time", "event_occurred", "executions", "given_by",
-                                      "initial_state", "keep_strengths", "linked", "links", "location", "path", "programs", "reading", "received", "resolve", "signals", "strength",
+                                      "initial_state", "keep_strengths", "linked", "links", "location", "path", "programs", "read_once", "reading", "received", "resolve", "signals", "strength",
                                       "time", "unfinished"})
         outside = self.work()
         world = self.world()
