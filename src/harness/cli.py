@@ -2357,6 +2357,10 @@ def doctor_checks(host: bool = True) -> list[dict]:
                 check("model", False, f"the model comes from {name}, and its command is not on this computer", known.setup)
             elif signed is False:
                 check("model", False, f"the model comes from {name}, and it is not signed in", known.sign_in)
+            elif not (known is not None and known.acp_args) and not onboarding.connected(chosen["provider"]):
+                # what a turn starts: without it the first message fails (an agent that speaks ACP itself needs none)
+                check("model", False, f"the model comes from {name}, and it is not connected here",
+                      f"the-harness agents add {chosen['provider'].removeprefix('acp:')}")
             else:
                 check("model", True, f"{which} (under {known.plan if known else 'its own sign-in'})")
         elif not onboarding.kept_ready(data()):

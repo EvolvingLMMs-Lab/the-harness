@@ -529,6 +529,15 @@ def _acp_adapter_factory(provider: str):
     return None
 
 
+def connected(provider: str) -> bool:
+    """Whether the ACP agent `provider` can be started here: a package lists it as installed
+    (its adapter from the ACP Registry, or a command of the user's own)."""
+    from .packages import activate
+
+    activate()
+    return _acp_adapter_factory(provider) is not None
+
+
 def _declared(provider: str, model: str | None, *, _slot: _ProbeSlot | None = None, _fingerprint=None) -> dict:
     """What an ACP agent declares in a session opened for the question (its config options:
     the models, and the thought levels of the model it is on). Reuses one warm probe session

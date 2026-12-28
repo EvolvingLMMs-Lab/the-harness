@@ -141,6 +141,21 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                 self.assertFalse(report["ok"])
                 self.assertIn("config.toml: model: no provider", " ".join(report["problems"]))
 
+    def test_doctor_names_an_agent_whose_adapter_is_not_connected(self):
+        from harness import onboarding
+
+        self.listed({"provider": "acp:codex-acp", "model": "default"})
+        with patch("harness.paths.data", return_value=self.directory), \
+                patch("harness.core.user_env.which", return_value="/usr/bin/codex"), \
+                patch("harness.onboarding.signed_in", return_value=True):
+            report = cli._core_report()
+            self.assertFalse(report["ok"])
+            self.assertEqual([(row["detail"], row["fix"]) for row in report["checks"] if row["name"] == "model"],
+                             [("the model comes from Codex, and it is not connected here",
+                               "the-harness agents add codex-acp")])
+            with patch.object(onboarding, "_acp_adapter_factory", return_value=object()):
+                self.assertTrue(cli._core_report()["ok"])
+
     def test_selection_error_is_not_ready_and_does_not_claim_a_default_identity(self):
         providers.save(self.directory, {"provider": "ollama", "model": "chosen"})
         for rows in ([{"provider": "ollama", "model": "other"}],
