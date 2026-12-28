@@ -355,6 +355,8 @@ def parser(packages: bool = True):
     output_mode.add_argument("-p", "--print", action="store_true", help="print only the agent's answer")
     output_mode.add_argument("--json", action="store_true", help="print every record of its trace as a JSON line")
     output_mode.add_argument("--thinking", action="store_true", help="show provider-reported reasoning in text output")
+    # What the-harness -p --output-format asks for when the task is done here (_print_mode).
+    run.add_argument("--output-format", choices=("text", "json", "stream-json"), default="text", help=argparse.SUPPRESS)
     run.add_argument("--learn", nargs="?", const=True, type=_minutes, metavar="MINUTES",
                      help="learn this environment for the task instead of doing it: read, try the controls, write "
                           "skills with tests, practise, for MINUTES of live time (default: the settings' "
@@ -1245,6 +1247,10 @@ def _run_task(args):
     from .terminal import Printer
     from .transcript import answer_of
 
+    # --output-format json | stream-json: the turn ends with one object, the result (_answer_as_identity).
+    result = getattr(args, "output_format", "text") != "text"
+    if result and not (args.print or args.json):
+        raise UsageError("--output-format goes with -p")
     _check_continuation_options(args)
     if args.model and _coding(args).get("agent"):
         raise UsageError("--model selects its own provider; use either --model or --agent")
@@ -1277,6 +1283,7 @@ def _run_task(args):
             else:
                 _choose_first_use(error.choice)
     printer, answer, failed = Printer(thinking=getattr(args, "thinking", False)), None, False
+    problem = None
     asking = threading.Lock()
 
     def sub_agent(agent, what, request_id):
@@ -1304,9 +1311,11 @@ def _run_task(args):
                     now = host.learning(conversation.run)
                     if now.get("active"):
                         print(progress_line(now), flush=True)
-            elif record.get("event") == "error":
+            elif record.get("event") == "error" and not result:
                 # -p prints only the answer; why there is none still goes to stderr.
                 print(f"harness: {record.get('message')}", file=sys.stderr, flush=True)
+            if record.get("event") == "error":
+                problem = record.get("message")
             request = record.get("request") if record.get("event") == "state" and (
                 record.get("status") == "WAITING_FOR_CONFIRMATION") else None
             if request is not None:
@@ -1322,15 +1331,26 @@ def _run_task(args):
             failed = failed or (record.get("event") == "state" and record.get("status") == "ERROR")
             if _turn_over(record, answer is not None):
                 break
+        if result and not conversation.session:
+            try:
+                conversation.describe()  # its id among the sessions, while it is open
+            except (OSError, ValueError, RuntimeError):
+                pass
     finally:
         watch.set()
         try:
             conversation.close()
         except Exception:
             pass
-    if args.print:
+    failed = failed or answer is None
+    if result:
+        print(json.dumps({"type": "result", "is_error": failed,
+                          "result": answer if answer is not None else str(problem or ""),
+                          "session_id": conversation.session or conversation.run, "identity": None},
+                         ensure_ascii=False), flush=True)
+    elif args.print:
         print(answer or "")
-    return 1 if failed or answer is None else 0
+    return 1 if failed else 0
 
 
 def _waits_for(record) -> str:
@@ -2140,10 +2160,9 @@ def _print_mode(args, prompt: str) -> int:
 
     activate()
     if _coding(args).get("agent") or getattr(args, "workspace", None) or first("identity") is None:
-        if args.output_format == "stream-json":
-            words = ["run", text, "--json"]
-        else:
-            words = ["run", text, "-p"]
+        # The same output as an identity's answer: the result object, after every record with stream-json.
+        words = ["run", text, "--json" if args.output_format == "stream-json" else "-p",
+                 "--output-format", args.output_format]
         for name in ("model", "effort", "workspace", "agent", "folder"):
             if getattr(args, name, None):
                 words += [f"--{name}", str(getattr(args, name))]

@@ -92,6 +92,42 @@ class WordsTests(Base):
         self.assertEqual(status, 2)
         self.assertIn("--output-format goes with -p", err)
 
+    def test_print_mode_with_a_workspace_prints_the_result_object_too(self):
+        """-p --workspace is answered as the-harness run does it; --output-format holds there as well."""
+        def ask(records, *words):
+            # A task's conversation learns its session's id from the host (RemoteConversation.describe).
+            conversation = mock.Mock(session=None, run="conversations/one")
+            conversation.describe.side_effect = lambda: setattr(conversation, "session", "5e55f0")
+            conversation.records.return_value = records
+            with mock.patch.object(cli, "_starter", return_value=lambda *a, **kw: (mock.Mock(), conversation)), \
+                    mock.patch.object(cli, "_watch_sub_agents"), mock.patch.object(cli, "_ready_model"), \
+                    mock.patch("harness.packages.activate"):
+                status, out, err = run("-p", "--workspace", "none", *words, "say TEXT1")
+            conversation.close.assert_called_once()
+            return status, out.splitlines(), err
+
+        answered = [{"event": "user_message", "text": "say TEXT1"}, {"event": "agent_message", "text": "TEXT1"},
+                    {"event": "state", "status": "FINISHED"}]
+        result = {"type": "result", "is_error": False, "result": "TEXT1", "session_id": "5e55f0", "identity": None}
+        self.assertEqual(ask(answered), (0, ["TEXT1"], ""))
+        self.assertEqual(ask(answered, "--output-format", "text"), (0, ["TEXT1"], ""))
+        status, lines, err = ask(answered, "--output-format", "json")
+        self.assertEqual((status, [json.loads(line) for line in lines], err), (0, [result], ""))
+        status, lines, err = ask(answered, "--output-format", "stream-json")
+        self.assertEqual((status, [json.loads(line) for line in lines], err), (0, [*answered, result], ""))
+        # No answer: the object says why, and the status is 1 as with text.
+        failed = [{"event": "error", "message": "the model did not answer"}, {"event": "state", "status": "ERROR"}]
+        status, lines, err = ask(failed, "--output-format", "json")
+        self.assertEqual((status, [json.loads(line) for line in lines], err),
+                         (1, [{**result, "is_error": True, "result": "the model did not answer"}], ""))
+        self.assertEqual(ask(failed), (1, [""], "harness: the model did not answer\n"))
+        # The-harness run without -p or --json has no result object to print.
+        with mock.patch.object(cli, "_starter", side_effect=AssertionError("nothing starts")), \
+                mock.patch("harness.packages.activate"):
+            status, out, err = run("run", "say TEXT1", "--model", "offline:test", "--output-format", "json")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("--output-format goes with -p", err)
+
 
 class ConfigTests(Base):
     def test_settings_are_shown_got_set_and_unset_by_their_names(self):
