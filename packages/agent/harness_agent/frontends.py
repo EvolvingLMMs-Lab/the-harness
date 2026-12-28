@@ -537,7 +537,9 @@ def channels_main(arguments=None):
             return 0
         if args.command in ("disconnect", "remove"):
             answer = client.channel(args.command, account=args.account)
-            _print(args, answer, [f"✓ {'disconnected' if args.command == 'disconnect' else 'removed'} {args.account} ({client.identity})"])
+            done = "disconnected" if args.command == "disconnect" else "removed"
+            waits = (answer.get("result") or {}).get("waits")
+            _print(args, answer, [f"{args.account} ({client.identity}) is not {done} yet: {waits}" if waits else f"✓ {done} {args.account} ({client.identity})"])
             return 0
         if args.command == "test":
             result = client.channel("test", account=args.account).get("result") or {}
@@ -585,6 +587,9 @@ def _channel_add(args, client, values):
     account = answer["account"]
     row = (answer.get("channels") or [{}])[0]
     login = said((row.get("login") or {}).get("text"))
+    if waits := (answer.get("result") or {}).get("waits"):  # nothing starts it before the world goes on
+        _print(args, answer, [f"{account} added to {client.identity}; it is not connected yet: {waits}"])
+        return 0
     if talk:
         print(f"✓ {account}" + (f" · {login}" if login else ""), file=sys.stderr)
         # What the channel shows for this login now (a link to open, a line), once its space is there.

@@ -197,8 +197,9 @@ class Life(_LifeWorldMixin):
         self.identity.live()
         self.alive = True
         self._open_world()
+        waiting = self.connected.waiting()  # what was connected while the world is stopped is opened when that enters
         for row in places_module.load(self.identity):
-            if row.get("kind") in places_module.KINDS and not row.get("disconnected"):
+            if row.get("kind") in places_module.KINDS and not row.get("disconnected") and row["id"] not in waiting:
                 self._open_place(channels_module.current(self, row))
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()

@@ -468,12 +468,26 @@ class _LifeWorldMixin:
             return Occurred(False, str(error))
         save(self._entering_file, self._entering)
         self.chats.notify()
-        return Held(False, f"the world is stopped ({self._world_stopped}); this enters when it goes on")
+        return Held(False, self.why_waiting())
+
+    def why_waiting(self) -> str:
+        """What is said of an external event that came while the world is stopped."""
+        return f"the world is stopped ({self._world_stopped}); this enters when it goes on"
 
     def entering(self) -> list[dict[str, Any]]:
         """The external events that enter when the world goes on, in their order, each with the `time` it came."""
         with self._world_lock:
             return [{"value": outgoing_value(one["value"]), "time": one["time"]} for one in self._entering if one["answers"] is None]
+
+    def not_entering(self, which: Callable[[dict[str, Any]], bool]) -> int:
+        """Those of the external events that enter when the world goes on which `which` says of their value do not, after all. How many they were."""
+        with self._world_lock:
+            kept = [one for one in self._entering if one["answers"] is not None or not which(outgoing_value(one["value"]))]
+            if (gone := len(self._entering) - len(kept)):
+                self._entering[:] = kept
+                save(self._entering_file, self._entering)
+                self.chats.notify()
+            return gone
 
     def _world_item(self, occur: Callable[[], Occurred], answer: Callable[[Occurred], Any]) -> None:
         """An external event has come to the loop."""

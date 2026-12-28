@@ -41,12 +41,13 @@ if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 SERVER = "mcp-"  # what installs a server of tools of this host begins with, and then its name
+TO_ENTER = "waiting"  # the state, for a frontend, of what a participant connected while the world is stopped: it has no object yet
 AT_MOST, WORDS_SHOWN = 5, 500  # of what somebody said who waits, and the characters of each
 SIZE_SAID = "The file {name} has {size} and was left where it is."
 
 
 class LifeConnected:
-    SERVER = SERVER
+    SERVER, TO_ENTER = SERVER, TO_ENTER
 
     def __init__(self, life: Life) -> None:
         self._life = life
@@ -82,13 +83,41 @@ class LifeConnected:
         """Whether an event has entered, or will when the world goes on."""
         return occurred.entered or isinstance(occurred, Held)
 
+    def waiting(self) -> dict[str, dict[str, Any]]:
+        """By the name of the connection: what a participant has connected while the world is stopped, which enters when it goes on. Nothing opens its place until then."""
+        found = {}
+        for one in self._life.entering():
+            value = one["value"]
+            if value.get("component") == APP and value.get("kind") == INSTALL:
+                content = value.get("content") or {}
+                if name := content.get("name") or str(content.get("connection") or "").rpartition("/")[2]:
+                    found[name] = content | {"time": one["time"]}
+        return found
+
+    def take_back(self, name: str) -> bool:
+        """A connection that waits to enter and has no object is not to be: it does not enter, and nothing of it is left outside the world. Whether there was one."""
+        life = self._life
+        with life._world_lock:
+            if name in self.names() or name not in self.waiting():
+                return False
+            life.not_entering(lambda value: value.get("component") == APP and value.get("kind") == INSTALL and (value.get("content") or {}).get("name") == name)
+        self._forget_place(name)
+        return True
+
+    @staticmethod
+    def waits(occurred: Occurred) -> dict[str, str]:
+        """For the result that a frontend is given: `waits`, why, if an event has not entered yet."""
+        return {"waits": occurred.reason} if isinstance(occurred, Held) else {}
+
     def rows(self) -> list[dict[str, Any]]:
-        """The connections as the frontends show them. `asking`: who waits to be let in, `{request, name, group, said, words, time}`: how
+        """The connections as the frontends show them. One that waits to enter (`waiting`) is among them, in the state `TO_ENTER`. `asking`: who waits to be let in, `{request, name, group, said, words, time}`: how
         much was said, and the last of it, which only who decides on it is shown. `declaration`: what the package declares now, None if it is not installed."""
         life, listed = self._life, []
-        found, _ = channels.kinds() if self.names() else ({}, {})
+        waiting = self.waiting()
+        found, _ = channels.kinds() if self.names() or waiting else ({}, {})
         with life._world_lock:
-            for name in self.names():
+            there = self.names()
+            for name in there:
                 own, place = self.content(name), life.places.get(name)
                 declaration = found.get(own["what"]) if not own["what"].startswith(SERVER) else {"name": channels.words(own["title"])}
                 asking = [self.content(f"{name}/{request}") | {"request": request} for what in (PEOPLE, GROUPS) for request in own["asking"][what].values()]
@@ -99,6 +128,15 @@ class LifeConnected:
                     "people": [{"participant": _participant_in(name, one), "name": self._title(name, one)} for one in own["admitted"][PEOPLE]],
                     "groups": [{"group": one, "hears": row.get("hears", "all"), "name": self._title(name, one)} for one, row in own["admitted"][GROUPS].items()],
                     "asking": [{"request": one["request"], "name": one["title"], "group": one.get("group"), "said": one["said"], "words": self._words(f"{name}/{one['request']}"), "time": one["time"]} for one in asking], "declaration": declaration})
+        for name, one in waiting.items():
+            if name in there or "what" not in one:
+                continue
+            title = one.get("title") or one["what"]
+            declaration = found.get(one["what"]) if not one["what"].startswith(SERVER) else {"name": channels.words(title)}
+            listed.append({
+                "account": name, "object": f"/{APP}/{name}", "kind": one["what"], "title": title, "name": (declaration or {}).get("name") or channels.words(title), "identity": life.identity.id,
+                "state": TO_ENTER, "reason": life.why_waiting(), "since": one["time"], "online": False, "values": one.get("settings") or {}, "called": None,
+                "speaks": bool((one.get("declared") or {}).get("messages")), "admission": one.get("admission") or {}, "people": [], "groups": [], "asking": [], "declaration": declaration})
         return listed
 
     def _words(self, request: str) -> list[dict[str, Any]]:
@@ -374,7 +412,10 @@ class LifeConnected:
 
     def _forget(self, request: Request) -> tuple[str, dict[str, Any]]:
         """A connection was removed."""
-        name = request.content["name"]
+        self._forget_place(request.content["name"])
+        return SENT, {}
+
+    def _forget_place(self, name: str) -> None:
         self._stop(name)
         row = next((row for row in places_module.load(self._life.identity) if row["id"] == name), None)
         if row is not None and row["kind"] == "mcp":
@@ -382,7 +423,6 @@ class LifeConnected:
             places_module.remove(self._life.identity, name)
         else:
             channels.forget(self._life, name)
-        return SENT, {}
 
     def _settle(self, request: Request) -> tuple[str, dict[str, Any]]:
         channels.settle(self._life, request.value["component"], request.content["settings"])
@@ -474,7 +514,7 @@ class LifeConnected:
                 self._forget_server(row)
                 places_module.remove(self._life.identity, name)
             raise Problem(f"it was not connected: {became.reason}", code="not_entered")
-        return {"account": name, "kind": what}
+        return {"account": name, "kind": what} | self.waits(became)
 
     # What can be installed.
 
@@ -521,9 +561,9 @@ class LifeConnected:
         """What is connected and has no object gets one, and so does every platform that something was said by before, as one that is disconnected."""
         life = self._life
         names, rows = set(self.names()), {row["id"]: row for row in places_module.load(life.identity) if row.get("channel") or row["kind"] == "mcp"}
-        said = self._said_before()
+        said, waiting = self._said_before(), self.waiting()
         for name in [*rows, *(name for name in said if name not in rows)]:
-            if name in names:
+            if name in names or name in waiting:  # the latter gets its object when what a participant connected enters, just after this
                 continue
             row = rows.get(name) or {}
             declaration = channels.declared(row.get("channel") or name)

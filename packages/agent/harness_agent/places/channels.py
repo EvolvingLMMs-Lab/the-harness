@@ -445,6 +445,8 @@ def add(life, event, body) -> dict:
         there = next((one for one in life.connected.rows() if one["account"] == again), None)
         if there is None:
             raise Problem(f"no connection {again!r}", "the-harness channels lists them", code="no_account")
+        if there["state"] == life.connected.TO_ENTER:
+            raise Problem(f"{again} is not connected yet: {there['reason']}", "the-harness channels remove ACCOUNT takes it back", code="stopped")
         kind = there["kind"]
     else:
         kind = str(body.get("kind") or "")
@@ -470,7 +472,7 @@ def add(life, event, body) -> dict:
             places_module.remove(life.identity, account)
             _forget_secrets(row)
         raise Problem(f"it was not connected: {became.reason}", code="not_entered")
-    return {"account": account, "kind": kind}
+    return {"account": account, "kind": kind} | life.connected.waits(became)
 
 
 def change(life, event, account, given) -> dict:
@@ -493,7 +495,7 @@ def change(life, event, account, given) -> dict:
         became = event(account, SETTINGS, content={"settings": merged})
         if not life.connected.enters(became):
             raise Problem(f"the settings are as they were: {became.reason}", code="not_entered")
-    elif secrets:
+    elif secrets and account not in life.connected.waiting():  # one that waits to enter is started then, with these
         life.connected.start_again(account)
     return {"account": account, "values": merged}
 
@@ -577,6 +579,8 @@ def test(life, account) -> dict:
         return {"account": account, "ok": True, "state": row["state"], "groups": len(row["groups"])}
     if row["state"] == "unavailable":
         raise Problem(row.get("problem") or f"{account} cannot run", "install the package that provides its channel", code="no_channel_kind")
+    if row["state"] == life.connected.TO_ENTER:
+        raise Problem(f"{account} is {row['state']}: {row['reason']}", "the-harness agent about says why it is stopped", code="stopped")
     raise Problem(f"{account} is {row['state'] if row['state'] != 'connected' else 'cut off'}" + (f": {row['reason']}" if row.get("reason") else ""),
                   ((row.get("login") or {}).get("text") or {}).get("en") or f"its log is logs/place-{account}.log in the identity's folder", code="channel_offline")
 
@@ -639,10 +643,15 @@ def channels(server, body):
     elif action in (DISCONNECT, REMOVE):
         if account not in [row["account"] for row in life.connected.rows()]:
             raise Problem(f"no channel account {account!r} on identity {life.identity.id}", "the-harness channels lists the accounts", code="no_account")
-        became = event("App", action, object=f"/App/{account}")
-        if not life.connected.enters(became):
-            raise Problem(f"{account} is as it was: {became.reason}", code="not_entered")
-        result = {f"{action}ed" if action == DISCONNECT else "removed": account}
+        if action == REMOVE and life.connected.take_back(account):  # it was connected while the world is stopped, and has not entered
+            result = {"removed": account}
+        elif account not in life.connected.names():
+            raise Problem(f"{account} is not connected yet: {life.why_waiting()}", "the-harness channels remove ACCOUNT takes it back", code="stopped")
+        else:
+            became = event("App", action, object=f"/App/{account}")
+            if not life.connected.enters(became):
+                raise Problem(f"{account} is as it was: {became.reason}", code="not_entered")
+            result = {f"{action}ed" if action == DISCONNECT else "removed": account} | life.connected.waits(became)
         account = None if action == REMOVE else account
     elif action == "test":
         result = test(life, account)

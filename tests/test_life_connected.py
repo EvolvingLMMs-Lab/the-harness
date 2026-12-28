@@ -227,6 +227,61 @@ class InstallingTests(ConnectingCase):
         self.assertEqual(self.content(self.ada, S)["settings"]["houses"], "h7")
 
 
+class StoppedTests(ConnectingCase):
+    """What a participant has connected or removed while the world is stopped enters when it goes on, and until then the frontends are told so."""
+
+    def accounts(self):
+        return [(row["account"], row["state"]) for row in self.ask("channels")["channels"]]
+
+    def test_an_account_waits_and_nothing_starts_it(self):
+        self.ada.pause()
+        answer = self.connects()
+        self.assertIn("the world is stopped", answer["result"]["waits"])
+        self.assertEqual((self.accounts(), self.opened), ([("here", "waiting")], []))
+        self.assertIn("the world is stopped", self.ask("channels", account="here")["channels"][0]["reason"])
+        with self.assertRaisesRegex(Exception, "here is waiting"):
+            self.ask("channels", action="test", account="here")
+        self.ada = self.again()  # the host starts again, and the world is stopped still
+        self.assertEqual((self.accounts(), self.opened), ([("here", "waiting")], []))
+        self.ask("channels", action="set", account="here", values={"token": "t0k-another"})  # nor does another token
+        with self.assertRaisesRegex(Exception, "not connected yet"):
+            self.ask("channels", action="add", account="here", values={"token": TOKEN})
+        self.assertEqual(self.opened, [])
+        self.ada.resume()
+        self.is_now(S, "connected")
+        own = self.content(self.ada, S)
+        self.assertEqual((own["connected_by"], own["admission"]["groups"], len(self.opened)), (on_host(USER), "ask first", 1))
+        self.assertEqual(self.accounts(), [("here", "connected")])
+        self.assertEqual(self.ada.entering(), [])
+        [row] = [row for row in places.load(self.ada.identity) if row["id"] == "here"]
+        self.assertEqual([Credentials(data()).secret(name) for name in row["secrets"].values()], ["t0k-another"])
+
+    def test_an_account_that_waits_is_taken_back(self):
+        self.ada.pause()
+        self.connects()
+        [row] = [row for row in places.load(self.ada.identity) if row["id"] == "here"]
+        with self.assertRaisesRegex(Exception, "not connected yet"):
+            self.ask("channels", action="disconnect", account="here")
+        self.assertEqual(self.ask("channels", action="remove", account="here")["result"], {"removed": "here"})
+        self.assertEqual((self.accounts(), self.ada.entering(), [row for row in places.load(self.ada.identity) if row.get("channel")]), ([], [], []))
+        self.assertEqual([Credentials(data()).secret(name) for name in row["secrets"].values()], [None])
+        self.assertFalse((self.ada.identity.directory / row["config"]).exists())
+        self.ada.resume()
+        self.settled(self.ada)
+        self.assertEqual((self.accounts(), self.opened), ([], []))
+
+    def test_a_removal_waits(self):
+        self.connects()
+        self.is_now(S, "connected")
+        self.ada.pause()
+        answer = self.ask("channels", action="remove", account="here")["result"]
+        self.assertEqual(answer["removed"], "here")
+        self.assertIn("the world is stopped", answer["waits"])
+        self.assertEqual(self.accounts(), [("here", "connected")])
+        self.ada.resume()
+        self.assertTrue(until(lambda: not self.accounts() and not [row for row in places.load(self.ada.identity) if row.get("channel")]))
+
+
 class OfferedTests(ConnectingCase):
     """What can be installed is in the showcase."""
 
