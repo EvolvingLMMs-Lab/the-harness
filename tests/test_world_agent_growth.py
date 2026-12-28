@@ -211,26 +211,66 @@ class GrowthTests(GrowthCase):
         self.happened("a", "/App/probe/new")
         self.assertEqual((self.items(self.grew()), self.action(self.grew())), ([{"what": "external event probe/a", "object": "/App/probe/new"}], "nothing"))
 
+    def removed_in_its_wake(self, lasts, meanwhile=lambda: None):
+        """A node that judges the remaining quota wakes the model, which removes it in a wake that lasts so many seconds. Gives the node that grows from that, and the wake."""
+        node = self.add({"kind": "leaf", "condition": judged("remaining quota", threshold=50), "action": self.content(LAST)["action"]})
+        self.assertEqual(self.happened("before"), [node])  # it holds for this too
+
+        def answer(given, _stopped):
+            if "external event" in cause_in(given):
+                return Reply()
+            if not calls_in(given):
+                return Reply([call("/Agent/behavior_tree", "remove", node=node)])
+            self.world_clock.now += lasts / 2
+            meanwhile()
+            self.world_clock.now += lasts / 2
+            return Reply()
+
+        self.stand_in.answer = answer
+        self.world_clock.now += 60
+        self.clock()
+        [wake] = [one for one in self.ended if one.node == node and not situation.came(one.tick.situation)]
+        grown = self.grew(wake)
+        self.assertEqual((grown in self.children(), wake.due, self.content(grown)["action"], self.items(grown)[0]), (True, True, NOTHING, {"what": "remaining quota", "object": None}))
+        return grown, wake
+
+    def clock(self):
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+
     def test_the_model_removes_the_node_that_woke_it_when_nothing_came(self):
+        for lasts in (0.2, 20):
+            with self.subTest(lasts):
+                grown, wake = self.removed_in_its_wake(lasts)
+                condition = self.content(grown)["condition"]
+                [before] = [one["situation"] for one in self.records() if "before" in str(one["situation"])]
+                self.assertEqual([nodes.holds(condition, one) for one in (wake.tick.situation, before)], [True, False])
+                # That there is as much of the quota as then is no reason to do nothing for what comes later, however soon it does.
+                self.world_clock.now += 0.3
+                self.assertEqual(self.happened("a"), [LAST])
+                records, asked = len(self.records()), len(self.stand_in.asked)
+                for _ in range(5):
+                    self.world_clock.now += initial.CLOCK_INTERVAL
+                    self.clock()
+                self.assertEqual((len(self.records()), len(self.stand_in.asked), self.content(grown)["condition"]), (records, asked, condition))
+                self.doCleanups()
+                self.setUp()
+
+    def test_what_came_in_the_wake_in_which_it_is_removed_is_not_covered(self):
+        grown, wake = self.removed_in_its_wake(20, lambda: self.happen("meanwhile"))
+        [came] = [one["situation"] for one in self.records() if "meanwhile" in str(one["situation"])]
+        condition = self.content(grown)["condition"]
+        self.assertEqual([nodes.holds(condition, one) for one in (wake.tick.situation, came)], [True, False])
+        [until] = [one["threshold"] for one in condition if one["direction"] == "not above"]
+        self.assertFalse(thresholds.holds(until, "clock", "not above", situation.found(came, "clock")[0]["value"]))
+
+    def test_nothing_grows_if_the_clock_does_not_tell_the_end_of_the_wake_from_its_beginning(self):
         node = self.add({"kind": "leaf", "condition": judged("remaining quota", threshold=50), "action": self.content(LAST)["action"]})
         there = self.children()
         self.stand_in.answer = one_after_another(call("/Agent/behavior_tree", "remove", node=node))
         self.world_clock.now += initial.CLOCK_INTERVAL
-        self.w.event_occurred(CLOCK_EVENT)
-        self.settled()
-        [grown] = set(self.children()) - set(there)
-        self.assertEqual((self.ended[-1].node, self.grew(), self.ended[-1].due), (node, grown, True))
-        self.assertEqual((self.items(grown)[0], self.content(grown)["condition"][0]["direction"], self.content(grown)["action"]),
-                         ({"what": "remaining quota", "object": None}, "not below", NOTHING))
-        self.assertTrue(nodes.holds(self.content(grown)["condition"], self.ended[-1].tick.situation))
-        # That there is as much of the quota as then is no reason to do nothing for whatever comes, however often it does.
-        for kind in "abc":
-            self.world_clock.now += 60
-            self.assertEqual(self.happened(kind), [LAST])
-        asked = len(self.stand_in.asked)
-        self.w.event_occurred(CLOCK_EVENT)
-        self.settled()
-        self.assertEqual(len(self.stand_in.asked), asked)
+        self.clock()
+        self.assertEqual((self.ended[-1].node, self.grew(), self.children()), (node, None, [path for path in there if path != node]))
 
     def test_a_wake_of_which_nothing_is_known_grows_a_node_that_wakes_the_model_again(self):
         there, before = self.children(), self.threshold(LAST)
