@@ -89,6 +89,17 @@ class IdentityTests(TestCase):
         self.assertIsNone(state.current(self.root))
         self.assertFalse((self.root / ".keys" / "work.json").exists())
 
+    def test_an_empty_id_is_refused_and_not_read_as_the_current_identity(self):
+        state.create("default", root=self.root)
+        state.create("work", root=self.root)
+        state.use("work", root=self.root)
+        for blank in ("", "  "):
+            with self.assertRaisesRegex(IdentityError, "an empty identity ID names none"):
+                state.resolve(blank, root=self.root)
+            with self.assertRaisesRegex(IdentityError, "an empty identity ID names none"):
+                state.resolve(blank, root=self.root, ask=lambda found: found[0])
+        self.assertEqual(state.resolve(root=self.root), "work")  # none given: the current one, as before
+
     def test_delete_delegates_to_running_local_host_when_attached(self):
         from unittest import mock
 
@@ -201,6 +212,53 @@ class CommandTests(TestCase):
             self.assertEqual(self.run_agent(home, "delete", "work").returncode, 2)  # nobody to ask
             self.assertEqual(self.run_agent(home, "delete", "work", "--yes").returncode, 0)
             self.assertEqual(self.run_agent(home, "about", "--json").returncode, 0)  # the only one again
+
+
+class EmptyIdentityOptionTests(TestCase):
+    """--identity "" (a variable a script left unset) is refused by every command that takes
+    it, before the session host is asked anything: it is not the current identity."""
+
+    def test_no_command_acts_on_the_current_identity_for_an_empty_id(self):
+        import contextlib
+        import io
+
+        from harness_agent import cli, frontends
+
+        commands = [(cli.main, ["about"]), (cli.main, ["rename", "Other"]), (cli.main, ["tree"]),
+                    (cli.main, ["say", "hello"]), (cli.main, ["backup"]), (cli.usage, ["--fill"]),
+                    (frontends.calendar_main, ["add", "EmptyID", "--at", "2027-12-23"]),
+                    (frontends.calendar_main, ["list"]), (frontends.tasks_main, ["create", "BlankOwner"]),
+                    (frontends.tasks_main, ["list"]), (frontends.feeds_main, ["list"]),
+                    (frontends.channels_main, ["list"]), (frontends.commons_main, ["rooms"]),
+                    (frontends.showcase_main, ["list"]), (frontends.library_main, ["tree"]),
+                    (frontends.library_main, ["memory"])]
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HARNESS_HOME": home, "HARNESS_DATA": str(Path(home) / "data")}), \
+                mock.patch.object(frontends, "Client") as client:
+            state.create("default")
+            state.create("work")
+            state.use("work")
+            before = Identity("work", create=False).name
+            for run, words in commands:
+                for blank in ("", "  "):
+                    given = [*words[:1], blank, *words[1:]] if words[0] == "backup" else [*words, "--identity", blank]
+                    error = io.StringIO()
+                    with contextlib.redirect_stderr(error), contextlib.redirect_stdout(io.StringIO()):
+                        status = run(given)
+                    self.assertEqual((status, "an empty identity ID names none" in error.getvalue()), (2, True),
+                                     (words, error.getvalue()))
+            client.assert_not_called()
+            self.assertEqual(Identity("work", create=False).name, before)
+
+    def test_a_frontend_that_sends_no_id_over_http_still_gets_the_current_identity(self):
+        from harness_agent import host
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"HARNESS_HOME": home, "HARNESS_DATA": str(Path(home) / "data")}):
+            host.identity_change(None, {"action": "new", "id": "work"})
+            host.identity_change(None, {"action": "new", "id": "play"})
+            host.identity_change(None, {"action": "use", "id": "play"})
+            for none in ({}, {"identity": ""}, {"identity": [""]}):
+                self.assertEqual(host.worktrees(None, none)["identity"], "play")
 
 
 class TerminalTests(TestCase):

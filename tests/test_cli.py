@@ -29,6 +29,33 @@ class ChatIdentityTest(unittest.TestCase):
         with patch("harness.extensions.modules", return_value=[host]):
             self.assertIsNone(_identity(SimpleNamespace()))
 
+    def test_an_empty_identity_is_refused_and_not_read_as_the_current_one(self):
+        from harness.cli import UsageError, _answer_as_identity, _as_identity
+
+        asked = []
+
+        class Host:
+            def get(self, path):
+                asked.append(path)
+                return [{"id": "work", "current": True}, {"id": "play", "current": False}]
+
+            def post(self, path, *given):
+                asked.append(path)
+                return {"text": "", "outcome": "answered"}
+
+        def hook(name, ask):
+            asked.append(name)
+            return {"id": "work", "name": "work", "runtime": {"identity": "work"}}
+
+        for blank in ("", "  "):
+            args = SimpleNamespace(identity=blank, session=None, model=None, output_format="text")
+            with patch("harness.extensions.first", return_value=hook), patch("harness.packages.activate"), \
+                    patch("harness.host.Host.connect", return_value=Host()):
+                for run in (lambda: _identity(args), lambda: _as_identity(args), lambda: _answer_as_identity(args, "hello")):
+                    with self.assertRaisesRegex(UsageError, "--identity needs the ID of an identity"):
+                        run()
+        self.assertEqual(asked, [])
+
 
 class _Host:
     def get(self, path):

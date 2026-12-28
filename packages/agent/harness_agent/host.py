@@ -28,7 +28,8 @@ def _identity(body, *, allow_retired: bool = False):
     # Nobody to ask over HTTP: with several identities a frontend names one.
     name = body.get("identity")
     return Identity(
-        state.resolve(name[0] if isinstance(name, list) else name, allow_retired=allow_retired),
+        # An empty one is none given, as before: a frontend with nothing chosen sends it so.
+        state.resolve((name[0] if isinstance(name, list) else name) or None, allow_retired=allow_retired),
         create=False,
     )
 

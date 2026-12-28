@@ -243,6 +243,7 @@ def resolve(name=None, *, root=None, ask=None, allow_retired=False) -> str:
     """The id a command acts on: `name` (--identity); else the current identity; else the
     only one. With several and none chosen, `ask(ids)` picks one (a terminal) or, without
     it, IdentityError (a script): nothing is guessed. With none at all, `default` is created.
+    An empty `name` is refused (IdentityError): it names none, and is not the current one.
     One that was retired here (it moved to another computer) is refused, saying so, unless
     `allow_retired` is true."""
     chosen = _resolve(name, root=root, ask=ask)
@@ -268,6 +269,10 @@ def check_here(directory) -> None:
 
 
 def _resolve(name=None, *, root=None, ask=None) -> str:
+    if name is not None and not str(name).strip():
+        # An empty ID (a variable a script left unset) names no identity: it is not the current one.
+        raise IdentityError("an empty identity ID names none: give --identity ID (the-harness agent list "
+                            "shows them), or leave it out for the current one")
     found = identities(root)
     if name:
         identifier(name)

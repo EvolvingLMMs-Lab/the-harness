@@ -1507,7 +1507,7 @@ def _as_identity(args) -> bool:
     if _coding(args).get("agent"):
         return False
     activate()
-    return bool(getattr(args, "identity", None)) or first("identity") is not None
+    return bool(_identity_given(args)) or first("identity") is not None
 
 
 def _default(args):
@@ -1891,13 +1891,23 @@ def _share(args):
     return 1 if result.get("needs_consent") else 0
 
 
+def _identity_given(args):
+    """The ID --identity gave, None without it. An empty one (a variable a script left unset)
+    names no identity and is refused: it is not read as the current one."""
+    name = getattr(args, "identity", None)
+    if name is not None and not name.strip():
+        raise UsageError("--identity needs the ID of an identity (the-harness agent list shows them), "
+                         "or leave it out for the current one")
+    return name
+
+
 def _identity(args):
     """The agent identity the terminal chat runs as ({id, name, runtime}), from the agent
     package (installed first when --identity names one); None without the package. With
     several identities and none chosen it asks here, before the chat opens."""
     from .extensions import first, require
 
-    name = getattr(args, "identity", None)
+    name = _identity_given(args)
     if _coding(args).get("agent"):
         if name:
             raise UsageError("--identity is for the Harness agent, not --agent")
@@ -2158,9 +2168,10 @@ def _answer_as_identity(args, text: str) -> int:
     from .host import Host
     from .problems import Problem
 
+    given = _identity_given(args)
     host = Host.connect(log=_note)
     rows = host.get("/api/agent/identities")
-    wanted = getattr(args, "identity", None) or next((row["id"] for row in rows if row.get("current")), None) \
+    wanted = given or next((row["id"] for row in rows if row.get("current")), None) \
         or (rows[0]["id"] if len(rows) == 1 else None)
     if wanted is None:
         raise UsageError("several agent identities and none chosen: the-harness -p --identity ID, or the-harness agent use ID")
