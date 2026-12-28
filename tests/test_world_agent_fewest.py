@@ -441,6 +441,28 @@ class AnewTests(TerminalCase):
         self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
         self.assertEqual((self.happened("b"), self.happened("c")), ([LAST], [LAST]))
 
+    def test_what_grew_in_place_of_a_node_that_was_removed_keeps_its_end(self):
+        node = self.waking(judged(QUOTA, threshold=50))
+
+        def removes(given, _stopped):
+            self.world_clock.now += 10
+            return Reply([] if calls_in(given) else [call("/Agent/behavior_tree", "remove", node=node)])
+
+        self.stand_in.answer = removes
+        self.world_clock.now += 60
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+        grown = next(wake for wake in self.ended if wake.node == node).grown[0]
+        self.assertIn((CLOCK, NOT_ABOVE), self.judges(grown))
+        with self.w._changing():
+            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: 9})
+        self.world_clock.now += DAY
+        before = self.content(grown)["condition"]
+        self.open()
+        self.w.begin()
+        self.assertEqual((self.happened("a"), self.content(grown)["condition"]), ([LAST], before))
+        self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
+
     def test_a_record_without_the_clock(self):
         self.stand_in.answer = self.by_itself
         self.arrives(60)
