@@ -156,6 +156,20 @@ class ConfigurationRecoveryTests(unittest.TestCase):
             with patch.object(onboarding, "_acp_adapter_factory", return_value=object()):
                 self.assertTrue(cli._core_report()["ok"])
 
+    def test_services_doctor_asks_for_a_key_only_of_a_provider_that_has_one(self):
+        import sys
+
+        sys.path.insert(0, str(helpers.ROOT / "packages" / "local-models"))
+        from harness_local_models import deploy as deploys, tools
+
+        with patch("harness.paths.data", return_value=self.directory), patch.object(tools, "gpus", return_value=None):
+            deploy = deploys.load_deploy(None)
+            (self.directory / "config.toml").write_text('[model]\nprovider = "acp:codex-acp"\nmodel = "default"\n')
+            self.assertEqual(tools.doctor(deploy, core=True)["problems"], [])
+            self.assertIn("models.json", " ".join(cli._core_report()["problems"]))
+            (self.directory / "config.toml").write_text('[model]\nprovider = "openai"\nmodel = "remote"\n')
+            self.assertIn("OPENAI_API_KEY is not set", " ".join(tools.doctor(deploy, core=True)["problems"]))
+
     def test_selection_error_is_not_ready_and_does_not_claim_a_default_identity(self):
         providers.save(self.directory, {"provider": "ollama", "model": "chosen"})
         for rows in ([{"provider": "ollama", "model": "other"}],

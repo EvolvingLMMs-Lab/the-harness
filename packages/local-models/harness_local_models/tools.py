@@ -66,7 +66,8 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
         from harness.sdk import data, providers
 
         model = providers.ready(data())
-        if not model["ready"]:
+        # Only a key that is not set is told here (an agent has none; the core's model check tells the rest).
+        if not model["ready"] and model.get("key_env") and model.get("detail") == f"{model['key_env']} is not set":
             problems.append(f"no model set up ({model['provider']}: {model['key_env']} is not set): run the-harness once "
                             "in a terminal, or export the key")
     installed = [service_status(deploy, name) for name in names if name in deploy.services
