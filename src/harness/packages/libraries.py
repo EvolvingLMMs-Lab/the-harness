@@ -399,7 +399,8 @@ def send(where: str, name: str, write, *, version: str | None = None, private: b
             else:
                 source = f"git:{target['url']}" + (f"#{target['subdir']}" if target["subdir"] else "")
         else:
-            folder = temporary / name
+            # (Its own folder: a package may be named as anything else in `temporary` is.)
+            folder = temporary / "package" / name
             place = _archive_name(target["path"], name)
             previous = None
             if target["kind"] == "file" and Path(place).is_file():

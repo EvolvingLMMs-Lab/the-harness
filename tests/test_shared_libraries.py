@@ -125,6 +125,26 @@ class SharedLibraryTests(Temporary):
         self.assertEqual(code, 0, err)
         self.assertIn("library my-app: copied", out)
 
+    def names(self, packed) -> list[str]:
+        with tarfile.open(packed) as tar:
+            return tar.getnames()
+
+    def test_a_later_share_holds_nothing_of_the_archive_it_replaces(self):
+        # A library named as the folder the earlier archive was unpacked into for its version.
+        library = self.root / "learned" / "previous"
+        for section, name, text in (("notes", "guide", "KEEP"), ("memory", "pet", "PRIVATE")):
+            (library / section).mkdir(parents=True, exist_ok=True)
+            (library / section / f"{name}.md").write_text(text + "\n", encoding="utf-8")
+        site = self.root / "site"
+        self.assertEqual(self.run_cli("share", str(library), str(site), "--yes", "--with-memory")[0], 0)
+        self.assertIn("previous/libraries/previous/memory/pet.md", self.names(site / "previous.tar.gz"))
+        code, out, err = self.run_cli("share", str(library), str(site), "--yes", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((json.loads(out)["version"], json.loads(out)["memory"]), ("0.1.1", False))
+        names = self.names(site / "previous.tar.gz")
+        self.assertFalse([name for name in names if "memory" in name or name.startswith("previous/previous")], names)
+        self.assertIn("previous/libraries/previous/notes/guide.md", names)
+
     def test_where_it_goes(self):
         self.assertEqual(sources.parse("https://github.com/alice/mc-agent").url, "https://github.com/alice/mc-agent")
         self.assertEqual(destination("github:alice/agents#mc")["url"], "https://github.com/alice/agents.git")
