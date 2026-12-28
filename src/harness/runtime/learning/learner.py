@@ -431,11 +431,12 @@ class Learner:
                 atomic_write(target, candidate.text)
                 if candidate.test is not None:
                     atomic_write(root / TESTS / f"{candidate.name}.py", candidate.test)
+                # (Cleared also for a revision without attachments: the files beside an entry
+                # are its current revision's, and a share sends them.)
                 folder = root / candidate.section / f"{candidate.name}.files"
-                if candidate.attachments:
-                    shutil.rmtree(folder, ignore_errors=True)
-                    for filename, data in candidate.attachments.items():
-                        atomic_write(folder / filename, data)
+                shutil.rmtree(folder, ignore_errors=True)
+                for filename, data in candidate.attachments.items():
+                    atomic_write(folder / filename, data)
             index_key = candidate.key if admitted else f"{CANDIDATES}/{candidate.key}"
             row = dict(index.get(index_key) or {})
             if admitted:

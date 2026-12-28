@@ -159,6 +159,20 @@ class SharedLibraryTests(Temporary):
                                       "https://example.invalid/downloads", "--json")
         self.assertEqual(json.loads(out)["install"], "the-harness install https://example.invalid/downloads/my-app.tar.gz")
 
+    def test_a_note_replaced_without_attachments_is_shared_without_the_old_ones(self):
+        library = self.root / "learned" / "revise"
+        learner = Learner(library, {"learn": "on"}, create=True)
+        learner.admit(candidate("note", "shortcut", "F3", attachments={"old.txt": b"OLD_EXTRA"}), "proposed")
+        self.assertTrue((library / "notes" / "shortcut.files" / "old.txt").is_file())
+        learner.admit(candidate("note", "shortcut", "F9"), "proposed")
+        self.assertEqual(Library(library).capture().entries[0].attachments, ())
+        self.assertEqual(Library(library).attachments("notes", "shortcut.md"), [])
+        code, _, err = self.run_cli("share", str(library), str(self.root / "site"), "--yes")
+        self.assertEqual(code, 0, err)
+        names = self.names(self.root / "site" / "revise.tar.gz")
+        self.assertIn("revise/libraries/revise/notes/shortcut.md", names)
+        self.assertFalse([name for name in names if ".files" in name], names)
+
     def test_where_it_goes(self):
         self.assertEqual(sources.parse("https://github.com/alice/mc-agent").url, "https://github.com/alice/mc-agent")
         self.assertEqual(destination("github:alice/agents#mc")["url"], "https://github.com/alice/agents.git")
