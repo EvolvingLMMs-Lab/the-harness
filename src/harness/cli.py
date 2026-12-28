@@ -2019,12 +2019,13 @@ VALUE_OPTIONS = {"--model", "--effort", "--identity", "--workspace", "--space", 
 
 
 def first_word(words) -> int | None:
-    """Where the first word that is no option (and no option's value) is, or None."""
+    """Where the first word that is no option (and no option's value) is, or None. After `--` every word is
+    the message, so none of them is looked at as a command."""
     index = 0
     while index < len(words):
         word = words[index]
         if word == "--":
-            return index + 1 if index + 1 < len(words) else None
+            return None
         if not word.startswith("-") or word == "-":
             return index
         if word in VALUE_OPTIONS:

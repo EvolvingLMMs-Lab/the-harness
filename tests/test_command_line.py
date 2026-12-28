@@ -92,6 +92,22 @@ class WordsTests(Base):
         self.assertEqual(status, 2)
         self.assertIn("--output-format goes with -p", err)
 
+    def test_what_follows_the_end_of_options_is_the_message_whatever_the_word(self):
+        asked, seen = [], []
+        with mock.patch("harness.cli._answer_as_identity", side_effect=lambda args, text: asked.append(text) or 0), \
+                mock.patch("harness.extensions.first", return_value=object()), mock.patch("harness.packages.activate"), \
+                mock.patch("harness.cli._default", side_effect=lambda args: seen.append(args.first_message) or 0):
+            for word in ("help", "status", "models"):  # a command, another, and a word close to one
+                self.assertEqual(run("-p", "--output-format", "json", "--", word), (0, "", ""))
+                self.assertEqual(asked[-1], word)
+            self.assertEqual(run("--", "udpate")[0], 0)
+            self.assertEqual(seen, ["udpate"])
+        self.assertEqual(cli.first_word(["-p", "--", "status"]), None)
+        # Without it a command is a command, and options go after it.
+        status, _, err = run("-p", "status")
+        self.assertEqual(status, 2)
+        self.assertIn("put options after the command: the-harness status -p", err)
+
 
 class ConfigTests(Base):
     def test_settings_are_shown_got_set_and_unset_by_their_names(self):
