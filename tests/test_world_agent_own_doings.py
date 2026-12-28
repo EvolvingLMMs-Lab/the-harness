@@ -240,6 +240,16 @@ class NothingCalledTests(OwnCase):
                 self.doCleanups()
                 self.setUp()
 
+    def test_when_the_node_is_too_hard_to_trigger_by_then_the_situation_has_one_again(self):
+        self.signal_of(TERMINAL)
+        grown = self.grew()
+        self.world_clock.now += 400 * 86400
+        self.assertEqual(self.signal_of(TERMINAL), [LAST])
+        again = self.grew()
+        self.assertEqual((again != grown, self.action(again), self.ended[-1].due), (True, "nothing", True))
+        self.world_clock.now += 86400
+        self.assertEqual(self.signal_of(TERMINAL), [again])
+
     def test_the_same_event_does_not_wake_it_again(self):
         self.world_clock.now += 3600
         for object in (None, TERMINAL):

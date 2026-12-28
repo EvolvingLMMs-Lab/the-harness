@@ -24,7 +24,7 @@ from harness_agent.world import Model
 from test_life_chat import PERSON_THERE
 from test_world_agent_wake import cause_in
 from test_world_objects import nothing_there_at_first
-from world_entries import asked
+from world_entries import StandIn, asked
 
 SAMPLES = Path(__file__).with_name("agent_page_samples.json")
 WRITE = bool(os.environ.get("HARNESS_WRITE_SAMPLES"))
@@ -45,7 +45,17 @@ class SampleTests(AgentCase):
         at_first = nothing_there_at_first()  # what is there arrives when the Agent goes there
         at_first.start()
         self.addCleanup(at_first.stop)
-        super().setUp()
+        # The model does something for what a new world has to begin with, so there are nodes that wake it for several things.
+        begins = StandIn.__init__
+
+        def does_something(stand_in, life):
+            begins(stand_in, life)
+            stand_in.answer = lambda context, _call, _stopped: Reply([] if any(entry["from"] == "call" for entry in context) else [asked("/Agent/memory", "create", text="Something is here")])
+
+        with mock.patch.object(StandIn, "__init__", does_something):
+            super().setUp()
+        for life in (self.ada, self.bo):
+            life.given_ask.answer = lambda _context, _call, _stopped: Reply()
 
     def kept(self, name, **given):
         """What was given in a situation is as it is kept, but for the numbers, the times and how much there is of it."""

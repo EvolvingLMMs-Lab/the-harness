@@ -40,7 +40,7 @@ class GrowthCase(AgentCase):
 
         def concluded(go, wake):
             def not_handled():
-                tree, now = read_tree(self.w, self.w.resolve("/Agent/behavior_tree")), wake.tick.situation
+                tree, now = go._tree(wake.execution), wake.tick.situation  # a test can have several worlds
                 return [one for one in situation.came(now) if handler(tree, situation.alone(now, one)) is None]
 
             with go._changing:
