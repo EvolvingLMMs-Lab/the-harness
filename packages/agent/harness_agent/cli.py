@@ -561,17 +561,13 @@ def usage(arguments=None):
         identity = open_identity(args.identity)
         budget_ok = identity.budget_available()
         account = identity.account()
+        # The stretch is read first: a command that is refused for its days leaves the quota as it was.
+        span = account.span(args.range or ("week" if args.week else "today"), start=args.start, end=args.end)
         quota = open_model(identity, clock=time.time).change(
             fill=args.fill, **({"limit": args.limit} if hasattr(args, "limit") else {}))
     except IdentityError as error:
         print(f"the-harness usage: {error}", file=sys.stderr)
         return 2
-    except ValueError as error:
-        print(f"the-harness usage: {error}", file=sys.stderr)
-        return 2
-    stretch = args.range or ("week" if args.week else "today")
-    try:
-        span = account.span(stretch, start=args.start, end=args.end)
     except ValueError as error:
         print(f"the-harness usage: {error}", file=sys.stderr)
         return 2

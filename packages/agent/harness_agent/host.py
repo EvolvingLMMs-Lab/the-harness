@@ -458,9 +458,10 @@ def usage(server, body):
     identity = _identity(body)
     account = identity.account()
     budget_ok = identity.budget_available()
-    quota = _change_quota(identity, body)
     start, end = _one(body.get("from")), _one(body.get("to"))
+    # The stretch is read first: a request that is refused for it leaves the quota as it was.
     span = account.span(_one(body.get("range")) or "today", start=start, end=end)
+    quota = _change_quota(identity, body)
     titles = Chats(identity).titles()
     by_chat, by_task = [], []
     for source in span.pop("by_source"):
