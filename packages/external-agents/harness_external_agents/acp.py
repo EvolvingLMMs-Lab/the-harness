@@ -725,6 +725,7 @@ class AcpSession(Session):
                 self.trace.emit("external_turn_end", stop_reason=answer.get("stopReason"))
                 used = answer.get("usage") or {}
                 self._report(used, finished=True)
+                self.count_call(self.cost)
                 if self.account is not None:
                     self.account.charge(self._choice(), {"input_tokens": used.get("inputTokens") or 0,
                                                          "output_tokens": used.get("outputTokens") or 0},

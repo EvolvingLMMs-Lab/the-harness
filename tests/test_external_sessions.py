@@ -9,13 +9,14 @@ import unittest
 from unittest.mock import patch
 
 import helpers
-from harness.host.sessions import Sessions, history
+from harness.host.sessions import Sessions, history, table_rows
 from harness.host import Host
 from harness.host.tasks import TaskHost
 from harness.host.server import HostServer
 
 sys.path.insert(0, str(helpers.ROOT / "packages" / "external-agents"))
 from harness_external_agents.acp import AcpSession
+from harness_external_agents.session import Session
 
 
 class ExternalSessionIndexTests(unittest.TestCase):
@@ -128,6 +129,37 @@ class AcpClientTests(unittest.TestCase):
                     self.assertIn(f"Chose {chosen}", (session.directory / "events.jsonl").read_text(encoding="utf-8"))
                 finally:
                     session.close()
+
+    def test_sessions_count_each_answered_turn_as_a_call(self):
+        """A turn an ACP agent answered is one call in what its session spent: while it runs,
+        once it ended (the index a stopped host leaves), and when it goes on."""
+        peer = PEER.split('    elif method == "session/prompt":')[0] + """    elif method == "session/prompt":
+        reply(message["id"], stopReason="end_turn")
+"""
+        with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
+                                                               return_value=Path(temporary)):
+            directory = Path(temporary)
+            session = AcpSession(directory / "trace", "acp:test", directory, [sys.executable, "-u", "-c", peer])
+            sessions = Sessions(index=directory / "index.jsonl")
+            identifier = sessions.add("trace", session, frontend="python")
+            try:
+                self.assertEqual(sessions.describe(identifier)["usage"]["model_calls"], 0)
+                session.start("first", ())
+                self.wait_for(lambda: session.status == "IDLE")
+                self.assertEqual(sessions.describe(identifier)["usage"]["model_calls"], 1)
+                session.send_message("second")
+                self.wait_for(lambda: sessions.describe(identifier)["usage"]["model_calls"] == 2)
+                self.wait_for(lambda: session.status == "IDLE")
+            finally:
+                session.close()
+            stored, = history(directory / "index.jsonl")
+            self.assertEqual(stored["usage"]["model_calls"], 2)
+            self.assertEqual(table_rows([stored])[0]["spent"], "2 calls")
+            self.assertEqual(json.loads((session.directory / "summary.json").read_text(encoding="utf-8")),
+                             {"model_calls": 2, "status": "closed"})
+            again = Session(session.directory, "acp:test", directory, append=True)
+            again.count_call()
+            self.assertEqual(again.summary, {"model_calls": 3})
 
     def test_host_starts_acp_without_a_harness_model_and_routes_approval(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",

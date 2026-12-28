@@ -41,7 +41,8 @@ class Session:
                                  "source": "managed", "owner": "harness",
                                  "project": str(cwd) if cwd else None, "cwd": str(cwd) if cwd else None}
         self.config = SimpleNamespace(main={"model": model, "reasoning_effort": effort}, runtime={})
-        self.summary = None
+        # What it spent so far, as every list of sessions reads it; a session that goes on keeps its count.
+        self.summary = self._spent() if append else None
         self.status = "IDLE"
         self.lock = threading.RLock()
         self.turn = 0
@@ -118,6 +119,21 @@ class Session:
         self.turn += 1
         self.trace.emit("user_message", text=text, sender="user")
         self.state("RUNNING", "message")
+
+    def _spent(self):
+        try:
+            kept = json.loads((self.directory / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        kept = kept if isinstance(kept, dict) else {}
+        return {key: kept[key] for key in ("model_calls", "cost_usd") if key in kept} or None
+
+    def count_call(self, cost_usd=None):
+        """One more model call in the summary: a turn the agent answered. `cost_usd`: what the
+        session cost so far, when the agent says."""
+        spent = self.summary or {}
+        self.summary = {**spent, "model_calls": int(spent.get("model_calls") or 0) + 1,
+                        **({"cost_usd": cost_usd} if cost_usd else {})}
 
     def end(self, status):
         if self.ended:
