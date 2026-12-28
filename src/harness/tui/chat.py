@@ -1538,7 +1538,9 @@ class Chat(Commands):
         kind, text = item["kind"], item["text"]
         if not text.strip():
             return []
-        if kind == "task" and self._pop_echo(text):
+        # The message that started the conversation was printed when it was sent. It comes back
+        # as the task, or as a user message where an external agent does the work.
+        if kind in ("task", "user") and self._pop_echo(text if kind == "task" else record.get("text")):
             return []
         if kind in ("task", "user"):
             return [Text("› " + text, style="bold")]
@@ -2007,7 +2009,7 @@ class Chat(Commands):
         if generation != self.generation:
             return
         discarded, self.pending = len(self.pending), []
-        self.status, self.starting = self.before_start, None
+        self.status, self.starting, self.echoed = self.before_start, None, []
         self.problem(error, "could not start: ")
         if text and not self.buffer.text:
             self._put(text)
@@ -2020,7 +2022,7 @@ class Chat(Commands):
     def _cancel_start(self, text, generation=None):
         if generation is not None and generation != self.generation:
             return
-        self.status, self.starting = self.before_start, None
+        self.status, self.starting, self.echoed = self.before_start, None, []
         self.pending = []
         self._put(text)  # typing goes on from its end, as before it was sent
         self.note("Task not started. Your message is kept in the input box.")
@@ -2065,7 +2067,7 @@ class Chat(Commands):
         """No conversation shown (the one that was goes on)."""
         self.stop.set()
         self.generation += 1
-        self.pending, self.starting = [], None
+        self.pending, self.starting, self.echoed = [], None, []
         self.conversation, self.status, self.lanes = None, None, Lanes()
         self._asked(None)
         self.learning, self.live, self.unsent = None, None, []

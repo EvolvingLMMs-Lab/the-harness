@@ -113,6 +113,36 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(found.buffer.text, 'do the thing')
         self.assertTrue(any('could not start' in note for note in found.notes))
 
+    def started(self, found, text):
+        """`text` sent as the first message of a conversation, until that has started."""
+        begun = threading.Event()
+        found.start = Mock(return_value=(None, SimpleNamespace(status='RUNNING')))
+        found._later = lambda function, *args: function(*args)
+        found._follow = lambda conversation: (found.__dict__.update(conversation=conversation), begun.set())
+        found.send(text)
+        self.assertTrue(begun.wait(2))
+
+    def test_the_first_message_to_an_external_agent_is_printed_once(self):
+        found = chat()
+        printed = []
+        found._print = lambda *lines: printed.extend(str(getattr(line, 'plain', line)) for line in lines)
+        self.started(found, 'Reply only ORANGE.')
+        for record in ({'event': 'reset', 'turn': 0}, {'event': 'state', 'status': 'RUNNING'},
+                       {'event': 'user_message', 'text': 'Reply only ORANGE.', 'sender': 'user'},
+                       {'event': 'agent_message', 'text': 'ORANGE'}):
+            found.show(record)
+        self.assertEqual(printed.count('› Reply only ORANGE.'), 1)
+        self.assertEqual(found.echoed, [])
+        found.show({'event': 'user_message', 'text': 'Reply only ORANGE.', 'sender': 'user'})  # said again later
+        self.assertEqual(printed.count('› Reply only ORANGE.'), 2)
+
+    def test_a_start_that_fails_or_is_cancelled_leaves_no_message_to_skip(self):
+        for end in (lambda found: found._failed_start(found.generation, RuntimeError('no model'), 'hello'),
+                    lambda found: found._cancel_start('hello', found.generation)):
+            found = chat(echoed=['hello'], status='starting')
+            end(found)
+            self.assertEqual(found.echoed, [])
+
     def test_shell_result_goes_to_origin_after_switch(self):
         entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
         origin, other = object(), object()
