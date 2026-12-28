@@ -9,10 +9,20 @@ import threading
 import time
 from types import SimpleNamespace
 
-from harness.sdk import Trace, atomic_write
+from harness.sdk import Settings, Trace, atomic_write, data
 
 
 ANSWER_SECONDS = 120  # for somebody to answer what an agent asks
+
+
+def approval_seconds():
+    """How long an approval request waits for its answer: `approvals.timeout_minutes`, None for 0 (as long as it takes).
+    Settings that cannot be read keep the request short."""
+    try:
+        minutes = Settings(data()).get()["approvals"]["timeout_minutes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ANSWER_SECONDS
+    return minutes * 60 if minutes > 0 else None
 
 
 @dataclass
@@ -24,7 +34,7 @@ class Permission:
     description: str
     options: dict
     reply: object
-    timer: threading.Timer
+    timer: threading.Timer | None
 
 
 class Session:
@@ -129,28 +139,35 @@ class Session:
         atomic_write(self.directory / "summary.json", json.dumps(self.summary))
         self.state(status, "external session ended")
 
-    def offer(self, tool, description, options, reply, *, seconds=ANSWER_SECONDS):
-        """Queue an immutable decision for this turn. `reply(None)` cancels at the peer."""
+    def offer(self, tool, description, options, reply, *, seconds=None):
+        """Queue an immutable decision for this turn. `reply(None)` cancels at the peer. It is cancelled after `seconds`,
+        without them after the time of the settings (approval_seconds)."""
         with self.lock:
             if self.closing or self.ended or self.status not in ("RUNNING", "WAITING_FOR_CONFIRMATION"):
                 reply(None)
                 return
+            if seconds is None:
+                seconds = approval_seconds()
             identifier = secrets.token_urlsafe(18)
-            timer = threading.Timer(seconds, self.expire, args=(identifier,))
-            timer.daemon = True
-            item = Permission(identifier, self.turn, time.monotonic() + seconds, tool, description,
-                              dict(options), reply, timer)
+            timer = None
+            if seconds is not None:
+                timer = threading.Timer(seconds, self.expire, args=(identifier,))
+                timer.daemon = True
+            item = Permission(identifier, self.turn, time.monotonic() + (float("inf") if seconds is None else seconds),
+                              tool, description, dict(options), reply, timer)
             self.pending.append(item)
             if len(self.pending) == 1:
                 self._present_permission()
-            timer.start()
+            if timer is not None:
+                timer.start()
             return identifier
 
     def _present_permission(self):
         if self.pending:
             item = self.pending[0]
             request = {"id": item.id, "tool": item.tool, "code": item.description,
-                       "options": list(item.options), "expires_in": max(0, item.deadline - time.monotonic())}
+                       "options": list(item.options),
+                       "expires_in": None if item.timer is None else max(0, item.deadline - time.monotonic())}
             self.trace.emit("confirmation_request", **request)
             self.state("WAITING_FOR_CONFIRMATION", "approval", request=request)
         elif self.status == "WAITING_FOR_CONFIRMATION":
@@ -159,7 +176,8 @@ class Session:
     def _answer(self, item, choice, reason):
         was_first = item is self.pending[0]
         self.pending.remove(item)
-        item.timer.cancel()
+        if item.timer is not None:
+            item.timer.cancel()
         self.trace.emit("confirmation", id=item.id, accepted=choice == "allow_once", reason=reason)
         try:
             item.reply(item.options.get(choice))
@@ -190,7 +208,8 @@ class Session:
         items = list(self.pending)
         self.pending.clear()
         for item in items:
-            item.timer.cancel()
+            if item.timer is not None:
+                item.timer.cancel()
             self.trace.emit("confirmation", id=item.id, accepted=False, reason="request cancelled")
             try:
                 item.reply(None)

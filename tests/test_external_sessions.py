@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -110,6 +111,41 @@ class AcpClientTests(unittest.TestCase):
                 self.assertNotIn("Done first", trace)
             finally:
                 session.close()
+
+    def test_approval_request_waits_as_long_as_the_settings_say(self):
+        """`approvals.timeout_minutes` is how long a request can be answered; with 0 it has no end."""
+        for minutes, shown in ((1, 60), (0, None)):
+            with (self.subTest(minutes=minutes), tempfile.TemporaryDirectory() as temporary,
+                  patch("harness_external_agents.acp.home", return_value=Path(temporary)),
+                  patch.dict(os.environ, {"HARNESS_DATA": str(Path(temporary) / "data")})):
+                directory = Path(temporary)
+                (directory / "data").mkdir()
+                (directory / "data" / "config.toml").write_text(f"[approvals]\ntimeout_minutes = {minutes}\n", encoding="utf-8")
+                session = AcpSession(directory / "trace", "acp:test", directory, [sys.executable, "-u", "-c", PEER])
+                try:
+                    session.start("first", ())
+                    self.wait_for(lambda: session.approval_id)
+                    asked = [json.loads(line) for line in (session.directory / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+                    left = next(row for row in asked if row["event"] == "confirmation_request")["expires_in"]
+                    if shown is None:
+                        self.assertIsNone(left)
+                    else:
+                        self.assertTrue(shown - 5 < left <= shown, left)
+                    late = time.monotonic() + 61
+                    with patch("harness_external_agents.session.time.monotonic", return_value=late):
+                        if shown is None:
+                            session.confirm(True, request_id=session.approval_id)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "no longer pending"):
+                                session.confirm(True, request_id=session.approval_id)
+                    if shown is None:
+                        self.wait_for(lambda: session.status == "IDLE")
+                        self.assertIn("Done first", (session.directory / "events.jsonl").read_text(encoding="utf-8"))
+                    else:
+                        self.assertEqual(session.pending[0].timer.interval, 60)
+                        self.assertNotIn("Done first", (session.directory / "events.jsonl").read_text(encoding="utf-8"))
+                finally:
+                    session.close()
 
     def test_refusing_one_thing_does_not_end_the_turn_of_codex(self):
         """Codex gives two options of the kind `reject_once`: with `cancel` the turn ends, with `decline` it goes on."""
