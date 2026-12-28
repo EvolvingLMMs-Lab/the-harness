@@ -111,6 +111,15 @@ class KindTests(OwnCase):
         [target] = self.returned
         ids = [one.get("id") for tick in self.ticks() for one in situation.came(tick.result["situation"]) if one["what"] == OWN and one["object"] == target]
         self.assertEqual(ids, [self.w.resolve(target).id] * 2)
+    def test_that_it_was_sent_after_the_wake_is_about_the_same_object(self):
+        self.in_a_wake(call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
+        [target] = self.returned
+        before = self.last()
+        self.event("chat", "sent", target)
+        self.settled()
+        came = [(one["what"], one["object"], one.get("id")) for tick in self.ticks(before) for one in situation.came(tick.result["situation"])]
+        self.assertEqual(came, [(OWN, target, self.w.resolve(target).id)])
+
     def test_that_it_was_sent_is_still_its_own_after_the_wake(self):
         self.event("moments", "post", participant=ADA, content={"id": "p1", "post": {"text": "snow"}})
         self.event("group_chat", "message", participant=ADA,
