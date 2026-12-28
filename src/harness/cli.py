@@ -2233,6 +2233,7 @@ def status_report() -> dict:
                 report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
                                              "paused": life.get("paused"), "quota": life.get("quota"),
                                              "working": len(life.get("busy") or []),
+                                             "state": life.get("state"), "problem": (life.get("problem") or {}).get("error"),
                                              "spent_today": life.get("spent_today")})
                 for account in host.get(f"/api/agent/channels?identity={quote(row['id'])}")["channels"]:
                     report["channels"].append({"identity": row["id"], "account": account["account"],
@@ -2278,6 +2279,7 @@ def status_lines(report: dict) -> list[str]:
     current = [row for row in report["identities"] if row.get("current")] or report["identities"][:1]
     for row in report["identities"]:
         state = row["error"] if row.get("error") else "paused" if row.get("paused") else \
+            "not open" + (f": {row['problem']}" if row.get("problem") else "") if row.get("state") == "not open" else \
             "quota used up" if (row.get("quota") or {}).get("left") == 0 else \
             f"{row['working']} working" if row.get("working") else "" if "working" not in row else "idle"
         if row.get("spent_today"):

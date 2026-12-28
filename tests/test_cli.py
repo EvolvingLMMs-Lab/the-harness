@@ -46,7 +46,7 @@ class ConversationTest(unittest.TestCase):
 
 
 class StatusTest(unittest.TestCase):
-    """`the-harness status` says of each identity how it is, also of one that cannot be opened."""
+    """`the-harness status` says of each identity how it is, also of one that cannot be opened or whose world is not open."""
 
     ROWS = [{"id": "a", "name": "Alice", "current": False, "error": "/home/agents/a/identity.json cannot be read: no JSON object"},
             {"id": "b", "name": "Bob", "current": True},
@@ -89,6 +89,16 @@ class StatusTest(unittest.TestCase):
                 self.assertIn("a (Alice) · /home/agents/a/identity.json cannot be read: no JSON object", lines[0])
                 self.assertIn("*b (Bob)", lines[1])
                 self.assertFalse(any("none yet" in line for line in lines))
+
+    def test_a_world_that_is_not_open_is_not_called_idle(self):
+        from harness.cli import status_lines
+
+        report = self.report(self.host())
+        bob, cy = report["identities"][1:]
+        self.assertEqual((bob["state"], bob["problem"], cy["state"]), ("not open", "the work directory /disk is not there", "running"))
+        lines = [line for line in status_lines(report) if line.startswith("  identity")]
+        self.assertTrue(lines[1].endswith("b (Bob) · not open: the work directory /disk is not there"), lines[1])
+        self.assertTrue(lines[2].endswith("c (Cy) · idle"), lines[2])
 
 
 class CommandTest(unittest.TestCase):
