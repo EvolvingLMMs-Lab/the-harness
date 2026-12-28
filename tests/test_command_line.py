@@ -156,6 +156,17 @@ class LookTests(Base):
             report = json.loads(run("status", "--json")[1])
             self.assertEqual((report["host"], report["model"]["ready"], report["mcp"]), (None, False, []))
 
+    def test_host_status_as_json_is_json_also_while_no_host_runs(self):
+        with mock.patch("harness.host.Host.connect", return_value=None) as connect:
+            for words in (("host", "status", "--json"), ("host", "--json")):
+                status, out, _ = run(*words)
+                self.assertEqual((status, json.loads(out)), (0, None))  # as "host" is in status --json
+            self.assertIn("no session host runs", run("host", "status")[1])
+        self.assertTrue(all(call.kwargs == {"start": False} for call in connect.call_args_list))
+        running = SimpleNamespace(info=lambda: {"pid": 7, "url": "http://127.0.0.1:1"})
+        with mock.patch("harness.host.Host.connect", return_value=running):
+            self.assertEqual(json.loads(run("host", "status", "--json")[1])["pid"], 7)
+
     def test_doctor_lists_each_thing_with_its_fix(self):
         checks = [{"name": "python", "ok": True, "detail": "Python 3.12.1", "fix": ""},
                   {"name": "model", "ok": False, "detail": "no model is set up (OPENROUTER_API_KEY is not set)",
