@@ -196,6 +196,23 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
             with self.subTest(unknown), self.assertRaisesRegex(ValueError, "before"):
                 self.store.list_moments(viewer="owner", limit=2, before=unknown)
 
+    def test_a_reply_to_a_comment_that_is_gone_is_refused(self) -> None:
+        mid = self.store.publish("carbon", text="Rain")["moment_id"]
+        asked = self.store.comment("owner", mid, "Will it rain?")["comment"]["id"]
+        first = self.store.comment("carbon", mid, "Yes", reply_to_id=asked, comment_id="c-1")["comment"]
+        self.assertEqual(first["reply_to_id"], asked)
+        self.store.delete("owner", mid, comment_id=asked)
+        with self.assertRaisesRegex(KeyError, "not found"):
+            self.store.comment("carbon", mid, "Late", reply_to_id=asked)
+        with self.assertRaisesRegex(KeyError, "not found"):
+            self.store.comment("carbon", mid, "Elsewhere", reply_to_id="cmt-of-no-post")
+        with self.assertRaises(Problem) as refused:  # as the person at a frontend is told
+            agent_host.moments(SimpleNamespace(_w2a_moments_store=self.store), {"_write": True, "op": "comment", "moment_id": mid, "text": "Late", "reply_to_id": asked})
+        self.assertEqual((refused.exception.code, str(refused.exception)), ("no_moment", f"comment {asked!r} not found. refresh Moments"))
+        # A reply that was made in time is given again when it is sent again.
+        self.assertEqual(self.store.comment("carbon", mid, "Yes", reply_to_id=asked, comment_id="c-1")["comment"], first)
+        self.assertEqual([c["text"] for c in self.store.get_moment(mid)["comments"]], ["Yes"])
+
 
 class CommonsSingleRoomAclTests(unittest.TestCase):
     """Contract §2.4: atomic explicit rooms, ACLs, and global member isolation."""

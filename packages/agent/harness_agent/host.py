@@ -1577,7 +1577,7 @@ def moments(server, body):
     try:
         result = store.dispatch(req)
     except KeyError as err:
-        raise Problem(str(err), "refresh Moments and pick an existing post", code="no_moment") from None
+        raise Problem(str(err.args[0] if err.args else err), "refresh Moments", code="no_moment") from None
     except (TypeError, ValueError) as err:
         raise Problem(str(err), "check the Moments operation and parameters", code="bad_moment") from None
 

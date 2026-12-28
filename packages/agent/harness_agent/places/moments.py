@@ -706,6 +706,8 @@ class MomentsStore:
             ]
             there = next((c for c in comments if str(c.get("id")) == cid), None)
             if there is None:
+                if reply_id and not any(str(c.get("id")) == reply_id for c in comments):
+                    raise KeyError(f"comment {reply_id!r} not found")
                 comments.append(comment_row)
                 target["comments"] = comments[-MAX_COMMENTS_PER_MOMENT:]
                 self._write_unlocked(store, ("comment", target, comment_row))
