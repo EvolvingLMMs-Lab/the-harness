@@ -8,7 +8,7 @@
     harness agent new ID [--name NAME] [--text TEXT | --card FILE]
     harness agent use ID               the current identity
     harness agent list [-v]            the identities (-v: key fingerprints)
-    harness agent about [-v]           this identity
+    harness agent about [-v]           this identity, and its state while the session host runs
     harness agent rename NAME          its display name (the id stays)
     harness agent delete ID            after listing what goes, and asking
     harness agent tree                 its behavior tree
@@ -165,7 +165,7 @@ def _parser(prog: str = "the-harness ghost"):
     use.add_argument("id")
     listed = commands.add_parser("list", parents=[common], help="the identities")
     listed.add_argument("-v", "--verbose", action="store_true", help="also key fingerprints")
-    about = commands.add_parser("about", parents=[common], help="this identity")
+    about = commands.add_parser("about", parents=[common], help="this identity, and its state while the session host runs")
     about.add_argument("-v", "--verbose", action="store_true", help="also its key fingerprint")
     rename = commands.add_parser("rename", parents=[common], help="change the display name (the id stays)")
     rename.add_argument("name")
@@ -280,7 +280,7 @@ def _run(args):
         return _over_the_host(args)
     identity = open_identity(args.identity)
     if command == "about":
-        row = {**identity.to_dict(verbose=args.verbose), "current": identity.id == state.current()}
+        row = {**identity.to_dict(verbose=args.verbose), "current": identity.id == state.current(), **_how_it_is(identity.id)}
         _print(args, row, "\n".join(f"{key}: {value}" for key, value in row.items()))
         return 0
     if command == "rename":
@@ -288,6 +288,19 @@ def _run(args):
         _print(args, identity.to_dict(), f"{identity.id} is now called {identity.name}")
         return 0
     return _dialogue(args, identity)
+
+
+def _how_it_is(identity: str) -> dict:
+    """The `state` of the identity's life, whether it is `paused`, and the `problem` of its model if there is one (the route `life`);
+    nothing if no session host runs: this starts none."""
+    from harness_agent import frontends
+
+    try:
+        host = frontends.connect(start=False)
+        shown = {} if host is None else frontends.Client(identity, host).life()
+    except (Problem, OSError, ValueError):  # it does not live there, or the host is gone meanwhile
+        return {}
+    return {key: shown[key] for key in ("state", "paused", "problem") if shown.get(key) is not None}
 
 
 def _over_the_host(args):

@@ -40,11 +40,11 @@ MARKS = {"done": "✓", "refused": "⊘", "failed": "✗", "unknown": "?", "canc
 
 # -- the client: one identity's routes on the session host ------------------------------------
 
-def connect():
-    """The session host of this user, started when none runs (harness.sdk.Host)."""
+def connect(start=True):
+    """The session host of this user, started when none runs (harness.sdk.Host); without `start`, None then."""
     from harness.sdk import Host
 
-    return Host.connect()
+    return Host.connect(start)
 
 
 class Client:

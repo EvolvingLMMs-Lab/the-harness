@@ -145,10 +145,25 @@ class WindowTests(FrontendCase):
 
 class CommandLineTests(FrontendCase):
     def run_line(self, *words):
-        with mock.patch.object(frontends, "connect", lambda: Routes(self.server)), contextlib.redirect_stdout(io.StringIO()) as out, \
+        return self.run_over(Routes(self.server), *words)
+
+    def run_over(self, host, *words):
+        with mock.patch.object(frontends, "connect", lambda start=True: host), contextlib.redirect_stdout(io.StringIO()) as out, \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main([*words, "--identity", "ada"]), 0)
         return out.getvalue()
+
+    def test_about_says_why_it_is_stopped(self):
+        """What `say` names when the world is stopped: `about` has the state of the life in a host that runs, and starts none."""
+        self.assertEqual(json.loads(self.run_line("about", "--json"))["state"], "running")
+        self.ada.pause()
+        with self.assertRaises(Problem) as stopped:
+            frontends.Client("ada", Routes(self.server)).say("hi", wait=True)
+        self.assertEqual((stopped.exception.code, "agent about" in stopped.exception.fix), ("stopped", True))
+        shown = json.loads(self.run_line("about", "--json"))
+        self.assertEqual((shown["id"], shown["state"], shown["paused"]), ("ada", "paused", True))
+        self.assertIn("state: paused", self.run_line("about").splitlines())
+        self.assertNotIn("state", json.loads(self.run_over(None, "about", "--json")))
 
     def test_connected_said_shown_and_disconnected(self):
         self.works()
