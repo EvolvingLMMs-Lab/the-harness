@@ -171,7 +171,7 @@ class WorkingMemory:
         no position, newest first; else best for `query` (with "score"), else newest
         first; at most k (0: all)."""
         near = _position(near)
-        found, placeless = [], []
+        found, placeless, exact = [], [], {}
         with self._lock:
             self._expire(self.clock() - self.start, record)
             items = {item["id"]: item for item in library}
@@ -198,12 +198,14 @@ class WorkingMemory:
                     if radius is None:
                         placeless.append(shown)
                     continue
-                shown["distance"] = round(math.dist(position, near), 1)
-                if radius is not None and shown["distance"] > float(radius):
+                # (The distance shown is rounded; the radius and the order take the exact one.)
+                distance = exact[id(shown)] = math.dist(position, near)
+                if radius is not None and distance > float(radius):
                     continue
+                shown["distance"] = round(distance, 1)
             found.append(shown)
         if near is not None:
-            found.sort(key=lambda e: (e["distance"], -(e["last"] or 0)))
+            found.sort(key=lambda e: (exact[id(e)], -(e["last"] or 0)))
             found += sorted(placeless, key=lambda e: -(e["last"] or 0))
         elif query:
             found.sort(key=lambda e: (-e["score"], -(e["last"] or 0)))
