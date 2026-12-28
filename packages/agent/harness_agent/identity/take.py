@@ -251,13 +251,9 @@ def share(identity, where, *, name=None, version=None, public=False, url="", con
 
 
 def _is_card(path: Path) -> bool:
-    if not path.is_file() or path.suffix.lower() not in (".png", ".json"):
-        return False
-    try:
-        cards.read(path)
-        return True
-    except (ValueError, KeyError):
-        return False
+    """Whether a file is given as a character card. A package is a folder, an archive or a link, so what is wrong with such a file
+    is what `cards.read` says about it."""
+    return path.is_file() and path.suffix.lower() in cards.SUFFIXES
 
 
 def _identity_folder(folder: Path) -> Path:

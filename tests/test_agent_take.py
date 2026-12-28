@@ -416,3 +416,25 @@ class Take(TestCase):
         (other / "IDENTITY.md").write_text(state.identity_md("Odd", "a red hat"), encoding="utf-8")
         take.adopt(str(self.root / "other"), id="odd", log=lambda text: None)
         self.assertEqual(state.Identity("odd", create=False).avatar_info()["avatar_source"], "generated")
+
+    def test_adopting_a_file_that_is_no_character_card_says_what_is_wrong_with_the_card(self):
+        """A .json or .png file is given as a card: it is not looked for as an archive when it cannot be read as one."""
+        from harness_agent import cli
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+
+        for name, content, said in (
+                ("unnamed.json", b'{"spec":"chara_card_v3","data":{"description":"A guide"}}', "the character card has no name"),
+                ("list.json", b"[1, 2]", "a character card is a JSON object"),
+                ("broken.json", b"{not json", "broken.json is no character card"),
+                ("plain.png", png(), "plain.png is a PNG without a character card inside")):
+            with self.subTest(name):
+                (self.root / name).write_bytes(content)
+                with self.assertRaisesRegex(ValueError, f"^{said}"):
+                    take.adopt(str(self.root / name), log=lambda text: None)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(cli.main(["adopt", str(self.root / name)]), 2)
+                self.assertTrue(errors.getvalue().startswith(f"the-harness agent adopt: {said}"), errors.getvalue())
+                self.assertNotIn("archive", errors.getvalue())
+        self.assertEqual(state.identities(), [])

@@ -15,6 +15,8 @@ import zlib
 PNG = b"\x89PNG\r\n\x1a\n"
 # The tEXt keywords that hold a card, newest first.
 KEYWORDS = ("ccv3", "chara")
+# How a file that is a card is named.
+SUFFIXES = (".png", ".json")
 
 
 def _png_text(data: bytes) -> dict:
@@ -52,10 +54,11 @@ def read(path) -> dict:
         encoded = next((texts[key] for key in KEYWORDS if key in texts), None)
         if encoded is None:
             raise ValueError(f"{path.name} is a PNG without a character card inside")
-        raw = json.loads(base64.b64decode(encoded).decode("utf-8"))
         avatar = path
-    else:
-        raw = json.loads(data.decode("utf-8-sig"))
+    try:
+        raw = json.loads((data if avatar is None else base64.b64decode(encoded)).decode("utf-8-sig"))
+    except ValueError:
+        raise ValueError(f"{path.name} is no character card: there is no JSON in it") from None
     if not isinstance(raw, dict):
         raise ValueError("a character card is a JSON object")
     card = raw.get("data") if isinstance(raw.get("data"), dict) else raw  # V2/V3 keep it under data
