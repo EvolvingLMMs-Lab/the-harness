@@ -11,7 +11,7 @@ import struct
 import tarfile
 import tempfile
 import zlib
-from unittest import TestCase, mock
+from unittest import TestCase, mock, skipIf
 
 import helpers  # noqa: F401  (source paths)
 
@@ -177,6 +177,28 @@ class Take(TestCase):
             self.assertEqual(json.loads((there / "agents" / ".keys" / "yu.json").read_text(encoding="utf-8"))["seed"], seed)
             self.assertIn(CHANNEL_TOKEN, (there / "agents" / "yu" / "channels" / "qq-10001.json").read_text(encoding="utf-8"))
             agent._identity.live()  # it lives there now
+
+    @skipIf(os.name == "nt", "a file has no permission to execute there")
+    def test_a_restored_script_of_the_agent_can_be_executed(self):
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+
+        for id, chosen in (("at-default", None), ("in-chosen", self.root / "box of in-chosen")):
+            with self.subTest(id):
+                identity = state.create(id, work_directory=chosen)
+                work = identity.world_directory
+                (work / "bin").mkdir()
+                for name, mode in (("bin/go", 0o755), ("notes.txt", 0o644)):
+                    (work / name).write_text("#!/bin/sh\necho restored\n", encoding="utf-8")
+                    (work / name).chmod(mode)
+                take.backup(identity, self.root / f"{id}.harness-backup", "correct horse")
+                state.delete(id)
+                restored = state.Identity(take.restore(self.root / f"{id}.harness-backup", "correct horse")["identity"], create=False)
+                again = restored.world_directory
+                self.assertEqual((again / "bin" / "go").read_text(encoding="utf-8"), "#!/bin/sh\necho restored\n")
+                self.assertTrue(os.access(again / "bin" / "go", os.X_OK))
+                self.assertEqual((again / "bin" / "go").stat().st_mode & 0o111, ((again / "notes.txt").stat().st_mode & 0o444) >> 2)
+                self.assertFalse((again / "notes.txt").stat().st_mode & 0o111)
 
     def test_restore_over_an_identity_that_a_host_holds_is_done_by_that_host(self):
         """The host that has the world of an identity open closes it before the folder is set aside, and begins the restored one."""

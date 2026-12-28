@@ -387,9 +387,9 @@ def _database(file: Path) -> bytes:
         return copy.read_bytes()
 
 
-def _world_files(storage: Path, directory: Path | None = None) -> dict[str, bytes | None]:
+def _world_files(storage: Path, directory: Path | None = None, runnable: set | None = None) -> dict[str, bytes | None]:
     """The files of the world whose storage is this folder, as they are between two of its changes, by their paths in it. With the `directory` of the world also the files
-    there, all by their paths in that; a folder there has None.
+    there, all by their paths in that; a folder there has None, and `runnable` gets the paths of those that their owner may execute.
 
     A change of the world holds `world.db` for writing first and then its other databases, and what is left to be carried out
     of one that was cut short is in files beside them. So while all of the databases are held here, in the same order,
@@ -418,15 +418,16 @@ def _world_files(storage: Path, directory: Path | None = None) -> dict[str, byte
             if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal")):
                 files[name] = file.read_bytes()
         if directory is not None:
-            files = {f"{state.STORAGE}/{name}": payload for name, payload in files.items()} | dict(_work_files(directory))
+            files = {f"{state.STORAGE}/{name}": payload for name, payload in files.items()} | dict(_work_files(directory, runnable))
     finally:
         for holding in reversed(held):
             holding.close()  # and with it goes what it holds
     return files
 
 
-def _work_files(directory: Path) -> Iterator[tuple[str, bytes | None]]:
-    """What is in the directory of a world but for its storage: the files, and the folders with None. Links are no objects."""
+def _work_files(directory: Path, runnable: set | None = None) -> Iterator[tuple[str, bytes | None]]:
+    """What is in the directory of a world but for its storage: the files, and the folders with None. Links are no objects.
+    `runnable` gets the paths of the files that their owner may execute."""
     ahead = [""]
     while ahead:
         inside = ahead.pop()
@@ -443,6 +444,8 @@ def _work_files(directory: Path) -> Iterator[tuple[str, bytes | None]]:
                         yield name, Path(entry.path).read_bytes()
                     except FileNotFoundError:  # a command removed it just now
                         continue
+                    if runnable is not None and found.st_mode & stat.S_IXUSR:
+                        runnable.add(name)
 
 
 def backup(identity, path, passphrase, *, with_keys=False) -> dict:
@@ -454,12 +457,12 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
     raw = io.BytesIO()
     included = {"identity": identity.id, "name": identity.name, "created": time.time(), "model_keys": bool(with_keys)}
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
-        def add(name, payload):
+        def add(name, payload, runnable=False):
             info = tarfile.TarInfo(name)
             if payload is None:
                 info.type, info.mode = tarfile.DIRTYPE, 0o700
                 return tar.addfile(info)
-            info.size, info.mtime, info.mode = len(payload), int(time.time()), 0o600
+            info.size, info.mtime, info.mode = len(payload), int(time.time()), 0o700 if runnable else 0o600
             tar.addfile(info, io.BytesIO(payload))
 
         count = 0
@@ -477,8 +480,10 @@ def backup(identity, path, passphrase, *, with_keys=False) -> dict:
                     continue
                 add("identity/" + rel, file.read_bytes())
                 count += 1
-        for rel, payload in _world_files(identity.world_storage, None if earlier_world.places(identity) is not None else identity.world_directory).items():
-            add("identity/world/" + rel, payload)
+        runnable = set()  # a script among the files of the Agent is one after a restore too
+        for rel, payload in _world_files(identity.world_storage, None if earlier_world.places(identity) is not None else identity.world_directory,
+                                         runnable).items():
+            add("identity/world/" + rel, payload, rel in runnable)
             count += 1
         if (old := sessions_dir / "chats.db").is_file():  # the conversations of earlier versions
             add("identity/sessions/chats.db", _database(old))
@@ -527,6 +532,9 @@ def restore(path, passphrase, *, replace=False, root=None, notify_host: bool = T
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(tar.extractfile(member).read())
+                if member.mode & stat.S_IXUSR:  # whoever may read it may execute it, as chmod +x gives
+                    mode = target.stat().st_mode
+                    target.chmod(mode | (mode & 0o444) >> 2)
         about = json.loads((temporary / "backup.json").read_text(encoding="utf-8"))
         name = state.identifier(about["identity"])
         destination = agents / name
