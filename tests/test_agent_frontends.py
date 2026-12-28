@@ -124,6 +124,24 @@ class FrontendTests(Base):
         self.assertEqual(status, 2)
         self.assertIn("no calendar entry", err)
 
+    def test_the_command_line_confirms_the_time_that_was_saved(self):
+        from harness_agent.frontends import calendar_main
+
+        if not hasattr(time, "tzset"):
+            self.skipTest("requires time.tzset")
+        self.addCleanup(time.tzset)
+        zone = mock.patch.dict(os.environ, {"TZ": "EST5EDT,M3.2.0,M11.1.0"})  # no 02:30 on 2027-03-14: the clocks go forward at 02:00
+        zone.start()
+        self.addCleanup(zone.stop)
+        time.tzset()
+        life = self.life()
+        status, out, _ = run(calendar_main, "add", "tea", "--at", "2027-03-14T02:30")
+        self.assertEqual((status, out), (0, "✓ on the calendar: tea · 2027-03-14T03:30 (default)\n"))
+        self.assertEqual(time.strftime("%H:%M", time.localtime(life.calendar.rows()[0]["at"])), "03:30")
+        status, out, _ = run(calendar_main, "move", "1", "--at", "2027-03-14T02:45:10")
+        self.assertEqual((status, out), (0, "✓ moved 1 to 2027-03-14T03:45:10\n"))
+        self.assertEqual(run(calendar_main, "move", "1", "--at", "2027-03-15T02:30")[1], "✓ moved 1 to 2027-03-15T02:30\n")
+
     def test_the_showcase_and_the_tasks_in_the_command_line(self):
         from harness_agent.frontends import showcase_main, tasks_main
 

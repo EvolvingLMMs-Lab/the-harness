@@ -221,6 +221,11 @@ def clock(seconds) -> str:
     return time.strftime("%H:%M", time.localtime(seconds))
 
 
+def moment(seconds) -> str:
+    """A time as the command line takes it, in local time: the one that was saved, whatever was typed."""
+    return time.strftime("%Y-%m-%dT%H:%M" + (":%S" if int(seconds) % 60 else ""), time.localtime(seconds))
+
+
 def day_name(seconds) -> str:
     return time.strftime("%a %m-%d", time.localtime(seconds))
 
@@ -341,11 +346,11 @@ def calendar_main(arguments=None):
         if args.command == "add":
             week = client.calendar_change("add", title=args.title, at=args.at, until=args.until, kind=args.kind,
                                           repeat=args.repeat, note=args.note)
-            _print(args, week, [f"✓ on the calendar: {args.title} · {args.at} ({client.identity})"])
+            _print(args, week, [f"✓ on the calendar: {args.title} · {moment(week['result']['at'])} ({client.identity})"])
             return 0
         if args.command == "move":
             week = client.calendar_change("move", id=args.id, at=args.at, until=args.until)
-            _print(args, week, [f"✓ moved {args.id} to {args.at}"])
+            _print(args, week, [f"✓ moved {args.id} to {moment(week['result']['at'])}"])
             return 0
         if args.command == "update":
             changes = {key: value for key, value in (("title", args.title), ("at", args.at), ("until", args.until),
