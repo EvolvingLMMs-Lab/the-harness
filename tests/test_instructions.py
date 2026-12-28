@@ -127,3 +127,13 @@ class InstructionFilesTests(unittest.TestCase):
                 f"instructions.DEFAULTS[{key!r}] ({default!r}) drifted from settings.SCHEMA ({schema_inst[key][0]!r})",
             )
 
+    def test_the_guide_gives_the_default_size(self):
+        from harness import settings
+
+        default = settings.SCHEMA["instructions"]["max_bytes"][0]
+        docs = Path(__file__).resolve().parent.parent / "docs" / "src" / "content" / "docs"
+        for page in (docs / "configure" / "instructions.md", docs / "zh-cn" / "configure" / "instructions.md"):
+            text = page.read_text(encoding="utf-8")
+            with self.subTest(page.relative_to(docs).as_posix()):
+                self.assertIn(f"| `instructions.max_bytes` | `{default}` |", text)
+                self.assertRegex(text, rf"`instructions\.max_bytes` ?[（(]{default}\D")

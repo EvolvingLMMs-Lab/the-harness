@@ -59,7 +59,7 @@ so an edit applies from the next one.
 
 ## Size
 
-Yours and the project's each have `instructions.max_bytes` (32768 bytes):
+Yours and the project's each have `instructions.max_bytes` (65536 bytes):
 
 - A file that crosses the limit is cut, and the files after it are left out.
 - A file read below the folder is cut at 40,000 characters.
@@ -88,7 +88,7 @@ Under `[instructions]` in `~/.harness/config.toml`, or in `/settings`:
 | `instructions.load` | `all` | `all`: yours and the project's. `user`: yours only. `off`: none |
 | `instructions.files` | `AGENTS.override.md, AGENTS.md, CLAUDE.md` | the names tried in each directory, in order |
 | `instructions.root_markers` | `.git` | what marks the project's root; empty: the folder alone |
-| `instructions.max_bytes` | `32768` | bytes read at the start, for yours and for the project's; `0`: neither |
+| `instructions.max_bytes` | `65536` | bytes read at the start, for yours and for the project's; `0`: neither |
 | `instructions.exclude` | none | files never read, as path patterns, e.g. `*/vendor/*/AGENTS.md` |
 
 `the-harness --bare` and `the-harness run --bare` read no instruction files for that
