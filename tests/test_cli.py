@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from harness import __version__  # noqa: E402
 from harness import cli  # noqa: E402
 from harness.cli import _identity, _the_chat, main  # noqa: E402
-from harness.core.episodes import read_records  # noqa: E402
+from harness.core.episodes import Follow, read_records  # noqa: E402
 
 
 class VersionTest(unittest.TestCase):
@@ -74,6 +74,13 @@ class CommandTest(unittest.TestCase):
 
 
 class ReplayTest(unittest.TestCase):
+    def failed(self, *words):
+        """(exit status, stderr) of a command that fails, as a program reads it."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            status = cli._guarded(lambda: cli._replay(cli.parser(packages=False).parse_args(list(words))))
+        return status, err.getvalue()
+
     @unittest.skipIf(os.name == "nt", "Windows drops the blanks at the end of a folder's name")
     def test_a_directory_whose_name_ends_in_a_blank_is_not_its_sibling(self):
         from harness.host import resolve_run
@@ -86,6 +93,17 @@ class ReplayTest(unittest.TestCase):
             for typed, text in ((f"{temporary}/copy", "YES"), (f"{temporary}/copy ", "BLUE"), (f"{temporary}/copy /.", "BLUE")):
                 with self.subTest(typed):
                     self.assertEqual(read_records(resolve_run(typed, sessions=False))[0]["text"], text)
+
+    def test_a_trace_line_that_is_no_record_is_an_error_a_program_reads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            for line in ("null", "[]", "3"):
+                Path(temporary, "events.jsonl").write_text('{"seq":0,"event":"reset","turn":0,"time":1}\n' + line + "\n")
+                with self.subTest(line):
+                    status, said = self.failed("replay", temporary, "--json")
+                    self.assertEqual(status, 1)
+                    self.assertEqual(json.loads(said), {"error": f"ValueError: a trace line is not a record: {line}"})
+                    with self.assertRaises(ValueError):
+                        Follow(Path(temporary)).next()
 
 
 if __name__ == "__main__":

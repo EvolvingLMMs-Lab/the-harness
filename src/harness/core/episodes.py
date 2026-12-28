@@ -110,10 +110,18 @@ def read_records(directory: Path, after: int = -1) -> list[dict]:
         for line in handle:
             if not line.endswith(b"\n"):
                 break
-            record = json.loads(line)
+            record = _record(line)
             if record.get("seq", -1) > after:
                 records.append(record)
     return records
+
+
+def _record(line: bytes) -> dict:
+    """One line of a trace as its record (ValueError when the line is none)."""
+    record = json.loads(line)
+    if not isinstance(record, dict):
+        raise ValueError(f"a trace line is not a record: {line.strip()[:80].decode('utf-8', 'replace')}")
+    return record
 
 
 class Follow:
@@ -140,7 +148,7 @@ class Follow:
         for line in lines:
             if not line.strip():
                 continue
-            record = json.loads(line)
+            record = _record(line)
             if record.get("seq", -1) > self.after:
                 self.after = record["seq"]
                 records.append(record)
