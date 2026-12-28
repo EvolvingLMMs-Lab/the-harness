@@ -2652,14 +2652,19 @@ def _logs(words) -> int:
         print("\n".join(tail), flush=True)
         if not args.follow:
             return 0
+        import codecs
+
+        # A character whose bytes come in two writes is shown when the rest of it is there.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             while True:
                 piece = stream.read()
                 if piece:
-                    sys.stdout.write(piece.decode("utf-8", "replace"))
+                    sys.stdout.write(decoder.decode(piece))
                     sys.stdout.flush()
                 elif os.fstat(stream.fileno()).st_size < stream.tell():
                     stream.seek(0)   # the log was emptied and is written again: from its start
+                    decoder.reset()
                 else:
                     clock.sleep(0.5)
         except KeyboardInterrupt:

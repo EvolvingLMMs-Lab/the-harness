@@ -1,4 +1,5 @@
-"""logs -f goes on with what is written to the log after the file was emptied and used again."""
+"""logs -f goes on with what is written to the log, whatever way it is written: after the
+file was emptied and used again, and when one character comes in two writes."""
 import os
 from pathlib import Path
 import tempfile
@@ -51,3 +52,15 @@ class FollowTests(TestCase):
         # A log that only grows is shown once.
         self.log.write_bytes(b"status: booted\n")
         self.assertEqual(self.follow(self.append(b"one\n"), self.append(b"two\n")), "status: booted\none\ntwo\n")
+
+    def test_a_character_that_comes_in_two_writes_is_shown_whole(self):
+        first, rest = "进".encode()[:1], "进".encode()[1:]
+        self.assertEqual(self.follow(self.append(first), self.append(rest + b"\n")), "status: booted\n进\n")
+        # One byte in each write, and bytes that are no UTF-8 still shown as they were before.
+        self.log.write_bytes(b"status: booted\n")
+        out = self.follow(*(self.append(bytes([byte])) for byte in "进度\n".encode()), self.append(b"\xff!\n"))
+        self.assertEqual(out, "status: booted\n进度\n\ufffd!\n")
+        # Half a character before the log is emptied is not joined to what comes after.
+        self.log.write_bytes(b"status: booted\n")
+        out = self.follow(self.append(first), lambda: self.log.write_bytes(b"new\n"))
+        self.assertEqual(out, "status: booted\nnew\n")
