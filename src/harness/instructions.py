@@ -12,9 +12,10 @@ and Claude Code read them.
                touches a file in it (nested()), once per conversation.
 
 `@path` in a file imports another (relative to the importing file, ~ for home, at most four
-hops, not inside code spans or fenced blocks), when it lies inside the project root or the
-data directory; an import elsewhere is left as text with a warning. Block-level HTML
-comments are left out.
+hops, not inside code spans or code blocks, fenced or indented, as CommonMark reads them),
+when it lies inside the project root or the data directory; an import elsewhere is left as
+text with a warning. Block-level HTML comments are left out; a comment inside a code block
+stays.
 
 The files read at the start share instructions.max_bytes (default 65536, matching
 settings.py; the user file has its own). A file a program's touch brings in is cut
@@ -46,6 +47,9 @@ SEPARATOR = "\n\n--- project-doc ---\n\n"
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$", re.S)
 _IMPORT = re.compile(r"(?<![\w`@])@((?:\\ |[^\s`])+)")
 _COMMENT = re.compile(r"[ \t]*<!--.*?-->[ \t]*\n?", re.S)
+_ITEM = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)")
+_HEADING = re.compile(r"[ \t]*#{1,6}(?:[ \t]|$)")
+_TICKS = re.compile(r"`+")
 
 
 @dataclass
@@ -123,44 +127,87 @@ def _read(path: Path, label: str, loaded: Loaded) -> str | None:
 
 
 def _blocks(text: str):
-    """(text, kind) for each line, in order. kind is "comment" (a block-level HTML comment, all its
-    lines as one piece), "code" (a line of a fenced block) or "text". A comment and a fence are
-    each closed only by their own end, so a fence inside a comment is part of the comment and a
-    comment inside a fence is code."""
+    """(text, kind) for each line, in order, as CommonMark divides a file. kind is "comment" (a
+    block-level HTML comment, all its lines as one piece), "code" (a line of a fenced or an
+    indented code block) or "text". A comment and a fence are each closed only by their own end
+    (a fence by one of its character, at least as long), so a fence inside a comment is part of
+    the comment and a comment inside a fence is code. A line indented four columns past its
+    list item (the margin without one) is code where a paragraph cannot go on: after a blank
+    line, a fence or a comment, or at the start."""
     lines = text.splitlines(keepends=True)
-    index, fence = 0, None
+    index, fence, items, fresh = 0, None, [], True
     while index < len(lines):
         line = lines[index]
         index += 1
         mark = _FENCE.match(line)
         if fence:
-            if mark and mark[1][0] == fence:
-                fence = None
+            if mark and mark[1][0] == fence[0] and len(mark[1]) >= fence[1] and not mark[2].strip():
+                fence, fresh = None, True
             yield line, "code"
-        elif line.lstrip(" \t").startswith("<!--") and (comment := _COMMENT.match("".join(lines[index - 1:]))):
+            continue
+        bare = line.lstrip(" \t")
+        if not bare.strip():
+            fresh = True
+            yield line, "text"
+            continue
+        indent = len(line[:len(line) - len(bare)].expandtabs(4))
+        item = _ITEM.match(bare)
+        while items and indent < items[-1] and (fresh or item):
+            items.pop()
+        inner = indent - (items[-1] if items else 0)
+        if fresh and inner >= 4:
+            yield line, "code"
+        elif bare.startswith("<!--") and (comment := _COMMENT.match("".join(lines[index - 1:]))):
             rest = "".join(lines[index - 1:])
             yield rest[:comment.end()], "comment"
-            lines, index = rest[comment.end():].splitlines(keepends=True), 0
-        elif mark:
-            fence = mark[1][0]
+            lines, index, fresh = rest[comment.end():].splitlines(keepends=True), 0, True
+        elif mark and not (mark[1][0] == "`" and "`" in mark[2]):
+            fence = (mark[1][0], len(mark[1]))
             yield line, "code"
         else:
+            if item and inner < 4:
+                gap = len(item[0]) - len(item[0].rstrip())
+                items.append(indent + len(item[0].rstrip()) + (gap if 1 <= gap <= 4 else 1))
+            fresh = False
             yield line, "text"
 
 
 def _without_comments(text: str) -> str:
-    """The text without block-level HTML comments; comments inside fenced blocks stay."""
+    """The text without block-level HTML comments; comments inside code blocks stay."""
     return "".join(line for line, kind in _blocks(text) if kind != "comment")
 
 
+def _without_spans(text: str) -> str:
+    """A paragraph with each code span replaced by one backtick: a run of backticks opens a span
+    that the next run of the same length closes; a run nothing closes is text."""
+    out, at = [], 0
+    while opener := _TICKS.search(text, at):
+        closer = next((run for run in _TICKS.finditer(text, opener.end()) if len(run[0]) == len(opener[0])), None)
+        if closer is None:
+            out.append(text[at:opener.end()])
+            at = opener.end()
+        else:
+            out.append(text[at:opener.start()] + "`")
+            at = closer.end()
+    return "".join(out) + text[at:]
+
+
 def _imports(text: str) -> list[str]:
-    """The @paths a file imports: not inside code spans or fenced blocks."""
-    found = []
+    """The @paths a file imports: not inside code spans or code blocks (fenced or indented)."""
+    found, paragraph = [], []
+
+    def close():
+        found.extend(match.group(1).replace("\\ ", " ")
+                     for match in _IMPORT.finditer(_without_spans("".join(paragraph))))
+        paragraph.clear()
+
     for line, kind in _blocks(text):
-        if kind != "text":
-            continue
-        line = re.sub(r"`[^`]*`", "", line)
-        found += [match.group(1).replace("\\ ", " ") for match in _IMPORT.finditer(line)]
+        bare = line.lstrip(" \t")
+        if kind != "text" or not bare.strip() or _ITEM.match(bare) or _HEADING.match(line):
+            close()
+        if kind == "text":
+            paragraph.append(line)
+    close()
     return found
 
 

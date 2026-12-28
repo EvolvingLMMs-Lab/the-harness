@@ -82,6 +82,39 @@ class InstructionFilesTests(unittest.TestCase):
         self.assertEqual(strip("<!-- never closed\n```\n@notes.md\n```\n"), "<!-- never closed\n```\n@notes.md\n```\n")
         self.assertEqual(instructions._imports("<!-- never closed\n```\n@notes.md\n```\n@other.md\n"), ["other.md"])
 
+    def test_an_at_sign_in_code_is_text(self):
+        found = instructions._imports
+        for name, text in {
+            "a span of two backticks": "Here is an example: `` example @notes.md inside ``\n",
+            "a span holding a backtick": "Write `` `@notes.md` `` to keep it literal.\n",
+            "a span over two lines": "Run `npm install\n@notes.md` first.\n",
+            "an indented block": "Example:\n\n    @notes.md\n\n    @notes.md\n\nEnd.\n",
+            "an indented block at the start": "\t@notes.md\n",
+            "a longer fence around a fence": "````markdown\n```text\n@notes.md\n```\n@notes.md\n````\n",
+            "a tilde fence around backticks": "~~~\n```\n@notes.md\n~~~~\n",
+            "a fence that never closes": "```\n@notes.md\n``` not the end\n@notes.md\n",
+            "an indented block in a list": "- item\n\n      @notes.md\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(found(text), [])
+        for name, text in {
+            "a line of its own": "@notes.md\n",
+            "after a span": "See `this` and @notes.md and `that`.\n",
+            "a backtick nothing closes, in another item": "- a ` alone\n- @notes.md\n- b ` alone\n",
+            "after a closed fence": "```\ncode\n```\n@notes.md\n",
+            "after a longer closing fence": "```\ncode\n`````\n@notes.md\n",
+            "a paragraph of a list item": "- See these:\n\n    @notes.md\n",
+            "a nested list item": "- Group\n    - @notes.md\n",
+            "an indented line that goes on a paragraph": "Read\n    @notes.md\n",
+            "backticks in a line that opens no fence": "``` a `b`\n@notes.md\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(found(text), ["notes.md"])
+        self.assertEqual(instructions._without_comments("Example:\n\n    <!-- kept -->\n"), "Example:\n\n    <!-- kept -->\n")
+        self.write(self.repo / "notes.md", "internal test")
+        self.write(self.repo / "AGENTS.md", "````markdown\n```text\n@notes.md\n```\n````\n\n    @notes.md\n\n`` a @notes.md ``\n")
+        self.assertNotIn("notes.md", [item.label for item in instructions.load(self.repo, {}).files])
+
     def test_defaults_match_settings_schema_ssot(self):
         from harness import settings
 
