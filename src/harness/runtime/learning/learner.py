@@ -439,6 +439,9 @@ class Learner:
                     atomic_write(folder / filename, data)
             index_key = candidate.key if admitted else f"{CANDIDATES}/{candidate.key}"
             row = dict(index.get(index_key) or {})
+            if row.pop("removed", None) is not None:
+                # A name taken out before (remove()) holds this entry now.
+                row.pop("why", None)
             if admitted:
                 index.pop(f"{CANDIDATES}/{candidate.key}", None)
             revision_id = revision.save(self.directory)

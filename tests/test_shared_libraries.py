@@ -173,6 +173,25 @@ class SharedLibraryTests(Temporary):
         self.assertIn("revise/libraries/revise/notes/shortcut.md", names)
         self.assertFalse([name for name in names if ".files" in name], names)
 
+    def test_a_retired_name_used_again_is_an_entry_as_any_other(self):
+        library = self.root / "learned" / "revive"
+        learner = Learner(library, {"learn": "on"}, create=True)
+        ask = lambda action, **request: learner.handle({"action": action, "entry": "note", "name": "shortcut",
+                                                        **request}, source="passive")
+        ask("admit", text="F3")
+        ask("retire", why="Old key no longer works")
+        ask("admit", text="F9")
+        row = learner.index()["notes/shortcut.md"]
+        self.assertEqual((row["evidence"], "removed" in row, "why" in row), ("proposed", False, False))
+        code, out, err = self.run_cli("share", str(library), str(self.root / "site"), "--yes", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([entry["file"] for entry in json.loads(out)["entries"]], ["notes/shortcut.md"])
+        self.assertIn("revive/libraries/revive/notes/shortcut.md", self.names(self.root / "site" / "revive.tar.gz"))
+        ask("retire", why="No longer used")
+        self.assertEqual(Library(library).capture().entries, ())
+        with self.assertRaisesRegex(ValueError, "no entry"):
+            ask("retire", why="Twice")
+
     def test_where_it_goes(self):
         self.assertEqual(sources.parse("https://github.com/alice/mc-agent").url, "https://github.com/alice/mc-agent")
         self.assertEqual(destination("github:alice/agents#mc")["url"], "https://github.com/alice/agents.git")
