@@ -204,6 +204,26 @@ class BeginningTests(AgentCase):
         self.assertEqual(refused.exception.code, "begun")
         self.assertEqual(self.content(self.service.life("default"), "/Agent/memory/1")["text"], self.TEXT)
 
+    def test_a_setup_refused_for_its_avatar_preset_changes_nothing(self):
+        from harness_agent.memory.state import IdentityError
+
+        def refused(id):
+            with self.assertRaisesRegex(IdentityError, "unknown avatar preset or hex color 'bad-color'"):
+                host.api["identity"](self.server, {"action": "setup", "id": id, "name": "Renamed", "avatar_preset": "bad-color"})
+            found = Identity(id, create=False)
+            return found.name, found.avatar_preset, (found.directory / "named.json").exists()
+
+        # One whose world has begun, and the first one, which the first setup still creates.
+        moss = self.begun_as("moss", name="Moss", avatar_preset="#112233")
+        self.assertEqual(refused("moss"), ("Moss", "#112233", True))
+        self.assertEqual(self.content(moss, "/Agent/color")["color"], "#112233")
+        first = Identity("default")
+        self.settled(self.service.life("default"))
+        self.assertEqual(refused("default"), (first.name, first.avatar_preset, False))
+        # A preset there is goes with the name, as before.
+        host.api["identity"](self.server, {"action": "setup", "id": "moss", "name": "Fern", "avatar_preset": "#445566"})
+        self.assertEqual((Identity("moss", create=False).name, self.content(self.service.life("moss"), "/Agent/color")["color"]), ("Fern", "#445566"))
+
     def test_what_it_is_called(self):
         life = self.begun_as("cy", name="Cy")
         self.assertIn("Participants call Agent by the name Cy.", self.facts_for(life).splitlines())

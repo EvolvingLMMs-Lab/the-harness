@@ -364,6 +364,8 @@ def identity_change(server, body):
                         directory = state.usable_work_directory(given, besides=target.id)
             look = {"clear": bool(body.get("clear_avatar")), **look}
             chosen = look["clear"] or look["avatar_preset"] or look["avatar_bytes"] is not None
+            if look["avatar_preset"] and presets_mod.normalize_avatar_preset(look["avatar_preset"]) is None:  # refused before anything is changed
+                raise state.IdentityError(f"unknown avatar preset or hex color {look['avatar_preset']!r}")
             untouched = bool(text or chosen or directory is not None) and _is_untouched_default(server, current)
             if (text or directory is not None) and not untouched:
                 raise Problem("this agent has begun already", "tell it in the conversation" if directory is None else "create another agent to choose a work directory", code="begun")
