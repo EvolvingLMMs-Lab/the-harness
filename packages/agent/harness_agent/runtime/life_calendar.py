@@ -197,12 +197,20 @@ class LifeCalendar:
             given["repeat"] = changes["repeat"]
             if given["repeat"] is not None and given["repeat"] not in REPEATS:
                 raise Problem("repeat is daily, weekly or nothing", f"not {given['repeat']!r}", code="calendar_repeat")
+        # A frontend shows the occurrences of an entry that repeats, and the times it gives are those of the one that was edited.
+        repeats = before is not None and before["repeat"] is not None
         try:
-            at = before["at"] if before is not None and changes.get("at") in (None, "") else seconds(changes.get("at"), now)
-            if before is None or at != before["at"]:
-                given["time"] = at
-            if "until" in changes:
-                given["lasts"] = None if changes["until"] in (None, "") else seconds(changes["until"], at) - at
+            same = before is not None and changes.get("at") in (None, "")
+            at = before["at"] if same else seconds(changes.get("at"), now)
+            if before is None or (at != before["at"] and not (repeats and _times(before, at, at + 1))):
+                given["time"] = at  # the start of an occurrence is no new start: the entry begins when it did
+            if "until" in changes and changes["until"] in (None, ""):
+                given["lasts"] = None
+            elif "until" in changes:
+                end = seconds(changes["until"], at)
+                if repeats and same:
+                    at = _around(at, before["repeat"], end)[0] or at  # an end alone is that of the occurrence it follows
+                given["lasts"] = end - at
         except (ValueError, TypeError, OverflowError, OSError):
             raise Problem("a time is an ISO time (2026-11-26T15:00), HH:MM, or seconds",
                           f"not {changes.get('at') or changes.get('until')!r}", code="calendar_time") from None
