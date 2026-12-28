@@ -566,8 +566,12 @@ def parse_feed_payload_with_type(
                         continue
                     et = str(entry.get("title") or "").strip()
                     el = str(entry.get("url") or entry.get("external_url") or url).strip()
-                    es = _strip_html(
-                        entry.get("summary") or entry.get("content_text") or entry.get("content_html") or ""
+                    # `summary` and `content_text` are plain text in a JSON Feed; only `content_html` is markup.
+                    plain_text = entry.get("summary") or entry.get("content_text")
+                    es = (
+                        _collapse_ws(str(plain_text), 400)
+                        if plain_text
+                        else _strip_html(entry.get("content_html") or "")
                     )
                     ep = str(entry.get("date_published") or entry.get("date_modified") or "").strip()
                     eid = str(entry.get("id") or "").strip() or hashlib.sha256(

@@ -800,6 +800,29 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         title, items, source_type = parse_feed_payload_with_type(page, "https://cafe.example/", content_type="text/html; charset=iso-8859-1")
         self.assertEqual((title, items[0]["summary"], source_type), ("Café", "Crème brûlée", "html"))
 
+    def test_15_the_plain_text_of_a_json_feed_is_kept_as_it_is(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        def summary_of(**entry) -> str:
+            raw = json.dumps({
+                "version": "https://jsonfeed.org/version/1.1",
+                "title": "Swaps",
+                "items": [{"id": "post", "title": "Seed swap", "url": "https://swap.example/1", **entry}],
+            }).encode("utf-8")
+            _, items, source_type = parse_feed_payload_with_type(raw, "https://swap.example/feed.json")
+            self.assertEqual(source_type, "json")
+            return items[0]["summary"]
+
+        text = "Add <mint> to <pot> &amp; water."
+        self.assertEqual(summary_of(content_text=text), text)
+        self.assertEqual(summary_of(summary=text, content_html="<p>Other</p>"), text)
+        self.assertEqual(summary_of(content_text="Two\n  lines"), "Two lines")
+        long = summary_of(content_text="<b> " * 200)
+        self.assertEqual((len(long), long[-1]), (400, "…"))
+        # `content_html` is markup, as before.
+        self.assertEqual(summary_of(content_html="<p>Add <b>mint</b> &amp; water.</p><script>x()</script>"), "Add mint & water.")
+        self.assertEqual(summary_of(content_text="", content_html="<p>Only markup</p>"), "Only markup")
+
 
 if __name__ == "__main__":
     import unittest
