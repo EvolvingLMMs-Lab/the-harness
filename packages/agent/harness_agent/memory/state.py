@@ -116,7 +116,7 @@ def is_identifier(value) -> bool:
 
 def identifier(value):
     if not is_identifier(value):
-        raise ValueError("identity/session IDs use 1-64 letters, digits, underscores or hyphens")
+        raise ValueError("identity/session IDs are 1-64 letters, digits, underscores or hyphens, and start with a letter or digit")
     return value
 
 

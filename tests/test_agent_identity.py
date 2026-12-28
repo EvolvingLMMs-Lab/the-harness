@@ -290,6 +290,24 @@ class HostApiTests(TestCase):
             with self.assertRaises(Problem):
                 host.identity_change(None, {"action": "steal", "id": "work"})
 
+    def test_a_refused_id_or_name_is_named_as_that_and_not_as_an_avatar(self):
+        from harness_agent import host
+        with tempfile.TemporaryDirectory() as home,                 mock.patch.dict(os.environ, {"HARNESS_HOME": home, "HARNESS_DATA": str(Path(home) / "data")}):
+            for body, code, words in (({"id": "space case", "name": "QA"}, "invalid_id", "start with a letter or digit"),
+                                      ({"id": "_under"}, "invalid_id", "start with a letter or digit"),
+                                      ({"name": "QA"}, "invalid_id", "start with a letter or digit"),
+                                      ({"id": "toolong", "name": "a" * 201}, "invalid_name", "one line of 1-200 characters"),
+                                      ({"id": "lines", "name": "A\rB"}, "invalid_name", "one line of 1-200 characters")):
+                with self.assertRaises(Problem, msg=body) as refused:
+                    host.identity_change(None, {"action": "new"} | body)
+                self.assertEqual((refused.exception.code, refused.exception.fix), (code, ""), body)
+                self.assertIn(words, refused.exception.reason)
+            self.assertEqual(state.identities(), [])
+            with self.assertRaises(Problem) as refused:  # what is wrong with the avatar is still said as that
+                host.identity_change(None, {"action": "new", "id": "work", "avatar_source": "drawn"})
+            self.assertEqual(refused.exception.code, "invalid_avatar")
+            self.assertEqual(state.identities(), [])
+
 
 class SdkTests(TestCase):
     def test_agent_is_the_packages(self):

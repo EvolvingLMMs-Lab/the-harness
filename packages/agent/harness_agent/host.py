@@ -320,6 +320,15 @@ def identity_change(server, body):
             "avatar_source": str(body.get("avatar_source") or "").strip() or None}
 
     def created(id, display):
+        try:  # what is wrong with the ID or the name is said as that, not as an avatar
+            state.identifier(id)
+        except ValueError as err:
+            raise Problem(str(err), code="invalid_id") from None
+        try:
+            if display:  # without a name it is called by its ID
+                state.checked_name(display)
+        except ValueError as err:
+            raise Problem(str(err), code="invalid_name") from None
         try:
             with _workspace_refusals():
                 return state.create(id, display=display, settings=_first_settings(body) or None, text=body.get("text"),

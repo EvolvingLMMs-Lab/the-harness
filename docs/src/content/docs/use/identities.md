@@ -23,7 +23,7 @@ messages from the terminal, one line each. The earlier form `the-harness agent "
 ## An id and a name
 
 Every identity has an **id** and a **display name**. The id uses letters, digits, `_`
-and `-`, names its folder and never changes. The display name may be in any language
+and `-`, starts with a letter or digit, names its folder and never changes. The display name may be in any language
 and changes whenever you like:
 
 ```sh
