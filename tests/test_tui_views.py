@@ -142,6 +142,31 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("z in /calendar puts it back" in note for note in notes))
         self.assertIn({"q": "report"}, client.asked)   # / asks the host for the entries with the text
 
+    async def test_undo_puts_back_the_only_entry_of_the_week_and_a_day_row_takes_it_too(self):
+        now = time.time()
+        entry = {"id": "c1", "title": "UndoTwo", "start": now + 600, "end": now + 2400, "kind": "task", "planned": True,
+                 "by": "owner", "has_end": False}
+        there = [entry]
+
+        def post(body):
+            there[:] = [] if body["action"] == "remove" else [entry]
+            return {"result": {}}
+
+        client = Client({"calendar": lambda query: {"entries": list(there), "paused": False}, "usage": {"today": {}},
+                         "post:calendar": post})
+        # x on the entry; the week is then empty and z comes back with no row; x again, then z on a day's row
+        keys = iter([("x", 1), ("z", None), ("x", 1), ("m", None), ("z", 0), None])
+
+        async def browse(title, rows, **options):
+            return next(keys)
+
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "read") as read:
+            await calendar.calendar_view(client, lambda *_: None)
+        self.assertEqual([body for _, body in client.posted], [
+            {"action": "remove", "id": "c1"}, {"action": "restore", "id": "c1"},
+            {"action": "remove", "id": "c1"}, {"action": "restore", "id": "c1"}])
+        read.assert_not_called()
+
 
 class UsageTests(unittest.TestCase):
     TODAY = {"date": "2026-11-26", "cost_usd": 0.5, "own_usd": 0.1, "unpriced_calls": 3}

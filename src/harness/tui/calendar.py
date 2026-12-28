@@ -240,7 +240,7 @@ async def calendar_view(client, note) -> None:
                 undo.append(("remove", answer["result"]["id"], None))
         elif key == "enter" and isinstance(item, tuple):
             mode, anchor, at = "day", item[1] + 7200, 0
-        elif entry is None:
+        elif entry is None and key != "z":  # z needs no row: the week may be empty after a removal
             continue
         elif key == "enter" and not entry.get("planned"):
             await views.read(str(entry.get("title")), details(entry))
