@@ -1216,8 +1216,10 @@ class GitHubSpace:
         }
         if comment:
             by = _user_fields(comment["user"])["author"]
-            payload.update({"what": "comment", "from": f"github:{by}", "name": by, "text": str(comment["body"]).strip()[:TEXT_CHARS],
-                            "url": str(comment.get("html_url") or thing["url"])})
+            said, url = str(comment["body"]).strip(), str(comment.get("html_url") or thing["url"])
+            payload.update({"what": "comment", "from": f"github:{by}", "name": by, "text": said, "url": url})
+            if len(said) > TEXT_CHARS:  # the message says that it is not all of it, and where the rest is
+                payload.update({"text": f"{said[:TEXT_CHARS]}\n[{len(said) - TEXT_CHARS} more characters are left out: {url}]", "text_truncated": True})
         self.space.emit("github.notification", payload, things=[thing["id"]], source="outside")
 
     async def run_notifications(self) -> None:

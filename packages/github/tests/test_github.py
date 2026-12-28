@@ -315,6 +315,16 @@ class Comments(unittest.TestCase):
         told, = polls.poll()
         self.assertEqual((told["what"], told["from"], told["number"], told["message"]), ("comment", "github:rev", 8, "msg:gh-comment-5"))
 
+    def test_a_long_one_says_how_much_of_it_is_left_out(self):
+        polls = Polls(repos=None)
+        whole, fits = "start-" + "a" * 4200 + "END", "b" * github.TEXT_CHARS
+        polls.gh.issue_comments[("acme/app", 7)] = [self.comment(2, "09:30", whole), self.comment(4, "09:50", fits)]
+        polls.gh.notify(7, updated="2026-12-01T10:00:00Z")
+        long, short = polls.poll()
+        left_out = f"\n[{len(whole) - github.TEXT_CHARS} more characters are left out: https://github.com/acme/app/pull/7#issuecomment-2]"
+        self.assertEqual((long["text"], long["text_truncated"]), (whole[:github.TEXT_CHARS] + left_out, True))
+        self.assertEqual((short["text"], "text_truncated" in short), (fits, False))
+
     def test_what_cannot_be_asked_is_told_as_changed(self):
         polls = Polls(repos=None)
         with mock.patch.object(github, "COMMENTS_CALLS_PER_POLL", 1):
