@@ -92,13 +92,30 @@ class IdentityTests(TestCase):
     def test_delete_delegates_to_running_local_host_when_attached(self):
         from unittest import mock
 
+        from types import SimpleNamespace
+
+        from harness_agent import host
+
         state.create("livebot", root=self.root)
+        closed = []
+        server = SimpleNamespace(background={"agent": SimpleNamespace(close_life=closed.append)})
+
+        def route(path, body):  # the host that runs: a path names the handler that answers it
+            prefix = "/api/agent/"
+            self.assertTrue(path.startswith(prefix), path)
+            return host.api[path[len(prefix):]](server, body)
+
         fake_host = mock.MagicMock()
-        with mock.patch.object(state.Identity, "live", return_value={"attached": True, "holder": {"pid": 4242}}), \
-             mock.patch("harness.sdk.Host.connect", return_value=fake_host), \
-             mock.patch.object(state, "agents_root", return_value=self.root):
+        fake_host.post.side_effect = route
+        held = {"attached": True, "holder": {"pid": 4242}}
+        with mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.root.parent), "HARNESS_DATA": str(self.root.parent)}), \
+             mock.patch.object(state.Identity, "live", lambda identity: held if not closed else {"attached": False}), \
+             mock.patch("harness.sdk.Host.connect", return_value=fake_host):
             state.delete("livebot")
-        fake_host.post.assert_called_once_with("/api/agent/identities", {"action": "delete", "id": "livebot"})
+        fake_host.post.assert_called_once_with("/api/agent/identity", {"action": "delete", "id": "livebot"})
+        self.assertEqual(closed, ["livebot"])   # the host closed its life, and then the identity went
+        self.assertNotIn("livebot", state.identities(self.root))
+        self.assertFalse((self.root / "livebot").exists())
 
     def test_delete_refuses_when_attached_without_running_host(self):
         from unittest import mock

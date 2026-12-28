@@ -1285,7 +1285,7 @@ def delete(name, *, root=None) -> None:
             except Exception:
                 host = None
             if host is not None:
-                host.post("/api/agent/identities", {"action": "delete", "id": name})
+                host.post("/api/agent/identity", {"action": "delete", "id": name})
                 return
         holder = claim.get("holder") or {}
         raise IdentityError(
