@@ -1760,6 +1760,9 @@ def _library_command(args):
     path = Path(args.path)
     if not path.is_dir():
         path = home() / "libraries" / args.path
+    if not path.is_dir():
+        raise ValueError(f"no library or run {args.path}: a directory, or a library's name under "
+                         f"{home() / 'libraries'}")
     found = memory_view.rows(run=path) if (path / "events.jsonl").is_file() else memory_view.rows(library=path)
     if args.json:
         output(found)

@@ -192,6 +192,14 @@ class SharedLibraryTests(Temporary):
         with self.assertRaisesRegex(ValueError, "no entry"):
             ask("retire", why="Twice")
 
+    def test_library_show_of_what_is_not_there_fails(self):
+        for argv in (("library", "show", "no_such"), ("library", "show", "no_such", "--json")):
+            code, out, err = self.run_cli(*argv)
+            self.assertEqual(code, 1, out)
+            self.assertIn("no library or run no_such", out + err)
+        (Path(os.environ["HARNESS_HOME"]) / "libraries" / "blank").mkdir(parents=True)
+        self.assertEqual(self.run_cli("library", "show", "blank")[:2], (0, "(empty)\n"))
+
     def test_where_it_goes(self):
         self.assertEqual(sources.parse("https://github.com/alice/mc-agent").url, "https://github.com/alice/mc-agent")
         self.assertEqual(destination("github:alice/agents#mc")["url"], "https://github.com/alice/agents.git")
