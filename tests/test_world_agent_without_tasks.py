@@ -13,7 +13,7 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import Reply
+from harness_agent.agent import Reply, nodes
 from harness_agent.app import exchanged
 from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
@@ -69,22 +69,26 @@ class WithoutTasksTests(GrowthCase):
         return [node for tick in self.ticks(before) for node in self.triggered(tick)]
 
     def habit(self):
-        """The one node that wakes the model for the signal of the place, or the part of it that does if it was split since."""
-        [writer] = [one["node"] for one in self.do("/Agent/behavior_tree", "read") if one["kind"] == "leaf" and one["action"]["kind"] == "call"
-                    and one["condition"][0]["item"] == {"what": "signal that arrived", "object": self.place, "id": self.w.resolve(self.place).id}]
-        return writer.removesuffix("/" + "/".join(writer.split("/")[-2:]))
+        """The one node that does what the model did when the signal of the place arrived."""
+        [node] = [one["node"] for one in self.do("/Agent/behavior_tree", "read") if one["kind"] == "leaf" and one["action"]["kind"] == "call"
+                  and any(one | ACTS[self.place] == one for one in nodes.calls_of(one["action"])) and self.place in self.of(one["condition"][0]["item"])]
+        return node
+
+    @staticmethod
+    def of(item):
+        return [one.get("object") for one in item.get("any", [item])]
 
     def goes_there(self):
-        """The Agent is a step away from the place, and so the signal of that arrives where it is: the node is triggered, and the Agent goes there and does the same. When it leaves,
-        what it made there the last time arrives as something new, which no node is for: the model does nothing for it, and that says nothing of what it makes the next time."""
+        """The Agent is where the signal of the place arrives: the node is triggered, and does there what the model did. What was made there the last time arrives as something new, which no node is
+        for: the model does nothing for it."""
         habit = self.habit()
         before, acted, threshold = self.last(), self.acted(), self.threshold(habit)
-        self.do("/Agent", "move", step="..")
-        triggered = self.triggered_since(before)
-        self.assertEqual((triggered[0], LAST in triggered, self.location()), (habit, True, self.place))
+        self.do("/Agent", "move", step="App" if self.location() == "/" else "..")
+        self.assertIn(habit, self.triggered_since(before))
         self.assertGreater(self.acted(), acted)
-        if self.habit() == habit:  # else what is for the place was kept apart from the rest by this
-            self.assertLess(self.threshold(habit), threshold)
+        done = [one for one in self.w.executions(before, object=self.w.resolve(self.place), program=ACTS[self.place]["program"])]
+        self.assertNotIn("wake", [one.cause.program for one in done])
+        self.assertLess(self.threshold(habit), threshold)
 
     def remove(self, *paths):
         with self.w._changing():

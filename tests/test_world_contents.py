@@ -340,6 +340,8 @@ class ContextTests(ContentCase):
         messages = [{"participant": ADA, "id": str(number), "message": {"blocks": [blocks.text(str(number)), *([self.file("cat.png")] if number % 5 == 0 else [])]}} for number in range(49)]
         self.enters("group_chat", comes, content={"group": group, "messages": messages})
         self.received.clear()
+        for node in self.ended[-1].grown:  # or that would handle the next, which is of the same group
+            self.do("/Agent/behavior_tree", "remove", node=node)
         self.enters("group_chat", comes, content={"group": group, "messages": [{"participant": BOB, "id": "last", "message": "the last"}]})  # it is about the group
         shown = "".join(one["text"] for one in self.received[0] if one["type"] == "text")
         self.assertGreaterEqual(shown.count("/attachment-1"), 10)

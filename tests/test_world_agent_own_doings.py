@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 import test_world_agent_tick
-from harness_agent.agent import Reply, growth, initial, situation, thresholds
+from harness_agent.agent import Reply, initial, situation, thresholds
 from harness_agent.app import COMPONENTS, create_initial_objects, exchanged
 from harness_agent.app.consent import ALLOW
 from harness_agent.world import EXTERNAL_EVENT, signals
@@ -63,7 +63,8 @@ class OwnCase(GrowthCase):
 
         self.stand_in.answer = answer
         ended = len(self.ended)
-        before = self.happen("go").number
+        self.gone = getattr(self, "gone", 0) + 1  # another event each time, for which there is no node yet
+        before = self.happen(f"go{self.gone}").number
         self.settled()
         return self.came_since(before), len(self.ended) - ended
 
@@ -247,10 +248,9 @@ class NothingCalledTests(OwnCase):
             self.world_clock.now += 10 * 86400
             self.assertEqual(self.happened(f"new {number}"), [LAST])
         self.assertEqual(self.signal_of(TERMINAL), [LAST])
-        again = self.grew()
-        self.assertEqual((again != grown, self.action(again), self.ended[-1].due), (True, "nothing", True))
+        self.assertEqual((self.grew(), self.action(grown), self.ended[-1].due), (grown, "nothing", True))
         self.world_clock.now += 86400
-        self.assertEqual(self.signal_of(TERMINAL), [again])
+        self.assertEqual(self.signal_of(TERMINAL), [grown])
 
     def test_the_same_event_does_not_wake_it_again(self):
         self.world_clock.now += 3600
@@ -320,8 +320,8 @@ class NothingCalledTests(OwnCase):
                     self.happened("b")
                 own = self.add({"kind": "leaf", "condition": [{"item": {"what": message, "in": "/App/chat/test:cy"}, "direction": "not below", "threshold": 0}], "action": NOTHING})
                 wide = {self.items(path)[0]["in"]: path for path in self.children() if "in" in self.items(path)[0]}
-                [rests, wakes] = [next(path for path in self.children() if self.items(path)[0] == {"what": f"external event probe/{kind}", "object": None}) for kind in "ab"]
-                self.assertEqual({self.action(path) for path in wide.values()}, {"nothing", "wake"})
+                [rests, acts_again] = [next(path for path in self.children() if self.items(path)[0] == {"what": f"external event probe/{kind}", "object": None}) for kind in "ab"]
+                self.assertEqual({self.action(path) for path in wide.values()}, {"nothing", "call"})
                 self.assertEqual([self.said("and you?", one) for one in (ADA, BOB, cy)], [[wide[f"/App/chat/test:{name}"]] for name in ("ada", "bob", "cy")])
                 self.assertEqual(self.happened("a", TERMINAL), [rests])
                 with self.w._changing():
@@ -330,8 +330,8 @@ class NothingCalledTests(OwnCase):
                 self.w.begin()
                 self.assertEqual([(self.said("are you there?", one), len(self.stand_in.asked)) for one in (ADA, BOB, cy)], [([LAST], 1), ([LAST], 2), ([own], 2)])
                 self.assertEqual([path for path in self.children() if any("in" in item for item in self.items(path))], [own])
-                self.assertEqual([self.items(path) for path in (rests, wakes)], [[{"what": f"external event probe/{kind}", "no_object": True}] for kind in "ab"])
-                self.assertEqual([self.happened(kind) for kind in "ab"], [[rests], [wakes]])
+                self.assertEqual([self.items(path) for path in (rests, acts_again)], [[{"what": f"external event probe/{kind}", "no_object": True}] for kind in "ab"])
+                self.assertEqual([self.happened(kind) for kind in "ab"], [[rests], [acts_again]])
                 self.assertEqual([self.happened(kind, TERMINAL) for kind in "ab"], [[LAST], [LAST]])
                 self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
                 self.doCleanups()

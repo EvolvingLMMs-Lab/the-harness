@@ -330,7 +330,7 @@ class EndTests(HttpCase):
                     result = self.content(self.last_record())["result"]
                     self.assertEqual((result["ended"], result["executed"], result["due"], result["calls"]), ({"stopped": "stopped", "closed": "interrupted"}.get(how, "failed"), True, True, []))
                     [grown] = set(self.names(FIRST)) - there
-                    self.assertEqual(self.content(f"{FIRST}/{grown}/2")["action"]["kind"], "wake")
+                    self.assertEqual((self.content(f"{FIRST}/{grown}")["action"]["kind"], self.content(f"{FIRST}/{grown}")["condition"][1]["item"]["what"]), ("nothing", "clock"))
                     self.do("/Agent/behavior_tree", "remove", node=f"{FIRST}/{grown}")
 
     def last_record(self):

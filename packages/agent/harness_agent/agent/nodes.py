@@ -56,6 +56,7 @@ LAST_NAME = "last_name"  # the greatest number that named a node in this one, if
 AGENT = "/Agent"
 WRITES = "write"  # what the names of the programs of the Agent begin with that write to a context
 TICK = "tick"  # the program of the Agent that is executed for a tick
+IN_ORDER = "call_in_order"  # the program of the Agent that calls programs of objects one after another
 
 # Programs of the Agent that are steps of a tick or of a wake. They are called by the code that carries these out, and neither an action
 # nor the model can call them.
@@ -92,6 +93,21 @@ def wakes(node: dict[str, Any]) -> bool:
 def only_writes(node: dict[str, Any]) -> bool:
     """Whether all that a node does is to write to the context (`context`)."""
     return node["kind"] == LEAF and node["action"]["kind"] == CALL and node["action"]["path"] == AGENT and node["action"]["program"].startswith(WRITES)
+
+
+def repeating(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """The action that makes these calls, each `{"path", "program", "arguments"}`, in their order. One leaf calls one program, so several are made by one of the Agent.
+
+    CHOICE, REPLACEABLE: that it is no Sequence with a leaf for each. That goes on only while its condition holds, and what came is there in one tick: if one of the calls goes on, those after it would not be made."""
+    return {"kind": CALL} | (calls[0] if len(calls) == 1 else {"path": AGENT, "program": IN_ORDER, "arguments": {"calls": calls}})
+
+
+def calls_of(action: dict[str, Any]) -> list[dict[str, Any]]:
+    """The calls that an action which calls makes."""
+    if (action["path"], action["program"]) != (AGENT, IN_ORDER):
+        return [action]
+    calls = action["arguments"].get("calls")
+    return [one for one in calls if isinstance(one, dict)] if isinstance(calls, list) else []
 
 
 def way_to_the_rest(start: Any, look: Callable[[Any], dict[str, Any]], inside: Callable[[Any, dict[str, Any]], Iterable[Any]]) -> list[Any] | None:

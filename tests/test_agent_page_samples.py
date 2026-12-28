@@ -45,7 +45,7 @@ class SampleTests(AgentCase):
         at_first = nothing_there_at_first()  # what is there arrives when the Agent goes there
         at_first.start()
         self.addCleanup(at_first.stop)
-        # The model does something for what a new world has to begin with, so there are nodes that wake it for several things.
+        # The model does something for what a new world has to begin with, so there are nodes that are for several things.
         begins = StandIn.__init__
 
         def does_something(stand_in, life):
@@ -102,9 +102,7 @@ class SampleTests(AgentCase):
         shown = self.shown()
         groups = [one for one in shown["behavior_tree"]["nodes"] if len(judged(one).get("any", ())) > 3]
         self.assertEqual(len(groups), 2)  # for what came to a new world, and for what is received there
-        for group in groups:
-            writers = [one for one in shown["behavior_tree"]["nodes"] if one["node"].startswith(group["node"][:-1] + "1/")]
-            self.assertEqual(judged(group)["any"], [judged(one) for one in writers])
+        self.assertEqual([one["action"]["kind"] for one in groups], ["call", "nothing"])  # in one of the two wakes a call failed
         self.assertEqual(sorted(self.came()), [(situation.ARRIVED, f"/App/tasks/{number}") for number in range(1, 9)])  # the last tick was for these, and one before it for the rest
         record = next(one for one in shown["memory"]["records"] if len(one.get("cause", {}).get("each", ())) > 8)
         self.assertEqual((record["cause"]["what"], record["cause"]["object"]), (situation.ARRIVED, None))
@@ -114,7 +112,7 @@ class SampleTests(AgentCase):
         self.when(message=[asked("/Agent", "move", step="App"), asked("/Agent/memory", "create", text="Good evening")])  # what it receives there has a node, which is triggered
         self.say("good evening")
         self.settled(self.ada)
-        gone = next(one["node"] for one in self.ask("behavior_tree")["nodes"] if (judged(one) or {}).get("object") == "/App/tasks/1").rpartition("/1/1")[0]
+        gone = next(one["node"] for one in self.ask("behavior_tree")["nodes"] if any(item.get("object") == "/App/tasks/1" for item in judged(one).get("any", ())))
         several = {"any": [{"what": "external event chat/message", "in": f"{CHAT}/harness:@user"}, {"what": "signal that arrived", "object": CHAT},
                            {"what": "signal that arrived", "object": "/App/calendar"}, {"what": "external event probe/a"}]}
         self.when(message=[

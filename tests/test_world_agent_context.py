@@ -8,7 +8,6 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
@@ -16,10 +15,8 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import Reply, context, growth, initial, memory, situation
+from harness_agent.agent import Reply, context, initial, memory, situation
 from harness_agent.agent.behavior_tree import STEPS
-from harness_agent.agent.records import did
-from harness_agent.agent.wake import DONE
 from harness_agent.app import COMPONENTS, exchanged
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldStore
 from said import said, words
@@ -135,8 +132,9 @@ class EventTests(ContextCase):
         path = "/App/browser/http:%2F%2Fa.test%2Ffeed"
         self.enters("browser", "subscribe", participant=ADA, content={"url": "http://a.test/feed"})
         for title in ("first", "second"):
-            self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))  # or nothing would wake it for the second
             given = self.enters("browser", "new item", object=path, content={"title": title, "url": f"http://a.test/{title}"})
+            for node in self.ended[-1].grown:  # or that would handle the second, which is of the same subscription
+                self.do("/Agent/behavior_tree", "remove", node=node)
         self.assertEqual([one["title"] for one in read_in(given)["items"]], ["second"])
 
     def test_a_message_that_was_sent_is_there_with_its_state(self):
@@ -174,18 +172,10 @@ class NodeTests(ContextCase):
         self.says("hi", ADA, call("/App/probe", "ok", n=1))
         [grown] = self.ended[-1].grown
         self.assertEqual([one["program"] for one in self.content(LAST)["action"]["before"]], ["write_facts", *STEPS, "write_cause"])
-        self.assertEqual([(one["program"], one["arguments"]) for one in self.content(f"{grown}/2")["action"]["before"]],
-                         [("write_facts", {}), ("write_programs", {"came": False}), ("write_records", {}), ("write_wakes", {})])
-        self.assertEqual(self.content(f"{grown}/1/1")["action"], call("/Agent", "write_came", what="external event chat/message", object=f"{CHAT}/1", id=self.w.resolve(f"{CHAT}/1").id) | {"kind": "call"})
+        self.assertEqual(self.content(grown)["action"], {"kind": "call"} | call("/App/probe", "ok", n=1))
         self.assertEqual([one for one in self.w.executions(program="determine")], [])  # they were created so
         self.assertIsNotNone(self.says("and"))
         self.assertEqual(self.ended[-1].node, LAST)
-        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
-        self.enters("probe", "a", object=f"{CHAT}/2")
-        [grown] = self.ended[-1].grown
-        self.assertIsNotNone(self.enters("probe", "a", object=f"{CHAT}/2"))
-        self.assertEqual(self.ended[-1].node, f"{grown}/2")
-        self.assertIn(f"{CHAT}/2", programs_in(self.stand_in.asked[-1]))
 
 
 class ProgramTests(ContextCase):
@@ -790,28 +780,6 @@ class NothingCalledTests(ContextCase):
         wake = self.ended[-1]
         self.assertEqual((self.content(wake.grown[0])["action"]["kind"], self.content(wake.record)["result"]["said"]), ("nothing", False))
         self.assertIsNotNone(self.enters("chat", "message", participant=ADA, content={"text": "again"}))
-
-    def test_what_a_node_does_by_what_is_recorded(self):
-        last = SimpleNamespace(path=LAST, action={"kind": "wake", "before": []})
-        made = {"path": "/p", "program": "make", "changed": ["/p"]}
-        rested = {"calls": [], "failed": 0, "changed_by": [], "ended": DONE}
-        for said, calls, results, kind in (
-                (False, [], [], "nothing"), (False, [], [rested | {"changed_by": [made]}], "nothing"), (False, [], [rested | {"changed_by": [made], "ended": "stopped"}], "nothing"),
-                (False, [], [{"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "nothing"),
-                (True, [], [], "nothing"), (True, [], [rested], "nothing"), (True, [], [rested, rested | {"changed_by": [made]}], "nothing"),
-                (False, [{"own_tool": "read"}], [rested], "nothing"), (False, [{"own_tool": "edit", "failed": "no"}], [rested], "wake"),
-                (False, [{"own_tool": "read"}], [rested | {"changed_by": [made]}], "wake"),
-                (False, [{"path": "/p"}], [], "wake"), (False, [{"path": "/p"}], [rested, rested | {"changed_by": [made]}], "wake"),
-                # Only what was since the model changed an object, or a wake was in vain, counts.
-                (False, [{"path": "/p"}], [rested | {"changed_by": [made]}, rested], "nothing"), (True, [], [rested | {"failed": 1}, rested], "nothing"),
-                (False, [{"path": "/p"}], [rested, rested | {"ended": "stopped"}], "wake"),
-                (False, [{"path": "/p"}], [rested, {"calls": [], "failed": 0, "changed_by": [made], "returned": "success"}], "wake")):  # another node changes it
-            # Without a call one wake is enough, with a text or without, whatever is recorded; but not if it was cut short.
-            for ended, kind in ((DONE, kind), ("stopped", "wake")):
-                with self.subTest(said=said, calls=calls, results=results, ended=ended):
-                    points = [SimpleNamespace(by={FIRST: did(result)}) for result in results]
-                    wake = SimpleNamespace(ended=ended, changed=[], calls=[one for one in calls if "own_tool" not in one], made=calls, said=said)
-                    self.assertEqual(growth.action_after(self.w, wake, last, points)["kind"], kind)
 
 
 if __name__ == "__main__":

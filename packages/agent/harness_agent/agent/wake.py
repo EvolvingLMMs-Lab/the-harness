@@ -44,7 +44,7 @@ class Reply:
 # Whether the model has begun is kept in the world as soon as it is known, so it is there however the wake ends. An `ask` says `call.asked()` just before it sends the context
 # out: from then on the model counts as begun. It says `call.refused()` if it is certain that the model did not begin with what was sent last, as when that was refused or nothing
 # could be reached, and `call.answers()` when something comes back; that a call was used or `ask` returned says that too. What was cut off or stopped before anything came back
-# stays as begun: CHOICE, REPLACEABLE, as it cannot be known here, and a node that wakes the model once more is all that comes of it if it is wrong. An `ask` that raises and has
+# stays as begun: CHOICE, REPLACEABLE, as it cannot be known here, and that the model is woken once more is all that comes of it if it is wrong. An `ask` that raises and has
 # not said `call.asked()` had nothing sent.
 Ask = Callable[..., Reply]
 

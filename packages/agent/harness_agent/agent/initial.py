@@ -10,7 +10,7 @@ events the Agent waits for: an external event, a clock event at each interval, a
 Agent itself and of what it contains. If it is a clock event, the walk would trigger no node, and nothing is new of what the nodes are running with, `tick` changes nothing and does not go on (`_has_something_to_do`); so what is there all the time,
 as a signal is, has a node that waits for it triggered at the next one. What comes by one change of the world has it executed once, and it calls itself for what of that is for another
 tick (`executions`). It only says that it goes on; the walk is done by whoever is handed the execution
-(`executions`). `measure`, `trigger`, `wake`, `conclude`, `determine` and `split` are steps of that."""
+(`executions`), and so are the calls of `call_in_order`. `measure`, `trigger`, `wake`, `conclude`, `determine` and `split` are steps of that."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from harness_agent.world import blocks
 from harness_agent.agent import accessories, adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS
-from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
+from harness_agent.agent.nodes import CONCLUDE, DETERMINE, IN_ORDER, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.tick import GOING_ON, RUNNING, Waited, Written, awaited, begins, in_progress, signals_asked_for, written_tree
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.consent import RENEWED
@@ -45,7 +45,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 8
+VERSION = 9
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0
@@ -202,7 +202,7 @@ def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` its `nodes` grow
-    (`behavior_tree`), those that are to be determined `again` have the given `conditions` from now on, and what is `taken` out of others is not in them any more; with `settled` it is judged whether
+    (`behavior_tree`), and those that are to be determined `again`, or of which each `yields`, have the given `condition` from now on; with `settled` it is judged whether
     the model was due to be woken, and the thresholds of the `node` that woke it change, by its `condition` when it was triggered; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
     All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None. If the `node` is gone, or contains others now and has no
@@ -229,10 +229,10 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     if grows is not None:
         if me.call(grows["under"], "read")["children"] != grows["beside"]:
             return None
-        for one in [*(each for whole in grows["again"] for each in whole["conditions"]), *grows["fewer"]]:
+        for one in [*grows["again"], *grows["yields"]]:
             me.call(one["node"], "determine", {"condition": one["condition"]})
         grown = [*(one["node"] for one in grows["again"]),
-                 *(me.call(mine(me, behavior_tree.NAME), "grow", {name: grows[name] for name in ("nodes", "under", "taken")}) if grows["nodes"] else ())]
+                 *(me.call(mine(me, behavior_tree.NAME), "grow", {name: grows[name] for name in ("nodes", "under")}) if grows["nodes"] else ())]
     if arguments.get("settled"):
         due = arguments["changed"] or bool(grown)
         if me.path(arguments["node"]) is not None:
@@ -260,7 +260,7 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
     writes the `record` it had at the beginning; or it is written up to which version all was `brought`, and with that the
     node for what a wake in progress brought about comes first in the Selector at the path `under`, or the Agent gets the programs for what it wears and `permit`, and creates the `accessories`
-    it had before there were objects for them, or what is `taken` out of nodes is not in them any more (`behavior_tree`), with the conditions of those that are for `fewer` things by that, or with none of these it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
+    it had before there were objects for them, or gets the program that calls others in order, and what is `taken` out of nodes is not in them any more (`behavior_tree`), or with none of these it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return False
@@ -280,8 +280,7 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
             me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
             return True
         if "taken" in arguments:
-            for one in arguments["fewer"]:
-                me.call(one["node"], "determine", {"condition": one["condition"]})
+            _gain(me, IN_ORDER)
             me.call(mine(me, behavior_tree.NAME), "grow", {"nodes": [], "taken": arguments["taken"]})
             return True
         _wait_for_the_clock(me)
@@ -372,6 +371,17 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     return f"/{arguments['name']}"
 
 
+@takes({"calls": 'a list of calls, each {"path", "program", "arguments"}'})
+def _call_in_order(me: Any, arguments: dict[str, Any]) -> None:
+    """Make some calls one after another, each when the one before is over. If one fails those after it are not made, and this fails; what was done by those before it stays. A path that does not begin with `/` goes from the
+    current location that you have when the call is made."""
+    calls = arguments["calls"]
+    if not isinstance(calls, list) or not calls or not all(isinstance(one, dict) and set(one) <= {"path", "program", "arguments"} and isinstance(one.get("path"), str)
+                                                           and isinstance(one.get("program"), str) and isinstance(one.get("arguments", {}), dict) for one in calls):
+        raise ValueError("the calls are a list of them, one at least, each with a `path`, the name of a `program`, and `arguments` by their names")
+    me.go_on([{"arguments": {}} | one for one in calls])  # the calls are made by `executions`
+
+
 @takes({"step": "the name of an object at the current location, or `..` for what contains the current location"})
 def _move(me: Any, arguments: dict[str, Any]) -> str:
     """Move the Agent by one step. Gives its current location."""
@@ -379,7 +389,7 @@ def _move(me: Any, arguments: dict[str, Any]) -> str:
 
 
 _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, DETERMINE: _determine, SPLIT: _split,
-             CREATE: _create, "move": _move, "adjacent_objects": adjacent.adjacent_objects, PERMIT: _permit} | accessories.FUNCTIONS | context.PROGRAMS
+             CREATE: _create, IN_ORDER: _call_in_order, "move": _move, "adjacent_objects": adjacent.adjacent_objects, PERMIT: _permit} | accessories.FUNCTIONS | context.PROGRAMS
 
 
 def _content(app: str) -> dict[str, Any]:

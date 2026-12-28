@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -347,16 +347,17 @@ def in_progress(world: World, agent: WorldObject, node: Node, nothing_came: bool
         one.object == agent and one.record.program == nodes.WAKE and one.value["node"] == node.path for one in world.unfinished())
 
 
-def handler(tree: Tree, situation: dict[str, Any], waited: Waited = NOTHING_AWAITED) -> str | None:
+def handler(tree: Tree, situation: dict[str, Any], waited: Waited = NOTHING_AWAITED, failed: Collection[str] = ()) -> str | None:
     """Which leaf handles a situation, by its path, None if it comes to the node that handles the rest: the one with which the walk would end if all that
-    is done succeeded. `waited` is for one tick what goes on then; without it, nothing does. Nothing is done, and nothing changes."""
+    is done succeeded. `waited` is for one tick what goes on then; without it, nothing does. The leaves at the paths `failed` are known to have
+    failed. Nothing is done, and nothing changes."""
     triggered = [""]  # for a node without a leaf, which there is none of
 
     def trigger(node: Node, inside: Callable[[], str] | None) -> str:
         if inside is not None:
             return inside()
         triggered.append(node.path)
-        return waited[node.path].returns if node.path in waited else SUCCESS
+        return FAILURE if node.path in failed else waited[node.path].returns if node.path in waited else SUCCESS
 
     return next((triggered[-1] for node in tree.before() if walk(node, situation, trigger, waited=waited) != FAILURE), None)
 
