@@ -25,7 +25,7 @@ for _rel in ("src", "packages/agent", "packages/avatar"):
 from harness_agent import host as agent_host
 from harness_agent.memory import state
 from harness_agent.places.commons import CommonsAccessError, CommonsSpace
-from harness_agent.places.moments import MAX_MOMENT_IMAGE_BYTES, MomentsStore
+from harness_agent.places.moments import MAX_COMMENT_TEXT_CHARS, MAX_MOMENT_IMAGE_BYTES, MAX_MOMENT_TEXT_CHARS, MomentsStore
 from harness_avatar import (
     IrisSkin,
     MountSpec,
@@ -212,6 +212,18 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
         # A reply that was made in time is given again when it is sent again.
         self.assertEqual(self.store.comment("carbon", mid, "Yes", reply_to_id=asked, comment_id="c-1")["comment"], first)
         self.assertEqual([c["text"] for c in self.store.get_moment(mid)["comments"]], ["Yes"])
+
+    def test_text_that_is_too_long_is_refused_whole(self) -> None:
+        with self.assertRaisesRegex(ValueError, str(MAX_MOMENT_TEXT_CHARS)):
+            self.store.publish("owner", text="Z" * MAX_MOMENT_TEXT_CHARS + "END")
+        self.assertEqual(self.store.list_moments()["moments"], [])
+        mid = self.store.publish("owner", text=" " + "Z" * MAX_MOMENT_TEXT_CHARS + " ")["moment_id"]
+        self.assertEqual(len(self.store.get_moment(mid)["text"]), MAX_MOMENT_TEXT_CHARS)
+        with self.assertRaisesRegex(ValueError, str(MAX_COMMENT_TEXT_CHARS)):
+            self.store.comment("owner", mid, "Z" * MAX_COMMENT_TEXT_CHARS + "END")
+        self.assertEqual(self.store.get_moment(mid)["comments"], [])
+        kept = self.store.comment("owner", mid, "Z" * MAX_COMMENT_TEXT_CHARS)["comment"]
+        self.assertEqual(len(kept["text"]), MAX_COMMENT_TEXT_CHARS)
 
 
 class CommonsSingleRoomAclTests(unittest.TestCase):

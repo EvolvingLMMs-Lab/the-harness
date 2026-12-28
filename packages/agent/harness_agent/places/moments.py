@@ -576,7 +576,7 @@ class MomentsStore:
         aid = _clean_id(actor_id, "actor_id")
         clean_text = str(text or "").strip()
         if len(clean_text) > MAX_MOMENT_TEXT_CHARS:
-            clean_text = clean_text[:MAX_MOMENT_TEXT_CHARS]
+            raise ValueError(f"the text is longer than {MAX_MOMENT_TEXT_CHARS} characters")
         clean_source_ref, source_ref_uri = _normalize_source_ref(source_ref)
         norm_targets = _dedup_str_list(target_ids)
         if source_ref_uri and source_ref_uri not in norm_targets:
@@ -682,7 +682,7 @@ class MomentsStore:
         if not clean_text:
             raise ValueError("comment text must be non-empty")
         if len(clean_text) > MAX_COMMENT_TEXT_CHARS:
-            clean_text = clean_text[:MAX_COMMENT_TEXT_CHARS]
+            raise ValueError(f"the text is longer than {MAX_COMMENT_TEXT_CHARS} characters")
         cid = _clean_id(comment_id, "comment_id") if comment_id else f"cmt-{uuid.uuid4().hex[:10]}"
         reply_id = str(reply_to_id).strip()[:64] if reply_to_id and str(reply_to_id).strip() else None
         resolved_name = self._resolve_name(aid, author_name)
