@@ -292,8 +292,9 @@ class ReceivedTests(SignalCase):
         ask = having(ask=source("return [me.received(a['path'], a['at']), me.received(a['path'], a['at'])]"), here=source("return me.received(a['path'])"))
         self.begun(a=ask, b=ANY)
         self.do("/b", "make", name="n", content=ask)
+        far = next(steps for steps in itertools.count() if signals.received(signals.MOST, steps) == 0)
         place = "/b"
-        for step in range(9):
+        for step in range(far - 1):
             self.do(place, "make", name="d", content=ANY)
             place += "/d"
         last = None
@@ -303,7 +304,7 @@ class ReceivedTests(SignalCase):
             now = self.received("/a", place)
             if last is not None:
                 self.assertGreaterEqual(now, last)
-            if place.count("/") == 10:
+            if place.count("/") == far:
                 self.assertEqual(now, 0)
             last, place = now, place.rpartition("/")[0] or "/"
         self.assertEqual(self.do("/a", "here", path="/a"), self.w.strength(self.w.resolve("/a")))
