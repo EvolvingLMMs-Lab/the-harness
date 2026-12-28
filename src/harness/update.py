@@ -97,7 +97,8 @@ def stale(now: float | None = None) -> bool:
 
 def latest(refresh: bool = False, timeout: float = 5.0) -> dict:
     """{version, checked} of the newest release on PyPI: the kept answer when it is less than a
-    day old (unless `refresh`), else PyPI's (kept). {error} when PyPI cannot be reached."""
+    day old (unless `refresh`), else PyPI's (kept). {error} when PyPI cannot be reached, with
+    the kept answer while it still says something: less than a day old, or a newer release."""
     if not refresh and not stale():
         return cached()
     from .core import atomic_write
@@ -107,7 +108,11 @@ def latest(refresh: bool = False, timeout: float = 5.0) -> dict:
         with urlopen(request, timeout=timeout) as answer:
             version = str(json.load(answer)["info"]["version"])
     except Exception as error:
-        return {**cached(), "error": str(error)}
+        # An answer of long ago cannot say that this version is the newest.
+        kept = cached()
+        if stale() and not newer(kept.get("version"), current()):
+            kept = {}
+        return {**kept, "error": str(error)}
     found = {"version": version, "checked": time.time()}
     try:
         atomic_write(_cache_path(), json.dumps(found))

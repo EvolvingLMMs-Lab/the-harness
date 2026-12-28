@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -163,6 +164,26 @@ class PipUpdateTests(TestCase):
         self.assertEqual(asked.call_count, 1)
         self.assertIn("99.0.0 is available", core_update.notice())
         self.assertIn("the-harness update", core_update.notice())
+
+    def test_an_old_answer_does_not_say_this_is_the_newest_when_pypi_cannot_be_asked(self):
+        def check(version, checked):
+            Path(self.folder.name, core_update.CACHE).write_text(json.dumps({"version": version, "checked": checked}),
+                                                                 encoding="utf-8")
+            with mock.patch.object(core_update, "urlopen", side_effect=OSError("no network")), \
+                    mock.patch.object(core_update, "bundled", return_value=False), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                return core_update.main(["--check"]), out.getvalue(), err.getvalue()
+
+        code, out, err = check(core_update.current(), 1609459200)  # 2021
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("PyPI did not answer: no network", err)
+        code, out, _ = check(core_update.current(), time.time() - 60)
+        self.assertEqual(code, 0)
+        self.assertIn("is the newest", out)
+        code, out, _ = check("999.0.0", 1609459200)
+        self.assertEqual(code, 0)
+        self.assertIn("999.0.0 is available", out)
 
     def test_the_terminal_does_not_ask_in_tests_or_when_off(self):
         with mock.patch.dict(os.environ, {core_update.ENV: "1"}):
