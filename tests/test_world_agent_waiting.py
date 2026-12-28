@@ -39,6 +39,20 @@ class WaitingCase(AgentCase):
     def received(self, path, at):
         return self.w.received(self.w.resolve(path), self.w.resolve(at))
 
+    def there(self, at):
+        """All signals that are received at a location, but for those of the Agent itself."""
+        found = ((self.w.path(obj), strength) for obj, strength in self.w.signals(self.w.resolve(at)))
+        return {path: strength for path, strength in found if not f"{path}/".startswith("/Agent/")}
+
+    def on_the_blackboard(self, tick):
+        """The signals that were on it in a tick. One that arrived and is there as received besides has one strength."""
+        items = [one for one in tick.result["situation"]["items"] if one["what"] in (ARRIVED, RECEIVED)]
+        found = {one["object"]: one["value"] for one in items}
+        self.assertEqual([one["value"] for one in items], [found[one["object"]] for one in items])
+        [strongest] = [one for one in tick.result["situation"]["items"] if one["what"] == situation.STRONGEST]
+        self.assertEqual((strongest["value"],) * 2, (max(found.values()), found[strongest["object"]]))
+        return found
+
     def walks(self):
         """Counts how often a tick is looked at for something to do."""
         counted = mock.patch.object(initial, "_has_something_to_do", side_effect=initial._has_something_to_do)
@@ -68,7 +82,7 @@ class SignalThatIsThereTests(WaitingCase):
         self.assertEqual(len(self.log()), count + 1)
 
 
-class OtherSignalsTests(SignalThatIsThereTests):
+class OtherWay:
     """The same with another way to compute the strengths and how they get weaker."""
 
     def setUp(self):
@@ -77,6 +91,10 @@ class OtherSignalsTests(SignalThatIsThereTests):
             replaced.start()
             self.addCleanup(replaced.stop)
         super().setUp()
+
+
+class OtherSignalsTests(OtherWay, SignalThatIsThereTests):
+    pass
 
 
 class ClockTests(WaitingCase):
@@ -206,16 +224,15 @@ class PassingTests(WaitingCase):
         self.node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSER, there["/App"] - of_most(1)) + judged(RECEIVED, "/App/chat"), "action": NOTHING}, position=0)
         self.before = self.last()
 
-    def was_triggered_by_what_was_received_in_the_app(self, only=True):
+    def was_triggered_by_what_was_received_in_the_app(self):
         self.settled()
         self.assertEqual(self.w.path(self.w.location(self.agent)), "/App/terminal")
-        ticks = [tick for tick in self.ticks(self.before) for one in tick.result["triggered"] if one["node"] == self.node]
-        first = ticks[0].result["situation"]["items"]
-        self.assertIn(situation.item(ARRIVED, self.received(BROWSER, "/App"), BROWSER), first)
-        if only:
-            of_signals = [one for one in first if one["what"] in (ARRIVED, RECEIVED, situation.STRONGEST)]
-            self.assertGreater(len(of_signals), 2)
-            self.assertEqual(of_signals, [one | {"value": self.received(one["object"], "/App")} for one in of_signals])
+        ticks, places = self.ticks(self.before), [self.there(at) for at in ("/App/chat", "/App", "/App/terminal", self.HERS)]
+        for tick in ticks:  # each is of one location, and has all that is received there
+            self.assertIn(self.on_the_blackboard(tick), places)
+        first = next(tick for tick in ticks for one in tick.result["triggered"] if one["node"] == self.node)
+        self.assertIn(situation.item(ARRIVED, self.received(BROWSER, "/App"), BROWSER), first.result["situation"]["items"])
+        self.assertEqual(self.on_the_blackboard(first), places[1])
 
     def moves(self):
         return [{"kind": "call", "path": "/Agent", "program": "move", "arguments": {"step": step}} for step in self.STEPS]
@@ -241,11 +258,89 @@ class PassingTests(WaitingCase):
         self.was_triggered_by_what_was_received_in_the_app()
 
     def test_in_one_change(self):
-        """What arrives by it is given together, and does not say where each was received."""
         before = [{name: move[name] for name in ("path", "program", "arguments")} for move in self.moves()]
         self.add({"kind": "leaf", "condition": happens("go"), "action": {"kind": "wake", "before": before}}, position=0)
         self.happen("go")
-        self.was_triggered_by_what_was_received_in_the_app(only=False)
+        self.was_triggered_by_what_was_received_in_the_app()
+
+
+class OtherPassingTests(OtherWay, PassingTests):
+    pass
+
+
+class LocationTests(WaitingCase):
+    """All that is received at one location is on the blackboard, whatever the tick is for (8.1)."""
+
+    def test_a_message_comes_and_no_node_names_a_signal(self):
+        self.go_to("/App")
+        tick = self.message()
+        items = self.content("/Agent/blackboard")["items"]
+        self.assertEqual(items, tick.result["situation"]["items"])
+        for path in (BROWSER, "/App/terminal"):
+            self.assertIn(situation.item(RECEIVED, self.received(path, "/App"), path), items)
+        self.assertGreater(min(self.received(path, "/App") for path in (BROWSER, "/App/terminal")), 0)
+        self.assertEqual([one["what"] for one in situation.came(tick.result["situation"])], ["external event chat/message"])
+        self.assertLessEqual({"clock", "remaining quota"}, {one["what"] for one in items})
+
+    def test_at_the_chat_there_is_what_is_received_there_and_a_path_leads_to_the_terminal(self):
+        self.go_to("/App/chat")
+        read = lambda given: [one for one in calls_in(given) if one["path"] == "/App/terminal"]
+        self.stand_in.answer = lambda given, _stopped: Reply([] if read(given) else [call("/App/terminal", "read")])
+        self.assertEqual(self.on_the_blackboard(self.happen("a")), self.there("/App/chat"))
+        self.settled()
+        [called] = read(self.stand_in.asked[-1])
+        self.assertNotIn("failed", called)
+        self.assertEqual(self.w.path(self.w.location(self.agent)), "/App/chat")
+
+    def test_it_is_the_same_for_a_move_an_event_and_the_clock(self):
+        self.go_to(self.FAR)
+        before = self.last()
+        self.go_to("/App")
+        moved = self.ticks(before)[-1]
+        event = self.happen("a")
+        self.add(leaf("ok", 1, judged("remaining quota")), position=0)
+        [clock] = self.later(SECOND)
+        for tick, came in ((moved, ARRIVED), (event, "external event probe/a"), (clock, None)):
+            with self.subTest(came):
+                self.assertEqual({one["what"] for one in situation.came(tick.result["situation"])}, {came} - {None})
+                self.assertEqual(self.on_the_blackboard(tick), self.there("/App"))
+
+    def test_it_creates_something_and_goes_on_at_once(self):
+        self.go_to("/App")
+        new = "/App/probe/new"
+        self.add(leaf("ok", "found", judged(ARRIVED, new) + judged(RECEIVED, BROWSER, self.received(BROWSER, "/App"))), position=0)
+        self.add({"kind": "Sequence", "condition": happens("go"), "children": [
+            leaf("ok", 1) | {"action": {"kind": "call", "path": "/App/probe", "program": "make", "arguments": {"name": "new"}}},
+            leaf("ok", 2) | {"action": {"kind": "call", "path": "/Agent", "program": "move", "arguments": {"step": "terminal"}}}]}, position=0)
+        before = self.happen("go").number
+        self.settled()
+        self.assertEqual((self.log(), self.w.path(self.w.location(self.agent))), (["found"], "/App/terminal"))
+        self.assertGreater(self.received(BROWSER, "/App"), self.received(BROWSER, "/App/terminal"))
+        [tick] = [one for one in self.ticks(before) if situation.came(one.result["situation"])[0]["object"] == new
+                  and self.on_the_blackboard(one)[new] == self.received(new, "/App")]
+        self.assertEqual(self.on_the_blackboard(tick), self.there("/App"))
+
+    def test_the_location_where_something_arrived_is_gone(self):
+        self.do("/App/probe", "make", name="place")
+        self.go_to("/App/probe/place")
+        left = []
+        self.open(go_on=left.append)
+        self.w.begin()
+        self.do("/App/probe", "make", name="new")
+        strength = self.received("/App/probe/new", "/App/probe/place")
+        self.do("/Agent", "move", step="..")
+        with self.w._changing():
+            self.w._remove(self.w.resolve("/App/probe/place"))
+        before = min(one.number for one in left) - 1
+        self.open()
+        self.w.begin()
+        self.settled()
+        first = self.ticks(before)[0]
+        self.assertEqual(situation.came(first.result["situation"]), [situation.item(ARRIVED, strength, "/App/probe/new")])
+
+
+class OtherLocationTests(OtherWay, LocationTests):
+    pass
 
 
 class BeginningTests(AgentCase):

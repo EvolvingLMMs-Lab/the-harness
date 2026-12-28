@@ -400,7 +400,7 @@ class ArrivalTests(SignalCase):
         self.do("/a", "wait")
         self.assertEqual(self.seen("/a"), [])  # what was there when it began to wait has not arrived
         self.do("/b", "make", name="n")
-        self.assertEqual(self.values("/a"), [{"object": {"id": self.w.resolve("/b/n").id, "path": "/b/n"}, "strength": self.received("/b/n", "/"), "created": True}])
+        self.assertEqual(self.values("/a"), [{"object": {"id": self.w.resolve("/b/n").id, "path": "/b/n"}, "strength": self.received("/b/n", "/"), "at": "/", "created": True}])
         record = self.records()[-1]
         self.assertEqual((record.path, record.program, record.cause, record.arguments["value"]["object"]["path"]), ("/a", "note", Event(SIGNAL), "/b/n"))
         self.assertEqual(record.arguments["event"], SIGNAL)
@@ -464,6 +464,17 @@ class ArrivalTests(SignalCase):
         parts = given()[3:]
         self.assertGreater(len(parts), 1)
         self.assertEqual(sorted(sum(parts, [])), sorted(self.w.path(obj) for obj, _ in self.w.signals(None)))
+
+    def test_what_arrives_at_several_locations_by_one_change_is_given_for_each_of_them(self):
+        both = source("for step in a['steps']:\n    me.move(step)")
+        self.begun(a=having(note=NOTE, wait=source("me.wait('signal', 'note', together=True)"), both=both), b=ANY, c=ANY)
+        self.do("/a", "wait")
+        self.do("/a", "both", steps=["b", "..", "c", "..", "b", "..", "c"])
+        given = [[one["value"] for one in given["events"]] for given in self.w.content(self.w.resolve("/a"))["seen"]]
+        self.assertEqual([{one["at"] for one in values} for values in given], [{"/b"}, {"/"}, {"/c"}])  # in the order it was there first
+        for values in given:
+            at = self.w.resolve(values[0]["at"])
+            self.assertEqual({one["object"]["path"]: one["strength"] for one in values}, {self.w.path(obj): strength for obj, strength in self.w.signals(at)})
 
     def test_what_arrives_with_an_external_event(self):
         both = starting("me.wait('external event', 'note', together=True)\nme.wait('signal', 'note', together=True)", note=NOTE)
@@ -677,7 +688,7 @@ class ExampleTests(SignalCase):
             before = len(self.values("/Agent"))
             self.do("/Agent", "move", step=step)
             seen.append((self.w.path(self.w.location(self.w.resolve("/Agent"))), self.values("/Agent")[before:]))
-        self.assertEqual(seen, [("/App/chat", []), ("/App", [{"object": {"id": browser.id, "path": "/App/browser"}, "strength": passing}]),
+        self.assertEqual(seen, [("/App/chat", []), ("/App", [{"object": {"id": browser.id, "path": "/App/browser"}, "strength": passing, "at": "/App"}]),
                                 ("/App/terminal", [])])
 
 

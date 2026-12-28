@@ -4,8 +4,8 @@ An item is `{"what": text, "object": path or None, "value": number}`. What it is
 into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event
 or a signal that arrived (`arrives`). A clock event has it walked too, but is no item: it is no measured value, and in such a tick nothing came. What came by what the Agent does in a wake that is still in progress is an item of a kind of its own, `OWN`. Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
 world brings can be for several ticks (`executions`). A signal that arrived by the same change and is for another tick is there as one that is
-received, which is another item. The strongest signal received at the current location, but for those of the Agent itself and of what it contains,
-is always one more item.
+received, which is another item. All signals are of one location and as they are received there (`blackboard.received`). The strongest of them, but for those of the Agent itself and of what
+it contains, is always one more item.
 
 A situation is `{"items": [item, ...]}`, as the content of the blackboard is. In one of an earlier version there is also `cause`, the number of the only
 item that a condition could judge as what came. It is read as if nothing else had come then (`read`). And there the clock event was an item. It is still read, but is nothing that came."""
@@ -22,7 +22,7 @@ ARRIVED = "signal that arrived"
 # What a call of a wake that is in progress brought about: the signal of an object that it created, which arrives because that was created, or the event that says that the call was done
 # and gives nothing besides (`executions`). The value is that of the signal or of the event.
 OWN = "done in a wake that goes on"
-RECEIVED = "signal received"  # at the current location of the Agent
+RECEIVED = "signal received"  # at the current location of the Agent, or where it was when that arrived which the tick is for
 STRONGEST = "strongest signal received"  # at the same place; there is one at most, about the object that emits it
 CLOCK = "clock"  # seconds since the epoch
 TIME_OF_DAY = "time of day"  # hours since midnight, 0 to 24

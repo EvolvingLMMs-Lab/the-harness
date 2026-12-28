@@ -365,7 +365,7 @@ class ConditionTests(AgentCase):
             self.happen("a", "/App/chat")
             self.assertEqual(self.blackboard(), [
                 ("external event probe/a", "/App/chat", MOST), ("clock", None, 1_000_000.0), ("time of day", None, situation.time_of_day(1_000_000.0)), ("remaining quota", None, 100),
-                ("strongest signal received", *self.strongest()), ("signal received", "/App/browser", here[path])])
+                ("strongest signal received", *self.there()[0]), *(("signal received", *one) for one in self.there())])
         self.assertGreater(here["/App"], here["/App/terminal"])
         self.model.change(limit=6)
         self.model.report(self.model.begin(None), {"cost_usd": 1.0}, finished=True)
@@ -383,9 +383,9 @@ class ConditionTests(AgentCase):
     def names_of(tick):
         return [(one["what"], one["object"]) for one in tick.result["situation"]["items"]]
 
-    def strongest(self):
+    def there(self):
         found = ((self.w.path(obj), strength) for obj, strength in self.w.signals(self.w.location(self.agent)))
-        return next(one for one in found if not one[0].startswith("/Agent"))
+        return [one for one in found if not one[0].startswith("/Agent")]
 
     def test_only_a_tick_writes_the_blackboard(self):
         before = self.blackboard()

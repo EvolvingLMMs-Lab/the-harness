@@ -739,13 +739,13 @@ class World:
             # CHOICE, REPLACEABLE: for an object that begins to wait by its startup all that is received there arrives once, as for one that does so in the change in which it is
             # created (`arrivals`). It was created before all that this change does, so nothing arrives from it by that.
             self._changes.created.setdefault(self._starting, 0)
-        together: defaultdict[tuple[str, str], list[Arrival]] = defaultdict(list)
+        together: defaultdict[tuple[str, str, WorldObject | None], list[Arrival]] = defaultdict(list)  # what arrived at one location is given together, and at another by itself
         for one in arrivals(self, self._changes):
             if one.wait.get("together"):
-                together[one.object.id, written(one.wait)].append(one)
+                together[one.object.id, written(one.wait), one.location].append(one)
             else:
                 self._own.keep_arrival(one.object.id, one.wait, self._told(one))
-        for (id, _), arrived in together.items():
+        for (id, *_), arrived in together.items():
             numbers, wait = self._own.creation_numbers([one.emitted_by.id for one in arrived]), arrived[0].wait
             arrived.sort(key=lambda one: (numbers.get(one.emitted_by.id, math.inf), one.emitted_by.id))
             for start in range(0, len(arrived), TOGETHER):
@@ -756,7 +756,7 @@ class World:
                     self._held.add(number)
 
     def _told(self, one: Arrival) -> dict[str, Any]:
-        return {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength} | ({"created": True} if one.created else {})
+        return {"object": {"id": one.emitted_by.id, "path": self.path(one.emitted_by)}, "strength": one.strength, "at": self.path(one.location)} | ({"created": True} if one.created else {})
 
     def _begin_change(self) -> None:
         number = self._own.changes() + 1

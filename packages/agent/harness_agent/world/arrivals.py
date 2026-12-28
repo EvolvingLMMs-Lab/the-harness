@@ -47,7 +47,8 @@ class Arrival(NamedTuple):
     object: WorldObject  # which waits
     wait: dict[str, Any]
     emitted_by: WorldObject
-    strength: float  # that it is received with
+    location: Location  # where it arrived: the current location of the object that waits, at that time
+    strength: float  # that it is received with there
     created: bool  # whether it arrives because the object was created, and not because something moved or a link leads elsewhere
 
 
@@ -108,14 +109,14 @@ class Changes:
 
 
 def arrivals(world: World, changes: Changes) -> list[Arrival]:
-    """What has arrived by a change that is complete, in the order in which the objects that wait were created."""
+    """What has arrived by a change that is complete, in the order in which the objects that wait were created, and for each of them in the order in which it was at the locations."""
     waiting = [(obj, wait) for obj, wait in world._waiting() if wait["event"] == SIGNAL] if changes.can_have_arrivals() else []
     if not waiting:
         return []
     around = Surroundings(world)
     before = Surroundings(world, {link: pointed for link, (_, pointed) in changes.linked.items()}) if changes.linked else None
-    return [Arrival(obj, wait, emitted_by, strength, created) for obj, wait in waiting
-            for (emitted_by, _), (strength, created) in _arrived(world, changes, around, before, obj, wait).items()]
+    return [Arrival(obj, wait, emitted_by, location, strength, created) for obj, wait in waiting
+            for (emitted_by, location), (strength, created) in _arrived(world, changes, around, before, obj, wait).items()]
 
 
 def _arrived(world: World, changes: Changes, around: Surroundings, before: Surroundings | None, obj: WorldObject,

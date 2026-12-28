@@ -629,13 +629,13 @@ class Own:
         event is waited for with a time. When that is reached the wait is over, or with `every` it is also for each time that is so many seconds after the one before, whether or not the
         program fails; several that are past at once are one event. Such a wait and the other events are waited for until `cancel_wait`. A signal
         occurs for this object when it arrives at its current location (`arrivals`), and the value is
-        `{"object": {"id": id, "path": path}, "strength": what it is received with}`, with `"created": True` if it arrives because the object was created. What is received when the object begins to wait
-        has not arrived. `object` and `without` can also be given as an object is in such a value. The field `waits` of the content shows
+        `{"object": {"id": id, "path": path}, "strength": what it is received with, "at": the path of the location where it arrived}`, with `"created": True` if it arrives because the object was created. What is
+        received when the object begins to wait has not arrived. `object` and `without` can also be given as an object is in such a value. The field `waits` of the content shows
         what the object waits for. Waiting twice for the same is waiting once.
 
         One change of the world can have several things occur for an object: the signals of all that is received arrive by one step to
         another location, and what an external event had the App create arrives with that event. Without `together` the program is
-        executed for each. With it, it is executed once, with `{"events": [{"event": event, "value": value}, ...]}`: the external event
+        executed for each. With it, it is executed once, or if this object was at several locations in that change once for each of them, in that order, with `{"events": [{"event": event, "value": value}, ...]}`: the external event
         first if there is one, and then the signals in the order their objects were created, as far as that is known."""
         if self._world._wait(self._execution.object, waiting_for(event, program, time, self._meant(object), strength,
                                                                          self._meant(without), together, every)):
