@@ -309,6 +309,27 @@ class WalkTests(AgentCase):
         self.happen("a")
         self.assertEqual((self.log(), self.w.unfinished()), ([1, 2, 1], []))
 
+    def test_whoever_takes_the_walk_can_walk_one_tick_at_a_time(self):
+        """With `at_most`, the walk says whether ticks are left. They stay with whoever took it, also those that come between two of its calls."""
+        self.add(leaf("ok", 1, happens("a")))
+        self.add(leaf("ok", 2, happens("b")))
+        taken = []
+        self.go._walk_by = lambda walk: not taken.append(walk)
+        for kind in "ab":
+            self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", kind))
+        walk, = taken
+        self.assertTrue(walk(contextlib.nullcontext, 1))
+        self.assertEqual((self.log(), len(self.w.unfinished())), ([1], 1))
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))  # nobody else is asked to walk: one does
+        self.assertEqual((len(taken), self.log(), len(self.w.unfinished())), (1, [1], 2))
+        self.assertTrue(walk(contextlib.nullcontext, 1))
+        self.assertFalse(walk(contextlib.nullcontext, 1))  # the last one: none is left
+        self.assertEqual((self.log(), self.w.unfinished()), ([1, 2, 1], []))
+        self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "b"))  # now the next that is given a tick is asked again
+        self.assertEqual((len(taken), len(self.w.unfinished())), (2, 1))
+        self.assertFalse(taken.pop()(contextlib.nullcontext, 1))
+        self.assertEqual((self.log(), self.w.unfinished()), ([1, 2, 1, 2], []))
+
     def test_a_node_added_in_a_tick_is_there_in_the_next(self):
         node = leaf("ok", "new", happens("a"))
         self.add({"kind": "leaf", "condition": happens("a"), "action": {"kind": "call", "path": "/Agent/behavior_tree", "program": "add",

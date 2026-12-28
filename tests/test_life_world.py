@@ -407,6 +407,174 @@ class EventTests(LifeWorldCase):
             life.resume()
         self.assertEqual(seen_counts, [1, 2])
 
+    def test_the_loop_lets_go_of_the_world_between_the_ticks_it_walks_for_a_wake(self):
+        """The loop holds `_world_lock` for each tick that it walks for a wake, not for all of them: who waits for the world, to show it, to
+        pause it or to close it, has it before the next tick is walked, however many wait."""
+        life = self.life()
+        self.settled(life)
+        walk, asked_for_all, made, begun, seen = AgentExecutions._walk, threading.Event(), [], [], []
+
+        def answer(_context, _call, _stopped):
+            if len(made) == 3:
+                asked_for_all.set()
+                return Reply()
+            made.append(None)  # each of these brings a tick about, and returns while the first of them is being walked
+            return Reply([asked_call("/App/calendar", "create", text=f"tea {len(made)}", time=life.clock() + 86400 + len(made))])
+
+        def shows():
+            life.world_view("/")
+            seen.append(len(begun))
+
+        showing = threading.Thread(target=shows)
+
+        def held(executions, execution):
+            if made and "/App/calendar" in str(execution.value):
+                begun.append(execution.number)
+                if len(begun) == 1:  # the other two wait behind this one by then, and a frontend waits for the world
+                    self.assertTrue(asked_for_all.wait(20))
+                    showing.start()
+                    self.assertTrue(until(lambda: life._world_lock._waiting, 20))
+            return walk(executions, execution)
+
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.assertTrue(asked_for_all.wait(60))
+            self.settled(life)
+        showing.join(20)
+        self.assertEqual(len(begun), 3)
+        self.assertEqual(seen, [1])
+
+    def test_what_comes_from_outside_enters_between_the_ticks_the_loop_walks_for_a_wake(self):
+        """The loop does what waits for it after each tick that it walks for a wake: a message that comes while many ticks wait enters the
+        world after the one that is being walked, as it did when the thread of the wake walked them, and not after all of them."""
+        life = self.life()
+        self.settled(life)
+        walk, asked_for_all, made, begun, reached = AgentExecutions._walk, threading.Event(), [], [], threading.Event()
+        enter, seen, got = life._world_event, [], []
+
+        def answer(_context, _call, _stopped):
+            if len(made) == 3:
+                asked_for_all.set()
+                return Reply()
+            made.append(None)
+            return Reply([asked_call("/App/calendar", "create", text=f"tea {len(made)}", time=life.clock() + 86400 + len(made))])
+
+        def enters(value, **given):
+            if "are you there" in str(value):
+                seen.append(len(begun))
+            return enter(value, **given)
+
+        coming = threading.Thread(target=lambda: got.append(
+            life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "are you there"}), wait=60)))
+
+        def held(executions, execution):
+            if made and "/App/calendar" in str(execution.value):
+                begun.append(execution.number)
+                if len(begun) == 1:
+                    self.assertTrue(asked_for_all.wait(20))
+                    coming.start()
+                    self.assertTrue(until(lambda: any(item is not None and item[0] == "world_event" for item in list(life.inbox.queue)), 20))
+                    reached.set()
+            return walk(executions, execution)
+
+        life._world_event = enters
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.assertTrue(reached.wait(60))
+            coming.join(60)
+            self.settled(life)
+        self.assertTrue(got[0].entered)
+        self.assertEqual(seen, [1])
+        self.assertEqual(len(begun), 3)
+
+    def test_pausing_between_ticks_holds_the_rest_until_resumed_before_entering_events(self):
+        """If the world is paused while ticks from a wake still wait, none of the remaining ticks executes while paused, and `resume` walks
+        them before external events that came during the pause."""
+        life = self.life()
+        self.settled(life)
+        walk, asked_for_all, made, order = AgentExecutions._walk, threading.Event(), [], []
+
+        def answer(_context, _call, _stopped):
+            if len(made) == 3:
+                asked_for_all.set()
+                return Reply()
+            made.append(None)
+            return Reply([asked_call("/App/calendar", "create", text=f"tea {len(made)}", time=life.clock() + 86400 + len(made))])
+
+        pausing, pause_started = threading.Thread(target=life.pause), threading.Event()
+
+        def held(executions, execution):
+            text = str(execution.value)
+            if made and "/App/calendar" in text:
+                order.append("calendar")
+                if len(order) == 1:
+                    self.assertTrue(asked_for_all.wait(20))
+                    pausing.start()
+                    pause_started.set()
+                    self.assertTrue(until(lambda: life._world_lock._waiting, 20))
+            elif made and "chat/message" in text and "after pause" in str(life.world.content(life.world.resolve("/App/chat/test:ada/2"))):
+                order.append("entering")
+            return walk(executions, execution)
+
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.assertTrue(pause_started.wait(60))
+            pausing.join(20)
+            self.assertFalse(pausing.is_alive())
+            reached = threading.Event()
+            life.in_turn(reached.set)
+            self.assertTrue(reached.wait(20))
+            self.assertEqual(order, ["calendar"])  # ticks 2 and 3 do not run while paused
+            life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "after pause"}), wait=20)
+            self.assertEqual(len(life.entering()), 1)
+            life.resume()
+            self.settled(life)
+        self.assertEqual(order, ["calendar", "calendar", "calendar", "entering"])
+
+    def test_closing_between_ticks_stops_the_loop_at_once_and_reopening_walks_the_rest(self):
+        """If `close` is called while ticks from a wake still wait, the loop exits right after the current tick without hitting the `CLOSING`
+        join timeout, and reopening the world walks the remaining ticks."""
+        life = self.life()
+        self.settled(life)
+        walk, asked_for_all, made, begun = AgentExecutions._walk, threading.Event(), [], []
+
+        def answer(_context, _call, _stopped):
+            if len(made) == 3:
+                asked_for_all.set()
+                return Reply()
+            made.append(None)
+            return Reply([asked_call("/App/calendar", "create", text=f"tea {len(made)}", time=life.clock() + 86400 + len(made))])
+
+        closing_started, close_begun = [None], threading.Event()
+        closing = threading.Thread(target=lambda: (closing_started.__setitem__(0, time.monotonic()), life.close()))
+
+        def held(executions, execution):
+            if made and "/App/calendar" in str(execution.value):
+                begun.append(execution.number)
+                if len(begun) == 1:
+                    self.assertTrue(asked_for_all.wait(20))
+                    closing.start()
+                    close_begun.set()
+                    self.assertTrue(until(life.closing.is_set, 20))
+            return walk(executions, execution)
+
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.assertTrue(close_begun.wait(60))
+            closing.join(20)
+            elapsed = time.monotonic() - closing_started[0]
+            self.assertFalse(closing.is_alive())
+            self.assertFalse(life._loop_thread.is_alive())
+            self.assertLess(elapsed, 4.0)  # well below `life.CLOSING` (5.0 s)
+            self.assertEqual(len(begun), 1)
+            reopened = self.life()
+            self.settled(reopened)
+        self.assertEqual(len(begun), 3)
+
 
 class OutsideTests(LifeWorldCase):
     def fetching(self):

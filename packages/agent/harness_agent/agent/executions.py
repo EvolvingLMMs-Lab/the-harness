@@ -37,11 +37,13 @@ under one lock."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
@@ -70,12 +72,14 @@ class AgentExecutions:
     Ticks are walked one after the other, by one thread. `walk_by(walk)` is asked by a thread that is given a tick while none walks: if it
     returns true it has taken `walk`, to call it once in a thread that waits for nothing of this one; if not, or without it, the thread that
     was given the tick walks, and returns when none is left. A thread that makes a call for a wake is not to: it holds what the wake needs to
-    go on and to end, and with ticks that keep coming it would not return.
+    go on and to end, and with ticks that keep coming it would not return. `walk(during, at_most)` enters what `during()` gives for each tick
+    and leaves it before the next, stopping if it gives false or after `at_most` ticks, and says whether ticks remain (they stay with whoever
+    took the walk): what the one that walks has to hold for a tick, others get between two of them, and what else waits for it can be done in between.
 
     With a world that was open before, `resume` is called before `World.begin`. Before the world is closed, `close`."""
 
     def __init__(self, ask: Ask, *, on_end: Callable[[Wake], Any] | None = None, worn: Callable[[int], list[dict[str, Any]]] = lambda _brought: [],
-                 walk_by: Callable[[Callable[[], Any]], bool] | None = None) -> None:
+                 walk_by: Callable[[Callable[..., Any]], bool] | None = None) -> None:
         self._ask, self._on_end, self._worn, self._walk_by = ask, on_end, worn, walk_by
         self._lock = threading.Lock()
         self._changing = threading.RLock()  # held while thresholds change and conditions are determined anew at the end of a wake or a tick
@@ -85,6 +89,7 @@ class AgentExecutions:
         self._judged_by: tuple[int, Tree] | None = None  # the tree for what came by one change, with the number of the first tick for that
         self._ahead: deque[UnfinishedExecution] = deque()  # ticks that are not walked yet
         self._walking = False
+        self._handed = False  # `walk_by` took the walk and has not finished it yet
         self._beginning: Wake | None = None  # by the action that is being done
         self._left: frozenset[int] = frozenset()  # what was unfinished when the world was opened
         self._closed = False
@@ -143,39 +148,76 @@ class AgentExecutions:
 
     # Ticks.
 
+    def walk_waiting(self) -> None:
+        """Walk the ticks that waited while no walk went on."""
+        self._walk_ahead()
+
     def _walk_in_turn(self, execution: UnfinishedExecution) -> None:
+        ask_walk_by = False
         with self._lock:
             if isinstance(execution.record.cause, Call):  # for the rest of what a tick was for, which came before all that waits
                 self._ahead.appendleft(execution)
             else:
                 self._ahead.append(execution)
-            if self._walking:
+            if self._handed:
                 return
-            self._walking = True
+            if self._walking:
+                if self._walk_by is None:
+                    return
+                ask_walk_by = True
+            self._handed = True
         try:
             if self._walk_by is not None and self._walk_by(self._walk_ahead):
                 return
         except BaseException:
-            self._walking = False
+            with self._lock:
+                self._handed = False
             raise
-        self._walk_ahead()
+        with self._lock:
+            self._handed = False
+            if ask_walk_by:
+                return
+        self._walk_ahead(upto=execution.number)
 
-    def _walk_ahead(self) -> None:
-        """Walk the ticks that wait, and those that come meanwhile, until none is left. Whoever calls it has set `_walking`."""
+    def _walk_ahead(self, during: Callable[[], AbstractContextManager[Any]] = contextlib.nullcontext, at_most: int | None = None,
+                    *, upto: int | None = None) -> bool:
+        """Walk the ticks that wait, and those that come meanwhile, until none is left, `during()` gives false, or `at_most` ticks have been
+        walked. Returns whether ticks remain for whoever took the walk. What `during()` gives is entered for each tick, before it is taken from
+        `_ahead` and walked, and left before the next. With `upto`, stop once a later tick has been handed to `walk_by`."""
+        walked = 0
         try:
             while True:
                 with self._lock:
                     if not self._ahead or self._closed:
-                        self._walking = False
-                        return
-                    execution = self._ahead.popleft()
-                try:
-                    self._walk(execution)
-                except Exception:
-                    if not self._closed:
-                        _LOG.exception("tick %d was not walked to its end", execution.number)
+                        self._handed = False
+                        return False
+                    if upto is not None and self._handed and self._ahead[0].number > upto and not isinstance(self._ahead[0].record.cause, Call):
+                        return True
+                    if at_most is not None and walked >= at_most:
+                        return True
+                with during() as go_on:
+                    with self._lock:
+                        if go_on is False or not self._ahead or self._closed or self._walking:
+                            if not self._walking:
+                                self._handed = False
+                            return False
+                        if upto is not None and self._handed and self._ahead[0].number > upto and not isinstance(self._ahead[0].record.cause, Call):
+                            return True
+                        self._walking = True
+                        execution = self._ahead.popleft()
+                    try:
+                        self._walk(execution)
+                    except Exception:
+                        if not self._closed:
+                            _LOG.exception("tick %d was not walked to its end", execution.number)
+                    finally:
+                        with self._lock:
+                            self._walking = False
+                walked += 1
         except BaseException:
-            self._walking = False
+            with self._lock:
+                if not self._walking and upto is None:
+                    self._handed = False
             raise
 
     def _walk(self, execution: UnfinishedExecution) -> None:

@@ -28,8 +28,8 @@ import sqlite3
 import threading
 import time
 import traceback
-from collections.abc import Callable
-from contextlib import ExitStack, closing
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -111,19 +111,36 @@ def _shown(value: Any) -> Any:
 
 
 class _WorldLock:
-    """An `RLock` that knows whether the current thread holds it."""
+    """An `RLock` that knows whether the current thread holds it, and can give way to threads already waiting for it."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._owner: int | None = None
         self._depth = 0
+        self._cond = threading.Condition(threading.Lock())
+        self._waiting = 0
+        self._served = 0
 
     def held_here(self) -> bool:
         return self._owner == threading.get_ident()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        if not self._lock.acquire(blocking, timeout):
-            return False
+        if not self._lock.acquire(False):
+            if not blocking:
+                return False
+            with self._cond:
+                self._waiting += 1
+            acquired = False
+            try:
+                acquired = self._lock.acquire(True, timeout)
+                if not acquired:
+                    return False
+            finally:
+                with self._cond:
+                    self._waiting -= 1
+                    if acquired:
+                        self._served += 1
+                    self._cond.notify_all()
         self._owner = threading.get_ident()
         self._depth += 1
         return True
@@ -136,6 +153,16 @@ class _WorldLock:
         if self._depth == 0:
             self._owner = None
         self._lock.release()
+
+    def give_way(self, at_most: float = 1.0) -> None:
+        """Let threads that are already waiting for the lock acquire it before taking it again."""
+        if self.held_here():
+            return
+        with self._cond:
+            if not self._waiting:
+                return
+            target = self._served + self._waiting
+            self._cond.wait_for(lambda: not self._waiting or self._served >= target, timeout=at_most)
 
     def __enter__(self) -> bool:
         return self.acquire()
@@ -355,6 +382,10 @@ class _LifeWorldMixin:
         self.world_chat.bring_over()  # before what comes now, which can be about it
         self.world_chat.name_account()
         self.connected.offer()
+        before = self.world.changes()
+        self._executions.walk_waiting()
+        if self.world.changes() != before:
+            self._world_changed()
         while self._entering:
             one = self._entering[0]
             value = outgoing_value(one["value"])
@@ -407,14 +438,17 @@ class _LifeWorldMixin:
         else:  # nothing outside goes on with another
             execution.end()
 
-    def _walk_in_loop(self, walk: Callable[[], Any]) -> bool:
+    def _walk_in_loop(self, walk: Callable[..., Any]) -> bool:
         """Have the loop walk the ticks that wait, if a thread without `_world_lock` was given one (`AgentExecutions`): a step of a call that a
         wake makes hands over what it brought about, and what others did meanwhile. Whether it was taken from this thread; it is not while no
         loop runs yet or while this thread holds `_world_lock` (opening, resuming, or an event occurring here). While closing, the next opening
         walks them (`AgentExecutions.resume`).
 
-        The loop walks them under `_world_lock` before all that waits for it: they are for what took effect already, and what waits has not
-        entered the world. So they are walked when they would have been by the thread that was given them, but for what the loop is doing just then."""
+        The loop walks the first before all that waits for it, each under `_world_lock`: they are for what took effect already, and what waits
+        has not entered the world. So it is walked when it would have been by the thread that was given it, but for what the loop is doing just
+        then. After each tick the loop does what waits for it by then, and looks at the clock, before the next: what comes from outside while
+        many ticks wait enters the world after one of them and not after all, as it did while the thread of the wake walked them. And when the
+        world is stopped or the loop is to end, it stops after the tick that is being walked."""
         if self._world_lock.held_here():
             return False
         if self.closing.is_set():
@@ -423,16 +457,36 @@ class _LifeWorldMixin:
         if loop is None or loop is threading.current_thread() or not loop.is_alive():
             return False
 
+        @contextmanager
+        def for_a_tick() -> Iterator[bool]:
+            """As for an event: the lock is held, and what changed is looked at before it is let go. Between two ticks whoever waits for it
+            gets it, so who shows the world, pauses it or closes it does not wait for all of them; if it was stopped or is closing, the rest wait."""
+            if self.closing.is_set():
+                yield False
+                return
+            walked_here = False
+            try:
+                with self._world_lock:
+                    if self.world is None or self._world_stopped or self.closing.is_set():
+                        yield False
+                        return
+                    walked_here = True
+                    before = self.world.changes()
+                    try:
+                        yield True
+                    finally:
+                        try:
+                            if self.world is not None and self.world.changes() != before:
+                                self._world_changed()
+                        except Exception:  # the ticks that wait are walked all the same
+                            traceback.print_exc()
+            finally:
+                if walked_here:
+                    self._world_lock.give_way()
+
         def walked() -> None:
-            with self._world_lock:
-                if self.world is None:
-                    walk()
-                    return
-                try:
-                    walk()
-                finally:
-                    if self.world is not None:
-                        self._world_changed()
+            if walk(for_a_tick, 1) and not self.closing.is_set():
+                self.inbox.put(("in_turn", walked))  # after all that waits for the loop by now
 
         with self.inbox.mutex:
             if self.closing.is_set():
