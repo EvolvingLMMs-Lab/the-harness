@@ -42,6 +42,7 @@ from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_conversations, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
 from harness_agent.app.chat import MESSAGE, NAME as CHAT
+from harness_agent.app.exchange import event_key
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import read, save
@@ -462,13 +463,17 @@ class _LifeWorldMixin:
                 self._world_changed()
 
     def _held(self, value: Any, answers: int | None) -> Held:
+        held = Held(False, f"the world is stopped ({self._world_stopped}); this enters when it goes on")
+        if answers is None and (same := _same_event(value)) is not None and any(
+                one["answers"] is None and _same_event(outgoing_value(one["value"])) == same for one in self._entering):
+            return held  # it came again, as when the one who sent it did not get the answer: it waits once
         try:
             self._entering.append({"value": outgoing_text(value), "answers": answers, "time": self.clock()})
         except WorldError as error:
             return Occurred(False, str(error))
         save(self._entering_file, self._entering)
         self.chats.notify()
-        return Held(False, f"the world is stopped ({self._world_stopped}); this enters when it goes on")
+        return held
 
     def entering(self) -> list[dict[str, Any]]:
         """The external events that enter when the world goes on, in their order, each with the `time` it came."""
@@ -613,6 +618,15 @@ class _LifeWorldMixin:
             if (file := world.beside_file(obj)) is not None and file[0] > SHOWN_FILE:
                 return view | {"content": _shown(shortened({"data": f"... [{file[0]} bytes]"} | file[1]))}
             return view | {"content": _shown(shortened(world.content(obj)))}
+
+
+def _same_event(value: Any) -> tuple[str, str] | None:
+    """What an external event is the same by when it comes again, as the world knows it then (`event_key`); None if it has no `id`."""
+    try:
+        key = event_key(value) if isinstance(value, dict) else None
+    except (KeyError, TypeError, ValueError):  # it will not enter
+        return None
+    return None if key is None else (str(value.get("component")), key)
 
 
 def _part(names: list[str], offset: Any, limit: Any) -> tuple[list[str], int | None]:

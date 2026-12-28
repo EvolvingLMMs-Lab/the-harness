@@ -304,6 +304,18 @@ class StoppedTests(AgentCase):
         self.assertEqual(len(self.records(ada, program="come_due")), 1)
         self.assertTrue(any(f"/App/{PERSON}/1" in text for text in ada.given_ask.texts()))
 
+    def test_what_is_submitted_twice_while_stopped_waits_once(self):
+        self.assertEqual(self.ask("pause")["state"], "paused")
+        first, second = (self.say("hello", client_id="c1") for _ in range(2))
+        self.assertEqual((first, first["queued"]), (second, "c1"))
+        self.say("again", client_id="c2")
+        self.assertEqual([(row["id"], row["text"]) for row in self.ask("chat")["waiting"]], [("c1", "hello"), ("c2", "again")])
+        self.assertEqual(self.ask("life")["entering"], 2)
+        self.assertEqual(len(json.loads((self.ada.identity.directory / "world-entering.json").read_text(encoding="utf-8"))), 2)
+        self.assertEqual(self.ask("resume")["state"], "running")
+        self.settled(self.ada)
+        self.assertEqual([(row["text"], row["client_id"]) for row in self.ask("chat")["records"]], [("hello", "c1"), ("again", "c2")])
+
     def test_what_became_of_a_message_is_known_when_the_world_goes_on(self):
         go, act = threading.Event(), self.echo.act
         self.addCleanup(go.set)
