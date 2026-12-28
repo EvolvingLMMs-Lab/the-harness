@@ -1185,6 +1185,10 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
             except ValueError as error:
                 raise IdentityError(str(error)) from None
             checked_settings.append((section_name, key, checked_value))
+    # What an identity left in its folder, which no identity.json names any more, is not what a new one begins with: its name, its world, its chats.
+    there = agents_root(root) / name
+    if any((there / one).exists() for one in ("IDENTITY.md", "world", "sessions")):
+        raise IdentityError(f"{there} has the files of an earlier identity {name!r} and no identity.json: put that file back, or move the folder away")
     chosen = None if not str(work_directory or "").strip() else usable_work_directory(work_directory, root)
     new = [] if chosen is None else [one for one in (chosen, *chosen.parents) if not one.exists()]
     try:

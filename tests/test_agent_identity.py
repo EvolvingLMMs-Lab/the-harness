@@ -89,6 +89,36 @@ class IdentityTests(TestCase):
         self.assertIsNone(state.current(self.root))
         self.assertFalse((self.root / ".keys" / "work.json").exists())
 
+    def test_a_folder_that_lost_its_identity_json_is_not_given_to_a_new_identity(self):
+        first = state.create("work", display="Alice", root=self.root)
+        (first.world_directory / "note.txt").write_text("of Alice", encoding="utf-8")
+        (first.world_storage / "app.db").write_bytes(b"her calendar")
+        (first.directory / "identity.json").unlink()
+        self.assertEqual(state.identities(self.root), [])
+        before = {one.relative_to(self.root): one.read_bytes() for one in self.root.rglob("*") if one.is_file()}
+        with self.assertRaisesRegex(IdentityError, "work.*no identity.json") as refused:
+            state.create("work", display="Bob", text="You are Bob.", root=self.root)
+        self.assertIn(str(first.directory), str(refused.exception))
+        self.assertEqual({one.relative_to(self.root): one.read_bytes() for one in self.root.rglob("*") if one.is_file()}, before)
+        self.assertEqual(state.display_name(first.directory), "Alice")
+
+    def test_a_folder_with_nothing_of_an_identity_is_free_for_a_new_one(self):
+        (self.root / "work").mkdir(parents=True)
+        (self.root / "work" / ".identity.lock").touch()
+        (self.root / "work" / "note.txt").write_text("of nobody", encoding="utf-8")
+        self.assertEqual(state.create("work", display="Bob", root=self.root).name, "Bob")
+        self.assertEqual((self.root / "work" / "note.txt").read_text(encoding="utf-8"), "of nobody")
+
+    def test_what_an_identity_of_an_earlier_version_left_is_not_given_to_a_new_one_either(self):
+        for left in ("IDENTITY.md", "sessions"):
+            with self.subTest(left):
+                folder = self.root / f"old-{left.split('.')[0].lower()}"
+                folder.mkdir(parents=True)
+                (folder / left).mkdir() if left == "sessions" else (folder / left).write_text(state.identity_md("Alice"), encoding="utf-8")
+                with self.assertRaisesRegex(IdentityError, "no identity.json"):
+                    state.create(folder.name, display="Bob", root=self.root)
+                self.assertEqual([one.name for one in folder.iterdir()], [left])
+
     def test_delete_delegates_to_running_local_host_when_attached(self):
         from unittest import mock
 
