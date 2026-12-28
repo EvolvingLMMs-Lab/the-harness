@@ -2,6 +2,10 @@
 
 import contextlib
 import io
+import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -10,7 +14,9 @@ import helpers  # noqa: F401  (the repository on sys.path)
 from types import SimpleNamespace
 
 from harness import __version__  # noqa: E402
+from harness import cli  # noqa: E402
 from harness.cli import _identity, _the_chat, main  # noqa: E402
+from harness.core.episodes import read_records  # noqa: E402
 
 
 class VersionTest(unittest.TestCase):
@@ -65,6 +71,21 @@ class CommandTest(unittest.TestCase):
             if line.strip().startswith(("agent)", "ghost)", "library)", "sessions)")):
                 for gone in ("queue", "compact", "skills", "undo", "rename CHAT", "archive", "pin"):
                     self.assertNotIn(gone, line)
+
+
+class ReplayTest(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows drops the blanks at the end of a folder's name")
+    def test_a_directory_whose_name_ends_in_a_blank_is_not_its_sibling(self):
+        from harness.host import resolve_run
+
+        with tempfile.TemporaryDirectory() as temporary:
+            for name, text in (("copy", "YES"), ("copy ", "BLUE")):
+                run = Path(temporary) / name
+                run.mkdir()
+                (run / "events.jsonl").write_text(json.dumps({"seq": 0, "event": "agent_message", "text": text}) + "\n")
+            for typed, text in ((f"{temporary}/copy", "YES"), (f"{temporary}/copy ", "BLUE"), (f"{temporary}/copy /.", "BLUE")):
+                with self.subTest(typed):
+                    self.assertEqual(read_records(resolve_run(typed, sessions=False))[0]["text"], text)
 
 
 if __name__ == "__main__":

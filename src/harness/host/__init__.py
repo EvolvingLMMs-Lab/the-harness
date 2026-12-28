@@ -519,10 +519,11 @@ def resolve_run(name, sessions: bool = True) -> Path:
     (its folder or name), or with `sessions` SESSION or SESSION/AGENT of this computer's host."""
     from ..paths import data
 
-    name = str(name or "").strip()
+    # A directory is named as it is written: blanks at its end are part of its name.
+    typed, name = str(name or ""), str(name or "").strip()
     if not name:
         raise ValueError("give a run: an episode directory, a conversation or a session")
-    for path in (Path(name), data() / "conversations" / name):
+    for path in (Path(typed), data() / "conversations" / name):
         if (path / "events.jsonl").is_file():
             return path
     if not sessions:
