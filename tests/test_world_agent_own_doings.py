@@ -243,7 +243,9 @@ class NothingCalledTests(OwnCase):
     def test_when_the_node_is_too_hard_to_trigger_by_then_the_situation_has_one_again(self):
         self.signal_of(TERMINAL)
         grown = self.grew()
-        self.world_clock.now += 400 * 86400
+        for number in range(40):  # what is new meanwhile keeps the last node easy to trigger, and not the one that grew
+            self.world_clock.now += 10 * 86400
+            self.assertEqual(self.happened(f"new {number}"), [LAST])
         self.assertEqual(self.signal_of(TERMINAL), [LAST])
         again = self.grew()
         self.assertEqual((again != grown, self.action(again), self.ended[-1].due), (True, "nothing", True))

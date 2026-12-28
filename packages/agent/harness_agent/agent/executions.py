@@ -613,7 +613,7 @@ class AgentExecutions:
         # The steps of the Agent itself are not brought about by the model.
         by = [one for one in _changed_by(self._calls(wake.execution)) if not (one["path"] == AGENT and one["program"] in nodes.STEPS)] + wake.changed_by
         wake.changed = list(dict.fromkeys(path for one in by for how in memory.CHANGES for path in one.get(how, ())))
-        given = {"record": wake.record, "node": wake.node, "changed": bool(wake.changed), "settled": wake.executed,
+        given = {"record": wake.record, "node": wake.node, "condition": wake.condition, "changed": bool(wake.changed), "settled": wake.executed,
                  "result": {"calls": shortened(wake.made), "failed": sum("failed" in one for one in wake.made), "changed_by": by,
                             "ended": wake.ended, "reason": wake.reason, "executed": wake.executed, "said": wake.said}}
         with self._changing:

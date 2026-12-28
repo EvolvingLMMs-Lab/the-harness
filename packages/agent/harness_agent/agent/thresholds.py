@@ -3,7 +3,7 @@
 CHOICE, REPLACEABLE: all of this file. Whoever is not in it takes a threshold as a value that only the seven operations here can read, and has
 neither a formula nor a number of them. Each only computes. `what` is what the value is of (`situation`), None if the judgment does not say of
 what: it is of whatever came. That is all they are told of a judgment; which node it is of they do not know. What the others rely on: one of
-whatever came that began without a number holds for all that can come, whatever happened since.
+whatever came holds for all that can come when it begins without a number. After that it changes as every other does.
 
     initial(what, direction, draw, number, ...)     the threshold that a new judgment begins with, perturbed whether or not a number is given
         seconds                                     for the clock only: neither the perturbation nor all triggers and wakes there can be make it
@@ -15,7 +15,8 @@ whatever came that began without a number holds for all that can come, whatever 
                                                     is the one it had; what was read of it can be given back, also of the clock
     holds(threshold, what, direction, value)        whether the condition holds for a value
     triggered(threshold, what, direction)           after the node was triggered
-    after_wake(threshold, what, direction, due)     after a wake that the node began, whether or not the model was due to be woken
+    after_wake(threshold, what, direction, due, was)  after a wake that the node began, whether or not the model was due to be woken. `was` is the
+                                                    threshold when that wake's trigger came, before it changed by that; None if it is not known
     passed(threshold, what, direction, seconds)     after a time
     inherited(threshold, source, target, draw, values)  of a node that another produced. `source` and `target` are `(what, direction)` of
                                                     the old and the new condition; the new one holds for each of the `values`
@@ -35,18 +36,16 @@ it is easy to hold, or to a hard one. It never gets to an end, so each trigger m
 goes on all the while, so a node that is triggered often stays near the easy end, and one that is not gets harder to trigger; nothing counts how
 often or how long ago that was.
 
-Where the hard end is depends on what is judged, and on nothing else (`_hard_end`):
-- A judgment that says of what the value is: `NAMED_HARDEST`, beyond every value. A node that wakes the model for nothing again and again, or that
-  is not triggered for very long, holds for nothing in the end. What it handled is then left to a node that judges whatever came.
-- One of whatever came: the least strength there is. So it goes on to hold for all that can come, and still changes as every other does. If it
-  is not below that, as whoever adds a condition can give it: the greatest there is. If it is beyond that too, it does not get harder.
-- One of the clock or of the time of day: `NAMED_HARDEST` when the model was not due, and `WITHIN_HARDEST` as the time passes; what is beyond that stays. So neither a
-  trigger nor the time takes the time of day out of its range.
+The hard end is `HARDEST` whatever is judged, whatever came as well as what a judgment names: beyond every value. A node that wakes the model for nothing again and
+again, or that is not triggered for very long, holds for nothing in the end. What it handled is then left to others. Nothing keeps a node easy but that
+it is triggered. Only as the time passes one of the clock or of the time of day goes to another end, `WITHIN_HARDEST`, and what is beyond that stays. So neither a
+trigger nor the time takes the time of day out of its range.
 
 After a trigger the threshold is always easier to hold, and after a wake for which the model was due easier once more. After one for which it was
-not due it is harder than before the trigger. The exceptions: a hardness of 0 or less, as one of a pair can have that was given so, for
-which every value holds already and nothing is easier; and where there is no way left to the hard end, as after several wakes at the same time, or
-when a trigger took a judgment of whatever came below the least strength there is: from then on it stays below."""
+not due, what its own trigger took away is given back, and then it gets harder. How much that was follows from where the threshold was at the trigger, not from where it is when the wake
+ends: when several wakes go on at the same time others changed it in between. So as many at the same time do about what they do one after another.
+CHOICE, REPLACEABLE: that just this is given back. The exceptions: a hardness of 0 or less, as one of a pair can have that was given
+so, for which every value holds already and nothing is easier until the time has made it harder; and where there is no way left to the hard end."""
 
 from __future__ import annotations
 
@@ -63,7 +62,7 @@ DIRECTIONS = (NOT_BELOW, NOT_ABOVE)
 
 # What can be tuned, all of it here. `DUE` and `NOT_DUE` were chosen by replaying what came in a real run of three hours; none of the others was measured.
 INITIAL = 0.5  # hardness, before the random perturbation, as a share of that of the least strength there is
-NAMED_HARDEST = 1.2  # hardness; more than 1, so that no value holds
+HARDEST = 1.2  # hardness; more than 1, so that no value holds
 TRIGGERED = 0.10  # share of the hardness that each trigger takes away
 DUE = 0.50  # and once more, when the model was due to be woken
 NOT_DUE = 0.05  # share of the way to the hard end when it was not, after what the trigger did is taken back
@@ -96,22 +95,22 @@ def initial(what: str | None, direction: str, draw: float, number: Any = None, s
             return _threshold(_perturbed(CLOCK_INITIAL, INITIAL_PERTURBATION, draw), what, {"given": number, "seconds": seconds}, direction)
         harder = _drawn(-TIME_PERTURBATION, 0.0 if paired else TIME_PERTURBATION, draw)
         return {"at": number + (harder if direction == NOT_BELOW else -harder), "given": number}
-    hardness = min(_hardness(number, what, direction), 1.0)
-    if hardness <= 0:  # a share of it would be nothing
+    hardness = min(max(_hardness(number, what, direction), 0.0), 1.0)
+    if hardness == 0:  # a share of it would be nothing
         if not paired:
             return initial(what, direction, draw)
-        return _threshold(_drawn(hardness - INITIAL_PERTURBATION * INITIAL * _least(), hardness, draw), what, None, direction)
+        return _threshold(_drawn(-INITIAL_PERTURBATION * INITIAL * _least(), 0.0, draw), what, None, direction)
     most = min(INITIAL_PERTURBATION * hardness, TIME_PERTURBATION / DAY if what == TIME_OF_DAY else GIVEN_PERTURBATION)
     if below is not None and above is not None:
         most = min(most, GAP_PERTURBATION * (above - below) / greatest(what))
     hardest = hardness if paired else min(hardness + most, 1.0)
-    if what is None and hardness < _least():  # it stays below that, whatever is drawn
+    if what is None and hardness < _least():  # it begins below that, whatever is drawn
         hardest = min(hardest, _short_of(_least()))
     return _threshold(_drawn(hardness - most, hardest, draw), what, None, direction)
 
 
 def set_to(what: str | None, direction: str, number: Any, was: Any = None) -> Any:
-    """One that is harder than the scale goes is as hard as that, or as the one that it had if that is harder."""
+    """One that is harder than the scale goes is as hard as that, or as the one that it had if that is harder. And so for one that is easier."""
     if what == CLOCK:
         if isinstance(number, dict) and isinstance(was, dict) and number | {"at": was["at"]} == was:  # as it was read, a while ago
             _check(number.get("at"))
@@ -119,8 +118,9 @@ def set_to(what: str | None, direction: str, number: Any, was: Any = None) -> An
         _check(number)
         return {"at": number, "given": number}
     _check(number)
-    most = 1.0 if was is None else max(1.0, _hardness(was, what, direction))
-    return number if _hardness(number, what, direction) <= most else _threshold(most, what, None, direction)
+    hardness, had = _hardness(number, what, direction), 0.0 if was is None else _hardness(was, what, direction)
+    least, most = min(0.0, had), max(1.0, had)
+    return number if least <= hardness <= most else _threshold(min(max(hardness, least), most), what, None, direction)
 
 
 def holds(threshold: Any, what: str | None, direction: str, value: float) -> bool:
@@ -132,19 +132,20 @@ def triggered(threshold: Any, what: str | None, direction: str) -> Any:
     return _moved(threshold, what, direction, lambda hardness: _easier(hardness, TRIGGERED))
 
 
-def after_wake(threshold: Any, what: str | None, direction: str, due: bool) -> Any:
+def after_wake(threshold: Any, what: str | None, direction: str, due: bool, was: Any = None) -> Any:
     def moved(hardness: float) -> float:
         if due:
             return _easier(hardness, DUE)
-        before = max(hardness, hardness / (1 - TRIGGERED))  # what the trigger did is taken back
-        return _harder(hardness, before, NOT_DUE, _hard_end(what, hardness))
+        # What the trigger did is taken back.
+        taken = hardness / (1 - TRIGGERED) - hardness if was is None else _hardness(was, what, direction) * TRIGGERED
+        return _harder(hardness, hardness + max(taken, 0), NOT_DUE, HARDEST)
 
     return _moved(threshold, what, direction, moved)
 
 
 def passed(threshold: Any, what: str | None, direction: str, seconds: float) -> Any:
     def moved(hardness: float) -> float:
-        end = WITHIN_HARDEST if what in (CLOCK, TIME_OF_DAY) else _hard_end(what, hardness)
+        end = WITHIN_HARDEST if what in (CLOCK, TIME_OF_DAY) else HARDEST
         return hardness if seconds <= 0 else _harder(hardness, hardness, 1 - 2.0 ** (-seconds / HALF_WAY), end)
 
     return _moved(threshold, what, direction, moved)
@@ -160,8 +161,6 @@ def inherited(threshold: Any, source: tuple[str | None, str], target: tuple[str 
     as_thresholds = [value if given is None else given | {"at": value} for value in values]
     hardness = _hardness(threshold, *source)
     most = [_hardness(value, what, direction) for value in as_thresholds]
-    if what is None and hardness < _least():  # it stays below that, whatever is drawn
-        most.append(_short_of(_least()))
     hardness = min([hardness, *(one / (1 + INHERITED_PERTURBATION) for one in most)])
     new = _threshold(_perturbed(hardness, INHERITED_PERTURBATION, draw), what, given, direction)
     for value, exactly in zip(values, as_thresholds):
@@ -178,12 +177,6 @@ def _check(number: Any) -> None:
 def _least() -> float:
     """The hardness of the least strength there is."""
     return signals.LEAST_RECEIVED / signals.MOST
-
-
-def _hard_end(what: str | None, hardness: float) -> float:
-    if what is not None:
-        return NAMED_HARDEST
-    return _least() if hardness < _least() else 1.0
 
 
 def _harder(hardness: float, before: float, share: float, end: float) -> float:

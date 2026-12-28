@@ -387,6 +387,12 @@ class SplitTests(GrowthCase):
 
         self.stand_in.answer, self.far = answer, None
 
+    def do(self, path, program, **arguments):
+        """The wakes by it have ended when the next thing is done, so that what is recorded is the same each time."""
+        result = super().do(path, program, **arguments)
+        self.settled()
+        return result
+
     def bound(self, path):
         """The threshold of the judgment by which a Sequence is kept apart."""
         [judgment] = next(node for node in read_tree(self.w, self.w.resolve("/Agent/behavior_tree")).each() if node.path == path).condition
@@ -546,8 +552,12 @@ class DeterminationTests(TerminalCase):
         node, woken = self.arrives(60)
         self.assertEqual((node, woken), (LAST, True))
         node = self.grew()
-        while self.level(node) <= 40:  # the time makes it harder to trigger, and the last node still handles all that no other does
+        days = 0
+        while self.level(node) <= 40:  # the time makes it harder to trigger, and not the last node, which is triggered by what is new meanwhile
             self.world_clock.now += 86400
+            days += 1
+            if days % 5 == 0:
+                self.assertEqual(self.happened(f"new {days}"), [LAST])
         self.assertEqual(self.arrives(40), (LAST, True))
         acting, count = self.grew(), len(self.children())
         seen = self.until_moved(node, 60)
@@ -1392,22 +1402,11 @@ def _initial(what, direction, draw, number=None, seconds=None, *, paired=False, 
     return hardness if direction == "not below" else situation.greatest(what) - hardness
 
 
-def _step(threshold, what, direction, step, low):
-    """`low` gives the hardness from the one before, for one of whatever came that is below the least that can come."""
-    hardness = threshold if direction == "not below" else signals.MOST - threshold
-    if what is not None or hardness >= signals.LEAST_RECEIVED:
-        return threshold + step * _hundredth(what) * _sign(direction)
-    hardness = min(low(hardness), 0.999 * signals.LEAST_RECEIVED)
-    return hardness if direction == "not below" else signals.MOST - hardness
-
-
-def _harder(share):
-    return lambda hardness: hardness + (signals.LEAST_RECEIVED - hardness) * share
+def _step(threshold, what, direction, step):
+    return threshold + step * _hundredth(what) * _sign(direction)
 
 
 def _inherited(threshold, source, target, draw, values=()):
-    if target[0] is None:
-        return _step(threshold, *target, 0, lambda hardness: hardness * (1 - draw / 2))
     new = (threshold if source[1] == target[1] else situation.greatest(target[0]) - threshold) + (draw / 2 + 0.01) * _hundredth(target[0])
     return min([new, *values]) if target[1] == "not below" else max([new, *values])
 
@@ -1416,9 +1415,9 @@ FIXED_STEPS = {
     "initial": _initial,
     "set_to": lambda what, direction, number, was=None: number,
     "holds": lambda threshold, what, direction, value: value >= threshold if direction == "not below" else value <= threshold,
-    "triggered": lambda threshold, what, direction: _step(threshold, what, direction, -0.5, lambda hardness: hardness / 2),
-    "after_wake": lambda threshold, what, direction, due: _step(threshold, what, direction, -0.5 if due else 2.5, (lambda hardness: hardness / 2) if due else _harder(0.9)),
-    "passed": lambda threshold, what, direction, seconds: _step(threshold, what, direction, seconds / 86400, _harder(1 - 0.5 ** (seconds / 86400))),
+    "triggered": lambda threshold, what, direction: _step(threshold, what, direction, -0.5),
+    "after_wake": lambda threshold, what, direction, due, was=None: _step(threshold, what, direction, -0.5 if due else 2.5),
+    "passed": lambda threshold, what, direction, seconds: _step(threshold, what, direction, seconds / 86400),
     "inherited": _inherited,
 }
 
@@ -1437,12 +1436,9 @@ class OtherNumbers:
     def setUp(self):
         whole = thresholds.after_wake
 
-        def after_wake(threshold, what, direction, due):
+        def after_wake(threshold, what, direction, due, was=None):
             def moved(hardness):
-                end, harder = thresholds._hard_end(what, hardness), max(1.25 * hardness, hardness) + 0.015
-                if what is None:
-                    harder = min(harder, (min(hardness / 0.9, end) + end) / 2)
-                return max(hardness, min(harder, thresholds._short_of(end))) if hardness < end else hardness
+                return max(hardness, min(max(1.25 * hardness, hardness) + 0.015, thresholds.HARDEST))
 
             return whole(threshold, what, direction, True) if due else thresholds._moved(threshold, what, direction, moved)
 
