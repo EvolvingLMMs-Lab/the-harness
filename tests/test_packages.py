@@ -480,6 +480,26 @@ class InstallTests(Temporary):
         stranger.remove(["kit"], project=True, log=self.quiet)
         self.assertEqual(Project(project).locked(), {})
 
+    def test_a_project_refuses_a_linked_folder_before_writing_anything(self):
+        source = make_package(self.root / "source", "local", skills=("probe",))
+        project = Project(self.work)
+        consent = mock.Mock(return_value=True)
+        with self.assertRaisesRegex(ValueError, "--link is not available for a project"):
+            self.packages().install([str(source)], project=True, link=True, consent=consent, log=self.quiet)
+        consent.assert_not_called()
+        self.assertFalse(project.file.exists())
+        self.assertFalse(project.lock_file.exists())
+        self.assertEqual(self.packages().user().trusted_projects, [])
+        # The project's declared folders are not linked either.
+        project.set_wanted({"local": {"source": f"path:{source}", "range": ""}})
+        with self.assertRaisesRegex(ValueError, "--link is not available for a project"):
+            self.packages().install(project=True, link=True, consent=consent, log=self.quiet)
+        self.assertFalse(project.lock_file.exists())
+        self.packages().install([str(source)], project=True, consent=consent, log=self.quiet)
+        row = self.packages().installed()[0]
+        self.assertEqual((row["scope"], row["link"], row["provides"]["skills"]), ("project", False, ["probe"]))
+        self.assertNotIn("problem", row)
+
     def test_set_table_keeps_the_rest_of_a_file(self):
         text = '[agent]\nmodel = "x"\n\n[packages]\nold = "1"\n\n[packages.extra]\nx = 1\n\n[[runs]]\nn = 1\n'
         self.assertEqual(set_table(text, "packages", ["[packages]", 'kit = "^1"']),

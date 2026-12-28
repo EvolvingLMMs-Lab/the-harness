@@ -334,6 +334,12 @@ class Packages:
         installed and the project trusted). With `embodiment`, a folder's skills are
         taken only when they run on it (the kind the app's agent works in). Returns
         {"installed": [...], "problems": [...]}."""
+        if link and project:
+            # harness.lock names copies in the store (name, version, sha256); it cannot say
+            # where a folder is, and a shared lock must not point a run at one.
+            raise ValueError("--link is not available for a project's packages; "
+                             "install the folder without --link, or link it as your own package "
+                             "(the-harness install FOLDER --link)")
         with tempfile.TemporaryDirectory(prefix="harness-package-") as temporary:
             prepared = self._prepare(specs, Path(temporary), project=project, consent=consent,
                                      zip_bytes=zip_bytes, embodiment=embodiment, log=log)
