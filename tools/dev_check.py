@@ -161,6 +161,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_agent_without_tasks",
     "test_world_agent_incremental_scan",
     "test_world_agent_own_doings",
+    "test_world_agent_context",
     "test_world_ask_http",
     "test_world_contents",
     "test_world_large_texts",
