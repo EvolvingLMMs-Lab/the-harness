@@ -85,13 +85,19 @@ class LifeWorldCase(unittest.TestCase):
         return life
 
     def settled(self, life):
-        """The loop has nothing to do and sleeps, and no wake goes on."""
+        """The loop has nothing to do and sleeps, and no wake goes on. It has looked at the world since this was called: what somebody wrote into the directory before is seen, and what
+        comes of that is over."""
         def came_round():
             """The loop has done all that came before this. While it does the last of it nothing waits for it either."""
             reached = threading.Event()
             life.in_turn(reached.set)
             self.assertTrue(reached.wait(60))
 
+        def look_now():
+            """The next look at the clock, which else can be a second later, comes at once: right after this."""
+            life._world_due = life.clock()
+
+        life.in_turn(look_now)
         since, version = time.monotonic(), None
 
         def still():
