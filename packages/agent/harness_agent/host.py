@@ -1305,12 +1305,18 @@ def showcase(server, body):
 
 def _read_there(server, body, path: str, program: str, **asked) -> tuple[str, object]:
     """What a program of an object of the agent's world gives that only reads. Nothing is executed for the world."""
+    from harness_agent.runtime.life_world import NO_MODEL
     from harness_agent.world import WorldError
 
     found = _life(server, body)
     try:
         read = found.world_gives(path, program, **asked)
     except (WorldError, ValueError) as err:
+        if not found.world_begun():  # what the Agent has is there from then on, and it is not missing
+            why = found.why_stopped()
+            raise Problem("the world of this agent has not begun" + (f": {why}" if why else ""),
+                          "the-harness model, or Settings > Model, chooses one" if why == NO_MODEL else "it begins when the agent goes on",
+                          code="not_begun") from None
         raise Problem(str(err), "refresh the page", code="not_read") from None
     if read is None:
         raise Problem("the world of this agent is not open", "the-harness host restart opens it", code="no_world")

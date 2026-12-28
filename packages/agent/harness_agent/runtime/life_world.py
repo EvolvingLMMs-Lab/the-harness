@@ -595,6 +595,12 @@ class _LifeWorldMixin:
         with self._world_lock:
             return None if self.world is None else self.world.given_by(path, program, arguments)
 
+    def world_begun(self) -> bool:
+        """Whether the world has begun, which it does when it goes on the first time: the Agent has its memory, its behavior tree and its
+        blackboard from then on. False if no world is open."""
+        with self._world_lock:
+            return self.world is not None and self.world.begun()
+
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
         """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what
         the programs take, by name, of those that say it. None if no world is open. Executes nothing."""

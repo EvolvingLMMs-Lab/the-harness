@@ -356,6 +356,32 @@ class StoppedTests(AgentCase):
         self.assertTrue(until(lambda: life.world.begun() and self.names(life, f"/App/{PERSON}") == ["1"], 15))
         self.assertEqual(self.names(life, "/App/chat"), [f"harness:{USER}", "harness:ada", "harness:bo"])
 
+    def test_what_a_new_agent_without_a_model_has_cannot_be_read_yet(self):
+        """Its memory, behavior tree and blackboard are there when its world has begun: until then the routes say that, and what to do."""
+        self.service.close_life("bo")
+        with mock.patch.object(host.background(self.server).__class__, "make", autospec=True) as make:
+            state = [NO_MODEL]
+            make.side_effect = lambda _service, identity: self.made(identity, model_state=lambda _name: state[0])
+            Identity("cy").begin_with("Remember citrus")
+            life = self.service.life("cy")
+        self.assertEqual(life.state(), NO_MODEL)
+        for route in ("memory", "behavior_tree", "blackboard"):
+            with self.subTest(route), self.assertRaises(Problem) as refused:
+                self.ask(route, identity="cy")
+            problem = refused.exception
+            self.assertEqual((problem.code, problem.reason), ("not_begun", "the world of this agent has not begun: no model"))
+            self.assertIn("the-harness model", problem.fix)
+            self.assertNotIn("refresh", problem.fix)
+        state[0] = ""
+        self.assertTrue(until(lambda: life.world.begun(), 15))
+        self.settled(life)
+        self.assertEqual([record["text"] for record in self.ask("memory", identity="cy", text="citrus")["records"]], ["Remember citrus"])
+        self.assertTrue(self.ask("behavior_tree", identity="cy")["nodes"])
+        self.assertIn("items", self.ask("blackboard", identity="cy"))
+        with self.assertRaises(Problem) as refused:  # what is not there in a world that has begun is as before
+            host._read_there(self.server, {"identity": "cy"}, "/Agent/none", "read")
+        self.assertEqual(refused.exception.code, "not_read")
+
     def test_the_quota_is_used_up(self):
         self.ask("usage", limit=1.0)
         mind, model = self.ada.given_ask, self.ada.world_model
