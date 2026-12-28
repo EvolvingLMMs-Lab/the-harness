@@ -3,6 +3,7 @@ stability, and stdlib `<link rel="alternate">` feed auto-discovery.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -855,6 +856,69 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
                 self.assertEqual(read(body.encode("utf-8"), content_type), expected)
                 self.assertEqual(read(b"\xef\xbb\xbf" + body.encode("utf-8"), content_type), expected)
         self.assertEqual(read(rss.encode("utf-16"), "application/rss+xml"), ("rss", "Sample", ["Alpha", "Beta"]))
+
+    def test_17_a_relative_link_of_an_item_is_an_address_in_its_feed(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        feed_url = "http://127.0.0.1:8000/news/feed.xml"
+
+        def atom(link: str, feed_attrs: str = "", entry_attrs: str = "", entry_id: str = "<id>urn:news:1</id>") -> dict:
+            raw = (
+                f"<feed xmlns='http://www.w3.org/2005/Atom' {feed_attrs}><title>Updates</title>"
+                f"<entry {entry_attrs}>{entry_id}<title>New article</title>{link}</entry></feed>"
+            ).encode("utf-8")
+            _, items, source_type = parse_feed_payload_with_type(raw, feed_url)
+            self.assertEqual(source_type, "atom")
+            return items[0]
+
+        abc = "<link href='abc'/>"
+        # Without `xml:base` the base is the address of the feed.
+        self.assertEqual(atom(abc)["link"], "http://127.0.0.1:8000/news/abc")
+        self.assertEqual(atom("<link href='/abc'/>")["link"], "http://127.0.0.1:8000/abc")
+        # `xml:base` of the feed, of the entry and of the link, each read against the one around it.
+        self.assertEqual(atom(abc, "xml:base='http://127.0.0.1:9000/articles/'")["link"], "http://127.0.0.1:9000/articles/abc")
+        self.assertEqual(atom(abc, "xml:base='/articles/'")["link"], "http://127.0.0.1:8000/articles/abc")
+        self.assertEqual(
+            atom(abc, "xml:base='http://127.0.0.1:9000/articles/'", "xml:base='2026/'")["link"],
+            "http://127.0.0.1:9000/articles/2026/abc",
+        )
+        self.assertEqual(
+            atom("<link rel='self' href='abc.atom'/><link xml:base='/pages/' href='abc'/>", "xml:base='/articles/'")["link"],
+            "http://127.0.0.1:8000/pages/abc",
+        )
+        # A link that is an address already is as it was, and so is an entry without a link.
+        self.assertEqual(atom("<link href='https://other.example/abc'/>", "xml:base='/articles/'")["link"], "https://other.example/abc")
+        self.assertEqual(atom("<link href='mailto:editor@news.example'/>")["link"], "mailto:editor@news.example")
+        self.assertEqual(atom("<link href='http://[not-an-address/abc'/>")["link"], "http://[not-an-address/abc")
+        self.assertEqual(atom("", "xml:base='/articles/'")["link"], feed_url)
+        # The ID of an entry that gives none is made of the link as the feed writes it, so that it stays what it was.
+        self.assertEqual(atom(abc, entry_id="")["id"], hashlib.sha256(b"New article|abc|").hexdigest()[:16])
+
+        def rss(link: str, channel_attrs: str = "") -> str:
+            raw = (
+                f"<rss version='2.0'><channel {channel_attrs}><title>Updates</title>"
+                f"<item><guid>1</guid><title>New article</title>{link}</item></channel></rss>"
+            ).encode("utf-8")
+            _, items, source_type = parse_feed_payload_with_type(raw, feed_url)
+            self.assertEqual(source_type, "rss")
+            return items[0]["link"]
+
+        self.assertEqual(rss("<link>abc</link>"), "http://127.0.0.1:8000/news/abc")
+        self.assertEqual(rss("<link>abc</link>", "xml:base='http://127.0.0.1:9000/articles/'"), "http://127.0.0.1:9000/articles/abc")
+        self.assertEqual(rss("<link>https://other.example/abc</link>"), "https://other.example/abc")
+        self.assertEqual(rss(""), feed_url)
+
+        def json_feed(entry: dict) -> str:
+            raw = json.dumps({"version": "https://jsonfeed.org/version/1.1", "title": "Updates", "items": [
+                {"id": "1", "title": "New article", **entry},
+            ]}).encode("utf-8")
+            _, items, source_type = parse_feed_payload_with_type(raw, feed_url)
+            self.assertEqual(source_type, "json")
+            return items[0]["link"]
+
+        self.assertEqual(json_feed({"url": "abc"}), "http://127.0.0.1:8000/news/abc")
+        self.assertEqual(json_feed({"url": "https://other.example/abc"}), "https://other.example/abc")
+        self.assertEqual(json_feed({}), feed_url)
 
 
 if __name__ == "__main__":

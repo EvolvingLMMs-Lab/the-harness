@@ -540,6 +540,24 @@ def _decode_payload(raw_bytes: bytes, content_type: str = "") -> str:
     return raw_bytes.decode("utf-8", errors="replace")
 
 
+_XML_BASE_ATTR = "{http://www.w3.org/XML/1998/namespace}base"
+
+
+def _join_url(base: str, link: str) -> str:
+    """`link` as an address of its own: one that is relative is read against `base`. An item's link is an address in
+    its feed, not in whatever shows the item, so every link a feed gives goes through here."""
+    try:
+        return urllib.parse.urljoin(base, link)
+    except ValueError:
+        return link
+
+
+def _xml_base(element: ET.Element, base: str) -> str:
+    """What the links inside an XML element are relative to: its `xml:base`, read against that of the element around it."""
+    own = (element.attrib.get(_XML_BASE_ATTR) or "").strip()
+    return _join_url(base, own) if own else base
+
+
 def parse_feed_payload_with_type(
     raw_bytes: bytes,
     url: str,
@@ -581,7 +599,7 @@ def parse_feed_payload_with_type(
                         items.append({
                             "id": eid,
                             "title": et or es[:80],
-                            "link": el,
+                            "link": _join_url(url, el),
                             "summary": es,
                             "published": ep,
                         })
@@ -596,6 +614,7 @@ def parse_feed_payload_with_type(
             rtag = _local_tag(root.tag)
             if rtag == "rss" or rtag == "rdf":
                 channel = next((c for c in root if _local_tag(c.tag) == "channel"), root)
+                channel_base = _xml_base(channel, _xml_base(root, url))
                 feed_title = ""
                 items = []
                 for child in channel:
@@ -604,10 +623,13 @@ def parse_feed_payload_with_type(
                         feed_title = _strip_html(child.text or "", 120)
                     elif ctag == "item":
                         fields: dict[str, str] = {}
+                        link_base = item_base = _xml_base(child, channel_base)
                         for sub in child:
                             stag = _local_tag(sub.tag)
                             if stag not in fields and (sub.text or "").strip():
                                 fields[stag] = sub.text.strip()
+                                if stag == "link":
+                                    link_base = _xml_base(sub, item_base)
                         et = _strip_html(fields.get("title") or "", 200)
                         el = fields.get("link") or url
                         es = _strip_html(fields.get("description") or fields.get("encoded") or "", 400)
@@ -619,7 +641,7 @@ def parse_feed_payload_with_type(
                             items.append({
                                 "id": eid,
                                 "title": et or es[:80],
-                                "link": el,
+                                "link": _join_url(link_base, el),
                                 "summary": es,
                                 "published": ep,
                             })
@@ -627,6 +649,7 @@ def parse_feed_payload_with_type(
             if rtag == "feed":
                 feed_title = ""
                 items = []
+                feed_base = _xml_base(root, url)
                 for child in root:
                     ctag = _local_tag(child.tag)
                     if ctag == "title" and not feed_title:
@@ -634,6 +657,7 @@ def parse_feed_payload_with_type(
                     elif ctag == "entry":
                         et, el, es, ep, eid = "", url, "", "", ""
                         has_alternate = False
+                        link_base = entry_base = _xml_base(child, feed_base)
                         for sub in child:
                             stag = _local_tag(sub.tag)
                             if stag == "title" and not et:
@@ -645,6 +669,7 @@ def parse_feed_payload_with_type(
                                 rel = (sub.attrib.get("rel") or "alternate").strip().lower()
                                 if href and not has_alternate:
                                     el = href
+                                    link_base = _xml_base(sub, entry_base)
                                     has_alternate = rel == "alternate"
                             elif stag in ("summary", "content") and not es:
                                 es = _strip_html(sub.text or "", 400)
@@ -658,7 +683,7 @@ def parse_feed_payload_with_type(
                             items.append({
                                 "id": eid,
                                 "title": et or es[:80],
-                                "link": el,
+                                "link": _join_url(link_base, el),
                                 "summary": es,
                                 "published": ep,
                             })
