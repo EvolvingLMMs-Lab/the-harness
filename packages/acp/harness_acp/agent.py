@@ -315,6 +315,9 @@ class Session:
         self.host_session = None
         self.agent_id = "main"
         self.turn = None
+        # Set by a cancel until the conversation's next message: the records between
+        # them are the cancelled turn's last, and end no prompt.
+        self.left = False
         self.updates = Updates()
         # Per agent: the last request record it waits on, and whether the editor is asked.
         self.requests = {}
@@ -372,6 +375,7 @@ class Session:
                 cancelled = False
                 stop = self.stop = threading.Event()
                 self.conversation = conversation
+                self.left = False
                 self.updates = Updates()
                 self.host_session = getattr(conversation, "session", None) or conversation.run
                 self.followed = set()
@@ -398,6 +402,7 @@ class Session:
             if turn is None or turn.done.is_set():
                 return
             turn.cancelled = True
+            self.left = True
             conversation = self.conversation
         if conversation is not None:
             try:
@@ -473,8 +478,10 @@ class Session:
                 return
             for update in self.updates.of(record):
                 self.agent.update(self.id, update)
+            if kind == "user_message":
+                self.left = False
             turn = self.turn
-            if turn is None or turn.done.is_set():
+            if turn is None or turn.done.is_set() or self.left:
                 return
             if transcript.answer_of(record) is not None:
                 turn.answered = True

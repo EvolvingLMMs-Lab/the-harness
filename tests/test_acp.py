@@ -53,12 +53,16 @@ class FakeConversation:
 
     def send_message(self, text):
         self.messages.append(text)
+        # As the host: what is left of an earlier turn comes before the message's record.
+        self.play(*self.host.before_message.get(len(self.messages), ()), {"event": "user_message", "text": text})
         script = self.host.on_message.get(len(self.messages))
         if script:
             self.play(*script)
 
     def cancel(self):
         self.cancelled.set()
+        if self.host.before_message:
+            return  # the turn ends later: its last records come with before_message
         self.play({"event": "turn_result", "reason": "interrupted"}, {"event": "state", "status": "IDLE",
                                                                       "reason": "interrupted"})
 
@@ -71,8 +75,11 @@ class FakeHost:
     """The session host's client: post starts a conversation that plays `script`;
     approve records the answer and plays `on_approve[accept]`."""
 
-    def __init__(self, script=(), on_approve=None, on_message=None, agents=None, setting="ask", selected=None):
+    def __init__(self, script=(), on_approve=None, on_message=None, agents=None, setting="ask", selected=None,
+                 before_message=None):
         self.script = list(script)
+        # {n: the records of a cancelled turn that are written only before message n's}.
+        self.before_message = before_message or {}
         # session.environment and the last conversation's choice, as the host offers them.
         self.setting, self.selected = setting, selected
         self.on_approve = on_approve or {}
@@ -436,6 +443,35 @@ class AcpTest(unittest.TestCase):
                        {"event": "state", "status": "IDLE", "reason": "message"})
         self.assertEqual(client.wait(identifier)["result"], {"stopReason": "end_turn"})
         self.assertEqual(client.kinds(), ["agent_thought_chunk", "agent_message_chunk"])
+
+    def test_what_is_left_of_a_cancelled_turn_does_not_end_the_next_prompt(self):
+        """session/cancel answers the prompt at once; the cancelled turn's last records
+        (what it had said, its end, the wait that follows) may be read only when the next
+        prompt is open already. They are that turn's: the next prompt ends with its own."""
+        for left in ([{"event": "turn_result", "reason": "interrupted"},
+                      {"event": "state", "status": "IDLE", "reason": "interrupted"}],
+                     [{"event": "agent_message", "text": "Half an ans"},
+                      {"event": "external_turn_end", "stop_reason": "cancelled"},
+                      {"event": "state", "status": "IDLE", "reason": "message"}]):
+            with self.subTest(left=left[0]["event"]):
+                host = FakeHost([{"event": "state", "status": "RUNNING"},
+                                 {"event": "model_reply", "ahead": "set_aside", "think": True, "text": "Working."}],
+                                before_message={1: left},
+                                on_message={1: [{"event": "state", "status": "RUNNING"}, *answer("Whole.")]})
+                client = Client(host)
+                try:
+                    session = self.session(client)
+                    first = client.start("session/prompt", {"sessionId": session,
+                                                            "prompt": [{"type": "text", "text": "long work"}]})
+                    client.until(lambda: "agent_thought_chunk" in client.kinds())
+                    client.send({"method": "session/cancel", "params": {"sessionId": session}})
+                    self.assertEqual(client.wait(first)["result"], {"stopReason": "cancelled"})
+                    response = client.call("session/prompt", {"sessionId": session,
+                                                              "prompt": [{"type": "text", "text": "again"}]})
+                finally:
+                    client.close()
+                self.assertEqual(response.get("result"), {"stopReason": "end_turn"})
+                self.assertEqual(client.updates[-1]["update"]["content"]["text"], "Whole.")
 
     def test_unknown_method_and_session(self):
         client = self.client(FakeHost())
