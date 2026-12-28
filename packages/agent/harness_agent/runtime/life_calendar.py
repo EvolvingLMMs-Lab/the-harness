@@ -201,7 +201,7 @@ class LifeCalendar:
                 raise Problem(f"an entry's kind is one of {', '.join(KINDS)}", f"not {given['kind']!r}", code="calendar_kind")
         if "repeat" in changes:
             given["repeat"] = changes["repeat"]
-            if given["repeat"] is not None and given["repeat"] not in REPEATS:
+            if given["repeat"] is not None and (not isinstance(given["repeat"], str) or given["repeat"] not in REPEATS):
                 raise Problem("repeat is daily, weekly or nothing", f"not {given['repeat']!r}", code="calendar_repeat")
         # A frontend shows the occurrences of an entry that repeats, and the times it gives are those of the one that was edited.
         repeats = before is not None and before["repeat"] is not None

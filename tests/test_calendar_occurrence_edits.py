@@ -95,3 +95,13 @@ class RefusedTests(OccurrenceCase):
                 with self.subTest(body=body, stretch=stretch), self.assertRaises(ValueError):
                     self.ask(**body, **stretch)
         self.assertEqual((self.names(self.ada, CALENDAR), self.content(self.ada, path)), (["1"], before))
+
+    def test_a_repeat_that_is_no_text_is_refused_as_any_other(self):
+        path = self.daily()
+        for body in ({"action": "add", "title": "day", "at": self.first, "repeat": ["daily"]},
+                     {"action": "add", "title": "day", "at": self.first, "repeat": {"every": "day"}},
+                     {"action": "update", "id": path, "repeat": 1}):
+            with self.subTest(body), self.assertRaises(Problem) as refused:
+                self.ask(**body)
+            self.assertEqual(refused.exception.code, "calendar_repeat")
+        self.assertEqual(self.names(self.ada, CALENDAR), ["1"])
