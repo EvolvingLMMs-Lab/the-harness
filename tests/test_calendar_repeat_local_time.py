@@ -58,6 +58,19 @@ class RepeatLocalTimeTests(TestCase):
         self.assertEqual([at.date().day for at in starts], [5, 6, 7, 8, 9, 10, 11])
         self.assertEqual({at.time() for at in starts}, {datetime(2026, 1, 1, 9).time()})
 
+    def test_a_week_from_a_given_start_ends_at_the_same_local_time(self):
+        for monday in (datetime(2027, 3, 8), datetime(2027, 11, 1)):  # the clocks change on the Sunday of each
+            with self.subTest(monday=monday):
+                following = monday + timedelta(days=7)
+                calendar = LifeCalendar(SimpleNamespace(clock=monday.timestamp, paused=False, activity=SimpleNamespace(shown=lambda *a: [])))
+                calendar._rows = [{"id": title, "title": title, "at": at.timestamp(), "until": None, "kind": "task", "repeat": None,
+                                   "by": "owner", "chat": "main", "note": "", "done": None}
+                                  for title, at in (("Sunday", following - timedelta(minutes=45)), ("Monday", following + timedelta(minutes=15)))]
+                week = calendar.week(start=monday.isoformat())
+                self.assertEqual(week["end"], following.timestamp())
+                self.assertEqual([row["title"] for row in week["entries"]], ["Sunday"])
+                self.assertEqual(week, calendar.week(start=monday.isoformat(), end=following.isoformat()))
+
     def test_tomorrow_at_a_time_is_the_next_local_date(self):
         for now, expected in ((datetime(2026, 3, 7, 10), datetime(2026, 3, 8, 9)),
                               (datetime(2026, 10, 31, 10), datetime(2026, 11, 1, 9))):

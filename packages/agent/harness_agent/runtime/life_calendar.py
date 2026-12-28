@@ -133,7 +133,10 @@ class LifeCalendar:
                 # A local week can be shorter or longer than 168 hours.
                 end = (monday + timedelta(days=7)).timestamp()
         start = seconds(start, now)
-        end = seconds(end, now) if end is not None else start + 7 * 86400
+        if end is None:
+            end = (datetime.fromtimestamp(start) + timedelta(days=7)).timestamp()  # the same local time a week later
+        else:
+            end = seconds(end, now)
 
         def holds(*texts):
             return not wanted or any(wanted in str(text or "").casefold() for text in texts)
