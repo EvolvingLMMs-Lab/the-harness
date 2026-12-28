@@ -273,7 +273,7 @@ class ConversationTests(GrowthCase):
             self.said(str(number))
             self.world_clock.now += 3600
             counts.append((len(self.ended) - ended, len(self.stand_in.asked)))  # one request to act and one after it, for the answer
-        self.assertEqual(counts, [(1, 2)] * 6)
+        self.assertEqual((counts, [wake.due for wake in self.ended[-6:]]), ([(1, 2)] * 6, [True] * 6))
         self.assertEqual([words(self.content(f"/App/chat/test:ada/{number}")["content"]) for number in (11, 12)], ["6", "hello"])
 
 

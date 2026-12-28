@@ -53,7 +53,7 @@ from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
 from harness_agent.agent.tick import FAILURE, GOING_ON, RUNNING, SUCCESS, Node, Tick, Tree, Waited, awaited, begins, handled_in, handler, in_progress, read_tree, signals_asked_for, walk
 from harness_agent.agent.wake import DONE, FAILED, INTERRUPTED, NOT_BEGUN, STOPPED, Ask, Wake, given
 from harness_agent.app import SENT
-from harness_agent.app.consent import ASK, ASK_NO_MORE, CANCELLED, WAITING
+from harness_agent.app.consent import ASK_NO_MORE, CANCELLED, WAITING
 from harness_agent.app.terminal import NOTE, OF_A_WAKE, PATH as TERMINAL
 from harness_agent.world import Call, Event, Failed, ModelExecution, NoSuchObject, Refused, UnfinishedExecution, World, WorldError
 from harness_agent.world.programs import shortened, sizes_for_bytes
@@ -607,8 +607,8 @@ class AgentExecutions:
         that has changed until the step is made it is found again. Then the conditions are looked at."""
         world = wake.execution.world
         _ask_no_more(wake.execution)
-        # That the model asked for a permission is no change that it made: what counts is what it did then.
-        by = [one for one in _changed_by(self._calls(wake.execution)) if one["program"] not in (ASK, ASK_NO_MORE)] + wake.changed_by if wake.made else []
+        # The steps of the Agent itself are not brought about by the model.
+        by = [one for one in _changed_by(self._calls(wake.execution)) if not (one["path"] == AGENT and one["program"] in nodes.STEPS)] + wake.changed_by
         wake.changed = list(dict.fromkeys(path for one in by for how in memory.CHANGES for path in one.get(how, ())))
         given = {"record": wake.record, "node": wake.node, "changed": bool(wake.changed), "settled": wake.answered,
                  "result": {"calls": shortened(wake.made), "failed": sum("failed" in one for one in wake.made), "changed_by": by,
@@ -840,9 +840,10 @@ class Calling:
             wake.execution.revise(lambda content: context.queued(content, wake.execution.number, False))
 
     def step(self, path: str, program: str, arguments: Mapping[str, Any]) -> Any:
-        """Call a program for the wake and not for the model, such as one of `OF_A_WAKE`."""
+        """Call a program for the wake and not for the model, such as one of `OF_A_WAKE`. It is because of something that the model put out."""
         if self._executions._closed:
             raise Refused("the world is closed")
+        self._executions._answered(self._wake)
         result = self._wake.execution.call(path, program, arguments)
         self.touched()
         return result

@@ -38,7 +38,7 @@ from harness_agent.world.backends import WorkDirectory
 from harness_documents import Extracted
 from harness_external_agents import content, conversation, tool_bridge
 from harness_external_agents.host import complete_with_tool
-from test_world_agent_tick import happens, leaf
+from test_world_agent_tick import FIRST, happens, leaf
 from test_world_contents import Store
 from test_world_objects import execute
 from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in, part
@@ -285,6 +285,19 @@ class ExternalCase(WakeCase):
         self.settled()
         return self.ended[-1]
 
+    def handled(self):
+        """A message from ADA is handled by a node from now on, so that a wake is not due only because one grows."""
+        self.plays(ada={"calls": [[call("/App/probe", "ok", n=1)]]})
+        self.assertEqual(len(self.wake().grown), 1)
+        self.there = self.names(FIRST)
+        self.forget()
+
+    def judged(self, wake):
+        """What changed by a wake for which no node grew, and whether it was due, as it is recorded."""
+        result = self.result(wake)
+        self.assertEqual(self.names(FIRST), self.there)
+        return sorted({path for one in result["changed_by"] for path in one.get("changed", [])}), result["due"]
+
     def result(self, wake):
         """What is recorded of the trigger that began a wake."""
         return self.content(wake.record)["result"]
@@ -420,6 +433,16 @@ class ContentTests(ExternalCase):
         note, there, link, where = self.comes(("plan.docx", b"PK\3\4 document"))[1:]
         self.assertEqual((note["text"], there["text"], self.came("files")[-1]["files"][link["uri"]]), ("read out of plan.docx", "its text", coded(b"PK\3\4 document")))
         self.assertIn("in the file", where["text"])
+
+    def test_what_the_agent_reads_out_of_a_document_is_no_change_by_the_model(self):
+        self.comes(("plan.pdf", PDF))
+        self.there = self.names(FIRST)
+        for calls in ([[call("/App/chat", "read", participant=ADA)]], []):
+            given = self.comes(("plan.pdf", PDF), ada={"calls": calls, "then": "silent"})
+            self.assertIn("its text", json.dumps(given))
+            wake = self.ended[-1]
+            self.assertIn("its text", json.dumps(self.content(wake.record), default=str))  # the record has it
+            self.assertEqual((len(wake.calls), wake.changed, self.judged(wake)), (len(calls), [], ([], False)))
 
     def test_the_folder_is_told(self):
         self.comes(("clip.mp4", VIDEO), session={"additionalDirectories": {}})
@@ -768,7 +791,7 @@ class PermissionTests(ExternalCase):
             self.assertEqual(self.answers(), [{"outcome": "selected", "optionId": chosen["optionId"]}])
             self.assertEqual((self.requests()[-1]["state"], self.requests()[-1]["answered_by"], len(self.ticks())), (state, ADA, ticks))
             wake = self.ended[-1]
-            self.assertEqual((wake.ended, wake.changed, [one["failed"] for one in self.own(wake)]), ("done", [], ["a participant refused the permission"] if state == "refused" else []))
+            self.assertEqual((wake.ended, wake.changed, [one["failed"] for one in self.own(wake)]), ("done", [T], ["a participant refused the permission"] if state == "refused" else []))
         self.assertNothingLeft()
 
     def test_what_the_model_requests_by_the_terminal_is_answered_beside_it(self):
@@ -810,7 +833,26 @@ class PermissionTests(ExternalCase):
         self.asks(ONCE, NO, then="silent")
         with mock.patch.object(conversation, "ANSWER_SECONDS", 0.2):
             wake = self.wake()
-        self.assertEqual((wake.changed, self.result(wake)["failed"], [self.content(one)["kind"] for one in wake.grown]), ([], 1, ["Sequence"]))  # it does not show that there is nothing to do
+        self.assertEqual((wake.changed, self.result(wake)["failed"], [self.content(one)["kind"] for one in wake.grown]), ([T], 1, ["Sequence"]))  # it does not show that there is nothing to do
+
+    def test_a_wake_in_which_the_model_asks_is_due(self):
+        self.handled()
+        for option in (NO, ONCE):  # and nothing else is done
+            self.forget()
+            self.asks(ONCE, NO, then="silent")
+            self.message()
+            self.happens_to(T, CHOOSE, request=self.waiting()["number"], option=option["optionId"])
+            self.settled()
+            self.assertEqual(self.judged(self.ended[-1]), ([T], True))
+        self.steps({"calls": [call(T, "request", command="date")]}, then="silent")
+        self.assertEqual(self.judged(self.wake()), ([T], True))
+
+    def test_a_wake_in_which_nothing_changes_is_not_due(self):
+        self.handled()
+        for calls in ([call("/App/chat", "read", participant=ADA)], []):
+            self.steps({"calls": calls}, then="silent")
+            wake = self.wake()
+            self.assertEqual((len(wake.calls), self.judged(wake)), (len(calls), ([], False)))
 
     # What codex-acp 2.18.0 gave for a command, and what it gives if Codex also offers to go on without it (src/permissions/options.ts).
     CODEX = [{"optionId": "allow_once", "name": "Yes, proceed", "kind": "allow_once"},
@@ -859,6 +901,7 @@ class PermissionTests(ExternalCase):
         self.assertEqual((conversation.ANSWER_SECONDS, session.ANSWER_SECONDS), (120, 120))
 
     def test_the_wake_is_stopped(self):
+        self.handled()
         self.asks(ONCE, NO, then="wait")
         self.message()
         self.waiting()
@@ -866,9 +909,11 @@ class PermissionTests(ExternalCase):
         self.go.stop(wake)
         self.settled()
         self.assertEqual((wake.ended, self.answers(), self.requests()[-1]["state"]), ("stopped", [{"outcome": "cancelled"}], "cancelled"))
+        self.assertEqual(self.judged(wake), ([T], True))
         self.assertNothingLeft()
 
     def test_the_world_is_closed_while_it_waits(self):
+        self.handled()
         self.asks(ONCE, NO, then="wait")
         self.message()
         self.waiting()
@@ -877,7 +922,7 @@ class PermissionTests(ExternalCase):
         self.open()
         self.w.begin()
         self.assertTrue(before.wait(wake, 20))
-        self.assertEqual(self.requests()[-1]["state"], "cancelled")
+        self.assertEqual((self.requests()[-1]["state"], self.judged(wake)), ("cancelled", ([T], True)))
         self.assertNothingLeft()
 
 
