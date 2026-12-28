@@ -2658,6 +2658,8 @@ def _logs(words) -> int:
                 if piece:
                     sys.stdout.write(piece.decode("utf-8", "replace"))
                     sys.stdout.flush()
+                elif os.fstat(stream.fileno()).st_size < stream.tell():
+                    stream.seek(0)   # the log was emptied and is written again: from its start
                 else:
                     clock.sleep(0.5)
         except KeyboardInterrupt:
