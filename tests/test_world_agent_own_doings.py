@@ -105,6 +105,13 @@ class KindTests(OwnCase):
         values = [one["value"] for tick in self.ticks() for one in situation.came(tick.result["situation"]) if one["what"] == OWN and one["object"] == self.returned[0]]
         self.assertEqual(values, [self.w.received(self.w.resolve(self.returned[0]), None), situation.EVENT])
 
+    def test_what_is_its_own_is_about_the_same_object_as_what_came(self):
+        """The item has the id of the object, as the signal and the event had it: what grows from it is for that one, and for no other at its path later."""
+        self.in_a_wake(call("/App/chat", "send", participant=ADA, content={"text": "hello"}), then=lambda: self.event("chat", "sent", self.returned[0]))
+        [target] = self.returned
+        ids = [one.get("id") for tick in self.ticks() for one in situation.came(tick.result["situation"]) if one["what"] == OWN and one["object"] == target]
+        self.assertEqual(ids, [self.w.resolve(target).id] * 2)
+
     def test_after_the_wake_it_is_as_anything_that_comes(self):
         self.in_a_wake(call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
         before, ended = self.last(), len(self.ended)
