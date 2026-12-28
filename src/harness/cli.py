@@ -2615,6 +2615,9 @@ def _config(words) -> int:
     return 0
 
 
+LOG_LAST = 1024  # how many of the bytes it showed last logs -f looks at again, to see that the log is the same
+
+
 def _logs(words) -> int:
     """harness logs [NAME] [-n N] [-f], harness logs list: the logs in the data folder
     (hermes logs). NAME: host (default), or another log there by its name."""
@@ -2644,31 +2647,68 @@ def _logs(words) -> int:
         raise Problem(f"no log called {args.name} in {folder}",
                       "the-harness logs list shows the ones there are" if files else
                       "none was written yet: the session host writes host.log when it starts", code="no_log")
-    with path.open("rb") as stream:
+    stream = path.open("rb", buffering=0)  # not buffered: what logs -f reads again is what the file holds now
+    try:
         stream.seek(0, 2)
         size = stream.tell()
         stream.seek(max(0, size - max(1, args.lines) * 400))
-        tail = stream.read().decode("utf-8", "replace").splitlines()[-max(1, args.lines):]
+        shown = stream.read()
+        tail = shown.decode("utf-8", "replace").splitlines()[-max(1, args.lines):]
         print("\n".join(tail), flush=True)
         if not args.follow:
             return 0
         import codecs
 
+        def named():
+            """Which file has the log's name now (None while there is none)."""
+            try:
+                found = os.stat(path)
+            except OSError:
+                return None
+            return found.st_dev, found.st_ino
+
         # A character whose bytes come in two writes is shown when the rest of it is there.
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        file, last = named(), shown[-LOG_LAST:]  # `last`: the bytes before the place the loop is at
         try:
             while True:
+                at = stream.tell()
                 piece = stream.read()
                 if piece:
+                    stream.seek(at - len(last))
+                    if stream.read(len(last)) != last:
+                        # Other bytes where the last shown ones were: the log was emptied and has grown past
+                        # this place since, so the piece is the middle of new text. From its start.
+                        stream.seek(0)
+                        decoder.reset()
+                        last = b""
+                        continue
+                    stream.seek(at + len(piece))
+                    last = (last + piece)[-LOG_LAST:]
                     sys.stdout.write(decoder.decode(piece))
                     sys.stdout.flush()
-                elif os.fstat(stream.fileno()).st_size < stream.tell():
+                elif os.fstat(stream.fileno()).st_size < at:
                     stream.seek(0)   # the log was emptied and is written again: from its start
                     decoder.reset()
+                    last = b""
+                elif named() not in (file, None):
+                    # Another file has the name (the log was moved away and begun again), and this one was
+                    # read to its end: the new one from its start.
+                    try:
+                        fresh = path.open("rb", buffering=0)
+                    except OSError:
+                        clock.sleep(0.5)
+                        continue
+                    stream.close()
+                    stream = fresh
+                    decoder.reset()
+                    file, last = named(), b""
                 else:
                     clock.sleep(0.5)
         except KeyboardInterrupt:
             return 0
+    finally:
+        stream.close()
 
 
 HOST_HELP = """usage: the-harness host [COMMAND]
