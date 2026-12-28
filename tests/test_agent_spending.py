@@ -78,6 +78,28 @@ class AccountTests(TestCase):
         with mock.patch("harness.spending.today", return_value="2200-01-01"):
             self.assertEqual(self.account.day()["cost_usd"], 0.0)
 
+    def test_a_call_under_a_plan_is_counted_the_same_for_a_day_and_for_a_stretch(self):
+        plan = SimpleNamespace(model="default", plan=True)
+        for _ in range(3):
+            self.account.charge(plan, {"cost_usd": 0.2})
+        self.account.charge(self.local, {"input_tokens": 10})
+        self.account.charge(self.paid, {"cost_usd": 0.75})
+        day, span = self.account.day(), self.account.span("week")
+        counts = ("calls", "priced_calls", "plan_calls", "unpriced_calls")
+        self.assertEqual([day[name] for name in counts], [5, 1, 3, 1])
+        self.assertEqual([day[name] for name in counts], [span["days"][-1][name] for name in counts])
+        self.assertEqual([self.account.week()[0][name] for name in counts], [5, 1, 3, 1])
+        self.assertEqual(span["calls"], {"total": 5, "priced": 1, "plan": 3, "unpriced": 1})
+        self.assertEqual(spending.line(day), "today $0.75 · 1 unpriced calls")
+        self.assertIn("1 priced calls, 3 calls under your plan, 1 calls without a price", spending.report(self.account)[0])
+
+    def test_with_only_calls_under_a_plan_none_is_said_to_have_no_price(self):
+        self.account.charge(SimpleNamespace(model="default", plan=True), {})
+        day = self.account.day()
+        self.assertEqual((day["plan_calls"], day["unpriced_calls"], spending.line(day)), (1, 0, "today $0.00"))
+        self.account.charge(self.paid, {"cost_usd": 0.75})
+        self.assertNotIn("plan", spending.report(Account(self.account.directory.parent / "none"))[0])
+
     def test_a_thought_is_charged_after_the_world_let_it_execute(self):
         chat = Counting(["one", "two"], usage={"cost_usd": 1.2}, provider="openrouter")
         world_model = Model(self.account.directory.parent / "world", clock=time.time, limit=3.0)

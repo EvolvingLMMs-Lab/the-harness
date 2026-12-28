@@ -100,6 +100,12 @@ def today() -> str:
     return Date.today().isoformat()
 
 
+def kind(call: dict) -> str:
+    """Which of the three a kept call is counted as, for a day and for a stretch alike: priced (with a price, reported
+    or estimated), plan (under a plan the user has: no charge), or unpriced (a model on this computer, or no price known)."""
+    return "priced" if call.get("priced") else "plan" if call.get("basis") == "plan" else "unpriced"
+
+
 class Account:
     """A spending account (the module's docstring)."""
 
@@ -131,12 +137,12 @@ class Account:
         return [dict(row) for row in rows]
 
     def day(self, day: str | None = None) -> dict:
-        """One day's spending: {date, cost_usd, calls, priced_calls, unpriced_calls, own_usd,
-        by_source}."""
+        """One day's spending: {date, cost_usd, calls, priced_calls, plan_calls, unpriced_calls, own_usd,
+        by_source}. The calls are counted by `kind`, as a day of a stretch is (`span`)."""
         day = day or today()
         rows = self.calls(day)
         spent = sum(float(row.get("cost_usd") or 0) for row in rows)
-        unpriced = sum(1 for row in rows if not row.get("priced"))
+        counts = {name: sum(1 for row in rows if kind(row) == name) for name in ("priced", "plan", "unpriced")}
         by_source = {}
         for row in rows:
             source = row.get("source") or {}
@@ -145,8 +151,8 @@ class Account:
             entry["cost_usd"] += float(row.get("cost_usd") or 0)
             entry["calls"] += 1
         own = sum(float(row.get("cost_usd") or 0) for row in rows if (row.get("source") or {}).get("whose") == "own")
-        return {"date": day, "cost_usd": round(spent, 6), "calls": len(rows), "priced_calls": len(rows) - unpriced,
-                "unpriced_calls": unpriced, "own_usd": round(own, 6),
+        return {"date": day, "cost_usd": round(spent, 6), "calls": len(rows), "priced_calls": counts["priced"],
+                "plan_calls": counts["plan"], "unpriced_calls": counts["unpriced"], "own_usd": round(own, 6),
                 "by_source": sorted(by_source.values(), key=lambda entry: -entry["cost_usd"])}
 
     def week(self) -> list:
@@ -190,15 +196,15 @@ class Account:
             row = {"date": day, "cost_usd": 0.0, "plan_usd": 0.0, "calls": 0, "priced_calls": 0, "plan_calls": 0,
                    "unpriced_calls": 0}
             for call in self.calls(day):
-                kind = "priced" if call.get("priced") else "plan" if call.get("basis") == "plan" else "unpriced"
+                counted = kind(call)
                 spent, listed = float(call.get("cost_usd") or 0), float(call.get("plan_usd") or 0)
                 seconds = float(call.get("seconds") or 0)
                 row["cost_usd"] += spent
                 row["plan_usd"] += listed
                 row["calls"] += 1
-                row[f"{kind}_calls"] += 1
+                row[f"{counted}_calls"] += 1
                 calls["total"] += 1
-                calls[kind] += 1
+                calls[counted] += 1
                 total["cost_usd"] += spent
                 total["plan_usd"] += listed
                 total["seconds"] += seconds
@@ -296,7 +302,8 @@ def report(account: Account, *, week: bool = False) -> list[str]:
     with `week` the last seven days."""
     spent = account.day()
     lines = [f"Today ({spent['date']}): {usd(spent['cost_usd'])}; {spent['priced_calls']} priced calls, "
-             f"{spent['unpriced_calls']} calls without a price"]
+             + (f"{spent['plan_calls']} calls under your plan, " if spent["plan_calls"] else "")
+             + f"{spent['unpriced_calls']} calls without a price"]
     for source in spent["by_source"]:
         name = source.get("title") or source.get("id") or source.get("kind")
         lines.append(f"  {source.get('kind', 'other'):<6} {str(name)[:48]:<48} {usd(source['cost_usd']):>10}  "
