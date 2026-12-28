@@ -135,10 +135,12 @@ def installed_packages(directory: Path | None = None) -> list[str]:
 
 
 def read_address(base: Path | None = None) -> dict | None:
+    """The address a host wrote, or None: no file, or one that is not an address."""
     try:
-        return json.loads(address_file(base).read_text(encoding="utf-8"))
+        address = json.loads(address_file(base).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return address if isinstance(address, dict) else None
 
 
 class Session:
