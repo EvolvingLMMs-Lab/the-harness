@@ -2528,8 +2528,10 @@ def _config(words) -> int:
     secret = bool(key) and key in providers.KEY_NAMES
     if args.action == "show":
         values = store.get()
-        mine = {}
+        mine, without = {}, {}
         if args.identity:
+            # What each setting is for an identity with no value of its own: the global one.
+            without = {f"{section}.{name_}": value for section, keys in values.items() for name_, value in keys.items()}
             host, name = own(args.identity)
             found = host.get(f"/api/agent/settings?identity={name}")
             mine = found["own"]
@@ -2548,8 +2550,9 @@ def _config(words) -> int:
                     continue
                 full = f"{section}.{name_}"
                 value = values.get(section, {}).get(name_, spec.default)
-                # A saved value that is the default changes nothing.
-                changed = full in mine if args.identity else \
+                # A saved value that is the default changes nothing; nor does an identity's own
+                # value that is the one it would have without it.
+                changed = full in mine and value != without.get(full, spec.default) if args.identity else \
                     name_ in (saved.get(section) or {}) and value != spec.default
                 rows.append({"setting": full, "value": value,
                              "changed": changed, "scope": spec.scope, "kind": spec.kind})

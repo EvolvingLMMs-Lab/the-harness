@@ -191,3 +191,28 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(refused.exception.code, "setting_value")
                 self.assertEqual(refused.exception.fix, f"the-harness config unset {self.KEY}")
                 self.assertEqual(self.kept(), kept)
+
+    def test_an_identity_value_equal_to_the_one_it_would_have_is_not_marked_changed(self):
+        import json
+
+        default = {"web_search": True, "browser": True}
+
+        class Host:
+            own = {}
+
+            def get(self, path):
+                return {"values": {"access.capabilities": default, **self.own}, "own": self.own}
+
+        host = Host()
+
+        def row(*more):
+            with patch("harness.host.Host.connect", return_value=host):
+                rows = json.loads(self.config("show", "access", "--identity", "work", "--all", "--json", *more)[1])
+            return next(row for row in rows if row["setting"] == "access.capabilities")
+
+        self.assertEqual((row()["value"], row()["changed"]), (default, False))
+        # Its own value, the same as the one it would have without it (the keys in another order).
+        host.own = {"access.capabilities": {"browser": True, "web_search": True}}
+        self.assertEqual((row()["value"], row()["changed"]), (default, False))
+        host.own = {"access.capabilities": {"browser": False, "web_search": True}}
+        self.assertEqual(row()["changed"], True)
