@@ -231,6 +231,16 @@ class AcpTest(unittest.TestCase):
         self.assertEqual(result["agentCapabilities"]["promptCapabilities"],
                          {"image": False, "audio": False, "embeddedContext": False})
 
+    def test_initialize_names_the_version_of_the_package(self):
+        """agentInfo.version is the version package.toml states (what the-harness list shows)."""
+        import tomllib
+
+        with open(helpers.ROOT / "packages" / "acp" / "package.toml", "rb") as file:
+            version = tomllib.load(file)["package"]["version"]
+        client = self.client(FakeHost())
+        result = client.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})["result"]
+        self.assertEqual(result["agentInfo"], {"name": "harness-acp", "title": "The Harness", "version": version})
+
     def test_new_session_starts_nothing(self):
         host = FakeHost()
         client = self.client(host)
