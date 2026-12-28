@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import io
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +39,20 @@ class NameTests(unittest.TestCase):
         self.assertIn("folder", workspaces.place_of("C:\\papers"))
         with self.assertRaises(Problem):
             workspaces.place_of(" ")
+
+    @unittest.skipIf(os.name == "nt", "Windows drops the blanks at the end of a folder's name")
+    def test_a_folder_whose_name_ends_in_a_blank_is_not_its_sibling(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            for name in ("papers", "papers ", "notes "):
+                (root / name).mkdir()
+            rows = [{"workspace": "/App/terminal/papers", "title": "papers", "place": {"folder": str(root / "papers")}}]
+            self.assertEqual(workspaces.place_of(f"{root}/notes "), {"folder": f"{root}/notes "})
+            self.assertEqual(workspaces.place_of(f" {root}/papers  "), {"folder": f"{root}/papers"})
+            self.assertEqual(workspaces.find(rows, f"{root}/papers\n")["title"], "papers")
+            for typed in (f"{root}/papers ", f"{root}/papers /."):
+                with self.subTest(typed), self.assertRaises(Problem):
+                    workspaces.find(rows, typed)
 
     def test_one_is_found_by_its_path_its_place_or_its_title(self):
         rows = [{"workspace": f"/App/terminal/{title}", "title": title, "place": place} for title, place in (

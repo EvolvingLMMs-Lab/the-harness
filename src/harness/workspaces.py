@@ -12,9 +12,18 @@ from .problems import Problem
 SSH = re.compile(r"ssh://(?P<host>[^/:]+)(?::(?P<port>\d+))?(?P<folder>/.*)?|(?P<scp_host>[^/\\:]{2,}):(?P<scp_folder>.*)")
 
 
+def _typed(text: str) -> str:
+    """What was typed without the blanks around it, unless a folder here has them in its name."""
+    try:
+        named = bool(text.strip()) and Path(text).expanduser().is_dir()
+    except (OSError, ValueError, RuntimeError):
+        named = False
+    return text if named else text.strip()
+
+
 def place_of(text: str) -> dict:
     """The place that is typed, as `connect` takes it: a folder here, or a machine and a folder there."""
-    typed = text.strip()
+    typed = _typed(text)
     if not typed:
         raise Problem("no folder was given", "give the path of a folder, or HOST:FOLDER", code="no_folder")
     if (found := SSH.fullmatch(typed)) is None:
@@ -44,7 +53,7 @@ def state_of(row: dict) -> str:
 
 def find(rows: list, name: str) -> dict:
     """The one workspace that is called this: by its path, where it is, or its title. A Problem if there is none, or more than one."""
-    wanted = name.strip()
+    wanted = _typed(name)
     folder = str(Path(wanted).expanduser().resolve()) if wanted else ""
     found = [row for row in rows if wanted in (row["workspace"], where(row)) or row["place"].get("folder") == folder] \
         or [row for row in rows if row["title"].casefold() == wanted.casefold()] \
