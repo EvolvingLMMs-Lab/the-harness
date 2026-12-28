@@ -2666,7 +2666,9 @@ def _logs(words) -> int:
                       "the-harness logs list shows the ones there are" if files else
                       "none was written yet: the session host writes host.log when it starts", code="no_log")
     with path.open("rb") as stream:
-        print("\n".join(_last_lines(stream, max(1, args.lines))), flush=True)
+        tail = _last_lines(stream, args.lines)
+        if tail:
+            print("\n".join(tail), flush=True)
         if not args.follow:
             return 0
         try:

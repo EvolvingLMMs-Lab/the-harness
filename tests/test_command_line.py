@@ -193,6 +193,26 @@ class LookTests(Base):
         self.assertEqual(run("logs", "big", "-n", "2")[1], "x" * 200_000 + "\nlast\n")
         self.assertEqual(run("logs", "big", "-n", "9")[1], "first\n" + "x" * 200_000 + "\nlast\n")
 
+    def test_no_lines_asked_for_shows_none_of_what_a_log_has(self):
+        logs = Path(self.folder.name) / "logs"
+        logs.mkdir()
+        log = logs / "host.log"
+        log.write_text("one\ntwo\n", encoding="utf-8")
+        self.assertEqual(run("logs", "-n", "0"), (0, "", ""))
+        self.assertEqual(run("logs", "-n", "-3"), (0, "", ""))
+        waits = []
+
+        def wait(_seconds):  # the first wait: a line is written; the second: Ctrl+C
+            if waits:
+                raise KeyboardInterrupt
+            waits.append(1)
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("next\n")
+
+        with mock.patch("time.sleep", side_effect=wait):
+            status, out, _ = run("logs", "-n", "0", "-f")
+        self.assertEqual((status, out), (0, "next\n"))
+
     def test_completion_names_the_commands_and_their_first_words(self):
         for shell in ("bash", "zsh", "fish"):
             status, out, _ = run("completion", shell)
