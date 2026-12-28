@@ -57,8 +57,13 @@ class FakeHost:
         return json.loads(json.dumps(handler(self.server, json.loads(json.dumps(body)))))
 
 
-def run(main, *words):
-    out, err = io.StringIO(), io.StringIO()
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def run(main, *words, terminal=False):
+    out, err = io.StringIO(), Terminal() if terminal else io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         status = main(list(words))
     return status, out.getvalue(), err.getvalue()
@@ -146,6 +151,29 @@ class FrontendTests(Base):
         self.assertEqual(status, 2)
         self.assertIn("claimed", err)
         self.assertEqual(life.showcase.rows(), [])
+
+    def test_a_failure_is_one_json_line_for_a_program_and_lines_for_a_person(self):
+        from harness.sdk import Problem
+        from harness_agent.frontends import calendar_main, library_main, showcase_main, tasks_main
+
+        self.life()
+        asked = ((tasks_main, ("claim", "9917", "--json"), 2, "9917"), (showcase_main, ("read", "9917", "--json"), 1, "9917"),
+                 (library_main, ("memory", "--limit", "101", "--json"), 1, "limit"), (calendar_main, ("remove", "nothing"), 2, "no calendar entry"))
+        for main, words, expected, names in asked:
+            with self.subTest(main=main.__name__, reader="program"):
+                status, out, err = run(main, *words)
+                self.assertEqual((status, out), (expected, ""))
+                self.assertNotIn("harness: ", err)
+                self.assertIn(names, json.loads(err.splitlines()[-1])["error"])  # a world in this process logs there before it
+            with self.subTest(main=main.__name__, reader="person"):
+                status, out, err = run(main, *words, terminal=True)
+                self.assertEqual((status, out), (expected, ""))
+                said = err[err.index("harness: "):]
+                self.assertIn(names, said)
+                self.assertNotIn("{", said)
+        with mock.patch.object(self.host, "get", side_effect=Problem("no showcase item '9917'", "pick an existing showcase item", code="not_found")):
+            status, _, err = run(showcase_main, "read", "9917", "--json")  # what the host answers has its fix and its code
+        self.assertEqual((status, json.loads(err)), (1, {"error": "no showcase item '9917'", "code": "not_found", "fix": "pick an existing showcase item"}))
 
     def test_chats_and_usage_come_from_the_host(self):
         from harness_agent.sdk import Agent

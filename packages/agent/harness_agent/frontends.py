@@ -204,16 +204,19 @@ def _guard(command, run):
             stream.reconfigure(errors="replace")  # a console whose code page lacks ✓ or ›
     from harness.sdk import problems
 
+    def say(error):  # a person reads the reason and what to do; a program reads one JSON object, as from the core's commands
+        print(problems.said(error, program=not sys.stderr.isatty()), file=sys.stderr, flush=True)
+
     try:
         return run()
     except (IdentityError, UsageError, ValueError, KeyError) as error:
         # What was asked for cannot be done as given: exit status 2, as a usage error.
-        print(problems.said(error), file=sys.stderr)
+        say(error)
         return 2
     except KeyboardInterrupt:
         return 130
     except Exception as error:  # the host's answer (a Problem with its fix) or the connection
-        print(problems.said(error), file=sys.stderr)
+        say(error)
         return 1
 
 
