@@ -145,6 +145,20 @@ class SharedLibraryTests(Temporary):
         self.assertFalse([name for name in names if "memory" in name or name.startswith("previous/previous")], names)
         self.assertIn("previous/libraries/previous/notes/guide.md", names)
 
+    def test_the_line_that_installs_an_archive_names_the_file_it_was_given(self):
+        library = self.learned()
+        packed = self.root / "site" / "renamed.tar.gz"
+        code, out, err = self.run_cli("share", str(library), str(packed), "--yes", "--url",
+                                      "https://example.invalid/downloads/", "--json")
+        self.assertEqual(code, 0, err)
+        install = "the-harness install https://example.invalid/downloads/renamed.tar.gz"
+        self.assertEqual(json.loads(out)["install"], install)
+        with tarfile.open(packed) as tar:
+            self.assertIn(install, tar.extractfile("my-app/README.md").read().decode())
+        code, out, err = self.run_cli("share", str(library), str(self.root / "site"), "--yes", "--url",
+                                      "https://example.invalid/downloads", "--json")
+        self.assertEqual(json.loads(out)["install"], "the-harness install https://example.invalid/downloads/my-app.tar.gz")
+
     def test_where_it_goes(self):
         self.assertEqual(sources.parse("https://github.com/alice/mc-agent").url, "https://github.com/alice/mc-agent")
         self.assertEqual(destination("github:alice/agents#mc")["url"], "https://github.com/alice/agents.git")

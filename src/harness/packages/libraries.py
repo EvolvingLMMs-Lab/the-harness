@@ -409,7 +409,7 @@ def send(where: str, name: str, write, *, version: str | None = None, private: b
                 except (ValueError, OSError, tarfile.TarError):
                     previous = None
             version = version or _bump(previous)
-            web = f"{url.rstrip('/')}/{name}.tar.gz" if url else ""
+            web = f"{url.rstrip('/')}/{re.split(r'[\\/]', place)[-1]}" if url else ""
             if target["kind"] == "file":
                 source = web or str(Path(place).resolve())
             else:
