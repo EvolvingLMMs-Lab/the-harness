@@ -64,6 +64,34 @@ class IdentityTests(TestCase):
         self.assertNotIn("fingerprint", identity.to_dict())
         self.assertEqual(identity.name, "工作助手")
 
+    def test_an_id_that_differs_only_in_case_is_refused_and_the_first_identity_stays(self):
+        first = state.create("iris", display="First", root=self.root)
+        (first.directory / "world" / "note.txt").write_text("keepsake", encoding="utf-8")
+        with self.assertRaisesRegex(IdentityError, "'iris' exists already, and 'IRIS' differs from it only in case"):
+            state.create("IRIS", display="Second", root=self.root)
+        self.assertEqual(state.identities(self.root), ["iris"])
+        self.assertEqual(Identity("iris", root=self.root, create=False).name, "First")
+        self.assertEqual((first.directory / "world" / "note.txt").read_text(encoding="utf-8"), "keepsake")
+        self.assertTrue((self.root / ".keys" / "iris.json").is_file())
+
+    def test_a_creation_that_fails_removes_only_what_it_made(self):
+        folder = self.root / "kept"
+        folder.mkdir(parents=True)
+        (folder / "note.txt").write_text("keepsake", encoding="utf-8")
+        with mock.patch.object(Identity, "begin_with", side_effect=OSError("disk")), self.assertRaises(OSError):
+            state.create("kept", root=self.root)
+        self.assertEqual([one.name for one in folder.iterdir()], ["note.txt"])
+        with mock.patch.object(Identity, "begin_with", side_effect=OSError("disk")), self.assertRaises(OSError):
+            state.create("fresh", root=self.root)
+        self.assertFalse((self.root / "fresh").exists())
+        self.assertFalse((self.root / ".keys" / "fresh.json").exists())
+
+    def test_an_adopted_identity_takes_an_id_that_no_spelling_of_another_has(self):
+        from harness_agent.identity import take
+
+        state.create("iris", root=self.root)
+        self.assertEqual(take._free_id("Iris", self.root), "Iris-2")
+
     def test_rename_changes_the_display_name_only(self):
         identity = state.create("work", root=self.root)
         identity.rename("小助手 · 二号")

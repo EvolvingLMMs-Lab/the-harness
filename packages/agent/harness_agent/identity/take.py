@@ -88,8 +88,8 @@ def _free_id(wanted: str, root=None) -> str:
     base = _id_of(wanted)
     if not re.match(r"[A-Za-z0-9]", base):
         base = "agent-" + base
-    found, chosen, number = set(state.identities(root)), base, 2
-    while chosen in found or (state.agents_root(root) / chosen).exists():
+    found, chosen, number = {one.casefold() for one in state.identities(root)}, base, 2
+    while chosen.casefold() in found or (state.agents_root(root) / chosen).exists():
         chosen, number = f"{base}-{number}", number + 1
     return chosen
 

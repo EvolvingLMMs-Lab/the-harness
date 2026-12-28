@@ -1156,6 +1156,12 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
     identifier(name)
     if name in identities(root):
         raise IdentityError(f"identity {name!r} exists already")
+    # A folder of a file system that ignores case is the folder of both spellings, and an identity moves between computers.
+    if (same := next((one for one in identities(root) if one.casefold() == name.casefold()), None)) is not None:
+        raise IdentityError(f"identity {same!r} exists already, and {name!r} differs from it only in case")
+    # What was there before this call is not this call's to remove when it fails.
+    directory, key = agents_root(root) / name, agents_root(root) / ".keys" / f"{name}.json"
+    had, had_key = {one.name for one in directory.iterdir()} if directory.is_dir() else None, key.exists()
     norm_avatar = None
     if avatar_preset is not None and str(avatar_preset).strip():
         norm_avatar = normalize_avatar_preset(str(avatar_preset).strip())
@@ -1201,8 +1207,14 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
         for section_name, key, checked_value in checked_settings:
             identity.set_setting(key, checked_value, section_name=section_name)
     except Exception:
-        rmtree_force(agents_root(root) / name, ignore_errors=True)
-        (agents_root(root) / ".keys" / f"{name}.json").unlink(missing_ok=True)
+        if had is None:
+            rmtree_force(directory, ignore_errors=True)
+        else:
+            for one in directory.iterdir():
+                if one.name not in had:
+                    rmtree_force(one, ignore_errors=True) if one.is_dir() and not one.is_symlink() else one.unlink(missing_ok=True)
+        if not had_key:
+            key.unlink(missing_ok=True)
         if chosen is not None:
             rmtree_force(chosen / STORAGE, ignore_errors=True)
             for one in new:
