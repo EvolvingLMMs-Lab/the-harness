@@ -34,6 +34,8 @@ FIELDS = ("text", "time", "repeat", "lasts", "kind")  # of an entry, that it is 
 PERSON = {"platform": PLATFORM, "account": USER}
 AGENT_ITSELF = {"object": f"/{AGENT}"}
 
+A_TIME = "a time is an ISO time (2026-11-26T15:00), HH:MM, or seconds"
+
 # How the frontends call who created an entry; everybody else by the name of the participant.
 _BY = {participant_name(PERSON): "owner", f"/{AGENT}": "agent"}
 
@@ -49,6 +51,14 @@ def seconds(value: Any, now: float) -> float:
         # Tomorrow is the next local date at that time, which is not always 24 hours later.
         return moment.timestamp() if moment.timestamp() > now else (moment + timedelta(days=1)).timestamp()
     return datetime.fromisoformat(text).timestamp()
+
+
+def _time(value: Any, now: float) -> float:
+    """`seconds`, or the problem that names what was given and is no time."""
+    try:
+        return seconds(value, now)
+    except (ValueError, TypeError, OverflowError, OSError):
+        raise Problem(A_TIME, f"not {value!r}", code="calendar_time") from None
 
 
 def iso(at: float) -> str:
@@ -200,15 +210,11 @@ class LifeCalendar:
             given["repeat"] = changes["repeat"]
             if given["repeat"] is not None and given["repeat"] not in REPEATS:
                 raise Problem("repeat is daily, weekly or nothing", f"not {given['repeat']!r}", code="calendar_repeat")
-        try:
-            at = before["at"] if before is not None and changes.get("at") in (None, "") else seconds(changes.get("at"), now)
-            if before is None or at != before["at"]:
-                given["time"] = at
-            if "until" in changes:
-                given["lasts"] = None if changes["until"] in (None, "") else seconds(changes["until"], at) - at
-        except (ValueError, TypeError, OverflowError, OSError):
-            raise Problem("a time is an ISO time (2026-11-26T15:00), HH:MM, or seconds",
-                          f"not {changes.get('at') or changes.get('until')!r}", code="calendar_time") from None
+        at = before["at"] if before is not None and changes.get("at") in (None, "") else _time(changes.get("at"), now)
+        if before is None or at != before["at"]:
+            given["time"] = at
+        if "until" in changes:
+            given["lasts"] = None if changes["until"] in (None, "") else _time(changes["until"], at) - at
         if (given.get("lasts") or 1) <= 0:
             raise Problem("an entry ends after it starts", "give an end later than its start, or none", code="calendar_time")
         return given

@@ -123,6 +123,17 @@ class RouteTests(ExchangeCase):
                 self.ask(**stretch)
             self.assertEqual(refused.exception.code, "calendar_time")
 
+    def test_a_time_that_is_none_is_named(self):
+        soon = time.time() + 9000
+        path = self.ask(action="add", title="tea", at=soon)["result"]["id"]
+        for body, named in (({"action": "add", "title": "x", "at": iso(soon), "until": "oops"}, "oops"),
+                            ({"action": "add", "title": "x", "at": "soon", "until": iso(soon)}, "soon"),
+                            ({"action": "update", "id": path, "until": "later"}, "later")):
+            with self.subTest(body), self.assertRaises(Problem) as refused:
+                self.ask(**body)
+            self.assertEqual((refused.exception.code, refused.exception.fix), ("calendar_time", f"not {named!r}"))
+        self.assertEqual(self.names(self.ada, CALENDAR), ["1"])
+
     def test_a_time_that_has_passed_is_missed(self):
         past = time.time() - 3600
         made = self.ask(action="add", title="was yesterday", at=past - DAY)["result"]
