@@ -623,7 +623,7 @@ def _item(item) -> str:
     """What a judgment is about, or what caused a tick, in one line."""
     if item == "cause":
         return item
-    where = f" {item['object']}" if item.get("object") else f" in {item['in']}" if item.get("in") else ""
+    where = f" {item['object']}" if item.get("object") else f" in {item['in']}" if item.get("in") else " (no object)" if item.get("no_object") else ""
     return f"{item['what']}{where}" + (" (cause)" if item.get("cause") else "")
 
 

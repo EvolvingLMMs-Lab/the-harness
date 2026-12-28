@@ -450,10 +450,11 @@ class GroupTests(SignalCase):
         self.assertEqual(len(written), 6)
         self.assertEqual((second[:-1], third[:-1]), (first, second))
         self.assertEqual([one["arguments"] for one in calls_in(third)], [{"n": 0}, {"n": 1}])
+        self.message()
+        self.settled()
         for _ in range(2):
             kept.clear()
-            self.message()
-            self.settled()
+            self.happened("a", f"{CHATTING}/test:ada/1")
         self.assertTrue(self.is_group(self.ended[-1].node.rpartition("/")[0]))
         self.assertEqual([one["kind"] for one in kept[0][0]], ["facts", "programs", "programs", "container", "records", "came"])
 
@@ -538,14 +539,34 @@ class GroupTests(SignalCase):
         self.assertEqual({str(self.items(path)) for path in grown}, {str([{"what": ARRIVED, "object": path}]) for path in self.THREE})
         self.assertEqual(self.woken(self.arrive, *self.THREE)[0], [])
 
-    def test_several_that_come_to_one_condition_have_one_node(self):
+    def test_several_that_come_at_once_have_a_node_each_for_the_one_object(self):
         self.stand_in.answer = one_after_another(call(PROBING, "ok", n=1))
         event = exchanged("maker", "made", content={"names": list("abcdef"), "about": "a"})
         with mock.patch.object(signals, "received", lambda whole, _distance: whole):
             self.w.event_occurred(EXTERNAL_EVENT, event)
             self.settled()
         [group] = self.ended[-1].grown
-        self.assertEqual([self.content(path)["condition"][0]["item"] for path in self.parts(f"{group}/1")], [{"what": what, "in": "/App/maker"} for what in ("external event maker/made", ARRIVED)])
+        new = [{"what": ARRIVED if name != "a" else "external event maker/made", "object": path, "id": self.w.resolve(path).id} for name in "abcdef" for path in [f"/App/maker/{name}"]]
+        by_object = lambda items: sorted(items, key=lambda one: one["object"])
+        self.assertEqual(by_object(self.content(path)["condition"][0]["item"] for path in self.parts(f"{group}/1")), new)
+        self.assertEqual(by_object(self.content(f"{group}/2")["condition"][0]["item"]["any"]), new)
+
+    def test_of_a_node_for_several_things_only_what_is_too_wide_is_taken_out(self):
+        """In a world of an earlier version."""
+        itself = situation.itself
+        with mock.patch.object(situation, "itself", lambda one: {"what": one["what"], "in": "/App"} if one["object"] == CHATTING else itself(one)):
+            group = self.three()
+        items = lambda: [self.content(path)["condition"][0]["item"] for path in self.parts(f"{group}/1")]
+        self.assertIn({"what": ARRIVED, "in": "/App"}, items())
+        with self.w._changing():
+            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: 7})
+        self.open()
+        self.w.begin()
+        self.answers()
+        self.assertEqual([self.triggered(tick) for tick in self.arrive(CHATTING)], [[LAST]])
+        self.assertEqual({one["object"] for one in items()}, {BROWSING, WORKING})
+        self.assertEqual(self.content(f"{group}/2")["condition"][0]["item"]["any"], items())
+        self.assertEqual([self.triggered(tick) for tick in self.arrive(BROWSING, WORKING)], [[group]])
 
     def test_of_a_tick_there_is_one_record_in_what_is_written(self):
         self.three()

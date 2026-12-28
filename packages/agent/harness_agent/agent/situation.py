@@ -1,6 +1,7 @@
 """What is on the blackboard: items, each a measured value. A situation is all of them at the time of a trigger.
 
-An item is `{"what": text, "object": path or None, "value": number}`. What it is of is one of three: a signal, an event that came
+An item is `{"what": text, "object": path or None, "value": number}`. One that came has also the `id` of the object that it is about, which no other object ever has, also not one that is
+created at the same path later. In a record of an earlier version there is none. What it is of is one of three: a signal, an event that came
 into the world through the App, or a quantity of the world itself. What came to the Agent and has the tick walked is an external event
 or a signal that arrived (`arrives`). A clock event has it walked too, but is no item: it is no measured value, and in such a tick nothing came. What came by what the Agent does in a wake that is still in progress is an item of a kind of its own, `OWN`. Each of these is an item of its own, and is there only in the ticks that it is for: what one change of the
 world brings can be for several ticks (`executions`). A signal that arrived by the same change and is for another tick is there as one that is
@@ -37,8 +38,8 @@ RANGES = {TIME_OF_DAY: 24.0, QUOTA: 100.0}
 EVENT = MOST
 
 
-def item(what: str, value: float | None, object: str | None = None) -> dict[str, Any]:
-    return {"what": what, "object": object, "value": value}
+def item(what: str, value: float | None, object: str | None = None, id: str | None = None) -> dict[str, Any]:
+    return {"what": what, "object": object, "value": value} | ({} if id is None else {"id": id})
 
 
 def greatest(what: str | None) -> float:
@@ -52,22 +53,22 @@ def time_of_day(clock: float) -> float:
     return there.hour + there.minute / 60 + (there.second + there.microsecond / 1e6) / 3600
 
 
-def of_event(event: str, value: Any) -> dict[str, Any]:
-    """The item for an event, from what the program that waits for it is given."""
+def of_event(event: str, value: Any, id: str | None = None) -> dict[str, Any]:
+    """The item for an event, from what the program that waits for it is given. An external event says only the path of the object it is about; `id` is the id of that."""
     if event == OWN:
-        return item(OWN, value["value"], value["object"])
+        return item(OWN, value["value"], value["object"], value.get("id"))
     if event == SIGNAL:
-        return item(ARRIVED, value["strength"], value["object"]["path"])
-    return item(f"{EXTERNAL}{value['component']}/{value['kind']}", EVENT, value["object"])
+        return item(ARRIVED, value["strength"], value["object"]["path"], value["object"].get("id"))
+    return item(f"{EXTERNAL}{value['component']}/{value['kind']}", EVENT, value["object"], id)
 
 
 def as_event(item: dict[str, Any], event: Any) -> dict[str, Any]:
     """What a program that waits for it is given, from an item that came (`of_event`), and all that the App gave of an external `event`."""
     if item["what"] == ARRIVED:
-        return {"event": SIGNAL, "value": {"object": {"path": item["object"]}, "strength": item["value"]}}
+        return {"event": SIGNAL, "value": {"object": {"path": item["object"], "id": item.get("id")}, "strength": item["value"]}}
     if item["what"] == OWN:  # that it was so when it came stays, however long it is until its tick
-        return {"event": OWN, "value": {"object": item["object"], "value": item["value"]}}
-    return {"event": EXTERNAL_EVENT, "value": event}
+        return {"event": OWN, "value": {"object": item["object"], "value": item["value"], "id": item.get("id")}}
+    return {"event": EXTERNAL_EVENT, "value": event, "id": item.get("id")}
 
 
 def arrives(what: str) -> bool:
@@ -101,8 +102,8 @@ def alone(situation: dict[str, Any], came: dict[str, Any]) -> dict[str, Any]:
 
 
 def cause(situation: dict[str, Any]) -> dict[str, Any]:
-    """What had the tick walked (`causes`), in short: the item, or if there are several one for all of them, with the greatest value there is, and `each` of them."""
-    every = causes(situation)
+    """What had the tick walked (`causes`), in short: the item, or if there are several one for all of them, with the greatest value there is, and `each` of them. The ids are left out."""
+    every = [item(one["what"], one["value"], one["object"]) for one in causes(situation)]
     return every[0] if len(every) == 1 else item(together(one["what"] for one in every), max(one["value"] for one in every)) | {"each": every}
 
 
@@ -119,10 +120,18 @@ def known(what: Any) -> bool:
     return what in (ARRIVED, OWN, RECEIVED, STRONGEST, *WITHOUT_OBJECT) or what.startswith(EXTERNAL) and bool(component and separate and kind)
 
 
-def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None) -> list[dict[str, Any]]:
-    """The items of this about an object, about any that is contained `inside` one, or about whatever object if neither is given."""
-    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"])
-            and (inside is None or one["object"] is not None and container(one["object"]) == inside)]
+def found(situation: dict[str, Any], what: str, object: str | None = None, inside: str | None = None, id: str | None = None, no_object: bool = False) -> list[dict[str, Any]]:
+    """The items of this about an object, about any that is contained `inside` one, about none with `no_object`, or whatever they are about if nothing of that is given. With an `id`
+    the object has to have that one; of an item without one that is not known, and then the path says which it is."""
+    return [one for one in situation["items"] if one["what"] == what and object in (None, one["object"]) and (id is None or one.get("id") in (None, id))
+            and (not no_object or one["object"] is None) and (inside is None or one["object"] is not None and container(one["object"]) == inside)]
+
+
+def itself(item: dict[str, Any]) -> dict[str, Any]:
+    """How a condition names what came, and nothing else: what it is, and which object it is about, or that it is about none."""
+    if item["object"] is None:
+        return {"what": item["what"], "no_object": True}
+    return {"what": item["what"], "object": item["object"]} | ({"id": item["id"]} if item.get("id") is not None else {})
 
 
 def container(path: str) -> str:

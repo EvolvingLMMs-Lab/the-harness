@@ -438,13 +438,14 @@ class WorldTests(unittest.IsolatedAsyncioTestCase):
                  {"item": "cause", "direction": "not below", "threshold": 40.25},
                  {"item": {"what": "clock"}, "direction": "not below", "threshold": {"at": 0, "given": 0}}], "action": {"wake": "all"}},
              {"node": "/Agent/behavior_tree/1/2", "kind": "leaf", "action": "wake", "condition": [
-                 {"item": {"what": "message", "in": "/App/chat", "cause": True}, "direction": "above", "threshold": 3}]}]
+                 {"item": {"what": "message", "in": "/App/chat", "cause": True}, "direction": "above", "threshold": 3},
+                 {"item": {"what": "event", "no_object": True}, "direction": "above", "threshold": 3}]}]
 
     def test_the_nodes_are_in_the_order_they_are_walked_under_the_one_that_contains_them(self):
         clock = time.strftime("%m-%d %H:%M", time.localtime(0))
         self.assertEqual(world.tree_rows(self.NODES), [
             "1  ·  Selector", f"  1  ·  leaf  ·  cause not below 40.2  ·  clock not below {clock}",
-            "  2  ·  leaf  ·  message /App/chat (cause) above 3.0"])
+            "  2  ·  leaf  ·  message /App/chat (cause) above 3.0  ·  event (no object) above 3.0"])
         self.assertIn('"wake": "all"', world.node_text(self.NODES[1]))
         self.assertIn("children   1, 2", world.node_text(self.NODES[0]))
         self.assertEqual(world.tree_rows([]), [])

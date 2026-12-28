@@ -10,8 +10,9 @@ tree is rewritten (`behavior_tree`), and then `REWRITTEN` says what it covered a
 
 A condition is a list of judgments, and holds if each of them does. A judgment is `{"item": item, "direction": direction, "threshold":
 threshold}`: the item is on the blackboard, and its value is `NOT_BELOW` or `NOT_ABOVE` the threshold (`thresholds`). `item` names it,
-`{"what": what, "object": path}`, without an object for whatever object it is about, or `{"what": what, "in": path}`, for any object that the
-one at the path contains. `{"what": what, "any": [item, ...]}` is each of some items that are named so, and `what` says of what these are. `CAUSE` in
+`{"what": what, "object": path}`, without an object for whatever it is about, also if that is no object, or `{"what": what, "in": path}`, for any object that the
+one at the path contains. With the `id` of the object beside its path it is that one and no other that is at the path later (`situation.item`): so what grows names it. `{"what": what, "no_object": True}` is only
+what is about no object. `{"what": what, "any": [item, ...]}` is each of some items that are named so, and `what` says of what these are. `CAUSE` in
 place of all this is whatever came, each item of that (`situation.arrives`). In a tick for the clock nothing did. The judgment holds if it does for one of the items that it
 names. If none is on the blackboard, it does not hold, whatever the threshold. A condition of an earlier version can name the clock event, which is there no more.
 
@@ -142,7 +143,7 @@ def asked(item: Any, now: dict[str, Any]) -> list[dict[str, Any]]:
         return situation.came(now)
     if ANY in item:
         return [one for each in item[ANY] for one in asked(each, now)]
-    return situation.found(now, item["what"], item.get("object"), item.get("in"))
+    return situation.found(now, item["what"], item.get("object"), item.get("in"), item.get("id"), bool(item.get("no_object")))
 
 
 def any_of(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -220,20 +221,26 @@ def _item(item: Any, path: Callable[[str], str | None]) -> dict[str, Any]:
         if any(isinstance(each, dict) and (ANY in each or each.get("what") in (situation.CLOCK, *situation.RANGES)) for each in item[ANY]):
             raise ValueError("among the items for several there is neither the clock, nor the time of day, nor the remaining quota, nor another one for several")
         return any_of(_item(each, path) for each in item[ANY])
-    _only(item, {"what", "object", "in"}, "an item")
+    _only(item, {"what", "object", "id", "in", "no_object"}, "an item")
     what, field = item.get("what"), "in" if item.get("in") is not None else "object"
     object = item.get(field)
     if field == "in" and item.get("object") is not None:
         raise ValueError("an item is about an `object` or about what is `in` one")
     if not situation.known(what):
         raise ValueError(f"nothing on the blackboard is {what!r}")
+    if item.get("no_object"):
+        if item["no_object"] is not True or object is not None or item.get("id") is not None or not what.startswith(situation.EXTERNAL):
+            raise ValueError("`no_object` is true, for an external event that is about no object")
+        return {"what": what, "no_object": True}
+    if (id := item.get("id")) is not None and (not isinstance(id, str) or object is None or field == "in" or not situation.arrives(what)):
+        raise ValueError("an `id` is that of the `object` that something which came is about")
     if object is not None:
         if what in situation.WITHOUT_OBJECT:
             raise ValueError(f"the {what} is about no object")
         object = there_or_gone(path, object)
     if what == situation.RECEIVED and (object is None or field == "in"):
         raise ValueError("which object the signal is of has to be said")
-    return {"what": what, field: object}
+    return {"what": what, field: object} | ({} if id is None else {"id": id})
 
 
 def there_or_gone(path: Callable[[str], str | None], given: Any) -> str:

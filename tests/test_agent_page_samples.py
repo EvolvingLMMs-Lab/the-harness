@@ -100,19 +100,21 @@ class SampleTests(AgentCase):
         self.say("look around")
         self.settled(self.ada)
         shown = self.shown()
-        [group] = [one for one in shown["behavior_tree"]["nodes"] if len(judged(one).get("any", ())) > 3]
-        writers = [one for one in shown["behavior_tree"]["nodes"] if one["node"].startswith(group["node"][:-1] + "1/")]
-        self.assertEqual(judged(group)["any"], [judged(one) for one in writers])
+        groups = [one for one in shown["behavior_tree"]["nodes"] if len(judged(one).get("any", ())) > 3]
+        self.assertEqual(len(groups), 2)  # for what came to a new world, and for what is received there
+        for group in groups:
+            writers = [one for one in shown["behavior_tree"]["nodes"] if one["node"].startswith(group["node"][:-1] + "1/")]
+            self.assertEqual(judged(group)["any"], [judged(one) for one in writers])
         self.assertEqual(sorted(self.came()), [(situation.ARRIVED, f"/App/tasks/{number}") for number in range(1, 9)])  # the last tick was for these, and one before it for the rest
         record = next(one for one in shown["memory"]["records"] if len(one.get("cause", {}).get("each", ())) > 8)
         self.assertEqual((record["cause"]["what"], record["cause"]["object"]), (situation.ARRIVED, None))
         self.kept("together", **shown)
 
     def test_a_tree_that_was_rewritten(self):
-        self.when(message=[asked("/Agent/memory", "create", text="Good evening")])
+        self.when(message=[asked("/Agent", "move", step="App"), asked("/Agent/memory", "create", text="Good evening")])  # what it receives there has a node, which is triggered
         self.say("good evening")
         self.settled(self.ada)
-        gone = next(one["node"] for one in self.ask("behavior_tree")["nodes"] if (judged(one) or {}).get("what") == "external event chat/message").rpartition("/1/1")[0]
+        gone = next(one["node"] for one in self.ask("behavior_tree")["nodes"] if (judged(one) or {}).get("object") == "/App/tasks/1").rpartition("/1/1")[0]
         several = {"any": [{"what": "external event chat/message", "in": f"{CHAT}/harness:@user"}, {"what": "signal that arrived", "object": CHAT},
                            {"what": "signal that arrived", "object": "/App/calendar"}, {"what": "external event probe/a"}]}
         self.when(message=[

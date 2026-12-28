@@ -610,7 +610,7 @@ class LeftTests(WakeCase):
         [wake] = self.ended
         there = [(path, strength) for obj, strength in self.w.signals(self.w.location(self.agent)) if not (path := self.w.path(obj)).startswith("/Agent")]
         self.assertEqual(wake.tick.situation, {"items": [
-            {"what": "external event probe/a", "object": "/App/chat", "value": signals.MOST}, {"what": "clock", "object": None, "value": 1_000_000.0},
+            {"what": "external event probe/a", "object": "/App/chat", "value": signals.MOST, "id": self.w.resolve("/App/chat").id}, {"what": "clock", "object": None, "value": 1_000_000.0},
             {"what": "time of day", "object": None, "value": situation.time_of_day(1_000_000.0)}, {"what": "remaining quota", "object": None, "value": 100}, *(
                 {"what": what, "object": path, "value": strength} for what, those in (("strongest signal received", there[:1]), ("signal received", there)) for path, strength in those)]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/3/1", "success"), (FIRST + "/3/2", "success")])

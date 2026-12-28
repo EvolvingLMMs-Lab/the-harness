@@ -574,7 +574,7 @@ class TimeOfDayTests(RewriteCase):
         self.at(0, 0)
         node = self.add(self.wakes(happens("c")))
         items = situation.item
-        with mock.patch.object(situation, "item", lambda what, value, object=None: items(what if what != self.WHAT else "remaining quota", value, object)):
+        with mock.patch.object(situation, "item", lambda what, value, object=None, id=None: items(what if what != self.WHAT else "remaining quota", value, object, id)):
             for hour in (2, 9, 14):
                 self.at(0, hour)
                 self.happened("c")

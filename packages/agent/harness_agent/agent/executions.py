@@ -343,7 +343,7 @@ class AgentExecutions:
                 return made.get(one["object"] or about, False)
             return one["what"] == situation.ARRIVED and one["object"] in created and made.get(one["object"], bool(wakes) and _is_file(world, one["object"]))
 
-        return [situation.item(situation.OWN, one["value"], one["object"]) if is_own(one) else one for one in came]
+        return [situation.item(situation.OWN, one["value"], one["object"], one.get("id")) if is_own(one) else one for one in came]
 
     @staticmethod
     def _goes_with(execution: UnfinishedExecution, arrived: set[str], there: set[str]) -> set[str]:
@@ -396,7 +396,8 @@ class AgentExecutions:
         - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
         - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world;
         - the Agent waits for one time of the clock after another at the interval there is now (`initial.CLOCK_INTERVAL`);
-        - the nodes that grew, do nothing, and cover whatever is in an object are taken out (`growth.too_wide`)."""
+        - the nodes that grew say of what was about no object that it is about none, and not whatever it is about (`growth.about_none`);
+        - the nodes that grew and cover whatever is in an object are taken out (`growth.too_wide`)."""
         if self._brought:
             return
         brought = execution.content().get(BROUGHT, 0)
@@ -408,8 +409,12 @@ class AgentExecutions:
             execution.call(AGENT, DETERMINE, {BROUGHT: 4, ACCESSORIES: self._worn(brought)})
         if brought < 6:  # one of version 5 waits so, at another interval
             execution.call(AGENT, DETERMINE, {BROUGHT: 6})
-        if brought < 7:
-            execution.call(AGENT, DETERMINE, {BROUGHT: 7, "taken": growth.too_wide(self._tree(execution), self._grown(execution))})
+        if brought < 8:  # one of version 7 has none that does nothing for whatever is in an object
+            tree, grown = self._tree(execution), self._grown(execution)
+            for node in tree.each():
+                if node.path in grown and node.rewritten is None and (condition := growth.about_none(node.condition)) is not None:
+                    execution.call(AGENT, DETERMINE, {"node": node.path, "condition": condition})
+            execution.call(AGENT, DETERMINE, {BROUGHT: 8} | growth.too_wide(self._tree(execution), grown))
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:

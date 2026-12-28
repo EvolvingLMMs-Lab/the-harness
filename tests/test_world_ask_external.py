@@ -1226,8 +1226,8 @@ class FileTests(ExternalCase):
             self.assertEqual(self.came_of(f"/{name}"), [situation.ARRIVED])
         first, second = self.ended[-2:]
         [grown] = first.grown
-        self.assertEqual(self.content(f"{grown}/1/1")["condition"][0]["item"], {"what": situation.ARRIVED, "in": "/"})  # it is new, though no execution created it
-        self.assertEqual(second.node, f"{grown}/2")
+        self.assertEqual(self.content(f"{grown}/1/1")["condition"][0]["item"], {"what": situation.ARRIVED, "object": "/c.txt", "id": self.w.resolve("/c.txt").id})
+        self.assertEqual(second.node, first.node)
 
 
 del WakeCase, ExternalCase

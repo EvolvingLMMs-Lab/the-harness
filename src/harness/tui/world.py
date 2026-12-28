@@ -22,7 +22,7 @@ def _measured(item) -> str:
     """What a condition measures: "cause", or {what, object | in, cause?}."""
     if not isinstance(item, dict):
         return str(item)
-    return " ".join([str(item["what"]), *[str(item[name]) for name in ("object", "in") if item.get(name)],
+    return " ".join([str(item["what"]), *[str(item[name]) for name in ("object", "in") if item.get(name)], *(["(no object)"] if item.get("no_object") else []),
                      *(["(cause)"] if item.get("cause") else [])])
 
 

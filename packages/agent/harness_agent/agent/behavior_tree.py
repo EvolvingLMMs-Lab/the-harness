@@ -42,7 +42,7 @@ _NODE = {
     "condition": 'a list of judgments that all have to hold, each {"item", "direction", "threshold"}: the item is "cause", whatever came, '
                  'or {"what", "object"} with what "signal received", "signal that arrived", "done in a wake that goes on", "external event <component>/<kind>", '
                  '"strongest signal received", "clock", "time of day" or "remaining quota" and the path of the object it is about, or {"what", "in"} with '
-                 'the path of the object that contains it, or {"any": [...]} for any of several of these; the direction is "not below" or "not '
+                 'the path of the object that contains it, or {"what", "no_object": true} for an external event that is about no object, or {"any": [...]} for any of several of these; beside "object" there can be the "id" of the object, by which it is no other one that is at that path later; the direction is "not below" or "not '
                  f'above"; the threshold is a number, from 0 to {signals.MOST:g} but for the remaining quota, from 0 to {situation.greatest(situation.QUOTA):g}, for the clock '
                  'and for the time of day, which is the hours since midnight, from 0 to 24',
     "action": 'of a leaf: {"kind": "call", "path", "program", "arguments"}, {"kind": "wake", "before": [{"path", "program", "arguments"}, '

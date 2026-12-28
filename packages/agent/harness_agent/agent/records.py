@@ -70,7 +70,7 @@ class Point:
     """A situation, which is that of one tick, with the leaves that were triggered in it and what each did. Of one that was recorded by an earlier version only the
     item came that was said to have caused the tick (`situation.read`)."""
 
-    items: tuple[tuple[str, str | None, float], ...]
+    items: tuple[tuple[str, str | None, float, str | None], ...]  # what, the path of the object, the value, and the id of the object if it is known
     by: dict[str, Did] = field(default_factory=dict)
 
     @property
@@ -89,7 +89,7 @@ class Point:
         return self.by[node].outcome if node in self.by else self.outcome
 
     def situation(self) -> dict[str, Any]:
-        return {"items": [situation.item(what, value, object) for what, object, value in self.items]}
+        return {"items": [situation.item(what, value, object, id) for what, object, value, id in self.items]}
 
 
 Name = tuple[Any, ...]  # of what a judgment asks for
@@ -116,7 +116,7 @@ class Records:
         point = self._points.get(found["tick"])
         if point is None:
             point = self._points[found["tick"]] = Point(tuple(
-                (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"]) for one in situation.read(found["situation"])["items"]
+                (sys.intern(one["what"]), one["object"] and sys.intern(one["object"]), one["value"], one.get("id")) for one in situation.read(found["situation"])["items"]
                 if one["what"] != CLOCK_EVENT))  # that was an item in an earlier version, and no condition holds by it any more
         if point.by:
             for rows, row in self._places(found["tick"], self._rows):
@@ -145,7 +145,7 @@ class Records:
     def _ticks(self, condition: list[dict[str, Any]], but: Outcome | None) -> Iterator[int]:
         least: list[list[tuple[float, int]]] | None = None
         for place, judgment in enumerate(condition):
-            passing = [part for item in _each(judgment["item"]) for outcome, rows in self._named(item).items()
+            passing = [part for item in _each(judgment["item"]) for name in _names(item) for outcome, rows in self._named(name).items()
                        if (but is None or outcome != but) and (part := _passing(rows, judgment))]
             if least is None or sum(map(len, passing)) < sum(map(len, least)):
                 least, others = passing, [*condition[:place], *condition[place + 1:]]
@@ -153,8 +153,7 @@ class Records:
             if not others or nodes.holds(others, self._points[tick].situation()):
                 yield tick
 
-    def _named(self, item: Any) -> Rows:
-        name = _name(item)
+    def _named(self, name: Name) -> Rows:
         if name not in self._rows:
             rows = {name: defaultdict(list)}
             for tick, point in self._points.items():
@@ -168,8 +167,8 @@ class Records:
     def _places(self, tick: int, among: dict[Name, Rows]) -> Iterator[tuple[Rows, tuple[float, int]]]:
         """Where a situation is entered, among some names."""
         point = self._points[tick]
-        for what, object, value in point.items:
-            for name in ((what, "object", object), (what, "object", None) if object is not None else None,
+        for what, object, value, id in point.items:
+            for name in ((what, "object", object), (what, "object", None) if object is not None else (what, "no_object"), (what, "object", object, id),
                          (what, "in", situation.container(object)) if object is not None else None,
                          (nodes.CAUSE,) if situation.arrives(what) else None):
                 if name in among:
@@ -181,11 +180,16 @@ def _each(item: Any) -> list[Any]:
     return item[nodes.ANY] if item != nodes.CAUSE and nodes.ANY in item else [item]
 
 
-def _name(item: Any) -> Name:
+def _names(item: Any) -> list[Name]:
+    """Under which names there is what an item of a judgment asks for, each situation under one of them."""
     if item == nodes.CAUSE:
-        return (nodes.CAUSE,)
+        return [(nodes.CAUSE,)]
+    if item.get("no_object"):
+        return [(item["what"], "no_object")]
+    if item.get("id") is not None:  # of an earlier record the id is not known (`situation.found`)
+        return [(item["what"], "object", item["object"], id) for id in (item["id"], None)]
     field = "in" if item.get("in") is not None else "object"
-    return item["what"], field, item.get(field)
+    return [(item["what"], field, item.get(field))]
 
 
 def _passing(rows: list[tuple[float, int]], judgment: dict[str, Any]) -> list[tuple[float, int]]:

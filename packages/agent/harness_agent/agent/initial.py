@@ -28,7 +28,7 @@ from harness_agent.app.consent import RENEWED
 from harness_agent.app.given import unused
 from harness_agent.app.installing import APP
 from harness_agent.app.participants import participant_of
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError, WorldObject
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, World, WorldError, WorldObject
 from harness_agent.world.backends import ANY, held_by
 from harness_agent.world.programs import shortened, sizes_for_bytes
 
@@ -45,7 +45,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 7
+VERSION = 8
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0
@@ -150,8 +150,20 @@ def _tick(me: Any, arguments: dict[str, Any]) -> int | None:
         created = [one["value"]["object"]["path"] for one in events if one["event"] == SIGNAL and one["value"].get("created")]
         during = sorted(map(int, me.content()[CONTEXTS]))
         me.change(context.of_tick(me.content(), number, event=event, since=number, at=at, received=received, created=created, during=during))
-    me.go_on([situation.of_event(one["event"], one["value"]) for one in events])
+    me.go_on([situation.of_event(one["event"], one["value"], one["id"] if "id" in one else _id_in_the_event(me, one["value"]) if one["event"] == EXTERNAL_EVENT else None) for one in events])
     return number
+
+
+def _id_in_the_event(me: Any, value: dict[str, Any]) -> str | None:
+    """The id of the object that an external event is about, also if that was removed by the event; None if it is about none, or there was none at that path."""
+    if (path := value["object"]) is None or (id := me.id(path)) is not None:
+        return None if path is None else id
+    for one in me.world.executions(before=me.execution()["number"], latest_first=True):
+        if (gone := next((change.object.id for change in one.changed if change.how == "removed" and change.path == path), None)) is not None:
+            return gone
+        if isinstance(one.cause, Event) and one.path == f"/{APP}":  # the first of that change
+            break
+    return None
 
 
 def _received_at(me: Any, location: str) -> dict[str, float]:
@@ -248,7 +260,7 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
     writes the `record` it had at the beginning; or it is written up to which version all was `brought`, and with that the
     node for what a wake in progress brought about comes first in the Selector at the path `under`, or the Agent gets the programs for what it wears and `permit`, and creates the `accessories`
-    it had before there were objects for them, or what is `taken` out of nodes is not in them any more (`behavior_tree`), or with none of these it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
+    it had before there were objects for them, or what is `taken` out of nodes is not in them any more (`behavior_tree`), with the conditions of those that are for `fewer` things by that, or with none of these it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return False
@@ -268,6 +280,8 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
             me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
             return True
         if "taken" in arguments:
+            for one in arguments["fewer"]:
+                me.call(one["node"], "determine", {"condition": one["condition"]})
             me.call(mine(me, behavior_tree.NAME), "grow", {"nodes": [], "taken": arguments["taken"]})
             return True
         _wait_for_the_clock(me)
