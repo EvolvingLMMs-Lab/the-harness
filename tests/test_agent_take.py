@@ -104,6 +104,25 @@ class Take(TestCase):
         self.assertIn("private key", preview["left_out"])
         self.assertTrue(result["install"].startswith("the-harness agent adopt "))
 
+    def test_the_line_that_adopts_a_share_is_one_command_whatever_the_place_is_called(self):
+        import shlex
+        from harness_agent.identity import take
+
+        identity, _ = self.identity()
+        place = self.root / "Test 1 $HOME; it's.tar.gz"
+        result = take.share(identity, str(place), confirm=lambda preview: True, log=lambda text: None)
+        if os.name != "nt":
+            self.assertEqual(shlex.split(result["install"]), ["the-harness", "agent", "adopt", result["sent"]])
+            with tarfile.open(result["sent"]) as tar:
+                readme = tar.extractfile("yu/README.md").read().decode("utf-8")
+            self.assertIn(f"```sh\n{result['install']}\n```", readme)
+            adopted = take.adopt(shlex.split(result["install"])[-1], log=lambda text: None)
+            self.assertEqual(adopted["name"], "小鱼")
+        self.assertEqual(shlex.split(take._one_word(result["sent"], windows=False)), [result["sent"]])
+        self.assertEqual(take._one_word("https://github.com/someone/yu"), "https://github.com/someone/yu")
+        self.assertEqual(take._one_word(r"C:\Users\a b\yu.tar.gz", windows=True), r'"C:\Users\a b\yu.tar.gz"')
+        self.assertEqual(take._one_word(r"C:\Users\ab\yu.tar.gz", windows=True), r"C:\Users\ab\yu.tar.gz")
+
     def test_nothing_goes_without_consent_and_a_credential_stops_it(self):
         from harness_agent.identity import take
 

@@ -48,9 +48,11 @@ import logging
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -174,6 +176,13 @@ def preview_of(name, files) -> dict:
     return {"texts": texts, "other_files": other, "left_out": LEFT_OUT}
 
 
+def _one_word(source, *, windows=None) -> str:
+    """`source` as a shell reads it as one argument, whatever is in it: a path may have spaces."""
+    if os.name == "nt" if windows is None else windows:
+        return subprocess.list2cmdline([str(source)])
+    return shlex.quote(str(source))
+
+
 def write_package(identity, folder, *, name, version, files, source) -> dict:
     """The package of `files` (collect()) in `folder`: package.toml, identity/<name>/ and a README."""
     from harness.sdk import load_package_manifest, toml_dumps
@@ -188,7 +197,7 @@ def write_package(identity, folder, *, name, version, files, source) -> dict:
     summary = f"An agent identity, {identity.name}"
     manifest = {"package": {"name": name, "version": version, "summary": summary}, "provides": {"identity": [name]}}
     (folder / "package.toml").write_text(toml_dumps(manifest), encoding="utf-8", newline="\n")
-    adopt = f"the-harness agent adopt {source}"
+    adopt = f"the-harness agent adopt {_one_word(source)}"
     readme = folder / "README.md"
     if not readme.is_file() or "<!-- written by harness agent share -->" in _text(readme):
         readme.write_text("\n".join([
