@@ -2547,7 +2547,16 @@ def _config(words) -> int:
                 rows.append({"setting": full, "value": values.get(section, {}).get(name_, spec.default),
                              "changed": changed, "scope": spec.scope, "kind": spec.kind})
         if args.section and not rows:
-            raise Problem(f"no settings section {args.section}", "the-harness config show lists them", code="no_setting")
+            if args.section not in SCHEMA:
+                raise Problem(f"no settings section {args.section}", "the-harness config show lists them",
+                              code="no_setting")
+            # The section is there: its settings were left out, and how to see them is said.
+            if args.identity and not any(spec.scope == "identity" for spec in SCHEMA[args.section].values()):
+                raise Problem(f"no setting of {args.section} is per identity",
+                              f"the-harness config show {args.section}", code="global_setting")
+            raise Problem(f"the settings of {args.section} are not shown without --all",
+                          f"the-harness config show {args.section} --all"
+                          + (f" --identity {args.identity}" if args.identity else ""), code="hidden_setting")
         if args.json:
             output(rows)
             return 0

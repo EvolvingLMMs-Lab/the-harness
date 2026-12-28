@@ -130,3 +130,19 @@ class ConfigTest(unittest.TestCase):
         status, text = self.config("set", self.KEY, "fake-first-value-1111")
         self.assertEqual((status, text.startswith(f"{self.KEY} is kept with the credentials (")), (0, True))
         self.assertNotIn("fake-", text)
+
+    def test_a_section_of_hidden_settings_says_how_to_show_them(self):
+        from harness.problems import Problem
+
+        with self.assertRaises(Problem) as hidden:
+            self.config("show", "access")
+        self.assertEqual(hidden.exception.code, "hidden_setting")
+        self.assertEqual(hidden.exception.fix, "the-harness config show access --all")
+        status, text = self.config("show", "access", "--all")
+        self.assertEqual(status, 0)
+        self.assertIn("access.capabilities", text)
+        # A name that is no section is still said to be none.
+        with self.assertRaises(Problem) as unknown:
+            self.config("show", "no-such-section")
+        self.assertEqual((unknown.exception.code, unknown.exception.reason),
+                         ("no_setting", "no settings section no-such-section"))
