@@ -164,6 +164,12 @@ class AgentCase(AppCase):
     def add(self, node, **where):
         return self.do("/Agent/behavior_tree", "add", **node, **where)
 
+    def add_exactly(self, node, **where):
+        """With the numbers that are given for its thresholds: a new one only begins near them."""
+        path = self.add(node, **where)
+        self.do("/Agent/behavior_tree", "change", node=path, condition=node["condition"])
+        return path
+
     def happen(self, kind, object=None):
         """Something happens to the probe. Gives the tick."""
         return self.tick_of(self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", kind, object=object)))
@@ -336,7 +342,7 @@ class ConditionTests(AgentCase):
         there = {path: self.w.received(browser, self.w.resolve(path)) for path in ("/App", "/App/terminal", self.FAR)}
         self.assertTrue(there["/App"] > there["/App/terminal"] > there[self.FAR] == 0)
         for n, threshold in (("high", there["/App"]), ("low", there["/App/terminal"]), ("lowest", -1)):
-            self.add(leaf("ok", n, happens("a") + judged("signal received", "/App/browser", threshold)))
+            self.add_exactly(leaf("ok", n, happens("a") + judged("signal received", "/App/browser", threshold)))
         for path, expected in ((self.FAR, None), ("/App/terminal", "low"), ("/App", "high")):
             with self.subTest(path):
                 self.go_to(path)
@@ -350,7 +356,7 @@ class ConditionTests(AgentCase):
                 judged("clock", threshold=2_000_000) + judged("remaining quota", threshold=99, direction="not above"),
                 judged("clock", threshold=1_999_999, direction="not above"),
                 judged("clock", threshold=2_000_000) + judged("remaining quota", threshold=100) + happens("a"))):
-            self.add(leaf("ok", n, condition))
+            self.add_exactly(leaf("ok", n, condition))
         self.happen("a")
         self.assertEqual(self.log(), [2])
 
@@ -396,7 +402,7 @@ class ConditionTests(AgentCase):
 
     def test_a_value_is_compared_with_the_number_that_was_given(self):
         for what, one in ((None, of_most(1)), ("remaining quota", 1), ("clock", 1)):
-            self.assertEqual([thresholds.holds(thresholds.initial(what, direction, 0.0, 5 * one), what, direction, value * one)
+            self.assertEqual([thresholds.holds(thresholds.set_to(what, direction, 5 * one), what, direction, value * one)
                               for direction in thresholds.DIRECTIONS for value in (4, 5, 6)], [False, True, True, True, True, False])
 
 
@@ -583,7 +589,8 @@ class AddTests(AgentCase):
                          (FIRST + "/3", ["4", "2", "3", "5", "1"], ["1", "3", "2"]))
         read = self.do("/Agent/behavior_tree", "read")
         self.assertEqual([one["node"].removeprefix(FIRST) for one in read], ["", "/4", "/2", "/3", "/5", "/5/1", "/5/3", "/5/2", "/5/2/1", "/1"])
-        self.assertEqual(read[1], {"node": FIRST + "/4"} | leaf("ok", 2))
+        [judgment] = read[1]["condition"]
+        self.assertEqual(read[1], {"node": FIRST + "/4"} | leaf("ok", 2, [CAUSED[0] | {"threshold": judgment["threshold"]}]))
         self.assertEqual(len(self.do("/Agent/behavior_tree", "read", node=inner)), 5)
 
     def test_what_is_no_node_is_refused(self):
@@ -633,7 +640,7 @@ class SourceTests(unittest.TestCase):
                     self.assertNotIn(node.attr, {"Timer", "sleep", "monotonic", "complete", "now", "utcnow", "today"}, file.name)
 
     def test_the_numbers_of_thresholds_are_in_one_file(self):
-        used = {"initial", "holds", "triggered", "after_wake", "passed", "inherited", "NOT_BELOW", "NOT_ABOVE", "DIRECTIONS"}
+        used = {"initial", "set_to", "holds", "triggered", "after_wake", "passed", "inherited", "NOT_BELOW", "NOT_ABOVE", "DIRECTIONS"}
         for file in self.FOLDER.glob("*.py"):
             if file.name == "thresholds.py":
                 continue

@@ -458,7 +458,7 @@ def determined(world: World, tree: Tree, unit: Unit, records: Records, own: Outc
                 return False
         return True
 
-    found = (_moved(unit, covered, is_own, drops_none) or _bounded(unit, covered, is_own, drops_none) or _by_what_came(world, unit, every, covered, tree.last)
+    found = (_moved(unit, covered, is_own, drops_none) or _bounded(world, unit, every, covered, is_own, drops_none) or _by_what_came(world, unit, every, covered, tree.last)
              or _apart(world, unit, every, covered, is_own, drops_none, tree.last))
     if isinstance(found, Parts) and unit.handles.rewritten is not None:  # what is no reason for the whole is none for a part
         return Parts([_as_rewritten(part, unit.handles.rewritten) for part in found.nodes])
@@ -482,23 +482,27 @@ def _as_rewritten(node: dict[str, Any], rewritten: dict[str, Any]) -> dict[str, 
 def _moved(unit: Unit, covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool]) -> Anew | None:
     """The unit with one threshold moved. Of several ways it is the one that leaves the fewest different outcomes, and of these the one
     that leaves out the fewest situations."""
-    return _best(unit, covered, is_own, drops_none, (
+    return _best(unit, covered, is_own, drops_none, lambda _node, judgment, number: _with_number(judgment, number), (
         (node, judgment, lambda new, node=node, place=place: [*node.condition[:place], new, *node.condition[place + 1:]])
         for node in unit.nodes for place, judgment in enumerate(node.condition)))
 
 
-def _bounded(unit: Unit, covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool]) -> Anew | None:
+def _bounded(world: World, unit: Unit, every: list[Point], covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool]) -> Anew | None:
     """The unit with one more judgment of an item that one of its nodes judges in one direction, in the other. Which way is chosen as for `_moved`."""
+    def beginning(node: Node, judgment: dict[str, Any], number: float) -> dict[str, Any]:
+        return _beginning(world, node.path, judgment, number, every, [one["value"] for point in every for one in nodes.asked(judgment["item"], point.situation())])
+
     other = {thresholds.NOT_BELOW: thresholds.NOT_ABOVE, thresholds.NOT_ABOVE: thresholds.NOT_BELOW}
-    return _best(unit, covered, is_own, drops_none, (
+    return _best(unit, covered, is_own, drops_none, beginning, (
         (node, {"item": one["item"], "direction": other[one["direction"]]}, lambda new, node=node: [*node.condition, new])
         for node in unit.nodes for one in node.condition
         if not any(also["item"] == one["item"] and also["direction"] == other[one["direction"]] for also in node.condition)))
 
 
 def _best(unit: Unit, covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool],
-          ways: Iterable[tuple[Node, dict[str, Any], Callable[[dict[str, Any]], list[dict[str, Any]]]]]) -> Anew | None:
-    """`ways` are the judgments that can get another threshold, each with its node and what gives the condition of that with the new one."""
+          at: Callable[[Node, dict[str, Any], float], dict[str, Any]], ways: Iterable[tuple[Node, dict[str, Any], Callable[[dict[str, Any]], list[dict[str, Any]]]]]) -> Anew | None:
+    """`ways` are the judgments that can get another threshold, each with its node and what gives the condition of that with the new one. They
+    are compared with the threshold in the middle, and `at` gives the judgment of a node that is chosen, for the number there. It judges all that is recorded alike."""
     best, least = None, None
     situations = [(point.situation(), outcome) for point, outcome in covered]
     for node, judgment, condition_with in ways:
@@ -507,15 +511,31 @@ def _best(unit: Unit, covered: Covered, is_own: Callable[[Point, Outcome], bool]
         found = [([one["value"] for one in nodes.asked(judgment["item"], now)], outcome) for now, outcome in situations]
         most = max if judgment["direction"] == thresholds.NOT_BELOW else min
         for below, above in _cuts((most(values), outcome) for values, outcome in found if values):
-            condition = condition_with(judgment | {"threshold": thresholds.initial(*nodes.kind_of(judgment), 0.0, _between(below, above))})
-            changed = unit.having(node.path, condition)
+            number = _between(below, above)
+            changed = unit.having(node.path, condition_with(_with_number(judgment, number)))
             kept = [one for one, (now, _) in zip(covered, situations) if changed.holds(now)]
             size = len({outcome for _, outcome in kept}), len(covered) - len(kept)
             if len(kept) == len(covered) or least is not None and size >= least or not any(is_own(*one) for one in kept):
                 continue
             if drops_none(changed):
-                best, least = Anew(node.path, condition), size
-    return best
+                best, least = (node, judgment, number, condition_with), size
+    if best is None:
+        return None
+    node, judgment, number, condition_with = best
+    return Anew(node.path, condition_with(at(node, judgment, number)))
+
+
+def _with_number(judgment: dict[str, Any], number: float) -> dict[str, Any]:
+    return judgment | {"threshold": thresholds.set_to(*nodes.kind_of(judgment), number, judgment.get("threshold"))}
+
+
+def _beginning(world: World, path: str, judgment: dict[str, Any], number: float, points: list[Point], values: list[float]) -> dict[str, Any]:
+    """A judgment that a node gets, or a part of it, with a threshold near a number. It judges each of the `values` that are recorded as the number would, also those of which the
+    outcome is not known: it is between the two next to the number. What is drawn for it is another one whenever there is another record."""
+    is_low = lambda value: value < number or value == number and judgment["direction"] == thresholds.NOT_ABOVE
+    below, above = max(filter(is_low, values)), min(value for value in values if not is_low(value))
+    draw = world.drawn(f"{path} {_name(judgment)} {max(point.last_record for point in points)}")
+    return judgment | {"threshold": thresholds.initial(*nodes.kind_of(judgment), draw, below=below, above=above)}
 
 
 def _by_what_came(world: World, unit: Unit, every: list[Point], covered: Covered, last: Node) -> Parts | None:
@@ -568,10 +588,10 @@ def _apart(world: World, unit: Unit, every: list[Point], covered: Covered, is_ow
     what, object = name
     parts = []
     for direction in (thresholds.NOT_ABOVE, thresholds.NOT_BELOW):
-        points = [point for point in every if (having[id(point)][name] <= number) == (direction == thresholds.NOT_ABOVE)]
-        side = [(point, outcome) for point, outcome in covered if (having[id(point)][name] <= number) == (direction == thresholds.NOT_ABOVE)]
-        more = {"item": nodes.CAUSE if what is None else {"what": what, "object": object}, "direction": direction,
-                "threshold": thresholds.initial(what, direction, 0.0, number)}
+        more = _beginning(world, unit.path, {"item": nodes.CAUSE if what is None else {"what": what, "object": object}, "direction": direction}, number,
+                          every, [values[name] for values in having.values()])
+        points = [point for point in every if nodes.holds_for(more, having[id(point)][name])]
+        side = [(point, outcome) for point, outcome in covered if nodes.holds_for(more, having[id(point)][name])]
         with_it = [*unit.node.condition, more]
         if any(is_own(*one) for one in side) and drops_none(unit.having(unit.path, with_it)):
             return Anew(unit.path, with_it)

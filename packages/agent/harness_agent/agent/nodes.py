@@ -171,7 +171,7 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Cal
     condition = given.get("condition", before)
     if not isinstance(condition, list) or kind == LEAF and not condition:
         raise ValueError("a condition is a list of judgments, and that of a leaf has one at least")
-    node = {"kind": kind, "condition": [_judgment(one, path, draw, before) for one in condition] if "condition" in given else before}
+    node = {"kind": kind, "condition": _condition(condition, path, draw, before) if "condition" in given else before}
     if kind == LEAF:
         return node | {"action": _action(given["action"], path, agent) if "action" in given or "action" not in was else was["action"]}
     if kind == PARALLEL and SUCCEEDS in (given | was):
@@ -184,18 +184,32 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Cal
     return node | {"children": [child(one, depth + 1) if child else checked(one, path, agent, draw, depth + 1) for one in children]}
 
 
-def _judgment(given: Any, path: Callable[[str], str | None], draw: Callable[[], float], before: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
-    """One that is given without a threshold keeps that which the same judgment had `before`, if there was one."""
+def _condition(given: list[Any], path: Callable[[str], str | None], draw: Callable[[], float], before: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The judgments of a condition. One that was there `before` has the number that is given for it now, or if there is none the threshold it had. Any other
+    begins, near the number that is given for it (`thresholds.initial`)."""
+    judged = [_judged(one, path) for one in given]
+    found = []
+    for one, (item, direction) in zip(given, judged):
+        number, what = one.get("threshold"), None if item == CAUSE else item["what"]
+        same = next((had for had in before if (had["item"], had["direction"]) == (item, direction)), None)
+        if same is None:
+            paired = any(also == item and other != direction for also, other in judged)
+            threshold = thresholds.initial(what, direction, draw(), number, paired=paired)
+        else:
+            threshold = same["threshold"] if number is None else thresholds.set_to(what, direction, number, same["threshold"])
+        found.append({"item": item, "direction": direction, "threshold": threshold})
+    return found
+
+
+def _judged(given: Any, path: Callable[[str], str | None]) -> tuple[Any, str]:
+    """The item and the direction of a judgment."""
     _only(given, {"item", "direction", "threshold"}, "a judgment")
     item, direction = given.get("item"), given.get("direction")
     if direction not in thresholds.DIRECTIONS:
         raise ValueError(f"a direction is {' or '.join(map(repr, thresholds.DIRECTIONS))}, not {direction!r}")
     if item != CAUSE:
         item = _item(item, path)
-    if given.get("threshold") is None and (same := next((one for one in before if (one["item"], one["direction"]) == (item, direction)), None)):
-        return same
-    threshold = thresholds.initial(None if item == CAUSE else item["what"], direction, draw(), given.get("threshold"))
-    return {"item": item, "direction": direction, "threshold": threshold}
+    return item, direction
 
 
 def _item(item: Any, path: Callable[[str], str | None]) -> dict[str, Any]:

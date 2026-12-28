@@ -129,7 +129,7 @@ class PassingTests(SignalCase):
         self.each_with_another_strength()
         near, far = (self.w.received(self.w.resolve(BROWSING), self.w.resolve(path)) for path in ("/App", "/"))
         self.assertLess(near, max(strength for _, strength in self.w.signals(self.w.resolve("/App"))))
-        node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSING, near), "action": NOTHING})
+        node = self.add_exactly({"kind": "leaf", "condition": judged(ARRIVED, BROWSING, near), "action": NOTHING})
         seen = [self.threshold(node)]
         self.assertGreater(seen[0], far)
 
@@ -356,7 +356,7 @@ class ShareTests(SignalCase):
         self.assertLess(low, high)
         threshold = (low + high) / 2
         self.assertLess(thresholds.triggered(threshold, ARRIVED, "not below"), low)
-        node = self.add({"kind": "leaf", "condition": judged(ARRIVED, threshold=threshold), "action": self.content(LAST)["action"]})
+        node = self.add_exactly({"kind": "leaf", "condition": judged(ARRIVED, threshold=threshold), "action": self.content(LAST)["action"]})
         self.stand_in.answer = lambda _given, _stopped: release.wait(20) and Reply()
         with mock.patch.object(self, "settled", lambda: None):
             given, _ = self.woken(self.arrive, weak, strong)

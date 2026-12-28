@@ -142,7 +142,9 @@ class ChangeTests(RewriteCase):
         left, right = self.parts(node)
         self.assertEqual((created, self.content(node)["kind"], self.content(node)["condition"], set(order) <= set(self.children())), ([left, right], "Selector", [], True))
         self.assertEqual([self.content(path) for path in self.others], others)
-        self.assertEqual(self.content(left)["condition"], [*happens("c"), *judged("remaining quota", threshold=30, direction=NOT_ABOVE)])  # also after the wake
+        condition = self.content(left)["condition"]  # also after the wake
+        self.assertEqual(without_threshold(condition), without_threshold([*happens("c"), *judged("remaining quota", direction=NOT_ABOVE)]))
+        self.assertAlmostEqual(condition[1]["threshold"], 30, delta=2)
         self.assertEqual((self.content(right)["action"], without_threshold(self.content(right)["condition"])), (before["action"], without_threshold(before["condition"])))
         inherited = self.threshold(right)
         self.assertNotEqual(inherited, threshold)
@@ -154,7 +156,7 @@ class ChangeTests(RewriteCase):
         self.assertEqual(self.happened("y"), [self.others[1]])
         self.assertEqual(self.parts(node), [left, right])
 
-    def test_a_threshold_that_is_given_is_that_number(self):
+    def test_another_number_for_a_judgment_that_the_node_had_is_that_number(self):
         node = self.one_among_others()
         self.asks(self.wrapped(node, condition=judged("external event probe/c", threshold=of_most(17))))
         self.assertEqual(self.threshold(self.parts(node)[1]), of_most(17))
@@ -233,13 +235,14 @@ class EvidenceTests(RewriteCase):
     def test_an_added_node_is_not_put_right_by_what_was_before(self):
         self.acted_at_40_and_not_at_60()
         [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, of_most(30)))))
-        self.assertEqual((self.threshold(node), len(self.content(node)["condition"])), (of_most(30), 1))
+        self.assertAlmostEqual(self.level(node), 30, delta=2)
+        self.assertEqual(len(self.content(node)["condition"]), 1)
         self.assertEqual(self.arrives(40), (node, False))
 
     def test_an_older_record_that_is_covered_only_later_counts(self):
         acting = self.acted_at_40_and_not_at_60()
         [node] = self.asks(add(nothing(judged("signal that arrived", WORKING, of_most(50)))))
-        self.assertEqual(self.threshold(node), of_most(50))
+        self.assertAlmostEqual(self.level(node), 50, delta=2)
         self.assertEqual(self.until_moved(node, 60)[-1], 50)
         self.assertEqual(self.arrives(40), (acting, True))
 
@@ -248,7 +251,7 @@ class EvidenceTests(RewriteCase):
         outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": of_most(10)}])]})
         [inner] = self.parts(outer)
         self.asks(change(outer, condition=judged("signal that arrived", WORKING)))
-        self.assertEqual(self.threshold(inner), of_most(10))
+        self.assertAlmostEqual(self.level(inner), 10, delta=2)
         self.assertEqual(self.arrives(40), (inner, False))
 
     def test_what_a_node_covers_is_what_the_walk_comes_to_it_for(self):
@@ -259,7 +262,8 @@ class EvidenceTests(RewriteCase):
         self.acts = {41: ACT}
         for strength in (41, 61):  # after it was added
             self.assertEqual(self.arrives(strength), (acting, True))
-        self.assertEqual((self.threshold(inner), len(self.content(inner)["condition"])), (of_most(10), 1))
+        self.assertAlmostEqual(self.level(inner), 10, delta=2)
+        self.assertEqual(len(self.content(inner)["condition"]), 1)
 
     def test_a_node_in_another_is_still_determined_anew(self):
         self.acts = {40: ACT}
