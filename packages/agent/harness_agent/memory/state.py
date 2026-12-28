@@ -110,6 +110,24 @@ class IdentityError(ValueError):
     elsewhere."""
 
 
+def reasoning_effort(value) -> str:
+    """agent.reasoning_effort as written: one of its choices, or a level that a model of the list has of its own (a
+    provider's ID, as model.reasoning_effort takes it). Which of them the model of an identity has, its host checks."""
+    from harness.sdk import model_list, settings_schema
+
+    levels = tuple(settings_schema["agent"]["reasoning_effort"].bounds or ())
+    if isinstance(value, str) and value not in levels:
+        try:
+            rows = model_list.models(data())
+        except (ValueError, OSError):
+            rows = []
+        if any(value in (row.get("efforts") or ()) for row in rows):
+            return value
+    if not isinstance(value, str) or value not in levels:
+        raise ValueError(f"{', '.join(level for level in levels if level)}, or a level its model has")
+    return value
+
+
 def is_identifier(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is not None
 

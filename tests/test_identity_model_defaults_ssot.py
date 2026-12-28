@@ -261,6 +261,33 @@ class HostAgentSettingsPruningAndValidationTests(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
+    def test_an_identity_takes_an_effort_that_only_its_model_has(self):
+        """A level beyond the standard ones (a provider's own ID) is saved for an identity whose model offers it, as the
+        global setting and a chat take it; it is read back; and one that no model has is refused as before."""
+        from harness import settings
+
+        rows = model_list.models(self.data_dir, {"action": "save", "provider": "acp:codex-acp", "model": "gpt-codex",
+                                                 "efforts": ["low", "high", "max", "ultra", "persistent"]})
+        codex = next(row for row in rows if row["model"] == "gpt-codex")
+        agent_host.settings(self.server, {"identity": "default", "key": "agent.model", "value": codex["id"]})
+        for level in ("ultra", "persistent", "max"):
+            self.assertEqual(settings.check("model", "reasoning_effort", level), level)   # the global one takes it
+            saved = agent_host.settings(self.server, {"identity": "default", "key": "agent.reasoning_effort", "value": level})
+            self.assertEqual((saved["own"]["agent.reasoning_effort"], saved["values"]["agent.reasoning_effort"]), (level, level))
+            self.assertEqual(Identity("default", root=self.data_dir / "agents", create=False).settings()["reasoning_effort"], level)
+        for level in ("sometimes", "xhigh"):   # no model has the first; this model has not the second
+            with self.assertRaises(Problem) as refused:
+                agent_host.settings(self.server, {"identity": "default", "key": "agent.reasoning_effort", "value": level})
+            self.assertEqual(refused.exception.code, "setting_value")
+        for value in ("sometimes", "bad level", 3, ["ultra"]):
+            with self.assertRaisesRegex(ValueError, "agent.reasoning_effort"):
+                settings.check("agent", "reasoning_effort", value)
+        # Another model without the level: the identity's own one is dropped, as for any level.
+        switched = agent_host.settings(self.server, {"identity": "default", "key": "agent.model", "value": self.claude["id"]})
+        self.assertNotIn("agent.reasoning_effort", switched["own"])
+        with self.assertRaises(Problem):
+            agent_host.settings(self.server, {"identity": "default", "key": "agent.reasoning_effort", "value": "ultra"})
+
     def test_host_settings_validates_and_prunes_on_model_switch(self):
         # Set valid effort & options on grok (effective global default)
         res = agent_host.settings(self.server, {"identity": "default", "key": "agent.reasoning_effort", "value": "xhigh"})

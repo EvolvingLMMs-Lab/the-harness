@@ -15,6 +15,7 @@ default = ""
 kind = "choice"
 choices = ["", "default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 scope = "identity"
+check = "harness_agent.memory.state:reasoning_effort"
 about = "per identity: default reasoning effort for this identity's model (empty: follow global default; default: the model's own default)"
 title = { en = "Reasoning effort", zh = "默认思考强度" }
 about_zh = "这个身份的默认思考强度（空：跟随全局默认；default：模型默认）。"
