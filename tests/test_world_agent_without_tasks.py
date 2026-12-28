@@ -32,7 +32,7 @@ class WithoutTasksTests(GrowthCase):
     COMPONENTS = (CHAT, BROWSER, TERMINAL, TASKS)
 
     def setUp(self):
-        # So strong that the node for the messages is still triggered by each of them at the last: it wakes the model for nothing each time, and so gets harder to trigger.
+        # Every signal is as strong as another at the same distance, so what is triggered does not depend on how strong each object happens to be.
         pinned = mock.patch.object(signals, "received", lambda whole, distance: of_most(max(0, 100 - 10 * distance)))
         pinned.start()
         self.addCleanup(pinned.stop)
@@ -68,15 +68,23 @@ class WithoutTasksTests(GrowthCase):
         self.settled()
         return [node for tick in self.ticks(before) for node in self.triggered(tick)]
 
-    def goes_there_by(self, habit, first=False):
-        """The Agent is a step away from the place, and so the signal of that arrives where it is: the node is triggered, and the Agent goes there and does the same. When it leaves for the
-        `first` time what it made there arrives as something new: that it made it did not wake the model."""
+    def habit(self):
+        """The one node that wakes the model for the signal of the place, or the part of it that does if it was split since."""
+        [writer] = [one["node"] for one in self.do("/Agent/behavior_tree", "read") if one["kind"] == "leaf" and one["action"]["kind"] == "call"
+                    and one["condition"][0]["item"] == {"what": "signal that arrived", "object": self.place}]
+        return writer.removesuffix("/" + "/".join(writer.split("/")[-2:]))
+
+    def goes_there(self):
+        """The Agent is a step away from the place, and so the signal of that arrives where it is: the node is triggered, and the Agent goes there and does the same. When it leaves,
+        what it made there the last time arrives as something new, which no node is for: the model does nothing for it, and that says nothing of what it makes the next time."""
+        habit = self.habit()
         before, acted, threshold = self.last(), self.acted(), self.threshold(habit)
         self.do("/Agent", "move", step="..")
         triggered = self.triggered_since(before)
-        self.assertEqual((triggered[0], LAST in triggered, self.location()), (habit, first, self.place))
+        self.assertEqual((triggered[0], LAST in triggered, self.location()), (habit, True, self.place))
         self.assertGreater(self.acted(), acted)
-        self.assertLess(self.threshold(habit), threshold)
+        if self.habit() == habit:  # else what is for the place was kept apart from the rest by this
+            self.assertLess(self.threshold(habit), threshold)
 
     def remove(self, *paths):
         with self.w._changing():
@@ -93,16 +101,15 @@ class WithoutTasksTests(GrowthCase):
             "tasks", "create", participant=ADA, content={"text": "Look at this.", "target": self.place})).entered)
         self.assertEqual(self.triggered_since(before)[0], LAST)
         self.assertEqual((self.location(), self.acted() > 0), (self.place, True))
-        [habit] = [node for node in self.children() if node not in there and self.is_group(node) and {"what": "signal that arrived", "object": self.place} in [
-            self.content(writer)["condition"][0]["item"] for writer in self.parts(f"{node}/1")]]
-        self.goes_there_by(habit, first=True)
+        self.assertIn(self.habit(), set(self.children()) - set(there))
+        self.goes_there()
         grown = self.children()
         self.remove(*(f"/App/tasks/{number}" for number in self.names("/App/tasks")))
         self.assertEqual(self.names("/App/tasks"), [])
         for _ in range(3):
-            self.goes_there_by(habit)
+            self.goes_there()
         self.remove("/App/tasks")  # nor on that there can be any
-        self.goes_there_by(habit)
+        self.goes_there()
         self.assertLessEqual(set(grown), set(self.children()))
 
     def test_the_agent_goes_on_to_use_the_browser_when_all_tasks_are_gone(self):

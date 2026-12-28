@@ -1217,7 +1217,8 @@ class FileTests(ExternalCase):
         self.assertNothingLeft()
 
     def test_a_file_that_is_there_when_no_wake_goes_on(self):
-        self.stand_in.answer = lambda _given, _stopped: Reply(text="seen")
+        # The model does something for each, so the node that grows wakes it again.
+        self.stand_in.answer = lambda given, _stopped: Reply([] if calls_in(given) else [call("/App/probe", "ok", n=1)])
         for name in ("c.txt", "d.txt"):
             (self.work / name).write_text(name, encoding="utf-8")
             self.w.begin()
