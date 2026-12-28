@@ -1764,6 +1764,13 @@ class FeedWatch:
                 row["items"] = (new_entries + existing_items)[:MAX_ITEMS_PER_FEED]
         elif resolved_stype == "html":
             _normalize_row_items(row)
+            # A page that is again as it was at an earlier time has an id that was seen, so it is not a new item.
+            # What is kept of the page is still what it shows now.
+            now_shown = next((item for item in parsed_items if item.get("id")), None)
+            kept = row.get("items") or []
+            if now_shown is not None and not (kept and isinstance(kept[0], dict) and kept[0].get("id") == now_shown["id"]):
+                self._evict_article_cache_for_feed(str(row.get("id") or ""))
+                row["items"] = [{**now_shown, "seen_at": now_ts}]
         row["seen_ids"] = seen[-MAX_SEEN_IDS:]
         row["last_checked"] = now_ts
         row["last_error"] = None

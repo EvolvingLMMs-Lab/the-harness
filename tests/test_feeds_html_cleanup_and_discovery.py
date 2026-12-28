@@ -693,6 +693,52 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(len(deltas), 1)
         self.assertIn("Optical Sizing Deep Dive", deltas[0]["summary"])
 
+    def test_12_a_page_that_is_again_as_it_was_is_what_is_kept_of_it(self):
+        from harness_agent.places.feeds import FeedWatch
+
+        def page(stock: str) -> bytes:
+            return (
+                "<html><head><title>Nursery</title></head><body><main>"
+                f"Mint plants: {stock}</main></body></html>"
+            ).encode("utf-8")
+
+        now = [1_750_040_000.0]
+        current = [page("In stock")]
+        watch = FeedWatch(
+            Path(self.tmp.name) / "watch_restock",
+            clock=lambda: now[0],
+            fetcher=lambda _u: (current[0], "text/html"),
+            article_fetcher=lambda _u: (current[0], "text/html"),
+        )
+        fid = watch.subscribe("https://nursery.example/mint", interval_seconds=60)["subscribed"]["id"]
+        first = watch.read_items(fid)[0]
+        self.assertEqual(first["summary"], "Mint plants: In stock")
+
+        now[0] += 120.0
+        current[0] = page("Sold out")
+        self.assertEqual(len(watch.poll(fid, force=True)), 1)
+        self.assertEqual(watch.read_items(fid)[0]["summary"], "Mint plants: Sold out")
+        self.assertIn("Sold out", watch.read_article(fid, watch.read_items(fid)[0]["id"])["content"])
+
+        # The page is as it was at first: its id was seen, so nothing is new, and what is kept is the page of now.
+        now[0] += 120.0
+        current[0] = page("In stock")
+        self.assertEqual(watch.poll(fid, force=True), [])
+        kept = watch.read_items(fid)
+        self.assertEqual([(item["id"], item["summary"]) for item in kept], [(first["id"], "Mint plants: In stock")])
+        self.assertEqual(kept[0]["seen_at"], now[0])
+        self.assertIn("In stock", watch.read_article(fid, first["id"])["content"])
+
+        # A poll of a page that did not change keeps the item as it is, with the time it came.
+        came = now[0]
+        now[0] += 120.0
+        self.assertEqual(watch.poll(fid, force=True), [])
+        self.assertEqual(watch.read_items(fid)[0]["seen_at"], came)
+
+        # It is kept so by another process too.
+        again = FeedWatch(Path(self.tmp.name) / "watch_restock", clock=lambda: now[0], fetcher=lambda _u: (current[0], "text/html"))
+        self.assertEqual(again.read_items(fid)[0]["summary"], "Mint plants: In stock")
+
 
 if __name__ == "__main__":
     import unittest
