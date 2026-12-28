@@ -6,6 +6,15 @@ it. A Sequence returns what the first returns that does not succeed; if all succ
 if one of them does, else it is running if one of them is, and else it succeeds. One that needs only one to succeed does if one does, else it is running if
 one of them is, and else it fails.
 
+The action of a leaf can go on after the tick that began it. The leaf is running then, and the Agent keeps which execution of a program that is (`GOING_ON`, `Awaited`). In a later tick the leaf is not
+triggered again when the walk comes to it: it returns that it is running, and once, in the first tick after the execution has ended, whether that succeeded or failed. After that it is
+as before. That is of the leaf: another one with the same call has an execution of its own. A Sequence goes on with the node in which there is such a leaf, and of those before it only looks at the condition of
+each: if one does not hold any more it fails. A leaf that is running and does not return that in a tick, since the walk did not come to it or its condition does not hold, is stopped: nobody waits for what its action
+comes to. The execution itself goes on, as it is of another object.
+
+CHOICES, REPLACEABLE: the nodes of a Sequence that succeeded are not walked again, and no condition inside of them is looked at. If the walk comes to a leaf that was stopped while its execution still goes on, it waits
+for that one again; if that ended meanwhile, the leaf begins anew. What is running in a Parallel that succeeded or failed is not stopped by that.
+
 What no other node handles comes to one that wakes the model. It is not a certain node, but known by how it is and how the walk comes to it
 (`nodes.way_to_the_rest`), and the Selector that contains it is the one in which nodes grow (`Tree`). A node handles something that came if it is, in a Selector on the way
 from the root to that node, before that way, and would not fail if nothing else had come (`handler`). What is beside the way in a Parallel handles nothing.
@@ -30,12 +39,15 @@ from typing import Any
 
 from harness_agent.agent import nodes
 from harness_agent.agent.situation import RECEIVED, arrives, came
-from harness_agent.world import Call, UnfinishedExecution, World, WorldError, WorldObject
-from harness_agent.world.programs import shortened
+from harness_agent.world import UnfinishedExecution, World, WorldObject
 
 SUCCESS = "success"
 FAILURE = "failure"
 RUNNING = "running"
+
+# In the content of the Agent: what is running, by the path of the node, `{"record": path, "action": action, "execution": number, "stopped": bool}`: the record of its trigger, its action then, and
+# the execution that this began. Of a Selector, a Sequence or a Parallel that was triggered there is only the record, with None as the action. It is no value of the blackboard, and no condition judges it.
+GOING_ON = "going_on"
 
 
 @dataclass(frozen=True)
@@ -139,6 +151,38 @@ class Reach:
         return Reach(written["condition"], tuple(map(node, written["before"])))
 
 
+@dataclass(frozen=True)
+class Awaited:
+    """What a node is known to be running with when a tick begins (`GOING_ON`). A leaf `returns` that without being triggered. It is `stopped` if nobody waited for it since."""
+
+    returns: str
+    leaf: bool
+    stopped: bool = False
+    failed: str | None = None  # why, if it returns that it failed
+
+
+Waited = Mapping[str, Awaited]  # by the paths of the nodes
+NOTHING_AWAITED: Waited = {}
+
+
+def awaited(world: World, going_on: Mapping[str, dict[str, Any]], tree: Tree) -> Waited:
+    """What the nodes are running with. What is left out is of no node any more: that is gone, or has another action, or it was stopped and has ended."""
+    there = {node.path: node.action for node in tree.each()} if going_on else {}
+    found = {}
+    for path, one in going_on.items():
+        if path not in there or there[path] != one["action"]:
+            continue
+        if one["action"] is None:
+            found[path] = Awaited(RUNNING, leaf=False)
+            continue
+        [begun] = world.executions(one["execution"] - 1, limit=1)
+        if begun.ended is None:
+            found[path] = Awaited(RUNNING, leaf=True, stopped=one["stopped"])
+        elif not one["stopped"]:
+            found[path] = Awaited(SUCCESS if begun.failed_later is None else FAILURE, leaf=True, failed=begun.failed_later)
+    return found
+
+
 def _succeeds(_node: Node, inside: Callable[[], str] | None) -> str:
     return SUCCESS if inside is None else inside()
 
@@ -157,12 +201,13 @@ def reaches(root: Node) -> Iterator[tuple[Node, Reach]]:
 @dataclass
 class Tick:
     """A tick and what it did. `triggered` has each leaf that was, in this order: `{"node": path, "result": what it returned}`, with the
-    `reason` why it failed and the number of the `wake` it began. `records` has the paths of the records of all that was triggered."""
+    `reason` why it failed, the number of the `wake` it began, and that of the `execution` it began if that goes on. `records` has the paths of the records of all that was triggered."""
 
     execution: UnfinishedExecution
     situation: dict[str, Any] | None = None
     triggered: list[dict[str, Any]] = field(default_factory=list)
     records: list[str] = field(default_factory=list)
+    concluded: list[str] = field(default_factory=list)  # the paths of the records that have the result now of what went on after an earlier tick
     returned: dict[str, str] = field(default_factory=dict)  # by each node that was walked, by its path
     rest: int | None = None  # the number of the tick for what came by the same change and is not handled yet
     result: str | None = None
@@ -225,8 +270,9 @@ def signals_asked_for(tree: Tree) -> list[str]:
     return list(dict.fromkeys(item["object"] for item in asked if item["what"] == RECEIVED))
 
 
-def walk(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callable[[], str] | None], str], returned: dict[str, str] | None = None) -> str:
-    """What a node returns. `trigger` is given each node whose condition holds, and gives what comes of it: of a leaf it does the action; for
+def walk(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callable[[], str] | None], str], returned: dict[str, str] | None = None,
+         waited: Waited = NOTHING_AWAITED) -> str:
+    """What a node returns. `trigger` is given each node whose condition holds, and gives what comes of it: of a leaf it does the action, or gives what it is `waited` for; for
     another it is also given what walks the nodes in it. One of these without a condition is not triggered, it is only gone through. What each node that
     is walked returns is put into `returned` by its path."""
     result = FAILURE
@@ -234,78 +280,85 @@ def walk(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callabl
         if node.kind == nodes.LEAF:
             result = trigger(node, None)
         else:
-            inside = functools.partial(_walk_inside, node, situation, trigger, returned)
+            inside = functools.partial(_walk_inside, node, situation, trigger, returned, waited)
             result = trigger(node, inside) if node.condition else inside()
     if returned is not None:
         returned[node.path] = result
     return result
 
 
-def _walk_inside(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callable[[], str] | None], str], returned: dict[str, str] | None) -> str:
+def _walk_inside(node: Node, situation: dict[str, Any], trigger: Callable[[Node, Callable[[], str] | None], str], returned: dict[str, str] | None, waited: Waited) -> str:
     if node.kind == nodes.PARALLEL:
-        results = [walk(child, situation, trigger, returned) for child in node.children]
+        results = [walk(child, situation, trigger, returned, waited) for child in node.children]
         decides, else_ = (SUCCESS, FAILURE) if node.succeeds == nodes.ONE else (FAILURE, SUCCESS)
         return next((result for result in (decides, RUNNING) if result in results), else_)
     goes_on = FAILURE if node.kind == nodes.SELECTOR else SUCCESS
-    for child in node.children:
-        if (result := walk(child, situation, trigger, returned)) != goes_on:
+    children = node.children
+    if node.kind == nodes.SEQUENCE and (place := _goes_on_at(node, waited)):
+        for child in children[:place]:  # these have succeeded
+            result = SUCCESS if nodes.holds(child.condition, situation) else FAILURE
+            if returned is not None:
+                returned[child.path] = result
+            if result == FAILURE:
+                return FAILURE
+        children = children[place:]
+    for child in children:
+        if (result := walk(child, situation, trigger, returned, waited)) != goes_on:
             return result
     return goes_on
+
+
+def _goes_on_at(sequence: Node, waited: Waited) -> int:
+    """With which of its nodes a Sequence goes on: the last in which there is a leaf that is waited for, else the first."""
+    if not waited:
+        return 0
+    return max((place for place, child in enumerate(sequence.children) if any((one := waited.get(node.path)) is not None and one.leaf and not one.stopped for node in child.each())), default=0)
 
 
 class _Begins(Exception):
     """A leaf is triggered."""
 
 
-def begins(node: Node, situation: dict[str, Any], in_progress: Callable[[Node], bool]) -> bool:
-    """Whether the walk of a node comes to a leaf that is triggered, so that something is done. `in_progress` says of a leaf that it is not, since what it did before goes on.
-    Nothing is done, and nothing changes."""
+def begins(node: Node, situation: dict[str, Any], in_progress: Callable[[Node], bool], waited: Waited, returned: dict[str, str] | None = None) -> bool:
+    """Whether the walk of a node comes to a leaf that is triggered, so that something is done. One that is `waited` for is not, and neither is one of which `in_progress` says that the wake it
+    began goes on. Nothing is done, and nothing changes. If there is none, `returned` has what each node returns, as for `walk`."""
     def trigger(node: Node, inside: Callable[[], str] | None) -> str:
         if inside is not None:
             return inside()
+        if node.path in waited:
+            return waited[node.path].returns
         if in_progress(node):
             return RUNNING
         raise _Begins
 
     try:
-        walk(node, situation, trigger)
+        walk(node, situation, trigger, returned, waited)
     except _Begins:
         return True
     return False
 
 
 def in_progress(world: World, agent: WorldObject, node: Node, nothing_came: bool) -> bool:
-    """Whether what a leaf did when it was triggered before goes on, so that it is running and is not triggered.
+    """Whether a leaf wakes the model and a wake that it began goes on, so that it is running and does not begin another. To wake is to have the model begin, so this action succeeds once
+    that has: the leaf is not one that is waited for (`GOING_ON`), and a Sequence does not go on with it.
 
-    CHOICE, REPLACEABLE: a leaf that wakes the model is only if nothing came. For what comes several wakes can go on at a time."""
-    if node.action["kind"] == nodes.WAKE_MODEL:
-        return nothing_came and any(one.object == agent and one.record.program == nodes.WAKE and one.value["node"] == node.path for one in world.unfinished())
-    return node.action["kind"] == nodes.CALL and not node.only_writes and call_goes_on(world, agent, node.action)
-
-
-def call_goes_on(world: World, agent: WorldObject, call: Mapping[str, Any]) -> bool:
-    """Whether an execution goes on that the same call of a node began."""
-    try:
-        called = world.resolve(call["path"], world.location(agent))
-    except WorldError:
-        return False
-    arguments = shortened(call["arguments"])
-    return any(one.object == called and (one.record.program, one.record.arguments) == (call["program"], arguments) and isinstance(one.record.cause, Call)
-               and (one.record.cause.object, one.record.cause.program) == (agent, nodes.TICK) for one in world.unfinished())
+    CHOICE, REPLACEABLE: it is running only if nothing came. For what comes several wakes can go on at a time."""
+    return node.action["kind"] == nodes.WAKE_MODEL and nothing_came and any(
+        one.object == agent and one.record.program == nodes.WAKE and one.value["node"] == node.path for one in world.unfinished())
 
 
-def handler(tree: Tree, situation: dict[str, Any]) -> str | None:
+def handler(tree: Tree, situation: dict[str, Any], waited: Waited = NOTHING_AWAITED) -> str | None:
     """Which leaf handles a situation, by its path, None if it comes to the node that handles the rest: the one with which the walk would end if all that
-    is done succeeded. Nothing is done, and nothing changes."""
+    is done succeeded. `waited` is for one tick what goes on then; without it, nothing does. Nothing is done, and nothing changes."""
     triggered = [""]  # for a node without a leaf, which there is none of
 
     def trigger(node: Node, inside: Callable[[], str] | None) -> str:
         if inside is not None:
             return inside()
         triggered.append(node.path)
-        return SUCCESS
+        return waited[node.path].returns if node.path in waited else SUCCESS
 
-    return next((triggered[-1] for node in tree.before() if walk(node, situation, trigger) != FAILURE), None)
+    return next((triggered[-1] for node in tree.before() if walk(node, situation, trigger, waited=waited) != FAILURE), None)
 
 
 def handled_in(tree: Tree, situation: dict[str, Any], returned: dict[str, str]) -> list[dict[str, Any]]:

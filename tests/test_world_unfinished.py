@@ -227,6 +227,25 @@ class EndTests(UnfinishedCase):
         self.assertEqual(self.disk(), still)
         self.assertTrue(all(record.ended is not None for record in self.records()))
 
+    def test_one_can_end_in_failure_and_what_it_did_holds(self):
+        execution = self.ring()
+        execution.call("/log", "add")
+        execution.end(failed="it broke off")
+        record = self.record(execution.number)
+        self.assertEqual((record.failure, record.failed_later, record.told()["failed_later"], record.result), (None, "it broke off", "it broke off", "at once"))
+        self.assertEqual((self.w.content(self.log)["n"], self.w.unfinished()), (1, []))
+
+        def take(called):
+            self.taken.append(called)
+            called.end("half", failed="not all of it")
+
+        caller = self.ring()
+        self.w._go_on = take
+        with self.assertRaisesRegex(Failed, "^not all of it$"):
+            caller.call_to_its_end("/worker", "go_on")
+        self.assertEqual(self.record(self.taken[-1].number).result, "half")
+        self.assertEqual(caller.call("/log", "add"), 2)  # whoever called goes on
+
     def test_one_that_did_not_end_goes_on_when_the_world_is_opened_again(self):
         given = {"given": "x" * 30_000, "bytes": b"\x00"}
         execution = self.ring(given["given"])

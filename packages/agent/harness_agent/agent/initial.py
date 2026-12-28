@@ -7,7 +7,7 @@ It creates them by `start`, which is executed when the world begins. The Agent o
 Its programs are for itself, whether a node calls them or the model does. At first no other object may call them, but for the App those by which what it wears comes and goes. Who may is for the
 Agent to say, by `permit`. `tick` is executed for the
 events the Agent waits for: an external event, a clock event at each interval, and a signal that arrives at its current location, but for those of the
-Agent itself and of what it contains. If it is a clock event and the walk would trigger no node, `tick` changes nothing and does not go on (`_has_something_to_do`); so what is there all the time,
+Agent itself and of what it contains. If it is a clock event, the walk would trigger no node, and nothing is new of what the nodes are running with, `tick` changes nothing and does not go on (`_has_something_to_do`); so what is there all the time,
 as a signal is, has a node that waits for it triggered at the next one. What comes by one change of the world has it executed once, and it calls itself for what of that is for another
 tick (`executions`). It only says that it goes on; the walk is done by whoever is handed the execution
 (`executions`). `measure`, `trigger`, `wake`, `conclude`, `determine` and `split` are steps of that."""
@@ -22,7 +22,7 @@ from harness_agent.agent import accessories, adjacent, behavior_tree, blackboard
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
-from harness_agent.agent.tick import Written, begins, in_progress, signals_asked_for, written_tree
+from harness_agent.agent.tick import GOING_ON, RUNNING, Waited, Written, awaited, begins, in_progress, signals_asked_for, written_tree
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.given import unused
@@ -105,19 +105,26 @@ def renewed(world: World, given: Callable[[], dict[str, Any]] = dict) -> bool:
 
 
 def _has_something_to_do(me: Any) -> bool:
-    """Whether a tick in which nothing came would trigger a node, or has to bring the Agent of an earlier version to this one. This only reads, by the same measures and the same walk as the tick.
+    """Whether a tick in which nothing came would trigger a node, or has to bring the Agent of an earlier version to this one, or changes what is kept of the nodes that are running (`GOING_ON`): an execution
+    that one waits for has ended, or a leaf is to be stopped, or to be waited for again. This only reads, by the same measures and the same walk as the tick.
     It is asked each second. The tree and the signals are read again only when the world has changed."""
     world = me.world
 
-    def read() -> tuple[WorldObject, bool, Written, list[dict[str, Any]]]:
+    def read() -> tuple[WorldObject, bool, Written, list[dict[str, Any]], Waited]:
         agent = world.resolve(me.path())
         written = written_tree(world, world.resolve(behavior_tree.NAME, agent))
-        return agent, me.content().get(BROUGHT, 0) >= VERSION, written, blackboard.signals(me, signals_asked_for(written.tree), {})
+        own = me.content()
+        going_on = own.get(GOING_ON, {})
+        waited = awaited(world, going_on, written.tree)
+        goes_on = len(waited) == len(going_on) and all(one.returns == RUNNING for one in waited.values())
+        return agent, own.get(BROUGHT, 0) >= VERSION and goes_on, written, blackboard.signals(me, signals_asked_for(written.tree), {}), waited
 
-    agent, is_as_now, written, signals = world.read_once("Agent", read)
-    if not is_as_now:
+    agent, is_as_kept, written, signals, waited = world.read_once("Agent", read)
+    if not is_as_kept:
         return True
-    return begins(written.at(world.time()).root, {"items": [*blackboard.always(me), *signals]}, lambda node: in_progress(world, agent, node, nothing_came=True))
+    returned: dict[str, str] = {}
+    return begins(written.at(world.time()).root, {"items": [*blackboard.always(me), *signals]}, lambda node: in_progress(world, agent, node, nothing_came=True), waited, returned) or any(
+        one.stopped == (returned.get(path) == RUNNING) for path, one in waited.items())
 
 
 def _tick(me: Any, arguments: dict[str, Any]) -> int | None:
@@ -353,7 +360,7 @@ _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, W
 
 def _content(app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
-    return {"startup": START, CONTEXTS: {}, ANSWERED: [], QUEUED: [], OWN_TOOLS: {}, TICKS: {}, BROUGHT: VERSION} | having(
+    return {"startup": START, CONTEXTS: {}, ANSWERED: [], QUEUED: [], OWN_TOOLS: {}, TICKS: {}, GOING_ON: {}, BROUGHT: VERSION} | having(
         **{name: (native(f"Agent.{name}"), _at_first(name, app)) for name in _PROGRAMS})
 
 

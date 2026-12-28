@@ -9,7 +9,7 @@ can catch it and go on, and what it did itself before and does after holds; if i
 one startup or event causes is one change of the world. An execution can take longer
 than that, with other programs executed meanwhile: a native program declares that its execution goes on
 (`NativeOwn.go_on`), and what it does from then on it does through an `UnfinishedExecution`, each step a change of its
-own. It is the same execution, with one record, until it is ended.
+own. It is the same execution, with one record, until it is ended. It can end in failure too: what it did until then holds (`Execution.failed_later`).
 """
 
 from __future__ import annotations
@@ -214,7 +214,9 @@ class Execution:
     with a `failure` it is the only one, and for any other cause `changed` is empty then.
 
     `failed_calls` are the calls the program made that were refused or failed, `{"path", "program", "reason", "number"}`, the number of the
-    record or None if there was no object to have one. If the execution has no failure, it went on after each of them."""
+    record or None if there was no object to have one. If the execution has no failure, it went on after each of them.
+
+    `failed_later` is said of one that went on after its program returned and did not do what it went on for. It is no `failure`: what it did until then took effect."""
 
     number: int
     cause: Cause
@@ -228,6 +230,7 @@ class Execution:
     ended: float | None = None  # and when it ended; None while it goes on
     failure: str | None = None  # why nothing the program did took effect; None if it did
     failed_calls: list[Any] = field(default_factory=list)
+    failed_later: str | None = None  # why it ended in failure after its program had returned
 
     @property
     def caller(self) -> WorldObject | None:
@@ -256,7 +259,8 @@ class Execution:
                 "time": self.time,
                 "ended": self.ended,
             } | ({} if self.failure is None else {"failure": self.failure})
-              | ({"failed_calls": _written(self.failed_calls)} if self.failed_calls else {}), allow_nan=False)
+              | ({"failed_calls": _written(self.failed_calls)} if self.failed_calls else {})
+              | ({} if self.failed_later is None else {"failed_later": self.failed_later}), allow_nan=False)
         except (ValueError, RecursionError) as err:
             raise Refused(f"the execution cannot be recorded: {err}") from None
 
@@ -268,7 +272,7 @@ class Execution:
             number, _cause_read(row["cause"], named),
             named(row["object"]), row["path"], row["program"], _read(row["arguments"]), _read(row["result"]),
             [Changed(how, named(obj), path) for how, obj, path in row["changed"]], row["time"], row["ended"],
-            row.get("failure"), _read(row.get("failed_calls", [])),
+            row.get("failure"), _read(row.get("failed_calls", [])), row.get("failed_later"),
         )
 
     def told(self) -> dict[str, Any]:
@@ -281,7 +285,7 @@ class Execution:
             why = {"kind": cause.kind if isinstance(cause, Event) else "startup"}
         return {"number": self.number, "cause": why, "object": self.object.id, "path": self.path,
                 "program": self.program, "arguments": self.arguments, "result": self.result, "time": self.time,
-                "ended": self.ended, "failure": self.failure, "failed_calls": self.failed_calls}
+                "ended": self.ended, "failure": self.failure, "failed_calls": self.failed_calls, "failed_later": self.failed_later}
 
 
 class Stopped(BaseException):
@@ -739,7 +743,8 @@ class Own:
         for those that follow, ask again with `after`, or with `before` if the latest are first, the number of the last.
         Each has the fields `number`, `cause`, `object`, `path`, `program`, `arguments`, `result`, `time` and `ended`, the
         time it ended, None while it goes on; of a long argument or result only the beginning is recorded. `failure` says why nothing the program did took
-        effect, None if it did, and `failed_calls` which calls it made that failed: `{"path", "program", "reason", "number"}`. What is
+        effect, None if it did, and `failed_calls` which calls it made that failed: `{"path", "program", "reason", "number"}`. `failed_later` says why one that
+        went on after it returned ended in failure, None if it did not; what it did until then took effect, and `failed` does not ask for that. What is
         part of the present change has no record yet."""
         asked: dict[str, Any] = {}
         if path is not None:
@@ -931,12 +936,13 @@ class UnfinishedExecution:
 
     def call_to_its_end(self, path: str, program: str, arguments: dict[str, Any] | None = None, *, stopped: Callable[[], Any] = lambda: False) -> Any:
         """The same as `call`, but if the execution of that program goes on after it returned (`NativeOwn.go_on`), this waits until it has ended, and gives the
-        result it ended with, whole. The world is not held meanwhile. If `stopped` says so before that, it raises."""
+        result it ended with, whole. The world is not held meanwhile. If it ended in failure this raises with the reason. If `stopped` says so before that, it raises."""
         return self._world._call_to_its_end(self.number, path, program, {} if arguments is None else arguments, stopped)
 
-    def end(self, result: Any = NOT_GIVEN) -> None:
-        """The execution ends. A result takes the place, in the record, of what the program returned."""
-        self._world._end(self.number, result)
+    def end(self, result: Any = NOT_GIVEN, *, failed: str | None = None) -> None:
+        """The execution ends. A result takes the place, in the record, of what the program returned. With `failed`, the reason, it ends in failure: it did not do what it
+        went on for. What it did until then holds."""
+        self._world._end(self.number, result, failed)
 
     change, create, create_at_top_level, remove = map(_step, ("change", "create", "create_at_top_level", "remove"))
     move, wait, cancel_wait, call, send = map(_step, ("move", "wait", "cancel_wait", "call", "send"))

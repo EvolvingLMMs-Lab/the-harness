@@ -154,6 +154,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_world_sandbox",
     "test_world_signals",
     "test_world_agent_tick",
+    "test_world_agent_going_on",
     "test_world_agent_wake",
     "test_world_agent_growth",
     "test_world_agent_thresholds",

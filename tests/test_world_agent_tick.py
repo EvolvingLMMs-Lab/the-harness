@@ -273,7 +273,7 @@ class WalkTests(AgentCase):
         self.happen("a")
         self.assertEqual(self.happen("a").result["result"], "running")
         self.assertEqual(self.log(), [1])
-        self.happen("b")  # which that node does not handle
+        self.happen("b")  # which that node does not handle: it is stopped, and begins anew after that has ended
         self.settled()
         self.assertEqual(len(self.stand_in.asked), 1)
         self.others[0].end()

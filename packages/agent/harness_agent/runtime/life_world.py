@@ -298,7 +298,7 @@ class _LifeWorldMixin:
                 self._executions.resume(self.world)
                 for one in self.world.unfinished():
                     if one.handed_over and one.record.program == READ_AS_TEXT:  # whoever waited for it does not any more
-                        one.end(None)
+                        one.end(None, failed="the world was closed before it was read to its end")
             else:  # who is here now, which can be others than when its storage was created
                 create_conversations(self.world, others_here(self.identity))
             self.world.begin()

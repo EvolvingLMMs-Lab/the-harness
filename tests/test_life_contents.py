@@ -129,7 +129,9 @@ class ReadAsTextTests(ContentCase):
             self.ada.world.begin()  # hands it over
         self.assertEqual([one.handed_over for one in self.ada.world.unfinished()], [True])
         self.service.close_life("ada")
-        self.assertEqual(self.service.life("ada").world.unfinished(), [])
+        world = self.service.life("ada").world
+        [*_, read] = world.executions(program=READ_AS_TEXT)
+        self.assertEqual((world.unfinished(), read.failed_later), ([], "the world was closed before it was read to its end"))
 
 
 class EarlierTests(ContentCase):
