@@ -990,7 +990,9 @@ class Chat(Commands):
             lines = [f"{name} goes on in the background.", "  the-harness             come back to it",
                      "  the-harness host stop   stop it (and what runs in it)"]
         elif conversation is not None and self.status not in (*ENDED, LOST, None) and self.host is not None:
-            lines = ["The conversation goes on in the background.", "  the-harness -c          come back to it",
+            # With an identity -c is its main conversation: the session is named by its id.
+            back = f"the-harness -r {self.session}" if getattr(self, "identity", None) and self.session else "the-harness -c"
+            lines = ["The conversation goes on in the background.", f"  {back:<21}   come back to it",
                      "  the-harness host stop   stop the session host (and what runs in it)"]
         else:
             return

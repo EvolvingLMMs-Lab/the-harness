@@ -44,6 +44,38 @@ class ConversationTest(unittest.TestCase):
         for name in ("c-1", "Echo · Lin", "lin"):
             self.assertEqual(_the_chat(_Host(), "default", SimpleNamespace(continue_last=False, session=name), ask=False), "c-1")
 
+    def test_resume_opens_a_session_of_the_session_host_by_its_id_when_no_chat_has_it(self):
+        from harness import cli, tui
+        from harness.host import Host
+        from harness.problems import Problem
+
+        host = _Host()
+        host.sessions = lambda all=False, limit=50: [SimpleNamespace(row={"id": "15fddf", "title": "a task"})]
+        opened = []
+
+        def open_with(session):
+            start = SimpleNamespace(named=False, model_entry=None)
+            args = SimpleNamespace(continue_last=False, session=session)
+            with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True), \
+                    patch.object(cli, "_as_identity", return_value=True), patch.object(cli, "_starter", return_value=start), \
+                    patch.object(cli, "_ready_model", return_value=None), \
+                    patch.object(cli, "_identity", return_value={"id": "default", "name": "default"}), \
+                    patch.object(Host, "connect", return_value=host), \
+                    patch.object(cli, "_continued", side_effect=lambda given: (host, f"session {given.session}", 3)), \
+                    patch.object(tui, "chat", side_effect=lambda *given, **options: opened.append((given, options))):
+                self.assertEqual(cli._default(args), 0)
+            return start
+
+        start = open_with("15fddf")
+        self.assertEqual(opened[-1], (("session 15fddf",), {"host": host, "start": start}))
+        self.assertTrue(start.named)        # a session's chat, not the identity's
+        self.assertIsNone(start.chat)
+        start = open_with("c-1")            # a chat of the identity is still the chat
+        self.assertEqual((opened[-1][0], start.chat, start.named), ((), "c-1", False))
+        with self.assertRaises(Problem) as refused:
+            open_with("nothing")
+        self.assertEqual(refused.exception.code, "no_chat")
+
 
 class CommandTest(unittest.TestCase):
     def said(self, *words):

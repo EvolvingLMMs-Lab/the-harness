@@ -84,6 +84,18 @@ class ConnectorsAndStatusTests(unittest.TestCase):
         self.assertIn("not signed in", joined)
         self.assertIn("the-harness --identity ID", joined)
 
+    def test_leaving_a_session_names_it_when_continue_would_open_the_identitys_conversation(self):
+        said = []
+        chat = _bare_chat(conversation=SimpleNamespace(session="15fddf"), host=object())
+        chat.console = SimpleNamespace(print=lambda line: said.append(line.plain))
+        chat._farewell()
+        self.assertEqual(said[1:], ["  the-harness -r 15fddf   come back to it",
+                                    "  the-harness host stop   stop the session host (and what runs in it)"])
+        del said[:]
+        chat.identity = None       # no agent identity: -c is the last session
+        chat._farewell()
+        self.assertEqual(said[1], "  the-harness -c          come back to it")
+
     def test_the_status_of_an_identitys_conversation_has_no_approval_level(self):
         chat = _bare_chat(conversation=life.AgentChat(_StubHost(), {"id": "default", "name": "Default"}), host=None)
         chat._host = lambda start=False: None

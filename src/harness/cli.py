@@ -1549,8 +1549,17 @@ def _default(args):
     start.identity = _identity(args)
     if start.identity and resuming and continued is None:
         from .host import Host
+        from .problems import Problem
 
-        start.chat = _the_chat(Host.connect(log=_note), start.identity["id"], args, ask=True)
+        host = Host.connect(log=_note)
+        try:
+            start.chat = _the_chat(host, start.identity["id"], args, ask=True)
+        except Problem as problem:
+            # -r ID names a session too (a task that goes on in the session host), as /resume does.
+            wanted = (args.session or "").strip()
+            if problem.code != "no_chat" or not any(session.row.get("id") == wanted for session in host.sessions(all=True, limit=100)):
+                raise
+            continued, start.named = _continued(args), True  # a session's chat, as --workspace opens one
     try:
         if continued is not None:
             tui.chat(continued[1], host=continued[0], start=start)
