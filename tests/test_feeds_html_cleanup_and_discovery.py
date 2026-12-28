@@ -739,6 +739,31 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         again = FeedWatch(Path(self.tmp.name) / "watch_restock", clock=lambda: now[0], fetcher=lambda _u: (current[0], "text/html"))
         self.assertEqual(again.read_items(fid)[0]["summary"], "Mint plants: In stock")
 
+    def test_13_the_link_of_an_atom_entry_is_its_alternate(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        def link_of(links: str) -> str:
+            raw = (
+                "<feed xmlns='http://www.w3.org/2005/Atom'><title>Garden</title>"
+                f"<entry><id>urn:post:1</id><title>Mint</title>{links}</entry></feed>"
+            ).encode("utf-8")
+            _, items, source_type = parse_feed_payload_with_type(raw, "https://garden.example/feed.atom")
+            self.assertEqual(source_type, "atom")
+            return items[0]["link"]
+
+        page, itself, audio = "https://garden.example/mint.html", "https://garden.example/entry-1.atom", "https://garden.example/mint.mp3"
+        alternate = f"<link rel='alternate' type='text/html' href='{page}'/>"
+        self_link = f"<link rel='self' type='application/atom+xml' href='{itself}'/>"
+        enclosure = f"<link rel='enclosure' type='audio/mpeg' href='{audio}'/>"
+        self.assertEqual(link_of(alternate + self_link), page)
+        self.assertEqual(link_of(self_link + alternate + enclosure), page)
+        self.assertEqual(link_of(self_link + f"<link href='{page}'/>" + enclosure), page)  # no rel is alternate
+        self.assertEqual(link_of(f"<link rel='ALTERNATE' href='{page}'/>" + self_link), page)
+        self.assertEqual(link_of(alternate + "<link rel='alternate' hreflang='de' href='https://garden.example/minze.html'/>"), page)
+        # An entry without an alternate has the link it gives, and one without any has the feed.
+        self.assertEqual(link_of(self_link), itself)
+        self.assertEqual(link_of(""), "https://garden.example/feed.atom")
+
 
 if __name__ == "__main__":
     import unittest

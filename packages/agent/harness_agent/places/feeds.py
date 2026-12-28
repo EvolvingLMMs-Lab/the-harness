@@ -605,14 +605,19 @@ def parse_feed_payload_with_type(
                         feed_title = _strip_html(child.text or "", 120)
                     elif ctag == "entry":
                         et, el, es, ep, eid = "", url, "", "", ""
+                        has_alternate = False
                         for sub in child:
                             stag = _local_tag(sub.tag)
                             if stag == "title" and not et:
                                 et = _strip_html(sub.text or "", 200)
                             elif stag == "link":
                                 href = sub.attrib.get("href") or (sub.text or "").strip()
-                                if href:
+                                # The entry's page is its `alternate` link, which a link without `rel` is too
+                                # (RFC 4287, 4.2.7.2); `self`, `enclosure` and the others only stand in for it.
+                                rel = (sub.attrib.get("rel") or "alternate").strip().lower()
+                                if href and not has_alternate:
                                     el = href
+                                    has_alternate = rel == "alternate"
                             elif stag in ("summary", "content") and not es:
                                 es = _strip_html(sub.text or "", 400)
                             elif stag in ("updated", "published") and not ep:
