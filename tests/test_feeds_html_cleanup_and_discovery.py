@@ -764,6 +764,42 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(link_of(self_link), itself)
         self.assertEqual(link_of(""), "https://garden.example/feed.atom")
 
+    def test_14_a_feed_is_read_in_the_encoding_it_names(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        def rss(declaration: str) -> str:
+            return (
+                f"{declaration}<rss version='2.0'><channel><title>Café</title>"
+                "<item><guid>1</guid><title>Jalapeño</title><link>https://cafe.example/1</link>"
+                "<description>Crème brûlée</description></item></channel></rss>"
+            )
+
+        def read(raw: bytes, content_type: str = "application/xml") -> tuple[str, str, str]:
+            title, items, source_type = parse_feed_payload_with_type(raw, "https://cafe.example/feed", content_type=content_type)
+            self.assertEqual(source_type, "rss")
+            return (title, items[0]["title"], items[0]["summary"])
+
+        right = ("Café", "Jalapeño", "Crème brûlée")
+        latin = rss("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>").encode("latin-1")
+        self.assertEqual(read(latin), right)  # the XML declaration
+        self.assertEqual(read(rss("<?xml version='1.0'?>").encode("latin-1"), "text/xml; charset=ISO-8859-1"), right)  # the Content-Type
+        self.assertEqual(read(latin, "application/rss+xml; charset=utf-8"), right)  # a charset the bytes are not in
+        chinese = rss("<?xml version='1.0' encoding='gb2312'?>")
+        for of, to in (("Café", "咖啡"), ("Jalapeño", "辣椒"), ("Crème brûlée", "焦糖布丁")):
+            chinese = chinese.replace(of, to)
+        self.assertEqual(read(chinese.encode("gb2312")), ("咖啡", "辣椒", "焦糖布丁"))  # one that the XML parser does not know
+        self.assertEqual(read(rss("<?xml version='1.0' encoding='utf-16'?>").encode("utf-16")), right)  # a byte order mark
+        self.assertEqual(read(b"\xef\xbb\xbf" + rss("<?xml version='1.0' encoding='utf-8'?>").encode("utf-8")), right)
+        # UTF-8 as before, with or without a declaration, and what names no encoding it is in is still read.
+        self.assertEqual(read(rss("<?xml version='1.0' encoding='UTF-8'?>").encode("utf-8")), right)
+        self.assertEqual(read(rss("").encode("utf-8")), right)
+        self.assertEqual(read(rss("<?xml version='1.0' encoding='no-such-encoding'?>").encode("utf-8")), right)
+        self.assertEqual(read(rss("<?xml version='1.0' encoding='utf-8'?>").encode("latin-1"))[0], "Caf\ufffd")
+
+        page = "<html><head><title>Café</title></head><body><main>Crème brûlée</main></body></html>".encode("latin-1")
+        title, items, source_type = parse_feed_payload_with_type(page, "https://cafe.example/", content_type="text/html; charset=iso-8859-1")
+        self.assertEqual((title, items[0]["summary"], source_type), ("Café", "Crème brûlée", "html"))
+
 
 if __name__ == "__main__":
     import unittest

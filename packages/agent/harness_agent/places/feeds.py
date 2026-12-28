@@ -516,6 +516,30 @@ def _row_items(row: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+_XML_DECLARED_ENCODING_RE = re.compile(rb"""^\s*<\?xml[^>]*?\sencoding\s*=\s*["']([A-Za-z0-9._-]+)["']""")
+
+
+def _decode_payload(raw_bytes: bytes, content_type: str = "") -> str:
+    """The text of a fetched feed or page, in the encoding it names: its byte order mark, the charset of its Content-Type,
+    or its XML declaration, the first of these in which the bytes are valid; else UTF-8, with replacement characters."""
+    named: list[str] = []
+    if raw_bytes.startswith(codecs.BOM_UTF8):
+        named.append("utf-8-sig")
+    elif raw_bytes.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        named.append("utf-16")
+    if "charset" in str(content_type or "").lower():
+        named.append(_parse_content_type(content_type)[1])
+    declared = _XML_DECLARED_ENCODING_RE.match(raw_bytes[:400])
+    if declared:
+        named.append(declared.group(1).decode("ascii"))
+    for encoding in named:
+        try:
+            return raw_bytes.decode(encoding)
+        except (LookupError, UnicodeError):
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
 def parse_feed_payload_with_type(
     raw_bytes: bytes,
     url: str,
@@ -526,7 +550,7 @@ def parse_feed_payload_with_type(
     `(detected_title, items, source_type)` where `source_type` is one of
     `'rss' | 'atom' | 'json' | 'html'` and each item has
     `{id, title, link, summary, published}`."""
-    text = raw_bytes.decode("utf-8", errors="replace").strip()
+    text = _decode_payload(raw_bytes, content_type).strip()
     if not text:
         return ("", [], "html")
 
