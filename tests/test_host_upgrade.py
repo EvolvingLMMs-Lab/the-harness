@@ -58,6 +58,35 @@ class UpgradeTests(unittest.TestCase):
         host.stop.assert_not_called()
 
 
+class OtherHomeTests(unittest.TestCase):
+    """A host that was started with another HARNESS_HOME has the identities and packages of that one."""
+
+    def other(self, running):
+        return mock.Mock(state={**identity(), 'home': str(Path(identity()['home']) / 'other'), 'running': running})
+
+    def test_the_host_says_which_home_it_was_started_with(self):
+        from harness.paths import home
+
+        self.assertEqual(identity()['home'], str(home()))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {'HARNESS_HOME': folder}):
+            self.assertEqual(identity()['home'], str(Path(folder).resolve()))
+
+    def test_an_idle_host_of_another_home_is_replaced(self):
+        host, log = self.other(False), mock.Mock()
+        with mock.patch('harness.host.wait_until', return_value=True):
+            self.assertIsNone(_same_code(host, log))
+        host.stop.assert_called_once_with()
+        self.assertIn(host.state['home'], log.call_args.args[0])
+
+    def test_a_busy_host_of_another_home_takes_no_new_work(self):
+        host = self.other(True)
+        with self.assertRaisesRegex(RuntimeError, 'another HARNESS_HOME.*nothing new was started') as raised:
+            _same_code(host, mock.Mock())
+        self.assertIn(host.state['home'], str(raised.exception))
+        host.stop.assert_not_called()
+        host.post.assert_not_called()
+
+
 class AppOwnerTests(unittest.TestCase):
     app = os.path.realpath("/Applications/The Harness.app/Contents/MacOS/the-harness")
     terminal = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"

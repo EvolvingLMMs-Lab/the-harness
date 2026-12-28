@@ -37,7 +37,7 @@ from urllib.parse import quote
 from ..core.procs import file_lock, responsible_process_path, start_detached
 from ..core.wait import wait_until
 from ..interpreter import python_launch
-from ..paths import PACKAGE, data, python_path
+from ..paths import PACKAGE, data, home, python_path
 from .. import channel
 from ..problems import Problem, from_log, read_tail
 from .client import RemoteConversation, RemoteError, _call, _fetch, _get
@@ -116,11 +116,12 @@ def idle_seconds() -> float:
 
 
 def identity() -> dict:
-    """What tells this harness's code from another's: a host started by other code (another
-    version, another checkout) is replaced when nothing runs in it."""
+    """What tells this harness's code from another's, and what it installed from another's: a host
+    started by other code (another version, another checkout) or with another $HARNESS_HOME, whose
+    identities and packages are others, is replaced when nothing runs in it."""
     from .. import __version__
 
-    return {"version": __version__, "source": str(PACKAGE)}
+    return {"version": __version__, "source": str(PACKAGE), "home": str(home())}
 
 
 def installed_packages(directory: Path | None = None) -> list[str]:
@@ -401,12 +402,16 @@ def _same_code(host: Host, log, *, app_owner: str | None = None) -> Host | None:
                 log(f"harness: replacing the idle session host whose macOS permissions belong to {owner}")
                 return _replace(host, reuse_if_busy=True)
         return _same_packages(host, log)
+    if info.get("home") and all(info.get(key) == value for key, value in mine.items() if key != "home"):
+        runs, of = f"was started with another HARNESS_HOME ({info['home']})", f"of another HARNESS_HOME ({info['home']})"
+    else:
+        runs = f"runs different code ({info.get('version')} from {info.get('source')})"
+        of = f"of other code ({info.get('version')} from {info.get('source')})"
     if info.get("running"):
-        raise Problem(f"the session host runs different code ({info.get('version')} from {info.get('source')}) "
-                      "and still has open sessions, so nothing new was started",
+        raise Problem(f"the session host {runs} and still has open sessions, so nothing new was started",
                       "end its sessions (the-harness sessions ls, then the-harness sessions stop SESSION) and try again: "
                       "an idle host is replaced by itself", code="host_other_code")
-    log(f"harness: replacing the session host of other code ({info.get('version')} from {info.get('source')})")
+    log(f"harness: replacing the session host {of}")
     return _replace(host)
 
 
