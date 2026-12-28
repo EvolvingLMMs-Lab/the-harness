@@ -142,6 +142,18 @@ class FrontendTests(Base):
         self.assertEqual((status, out), (0, "✓ moved 1 to 2027-03-14T03:45:10\n"))
         self.assertEqual(run(calendar_main, "move", "1", "--at", "2027-03-15T02:30")[1], "✓ moved 1 to 2027-03-15T02:30\n")
 
+    def test_a_move_without_a_time_is_no_move(self):
+        from harness_agent.frontends import calendar_main
+
+        life = self.life()
+        at = time.strftime("%Y-%m-%dT%H:%M", time.localtime(time.time() + 3600))
+        run(calendar_main, "add", "tea", "--at", at)
+        before = life.calendar.rows()[0]["at"]
+        status, out, err = run(calendar_main, "move", "1", "--at", "")
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("a time is", err)
+        self.assertEqual(life.calendar.rows()[0]["at"], before)
+
     def test_the_showcase_and_the_tasks_in_the_command_line(self):
         from harness_agent.frontends import showcase_main, tasks_main
 

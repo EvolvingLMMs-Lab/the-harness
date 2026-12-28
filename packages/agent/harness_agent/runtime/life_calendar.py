@@ -177,6 +177,8 @@ class LifeCalendar:
             return self.find(self._entered(event(CREATE, content=self._given(body, None))))
         if action == "restore":
             return self._restore(body.get("id"), event)
+        if action == "move" and not str(body.get("at") or "").strip():
+            raise Problem(A_TIME, f"not {body.get('at')!r}", code="calendar_time")  # a move is to a time
         before = self.find(body["id"])
         if action == "remove":
             self._entered(event(REMOVE, object=before["id"]))

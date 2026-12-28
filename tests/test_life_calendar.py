@@ -134,6 +134,16 @@ class RouteTests(ExchangeCase):
             self.assertEqual((refused.exception.code, refused.exception.fix), ("calendar_time", f"not {named!r}"))
         self.assertEqual(self.names(self.ada, CALENDAR), ["1"])
 
+    def test_a_move_is_to_a_time(self):
+        soon = time.time() + 9000
+        path = self.ask(action="add", title="tea", at=soon)["result"]["id"]
+        before = self.content(self.ada, path)
+        for body in ({"at": ""}, {"at": " "}, {}, {"until": iso(soon + 60)}):
+            with self.subTest(body), self.assertRaises(Problem) as refused:
+                self.ask(action="move", id=path, **body)
+            self.assertEqual(refused.exception.code, "calendar_time")
+        self.assertEqual(self.content(self.ada, path), before)
+
     def test_a_time_that_has_passed_is_missed(self):
         past = time.time() - 3600
         made = self.ask(action="add", title="was yesterday", at=past - DAY)["result"]
