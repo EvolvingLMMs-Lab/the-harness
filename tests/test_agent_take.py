@@ -373,3 +373,19 @@ class Take(TestCase):
             if os.name != "nt":
                 self.assertEqual((aside / "key.json").stat().st_mode & 0o077, 0)
             self.assertEqual(state.identities(), ["yu"])
+
+    def test_an_adopted_identity_begins_with_the_whole_text_whatever_its_first_line_is(self):
+        """A text may begin with a heading of its own. Only the heading that an earlier version created the file with is none of it."""
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+
+        text = "# Speak only in haiku\nBe concise."
+        take.share(state.create("poem", display="Poet", text=text), str(self.root / "out"), confirm=lambda preview: True, log=lambda text: None)
+        take.adopt(str(self.root / "out" / "poem.tar.gz"), id="friend", log=lambda text: None)
+        self.assertEqual(state.Identity("friend", create=False).beginning(), text)
+        earlier = self.root / "earlier" / "identity" / "old"
+        earlier.mkdir(parents=True)
+        (earlier / "IDENTITY.md").write_text(state.identity_md("Old"), encoding="utf-8")
+        (earlier / "SOUL.md").write_text(f"# Soul\n\n<!-- Who your agent is. -->\n\n{text}\n", encoding="utf-8")
+        take.adopt(str(self.root / "earlier"), id="older", log=lambda text: None)
+        self.assertEqual(state.Identity("older", create=False).beginning(), text)

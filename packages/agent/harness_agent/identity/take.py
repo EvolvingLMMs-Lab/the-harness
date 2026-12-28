@@ -291,7 +291,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
                 break
         soul, avatar = folder / "SOUL.md", folder / "avatar.png"
         identity = state.create(_free_id(id or folder.name, root), display=state.display_name(folder), root=root,
-                                text=_strip(_text(soul)) if soul.is_file() else None, avatar_bytes=avatar.read_bytes() if avatar.is_file() else None)
+                                text=state.persona_text(soul), avatar_bytes=avatar.read_bytes() if avatar.is_file() else None)
         return _told(identity, note | {"kind": "package", "origin": origin, **package})
 
 
