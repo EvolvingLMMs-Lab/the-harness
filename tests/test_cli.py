@@ -69,3 +69,50 @@ class CommandTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfigTest(unittest.TestCase):
+    """the-harness config over a data folder of its own; every key here is a made-up string."""
+
+    KEY = "OPENROUTER_API_KEY"
+
+    def setUp(self):
+        import os
+        import tempfile
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environment = patch.dict(os.environ, {"HARNESS_DATA": folder.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(self.KEY, None)
+        self.folder = folder.name
+
+    def config(self, *words):
+        from harness.cli import _config
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = _config(list(words))
+        return status, out.getvalue()
+
+    def kept(self):
+        from harness.settings import Credentials
+
+        return Credentials(self.folder, [self.KEY]).secret(self.KEY)
+
+    def test_a_provider_key_is_not_written_or_removed_for_an_identity(self):
+        from harness.problems import Problem
+
+        self.config("set", self.KEY, "fake-first-value-1111")
+        for words in (("set", self.KEY, "fake-second-value-2222", "--identity", "no-such-id"),
+                      ("set", self.KEY, "fake-second-value-2222", "--identity", "work", "--json"),
+                      ("unset", self.KEY, "--identity", "work")):
+            with self.assertRaises(Problem) as refused:
+                self.config(*words)
+            self.assertEqual(refused.exception.code, "global_setting")
+            self.assertIn("without --identity", refused.exception.fix)
+            self.assertNotIn("fake-", str(refused.exception))
+            self.assertEqual(self.kept(), "fake-first-value-1111")
+        self.assertEqual(self.config("unset", self.KEY), (0, f"{self.KEY} is no longer kept\n"))
+        self.assertIsNone(self.kept())

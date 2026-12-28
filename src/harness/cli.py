@@ -2571,6 +2571,11 @@ def _config(words) -> int:
             masked = (value[:4] + "..." + value[-4:]) if len(value) > 12 else ("set" if value else "")
             output({"key": key, "set": bool(value)}) if args.json else print(masked or "(not set)")
             return 0 if value else 1
+        if args.identity:
+            # One [keys] table holds for every identity: nothing is written for one of them.
+            raise Problem(f"{key} is kept for the whole computer, not for an identity",
+                          f"the-harness config {args.action} {key}{' VALUE' if args.action == 'set' else ''} "
+                          "(without --identity)", code="global_setting")
         if args.action == "set":
             credentials.save(args.value, key)
             print(f"{key} is kept with the credentials ({store.file})")
