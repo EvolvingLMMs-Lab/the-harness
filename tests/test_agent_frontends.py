@@ -147,6 +147,16 @@ class FrontendTests(Base):
         self.assertIn("claimed", err)
         self.assertEqual(life.showcase.rows(), [])
 
+    def test_python_says_what_the_blackboard_gives(self):
+        from harness_agent.sdk import Agent
+
+        self.life()
+        given = Agent().blackboard()
+        self.assertEqual(set(given), {"identity", "items", "came"})
+        self.assertTrue(all(given["items"][number]["what"] for number in given["came"]))
+        said = Agent.blackboard.__doc__
+        self.assertEqual({name for name in ("identity", "items", "came", "cause") if name in said}, set(given))
+
     def test_chats_and_usage_come_from_the_host(self):
         from harness_agent.sdk import Agent
 

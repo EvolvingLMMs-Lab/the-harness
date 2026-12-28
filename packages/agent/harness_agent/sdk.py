@@ -103,7 +103,7 @@ class Ghost:
         return self._client().behavior_tree()
 
     def blackboard(self) -> dict:
-        """What the last tick measured: {items: [{what, object, value}], cause: the number of the one that caused it}."""
+        """What the last tick measured: {identity, items: [{what, object, value}], came: the numbers of the items that came, which the tick was for}."""
         return self._client().blackboard()
 
     # Its chats and what runs in them, over the session host: every frontend sees one life.
