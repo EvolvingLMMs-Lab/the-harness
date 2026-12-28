@@ -29,6 +29,7 @@ from harness_agent.runtime import life as life_module, life_world
 from harness_agent.runtime.life_world import NO_MODEL
 from harness_agent.runtime.world_exchange import USER
 from harness_agent.runtime.world_outside import EVERY
+from harness_agent.world import CLOCK_EVENT, Event
 from world_entries import not_by_the_agent
 
 ECHO = channels.checked("echo", "echo-package", {"line": "Echo", "channel": {
@@ -534,8 +535,11 @@ class FromTheBeginningTests(TalkCase):
                 without = self.begins("cy")
             with_them = self.begins("di")
         self.assertEqual((len(self.names(without, "/App/chat")), len(self.names(with_them, "/App/chat"))), (0, 4))
-        done = [[(one.path, one.program) for one in self.records(life)] for life in (with_them, without)]
-        self.assertEqual(*done)
+        for by_the_clock in (False, True):  # what the clock brings about comes when it does, before or after what the Agent does as its world begins
+            done = [[(one.path, one.program) for one in self.records(life) if (isinstance(one.cause, Event) and one.cause.kind == CLOCK_EVENT) == by_the_clock]
+                    for life in (with_them, without)]
+            self.assertEqual(*done)
+            self.assertTrue(done[0])
 
 
 class PutAsideTests(TalkCase):
