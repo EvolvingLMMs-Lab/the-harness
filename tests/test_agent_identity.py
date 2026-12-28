@@ -101,6 +101,19 @@ class IdentityTests(TestCase):
         with self.assertRaises(ValueError):
             identity.rename("two\nlines")
 
+    def test_a_name_with_any_line_break_is_refused_and_the_name_stays(self):
+        identity = state.create("work", display="Work", root=self.root)
+        before = (identity.directory / "IDENTITY.md").read_text(encoding="utf-8")
+        for name in ("A\rB", "A\r\nB", "A\x0bB", "A\x0cB", "A\x85B", "A\u2028B", "A\u2029B"):
+            with self.assertRaisesRegex(ValueError, "one line of 1-200 characters", msg=repr(name)):
+                identity.rename(name)
+            with self.assertRaisesRegex(ValueError, "one line of 1-200 characters", msg=repr(name)):
+                state.create("other", display=name, root=self.root)
+        self.assertEqual((identity.directory / "IDENTITY.md").read_text(encoding="utf-8"), before)
+        self.assertEqual((identity.name, state.identities(self.root)), ("Work", ["work"]))
+        identity.rename("  Normal\r\n")  # what is around a name is no part of it
+        self.assertEqual(identity.name, "Normal")
+
     def test_resolve_never_guesses_between_several(self):
         self.assertEqual(state.resolve(root=self.root), "default")  # none yet: default is made
         self.assertEqual(state.resolve(root=self.root), "default")  # the only one

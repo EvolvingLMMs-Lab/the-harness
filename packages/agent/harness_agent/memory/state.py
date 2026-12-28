@@ -332,6 +332,14 @@ def display_name(directory: Path) -> str:
     return Path(directory).name
 
 
+def checked_name(name) -> str:
+    """A display name as it is kept, or a ValueError: one line, as `display_name` reads lines, of 1-200 characters."""
+    name = str(name or "").strip()
+    if not name or len(name) > 200 or name.splitlines() != [name]:
+        raise ValueError("a display name is one line of 1-200 characters")
+    return name
+
+
 def identity_md(name, avatar=None):
     return ("# Identity\n\n<!-- Your agent's name and look. The id stays the same when the name changes. -->\n\n"
             f"- Name: {name}\n" + (f"- Avatar: {avatar}\n" if avatar else ""))
@@ -396,9 +404,7 @@ class Identity:
 
     def rename(self, name) -> None:
         """Change the display name only; the id stays."""
-        name = str(name or "").strip()
-        if not name or "\n" in name or len(name) > 200:
-            raise ValueError("a display name is one line of 1-200 characters")
+        name = checked_name(name)
         path = self.directory / "IDENTITY.md"
         text = path.read_text(encoding="utf-8") if path.exists() else identity_md(self.id)
         replaced, count = re.subn(r"(?mi)^(\s*[-*]\s*(?:\*\*)?Name:?(?:\*\*)?:?\s*).*$",
@@ -1154,6 +1160,8 @@ def create(name, *, display=None, root=None, settings=None, text=None, avatar_pr
     from harness_agent.identity.presets import normalize_avatar_preset
 
     identifier(name)
+    if display:
+        checked_name(display)
     if name in identities(root):
         raise IdentityError(f"identity {name!r} exists already")
     # A folder of a file system that ignores case is the folder of both spellings, and an identity moves between computers.
