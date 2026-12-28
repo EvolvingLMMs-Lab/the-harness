@@ -200,6 +200,7 @@ class GrowthTests(GrowthCase):
     def test_an_object_that_lasts_is_named_itself_and_of_what_comes_anew_what_contains_it(self):
         self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))  # so the node that grows wakes the model
         self.do("/App/probe", "make", name="old")
+        self.settled()  # its signal wakes the model too, and that wake would end before or after the next one
         self.happened("a", "/App/probe/old")
         self.world_clock.now += growth.JUST_CREATED + 1
         self.happened("b", "/App/probe/old")
