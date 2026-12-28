@@ -25,6 +25,7 @@ import { pageHeader } from './page-header.js'
 import { meant } from './keys.js'
 import { laneCapacity, layoutTimed } from './calendar-layout.js'
 import { calendarSources, readCalendars } from './calendar-sources.js'
+import { editedFields } from './calendar-edit.js'
 
 // Pixels an hour in the day and week views; minutes a drag snaps to; pixels before a press is a drag.
 const HOUR = 44, SNAP = 15, SLOP = 4
@@ -663,12 +664,11 @@ function form({ title: name = '', start, end, kind = 'task', repeat = null, note
         const res = d.querySelector('.res')
         const from = all.checked ? new Date(`${s.value}T00:00`) : new Date(s.value), to = all.checked ? plus(new Date(`${f.value}T00:00`), 1) : new Date(f.value)
         if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) { res.innerHTML = `<span class="c-failed">✕ ${tt('开始和结束都要填。', 'Give both a start and an end.')}</span>`; return }
-        const fields = { title: d.querySelector('[data-t]').value.trim() || tt('（无标题）', '(No title)'), kind: d.querySelector('[data-k]').value, at: secs(from), until: secs(to), repeat: d.querySelector('[data-r]').value || null, note: d.querySelector('[data-n]').value }
+        let fields = { title: d.querySelector('[data-t]').value.trim() || tt('（无标题）', '(No title)'), kind: d.querySelector('[data-k]').value, at: secs(from), until: secs(to), repeat: d.querySelector('[data-r]').value || null, note: d.querySelector('[data-n]').value }
         if (to <= from) { res.innerHTML = `<span class="c-failed">✕ ${tt('结束要晚于开始。', 'The end has to be after the start.')}</span>`; return }
         if (edit) {
             // only what was changed: an occurrence of a repeating entry keeps the times of the others
-            const was = { title: edit.title, kind: edit.kind, at: edit.start, until: edit.end, repeat: edit.repeat || null, note: edit.note || '' }
-            for (const k of Object.keys(fields)) if (fields[k] === was[k]) delete fields[k]
+            fields = editedFields(fields, { title: edit.title, kind: edit.kind, at: edit.start, until: edit.end, repeat: edit.repeat || null, note: edit.note || '' }, edit.has_end !== false)
             if (!Object.keys(fields).length) return closeDialog()
         }
         if (readOnly() || identity !== app.identity.id) return
