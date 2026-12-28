@@ -167,6 +167,36 @@ class CommonsUnicodeRoomCreationTests(unittest.TestCase):
         finally:
             reloaded.close()
 
+    def test_creating_a_room_never_changes_who_is_in_one_that_exists(self) -> None:
+        server = SimpleNamespace(background={"agent": SimpleNamespace(get_commons=lambda: self.space)})
+
+        def act(**body):
+            return host.commons(server, body)
+
+        # Two titles that differ as written and are one title when case is folded, and the ID or the title again.
+        for first, again in (("QA Straße", "QA Strasse"), ("Fußball", "FUSSBALL"), ("Tea Room", "tea-room"), ("Notes", "notes")):
+            with self.subTest(first):
+                made = act(action="create_room", room=first, title=first, members=["iris"])["room"]
+                act(action="send", room=made["id"], text="old notes")
+                for members in (["moss"], [], None):
+                    answer = act(action="create_room", room=again, title=again, **({} if members is None else {"members": members}))
+                    self.assertEqual((answer["room"]["id"], answer["room"]["title"], answer["members"], answer["membership_mode"]),
+                                     (made["id"], first, ["owner", "iris"], "explicit"))
+                info = self.space.room_info(made["id"], actor_id="iris")
+                self.assertEqual((info["members"], info["membership_mode"]), (["owner", "iris"], "explicit"))
+                self.assertEqual([m["text"] for m in self.space.read_room(made["id"], actor_id="iris")["messages"]], ["old notes"])
+                self.assertNotIn(made["id"], [r["id"] for r in self.space.list_rooms(actor_id="moss")])
+        # A room for everyone is not closed by it either, and the creator still changes the members one by one.
+        act(action="create_room", room="open", title="Open")
+        self.assertEqual(act(action="create_room", room="OPEN", title="open", members=["moss"])["membership_mode"], "open_default")
+        self.assertIn("open", [r["id"] for r in self.space.list_rooms(actor_id="iris")])
+        self.assertEqual(act(action="add_room_member", room="notes", member_id="moss")["members"], ["owner", "iris", "moss"])
+        reloaded = CommonsSpace(self.root)
+        try:
+            self.assertEqual(reloaded.room_info("qa-stra-e", actor_id="owner")["members"], ["owner", "iris"])
+        finally:
+            reloaded.close()
+
     def test_host_commons_create_room_with_unicode_and_title_only(self) -> None:
         server = SimpleNamespace(background={"agent": SimpleNamespace(get_commons=lambda: self.space)})
         res1 = host.commons(server, {"action": "create_room", "room": "论文讨论", "title": "论文讨论"})

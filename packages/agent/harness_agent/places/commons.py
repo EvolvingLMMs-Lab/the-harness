@@ -1533,12 +1533,9 @@ class CommonsSpace:
                 slug = matched_slug
                 existing_row = self._rooms[slug]
                 if norm_members is not None:
+                    # Creating a room never changes who is in one that exists: the room is answered as it
+                    # is, and `add_room_member` / `remove_room_member` change its members.
                     self._require_room_manage_unlocked(slug, eff_actor, op="configure")
-                    existing_row["membership_mode"] = "explicit"
-                    existing_row["members"] = norm_members
-                    existing_row.pop("left", None)
-                    self._emit_members_changed(slug)
-                    self._save_meta()
                 elif str(existing_row.get("membership_mode") or "open_default") == "explicit" and not (
                     self._can_access_room_info(existing_row, eff_actor)
                     or self._can_manage_room_info(existing_row, eff_actor)
@@ -1584,7 +1581,7 @@ class CommonsSpace:
         actor_id: str | None = None,
         members: list[str] | tuple[str, ...] | set[str] | None = None,
     ) -> dict[str, Any]:
-        """Atomically create (or configure) a room with optional explicit ``members``."""
+        """Atomically create a room with optional explicit ``members``; a room that exists is returned as it is."""
         if not str(creator_id or "").strip():
             raise ValueError("creator_id is required")
         return self.ensure_room(
