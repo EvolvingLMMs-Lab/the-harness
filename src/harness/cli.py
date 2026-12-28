@@ -2768,11 +2768,11 @@ def _completion(words) -> int:
 }}
 complete -o default -F _harness the-harness harness""")
     elif args.shell == "zsh":
-        cases = "\n".join(f"            {name}) compadd {' '.join(found)} ;;" for name, found in sorted(second.items()))
+        cases = "\n".join(f"            {name}) compadd -- {' '.join(found)} ;;" for name, found in sorted(second.items()))
         print(f"""#compdef the-harness harness
 _harness() {{
     if (( CURRENT == 2 )); then
-        compadd {' '.join(first)} --help --version -p -c -r --model
+        compadd -- {' '.join(first)} --help --version -p -c -r --model
     else
         case "$words[2]" in
 {cases}

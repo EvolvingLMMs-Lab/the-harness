@@ -231,6 +231,14 @@ class LookTests(Base):
             for word in ("doctor", "sessions", "restart", "unset"):
                 self.assertIn(word, out)
 
+    def test_zsh_is_given_the_options_of_a_command_as_words(self):
+        # compadd takes words that begin with - before the first -- as options of its own.
+        out = run("completion", "zsh")[1]
+        added = [line.split() for line in out.splitlines() if " compadd " in f" {line} "]
+        self.assertIn(["usage)", "compadd", "--", "--range", "--week", "--limit", "--fill", ";;"], added)
+        for words in added:
+            self.assertEqual(words[words.index("compadd") + 1], "--", " ".join(words))
+
     def test_user_facing_cli_hints_use_the_harness_across_core_packages_and_frontends(self):
         import ast
         import re
