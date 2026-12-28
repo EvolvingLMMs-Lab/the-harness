@@ -11,9 +11,11 @@ operations and the same two numbers.
     MOST                                no strength is more than this number, and so none is received stronger
     LEAST_RECEIVED                      no signal that is received is weaker than this number
 
-What the rest of the world can rely on: a strength is a number; more is stronger; 0 or less received is not received; a
-stronger signal is not received weaker than another from the same distance, and none is received stronger from farther away.
-It cannot rely on how much a step takes, or on what a strength was computed from.
+What all others, the rest of the world and the Agent, can rely on: a strength is a number; more is stronger; 0 or less received is not received; a
+stronger signal is not received weaker than another from the same distance, and none is received stronger from farther away;
+0 < `LEAST_RECEIVED` <= `MOST`; every strength is more than 0 and at most `MOST`; and one that is received is from `LEAST_RECEIVED` to `MOST`, while one that is not is 0.
+They cannot rely on how much a step takes, on what a strength was computed from, or on how large these two numbers are. CHOICE, REPLACEABLE: that each way to compute
+gives the greatest strength there is, and not that all of them have the same.
 
 How it is computed now, on a scale from 0 to 100. A strength is `START`, less `LAYER` for each object that contains the new one, less
 `CROWD` times the binary logarithm of 1 + c / `CROWD_SCALE`, and a drawn number between -`DRAW` and +`DRAW`, kept between `LEAST` and

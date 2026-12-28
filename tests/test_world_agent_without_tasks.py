@@ -6,6 +6,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):
@@ -18,9 +19,9 @@ from harness_agent.app.browser import BROWSER
 from harness_agent.app.chat import CHAT
 from harness_agent.app.tasks import TASKS
 from harness_agent.app.terminal import TERMINAL
-from harness_agent.world import EXTERNAL_EVENT
+from harness_agent.world import EXTERNAL_EVENT, signals
 from test_world_agent_growth import LAST, GrowthCase
-from test_world_agent_tick import ADA
+from test_world_agent_tick import ADA, of_most
 from test_world_agent_wake import call, calls_in, cause_in
 
 ACTS = {"/App/browser": call("/App/browser", "open", url="https://example.org/"),
@@ -29,6 +30,13 @@ ACTS = {"/App/browser": call("/App/browser", "open", url="https://example.org/")
 
 class WithoutTasksTests(GrowthCase):
     COMPONENTS = (CHAT, BROWSER, TERMINAL, TASKS)
+
+    def setUp(self):
+        # So strong that the node for the messages is still triggered by each of them at the last: it wakes the model for nothing each time, and so gets harder to trigger.
+        pinned = mock.patch.object(signals, "received", lambda whole, distance: of_most(max(0, 100 - 10 * distance)))
+        pinned.start()
+        self.addCleanup(pinned.stop)
+        super().setUp()
 
     def answer(self, given, _stopped):
         """The model does one thing after another, each wake when those before it are over. For a task it goes to what the task has a link to. When the signal of

@@ -18,7 +18,7 @@ from harness_agent.agent import Reply, initial, situation
 from harness_agent.world import CLOCK_EVENT, Event, WorldError, signals
 from harness_agent.world.backends import WorkDirectory
 from test_world_agent_growth import NOTHING
-from test_world_agent_tick import AgentCase, happens, judged, leaf
+from test_world_agent_tick import DEEP, AgentCase, happens, judged, leaf, of_most
 from test_world_agent_wake import call, calls_in, cause_in
 
 BROWSER, RECEIVED, ARRIVED = "/App/browser", situation.RECEIVED, situation.ARRIVED
@@ -26,7 +26,7 @@ SECOND = 1.0
 
 
 class WaitingCase(AgentCase):
-    FAR = "/a/b/c/d/e/f/g/h/i/j/k"
+    FAR = DEEP
 
     def later(self, seconds, times=1):
         """The clock goes on so often by so many seconds, and the world looks at it each time. Gives the ticks."""
@@ -51,7 +51,7 @@ class SignalThatIsThereTests(WaitingCase):
         self.go_to("/App")
         self.later(SECOND, 3)
         self.assertGreater(self.received(BROWSER, "/App"), 0)
-        self.add(leaf("ok", 1, judged(RECEIVED, BROWSER, self.received(BROWSER, "/App") - 1)))
+        self.add(leaf("ok", 1, judged(RECEIVED, BROWSER, self.received(BROWSER, "/App") - of_most(1))))
         self.assertEqual(self.log(), [])
         asked = len(self.stand_in.asked)
         [tick] = self.later(SECOND)
@@ -72,7 +72,7 @@ class OtherSignalsTests(SignalThatIsThereTests):
     """The same with another way to compute the strengths and how they get weaker."""
 
     def setUp(self):
-        for name, other in (("strengths", lambda creations, _seed, _others: [70.0 for _ in creations]), ("received", lambda whole, distance: max(0.0, whole - 9 * distance))):
+        for name, other in (("strengths", lambda creations, _seed, _others: [of_most(70) for _ in creations]), ("received", lambda whole, distance: max(0.0, whole - of_most(9) * distance))):
             replaced = mock.patch.object(signals, name, other)
             replaced.start()
             self.addCleanup(replaced.stop)
@@ -200,10 +200,10 @@ class PassingTests(WaitingCase):
         self.settled()
         self.go_to(self.HERS)
         there = {at: self.received(BROWSER, at) for at in ("/App/chat", "/App", "/App/terminal")}
-        self.assertLess(max(there["/App/chat"], there["/App/terminal"]), there["/App"] - 1)
+        self.assertLess(max(there["/App/chat"], there["/App/terminal"]), there["/App"] - of_most(1))
         self.stand_in.answer = lambda _given, _stopped: Reply()
         # A condition that names a signal has it measured in every tick.
-        self.node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSER, there["/App"] - 1) + judged(RECEIVED, "/App/chat"), "action": NOTHING}, position=0)
+        self.node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSER, there["/App"] - of_most(1)) + judged(RECEIVED, "/App/chat"), "action": NOTHING}, position=0)
         self.before = self.last()
 
     def was_triggered_by_what_was_received_in_the_app(self, only=True):

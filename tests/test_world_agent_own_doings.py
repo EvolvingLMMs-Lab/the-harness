@@ -19,10 +19,10 @@ import test_world_agent_tick
 from harness_agent.agent import Reply, initial, situation, thresholds
 from harness_agent.app import COMPONENTS, create_initial_objects, exchanged
 from harness_agent.app.consent import ALLOW
-from harness_agent.world import EXTERNAL_EVENT
+from harness_agent.world import EXTERNAL_EVENT, signals
 from harness_agent.world.backends import WorkDirectory
 from test_world_agent_growth import LAST, NOTHING, GrowthCase
-from test_world_agent_tick import ADA, FIRST, PROBE
+from test_world_agent_tick import ADA, FIRST, PROBE, of_most
 from test_world_agent_wake import call, calls_in, cause_in
 
 ARRIVED, OWN = situation.ARRIVED, situation.OWN
@@ -173,7 +173,7 @@ class NodeTests(OwnCase):
         node = self.content(OF_OWN)
         children = self.content(FIRST)["children"]
         self.assertEqual(([children[0], children[-1]], node["action"], self.items(OF_OWN)), (["2", "1"], NOTHING, [{"what": OWN, "object": None}]))
-        self.assertTrue(thresholds.holds(node["condition"][0]["threshold"], OWN, "not below", 1.0))
+        self.assertTrue(thresholds.holds(node["condition"][0]["threshold"], OWN, "not below", signals.LEAST_RECEIVED))
         seen = [self.threshold(OF_OWN)]
         self.sends()
         for path, before in ((OF_OWN, seen[0]),):
@@ -185,7 +185,7 @@ class NodeTests(OwnCase):
         self.assertGreater(self.threshold(OF_OWN), before)
 
     def test_the_model_changes_and_removes_it_and_nobody_puts_it_back(self):
-        self.do(TREE, "change", node=OF_OWN, condition=[{"item": {"what": OWN, "object": None}, "direction": "not below", "threshold": 99}])
+        self.do(TREE, "change", node=OF_OWN, condition=[{"item": {"what": OWN, "object": None}, "direction": "not below", "threshold": of_most(99)}])
         self.assertEqual(self.sends(), 2)  # for the signals, which are weaker, and not for the event
         self.do(TREE, "remove", node=OF_OWN)
         self.opened()

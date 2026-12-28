@@ -3,6 +3,7 @@ be woken, and what a node begins with; and that nodes are triggered differently 
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import random
 import sys
@@ -23,11 +24,11 @@ from harness_agent.app import exchanged
 from harness_agent.world import EXTERNAL_EVENT, Call, signals
 from harness_agent.world.signals import LEAST_RECEIVED, MOST
 from test_world_agent_growth import LAST, GrowthCase, TerminalCase
-from test_world_agent_tick import ADA, happens, judged, leaf
+from test_world_agent_tick import ADA, happens, judged, leaf, of_most
 from test_world_agent_wake import call, one_after_another
 
 DAY = 86400.0
-KINDS = [(what, direction, given) for direction in (NOT_BELOW, NOT_ABOVE) for what, given in ((None, 40), ("remaining quota", 99), ("clock", 5e6), (None, 0), (None, 100))]
+KINDS = [(what, direction, given) for direction in (NOT_BELOW, NOT_ABOVE) for what, given in ((None, of_most(40)), ("remaining quota", 99), ("clock", 5e6), (None, 0), (None, MOST))]
 
 
 def nothing(condition):
@@ -35,6 +36,7 @@ def nothing(condition):
 
 
 WHATEVER, NAMED = None, "signal that arrived"
+LEAST = LEAST_RECEIVED / MOST  # the hardness of a threshold that is the least strength there is
 
 
 def hardness(threshold, what, direction):
@@ -42,7 +44,8 @@ def hardness(threshold, what, direction):
 
 
 def with_hardness(number, direction):
-    return number if direction == NOT_BELOW else MOST - number
+    """A threshold for a strength, from how hard it is: 1 is that of the greatest strength there is."""
+    return number * MOST if direction == NOT_BELOW else MOST - number * MOST
 
 
 def not_due(threshold, what, direction=NOT_BELOW):
@@ -73,7 +76,7 @@ class OperationTests(unittest.TestCase):
                 if hardness(begun, what, direction) > 0:  # else every value holds already
                     self.assertGreater(self.easier(once, begun, direction), 0)
                     self.assertGreater(self.easier(due, once, direction), 0)
-                if what is not None or hardness(begun, what, direction) < MOST:  # there is no way left for one of whatever came
+                if what is not None or hardness(begun, what, direction) < 1:  # there is no way left for one of whatever came
                     self.assertGreater(self.easier(begun, not_due, direction), 0)  # than before the trigger, whatever that did
                 self.assertGreater(self.easier(once, later, direction), 0)
                 halves = thresholds.passed(thresholds.passed(once, what, direction, 10 * DAY), what, direction, 20 * DAY)
@@ -91,37 +94,37 @@ class OperationTests(unittest.TestCase):
                 threshold = begun
                 for _ in range(20):
                     before, threshold = threshold, not_due(threshold, WHATEVER, direction)
-                    self.assertTrue(of(before) < of(threshold) < LEAST_RECEIVED)
-                    self.assertTrue(of(threshold) < of(thresholds.passed(threshold, WHATEVER, direction, 30 * DAY)) < LEAST_RECEIVED)
+                    self.assertTrue(of(before) < of(threshold) < LEAST)
+                    self.assertTrue(of(threshold) < of(thresholds.passed(threshold, WHATEVER, direction, 30 * DAY)) < LEAST)
                 for _ in range(2000):
                     threshold = not_due(threshold, WHATEVER, direction)
-                    self.assertLess(of(threshold), LEAST_RECEIVED)
-                self.assertLess(of(thresholds.passed(threshold, WHATEVER, direction, 1e6 * DAY)), LEAST_RECEIVED)
+                    self.assertLess(of(threshold), LEAST)
+                self.assertLess(of(thresholds.passed(threshold, WHATEVER, direction, 1e6 * DAY)), LEAST)
                 # Wakes at the same time: all triggers come before what the wakes do.
                 threshold = thresholds.passed(begun, WHATEVER, direction, 365 * DAY)
                 for _ in range(20):
                     threshold = thresholds.triggered(threshold, WHATEVER, direction)
                 for number in range(20):
                     threshold = thresholds.after_wake(threshold, WHATEVER, direction, number == 0)
-                self.assertLess(of(threshold), LEAST_RECEIVED)
+                self.assertLess(of(threshold), LEAST)
 
     def test_one_of_whatever_came_that_was_given_harder_goes_towards_the_greatest_value(self):
         for direction in thresholds.DIRECTIONS:
             with self.subTest(direction):
                 of = lambda threshold: hardness(threshold, WHATEVER, direction)
-                threshold = begun = thresholds.initial(WHATEVER, direction, 0.5, with_hardness(30, direction))
+                threshold = begun = thresholds.initial(WHATEVER, direction, 0.5, with_hardness(0.3, direction))
                 for _ in range(20):
                     before, threshold = threshold, not_due(threshold, WHATEVER, direction)
-                    self.assertTrue(of(before) < of(threshold) < MOST)
+                    self.assertTrue(of(before) < of(threshold) < 1)
                 for _ in range(2000):
                     threshold = not_due(threshold, WHATEVER, direction)
-                    self.assertLess(of(threshold), MOST)
-                self.assertGreater(of(threshold), 99)
-                self.assertLess(of(thresholds.triggered(begun, WHATEVER, direction)), 30)
-                self.assertTrue(30 < of(thresholds.passed(begun, WHATEVER, direction, DAY)) < of(thresholds.passed(begun, WHATEVER, direction, 1e6 * DAY)) < MOST)
-                beyond = with_hardness(105, direction)  # of a world that began with an earlier version
+                    self.assertLess(of(threshold), 1)
+                self.assertGreater(of(threshold), 0.99)
+                self.assertLess(of(thresholds.triggered(begun, WHATEVER, direction)), 0.3)
+                self.assertTrue(0.3 < of(thresholds.passed(begun, WHATEVER, direction, DAY)) < of(thresholds.passed(begun, WHATEVER, direction, 1e6 * DAY)) < 1)
+                beyond = with_hardness(1.05, direction)  # of a world that began with an earlier version
                 self.assertEqual(thresholds.passed(beyond, WHATEVER, direction, 30 * DAY), beyond)
-                self.assertLessEqual(of(not_due(beyond, WHATEVER, direction)), 105)
+                self.assertLessEqual(of(not_due(beyond, WHATEVER, direction)), 1.05 + 1e-9)
 
     def test_one_that_says_of_what_it_is_leads_beyond_every_value(self):
         for item, what in (("cause", WHATEVER), ({"what": NAMED, "object": None}, NAMED), (nodes.any_of([{"what": NAMED, "object": "/App"}, {"what": NAMED, "in": "/a"}]), NAMED)):
@@ -129,22 +132,22 @@ class OperationTests(unittest.TestCase):
         for direction, greatest in ((NOT_BELOW, MOST), (NOT_ABOVE, 0)):
             with self.subTest(direction):
                 of = lambda threshold: hardness(threshold, NAMED, direction)
-                begun = threshold = thresholds.initial(NAMED, direction, 0.5)
+                threshold = thresholds.initial(NAMED, direction, 0.5)
                 for _ in range(200):
                     threshold = not_due(threshold, NAMED, direction)
                 self.assertFalse(thresholds.holds(threshold, NAMED, direction, greatest))
-                self.assertLess(of(threshold), 120)
-                after = [thresholds.holds(thresholds.passed(begun, NAMED, direction, days * DAY), NAMED, direction, greatest) for days in (154, 156, 365)]
+                self.assertLess(of(threshold), 1.2)
+                after = [thresholds.holds(thresholds.passed(with_hardness(0, direction), NAMED, direction, days * DAY), NAMED, direction, greatest) for days in (154, 156, 365)]
                 self.assertEqual(after, [True, False, False])
-                rests = with_hardness(105, direction)
-                self.assertTrue(105 < of(thresholds.passed(rests, NAMED, direction, 30 * DAY)) < 120)
+                rests = with_hardness(1.05, direction)
+                self.assertTrue(1.04999 < of(thresholds.passed(rests, NAMED, direction, 30 * DAY)) < 1.2)
 
     def test_one_of_the_clock_gets_harder_with_the_time_as_far_as_its_scale_goes(self):
         begun = thresholds.initial("clock", NOT_BELOW, 0.5, 1e9, 3600)
-        self.assertAlmostEqual(hardness(thresholds.passed(begun, "clock", NOT_BELOW, 1e6 * DAY), "clock", NOT_BELOW), 100, places=3)
+        self.assertAlmostEqual(hardness(thresholds.passed(begun, "clock", NOT_BELOW, 1e6 * DAY), "clock", NOT_BELOW), 1, places=5)
         for _ in range(200):
             begun = not_due(begun, "clock")
-        self.assertGreater(hardness(begun, "clock", NOT_BELOW), 100)
+        self.assertGreater(hardness(begun, "clock", NOT_BELOW), 1)
         self.assertEqual(thresholds.passed(begun, "clock", NOT_BELOW, 30 * DAY), begun)
 
     def test_wherever_a_threshold_is(self):
@@ -153,7 +156,7 @@ class OperationTests(unittest.TestCase):
             what, direction = dice.choice((WHATEVER, NAMED)), dice.choice(thresholds.DIRECTIONS)
             low = what is WHATEVER and dice.random() < 0.5
             # One of whatever came that a trigger takes below the least there is stays there, so the first tenth above that is left out.
-            at = dice.uniform(1e-6, 0.0999) if low else dice.uniform(LEAST_RECEIVED / 0.9 + 1e-6, 99.9) if what is WHATEVER else 10 ** dice.uniform(-6, 2.05)
+            at = LEAST * dice.uniform(1e-5, 0.999) if low else dice.uniform(LEAST / 0.9 + 1e-8, 0.999) if what is WHATEVER else 10 ** dice.uniform(-8, 0.05)
             threshold, seconds = with_hardness(at, direction), dice.uniform(60, 400 * DAY)
             of = lambda one: hardness(one, what, direction)
             at, triggered = of(threshold), thresholds.triggered(threshold, what, direction)
@@ -161,23 +164,24 @@ class OperationTests(unittest.TestCase):
             with self.subTest(what=what, direction=direction, at=at, seconds=seconds):
                 self.assertTrue(0 < of(due) < of(triggered) < at < min(of(harder), of(later)))
                 if what is WHATEVER:
-                    self.assertLess(max(of(harder), of(later)), LEAST_RECEIVED if low else MOST)
-                value = round(dice.uniform(LEAST_RECEIVED, 99.9), 1)
+                    self.assertLess(max(of(harder), of(later)), LEAST if low else 1)
+                value = dice.uniform(LEAST_RECEIVED, 0.999 * MOST)
                 target = (what if low else NAMED, dice.choice(thresholds.DIRECTIONS))
                 draws = dice.random(), dice.random()
                 new = [thresholds.inherited(threshold, (what, direction), target, draw, [value]) for draw in draws]
                 self.assertNotEqual(*new)
                 self.assertTrue(all(thresholds.holds(one, *target, value) for one in new))
                 if target[0] is WHATEVER:
-                    self.assertLess(max(hardness(one, *target) for one in new), LEAST_RECEIVED)
+                    self.assertLess(max(hardness(one, *target) for one in new), LEAST)
 
     def test_a_new_node_inherits_how_easy_it_is_to_hold(self):
         for draw in (0.0, 0.3, 0.999):
-            new = thresholds.inherited(60, (None, NOT_BELOW), ("signal that arrived", NOT_BELOW), draw)
-            self.assertLessEqual(abs(new - 60), 0.1 * 60 + 1e-9)
-            self.assertAlmostEqual(thresholds.inherited(60, (None, NOT_BELOW), ("remaining quota", NOT_ABOVE), draw), 100 - new)
-            covers = thresholds.inherited(60, (None, NOT_BELOW), (None, NOT_BELOW), draw, iter([57.3]))
-            self.assertTrue(57.3 * 0.9 / 1.1 - 1e-9 <= covers <= 57.3)
+            old, value = of_most(60), of_most(57.3)
+            new = thresholds.inherited(old, (None, NOT_BELOW), ("signal that arrived", NOT_BELOW), draw)
+            self.assertLessEqual(abs(new - old), (0.1 + 1e-9) * old)
+            self.assertAlmostEqual(thresholds.inherited(old, (None, NOT_BELOW), ("remaining quota", NOT_ABOVE), draw), 100 - 100 * new / MOST)
+            covers = thresholds.inherited(old, (None, NOT_BELOW), (None, NOT_BELOW), draw, iter([value]))
+            self.assertTrue(value * (0.9 / 1.1 - 1e-9) <= covers <= value)
         clock = ("clock", NOT_BELOW)
         self.assertTrue(thresholds.holds(thresholds.inherited(thresholds.initial("clock", NOT_BELOW, 0, 5e6), clock, clock, 0.999, [4.99e6]), *clock, 4.99e6))
         far = 5e6 - thresholds.CLOCK_RANGE  # easier than the easy end of the scale
@@ -186,34 +190,104 @@ class OperationTests(unittest.TestCase):
     def test_what_it_begins_with_is_below_all_that_can_come_and_is_perturbed(self):
         for what in (WHATEVER, NAMED):
             for direction in thresholds.DIRECTIONS:
-                begun = [hardness(thresholds.initial(what, direction, draw), what, direction) for draw in (0.0, 0.5, 0.999)]
-                self.assertEqual([round(one, 3) for one in begun], [0.04, 0.05, 0.06])
+                begun = [hardness(thresholds.initial(what, direction, draw), what, direction) / LEAST for draw in (0.0, 0.5, 0.999)]
+                self.assertEqual([round(one, 3) for one in begun], [0.4, 0.5, 0.6])
         self.assertTrue(thresholds.holds(thresholds.initial(WHATEVER, NOT_BELOW, 0.999), WHATEVER, NOT_BELOW, LEAST_RECEIVED))
 
     def test_it_follows_the_least_strength_there_is_and_that_of_the_clock_does_not(self):
         clock = lambda: [growth._of_time(thresholds.NOT_ABOVE, 1e9, 1800.0, draw) for draw in (0.0, 0.5, 0.999)]
         before = clock()
-        with mock.patch.object(signals, "LEAST_RECEIVED", 0.01):
-            self.assertAlmostEqual(thresholds.initial(WHATEVER, NOT_BELOW, 0.5), 0.005)
+        with mock.patch.object(signals, "LEAST_RECEIVED", LEAST_RECEIVED / 10):
+            self.assertAlmostEqual(thresholds.initial(WHATEVER, NOT_BELOW, 0.5) / LEAST_RECEIVED, 0.05)
             threshold = thresholds.initial(WHATEVER, NOT_BELOW, 0.999)
             for _ in range(100):
                 threshold = not_due(threshold, WHATEVER)
-            self.assertLess(threshold, 0.01)
+            self.assertLess(threshold, LEAST_RECEIVED / 10)
             self.assertEqual(clock(), before)
         self.assertEqual(len({one["threshold"]["at"] for one in before}), 3)
 
-    def test_the_least_that_is_received(self):
-        received = [signals.received(strength / 10, distance) for strength in range(450, 1001) for distance in range(11)]
-        self.assertEqual((min(one for one in received if one > 0), max(received)), (LEAST_RECEIVED, MOST))
-
     def test_how_many_wakes_for_nothing_it_takes(self):
-        counts = {value: [not_due_until_it_rests(thresholds.initial(NAMED, NOT_BELOW, draw), NAMED, value) for draw in (0.0, 0.5, 0.999)] for value in (43, 100)}
+        counts = {value: [not_due_until_it_rests(thresholds.initial(NAMED, NOT_BELOW, draw), NAMED, of_most(value)) for draw in (0.0, 0.5, 0.999)] for value in (43, 100)}
         self.assertEqual(counts, {43: [9] * 3, 100: [35] * 3})
 
     def test_no_operation_knows_which_node_it_is_for(self):
         for name in ("initial", "holds", "triggered", "after_wake", "passed", "inherited"):
             self.assertLessEqual(set(inspect.signature(getattr(thresholds, name)).parameters),
                                  {"threshold", "what", "direction", "draw", "number", "value", "due", "seconds", "source", "target", "values"})
+
+
+# Ways to compute strengths, as far as thresholds know of them: the greatest strength and the least that is received. The first is the one that the others are compared with.
+RANGES = ((100.0, 0.1), (30.0, 0.0001), (1.0, 0.000001), (1000.0, 0.1))
+
+
+class RangeTests(unittest.TestCase):
+    """A threshold does the same however large the strengths are: a judgment holds for a share of the greatest strength, and not for a number."""
+
+    @staticmethod
+    @contextlib.contextmanager
+    def range(most, least):
+        with mock.patch.multiple(signals, MOST=most, LEAST_RECEIVED=least), mock.patch.multiple(situation, MOST=most, EVENT=most):
+            yield
+
+    def test_a_threshold_that_is_given_is_that_number(self):
+        for most, least in RANGES:
+            with self.subTest(most=most, least=least), self.range(most, least):
+                for direction in thresholds.DIRECTIONS:
+                    for what in (WHATEVER, NAMED, "external event probe/a"):
+                        for given in (0.0, 0.18, 0.6, 1.0):
+                            self.assertEqual(thresholds.initial(what, direction, 0.5, given * most), given * most)
+                        self.assertEqual(thresholds.initial(what, direction, 0.5, 2 * most if direction == NOT_BELOW else -most), most if direction == NOT_BELOW else 0)
+                    for what, greatest in (("remaining quota", 100), ("time of day", 24)):  # these are no strengths
+                        for given in (0, greatest / 2, greatest):
+                            self.assertEqual(thresholds.initial(what, direction, 0.5, given), given)
+                        self.assertEqual(thresholds.initial(what, direction, 0.5, 200 if direction == NOT_BELOW else -1), greatest if direction == NOT_BELOW else 0)
+                    self.assertEqual(thresholds.initial("clock", direction, 0.5, 1e9), {"at": 1e9, "given": 1e9})
+
+    def test_what_a_node_begins_with_holds_for_the_weakest_signal_whatever_happened(self):
+        for most, least in RANGES:
+            with self.subTest(most=most, least=least), self.range(most, least):
+                threshold = thresholds.initial(WHATEVER, NOT_BELOW, 0.999)
+                for _ in range(50):
+                    self.assertTrue(thresholds.holds(threshold, WHATEVER, NOT_BELOW, least))
+                    threshold = thresholds.passed(not_due(threshold, WHATEVER), WHATEVER, NOT_BELOW, 30 * DAY)
+                self.assertTrue(thresholds.holds(threshold, WHATEVER, NOT_BELOW, least))
+
+    def test_a_node_that_is_never_due_stops_after_as_many_wakes(self):
+        counts = []
+        for most, least in RANGES:
+            with self.range(most, least):
+                counts.append(not_due_until_it_rests(0.43 * most, NAMED, most))
+        self.assertEqual(counts, [27] * len(RANGES))
+
+    def test_the_same_that_happens_does_the_same_in_every_range(self):
+        """Whatever happens one after another, and with the least that is received the same share of the greatest."""
+        dice = random.Random(2)
+        for _ in range(300):
+            what, direction, began = dice.choice((WHATEVER, NAMED)), dice.choice(thresholds.DIRECTIONS), dice.choice((None, dice.random()))
+            draw, steps = dice.random(), []
+            for _ in range(40):
+                kind = dice.choice(("triggered", "due", "not due", "passed", "inherited"))
+                target = (dice.choice((WHATEVER, NAMED)), dice.choice(thresholds.DIRECTIONS))
+                steps.append((kind, dice.uniform(60, 60 * DAY), dice.random(), target, dice.random(), dice.uniform(0.001, 1)))
+            seen = []
+            for most in (100.0, 30.0, 1.0, 1000.0, 37.3):
+                with self.range(most, most / 1000):
+                    of, one = (what, direction), []
+                    threshold = thresholds.initial(*of, draw, None if began is None else began * most)
+                    for kind, seconds, drawn, target, covers, value in steps:
+                        if kind == "triggered":
+                            threshold = thresholds.triggered(threshold, *of)
+                        elif kind == "passed":
+                            threshold = thresholds.passed(threshold, *of, seconds)
+                        elif kind == "inherited":
+                            threshold, of = thresholds.inherited(threshold, of, target, drawn, [covers * most]), target
+                        else:
+                            threshold = thresholds.after_wake(threshold, *of, kind == "due")
+                        one.append((threshold / most, thresholds.holds(threshold, *of, value * most)))
+                    seen.append(one)
+            for other in seen[1:]:
+                self.assertEqual([held for _, held in other], [held for _, held in seen[0]])
+                self.assertLess(max(abs(share - first) for (share, _), (first, _) in zip(other, seen[0])), 1e-12)
 
 
 class ThresholdCase(GrowthCase):
@@ -227,8 +301,8 @@ class TriggerTests(ThresholdCase):
     def test_a_node_that_is_triggered_near_is_then_triggered_farther_away_and_after_a_long_time_nowhere(self):
         browser = self.w.resolve("/App/browser")
         near, far = (self.w.received(browser, self.w.resolve(path)) for path in ("/App", "/"))
-        self.assertGreater(near - 1, far)
-        node = self.add(nothing(judged("signal that arrived", "/App/browser", near - 1)))
+        self.assertGreater(near, far)
+        node = self.add(nothing(judged("signal that arrived", "/App/browser", near)))
 
         def arrives(step):
             """The Agent moves, and whether the node is triggered."""
@@ -255,14 +329,14 @@ class TriggerTests(ThresholdCase):
         self.assertFalse(arrives("App"))
 
     def test_a_node_that_is_triggered_all_the_time_stays_easy(self):
-        often, never = (self.add(nothing(judged(f"external event probe/{kind}", threshold=40))) for kind in "ab")
+        often, never = (self.add(nothing(judged(f"external event probe/{kind}", threshold=of_most(40)))) for kind in "ab")
         begun, seen = self.threshold(often), []
         for _ in range(25):
             self.pass_days(1)
             for _ in range(3):
                 self.assertEqual(self.happened("a"), [often])
             seen.append(self.threshold(often))
-        self.assertLess(max(seen[-10:]) - min(seen[-10:]), 1)
+        self.assertLess(max(seen[-10:]) - min(seen[-10:]), of_most(1))
         self.assertLess(seen[-1], begun / 2)
         self.assertGreater(self.threshold(never), begun)
 
@@ -270,7 +344,7 @@ class TriggerTests(ThresholdCase):
         self.happened("a", "/App/chat")
         self.happened("b")
         self.said()
-        self.add({"kind": "Selector", "condition": judged("external event probe/c", threshold=40), "children": [leaf("ok", 1, judged("remaining quota", threshold=60, direction="not above"))]})
+        self.add({"kind": "Selector", "condition": judged("external event probe/c", threshold=of_most(40)), "children": [leaf("ok", 1, judged("remaining quota", threshold=60, direction="not above"))]})
         self.add(leaf("ok", 2, judged("clock", threshold=2e6)))
         left = []
         self.open(go_on=left.append)
@@ -291,12 +365,12 @@ class TriggerTests(ThresholdCase):
                 with self.subTest(path, item=one["item"]):
                     self.assertLess(hard(two), hard(one))
                     self.assertGreater(hard(three), hard(two))
-                    self.assertLess(hard(three), MOST)
+                    self.assertLess(hard(three), 1)
 
     def test_only_a_tick_lets_the_time_pass(self):
         self.signal_of("/App/terminal")
         still, before = self.disk(), self.last()
-        self.pass_days(40)
+        self.pass_days(10)
         self.w.begin()
         self.w.signals(None), self.w.earliest_awaited_time()
         self.assertEqual(self.disk(), still)
@@ -393,12 +467,12 @@ class TriggerTests(ThresholdCase):
         for node in (own, LAST):
             begun = self.content(node)
             with self.w._changing():
-                self.w._change(self.w.resolve(node), begun | {"condition": [begun["condition"][0] | {"threshold": 0.05}]})
+                self.w._change(self.w.resolve(node), begun | {"condition": [begun["condition"][0] | {"threshold": LEAST_RECEIVED / 2}]})
         self.assertEqual(self.happened("a"), [own])  # it handles all, so nothing grows, and the model was not due
-        self.assertEqual((self.ended[-1].due, self.threshold(own)), (False, not_due(0.05, *kind)))
+        self.assertEqual((self.ended[-1].due, self.threshold(own)), (False, not_due(LEAST_RECEIVED / 2, *kind)))
         with mock.patch.object(nodes, "holds", lambda condition, now, holds=nodes.holds: condition != self.content(own)["condition"] and holds(condition, now)):
             self.assertEqual(self.happened("b"), [LAST])
-        self.assertEqual((self.ended[-1].due, self.threshold(LAST)), (True, thresholds.after_wake(thresholds.triggered(0.05, *kind), *kind, True)))
+        self.assertEqual((self.ended[-1].due, self.threshold(LAST)), (True, thresholds.after_wake(thresholds.triggered(LEAST_RECEIVED / 2, *kind), *kind, True)))
         self.pass_days(1000)
         self.assertLess(max(map(self.threshold, (own, LAST))), LEAST_RECEIVED)
         self.assertEqual(self.happened("c"), [own])
@@ -419,14 +493,14 @@ class SignalTests(TerminalCase):
         for draw in (0.0, 0.999):
             with self.subTest(draw), mock.patch("harness_agent.world.objects.World.drawn", lambda _world, _name, draw=draw: draw):
                 self.tearDownWorld()
-                self.assertAlmostEqual(self.threshold(LAST), 0.04 + 0.02 * draw)
-                self.assertEqual(self.arrives(LEAST_RECEIVED), (LAST, True))
-                self.assertEqual(self.arrives(LEAST_RECEIVED), (self.grew(self.ended[0]), False))
+                self.assertAlmostEqual(self.threshold(LAST) / LEAST_RECEIVED, 0.4 + 0.2 * draw)
+                self.assertEqual(self.arrives(100 * LEAST), (LAST, True))
+                self.assertEqual(self.arrives(100 * LEAST), (self.grew(self.ended[0]), False))
 
     def test_a_node_that_got_easier_is_put_back_before_the_next_tick(self):
         """Because the model was due it comes to hold for a weaker signal of the same object, for which another result is recorded."""
         self.acts[60] = self.ACT
-        kind, begun = (NAMED, NOT_BELOW), 45
+        kind, begun = (NAMED, NOT_BELOW), of_most(45)
         acting = self.of_terminal(50, self.content(LAST)["action"])
 
         def put(threshold):
@@ -435,14 +509,14 @@ class SignalTests(TerminalCase):
                 self.w._change(self.w.resolve(acting), own | {"condition": [own["condition"][0] | {"threshold": threshold}]})
 
         self.assertEqual(self.arrives(60), (acting, True))
-        put(50)
+        put(of_most(50))
         self.assertEqual(self.arrives(40), (LAST, True))
         put(begun)
-        self.assertLess(thresholds.after_wake(thresholds.triggered(begun, *kind), *kind, True), 40)
-        self.assertGreater(thresholds.triggered(begun, *kind), 40)  # so it is the wake that does it
+        self.assertLess(thresholds.after_wake(thresholds.triggered(begun, *kind), *kind, True), of_most(40))
+        self.assertGreater(thresholds.triggered(begun, *kind), of_most(40))  # so it is the wake that does it
         self.assertEqual(self.arrives(60), (acting, True))
         self.assertTrue(self.ended[-1].due)
-        self.assertEqual(self.threshold(acting), 50)
+        self.assertEqual(self.level(acting), 50)
         self.assertNotEqual(self.arrives(40)[0], acting)
 
 
@@ -455,7 +529,7 @@ class TwoAgentsTests(ThresholdCase):
         return case
 
     def test_two_agents(self):
-        with mock.patch.object(signals, "_drawn", lambda seed, name: 0.0):  # so that all signals are the same for them
+        with mock.patch.object(signals, "strengths", lambda creations, _seed, _others: [of_most(90)] * len(creations)):  # so that all signals are the same for them
             cases = [self.another(seed) for seed in (1, 2, 1)]
             nodes = [case.add(nothing(happens("a") + [{"item": {"what": "signal received", "object": "/App/browser"}, "direction": NOT_BELOW}])) for case in cases]
             [node] = set(nodes)
