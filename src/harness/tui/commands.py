@@ -1281,7 +1281,8 @@ class Commands:
 
         stream = io.StringIO()
         console = Console(file=stream, force_terminal=False, color_system=None, width=100, highlight=False)
-        for renderable in self.printed:
+        # Only what the conversation shown printed: the scrollback keeps the ones before it too.
+        for renderable in self.printed[getattr(self, "opened", 0):]:
             console.print(renderable)
         return stream.getvalue()
 

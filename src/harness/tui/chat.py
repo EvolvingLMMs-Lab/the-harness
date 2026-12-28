@@ -142,6 +142,7 @@ class Chat(Commands):
         self.waiting = None
         self.printed = []  # every renderable printed into the scrollback, in order (_resized prints them again)
         self.printed_size = None  # the terminal size the scrollback was last printed for
+        self.opened = 0  # where in `printed` the conversation shown begins: /export writes from there
         self.help = False
         # What waits for the user's approval: {what, why, options, at, note, request_id, draft}.
         self.ask = None
@@ -1287,6 +1288,8 @@ class Chat(Commands):
         self.stop, self.generation = threading.Event(), self.generation + 1
         self.pending = []
         self.starting = None
+        if self.conversation is not None and conversation is not self.conversation:
+            self.opened = len(self.printed)  # what the other one printed is not this one's
         self.conversation, self.lanes = conversation, Lanes()
         self._asked(None)
         self.learning, self.workspace, self.parked = None, None, False
@@ -1799,6 +1802,7 @@ class Chat(Commands):
             self.pending = []
             self.before_start = self.status
             self.status, self.since = "starting", time.time()
+            opened = len(self.printed)  # where the new one begins, once it has started
             self._push_echo(text)
             self._print(Text("› " + shown, style="bold"))
 
@@ -1843,7 +1847,7 @@ class Chat(Commands):
                     # message starts a new one again.
                     self._later(self._failed_start, generation, error, shown)
                     return
-                self._later(self._started, conversation, generation, host)
+                self._later(self._started, conversation, generation, host, opened)
 
             threading.Thread(target=begin, daemon=True).start()
 
@@ -2034,16 +2038,18 @@ class Chat(Commands):
         self.starting = text[:1].upper() + text[1:]
         self._later(self.app.invalidate)
 
-    def _started(self, conversation, generation=None, host=None):
+    def _started(self, conversation, generation=None, host=None, opened=None):
         if generation is not None and generation != self.generation:
             return
         pending, self.pending = self.pending, []
         if host is not None:
             self.host = host
         self.starting = None
-        since = self.since
+        since, before = self.since, self.conversation
         self._follow(conversation)
         self.status, self.since = "RUNNING", since
+        if opened is not None and before is not None:
+            self.opened = opened  # after one that ended: from its first message, printed when it was sent
         for text, files in pending:
             self._background(_message, conversation, text, files)
         self.pending = []
@@ -2071,6 +2077,7 @@ class Chat(Commands):
         self._asked(None)
         self.learning, self.live, self.unsent = None, None, []
         self.seen, self.answers = [], []
+        self.opened = len(self.printed)
         self._reset()
         self._refresh_next_model()
 

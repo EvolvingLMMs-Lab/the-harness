@@ -157,6 +157,64 @@ class SessionTests(unittest.TestCase):
         self.assertLessEqual(len(status) + len(hint), 60)
 
 
+class ExportTests(unittest.TestCase):
+    """/export in a task: what the conversation shown printed, and nothing of the ones before it."""
+
+    def setUp(self):
+        self.chat = found = chat()
+        del found._print  # the chat's own: what is printed is what /export writes
+        found._open_environment = lambda: None
+        found._later = lambda function, *args: function(*args)
+
+    def begin(self, text, answer):
+        """A conversation that `text` starts, and its answer."""
+        found, begun = self.chat, threading.Event()
+        found.start = Mock(return_value=(None, SimpleNamespace(status='RUNNING', records=lambda stop: ())))
+        found._started = lambda *args, **more: (Chat._started(found, *args, **more), begun.set())
+        found.send(text)
+        self.assertTrue(begun.wait(2))
+        for record in ({'event': 'reset', 'instruction': text}, {'event': 'agent_message', 'text': answer}):
+            found.show(record)
+
+    def exported(self, text, answer):
+        plain = self.chat._plain()
+        self.assertEqual((plain.count('› ' + text), plain.count(answer)), (1, 1))
+        return plain
+
+    def test_export_holds_only_the_conversation_shown(self):
+        found = self.chat
+        self.begin('PrivateMarker431', 'ORANGE')
+        self.exported('PrivateMarker431', 'ORANGE')
+        with patch('harness.providers.load', side_effect=ValueError('no model')):
+            found.do_clear('')
+        self.begin('PublicMarker432', 'LIME')
+        second = self.exported('PublicMarker432', 'LIME')
+        self.assertNotIn('PrivateMarker431', second)
+        self.assertNotIn('ORANGE', second)
+        # A message after the conversation ended starts the next one, without /clear.
+        found.show({'event': 'state', 'status': 'FINISHED'})
+        self.begin('NewMarker433', 'PEAR')
+        third = self.exported('NewMarker433', 'PEAR')
+        self.assertNotIn('Marker432', third)
+        self.assertNotIn('LIME', third)
+        # One that does not start leaves the ended one as it was.
+        found.show({'event': 'state', 'status': 'FINISHED'})
+        found.start = Mock(side_effect=RuntimeError('no key for the model'))
+        failed = threading.Event()
+        found.note = lambda *args: failed.set()
+        found.send('never started')
+        self.assertTrue(failed.wait(2))
+        self.exported('NewMarker433', 'PEAR')
+        # Another conversation opened in its place (/resume, /sessions) is printed from its start.
+        found._follow(SimpleNamespace(status='IDLE', records=lambda stop: ()))
+        found.show({'event': 'reset', 'instruction': 'ResumedMarker434'})
+        found.show({'event': 'agent_message', 'text': 'PLUM'})
+        fourth = self.exported('ResumedMarker434', 'PLUM')
+        self.assertNotIn('Marker433', fourth)
+        self.assertNotIn('PEAR', fourth)
+        self.assertIn('PrivateMarker431', found.console.file.getvalue())  # the terminal keeps its scrollback
+
+
 class ViewTests(unittest.IsolatedAsyncioTestCase):
     async def test_long_paragraph_scrolls_to_tail_in_display_rows(self):
         real, apps = views.Application, []
