@@ -1187,8 +1187,9 @@ class EndTests(ExternalCase):
         self.plays(new="hang", ada={})
         with mock.patch.object(conversation, "OPEN_SECONDS", 0.4):
             wake = self.wake()
-        self.assertEqual((wake.ended, self.charged), ("failed", []))
+        self.assertEqual((wake.ended, self.charged), ("not begun", []))
         self.assertIn("did not open a session", wake.reason)
+        self.nothing_grew(wake)
         self.assertNothingLeft()
 
     def test_stalled_prompt_is_cancelled_and_ended(self):
