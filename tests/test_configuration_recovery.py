@@ -127,6 +127,20 @@ class ConfigurationRecoveryTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("models.json", " ".join(report["problems"]))
 
+    def test_provider_of_another_type_is_a_configuration_error_not_a_crash(self):
+        for value in ('["x"]', "3", "{ id = 1 }"):
+            (self.directory / "config.toml").write_text(f'[model]\nprovider = {value}\nmodel = "chosen"\n')
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, r"config\.toml: model: no provider"):
+                    model_list.select(self.directory)
+                self.assertTrue(providers.ready(self.directory)["selection_error"])
+                with patch("harness.paths.data", return_value=self.directory), \
+                        patch("harness.cli._host_now", return_value=None):
+                    report = cli._core_report()
+                    self.assertIn("no provider", cli.status_report()["model"]["detail"])
+                self.assertFalse(report["ok"])
+                self.assertIn("config.toml: model: no provider", " ".join(report["problems"]))
+
     def test_selection_error_is_not_ready_and_does_not_claim_a_default_identity(self):
         providers.save(self.directory, {"provider": "ollama", "model": "chosen"})
         for rows in ([{"provider": "ollama", "model": "other"}],

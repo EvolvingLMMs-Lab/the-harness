@@ -185,7 +185,8 @@ def check(settings: dict) -> dict:
         # An agent: its own default model unless one is named.
         return {"provider": settings["provider"], "model": str(settings.get("model") or "").strip() or "default",
                 "base_url": None}
-    provider = PROVIDERS.get(settings.get("provider"))
+    # A value of another type (a list, a number) names no provider, and a list is no key to look up.
+    provider = PROVIDERS.get(settings.get("provider")) if isinstance(settings.get("provider"), str) else None
     if provider is None:
         raise ValueError(f"no provider {settings.get('provider')!r}")
     model = str(settings.get("model") or "").strip()
