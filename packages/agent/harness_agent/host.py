@@ -18,7 +18,7 @@ from harness_agent.sdk import Agent, Ghost  # noqa: F401  (harness.sdk.Ghost / h
 from harness_agent.app.attachments import STORED
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
-from harness_agent.world.model import open_model
+from harness_agent.world.model import checked_limit, open_model
 
 # Transparent HTTP/SSE API prefix alias: /api/ghost/* routes to the exact same handlers as /api/agent/*.
 api_aliases = ("ghost",)
@@ -329,6 +329,8 @@ def identity_change(server, body):
         except (ValueError, TypeError, KeyError, OSError) as err:
             raise Problem(str(err), "check avatar_source", code="invalid_avatar") from None
 
+    if action in ("new", "setup"):
+        _check_quota(body)  # before anything is created or changed: a limit that cannot be set leaves nothing done
     if action == "new":
         target = created(name, body.get("name"))
         if body.get("name") or body.get("text"):
@@ -433,6 +435,15 @@ def _give_look(server, target: Identity, change: dict, *, wear: bool, clear: boo
         elif clear or any("picture" in one and one["name"] in take_off for one in worn):
             (target.directory / "avatar.png").unlink(missing_ok=True)
     return done
+
+
+def _check_quota(body) -> None:
+    """Whether the limit that `body` gives, if it gives one, can be set: asked before something else is done that `_change_quota` follows."""
+    try:
+        if "limit" in body:
+            checked_limit(body["limit"])
+    except ValueError as error:
+        raise Problem(str(error), "give the dollars, or null for no limit", code="quota_limit") from None
 
 
 def _change_quota(identity, body) -> dict:

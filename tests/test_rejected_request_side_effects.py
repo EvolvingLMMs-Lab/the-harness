@@ -1,5 +1,5 @@
 """A request that is refused changes nothing: a usage query with a wrong stretch leaves the 24 hour
-limit as it was."""
+limit as it was, and an identity that is not created for its limit is not there afterwards."""
 import contextlib
 import io
 import os
@@ -9,7 +9,9 @@ from unittest import TestCase, mock
 
 import helpers  # noqa: F401  (source paths)
 
+from harness.problems import Problem
 from harness_agent import cli, host
+from harness_agent.memory import state
 
 
 class Home(TestCase):
@@ -63,3 +65,23 @@ class UsageTests(Home):
     def test_the_host_still_changes_the_limit_with_a_stretch_that_is_right(self):
         self.assertEqual(host.usage(None, {"identity": "work", "range": "week", "limit": 5})["quota"]["limit"], 5.0)
         self.assertEqual(host.usage(None, {"identity": "work", "limit": None})["quota"]["limit"], None)
+
+
+class NewIdentityTests(Home):
+    def ids(self):
+        return sorted(state.identities())
+
+    def test_a_limit_that_cannot_be_set_creates_no_identity(self):
+        for wrong in (0, 5000, "ten", True):
+            with self.assertRaises(Problem) as refused:
+                host.identity_change(None, {"action": "new", "id": "capped", "name": "Quota", "limit": wrong})
+            self.assertEqual(refused.exception.code, "quota_limit")
+            self.assertEqual(self.ids(), [])
+        rows = host.identity_change(None, {"action": "new", "id": "capped", "name": "Quota", "limit": 3})
+        self.assertEqual(([row["id"] for row in rows], self.limit("capped")), (["capped"], 3.0))
+
+    def test_the_first_run_with_a_limit_that_cannot_be_set_creates_no_identity_either(self):
+        host.identity_change(None, {"action": "new", "id": "work"})
+        with self.assertRaises(Problem) as refused:
+            host.identity_change(None, {"action": "setup", "id": "work", "new_id": "other", "name": "Other", "limit": 0})
+        self.assertEqual((refused.exception.code, self.ids()), ("quota_limit", ["work"]))

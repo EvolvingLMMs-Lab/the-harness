@@ -57,6 +57,16 @@ DAY = 86400.0
 MOST = 999
 
 
+def checked_limit(limit: Any) -> float | None:
+    """A 24 hour limit as it is kept (None: no limit); a ValueError says what one can be. Whoever does something else before it sets the
+    limit (`Model.change`) asks this first, so that a limit that cannot be set leaves nothing done."""
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not LIMITS[0] <= limit <= LIMITS[1]:
+        raise ValueError(f"the 24 hour limit is a number of dollars from {LIMITS[0]:g} to {LIMITS[1]:g}, or none")
+    return float(limit)
+
+
 class Remaining(NamedTuple):
     """What is left of the quota now. 0 `left` and "nothing can execute" are the same."""
 
@@ -149,11 +159,7 @@ class Model:
         With neither nothing is changed. Gives what a settings page shows: {limit, left (0 to 100), next (when the
         model can execute again, None if it can now)}."""
         if limit is not NOT_GIVEN:
-            if limit is not None:
-                if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not LIMITS[0] <= limit <= LIMITS[1]:
-                    raise ValueError(f"the 24 hour limit is a number of dollars from {LIMITS[0]:g} to {LIMITS[1]:g}, "
-                                     "or none")
-                limit = float(limit)
+            limit = checked_limit(limit)
         if (fill or limit is not NOT_GIVEN) and not self._path.parent.is_dir():
             raise ValueError(f"the world is not there: {self._path.parent.parent}")
         if limit is not NOT_GIVEN:
