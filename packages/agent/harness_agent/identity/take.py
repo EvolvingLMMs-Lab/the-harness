@@ -506,7 +506,7 @@ def _channels(directory) -> list:
 def restore(path, passphrase, *, replace=False, root=None) -> dict:
     """Restore a backup here: the identity (same id, same key), and the model keys it holds.
     An identity of that id here is refused unless it was retired here or `replace`; the one
-    that was here is kept beside it (agents/.<id>.before-restore-<time>).
+    that was here is kept beside it (agents/.<id>.before-restore-<time>, with -2, -3, ... after it when that second has one already).
 
     CHOICE, REPLACEABLE: a world that was in a directory chosen for it is there again, if that can be the directory of a new world now; else it is at the default place."""
     blob = Path(path).read_bytes()
@@ -532,7 +532,11 @@ def restore(path, passphrase, *, replace=False, root=None) -> dict:
             if not (replace or (destination / state.RETIRED).exists()):
                 raise IdentityError(f"identity {name} is here already: give --replace to restore over it (the one here "
                                     "is kept aside)")
-            os.replace(destination, agents / f".{name}.before-restore-{int(time.time())}")
+            kept, number = f".{name}.before-restore-{int(time.time())}", 2
+            aside = agents / kept
+            while aside.exists():  # an earlier replacement in this second
+                aside, number = agents / f"{kept}-{number}", number + 1
+            os.replace(destination, aside)
         agents.mkdir(parents=True, exist_ok=True)
         chosen = _place_again(temporary / "identity" / "identity.json", name, root)
         if chosen is not None:

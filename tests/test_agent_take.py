@@ -178,6 +178,20 @@ class Take(TestCase):
             self.assertIn(CHANNEL_TOKEN, (there / "agents" / "yu" / "channels" / "qq-10001.json").read_text(encoding="utf-8"))
             agent._identity.live()  # it lives there now
 
+    def test_each_replacement_in_one_second_keeps_the_identity_it_replaced(self):
+        from harness_agent.identity import take
+
+        identity, _ = self.identity()
+        take.backup(identity, self.root / "yu.harness-backup", "correct horse")
+        agents = self.here / "agents"
+        with mock.patch.object(take.time, "time", return_value=1798493085.4):
+            for number in (1, 2, 3):
+                (agents / "yu" / "mark.txt").write_text(str(number), encoding="utf-8")
+                self.assertEqual(take.restore(self.root / "yu.harness-backup", "correct horse", replace=True)["identity"], "yu")
+                self.assertFalse((agents / "yu" / "mark.txt").exists())
+        self.assertEqual({one.name: (one / "mark.txt").read_text(encoding="utf-8") for one in agents.glob(".yu.before-restore-*")},
+                         {".yu.before-restore-1798493085": "1", ".yu.before-restore-1798493085-2": "2", ".yu.before-restore-1798493085-3": "3"})
+
     def test_retired_identity_says_it_moved(self):
         from harness_agent.identity import take
         from harness_agent.memory import state
