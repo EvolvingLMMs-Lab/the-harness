@@ -433,6 +433,25 @@ def history(index: Path, skip=()) -> list[dict]:
     return rows
 
 
+def listed(index: Path | None, name, skip=()) -> tuple[dict, str] | None:
+    """The session of history() `name` stands for, read as Sessions.resolve reads it (a run, a
+    session id, "<session>/<agent>", the unique start of a session id), and the agent it
+    names; None when there is none."""
+    name = str(name or "").strip()
+    rows = history(index, skip=skip) if index and name else []
+    for row in rows:
+        for agent in row["agents"]:
+            if name == agent["run"]:
+                return row, agent["id"]
+    session, _, agent = name.partition("/")
+    found = [row for row in rows if row["id"] == session]
+    if not found and len(session) >= 3:
+        found = [row for row in rows if row["id"].startswith(session)]
+    if len(found) != 1 or (agent or MAIN) not in {item["id"] for item in found[0]["agents"]}:
+        return None
+    return found[0], agent or MAIN
+
+
 def _waiting(owner: dict) -> str | None:
     """What an agent of a session waits for, as a package says (its input lock;
     harness/extensions.py)."""

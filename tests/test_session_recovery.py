@@ -232,7 +232,7 @@ class SessionDetailsTests(unittest.TestCase):
                 with self.subTest(lines=count), patch.object(http.runs, "read_records") as read, \
                         patch.object(http, "TextTranscript") as printer:
                     result = []
-                    handler = SimpleNamespace(_session=lambda _: {"agents": [{"directory": str(directory)}]},
+                    handler = SimpleNamespace(_session=lambda _, **__: {"agents": [{"directory": str(directory)}]},
                                               _json=result.append)
                     http.Handler.get_sessions_show(handler, {"id": ["session"], "lines": [str(count)]})
                     self.assertEqual(result[0]["agents"][0]["lines"], [])
@@ -246,13 +246,44 @@ class SessionDetailsTests(unittest.TestCase):
                                                                         "text": text}) + "\n"
                                                              for seq, text in enumerate(("first", "second"))))
             result = []
-            handler = SimpleNamespace(_session=lambda _: {"agents": [{"directory": str(directory)}]},
+            handler = SimpleNamespace(_session=lambda _, **__: {"agents": [{"directory": str(directory)}]},
                                       _json=result.append)
             with patch.object(http.runs, "read_records", wraps=read_records) as read:
                 http.Handler.get_sessions_show(handler, {"lines": ["1"]})
             self.assertEqual(len(result[0]["agents"][0]["lines"]), 1)
             self.assertIn("second", result[0]["agents"][0]["lines"][0])
             self.assertEqual(read.call_count, 1)
+
+    def test_a_session_the_index_lists_is_shown_after_its_host_is_gone(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = sessions.Sessions(index=root / "index.jsonl")
+            for name in ("abc123", "abd456"):
+                directory = root / name
+                directory.mkdir()
+                (directory / "events.jsonl").write_text(json.dumps({"seq": 0, "event": "user_message", "text": name}) + "\n")
+                (directory / "summary.json").write_text(json.dumps({"status": "closed"}))
+                first._write({"id": name, "agent": "main", "run": f"conversations/{name}", "directory": str(directory),
+                              "title": name, "created": 1})
+            # The host that starts next runs none of them, and lists both.
+            result = []
+            handler = SimpleNamespace(server=SimpleNamespace(conversations=sessions.Sessions(index=first.index)),
+                                      _json=result.append)
+            handler._session = lambda identifier, ended=False: http.Handler._session(handler, identifier, ended)
+            for typed in ("abc123", "abc", "abc123/main", "conversations/abc123"):
+                with self.subTest(typed):
+                    http.Handler.get_sessions_show(handler, {"id": [typed], "lines": ["1"]})
+                    row = result.pop()
+                    self.assertEqual((row["id"], row["status"], row["selected_agent"]), ("abc123", "FINISHED", "main"))
+                    self.assertEqual(row["agents"][0]["directory"], str(root / "abc123"))
+                    self.assertIn("abc123", row["agents"][0]["lines"][0])
+            for typed in ("ab", "zzz", "abc123/a1", ""):
+                with self.subTest(typed), self.assertRaisesRegex(ValueError, "runs no session"):
+                    http.Handler.get_sessions_show(handler, {"id": [typed]})
+            # Nothing of it runs: there is nothing to stop or to approve.
+            for route in (http.Handler.post_sessions_stop, http.Handler.post_sessions_approve):
+                with self.assertRaisesRegex(ValueError, "runs no session abc123"):
+                    route(handler, {"id": "abc123"})
 
 
 class HostProviderReadinessTests(unittest.TestCase):

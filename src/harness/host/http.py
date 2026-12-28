@@ -79,7 +79,7 @@ from urllib.parse import parse_qs, urlparse
 from .. import __version__
 from ..problems import Problem, explain
 from ..settings import ChoiceRequired
-from .sessions import ENDED, LIVE, Sessions, live
+from .sessions import ENDED, LIVE, Sessions, listed, live
 from ..paths import find
 from harness.runtime.safety import approval
 from harness.core import episodes as runs
@@ -695,10 +695,15 @@ class Handler(BaseHTTPRequestHandler):
 
     # The sessions.
 
-    def _session(self, identifier) -> dict:
-        run = self.server.conversations.resolve(identifier)
-        found = self.server.conversations.session_of(run) if run else None
-        row = self.server.conversations.describe(found[0]) if found else None
+    def _session(self, identifier, ended: bool = False) -> dict:
+        """A session this server runs or, with `ended`, one its index still lists."""
+        conversations = self.server.conversations
+        run = conversations.resolve(identifier)
+        found = conversations.session_of(run) if run else None
+        row = conversations.describe(found[0]) if found else None
+        if row is None and ended:
+            found = listed(conversations.index, identifier, skip={each["id"] for each in conversations.sessions()})
+            row = found[0] if found else None
         if row is None:
             raise ValueError(f"this server runs no session {identifier}")
         return {**row, "selected_agent": found[1]}
@@ -707,7 +712,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"sessions": self.server.conversations.sessions()})
 
     def get_sessions_show(self, query):
-        row = self._session((query.get("id") or [""])[0])
+        row = self._session((query.get("id") or [""])[0], ended=True)
         lines = int((query.get("lines") or ["40"])[0])
         for agent in row["agents"]:
             agent["lines"] = []
