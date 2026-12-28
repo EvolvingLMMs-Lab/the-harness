@@ -287,12 +287,14 @@ globalThis.fetch = async (url, init = {}) => {
 }
 
 const { modelDialog } = await import('./onboarding.js')
+const { clearOfferedCache } = await import('./models.js')
 const { closeDialog } = await import('./ui.js')
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
 
 function resetState() {
     requests.length = 0
+    clearOfferedCache()
     doc.body.children = []
     const layer = new MiniEl('div', { class: 'pg-layer' })
     doc.body.append(layer)
@@ -507,4 +509,65 @@ test('BDD: Existing ready default matched by the tested model (default_updated=f
     assert.equal(onboardReqs[1].body.model, 'gpt-5-mini')
     assert.equal(onboardReqs[1].body.set_default, false, 'Switching model must keep set_default=false when the default was not updated')
     assert.equal(requests.filter((r) => r.url === '/api/app/settings').length, 0, 'Switching model must not reset global reasoning_effort')
+})
+
+test('BDD: Opening model combobox with a prefilled model lists all unrelated catalog models until the user types to filter', async () => {
+    resetState()
+    catalogResponse = [
+        { id: 'opencode-go/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', efforts: ['low', 'high'] },
+        { id: 'group/gpt', name: 'GPT Group', efforts: ['low', 'high'] },
+        { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', efforts: ['low', 'high'] },
+    ]
+    onboardResponse = (body) => ({
+        ok: true,
+        provider: body.provider,
+        model: body.model === 'gpt-5' ? 'opencode-go/deepseek-v4.1-flash' : body.model,
+        source: 'Custom',
+        seconds: 0.2,
+        efforts: ['low', 'high'],
+        is_default: false,
+        default_updated: false,
+    })
+
+    const d = await modelDialog({}, { first: false })
+    await flush()
+
+    await d.querySelector('[data-try]').click()
+    await flush()
+
+    const input = d.querySelector('.mcb-in')
+    assert.ok(input, 'keptBox must render model combobox')
+    assert.equal(input.value, 'opencode-go/deepseek-v4.1-flash')
+
+    // Opening the dropdown without typing must show the full catalog, not only the prefilled model.
+    await input.click()
+    await flush()
+    const openedIds = doc.body.querySelectorAll('.mi[data-mcb-id]').map((el) => el.dataset.mcbId)
+    assert.deepEqual(openedIds, [
+        'opencode-go/deepseek-v4.1-flash',
+        'group/gpt',
+        'anthropic/claude-sonnet-4',
+    ])
+    const selectedRow = doc.body.querySelector('.mi.on')
+    assert.equal(selectedRow && selectedRow.dataset.mcbId, 'opencode-go/deepseek-v4.1-flash')
+
+    // Typing actively filters the catalog.
+    input.value = 'gpt'
+    input.dispatchEvent({ type: 'input' })
+    const filteredIds = doc.body.querySelectorAll('.mi[data-mcb-id]').map((el) => el.dataset.mcbId)
+    assert.deepEqual(filteredIds, ['group/gpt'])
+
+    // Picking a model closes the popup and resets filtering so reopening shows the full catalog again.
+    await doc.body.querySelector('.mi[data-mcb-id="group/gpt"]').click()
+    await flush()
+    const inputAfter = d.querySelector('.mcb-in')
+    assert.equal(inputAfter.value, 'group/gpt')
+    await inputAfter.click()
+    await flush()
+    const reopenedIds = doc.body.querySelectorAll('.mi[data-mcb-id]').map((el) => el.dataset.mcbId)
+    assert.deepEqual(reopenedIds, [
+        'opencode-go/deepseek-v4.1-flash',
+        'group/gpt',
+        'anthropic/claude-sonnet-4',
+    ])
 })
