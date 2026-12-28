@@ -18,7 +18,7 @@ the-harness -r "trip notes"              # go on with a chat, by its id or title
 
 不是命令的词就是对话的第一句话。和某条命令只差一点的单个词会被当成打错了：`harness udpate` 打印 `Did you mean harness update?`，以退出状态 2 结束，什么都不启动。`the-harness --help` 用一屏列出所有命令，`the-harness COMMAND --help` 说明其中一条。
 
-`-p`（`--print`）不显示对话界面，直接回答：agent 身份在它自己的一个新对话里接下这个问题（`-c`：在最近的对话里，`-r CHAT`：在指定的对话里），这一回合结束时命令结束，答出来了退出状态就是 0。`--output-format` 可以是 `text`（答案）、`json`（一个对象：`result`、`is_error`、`session_id`、`identity`）或 `stream-json`（这一回合的每条记录各一行，最后是那个对象）。`--model ENTRY` 让这个对话用模型列表里的另一个模型。Ctrl+C 停下这一回合。
+`-p`（`--print`）不显示对话界面，直接回答：agent 身份在它自己的一个新对话里接下这个问题（`-c`：在最近的对话里，`-r CHAT`：在指定的对话里），这一回合结束时命令结束，答出来了退出状态就是 0。`--output-format` 可以是 `text`（答案）、`json`（一个对象：`result`、`is_error`、`session_id`、`identity`）或 `stream-json`（它发出的每条消息各一行，最后是那个对象）。`--model ENTRY` 让这个对话用模型列表里的另一个模型。Ctrl+C 停下这一回合。
 
 | 命令 | |
 |---|---|

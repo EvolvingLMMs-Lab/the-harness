@@ -109,6 +109,26 @@ class WordsTests(Base):
         self.assertIn("put options after the command: the-harness status -p", err)
 
 
+    def test_stream_json_prints_each_message_of_the_answer_and_then_the_result(self):
+        class Host:
+            def get(self, path):
+                return [{"id": "default", "current": True}]
+
+            def post(self, path, body, timeout=None):
+                return {"identity": "default", "session": "main", "answer": "one\n\ntwo", "messages": ["one", "two"]}
+
+        result = {"type": "result", "is_error": False, "result": "one\n\ntwo", "session_id": "main", "identity": "default"}
+        with mock.patch("harness.host.Host.connect", return_value=Host()), \
+                mock.patch("harness.extensions.first", return_value=object()), mock.patch("harness.packages.activate"):
+            status, out, _ = run("-p", "count to two", "--output-format", "stream-json")
+            self.assertEqual(status, 0)
+            self.assertEqual([json.loads(line) for line in out.splitlines()],
+                             [{"event": "reply", "text": "one"}, {"event": "reply", "text": "two"}, result])
+            status, out, _ = run("-p", "count to two", "--output-format", "json")
+            self.assertEqual((status, [json.loads(line) for line in out.splitlines()]), (0, [result]))
+            self.assertEqual(run("-p", "count to two")[1], "one\n\ntwo\n")
+
+
 class ConfigTests(Base):
     def test_settings_are_shown_got_set_and_unset_by_their_names(self):
         status, out, _ = run("config", "path")

@@ -27,7 +27,7 @@ status 2, starting nothing. `the-harness --help` lists the commands on one scree
 in a chat of its own (`-c`: in its most recent chat, `-r CHAT`: in that one), and the
 command ends when its turn is over, with status 0 when it answered. `--output-format` is
 `text` (the answer), `json` (one object: `result`, `is_error`, `session_id`, `identity`) or
-`stream-json` (every record of the turn as a line, then that object). `--model ENTRY` uses
+`stream-json` (every message it sent as a line, then that object). `--model ENTRY` uses
 another model of the model list for that chat. Ctrl+C stops the turn.
 
 | Command | |

@@ -2167,10 +2167,10 @@ def _answer_as_identity(args, text: str) -> int:
         raise UsageError("several agent identities and none chosen: the-harness -p --identity ID, or the-harness agent use ID")
     if args.session is not None or getattr(args, "model", None):
         raise UsageError("-p is a message in the conversation with the identity, which has its own model: leave out -r and --model")
-    answer, problem = None, None
+    answer, problem, sent = None, None, []
     try:
         given = host.post("/api/agent/dialogue", {"identity": wanted, "text": text, "timeout": ANSWER_SECONDS}, ANSWER_SECONDS + 30)
-        answer, problem = given.get("answer"), given.get("interrupted")
+        answer, problem, sent = given.get("answer"), given.get("interrupted"), given.get("messages") or []
     except Problem as error:
         problem = str(error)
     except KeyboardInterrupt:
@@ -2183,6 +2183,9 @@ def _answer_as_identity(args, text: str) -> int:
         if failed:
             print(f"harness: {problem or 'it ended without an answer'}", file=sys.stderr)
     else:
+        if args.output_format == "stream-json":  # each message it sent, then the result
+            for message in sent:
+                print(json.dumps({"event": "reply", "text": message}, ensure_ascii=False), flush=True)
         result = {"type": "result", "is_error": failed, "result": answer if answer is not None else (problem or ""),
                   "session_id": "main", "identity": wanted}
         print(json.dumps(result, ensure_ascii=False), flush=True)
