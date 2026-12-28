@@ -2543,8 +2543,11 @@ def _config(words) -> int:
                 if not spec.shown and not args.all:
                     continue
                 full = f"{section}.{name_}"
-                changed = full in mine if args.identity else name_ in (saved.get(section) or {})
-                rows.append({"setting": full, "value": values.get(section, {}).get(name_, spec.default),
+                value = values.get(section, {}).get(name_, spec.default)
+                # A saved value that is the default changes nothing.
+                changed = full in mine if args.identity else \
+                    name_ in (saved.get(section) or {}) and value != spec.default
+                rows.append({"setting": full, "value": value,
                              "changed": changed, "scope": spec.scope, "kind": spec.kind})
         if args.section and not rows:
             if args.section not in SCHEMA:

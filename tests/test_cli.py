@@ -146,3 +146,18 @@ class ConfigTest(unittest.TestCase):
             self.config("show", "no-such-section")
         self.assertEqual((unknown.exception.code, unknown.exception.reason),
                          ("no_setting", "no settings section no-such-section"))
+
+    def test_a_saved_value_equal_to_the_default_is_not_marked_changed(self):
+        import json
+
+        def theme():
+            rows = json.loads(self.config("show", "general", "--json")[1])
+            return next(row for row in rows if row["setting"] == "general.theme")
+
+        self.assertEqual((theme()["value"], theme()["changed"]), ("system", False))
+        self.config("set", "general.theme", "system")
+        self.assertEqual((theme()["value"], theme()["changed"]), ("system", False))
+        self.assertNotIn("* general.theme", self.config("show", "general")[1])
+        self.config("set", "general.theme", "dark")
+        self.assertEqual((theme()["value"], theme()["changed"]), ("dark", True))
+        self.assertIn("* general.theme", self.config("show", "general")[1])
