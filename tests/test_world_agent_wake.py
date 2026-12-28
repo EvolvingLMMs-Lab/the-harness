@@ -378,7 +378,7 @@ class TogetherTests(WakeCase):
 
     def test_events_occur_during_a_wake(self):
         self.add(leaf("ok", "event", happens("b")))
-        self.add(leaf("ok", "clock", judged("clock", threshold=self.world_clock.now + initial.CLOCK_INTERVAL / 2)))
+        self.add_exactly(leaf("ok", "clock", judged("clock", threshold=self.world_clock.now + initial.CLOCK_INTERVAL / 2)))
         asked, release = self.held()
         self.message()
         self.assertTrue(asked.wait(20))

@@ -211,9 +211,9 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(counts, {43: [9] * 3, 100: [35] * 3})
 
     def test_no_operation_knows_which_node_it_is_for(self):
-        for name in ("initial", "holds", "triggered", "after_wake", "passed", "inherited"):
+        for name in ("initial", "set_to", "holds", "triggered", "after_wake", "passed", "inherited"):
             self.assertLessEqual(set(inspect.signature(getattr(thresholds, name)).parameters),
-                                 {"threshold", "what", "direction", "draw", "number", "value", "due", "seconds", "source", "target", "values"})
+                                 {"threshold", "what", "direction", "draw", "number", "was", "value", "due", "seconds", "paired", "below", "above", "source", "target", "values"})
 
 
 # Ways to compute strengths, as far as thresholds know of them: the greatest strength and the least that is received. The first is the one that the others are compared with.
@@ -229,19 +229,87 @@ class RangeTests(unittest.TestCase):
         with mock.patch.multiple(signals, MOST=most, LEAST_RECEIVED=least), mock.patch.multiple(situation, MOST=most, EVENT=most):
             yield
 
-    def test_a_threshold_that_is_given_is_that_number(self):
+    DRAWS = (0.0, 0.25, 0.5, 0.75, 0.999)
+    ALL = (WHATEVER, NAMED, "external event probe/a", "remaining quota", "time of day")
+
+    def drawn(self, what, direction, number, **more):
+        """The thresholds that begin with a number, by what is drawn, and how hard they are. Each is another one."""
+        found = [thresholds.initial(what, direction, draw, number, **more) for draw in self.DRAWS]
+        self.assertEqual(len(set(found)), len(found))
+        return found, [hardness(one, what, direction) for one in found]
+
+    def ranges(self):
         for most, least in RANGES:
-            with self.subTest(most=most, least=least), self.range(most, least):
-                for direction in thresholds.DIRECTIONS:
-                    for what in (WHATEVER, NAMED, "external event probe/a"):
-                        for given in (0.0, 0.18, 0.6, 1.0):
-                            self.assertEqual(thresholds.initial(what, direction, 0.5, given * most), given * most)
-                        self.assertEqual(thresholds.initial(what, direction, 0.5, 2 * most if direction == NOT_BELOW else -most), most if direction == NOT_BELOW else 0)
-                    for what, greatest in (("remaining quota", 100), ("time of day", 24)):  # these are no strengths
-                        for given in (0, greatest / 2, greatest):
-                            self.assertEqual(thresholds.initial(what, direction, 0.5, given), given)
-                        self.assertEqual(thresholds.initial(what, direction, 0.5, 200 if direction == NOT_BELOW else -1), greatest if direction == NOT_BELOW else 0)
-                    self.assertEqual(thresholds.initial("clock", direction, 0.5, 1e9), {"at": 1e9, "given": 1e9})
+            for direction in thresholds.DIRECTIONS:
+                for what in self.ALL:
+                    with self.subTest(most=most, least=least, what=what, direction=direction), self.range(most, least):
+                        yield what, direction, situation.greatest(what)
+
+    def test_a_threshold_that_is_given_begins_near_that_number_and_on_the_scale(self):
+        for what, direction, greatest in self.ranges():
+            for share in (0.0005, 0.03, 0.18, 0.6, 0.995, 1.0, 2.0):
+                number = share * greatest if direction == NOT_BELOW else greatest - share * greatest
+                _, hard = self.drawn(what, direction, number)
+                share = min(share, 1)
+                most = min(0.2 * share, 1 / 96 if what == "time of day" else 0.02)
+                self.assertTrue(all(share - most - 1e-9 <= one <= min(share + most, 1) + 1e-9 for one in hard), hard)
+                self.assertAlmostEqual(hard[0], share - most)
+            easiest = 0 if direction == NOT_BELOW else greatest  # it begins as one without a number
+            for draw in self.DRAWS:
+                self.assertEqual(thresholds.initial(what, direction, draw, easiest), thresholds.initial(what, direction, draw))
+
+    def test_one_of_whatever_came_that_is_given_below_the_least_there_is_stays_below(self):
+        for most, least in RANGES:
+            with self.range(most, least):
+                for share in (0.01, 0.9, 0.9999999999):
+                    found, _ = self.drawn(WHATEVER, NOT_BELOW, share * least)
+                    self.assertTrue(all(thresholds.holds(one, WHATEVER, NOT_BELOW, least) and one < least for one in found))
+
+    def test_an_event_still_holds_if_the_greatest_value_is_given(self):
+        for given in (99, 100, 250):
+            found, _ = self.drawn("external event probe/a", NOT_BELOW, of_most(given))
+            self.assertTrue(all(thresholds.holds(one, "external event probe/a", NOT_BELOW, situation.EVENT) for one in found))
+
+    def test_two_of_a_pair_hold_for_all_that_they_were_given_for(self):
+        for what, direction, greatest in self.ranges():
+            if direction == NOT_ABOVE:
+                continue
+            for low, high in ((0, 0), (0, 0.3), (0.4, 0.4), (0.4, 0.41), (0.2, 0.9), (0.7, 1), (1, 1)):
+                for given, other in ((low, NOT_BELOW), (high, NOT_ABOVE)):
+                    found, hard = self.drawn(what, other, given * greatest, paired=True)
+                    self.assertTrue(all(thresholds.holds(one, what, other, value * greatest) for one in found for value in (low, (low + high) / 2, high)))
+                    self.assertNotIn(given * greatest, found)
+                    self.assertGreaterEqual(min(hard), max(0, hardness(given * greatest, what, other)) - 0.02 - 1e-9)
+
+    def test_one_that_is_between_two_values_is_near_the_middle(self):
+        for what, direction, greatest in self.ranges():
+            for below, above in ((0.4, 0.6), (0.4, 0.41), (0.001, 0.002), (0, 1), (0.999, 1)):
+                found, _ = self.drawn(what, direction, None, below=below * greatest, above=above * greatest)
+                self.assertTrue(all(abs(one / greatest - (below + above) / 2) <= min(0.02, (above - below) / 4) + 1e-9 for one in found), found)
+                self.assertTrue(all(below * greatest < one < above * greatest for one in found))
+
+    def test_one_of_the_clock_begins_near_the_time_that_is_given(self):
+        for direction, sign in ((NOT_BELOW, 1), (NOT_ABOVE, -1)):
+            for paired, last in ((False, 900), (True, 0)):
+                found = [thresholds.initial("clock", direction, draw, 1e9, paired=paired) for draw in (0.0, 0.5, 1 - 1e-6)]
+                self.assertEqual({one["given"] for one in found}, {1e9})
+                for one, later in zip(found, (-900, (last - 900) / 2, last)):
+                    self.assertAlmostEqual((one["at"] - 1e9) * sign, later, delta=0.01)
+
+    def test_one_that_is_there_already_is_set_to_what_is_given(self):
+        for what, direction, greatest in self.ranges():
+            for share in (0, 0.18, 1):
+                self.assertEqual(thresholds.set_to(what, direction, share * greatest, greatest / 3), share * greatest)
+            beyond, read, later = ((share if direction == NOT_BELOW else 1 - share) * greatest for share in (2, 1.05, 1.06))
+            self.assertAlmostEqual(hardness(thresholds.set_to(what, direction, beyond), what, direction), 1)
+            self.assertEqual(thresholds.set_to(what, direction, read, later), read)
+        was = thresholds.initial("clock", NOT_BELOW, 0.5, 1e9, 3600)
+        later = thresholds.passed(was, "clock", NOT_BELOW, DAY)
+        self.assertEqual(thresholds.set_to("clock", NOT_BELOW, was, later), was)
+        self.assertEqual(thresholds.set_to("clock", NOT_BELOW, 2e9, later), {"at": 2e9, "given": 2e9})
+        for wrong in ("low", True, float("nan"), {"at": 1e9}, was | {"at": "low"}, was | {"given": 5}):
+            with self.assertRaises(ValueError):
+                thresholds.set_to("clock", NOT_BELOW, wrong, later)
 
     def test_what_a_node_begins_with_holds_for_the_weakest_signal_whatever_happened(self):
         for most, least in RANGES:
@@ -302,7 +370,7 @@ class TriggerTests(ThresholdCase):
         browser = self.w.resolve("/App/browser")
         near, far = (self.w.received(browser, self.w.resolve(path)) for path in ("/App", "/"))
         self.assertGreater(near, far)
-        node = self.add(nothing(judged("signal that arrived", "/App/browser", near)))
+        node = self.add_exactly(nothing(judged("signal that arrived", "/App/browser", near)))
 
         def arrives(step):
             """The Agent moves, and whether the node is triggered."""
@@ -518,6 +586,70 @@ class SignalTests(TerminalCase):
         self.assertTrue(self.ended[-1].due)
         self.assertEqual(self.level(acting), 50)
         self.assertNotEqual(self.arrives(40)[0], acting)
+
+
+class GivenTests(ThresholdCase):
+    """Nodes with thresholds that somebody gives."""
+
+    def read(self, node):
+        [found] = self.do("/Agent/behavior_tree", "read", node=node)
+        return found["condition"]
+
+    def test_what_is_given_back_as_it_was_read_stays(self):
+        item = lambda what, number, direction=NOT_BELOW: judged(what, threshold=number, direction=direction)
+        node = self.add(nothing([*happens("a"), *item("remaining quota", 30), *item("remaining quota", 70, NOT_ABOVE), *item("clock", 5e6), *item("time of day", 9)]))
+        read = self.read(node)
+        self.pass_days(1)
+        self.assertNotEqual(self.read(node), read)
+        self.do("/Agent/behavior_tree", "change", node=node, condition=read, action=leaf("ok", 1, [])["action"])
+        self.assertEqual((self.content(node)["condition"], self.content(node)["action"]["kind"]), (read, "call"))
+
+    def test_another_number_is_kept_as_it_is_and_a_new_judgment_begins_near_it(self):
+        node = self.add(nothing(happens("a")))
+        self.do("/Agent/behavior_tree", "change", node=node, condition=[happens("a")[0] | {"threshold": of_most(33)}, *judged("remaining quota", threshold=33)])
+        there, new = (one["threshold"] for one in self.content(node)["condition"])
+        self.assertEqual(there, of_most(33))
+        self.assertTrue(new != 33 and 31 <= new <= 35, new)
+
+    def test_the_judgments_of_a_pair_are_only_made_easier(self):
+        node = self.add(nothing([*judged("remaining quota", threshold=50), *judged("remaining quota", threshold=50, direction=NOT_ABOVE)]))
+        low, high = (one["threshold"] for one in self.content(node)["condition"])
+        self.assertTrue(48 <= low < 50 < high <= 52, (low, high))
+
+    def test_what_a_node_gets_by_itself_keeps_all_that_is_recorded_where_it_is(self):
+        """Also what is between the two outcomes and of which the outcome is not known."""
+        judgment = {"item": {"what": NAMED, "object": "/App/terminal"}}
+        points = [mock.Mock(last_record=number) for number in (3, 5)]
+        for direction, values, below, above in ((NOT_BELOW, (40, 50.5, 60), 40, 50.5), (NOT_BELOW, (40, 50, 60), 40, 50), (NOT_ABOVE, (40, 50, 60), 50, 60)):
+            begun = [growth._beginning(mock.Mock(drawn=lambda _name, draw=draw: draw), "/a", judgment | {"direction": direction}, 50, points, values)["threshold"] for draw in (0.0, 0.999)]
+            self.assertTrue(below < begun[0] != begun[1] < above and below < begun[1] and begun[0] < above, begun)
+
+
+class GivenTwoAgentsTests(TerminalCase):
+    """Two Agents to which the same comes, and the same node is added."""
+
+    def another(self, seed):
+        case = type(self)("test_only_one_is_triggered_and_they_stay_at_different_places")
+        case.SEED = seed
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        return case
+
+    def test_only_one_is_triggered_and_they_stay_at_different_places(self):
+        cases = [self.another(seed) for seed in (1, 2, 1)]
+        [node] = {case.of_terminal(40, {"kind": "nothing"}) for case in cases}
+        begun = [case.level(node) for case in cases]
+        self.assertEqual(begun[0], begun[2])
+        self.assertNotEqual(begun[0], begun[1])
+        self.assertTrue(all(38 <= one <= 42 for one in begun), begun)
+        easy, hard = sorted(cases[:2], key=lambda case: case.level(node))
+        between = sum(begun[:2]) / 2
+        self.assertEqual((easy.arrives(between)[0], hard.arrives(between)[0]), (node, LAST))
+        for _ in range(20):
+            for case in (easy, hard):
+                case.world_clock.now += DAY
+                case.arrives(80)
+        self.assertNotEqual(easy.threshold(node), hard.threshold(node))
 
 
 class TwoAgentsTests(ThresholdCase):

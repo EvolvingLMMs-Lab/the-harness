@@ -347,6 +347,23 @@ class SplitTests(GrowthCase):
         self.assertGreater(len({above for above, _ in seen}), 3)
         self.assertEqual((set(there) <= set(self.children()), self.parts(grown)), (True, [strong, weak]))
 
+    def test_two_agents_with_the_same_records_split_at_different_places(self):
+        begun = []
+        for self.SEED in (1, 2, 1):
+            self.doCleanups()
+            self.setUp()
+            self.times(True, 1)
+            grown = self.grew()
+            self.times(True, growth.ENOUGH)
+            self.times(False, growth.ENOUGH)
+            strong, weak = self.parts(grown)
+            above, below = ([one for one in self.content(path)["condition"] if one["item"] == {"what": "strongest signal received", "object": "/App/probe"}] for path in (weak, strong))
+            recorded = [one["situation"] for one in self.records() if one["node"] == f"{grown}/2"]
+            self.assertEqual([(nodes.holds(below, now), nodes.holds(above, now)) for now in recorded], [(True, False)] * growth.ENOUGH + [(False, True)] * growth.ENOUGH)
+            begun.append((above[0]["threshold"], below[0]["threshold"]))
+        self.assertEqual(begun[0], begun[2])
+        self.assertEqual(len({*begun[0], *begun[1]}), 4)  # and the two parts are not at the same place either
+
     def test_a_part_wakes_the_model_unless_it_ended_all_wakes_there_with_nothing_to_do(self):
         for self.far, action in ((call("/App/chat", "read", participant=ADA), "nothing"), (call("/App/probe", "fail", n=1), "wake")):
             with self.subTest(self.far["program"]):
@@ -467,12 +484,19 @@ class DeterminationTests(TerminalCase):
                 self.tearDownWorld()
 
     def test_a_node_grown_from_a_weak_signal_does_not_take_the_strong_one(self):
-        """It is bounded from above at once, as nothing else would keep it from handling what the other does."""
-        acting = self.of_terminal(50, {"kind": "call"} | self.ACT)
-        self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, False), (LAST, True)))
-        rests = self.grew()
-        self.assertEqual([one["direction"] for one in self.content(rests)["condition"]], ["not below", "not above"])
-        self.assertEqual((self.level(rests, 1), self.arrives(60), self.arrives(40)), (50, (acting, False), (rests, False)))
+        """It is bounded from above at once, as nothing else would keep it from handling what the other does; each Agent near the middle, at another place."""
+        bounds = []
+        for self.SEED in (1, 2, 1):
+            self.tearDownWorld()
+            acting = self.of_terminal(50, {"kind": "call"} | self.ACT)
+            self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, False), (LAST, True)))
+            rests = self.grew()
+            self.assertEqual([one["direction"] for one in self.content(rests)["condition"]], ["not below", "not above"])
+            bounds.append(self.level(rests, 1))
+            self.assertEqual((self.arrives(60), self.arrives(40)), ((acting, False), (rests, False)))
+        self.assertTrue(all(48 <= one <= 52 for one in bounds), bounds)
+        self.assertEqual(bounds[0], bounds[2])
+        self.assertNotEqual(bounds[0], bounds[1])
 
     def test_nothing_that_rests_grows_over_what_the_model_acted_on(self):
         """All is at one time here, so the clock does not keep it apart (`RestsForATimeTests`)."""
@@ -522,7 +546,7 @@ class DeterminationTests(TerminalCase):
         self.assertEqual((len(self.children()), self.determined()), (2, []))
 
     def test_what_was_only_read_is_no_other_result(self):
-        node = self.of_terminal(50, NOTHING)
+        node = self.add_exactly({"kind": "leaf", "condition": judged("signal that arrived", "/App/terminal", of_most(50)), "action": NOTHING})
         for strength, acts in ((40, self.READ), (60, None), (30, call("/App/chat", "read", participant=BOB)), (55, None)):
             self.acts = {strength: acts}
             self.arrives(strength)
@@ -773,7 +797,7 @@ class RestsForATimeTests(NothingToDoCase):
 
     def test_what_the_model_added_is_left_as_it_is(self):
         added = self.of_terminal(0, self.content(LAST)["action"])
-        rested = self.add({"kind": "leaf", "condition": [*judged("signal that arrived", "/App/terminal"), *judged("clock", threshold=self.world_clock.now, direction="not above")], "action": NOTHING})
+        rested = self.add_exactly({"kind": "leaf", "condition": [*judged("signal that arrived", "/App/terminal"), *judged("clock", threshold=self.world_clock.now, direction="not above")], "action": NOTHING})
         self.answers(43, self.ACT)
         self.assertEqual(self.comes(43), (added, True))
         self.answers(43, self.READ)
@@ -814,7 +838,7 @@ class ClockTests(GrowthCase):
                 self.setUp()
 
     def test_a_node_that_the_model_added_until_a_time_is_left_as_it_is(self):
-        node = self.add({"kind": "leaf", "condition": judged("clock", threshold=self.world_clock.now + 60, direction="not above"), "action": NOTHING})
+        node = self.add_exactly({"kind": "leaf", "condition": judged("clock", threshold=self.world_clock.now + 60, direction="not above"), "action": NOTHING})
         self.assertEqual(self.clock(), [node])
         self.world_clock.now += 8 * 86400  # its trigger made it hold a while longer
         before = self.content(node)
@@ -1244,7 +1268,9 @@ def _hundredth(what):
     return 1 if what == "clock" else situation.greatest(what) / 100
 
 
-def _initial(what, direction, draw, number=None, seconds=None):
+def _initial(what, direction, draw, number=None, seconds=None, *, paired=False, below=None, above=None):
+    if below is not None:
+        return below + (above - below) * (0.4 + draw / 5)
     if number is not None:
         return number
     hardness = signals.LEAST_RECEIVED * (0.4 + draw / 5)
@@ -1273,6 +1299,7 @@ def _inherited(threshold, source, target, draw, values=()):
 
 FIXED_STEPS = {
     "initial": _initial,
+    "set_to": lambda what, direction, number, was=None: number,
     "holds": lambda threshold, what, direction, value: value >= threshold if direction == "not below" else value <= threshold,
     "triggered": lambda threshold, what, direction: _step(threshold, what, direction, -0.5, lambda hardness: hardness / 2),
     "after_wake": lambda threshold, what, direction, due: _step(threshold, what, direction, -0.5 if due else 2.5, (lambda hardness: hardness / 2) if due else _harder(0.9)),

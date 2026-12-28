@@ -65,7 +65,7 @@ class SignalThatIsThereTests(WaitingCase):
         self.go_to("/App")
         self.later(SECOND, 3)
         self.assertGreater(self.received(BROWSER, "/App"), 0)
-        self.add(leaf("ok", 1, judged(RECEIVED, BROWSER, self.received(BROWSER, "/App") - of_most(1))))
+        self.add_exactly(leaf("ok", 1, judged(RECEIVED, BROWSER, self.received(BROWSER, "/App") - of_most(1))))
         self.assertEqual(self.log(), [])
         asked = len(self.stand_in.asked)
         [tick] = self.later(SECOND)
@@ -106,7 +106,7 @@ class ClockTests(WaitingCase):
 
     def test_a_time_that_comes(self):
         begun = self.world_clock.now
-        node = self.add(leaf("ok", 1, judged("clock", threshold=begun + 900)))
+        node = self.add_exactly(leaf("ok", 1, judged("clock", threshold=begun + 900)))
         self.assertEqual((self.later(SECOND, 899), self.log()), ([], []))
 
         def holds():  # the threshold gets a little harder with the time that passes, as every one does
@@ -221,7 +221,7 @@ class PassingTests(WaitingCase):
         self.assertLess(max(there["/App/chat"], there["/App/terminal"]), there["/App"] - of_most(1))
         self.stand_in.answer = lambda _given, _stopped: Reply()
         # A condition that names a signal has it measured in every tick.
-        self.node = self.add({"kind": "leaf", "condition": judged(ARRIVED, BROWSER, there["/App"] - of_most(1)) + judged(RECEIVED, "/App/chat"), "action": NOTHING}, position=0)
+        self.node = self.add_exactly({"kind": "leaf", "condition": judged(ARRIVED, BROWSER, there["/App"] - of_most(1)) + judged(RECEIVED, "/App/chat"), "action": NOTHING}, position=0)
         self.before = self.last()
 
     def was_triggered_by_what_was_received_in_the_app(self):
@@ -308,7 +308,7 @@ class LocationTests(WaitingCase):
     def test_it_creates_something_and_goes_on_at_once(self):
         self.go_to("/App")
         new = "/App/probe/new"
-        self.add(leaf("ok", "found", judged(ARRIVED, new) + judged(RECEIVED, BROWSER, self.received(BROWSER, "/App"))), position=0)
+        self.add_exactly(leaf("ok", "found", judged(ARRIVED, new) + judged(RECEIVED, BROWSER, self.received(BROWSER, "/App"))), position=0)
         self.add({"kind": "Sequence", "condition": happens("go"), "children": [
             leaf("ok", 1) | {"action": {"kind": "call", "path": "/App/probe", "program": "make", "arguments": {"name": "new"}}},
             leaf("ok", 2) | {"action": {"kind": "call", "path": "/Agent", "program": "move", "arguments": {"step": "terminal"}}}]}, position=0)
