@@ -376,6 +376,29 @@ class StdioTransportTest(unittest.TestCase):
         self.assertEqual(by_id[6]["error"]["code"], -32602)
         self.assertEqual(by_id[None]["error"]["code"], -32700)
 
+    def test_a_message_without_a_method_that_is_no_response_is_an_invalid_request(self):
+        """JSON-RPC 2.0: a request names its method, a response carries a result or an
+        error. A message that is neither is answered with -32600, under its id when it
+        has one; a response (the server sends no requests) is still passed over."""
+        server = mcp.McpServer(host=FakeHost(), poll=0.05, log=lambda message: None)
+        lines = [{"jsonrpc": "2.0", "id": 9},
+                 {"jsonrpc": "2.0", "id": 10, "method": None},
+                 {"jsonrpc": "2.0"},
+                 {"jsonrpc": "2.0", "id": 12, "result": {}},
+                 {"jsonrpc": "2.0", "id": 13, "error": {"code": -32000, "message": "no"}},
+                 {"jsonrpc": "2.0", "id": 11, "method": "ping"}]
+        stdout = io.StringIO()
+        mcp.serve_stdio(server, io.StringIO("".join(json.dumps(line) + "\n" for line in lines)), stdout)
+        answers = {answer["id"]: answer for answer in map(json.loads, stdout.getvalue().splitlines())}
+        self.assertEqual(sorted(answers, key=str), sorted([9, 10, 11, None], key=str))
+        for identifier in (9, 10, None):
+            self.assertEqual(answers[identifier]["error"]["code"], -32600, identifier)
+        self.assertEqual(answers[11]["result"], {})
+        self.assertEqual([item["id"] for item in server.handle([{"jsonrpc": "2.0", "id": 1},
+                                                                {"jsonrpc": "2.0", "id": 2, "result": {}},
+                                                                {"jsonrpc": "2.0", "id": 3, "method": "ping"}])],
+                         [1, 3])
+
 
 class LazyHostTest(unittest.TestCase):
     def test_host_is_connected_on_the_first_tool_call(self):

@@ -263,7 +263,9 @@ class McpServer:
         method = message.get("method")
         has_id = "id" in message
         if method is None:
-            return None  # a response to a request of ours: none are sent
+            if "result" in message or "error" in message:
+                return None  # a response to a request of ours: none are sent
+            return _error(message.get("id"), -32600, "neither a request nor a response")
         if not isinstance(method, str):
             return _error(message.get("id"), -32600, "method is a string")
         params = message.get("params") or {}
