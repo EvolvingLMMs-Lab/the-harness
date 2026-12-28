@@ -71,6 +71,17 @@ class RepeatLocalTimeTests(TestCase):
                 self.assertEqual([row["title"] for row in week["entries"]], ["Sunday"])
                 self.assertEqual(week, calendar.week(start=monday.isoformat(), end=following.isoformat()))
 
+    def test_a_week_from_one_of_the_last_days_there_are_is_seven_days_long(self):
+        for start in (datetime(9999, 12, 25), datetime(9999, 12, 30), datetime(9999, 12, 31, 23, 59)):
+            with self.subTest(start=start):
+                saved = datetime(9999, 12, 31, 23, 59, 30)
+                calendar = LifeCalendar(SimpleNamespace(clock=datetime(2027, 1, 4).timestamp, paused=False, activity=SimpleNamespace(shown=lambda *a: [])))
+                calendar._rows = [{"id": 1, "title": "last", "at": saved.timestamp(), "until": None, "kind": "task", "repeat": None,
+                                   "by": "owner", "chat": "main", "note": "", "done": None}]
+                week = calendar.week(start=start.isoformat())
+                self.assertEqual(week["end"], start.timestamp() + 7 * 86400)
+                self.assertEqual([row["title"] for row in week["entries"]], ["last"])
+
     def test_tomorrow_at_a_time_is_the_next_local_date(self):
         for now, expected in ((datetime(2026, 3, 7, 10), datetime(2026, 3, 8, 9)),
                               (datetime(2026, 10, 31, 10), datetime(2026, 11, 1, 9))):

@@ -152,7 +152,10 @@ class LifeCalendar:
                 end = (monday + timedelta(days=7)).timestamp()
         start = seconds(start, now)
         if end is None:
-            end = (datetime.fromtimestamp(start) + timedelta(days=7)).timestamp()  # the same local time a week later
+            try:
+                end = (datetime.fromtimestamp(start) + timedelta(days=7)).timestamp()  # the same local time a week later
+            except (OverflowError, ValueError, OSError):  # no date a week after one of the last there are
+                end = start + 7 * 86400
         elif (end := seconds(end, now)) < start:
             raise Problem("a stretch of the calendar ends after it starts", "give an end later than its start", code="calendar_time")
 
