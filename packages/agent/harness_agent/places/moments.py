@@ -460,12 +460,13 @@ class MomentsStore:
         }
 
     @staticmethod
-    def _sorted_posts(posts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        return sorted(
-            (dict(p) for p in posts),
-            key=lambda p: (float(p.get("created_at") or 0.0), int(p.get("_order") or 0)),
-            reverse=True,
-        )
+    def _place(post: Mapping[str, Any]) -> tuple[float, int]:
+        """Where a post is in the timeline: when it was made, and among those of the same time the order they were made in."""
+        return (float(post.get("created_at") or 0.0), int(post.get("_order") or 0))
+
+    @classmethod
+    def _sorted_posts(cls, posts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        return sorted((dict(p) for p in posts), key=cls._place, reverse=True)
 
     def read_media(self, filename: str) -> tuple[bytes, str] | None:
         clean = str(filename or "").strip()
@@ -538,18 +539,17 @@ class MomentsStore:
                 if anchor_idx is not None:
                     ordered = ordered[anchor_idx + 1 :]
                 else:
+                    # A place in the timeline, as `cursor` gives it, or a time: the post it was taken from may be gone by now.
+                    at, _, order = before_token.partition(":")
                     try:
-                        cutoff_ts = float(before_token)
+                        cutoff = (float(at), int(order) if order else 0)
                     except ValueError:
-                        ordered = []
-                    else:
-                        ordered = [
-                            p for p in ordered if float(p.get("created_at") or 0.0) < cutoff_ts
-                        ]
+                        raise ValueError(f"before {before_token!r} is no place in Moments; read the first page again") from None
+                    ordered = [p for p in ordered if self._place(p) < cutoff]
 
             has_more = len(ordered) > cap
             page = ordered[:cap]
-            cursor = str(page[-1]["id"]) if (has_more and page) else None
+            cursor = "{!r}:{}".format(*self._place(page[-1])) if (has_more and page) else None
             projected = [
                 self._project_post(p, viewer=clean_viewer, read_set=read_set) for p in page
             ]

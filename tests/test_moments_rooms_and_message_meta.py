@@ -171,6 +171,32 @@ class MomentsStoreAndHostDmPassthroughTests(unittest.TestCase):
         self.assertEqual(mr["unread_count"], 3)
         self.assertEqual(mr["watermark"], mids[4])
 
+    def test_the_page_after_a_post_that_was_deleted_meanwhile_is_still_given(self) -> None:
+        mids: list[str] = []
+        for i in range(5):
+            self.clock.advance(2.0)
+            mids.append(self.store.publish("owner", text=f"post-{i}")["moment_id"])
+        page1 = self.store.list_moments(viewer="owner", limit=2)
+        self.assertEqual([m["id"] for m in page1["moments"]], [mids[4], mids[3]])
+        self.store.delete("owner", mids[3])  # the last post of the first page
+        page2 = self.store.list_moments(viewer="owner", limit=2, before=page1["cursor"])
+        self.assertEqual([m["id"] for m in page2["moments"]], [mids[2], mids[1]])
+        page3 = self.store.list_moments(viewer="owner", limit=2, before=page2["cursor"])
+        self.assertEqual([m["id"] for m in page3["moments"]], [mids[0]])
+        self.assertIsNone(page3["cursor"])
+        # Posts of the same moment are told apart by the order they were made in.
+        same = [self.store.publish("owner", text=f"same-{i}")["moment_id"] for i in range(3)]
+        first = self.store.list_moments(viewer="owner", limit=1)
+        self.store.delete("owner", same[2])
+        self.assertEqual([m["id"] for m in self.store.list_moments(viewer="owner", limit=1, before=first["cursor"])["moments"]], [same[1]])
+        # The id of a post and a time are taken as before; what is neither is refused, not answered as the end.
+        self.assertEqual([m["id"] for m in self.store.list_moments(viewer="owner", limit=1, before=mids[2])["moments"]], [mids[1]])
+        self.assertEqual([m["id"] for m in self.store.list_moments(viewer="owner", limit=1, before=self.clock.now - 1)["moments"]], [mids[2]])
+        for unknown in (mids[3], "abc", "1:x"):
+            with self.subTest(unknown), self.assertRaisesRegex(ValueError, "before"):
+                self.store.list_moments(viewer="owner", limit=2, before=unknown)
+
+
 class CommonsSingleRoomAclTests(unittest.TestCase):
     """Contract §2.4: atomic explicit rooms, ACLs, and global member isolation."""
 
