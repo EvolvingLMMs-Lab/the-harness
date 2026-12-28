@@ -274,6 +274,32 @@ class RouteTests(ExchangeCase):
             self.assertEqual(refused.exception.code, "bad_feed")
         self.assertEqual(list(self.ada.identity.directory.glob("feeds*")), [])
 
+    def test_looking_now_at_a_feed_that_is_not_there_is_refused(self):
+        from harness_agent.places.feeds import FeedWatch
+
+        # Those of the identity.
+        self.ask(action="subscribe", url=NEWS)
+        self.web.at[NEWS] = ["b", "a"]
+        looked = self.ask(action="poll", id=PATH)
+        self.assertEqual((looked["ok"], looked["count"], [item["id"] for item in looked["new_items"]]), (True, 1, ["b"]))
+        self.assertEqual(self.ask(action="poll")["count"], 0)  # none named: all of them, and nothing new is no error
+        # Those that the Commons shares, which a frontend asks for when it names no scope.
+        self.commons.feeds = shared = FeedWatch(self.root / "shared-feeds", fetcher=self.web, scope="shared")
+        one = shared.subscribe(NEWS)["subscribed"]["id"]
+        self.web.at[NEWS] = ["c", "b", "a"]
+        self.assertEqual(self.ask(scope="shared", action="poll", id=one, emit=False)["count"], 1)
+        self.assertEqual(self.ask(scope="shared", action="poll", emit=False)["count"], 0)
+        asked = len(self.web.asked)
+        for scope in ("personal", "shared"):
+            with self.assertRaises(Problem) as refused:
+                self.ask(scope=scope, action="poll", id="f0000000000")
+            self.assertEqual(refused.exception.code, "bad_feed")
+            self.assertIn("no feed 'f0000000000'", str(refused.exception))
+        shared.unsubscribe(one)
+        with self.assertRaises(Problem):  # one that was there until just now
+            self.ask(scope="shared", action="poll", id=one)
+        self.assertEqual(len(self.web.asked), asked)
+
     def test_showing_them_changes_nothing(self):
         self.ask(action="subscribe", url=NEWS)
         self.settled(self.ada)

@@ -1809,17 +1809,22 @@ class FeedWatch:
         return deltas
 
     def poll(self, feed_id: str | None = None, *, now: float | None = None, force: bool = True) -> list[dict[str, Any]]:
-        """Check one or all due feeds and return ONLY newly discovered items (0-LLM delta)."""
+        """Check one or all due feeds and return ONLY newly discovered items (0-LLM delta).
+        A `feed_id` that no subscription has is a ValueError, as in `unsubscribe`."""
         t = self.clock() if now is None else float(now)
         with self._lock:
             targets = []
+            known = False
             for f in self._data.get("feeds") or []:
                 if feed_id and f.get("id") != feed_id:
                     continue
+                known = True
                 last = f.get("last_checked")
                 iv = float(f.get("interval_seconds") or DEFAULT_INTERVAL_SECONDS)
                 if force or last is None or (t - float(last)) >= iv:
                     targets.append(f["id"])
+            if feed_id and not known:
+                raise ValueError(f"no feed {feed_id!r}")
         deltas: list[dict[str, Any]] = []
         for fid in targets:
             deltas.extend(self._poll_one(fid, seed_only=False))
@@ -1956,5 +1961,8 @@ class FeedSpace:
 
     async def _poll(self, ctx):
         args = getattr(ctx, "args", None) or {}
-        deltas = self.watch.poll(args.get("id"), force=True)
+        try:
+            deltas = self.watch.poll(args.get("id"), force=True)
+        except ValueError as exc:
+            raise Refused("feed.unknown", str(exc)) from None
         return {"new_items": deltas, "count": len(deltas)}

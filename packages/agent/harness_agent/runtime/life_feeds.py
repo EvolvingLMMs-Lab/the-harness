@@ -187,8 +187,11 @@ class LifeFeeds:
         threading.Thread(target=look, name=f"feeds-{self._life.identity.id}", daemon=True).start()
 
     def look_now(self, feed: str | None = None) -> list[dict[str, Any]]:
-        """Look at one source or at all of them, and give the new items."""
-        return [item for row in self._asked_for(feed) for item in self._look(row)]
+        """Look at one source or at all of them, and give the new items. A source that was named and is not there is a ValueError."""
+        rows = self._asked_for(feed)
+        if feed and not rows:
+            raise ValueError(f"no feed {feed!r}")
+        return [item for row in rows for item in self._look(row)]
 
     def shared_items(self, items: list[dict[str, Any]]) -> None:
         """The Commons has new items of subscriptions it shares (`FeedWatch.poll`). In the thread of the loop."""

@@ -1534,7 +1534,10 @@ def feeds(server, body):
                 except ValueError as err:
                     raise Problem(str(err), "check the feed URL or ID", code="bad_feed") from None
                 return {"ok": True, "scope": "shared", **res}
-            deltas = space.feeds.poll(feed_id, force=True)
+            try:
+                deltas = space.feeds.poll(feed_id, force=True)
+            except ValueError as err:
+                raise Problem(str(err), "check the feed URL or ID", code="bad_feed") from None
             if deltas and bool(body.get("emit", True)):
                 space.emit_feed_deltas(deltas)
             return {"ok": True, "scope": "shared", "new_items": deltas, "count": len(deltas)}
