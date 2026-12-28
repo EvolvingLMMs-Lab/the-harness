@@ -91,6 +91,20 @@ class ConnectorsAndStatusTests(unittest.TestCase):
         chat.conversation, chat.identity = SimpleNamespace(), None
         self.assertTrue(any("Approvals" in line for line in chat._status_lines()))
 
+    def test_config_refuses_a_switch_that_is_neither_true_nor_false(self):
+        chat = _bare_chat()
+        saved = []
+        chat._agent_mode = lambda: False
+        chat._update_settings = saved.append
+        chat._read_settings = lambda: None
+        chat.do_config("general.notifications=ture")
+        self.assertEqual(saved, [])
+        self.assertIn("a switch is true or false, not 'ture'", str(chat.problems[0][0]))
+        self.assertEqual(chat.notes, [])
+        chat.do_config("general.notifications=off")
+        chat.do_config("general.notifications=On")
+        self.assertEqual(saved, [{"general": {"notifications": False}}, {"general": {"notifications": True}}])
+
 
 if __name__ == "__main__":
     unittest.main()

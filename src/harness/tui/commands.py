@@ -36,6 +36,16 @@ ABOUT = ("The Harness is an agent that lives on this computer: it works in your 
 FENCE = re.compile(r"^```([\w+-]*)[^\n]*\n(.*?)^```\s*$", re.S | re.M)
 
 
+def _switch(text: str) -> bool:
+    """A switch as it is typed, as the-harness config set reads one."""
+    said = text.strip().lower()
+    if said in ("true", "on", "yes", "1"):
+        return True
+    if said in ("false", "off", "no", "0"):
+        return False
+    raise ValueError(f"a switch is true or false, not {text!r}")
+
+
 class Commands:
     def do_help(self, _):
         """/help: what it is and the shortcuts, the commands, the skills, as Claude Code's
@@ -96,7 +106,7 @@ class Commands:
                 spec = SCHEMA[section][key]
                 kind = spec.kind
                 try:
-                    given = {"bool": lambda: value.lower() in ("true", "on", "yes", "1"), "int": lambda: int(value),
+                    given = {"bool": lambda: _switch(value), "int": lambda: int(value),
                              "float": lambda: float(value)}.get(kind, lambda: value)()
                     if getattr(spec, "scope", None) == "identity" and client is not None:
                         client.post("settings", {"key": name, "value": given})
