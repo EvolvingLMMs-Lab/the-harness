@@ -277,6 +277,9 @@ class Connection:
 STOP_REASONS = {"answer": "end_turn", "budget": "max_turn_requests", "wall_time": "max_turn_requests",
                 "cost": "max_turn_requests", "spending": "max_turn_requests", "error": "refusal",
                 "interrupted": "cancelled"}
+# The stop reasons of ACP: what an agent of another harness ended its own turn with
+# (an external_turn_end record) is the prompt's as it is.
+ACP_STOP_REASONS = ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")
 
 
 class Turn:
@@ -287,6 +290,8 @@ class Turn:
         self.reason = None
         self.error = None
         self.cancelled = False
+        # Whether the agent has answered in this turn.
+        self.answered = False
 
     def end(self, reason: str | None, error: Exception | None = None) -> None:
         if self.done.is_set():
@@ -471,13 +476,24 @@ class Session:
             turn = self.turn
             if turn is None or turn.done.is_set():
                 return
+            if transcript.answer_of(record) is not None:
+                turn.answered = True
             if kind == "turn_result":
                 # The turn's result ends the prompt; the conversation stays for the next one.
                 turn.end(STOP_REASONS.get(record.get("reason"), "end_turn"))
+            elif kind == "external_turn_end":
+                # The conversation's model is an agent of another harness: it ended its
+                # turn itself, and no turn_result is written for it.
+                reason = record.get("stop_reason")
+                turn.end(reason if reason in ACP_STOP_REASONS else "end_turn")
             elif kind == "state" and record.get("status") in sessions.ENDED:
                 stop.set()
                 self.conversation = None
                 turn.end("refusal" if record.get("status") == "ERROR" else "end_turn")
+            elif kind == "state" and record.get("status") == "IDLE" and turn.answered:
+                # An agent that answered and waits, with no record of its turn's end
+                # (harness run ends the turn there too).
+                turn.end("end_turn")
 
     def _watch(self, stop: threading.Event) -> None:
         """Follow the session's other agents (sub-agents) for what they wait for."""

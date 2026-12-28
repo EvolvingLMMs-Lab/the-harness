@@ -399,6 +399,44 @@ class AcpTest(unittest.TestCase):
         self.assertEqual(response["result"], {"stopReason": "end_turn"})
         self.assertEqual((len(host.posts), host.main.messages), (1, ["again"]))
 
+    def test_a_turn_of_an_agent_of_another_harness_ends_the_prompt(self):
+        """A conversation whose model is an agent of another harness (provider acp:...)
+        writes no turn_result: its turn ends with external_turn_end, which carries the
+        stop reason of ACP itself, and the conversation then waits for a message."""
+        def turn(text, stop_reason="end_turn"):
+            return [{"event": "state", "status": "RUNNING", "reason": "message"},
+                    *([{"event": "agent_message", "text": text}] if text else []),
+                    {"event": "external_turn_end", "stop_reason": stop_reason},
+                    {"event": "state", "status": "IDLE", "reason": "message"}]
+
+        host = FakeHost(turn("ORCHID"), on_message={1: turn("TULIP"), 2: turn("", "max_tokens"),
+                                                    3: turn("", "refusal"), 4: turn("", "something_new")})
+        client = self.client(host)
+        session = self.session(client)
+        reasons = [client.call("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": text}]})
+                   .get("result") for text in ("one", "two", "three", "four", "five")]
+        self.assertEqual(reasons, [{"stopReason": reason} for reason in ("end_turn", "end_turn", "max_tokens",
+                                                                         "refusal", "end_turn")])
+        self.assertEqual((len(host.posts), host.main.messages), (1, ["two", "three", "four", "five"]))
+        self.assertEqual([item["update"]["content"]["text"] for item in client.updates], ["ORCHID", "TULIP"])
+        self.assertFalse(host.main.closed.is_set())
+
+    def test_a_conversation_that_answered_and_waits_ends_the_prompt(self):
+        """A conversation that goes idle after its answer, with no record of the turn's
+        end (a cloud agent's), ends the prompt as the-harness run takes it; one that is
+        idle before any answer (connected and ready) does not."""
+        host = FakeHost([{"event": "state", "status": "IDLE", "reason": "message"},
+                         {"event": "model_reply", "ahead": "set_aside", "think": True, "text": "Connected."}])
+        client = self.client(host)
+        session = self.session(client)
+        identifier = client.start("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": "hi"}]})
+        client.until(lambda: "agent_thought_chunk" in client.kinds())
+        self.assertFalse(client.agent.sessions[session].turn.done.is_set())
+        host.main.play({"event": "state", "status": "RUNNING"}, {"event": "agent_message", "text": "Hello."},
+                       {"event": "state", "status": "IDLE", "reason": "message"})
+        self.assertEqual(client.wait(identifier)["result"], {"stopReason": "end_turn"})
+        self.assertEqual(client.kinds(), ["agent_thought_chunk", "agent_message_chunk"])
+
     def test_unknown_method_and_session(self):
         client = self.client(FakeHost())
         response = client.call("session/load", {"sessionId": "x", "cwd": "/", "mcpServers": []})
