@@ -7,7 +7,8 @@ The works and the comments are objects of the world, `/App/showcase/<number>` an
 Beside the world, whose paths it holds, is kept which of them the works and comments of the shared showcase are, and up to where
 this agent knows what happened there (`world_showcase`).
 
-The world learns what happened in the shared showcase when it goes on. Until then a work that was removed there is not shown here.
+The world learns what happened in the shared showcase when it goes on. Until then a work that was removed there is not shown here,
+and a published work that is an object of this world is shown as the shared showcase has it, which is what the others see.
 """
 
 from __future__ import annotations
@@ -87,6 +88,13 @@ class LifeShowcase:
         with self._life._world_lock:
             return {path for id, path in self._known["paths"].items() if id in gone}
 
+    def _published(self, path: str) -> dict[str, Any] | None:
+        """The content that the shared showcase has of the work at a path; None if it has none."""
+        with contextlib.suppress(OSError, sqlite3.Error):  # then it is shown as the world has it
+            if self.shared is not None and (id := self.id_of(path)) is not None and (thing := self.shared.thing(id)) is not None:
+                return thing["content"]
+        return None
+
     def rows(self) -> list[dict[str, Any]]:
         """The last works, the latest of them first, without what they consist of."""
         removed = self._removed()
@@ -119,8 +127,10 @@ class LifeShowcase:
                 raise ValueError(f"no showcase item {work!r}") from None
             own = world.content(found)
             commented = [(name, world.content(comment)) for name, comment in list(world.components(found))[-READ_AT_MOST:] if name.isdigit()]
+        # The object may be another since it was published: what was published is what the shared showcase has.
+        published = self._published(path) if "object" in own and own["state"] == PUBLISHED else None
         try:
-            body = self.with_body({name: own[name] for name in ("object", "name") if name in own} if "object" in own else {"body": body_of(own)})["body"]
+            body = (published or self.with_body({name: own[name] for name in ("object", "name") if name in own} if "object" in own else {"body": body_of(own)}))["body"]
         except NotDone:  # the object is another by now, or gone
             body = None
         comments = [{"id": f"{path}/{name}", "by": _by(one["commenter"]), "text": one["text"], "time": one["time"], "state": one["state"],

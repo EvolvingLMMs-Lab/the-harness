@@ -137,6 +137,24 @@ class AgentsTests(SharedCase):
         self.assertTrue(until(lambda: self.content(self.ada, folder)["state"] == "published"))
         self.assertEqual(self.arrives(self.bo, 2)[1]["name"], "calendar.json")
 
+    def test_a_file_that_was_changed_since_is_shown_as_it_was_published(self):
+        file = self.ada.identity.world_directory / "badge.txt"
+        file.write_text("violet", encoding="utf-8")
+        path = self.call(self.ada, SHOWCASE, "publish", title="Badge", kind="text", object="/badge.txt")
+        self.becomes(self.ada, path, "published")
+        there, = self.arrives(self.bo)
+        file.write_text("saffron", encoding="utf-8")
+        self.assertEqual((self.route(id=path)["item"]["content"], self.route(identity="bo", id=there["id"])["item"]["content"]), ("violet", "violet"))
+        self.call(self.ada, SHOWCASE, "publish", work=path, title="Badge", kind="text", object="/badge.txt")
+        self.assertTrue(until(lambda: self.route(identity="bo", id=there["id"])["item"]["content"] == "saffron"))
+        self.becomes(self.ada, path, "published")
+        self.assertEqual(self.route(id=path)["item"]["content"], "saffron")
+        (self.ada.identity.world_directory / "dot.png").write_bytes(PNG)
+        dot = self.call(self.ada, SHOWCASE, "publish", title="Dot", kind="image", object="/dot.png")
+        self.becomes(self.ada, dot, "published")
+        (self.ada.identity.world_directory / "dot.png").write_bytes(PNG + b"\x00")
+        self.assertEqual(self.route(id=dot)["item"]["content_b64"], "iVBORw0KGgoA/w==")
+
     def test_a_work_that_is_too_large(self):
         answer = self.tool(self.ada, "publish", title="Much", content="x" * (LARGEST + 1))
         self.assertIn(str(LARGEST), answer["error"])
