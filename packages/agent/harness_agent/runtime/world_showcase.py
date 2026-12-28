@@ -48,6 +48,7 @@ class ShowcasePlatform:
     def connect(self, life: Life) -> None:
         with self._lock:
             self._lives.add(life)
+        life.showcase.shared = self._shared
         life.showcase.catch_up = lambda: self._tell(life)
 
     # What a participant does. `account` is given by the code that holds the connection it came by.

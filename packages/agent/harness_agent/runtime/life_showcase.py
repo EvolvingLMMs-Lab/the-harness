@@ -6,13 +6,17 @@ The works and the comments are objects of the world, `/App/showcase/<number>` an
 
 Beside the world, whose paths it holds, is kept which of them the works and comments of the shared showcase are, and up to where
 this agent knows what happened there (`world_showcase`).
+
+The world learns what happened in the shared showcase when it goes on. Until then a work that was removed there is not shown here.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,7 +28,7 @@ from harness_agent.app.exchange import created_for, event_key
 from harness_agent.app.showcase import (_OF_A_WORK, COMMENT, KEPT, MORE, NAME, NOT_PUBLISHED, PUBLISHED, PUBLISHING, READ_AT_MOST,
                                         REMOVING, WORK, _checked_work, body_of)
 from harness_agent.memory.state import read, save
-from harness_agent.places.showcase import LARGEST, body_from, mime_of, work_of
+from harness_agent.places.showcase import LARGEST, SharedShowcase, body_from, mime_of, work_of
 from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
 from harness_agent.runtime.world_outside import NotDone
 from harness_agent.world import NoSuchObject, Occurred, WorldError
@@ -53,6 +57,7 @@ class LifeShowcase:
         self._known: dict[str, Any] = _nothing_known()
         self._rows: tuple[int, list[dict[str, Any]]] | None = None  # as they were read last, and after which execution
         self.delivering = threading.Lock()
+        self.shared: SharedShowcase | None = None  # the one the works here are shared on, once this life is connected to it
         self.catch_up: Callable[[], None] = lambda: None  # have the world get what it does not have of the shared showcase
 
     def open(self, folder: Path) -> None:
@@ -74,8 +79,17 @@ class LifeShowcase:
         with self._life._world_lock:
             return len(self._works())
 
+    def _removed(self) -> set[str]:
+        """The paths of the works here that were removed from the shared showcase, which the world does not know yet."""
+        gone: set[str] = set()
+        with contextlib.suppress(OSError, sqlite3.Error):  # then it is shown as the world has it
+            gone = set() if self.shared is None else self.shared.removed()
+        with self._life._world_lock:
+            return {path for id, path in self._known["paths"].items() if id in gone}
+
     def rows(self) -> list[dict[str, Any]]:
         """The last works, the latest of them first, without what they consist of."""
+        removed = self._removed()
         with self._life._world_lock:
             world = self._life.world
             if world is None:
@@ -84,7 +98,7 @@ class LifeShowcase:
             last = next((one.number for one in world.executions(object=world.resolve(SHOWCASE), limit=1, latest_first=True)), 0)
             if self._rows is None or self._rows[0] != last:
                 self._rows = last, [self._row(f"{SHOWCASE}/{name}", world.content(work)) for name, work in self._works()[:-READ_AT_MOST - 1:-1]]
-            return [dict(row) for row in self._rows[1]]
+            return [dict(row) for row in self._rows[1] if row["id"] not in removed]
 
     @staticmethod
     def path_of(work: Any) -> str:
@@ -94,9 +108,10 @@ class LifeShowcase:
     def item(self, work: Any) -> dict[str, Any]:
         """A work with what it consists of, `content` if that is text and else `content_b64`, and the last `comments` on it."""
         path = self.path_of(work)
+        removed = self._removed()
         with self._life._world_lock:
             world = self._life.world
-            if world is None or not _is_work(path):
+            if world is None or not _is_work(path) or path in removed:
                 raise ValueError(f"no showcase item {work!r}")
             try:
                 found = world.resolve(path)

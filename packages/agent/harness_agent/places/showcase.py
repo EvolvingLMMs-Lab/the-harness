@@ -193,6 +193,11 @@ class SharedShowcase:
             return None
         return {"account": row[0], "work": row[1], "content": outgoing_value(row[2])}
 
+    def removed(self) -> set[str]:
+        """The ids of the works that were removed."""
+        with self._lock, closing(self._open()) as db:
+            return {id for id, in db.execute("SELECT id FROM things WHERE work IS NULL AND content IS NULL")}
+
     def after(self, number: int) -> list[tuple[int, str, str, str]]:
         """What happened after this number: its own number, the kind, the id of the work or the comment, and the account it is from."""
         with self._lock, closing(self._open()) as db:

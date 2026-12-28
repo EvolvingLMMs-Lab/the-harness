@@ -187,6 +187,23 @@ class PersonTests(SharedCase):
         self.assertEqual(self.comments(self.ada, here["id"]), [("owner", "bright")])
         self.assertEqual((self.names(self.ada, SHOWCASE), self.names(self.bo, SHOWCASE)), (["1"], ["1"]))
 
+    def test_what_is_removed_while_the_world_is_stopped_is_not_shown(self):
+        made = self.route(action="publish", title="Tea", content="hot")["item"]["id"]
+        kept = self.route(action="publish", title="Milk", content="cold")["item"]["id"]
+        self.arrives(self.bo, 2)
+        self.ada.pause()
+        self.assertTrue(until(lambda: self.ada._world_stopped))
+        self.assertEqual(self.route(action="remove", id=made), {"ok": True, "removed": made})
+        self.assertEqual([one["id"] for one in self.route()["items"]], [kept])
+        with self.assertRaises(Problem) as refused:
+            self.route(id=made)
+        self.assertEqual(refused.exception.code, "no_item")
+        self.assertEqual(self.route(id=kept)["item"]["content"], "cold")
+        self.assertTrue(until(lambda: len(self.bo.showcase.rows()) == 1))
+        self.ada.resume()
+        self.assertTrue(until(lambda: self.names(self.ada, SHOWCASE) == [kept.rpartition("/")[2]]))
+        self.assertEqual([one["id"] for one in self.route()["items"]], [kept])
+
     def test_what_cannot_be_done(self):
         path = self.publish(self.ada)
         for body, code in (({"action": "remove", "id": path}, "bad_showcase"), ({"action": "comment", "id": path, "text": " "}, "bad_showcase"),
