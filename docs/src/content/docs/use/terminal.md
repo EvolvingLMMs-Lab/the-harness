@@ -39,7 +39,7 @@ A line over the input box says that it works, for how long, and how to stop it. 
 - **Ctrl+C** stops the turn; when nothing runs it clears the input, and a second press leaves. **Ctrl+D** deletes the character after the cursor when there is text; on an empty input a second press leaves.
 - **Ctrl+O** opens the transcript: every message with its time, and in the window of a workspace every command with its whole output; in a session every step in full, with the model of each call and its tokens. Ctrl+E shows all of it. `q`, Esc, Ctrl+C or Ctrl+O closes it.
 - **Ctrl+T**, in a session, opens the timeline: a row for each part that works on its own under an axis of the time. `+` and `-` zoom, `0` shows the whole run.
-- **Shift+Tab**, in a session, cycles its execution mode (`plan`, `ask`, `auto`, `full`), which is shown under the input box.
+- **Shift+Tab**, in a session, cycles the approval level (`approvals.programs`: ask each time, ask once per conversation, allow, never), which is shown under the input box.
 - **Alt+P** switches the model without clearing what you typed.
 
 Leaving the chat does not stop the agent. It says so when you leave, with how to come back (`the-harness`) and how to stop it (`the-harness host stop`).
@@ -97,7 +97,7 @@ Move with Up and Down and press Enter, or press the number. Esc declines. Tab op
 | Ctrl+L | draw the terminal again |
 | Ctrl+O | the transcript |
 | Ctrl+T | the timeline (in a session) |
-| Shift+Tab | the execution mode (in a session) |
+| Shift+Tab | the next approval level (in a session) |
 | Alt+P | switch the model |
 | Ctrl+S | put the input aside; on an empty input, bring it back (it also comes back after you send) |
 | Ctrl+G, Ctrl+X Ctrl+E | edit the input in your editor (`VISUAL`, `EDITOR`) |
