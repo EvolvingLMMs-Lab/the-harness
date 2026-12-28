@@ -114,7 +114,7 @@ or the conversation ends.
 These are the commands of the terminal chat (`/pause`, `/continue`, `/approve [app | session | always]`,
 `/reject [why]`, `/end`), and do the same.
 
-A sub-agent approval includes an `agent` and a `request_id`. Copy both fields into its `approve`, `reject` or `confirm` reply. A main-agent reply can also carry the request ID from its waiting state record.
+A sub-agent approval includes an `agent` and a `request_id`. Copy both fields into its `approve`, `reject` or `confirm` reply. A main-agent reply can also carry the request ID from its waiting state record (`request.id`). A reply to a sensitive step, or to an [agent that works on its own](/docs/configure/models/#an-agent-that-works-on-its-own), must carry it.
 
 | Out | |
 |---|---|

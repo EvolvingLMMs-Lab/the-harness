@@ -176,6 +176,8 @@ class Session:
     def confirm(self, accept, reason="", remember=None, *, request_id=None):
         with self.lock:
             item = self.pending[0] if self.pending else None
+            if item is not None and request_id is None and not (self.closing or self.ended):
+                raise ValueError("this approval needs its request_id: the id of the request that waits")
             if (item is None or item.id != request_id or item.turn != self.turn
                     or self.closing or self.ended or item.deadline <= time.monotonic()):
                 raise ValueError("the original approval request is no longer pending")

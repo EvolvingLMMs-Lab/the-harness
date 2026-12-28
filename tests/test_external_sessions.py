@@ -111,6 +111,28 @@ class AcpClientTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_an_answer_without_the_request_id_says_that_it_needs_one(self):
+        """The request goes on waiting, and the same answer with its id is taken."""
+        with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
+                                                               return_value=Path(temporary)):
+            directory = Path(temporary)
+            session = AcpSession(directory / "trace", "acp:test", directory, [sys.executable, "-u", "-c", PEER])
+            try:
+                session.start("first", ())
+                self.wait_for(lambda: session.approval_id)
+                waiting = session.approval_id
+                for accept in (False, True):
+                    with self.assertRaisesRegex(ValueError, "needs its request_id"):
+                        session.confirm(accept)
+                self.assertEqual((session.approval_id, session.status), (waiting, "WAITING_FOR_CONFIRMATION"))
+                self.assertNotIn('"confirmation"', (session.directory / "events.jsonl").read_text(encoding="utf-8"))
+                session.confirm(True, request_id=waiting)
+                self.wait_for(lambda: session.status == "IDLE")
+                with self.assertRaisesRegex(ValueError, "no longer pending"):
+                    session.confirm(True)
+            finally:
+                session.close()
+
     def test_refusing_one_thing_does_not_end_the_turn_of_codex(self):
         """Codex gives two options of the kind `reject_once`: with `cancel` the turn ends, with `decline` it goes on."""
         cancel, decline = {"kind": "reject_once", "optionId": "cancel"}, {"kind": "reject_once", "optionId": "decline"}

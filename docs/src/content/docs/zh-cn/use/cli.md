@@ -89,7 +89,7 @@ the-harness run rpc
 这些就是终端对话的命令（`/pause`、`/continue`、`/approve [app | session | always]`、
 `/reject [why]`、`/end`），效果相同。
 
-子 agent 的等待消息包含 `agent` 和 `request_id`。回复 `approve`、`reject` 或 `confirm` 时原样带回这两个字段。主 agent 的确认也可带上对应的 `request_id`。
+子 agent 的等待消息包含 `agent` 和 `request_id`。回复 `approve`、`reject` 或 `confirm` 时原样带回这两个字段。主 agent 的确认也可带上等待状态记录里的请求 ID（`request.id`）。回复敏感步骤，或回复[自己干活的 agent](/docs/zh-cn/configure/models/)时，必须带上。
 
 | 输出 | |
 |---|---|
