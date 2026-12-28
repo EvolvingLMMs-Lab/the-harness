@@ -823,6 +823,39 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(summary_of(content_html="<p>Add <b>mint</b> &amp; water.</p><script>x()</script>"), "Add mint & water.")
         self.assertEqual(summary_of(content_text="", content_html="<p>Only markup</p>"), "Only markup")
 
+    def test_16_a_feed_that_begins_with_a_byte_order_mark_is_a_feed(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        rss = (
+            "<rss version='2.0'><channel><title>Sample</title><link>http://localhost/</link><description>News</description>"
+            "<item><title>Alpha</title><guid isPermaLink='false'>a</guid></item>"
+            "<item><title>Beta</title><guid isPermaLink='false'>b</guid></item></channel></rss>"
+        )
+        atom = (
+            "<feed xmlns='http://www.w3.org/2005/Atom'><title>Sample</title>"
+            "<entry><id>a</id><title>Alpha</title></entry><entry><id>b</id><title>Beta</title></entry></feed>"
+        )
+        json_feed = json.dumps({"version": "https://jsonfeed.org/version/1.1", "title": "Sample", "items": [
+            {"id": "a", "title": "Alpha"}, {"id": "b", "title": "Beta"},
+        ]})
+
+        def read(raw: bytes, content_type: str) -> tuple[str, str, list[str]]:
+            title, items, source_type = parse_feed_payload_with_type(raw, "http://127.0.0.1/feed", content_type=content_type)
+            return (source_type, title, [item["title"] for item in items])
+
+        # No XML declaration follows the mark: the mark alone must not make the feed a web page of one item.
+        for body, kind, content_type in (
+            (rss, "rss", "application/rss+xml; charset=utf-8"),
+            (rss, "rss", ""),
+            (atom, "atom", "application/atom+xml; charset=utf-8"),
+            (json_feed, "json", "text/plain; charset=utf-8"),
+        ):
+            with self.subTest(kind=kind, content_type=content_type):
+                expected = (kind, "Sample", ["Alpha", "Beta"])
+                self.assertEqual(read(body.encode("utf-8"), content_type), expected)
+                self.assertEqual(read(b"\xef\xbb\xbf" + body.encode("utf-8"), content_type), expected)
+        self.assertEqual(read(rss.encode("utf-16"), "application/rss+xml"), ("rss", "Sample", ["Alpha", "Beta"]))
+
 
 if __name__ == "__main__":
     import unittest
