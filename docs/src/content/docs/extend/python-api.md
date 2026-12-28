@@ -27,7 +27,7 @@ conversation = host.start(
 for record in conversation.records():        # the trace's records, as they are written
     if record["event"] == "agent_message":
         print("agent:", record["text"])
-    if record["event"] == "turn_result":     # the turn is over: an answer, a limit or an error
+    if record["event"] == "state" and record["status"] == "IDLE":   # the turn is over: an answer, a limit or an error
         break
 
 conversation.send_message("And on Sundays?")   # the same conversation goes on

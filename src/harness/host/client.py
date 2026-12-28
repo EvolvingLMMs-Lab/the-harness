@@ -157,7 +157,7 @@ class RemoteConversation:
     def records(self, after: int = -1, stop=None):
         """The trace records after seq `after`, then each new one as it is written, until
         the conversation's last record (a generator; a dropped connection is resumed; a
-        turn's end is its turn_result record, after which the conversation waits). With
+        turn's end is the IDLE state, after which the conversation waits). With
         `stop` (a threading.Event), it ends once the event is set, within the server's
         keep-alive interval. When the server stops answering, it tries again, waiting longer
         each time, and raises HostGone after GONE_SECONDS of failures without records or keep-alives."""

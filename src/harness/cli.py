@@ -1384,7 +1384,7 @@ def _watch_sub_agents(host, conversation, ask, seconds: float = 1.0) -> threadin
 def _rpc(args):
     """harness run rpc: one conversation driven by JSON lines on stdin, its records on stdout.
     In: {"type": "prompt", "text", "files"} (the first starts the conversation, later ones are
-    messages to it: after a turn_result record a message starts its next turn; files: paths
+    messages to it: between turns (the IDLE state) a message starts the next turn; files: paths
     it attaches), {"type": "message", "text", "files"}, and the terminal
     chat's commands with a method (terminal.COMMANDS): pause, continue, {"type": "approve",
     "remember", "reason"}, {"type": "reject", "reason"}, end; {"type": "confirm", "accept",

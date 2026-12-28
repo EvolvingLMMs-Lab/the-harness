@@ -103,8 +103,9 @@ or the conversation ends.
 
 | In (one JSON object a line) | |
 |---|---|
-| `{"type": "prompt", "text": "...", "files": ["..."]}` | the first starts the conversation; later ones are messages to it (after a turn's `turn_result` record, a message starts its next turn); `files` (optional): paths it attaches |
-| `{"type": "message", "text": "...", "files": ["..."]}` | a message for the agent, which gets it at once |
+| `{"type": "prompt", "text": "...", "files": ["..."]}` | the first starts the conversation; later ones are messages to it (between turns, a message starts the next turn); `files` (optional): paths it attaches |
+| `{"type": "message", "text": "...", "files": ["..."]}` | a message for the agent, which gets it at once; an external agent takes one only between turns, and during a turn answers with an error line |
+| `{"type": "steer", "text": "...", "files": ["..."]}` | for an external agent: end the turn that runs and start the next one with this message; an approval it waited for is cancelled |
 | `{"type": "pause"}`, `{"type": "continue"}` | stop at the next step, go on |
 | `{"type": "approve", "remember": "app"}` | approve what it waits for; for your mouse and keyboard, `remember` (optional) keeps the answer: `once`, `app`, `session` or `always` |
 | `{"type": "reject", "reason": "..."}` | reject it, saying why (optional) |
@@ -123,6 +124,10 @@ A sub-agent approval includes an `agent` and a `request_id`. Copy both fields in
 | `{"type": "record", "record": {...}}` | a record of its trace |
 | `{"type": "error", "message": "..."}` | a line it could not take |
 
+A turn is over when a `state` record has the status `IDLE`: the conversation waits for the
+next prompt. The agent of The Harness writes a `turn_result` record just before it, with how
+the turn ended; an external agent, such as Codex, writes none.
+
 A small driver in Python:
 
 ```python
@@ -137,7 +142,7 @@ for line in agent.stdout:
     record = message.get("record", {})
     if record.get("event") == "agent_message":
         print(record["text"])
-    if record.get("event") == "turn_result":      # the turn is over; another prompt would go on
+    if record.get("event") == "state" and record.get("status") == "IDLE":  # the turn is over; another prompt would go on
         break
 agent.stdin.write(json.dumps({"type": "stop"}) + "\n")
 agent.stdin.close()

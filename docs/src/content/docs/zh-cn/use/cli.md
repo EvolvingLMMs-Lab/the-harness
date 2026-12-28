@@ -78,8 +78,9 @@ the-harness run rpc
 
 | 输入（每行一个 JSON 对象） | |
 |---|---|
-| `{"type": "prompt", "text": "...", "files": ["..."]}` | 第一条开始对话；之后的是给它的消息（一轮的 `turn_result` 记录之后，消息开始它的下一轮）；`files`（可选）：附上的文件路径 |
-| `{"type": "message", "text": "...", "files": ["..."]}` | 发给 agent 的消息，它会立即收到 |
+| `{"type": "prompt", "text": "...", "files": ["..."]}` | 第一条开始对话；之后的是给它的消息（两轮之间，消息开始下一轮）；`files`（可选）：附上的文件路径 |
+| `{"type": "message", "text": "...", "files": ["..."]}` | 发给 agent 的消息，它会立即收到；外部 agent 只在两轮之间接受消息，一轮进行中会回一行错误 |
+| `{"type": "steer", "text": "...", "files": ["..."]}` | 用于外部 agent：结束正在进行的这一轮，并用这条消息开始下一轮；它正在等待的批准会被取消 |
 | `{"type": "pause"}`, `{"type": "continue"}` | 在下一步停下、继续 |
 | `{"type": "approve", "remember": "app"}` | 批准它在等待的东西；用你的鼠标键盘时，`remember`（可选）记住这个回答：`once`、`app`、`session` 或 `always` |
 | `{"type": "reject", "reason": "..."}` | 拒绝，并说明原因（可选） |
@@ -98,6 +99,8 @@ the-harness run rpc
 | `{"type": "record", "record": {...}}` | 它的 trace 中的一条记录 |
 | `{"type": "error", "message": "..."}` | 它无法接受的一行 |
 
+当一条 `state` 记录的状态为 `IDLE` 时，这一轮就结束了：对话等待下一条 prompt。The Harness 自己的 agent 会在它之前写一条 `turn_result` 记录，说明这一轮怎样结束；外部 agent（例如 Codex）不写这条记录。
+
 一个用 Python 写的小驱动程序：
 
 ```python
@@ -112,7 +115,7 @@ for line in agent.stdout:
     record = message.get("record", {})
     if record.get("event") == "agent_message":
         print(record["text"])
-    if record.get("event") == "turn_result":      # the turn is over; another prompt would go on
+    if record.get("event") == "state" and record.get("status") == "IDLE":  # the turn is over; another prompt would go on
         break
 agent.stdin.write(json.dumps({"type": "stop"}) + "\n")
 agent.stdin.close()
