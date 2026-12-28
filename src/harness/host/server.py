@@ -2,6 +2,7 @@
 DATA, with the sessions of every frontend as a tree, an index of them, and an end once
 nothing is open and nobody asks (see host/__init__.py)."""
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -15,10 +16,12 @@ from .tasks import TaskHost, TaskHandler, TaskServer
 from ..core.episodes import new_name
 from ..core.ports import free_port
 from ..core import atomic_write
+from ..core.procs import file_lock
 from ..core.wait import wait_until
 from ..paths import data
+from ..problems import Problem
 from . import (PORT, PORT_ENV, address_file, check_data, failure_file, identity, idle_seconds, index_file,
-               installed_packages, mark_data, read_address, _reachable)
+               installed_packages, mark_data, read_address, serving_file, serving_pid, _reachable)
 from .sessions import Sessions, history, live
 
 
@@ -54,6 +57,8 @@ class HostServer(TaskServer):
         self.conversations.notes = lambda run: app.starting.get(run)
         self.idle = idle_seconds() if idle is None else idle
         self.started = time.time()
+        # Whether clients find this host by its address file (publish()), until it ends.
+        self.published = False
         self._last = time.monotonic()
         self.background = {}
         # The user's packages this process loaded (state()["packages"]), against which a
@@ -176,6 +181,15 @@ class HostServer(TaskServer):
                 "started": self.started, "idle_seconds": round(time.monotonic() - self._last, 1), "idle_limit": self.idle,
                 "running": self.running(), "open": sum(1 for row in self.conversations.sessions() if row["live"])}
 
+    def publish(self, again: bool = False) -> None:
+        """Write this host's address for its clients. `again`: only once it was written and the
+        file no longer names this process (it was damaged or removed; serve() lets no other
+        host write it meanwhile)."""
+        if again and (not self.published or (read_address(self.app.directory) or {}).get("pid") == os.getpid()):
+            return
+        atomic_write(address_file(self.app.directory), json.dumps({**self.state(), "token": self.token}), private=True)
+        self.published = True
+
     def session_directory(self, request: dict, config, seed: int):
         """Where the client asked (an absolute path: its own `--output`), else
         DATA/sessions/<time>-<task>/seed-<seed>; the run is the session's id."""
@@ -211,6 +225,10 @@ class HostServer(TaskServer):
         step = max(0.2, min(30.0, self.idle / 4))
         while True:
             time.sleep(step)
+            try:
+                self.publish(again=True)
+            except OSError:
+                pass
             if self.running() or any(service.keep_alive() for service in self.background.values()):
                 self.touch()
             elif time.monotonic() - self._last > self.idle:
@@ -219,9 +237,50 @@ class HostServer(TaskServer):
                 return
 
 
+# Seconds a new host waits for one that no longer answers to let go of DATA (it is ending).
+TAKEOVER_SECONDS = 10.0
+
+
+@contextlib.contextmanager
+def _only_host():
+    """Hold serving_file while the block runs; `yield`s what lets go of it early. Refused while
+    another host holds it: at once when that one answers, else after TAKEOVER_SECONDS (it is
+    ending, or its address file no longer names it)."""
+    path, deadline = serving_file(), time.monotonic() + TAKEOVER_SECONDS
+    with contextlib.ExitStack() as held:
+        while True:
+            try:
+                held.enter_context(file_lock(path, blocking=False))
+                break
+            except BlockingIOError:
+                other = _reachable(read_address())
+                if other is not None:
+                    raise RuntimeError(f"a session host already runs at {other.url} (process {other.pid})") from None
+                if time.monotonic() > deadline:
+                    pid = serving_pid()
+                    raise Problem(f"a session host already runs for {data()}"
+                                  + (f" (process {pid})" if pid else "") + f", and {address_file()} does not name it",
+                                  "that host writes the file again within a minute: try again then"
+                                  + (f", or end process {pid}" if pid else ""), code="host_hidden") from None
+                time.sleep(0.1)
+        try:
+            with open(path, "r+b") as file:
+                file.seek(1)
+                file.write(f"\n{os.getpid()}\n".encode())
+                file.truncate()
+        except OSError:
+            pass
+        yield held.close
+
+
 def serve(port: int | None = None, idle: float | None = None) -> int:
-    """Run the host until it is idle or stopped; refused while another host answers."""
-    other = _reachable(read_address())
+    """Run the host until it is idle or stopped; refused while another host serves DATA."""
+    with _only_host() as release:
+        return _serve(port, idle, release)
+
+
+def _serve(port: int | None, idle: float | None, release) -> int:
+    other = _reachable(read_address())  # one of a harness that takes no lock
     if other is not None:
         raise RuntimeError(f"a session host already runs at {other.url} (process {other.pid})")
     if port is None:
@@ -234,7 +293,7 @@ def serve(port: int | None = None, idle: float | None = None) -> int:
     except OSError:
         server = HostServer(("127.0.0.1", free_port()), app, idle=idle)
     path = address_file(app.directory)
-    atomic_write(path, json.dumps({**server.state(), "token": server.token}), private=True)
+    server.publish()
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
     print(json.dumps({"host": server.state()["url"], "pid": os.getpid(), "data": str(app.directory)}), flush=True)
@@ -246,6 +305,9 @@ def serve(port: int | None = None, idle: float | None = None) -> int:
     except KeyboardInterrupt:
         print("stopped", file=sys.stderr)
     finally:
+        # From here on a new host may start: this one no longer answers.
+        server.published = False
+        release()
         for service in reversed(list(server.background.values())):
             service.close()
         mine = read_address(app.directory)

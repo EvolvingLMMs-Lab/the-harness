@@ -68,6 +68,21 @@ def index_file(base: Path | None = None) -> Path:
     return folder(base) / "sessions.jsonl"
 
 
+def serving_file(base: Path | None = None) -> Path:
+    """DATA/host/serving.lock: locked by the host's process for as long as it serves DATA, so
+    that no second one starts beside it whatever the address file says. After its first
+    byte (the one a lock on Windows covers) it holds that process's id."""
+    return folder(base) / "serving.lock"
+
+
+def serving_pid(base: Path | None = None) -> int | None:
+    """The process that last took serving_file, for a message about it."""
+    try:
+        return int(serving_file(base).read_bytes()[1:].split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def failure_file(base: Path | None = None) -> Path:
     """DATA/host/failed.json: why the host's process last ended while starting (server.main)."""
     return folder(base) / "failed.json"
