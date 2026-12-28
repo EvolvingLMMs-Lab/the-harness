@@ -485,8 +485,16 @@ class _LifeWorldMixin:
                     self._world_lock.give_way()
 
         def walked() -> None:
-            if walk(for_a_tick, 1) and not self.closing.is_set():
-                self.inbox.put(("in_turn", walked))  # after all that waits for the loop by now
+            if not walk(for_a_tick, 1) or self.closing.is_set():
+                return
+            # After the next that waits for the loop, not after all of it: with much waiting there the ticks would be walked last, and
+            # until then nothing wakes the model. What only has the loop look again does not count as that one.
+            with self.inbox.mutex:
+                waiting = self.inbox.queue
+                at = next((index + 1 for index, item in enumerate(waiting) if item is None or item[0] not in ("rearm", "world_touched")), len(waiting))
+                waiting.insert(at, ("in_turn", walked))
+                self.inbox.unfinished_tasks += 1
+                self.inbox.not_empty.notify()
 
         with self.inbox.mutex:
             if self.closing.is_set():

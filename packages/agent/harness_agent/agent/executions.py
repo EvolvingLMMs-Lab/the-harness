@@ -90,6 +90,7 @@ class AgentExecutions:
         self._ahead: deque[UnfinishedExecution] = deque()  # ticks that are not walked yet
         self._walking = False
         self._handed = False  # `walk_by` took the walk and has not finished it yet
+        self._done_walking = threading.Condition(self._lock)
         self._beginning: Wake | None = None  # by the action that is being done
         self._left: frozenset[int] = frozenset()  # what was unfinished when the world was opened
         self._closed = False
@@ -121,7 +122,9 @@ class AgentExecutions:
 
     def close(self) -> None:
         """No step follows any more in this opening of the world. A model that is executing is stopped."""
-        self._closed = True
+        with self._lock:
+            self._closed = True
+            self._done_walking.notify_all()
         for wake in self.wakes:
             self.stop(wake)
 
@@ -175,7 +178,7 @@ class AgentExecutions:
             raise
         with self._lock:
             self._handed = False
-            if ask_walk_by:
+            if ask_walk_by and self._walking:  # the one that walks goes on to it; if it left while it seemed taken, this thread walks
                 return
         self._walk_ahead(upto=execution.number)
 
@@ -188,6 +191,10 @@ class AgentExecutions:
         try:
             while True:
                 with self._lock:
+                    while self._walking and not self._closed:
+                        if upto is not None:
+                            return False
+                        self._done_walking.wait()
                     if not self._ahead or self._closed:
                         self._handed = False
                         return False
@@ -195,25 +202,33 @@ class AgentExecutions:
                         return True
                     if at_most is not None and walked >= at_most:
                         return True
+                busy = False
                 with during() as go_on:
                     with self._lock:
-                        if go_on is False or not self._ahead or self._closed or self._walking:
-                            if not self._walking:
-                                self._handed = False
+                        if self._walking:
+                            if upto is not None:
+                                return False
+                            busy = True
+                        elif go_on is False or not self._ahead or self._closed:
+                            self._handed = False
                             return False
-                        if upto is not None and self._handed and self._ahead[0].number > upto and not isinstance(self._ahead[0].record.cause, Call):
+                        elif upto is not None and self._handed and self._ahead[0].number > upto and not isinstance(self._ahead[0].record.cause, Call):
                             return True
-                        self._walking = True
-                        execution = self._ahead.popleft()
-                    try:
-                        self._walk(execution)
-                    except Exception:
-                        if not self._closed:
-                            _LOG.exception("tick %d was not walked to its end", execution.number)
-                    finally:
-                        with self._lock:
-                            self._walking = False
-                walked += 1
+                        else:
+                            self._walking = True
+                            execution = self._ahead.popleft()
+                    if not busy:
+                        try:
+                            self._walk(execution)
+                        except Exception:
+                            if not self._closed:
+                                _LOG.exception("tick %d was not walked to its end", execution.number)
+                        finally:
+                            with self._lock:
+                                self._walking = False
+                                self._done_walking.notify_all()
+                if not busy:
+                    walked += 1
         except BaseException:
             with self._lock:
                 if not self._walking and upto is None:

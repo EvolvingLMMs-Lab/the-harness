@@ -309,6 +309,86 @@ class WalkTests(AgentCase):
         self.happen("a")
         self.assertEqual((self.log(), self.w.unfinished()), ([1, 2, 1], []))
 
+    def test_a_tick_is_walked_when_nobody_takes_the_walk_and_the_one_that_walked_has_left(self):
+        """A thread that is given a tick while another walks asks `walk_by`. If that does not take the walk, and the one that walked has
+        left meanwhile because the tick seemed taken, the thread walks it itself: nobody else would until the next tick comes."""
+        self.add(leaf("ok", 1, happens("a")))
+        self.add(leaf("ok", 2, happens("b")))
+        walk, walking, go_on, left = AgentExecutions._walk, threading.Event(), threading.Event(), threading.Event()
+        first = threading.Thread(target=lambda: (self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a")), left.set()))
+
+        def held(executions, execution):
+            if threading.current_thread() is first and not walking.is_set():
+                walking.set()
+                go_on.wait(20)
+            return walk(executions, execution)
+
+        def nobody(_walk):
+            if threading.current_thread() is not first:  # asked while the first walks, which ends its tick and looks for the next before the answer
+                go_on.set()
+                left.wait(20)
+            return False
+
+        self.go._walk_by = nobody
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            first.start()
+            self.assertTrue(walking.wait(20))
+            self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "b"))
+            first.join(20)
+        self.assertEqual((self.log(), self.w.unfinished()), ([1, 2], []))
+
+    def test_whoever_takes_the_walk_waits_for_one_that_still_walks_without_holding_during(self):
+        """If `walk_by` takes the walk while an earlier thread still finishes its tick, the new walker waits before entering `during()`,
+        then walks the remaining ticks and clears `_handed` instead of returning early and stranding them."""
+        self.add(leaf("ok", 1, happens("a")))
+        self.add(leaf("ok", 2, happens("b")))
+        walk, walking, go_on = AgentExecutions._walk, threading.Event(), threading.Event()
+        ready, during_entered, takers = threading.Event(), [], []
+        first = threading.Thread(target=lambda: self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a")))
+
+        @contextlib.contextmanager
+        def tracked_during():
+            during_entered.append(self.go._walking)
+            yield True
+
+        def held(executions, execution):
+            if threading.current_thread() is first and not walking.is_set():
+                walking.set()
+                go_on.wait(20)
+            return walk(executions, execution)
+
+        def take(walk_ahead):
+            if not ready.is_set():
+                return False
+            taker = threading.Thread(target=lambda: [None for _ in iter(lambda: walk_ahead(tracked_during, 1), False)])
+            takers.append(taker)
+            taker.start()
+            return True
+
+        self.go._walk_by = take
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            try:
+                first.start()
+                self.assertTrue(walking.wait(20))
+                ready.set()
+                self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "b"))
+                taker, = takers
+                for _ in range(5000):
+                    if not taker.is_alive():
+                        break
+                    frame = sys._current_frames().get(taker.ident)
+                    if frame is not None and frame.f_code.co_name == "wait":
+                        break
+                    taker.join(0.001)
+                during_while_first_walked = list(during_entered)
+            finally:
+                go_on.set()
+            first.join(20)
+            taker.join(20)
+            self.w.event_occurred(EXTERNAL_EVENT, exchanged("probe", "a"))
+            takers[-1].join(20)
+        self.assertEqual((self.log(), self.w.unfinished(), during_while_first_walked, during_entered), ([1, 2, 1], [], [], [False, False]))
+
     def test_whoever_takes_the_walk_can_walk_one_tick_at_a_time(self):
         """With `at_most`, the walk says whether ticks are left. They stay with whoever took it, also those that come between two of its calls."""
         self.add(leaf("ok", 1, happens("a")))

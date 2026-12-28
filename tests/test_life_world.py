@@ -489,6 +489,51 @@ class EventTests(LifeWorldCase):
         self.assertEqual(seen, [1])
         self.assertEqual(len(begun), 3)
 
+    def test_the_loop_walks_a_tick_for_a_wake_after_each_that_waits_for_it_and_not_after_all(self):
+        """With much that waits for the loop, it walks a tick of a wake after each of those. Were the ticks left until nothing else waits,
+        nothing would wake the model while things keep coming."""
+        life = self.life()
+        self.settled(life)
+        walk, asked_for_all, made, begun, reached = AgentExecutions._walk, threading.Event(), [], [], threading.Event()
+        enter, seen = life._world_event, []
+
+        def answer(_context, _call, _stopped):
+            if len(made) == 3:
+                asked_for_all.set()
+                return Reply()
+            made.append(None)
+            return Reply([asked_call("/App/calendar", "create", text=f"tea {len(made)}", time=life.clock() + 86400 + len(made))])
+
+        def enters(value, **given):
+            if "are you there" in str(value):
+                seen.append(len(begun))
+            return enter(value, **given)
+
+        def come():  # three wait for the loop, in this order
+            for _ in range(3):
+                life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "are you there"}))
+
+        coming = threading.Thread(target=come)
+
+        def held(executions, execution):
+            if made and "/App/calendar" in str(execution.value):
+                begun.append(execution.number)
+                if len(begun) == 1:
+                    self.assertTrue(asked_for_all.wait(20))
+                    coming.start()
+                    coming.join(20)
+                    self.assertTrue(until(lambda: sum(item is not None and item[0] == "world_event" for item in list(life.inbox.queue)) == 3, 20))
+                    reached.set()
+            return walk(executions, execution)
+
+        life._world_event = enters
+        life.given_ask.answer = answer
+        with mock.patch.object(AgentExecutions, "_walk", held):
+            self.assertTrue(life.world_event(exchanged("chat", "message", participant=ADA, content={"text": "hi"}), wait=20).entered)
+            self.assertTrue(reached.wait(60))
+            self.settled(life)
+        self.assertEqual(seen, [1, 2, 3])  # each entered after one more tick of the wake, none of them after all three
+
     def test_pausing_between_ticks_holds_the_rest_until_resumed_before_entering_events(self):
         """If the world is paused while ticks from a wake still wait, none of the remaining ticks executes while paused, and `resume` walks
         them before external events that came during the pause."""
