@@ -146,6 +146,10 @@ def inspect_suite(directory):
         warnings.append("Legacy task/seed unions do not establish exact requested coverage; "
                         "absent legacy candidates are unknown.")
     modified = metadata.stat().st_mtime
+    try:
+        modified = max(modified, (directory / "outcome.json").stat().st_mtime)  # read below: last_outcome
+    except OSError:
+        pass
     rows, counted = [], set()
     cost, cost_missing = 0.0, 0
     mappings = {}
