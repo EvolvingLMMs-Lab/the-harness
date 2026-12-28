@@ -68,6 +68,20 @@ class InstructionFilesTests(unittest.TestCase):
         self.assertEqual([item.text for item in found], ["sub rule"])
         self.assertEqual(instructions.nested(self.repo, "pkg/sub/other.py", {}, told), [])
 
+    def test_a_fence_inside_a_comment_does_not_bring_the_comment_back(self):
+        self.write(self.repo / "notes.md", "internal test")
+        self.write(self.repo / "AGENTS.md", "<!--\n```\n```\n@notes.md\n-->\nHello\n")
+        loaded = instructions.load(self.repo, {"load": "all"})
+        self.assertEqual([(item.label, item.text) for item in loaded.files if item.path.is_relative_to(self.repo.resolve())],
+                         [("AGENTS.md", "Hello\n")])
+        strip = instructions._without_comments
+        self.assertEqual(strip("a\n<!-- one\n~~~\ntwo -->\nb\n~~~\n<!-- kept -->\n~~~\nc\n"),
+                         "a\nb\n~~~\n<!-- kept -->\n~~~\nc\n")
+        self.assertEqual(strip("  <!-- one --> \n<!-- two --> after\nline <!-- inline -->\n"),
+                         "after\nline <!-- inline -->\n")
+        self.assertEqual(strip("<!-- never closed\n```\n@notes.md\n```\n"), "<!-- never closed\n```\n@notes.md\n```\n")
+        self.assertEqual(instructions._imports("<!-- never closed\n```\n@notes.md\n```\n@other.md\n"), ["other.md"])
+
     def test_defaults_match_settings_schema_ssot(self):
         from harness import settings
 

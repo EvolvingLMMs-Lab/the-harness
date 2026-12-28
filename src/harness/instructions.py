@@ -43,9 +43,9 @@ SKIP_BYTES = 4 * 1024 * 1024
 IMPORT_DEPTH = 4
 SEPARATOR = "\n\n--- project-doc ---\n\n"
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$", re.S)
 _IMPORT = re.compile(r"(?<![\w`@])@((?:\\ |[^\s`])+)")
-_COMMENT = re.compile(r"^[ \t]*<!--.*?-->[ \t]*\n?", re.S | re.M)
+_COMMENT = re.compile(r"[ \t]*<!--.*?-->[ \t]*\n?", re.S)
 
 
 @dataclass
@@ -122,38 +122,42 @@ def _read(path: Path, label: str, loaded: Loaded) -> str | None:
     return text
 
 
-def _outside_code(text: str):
-    """(line, inside_code) for each line: fenced blocks count as code."""
-    fenced = False
-    for line in text.splitlines(keepends=True):
-        if _FENCE.match(line):
-            fenced = not fenced
-            yield line, True
-            continue
-        yield line, fenced
+def _blocks(text: str):
+    """(text, kind) for each line, in order. kind is "comment" (a block-level HTML comment, all its
+    lines as one piece), "code" (a line of a fenced block) or "text". A comment and a fence are
+    each closed only by their own end, so a fence inside a comment is part of the comment and a
+    comment inside a fence is code."""
+    lines = text.splitlines(keepends=True)
+    index, fence = 0, None
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        mark = _FENCE.match(line)
+        if fence:
+            if mark and mark[1][0] == fence:
+                fence = None
+            yield line, "code"
+        elif line.lstrip(" \t").startswith("<!--") and (comment := _COMMENT.match("".join(lines[index - 1:]))):
+            rest = "".join(lines[index - 1:])
+            yield rest[:comment.end()], "comment"
+            lines, index = rest[comment.end():].splitlines(keepends=True), 0
+        elif mark:
+            fence = mark[1][0]
+            yield line, "code"
+        else:
+            yield line, "text"
 
 
 def _without_comments(text: str) -> str:
     """The text without block-level HTML comments; comments inside fenced blocks stay."""
-    out, chunk = [], []
-    for line, code in _outside_code(text):
-        if code:
-            if chunk:
-                out.append(_COMMENT.sub("", "".join(chunk)))
-                chunk = []
-            out.append(line)
-        else:
-            chunk.append(line)
-    if chunk:
-        out.append(_COMMENT.sub("", "".join(chunk)))
-    return "".join(out)
+    return "".join(line for line, kind in _blocks(text) if kind != "comment")
 
 
 def _imports(text: str) -> list[str]:
     """The @paths a file imports: not inside code spans or fenced blocks."""
     found = []
-    for line, code in _outside_code(text):
-        if code:
+    for line, kind in _blocks(text):
+        if kind != "text":
             continue
         line = re.sub(r"`[^`]*`", "", line)
         found += [match.group(1).replace("\\ ", " ") for match in _IMPORT.finditer(line)]
