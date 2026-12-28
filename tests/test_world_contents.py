@@ -119,6 +119,7 @@ class ContentCase(ContextCase):
         def ask(entries, *, on_begin, call):
             execution = self.model.begin(None)
             on_begin(execution)
+            call.asked()
             if not self.received:
                 before()
             given = entries.for_model(Takes(block, room, file), results)

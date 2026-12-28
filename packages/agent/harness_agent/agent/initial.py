@@ -20,7 +20,7 @@ from typing import Any
 from harness_agent.world import blocks
 from harness_agent.agent import accessories, adjacent, behavior_tree, blackboard, context, memory, situation
 from harness_agent.agent.callers import only_in
-from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
+from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.tick import GOING_ON, RUNNING, Waited, Written, awaited, begins, in_progress, signals_asked_for, written_tree
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
@@ -45,7 +45,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 6
+VERSION = 7
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0
@@ -248,7 +248,7 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
     the model that it has now. Without a node it is this Agent that gets what it has now: the programs that nodes call, those of the tree and of its `nodes`, and the node that
     writes the `record` it had at the beginning; or it is written up to which version all was `brought`, and with that the
     node for what a wake in progress brought about comes first in the Selector at the path `under`, or the Agent gets the programs for what it wears and `permit`, and creates the `accessories`
-    it had before there were objects for them, or with neither it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
+    it had before there were objects for them, or what is `taken` out of nodes is not in them any more (`behavior_tree`), or with none of these it waits for the clock as it does now. Gives whether it was done: not if the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return False
@@ -266,6 +266,9 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
             return True
         if "under" in arguments:
             me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["under"], "nodes": [{"node": behavior_tree.of_own_doings(me.drawn), "position": 0}]})
+            return True
+        if "taken" in arguments:
+            me.call(mine(me, behavior_tree.NAME), "grow", {"nodes": [], "taken": arguments["taken"]})
             return True
         _wait_for_the_clock(me)
         return True
@@ -367,7 +370,7 @@ _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, W
 
 def _content(app: str) -> dict[str, Any]:
     # The Agent has no id yet by which the permissions could name it: `start` adds it.
-    return {"startup": START, CONTEXTS: {}, ANSWERED: [], QUEUED: [], OWN_TOOLS: {}, TICKS: {}, GOING_ON: {}, BROUGHT: VERSION} | having(
+    return {"startup": START, CONTEXTS: {}, EXECUTED: [], QUEUED: [], OWN_TOOLS: {}, TICKS: {}, GOING_ON: {}, BROUGHT: VERSION} | having(
         **{name: (native(f"Agent.{name}"), _at_first(name, app)) for name in _PROGRAMS})
 
 

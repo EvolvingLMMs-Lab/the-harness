@@ -32,7 +32,7 @@ from harness.sdk import Problem
 from harness_agent.world import blocks
 from harness_agent.agent.nodes import TICK
 from harness_agent.agent.situation import came
-from harness_agent.agent.wake import FAILED, STOPPED, Wake
+from harness_agent.agent.wake import FAILED, NOT_BEGUN, STOPPED, Wake
 from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
 from harness_agent.app.chat import BRANCHED_FROM, NAME as CHAT, NAMED, NOW_IN, goes_with, said_in
 from harness_agent.app.conversations import ABOUT as OBJECT, KEPT, MESSAGE, READABLE, SENDING, number_at, place_of
@@ -696,7 +696,7 @@ class LifeChat:
         with self._reading():
             after = self._seq(happened["object"])
         said = [record["text"] for record in self.page(self.chat_of(path), after=after)["records"] if record["event"] == "reply"]
-        why = next((reason for ended, reason in ends if ended in (None, FAILED)), None)
+        why = next((reason for ended, reason in ends if ended in (None, FAILED, NOT_BEGUN)), None)
         if not said and why:
             raise Problem(why, code="model")
         return {"answer": "\n\n".join(said) or None, "messages": said,

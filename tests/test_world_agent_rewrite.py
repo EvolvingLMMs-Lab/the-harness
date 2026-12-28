@@ -296,12 +296,12 @@ class EvidenceTests(RewriteCase):
 
     def test_the_same_grows_again_when_it_was_removed(self):
         self.assertEqual(self.happened("a"), [LAST])
-        waking = self.grew()
-        self.assertEqual(self.action(waking), "wake")
-        self.do(TREE, "remove", node=waking)
+        grown = self.grew()
+        self.assertEqual(self.action(grown), "nothing")
+        self.do(TREE, "remove", node=grown)
         self.assertEqual(self.happened("a"), [LAST])
         again = self.grew()
-        self.assertEqual((self.action(again), self.happened("a")), ("wake", [again]))
+        self.assertEqual((self.action(again), self.happened("a")), ("nothing", [again]))
 
 
 class RemoveTests(RewriteCase):

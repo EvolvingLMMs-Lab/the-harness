@@ -91,6 +91,7 @@ class StandIn:
         if execution is None:
             raise SpendingLimit()
         on_begin(execution)
+        call.asked()
         self.asked.append(context)
         self.call = call
         try:

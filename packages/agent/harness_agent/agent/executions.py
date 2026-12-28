@@ -26,8 +26,8 @@ In a tick for the clock nothing came, and it is for all that is there all the ti
 
 A node that is triggered is recorded, and its thresholds change, before anything is done for it, in one step (`trigger`). When that is over,
 one more step puts the result into the record (`conclude`); for a wake that is at its end, however it ends. If an execution that a leaf began goes on, that is in the tick in which the leaf returns what it came to, or is
-stopped (`_keep_what_goes_on`, `tick.GOING_ON`); until then nothing is triggered and no threshold changes by it. A leaf that was stopped and is waited for again has its result put into the same record. If the model has executed, which is
-once something it put out was received, a node grows and it is judged whether the model was due to be woken.
+stopped (`_keep_what_goes_on`, `tick.GOING_ON`); until then nothing is triggered and no threshold changes by it. A leaf that was stopped and is waited for again has its result put into the same record. If the model has begun,
+however the wake ended (`wake.Ask`), a node grows and it is judged whether the model was due to be woken.
 
 A wake can have to wait before its model begins, if as many execute already as whoever asks it lets (`Calling.waits`). It is a wake that goes on all the same:
 the tick does not wait for it, and it is recorded at its end, also if the model never began.
@@ -46,7 +46,7 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
-from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
+from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.initial import ACCESSORIES, BROUGHT
 from harness_agent.agent.nodes import AGENT, CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
 from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Records
@@ -395,7 +395,8 @@ class AgentExecutions:
         - a node that the tree began with, when what judges whatever came began with a threshold that not all of it reached, has that begin anew, once;
         - the Selector in which nodes grow has the node that does nothing for what a wake in progress brought about (`behavior_tree.of_own_doings`), before all others;
         - the Agent gets the programs for what it wears and the one by which it says who may call them, and creates what it had of that outside of the world;
-        - the Agent waits for one time of the clock after another at the interval there is now (`initial.CLOCK_INTERVAL`)."""
+        - the Agent waits for one time of the clock after another at the interval there is now (`initial.CLOCK_INTERVAL`);
+        - the nodes that grew, do nothing, and cover whatever is in an object are taken out (`growth.too_wide`)."""
         if self._brought:
             return
         brought = execution.content().get(BROUGHT, 0)
@@ -407,10 +408,12 @@ class AgentExecutions:
             execution.call(AGENT, DETERMINE, {BROUGHT: 4, ACCESSORIES: self._worn(brought)})
         if brought < 6:  # one of version 5 waits so, at another interval
             execution.call(AGENT, DETERMINE, {BROUGHT: 6})
+        if brought < 7:
+            execution.call(AGENT, DETERMINE, {BROUGHT: 7, "taken": growth.too_wide(self._tree(execution), self._grown(execution))})
         self._brought = True
 
     def _bring_to_the_first(self, execution: UnfinishedExecution) -> None:
-        """All that `_bring` does but for the last three, each of which is a version of its own."""
+        """All that `_bring` does but for the last four, each of which is a version of its own."""
         tree = self._tree(execution)
         record = next((call["arguments"]["record"] for call in tree.last.action["before"] if call["program"] == "write_record"), None) if tree.root is tree.selector else None
         execution.call(AGENT, DETERMINE, {"record": record, "nodes": [node.path for node in tree.each() if node.path != f"{AGENT}/{behavior_tree.NAME}"]})
@@ -610,14 +613,14 @@ class AgentExecutions:
         # The steps of the Agent itself are not brought about by the model.
         by = [one for one in _changed_by(self._calls(wake.execution)) if not (one["path"] == AGENT and one["program"] in nodes.STEPS)] + wake.changed_by
         wake.changed = list(dict.fromkeys(path for one in by for how in memory.CHANGES for path in one.get(how, ())))
-        given = {"record": wake.record, "node": wake.node, "changed": bool(wake.changed), "settled": wake.answered,
+        given = {"record": wake.record, "node": wake.node, "changed": bool(wake.changed), "settled": wake.executed,
                  "result": {"calls": shortened(wake.made), "failed": sum("failed" in one for one in wake.made), "changed_by": by,
-                            "ended": wake.ended, "reason": wake.reason, "executed": wake.answered, "said": wake.said}}
+                            "ended": wake.ended, "reason": wake.reason, "executed": wake.executed, "said": wake.said}}
         with self._changing:
             done = None
             while done is None:
                 tree = self._tree(wake.execution)
-                grown = growth.grown(world, wake, tree, self._recorded(wake.execution), lambda: self._grown(wake.execution)) if wake.answered else None
+                grown = growth.grown(world, wake, tree, self._recorded(wake.execution), lambda: self._grown(wake.execution)) if wake.executed else None
                 done = wake.execution.call(AGENT, CONCLUDE, given | {"grown": grown, behavior_tree.REWRITES: tree.rewrites})
             wake.grown, wake.due = done["grown"], done["due"]
             self._review(wake.execution, {wake.node}, [wake.record])
@@ -679,28 +682,29 @@ class AgentExecutions:
                 wake.stopping = stop or wake.stopping
                 wake.execution.world.model.stop(execution)
 
+        def over(ended: str) -> str:
+            return ended if wake.executed else NOT_BEGUN
+
         call = Calling(self, wake, known)
         try:
             while True:
                 begun.clear()
                 if why := wake.to_stop():
-                    return (STOPPED if wake.begun else NOT_BEGUN), why
+                    return over(STOPPED), why
                 try:
                     entries = wake.execution.content()[CONTEXTS][str(wake.execution.number)]
                     reply = self._ask(fitting.Given(entries, functools.partial(self._fitted, wake)), on_begin=on_begin, call=call)
                 except BaseException as err:  # an execution that is stopped raises what is no `Exception`
-                    if getattr(err, "model_answered", False):
-                        self._answered(wake)
                     if why := wake.to_stop():
-                        return (STOPPED if wake.begun else NOT_BEGUN), why
-                    return (FAILED if wake.begun else NOT_BEGUN), f"{type(err).__name__}: {err}"
+                        return over(STOPPED), why
+                    return over(FAILED), f"{type(err).__name__}: {err}"
                 if begun:
-                    self._answered(wake)
+                    self._executes(wake)
                     wake.said = wake.said or bool(reply.text.strip()) or reply.other
                 if self._closed:
                     return INTERRUPTED, None
                 if not begun:
-                    return (FAILED if wake.begun else NOT_BEGUN), "the execution of the model did not begin at the model of the world"
+                    return over(FAILED), "the execution of the model did not begin at the model of the world"
                 if not reply.calls and not wake.to_stop():
                     return DONE, None
                 for asked in reply.calls:
@@ -733,11 +737,20 @@ class AgentExecutions:
         return fitted
 
     @staticmethod
-    def _answered(wake: Wake) -> None:
-        """Something the model put out was received. That is kept in the world, for when it is closed before the end of the wake."""
-        if wake.begun and not wake.answered:
-            wake.execution.revise(lambda content: context.answered(content, wake.execution.number))
-            wake.answered = True
+    def _executes(wake: Wake, open_to_refusal: bool = False) -> None:
+        """The model has begun. That is kept in the world, for when it is closed before the end of the wake. With `open_to_refusal` it is not certain yet, and can be taken back
+        (`_refused`), unless it was so before."""
+        wake.open_to_refusal = open_to_refusal and not wake.executed
+        if wake.begun and not wake.executed:
+            wake.execution.revise(lambda content: context.executed(content, wake.execution.number, True))
+            wake.executed = True
+
+    @staticmethod
+    def _refused(wake: Wake) -> None:
+        """The model did not begin with what was sent last."""
+        if wake.open_to_refusal and wake.executed:
+            wake.execution.revise(lambda content: context.executed(content, wake.execution.number, False))
+            wake.executed = wake.open_to_refusal = False
 
     def _make(self, wake: Wake, call: Any) -> dict[str, Any]:
         """Make one call the model asks for and write it, with what came of it, to the context. Gives what was written."""
@@ -745,7 +758,7 @@ class AgentExecutions:
         asked = {name: call.get(name) for name in ("path", "program")} | {"arguments": call.get("arguments") or {}}
         with wake.calling:
             if not wake.over and not self._closed:
-                self._answered(wake)
+                self._executes(wake)
             why = ("the model did not begin" if not wake.begun else "the wake is over" if wake.over or self._closed
                    else f"the wake is to stop: {wake.to_stop()}" if wake.to_stop() else "")
             if why:
@@ -790,6 +803,8 @@ class AgentExecutions:
         """End a tick or a wake that nobody goes on with. The records of what was triggered say so, and with a wake all is done that is done at
         the end of one."""
         told: dict[str, Any] = {}
+        # Asked first: with the end of a wake that is gone from the content.
+        ended = NOT_BEGUN if execution.record.program == WAKE and execution.number not in execution.content()[EXECUTED] else INTERRUPTED
         for record in _open_records(execution):
             if execution.record.program == WAKE:
                 self._conclude(_left_wake(execution))
@@ -799,7 +814,6 @@ class AgentExecutions:
             told = {"tick": execution.value["tick"], "node": execution.value["node"]}
         elif (rest := self._go_on_with(execution, execution, self._kept(execution).get("rest") or [])) is not None:
             told = {"rest": rest}
-        ended = NOT_BEGUN if execution.record.program == WAKE and execution.number in execution.content().get(QUEUED, []) else INTERRUPTED
         execution.revise(lambda content: context.drop(content, execution.number))
         execution.end(told | {"ended": ended})
 
@@ -839,11 +853,23 @@ class Calling:
         if wake.queued and not wake.begun:
             wake.execution.revise(lambda content: context.queued(content, wake.execution.number, False))
 
+    def asked(self) -> None:
+        """The context is sent out to the model now, which counts as begun from here on."""
+        self._executions._executes(self._wake, open_to_refusal=True)
+
+    def refused(self) -> None:
+        """It is certain that the model did not begin with what was sent last."""
+        self._executions._refused(self._wake)
+
+    def answers(self) -> None:
+        """Something came back from the model."""
+        self._executions._executes(self._wake)
+
     def step(self, path: str, program: str, arguments: Mapping[str, Any]) -> Any:
         """Call a program for the wake and not for the model, such as one of `OF_A_WAKE`. It is because of something that the model put out."""
         if self._executions._closed:
             raise Refused("the world is closed")
-        self._executions._answered(self._wake)
+        self._executions._executes(self._wake)
         result = self._wake.execution.call(path, program, arguments)
         self.touched()
         return result
@@ -863,7 +889,7 @@ class Calling:
         with wake.calling:
             if wake.over or self._executions._closed:
                 return
-            self._executions._answered(wake)
+            self._executions._executes(wake)
             execution.in_one_step(do)
             _made_by_own_tool(wake, entry)
         self.touched()
@@ -972,14 +998,14 @@ def _open_records(execution: UnfinishedExecution) -> list[str]:
 
 def _left_wake(execution: UnfinishedExecution) -> Wake:
     """A wake that went on when the world was closed, from what the world has of it: the situation from the record of the trigger; the node with
-    its condition then from what was handed over with the execution; the calls, and whether the model had answered, from the content of the
+    its condition then from what was handed over with the execution; the calls, and whether the model had begun, from the content of the
     Agent; and where a call that succeeded led to from its own record."""
     world, value, own = execution.world, execution.value, execution.content()
     [begun] = world.executions(value["tick"] - 1, limit=1)
     tick = Tick(UnfinishedExecution(world, begun, None, True), situation=situation.read(world.content(world.resolve(value["record"]))["situation"]))
-    queued = execution.number in own.get(QUEUED, [])
+    queued, executed = execution.number in own.get(QUEUED, []), execution.number in own[EXECUTED]
     wake = Wake(tick, value["node"], value["record"], value["condition"], execution, begun=not queued, queued=queued,
-                answered=execution.number in own[ANSWERED], ended=NOT_BEGUN if queued else INTERRUPTED)
+                executed=executed, ended=INTERRUPTED if executed else NOT_BEGUN)
     wake.calls = [entry for entry in own[CONTEXTS].get(str(execution.number), []) if entry["from"] == "call"]
     made = [one for one in world.executions(execution.number) if isinstance(one.cause, Call) and one.cause.number == execution.number]
     for entry in wake.calls:

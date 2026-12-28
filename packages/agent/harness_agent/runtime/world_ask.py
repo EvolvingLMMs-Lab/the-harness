@@ -149,13 +149,13 @@ def ask_http(chat: Any, world_model: Model, charge: Charge) -> Ask:
     """Each execution is one request, whose reply may have calls."""
     tool = {"type": "function", "function": {"name": CALL, "description": DESCRIPTION, "parameters": PARAMETERS}}
 
-    def ask(context: Sequence[Mapping[str, Any]], *, on_begin: Callable[..., Any], call: Any = None) -> Reply:
+    def ask(context: Sequence[Mapping[str, Any]], *, on_begin: Callable[..., Any], call: Calling) -> Reply:
         if not chat.uses_native_tools:
             raise ValueError(f"{chat.model} is set to take no tools (tool_calling), and without one the model can call nothing")
         started = time.monotonic()
         # Asked for once the execution has begun: a program can have to read a document first.
         reply = world_model.complete(chat, "", lambda: [{"role": "user", "content": [_part(block) for block in told(context.for_model(over_http(chat)))]}],
-                                     tools=[tool], on_begin=on_begin)
+                                     tools=[tool], on_begin=on_begin, on_asked=call.asked, on_refused=call.refused)
         charge(chat, {**(reply.usage or {}), "seconds": reply.seconds or time.monotonic() - started})
         return Reply([asked_for(one) for one in reply.tool_calls], reply.text, other=bool(reply.other))
 
@@ -205,7 +205,7 @@ def ask_agent(chat: Any, world_model: Model, charge: Charge, folder: Path | str,
         with at_once.one(call, check):
             own = OwnTools(call, Path(folder))
             text = run(chat, {CALL: tool}, prompt=prompt, cwd=str(folder), world_model=world_model, on_begin=on_begin, charge=charge,
-                       on_tool=own.did, permit=own.permit, on_other=said.append)
+                       on_tool=own.did, permit=own.permit, on_other=said.append, on_asked=call.asked, on_refused=call.refused, on_answer=call.answers)
         return Reply(text=text, other=bool(said))
 
     return ask

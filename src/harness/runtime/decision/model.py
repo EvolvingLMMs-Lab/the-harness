@@ -8,13 +8,13 @@ harness content parts (`input_text`, `input_image`).
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
-from http.client import HTTPException
+from http.client import HTTPException, InvalidURL
 import json
 import os
 import random
 import re
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 from harness.core.http import open_url, post_json, read_sse, redact
@@ -1302,9 +1302,14 @@ def sse_transport(url, headers, payload, timeout, on_text=None, *, cancellation=
         return _read_sse(response, on_text)
 
 
+# The answers of a server that are no refusal: something behind it failed, or did not answer in time, and the model may have been at it.
+_MAY_HAVE_BEGUN = (500, 502, 504)
+
+
 @contextmanager
 def _provider_errors():
-    """A failed request as a RuntimeError that says what the provider answered."""
+    """A failed request as a RuntimeError that says what the provider answered. It has `refused` = True if the model did certainly not begin: the
+    provider refused the request, or could not be reached, so that the request was not sent whole."""
     try:
         yield
     except HTTPError as error:
@@ -1314,10 +1319,14 @@ def _provider_errors():
             403: "Check that your account has access to the selected model and endpoint.",
             429: "Wait before retrying, or check the provider's rate limit and remaining quota.",
         }.get(error.code, "The provider is temporarily unavailable; retry later." if error.code >= 500 else "")
-        raise RuntimeError(f"Provider HTTP {error.code}: {detail}" + (f"\n{hint}" if hint else "")) from error
+        failed = RuntimeError(f"Provider HTTP {error.code}: {detail}" + (f"\n{hint}" if hint else ""))
+        failed.refused = error.code not in _MAY_HAVE_BEGUN
+        raise failed from error
     except (OSError, HTTPException) as error:
-        raise RuntimeError(f"Provider request failed: {getattr(error, 'reason', error)}\n"
-                           "Check the model endpoint and network connection, then retry.") from error
+        failed = RuntimeError(f"Provider request failed: {getattr(error, 'reason', error)}\n"
+                              "Check the model endpoint and network connection, then retry.")
+        failed.refused = isinstance(error, (URLError, InvalidURL))  # what fails once the request is sent urllib raises as it is
+        raise failed from error
 
 
 def _merge_reasoning_details(acc: list[dict], incoming) -> None:

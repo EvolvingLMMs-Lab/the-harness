@@ -2790,9 +2790,9 @@
      "condition": [],
      "children": [
       "2",
+      "5",
       "3",
       "4",
-      "5",
       "1"
      ]
     },
@@ -2807,7 +2807,24 @@
         "cause": true
        },
        "direction": "not below",
-       "threshold": 0.04753988532617298
+       "threshold": 0.04190274983393046
+      }
+     ],
+     "action": {
+      "kind": "nothing"
+     }
+    },
+    {
+     "node": "/Agent/behavior_tree/1/5",
+     "kind": "leaf",
+     "condition": [
+      {
+       "item": {
+        "what": "external event chat/message",
+        "object": "/App/chat/harness:@user/1"
+       },
+       "direction": "not below",
+       "threshold": 0.011416129517141
       }
      ],
      "action": {
@@ -2842,7 +2859,7 @@
         "in": "/App/tasks"
        },
        "direction": "not below",
-       "threshold": 0.05261724295701205
+       "threshold": 0.057434471182417235
       }
      ],
      "action": {
@@ -2870,7 +2887,7 @@
         ]
        },
        "direction": "not below",
-       "threshold": 0.04848328318171317
+       "threshold": 0.06080029858334978
       }
      ],
      "action": {
@@ -2929,7 +2946,7 @@
         "in": "/App/group_chat"
        },
        "direction": "not below",
-       "threshold": 0.02041510589932809
+       "threshold": 0.026649034014674017
       }
      ],
      "action": {
@@ -2957,94 +2974,7 @@
         ]
        },
        "direction": "not below",
-       "threshold": 0.023329215911917518
-      }
-     ],
-     "action": {
-      "kind": "wake",
-      "before": [
-       {
-        "path": "/Agent",
-        "program": "write_facts",
-        "arguments": {}
-       },
-       {
-        "path": "/Agent",
-        "program": "write_programs",
-        "arguments": {
-         "came": false
-        }
-       },
-       {
-        "path": "/Agent",
-        "program": "write_records",
-        "arguments": {}
-       },
-       {
-        "path": "/Agent",
-        "program": "write_wakes",
-        "arguments": {}
-       }
-      ]
-     }
-    },
-    {
-     "node": "/Agent/behavior_tree/1/5",
-     "kind": "Sequence",
-     "condition": [],
-     "children": [
-      "1",
-      "2"
-     ]
-    },
-    {
-     "node": "/Agent/behavior_tree/1/5/1",
-     "kind": "Parallel",
-     "condition": [],
-     "succeeds": "one",
-     "children": [
-      "1"
-     ]
-    },
-    {
-     "node": "/Agent/behavior_tree/1/5/1/1",
-     "kind": "leaf",
-     "condition": [
-      {
-       "item": {
-        "what": "external event chat/message",
-        "in": "/App/chat/harness:@user"
-       },
-       "direction": "not below",
-       "threshold": 0.00946274150954273
-      }
-     ],
-     "action": {
-      "kind": "call",
-      "path": "/Agent",
-      "program": "write_came",
-      "arguments": {
-       "what": "external event chat/message",
-       "in": "/App/chat/harness:@user"
-      }
-     }
-    },
-    {
-     "node": "/Agent/behavior_tree/1/5/2",
-     "kind": "leaf",
-     "condition": [
-      {
-       "item": {
-        "what": "external event chat/message",
-        "any": [
-         {
-          "what": "external event chat/message",
-          "in": "/App/chat/harness:@user"
-         }
-        ]
-       },
-       "direction": "not below",
-       "threshold": 0.009406357688014264
+       "threshold": 0.027386467278071473
       }
      ],
      "action": {
@@ -3082,7 +3012,7 @@
       {
        "item": "cause",
        "direction": "not below",
-       "threshold": 0.004383762896057771
+       "threshold": 0.005391451880528131
       }
      ],
      "action": {
@@ -3154,9 +3084,9 @@
   "memory": {
    "records": [
     {
-     "record": "/Agent/memory/3",
+     "record": "/Agent/memory/5",
      "node": "/Agent/behavior_tree/1/1",
-     "tick": 141,
+     "tick": 144,
      "participant": {
       "platform": "harness",
       "account": "@user"
@@ -3171,7 +3101,7 @@
       "said": false,
       "due": true
      },
-     "time": 1798315863.275882,
+     "time": 1798463275.6859233,
      "came": [
       {
        "object": "/App/chat/harness:@user/1",
@@ -3201,7 +3131,7 @@
           }
          ]
         },
-        "time": 1798315862.8879435,
+        "time": 1798463271.262439,
         "state": "received"
        }
       }
@@ -3213,20 +3143,49 @@
      }
     },
     {
-     "record": "/Agent/memory/2",
+     "record": "/Agent/memory/4",
+     "text": "Something is here",
+     "time": 1798463268.65487,
+     "about": [
+      "/App/group_chat/commons:lounge",
+      "/Agent/memory/4"
+     ]
+    },
+    {
+     "record": "/Agent/memory/3",
      "node": "/Agent/behavior_tree/1/1",
-     "tick": 87,
+     "tick": 88,
      "result": {
-      "calls": [],
+      "calls": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "Something is here"
+        },
+        "result": "/Agent/memory/4"
+       }
+      ],
       "failed": 0,
-      "changed_by": [],
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/4"
+        ]
+       }
+      ],
       "ended": "done",
       "reason": null,
       "executed": true,
       "said": false,
       "due": true
      },
-     "time": 1798315860.7974384,
+     "time": 1798463268.510554,
      "came": [
       {
        "object": "/App/group_chat/commons:lounge",
@@ -3249,64 +3208,100 @@
      }
     },
     {
+     "record": "/Agent/memory/2",
+     "text": "Something is here",
+     "time": 1798463268.2294884,
+     "about": [
+      "/App/tasks/1",
+      "/App/tasks/2",
+      "/App/tasks/3",
+      "/App/tasks/4",
+      "/App/tasks/5",
+      "/App/tasks/6",
+      "/App/tasks/7",
+      "/App/tasks/8",
+      "/Agent/memory/2"
+     ]
+    },
+    {
      "record": "/Agent/memory/1",
      "node": "/Agent/behavior_tree/1/1",
      "tick": 15,
      "result": {
-      "calls": [],
+      "calls": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "Something is here"
+        },
+        "result": "/Agent/memory/2"
+       }
+      ],
       "failed": 0,
-      "changed_by": [],
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/2"
+        ]
+       }
+      ],
       "ended": "done",
       "reason": null,
       "executed": true,
       "said": false,
       "due": true
      },
-     "time": 1798315860.4792051,
+     "time": 1798463267.91065,
      "cause": {
       "what": "signal that arrived",
       "object": null,
-      "value": 58.9,
+      "value": 58.5,
       "each": [
        {
         "what": "signal that arrived",
         "object": "/App/tasks/1",
-        "value": 58.2
+        "value": 55.1
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/2",
-        "value": 58.0
+        "value": 58.5
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/3",
-        "value": 55.5
+        "value": 57.7
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/4",
-        "value": 58.9
+        "value": 53.6
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/5",
-        "value": 56.6
+        "value": 56.9
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/6",
-        "value": 58.6
+        "value": 56.0
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/7",
-        "value": 53.7
+        "value": 54.3
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/8",
-        "value": 55.2
+        "value": 56.3
        }
       ]
      }
@@ -3340,7 +3335,7 @@
         "object": null
        },
        "direction": "not below",
-       "threshold": 0.03848071505836872
+       "threshold": 0.049480359423522746
       }
      ],
      "action": {
@@ -3375,7 +3370,7 @@
         "in": "/App/tasks"
        },
        "direction": "not below",
-       "threshold": 0.04321649208008396
+       "threshold": 0.04624661418155594
       }
      ],
      "action": {
@@ -3403,7 +3398,7 @@
         ]
        },
        "direction": "not below",
-       "threshold": 0.04281179368867115
+       "threshold": 0.04539797404583365
       }
      ],
      "action": {
@@ -3462,7 +3457,7 @@
         "in": "/App/group_chat"
        },
        "direction": "not below",
-       "threshold": 0.021248274727059296
+       "threshold": 0.02227389504784098
       }
      ],
      "action": {
@@ -3490,7 +3485,7 @@
         ]
        },
        "direction": "not below",
-       "threshold": 0.019125038326245503
+       "threshold": 0.020142729237614412
       }
      ],
      "action": {
@@ -3549,7 +3544,7 @@
         "in": "/App/chat/harness:@user"
        },
        "direction": "not below",
-       "threshold": 0.010071821506944273
+       "threshold": 0.009005095090069417
       }
      ],
      "action": {
@@ -3577,7 +3572,7 @@
         ]
        },
        "direction": "not below",
-       "threshold": 0.008659370316290828
+       "threshold": 0.009273694265525038
       }
      ],
      "action": {
@@ -3615,7 +3610,7 @@
       {
        "item": "cause",
        "direction": "not below",
-       "threshold": 0.0041309972125853685
+       "threshold": 0.0042344574439568995
       }
      ],
      "action": {
@@ -3662,17 +3657,17 @@
     {
      "what": "done in a wake that goes on",
      "object": "/App/tasks/9",
-     "value": 56.4
+     "value": 56.5
     },
     {
      "what": "clock",
      "object": null,
-     "value": 1798315866.441525
+     "value": 1798463292.3712513
     },
     {
      "what": "time of day",
      "object": null,
-     "value": 15.185122645833333
+     "value": 8.136769791944443
     },
     {
      "what": "remaining quota",
@@ -3682,7 +3677,152 @@
     {
      "what": "strongest signal received",
      "object": "/App",
-     "value": 90.3
+     "value": 93.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App",
+     "value": 93.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/showcase",
+     "value": 74.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/moments",
+     "value": 74.5
+    },
+    {
+     "what": "signal received",
+     "object": "/App/calendar",
+     "value": 73.2
+    },
+    {
+     "what": "signal received",
+     "object": "/App/terminal",
+     "value": 72.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks",
+     "value": 72.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/browser",
+     "value": 72.5
+    },
+    {
+     "what": "signal received",
+     "object": "/App/group_chat",
+     "value": 71.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat",
+     "value": 69.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat/harness:@user",
+     "value": 62.9
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat/harness:bo",
+     "value": 59.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/group_chat/commons:lounge",
+     "value": 59.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/2",
+     "value": 59.4
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/7",
+     "value": 58.0
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/4",
+     "value": 57.1
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/5",
+     "value": 56.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/6",
+     "value": 56.2
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/1",
+     "value": 56.0
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/8",
+     "value": 54.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/3",
+     "value": 53.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/1/target",
+     "value": 48.1
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/8/target",
+     "value": 47.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/7/target",
+     "value": 47.4
+    },
+    {
+     "what": "signal received",
+     "object": "/App/chat/harness:@user/1",
+     "value": 46.7
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/2/target",
+     "value": 45.8
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/6/target",
+     "value": 44.9
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/3/target",
+     "value": 44.6
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/4/target",
+     "value": 44.1
+    },
+    {
+     "what": "signal received",
+     "object": "/App/tasks/5/target",
+     "value": 43.1
     }
    ],
    "came": [
@@ -3692,26 +3832,26 @@
   "memory": {
    "records": [
     {
-     "record": "/Agent/memory/4",
+     "record": "/Agent/memory/6",
      "node": "/Agent/behavior_tree/1/2",
-     "tick": 180,
+     "tick": 185,
      "result": {
       "calls": [],
       "failed": 0,
       "changed_by": [],
       "returned": "success"
      },
-     "time": 1798315866.4567525,
+     "time": 1798463292.3789449,
      "cause": {
       "what": "done in a wake that goes on",
       "object": "/App/tasks/9",
-      "value": 56.4
+      "value": 56.5
      }
     },
     {
-     "record": "/Agent/memory/3",
+     "record": "/Agent/memory/5",
      "node": "/Agent/behavior_tree/1/1",
-     "tick": 141,
+     "tick": 144,
      "participant": {
       "platform": "harness",
       "account": "@user"
@@ -3746,7 +3886,7 @@
       "said": false,
       "due": true
      },
-     "time": 1798315866.2006893,
+     "time": 1798463292.1379077,
      "came": [
       {
        "object": "/App/chat/harness:@user/1",
@@ -3776,7 +3916,7 @@
           }
          ]
         },
-        "time": 1798315866.1228924,
+        "time": 1798463292.0440888,
         "state": "received"
        }
       }
@@ -3788,20 +3928,49 @@
      }
     },
     {
-     "record": "/Agent/memory/2",
+     "record": "/Agent/memory/4",
+     "text": "Something is here",
+     "time": 1798463282.36821,
+     "about": [
+      "/App/group_chat/commons:lounge",
+      "/Agent/memory/4"
+     ]
+    },
+    {
+     "record": "/Agent/memory/3",
      "node": "/Agent/behavior_tree/1/1",
-     "tick": 87,
+     "tick": 88,
      "result": {
-      "calls": [],
+      "calls": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "Something is here"
+        },
+        "result": "/Agent/memory/4"
+       }
+      ],
       "failed": 0,
-      "changed_by": [],
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/4"
+        ]
+       }
+      ],
       "ended": "done",
       "reason": null,
       "executed": true,
       "said": false,
       "due": true
      },
-     "time": 1798315864.722111,
+     "time": 1798463281.6050034,
      "came": [
       {
        "object": "/App/group_chat/commons:lounge",
@@ -3824,64 +3993,100 @@
      }
     },
     {
+     "record": "/Agent/memory/2",
+     "text": "Something is here",
+     "time": 1798463281.2799456,
+     "about": [
+      "/App/tasks/1",
+      "/App/tasks/2",
+      "/App/tasks/3",
+      "/App/tasks/4",
+      "/App/tasks/5",
+      "/App/tasks/6",
+      "/App/tasks/7",
+      "/App/tasks/8",
+      "/Agent/memory/2"
+     ]
+    },
+    {
      "record": "/Agent/memory/1",
      "node": "/Agent/behavior_tree/1/1",
      "tick": 15,
      "result": {
-      "calls": [],
+      "calls": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "arguments": {
+         "text": "Something is here"
+        },
+        "result": "/Agent/memory/2"
+       }
+      ],
       "failed": 0,
-      "changed_by": [],
+      "changed_by": [
+       {
+        "path": "/Agent/memory",
+        "program": "create",
+        "changed": [
+         "/Agent/memory"
+        ],
+        "created": [
+         "/Agent/memory/2"
+        ]
+       }
+      ],
       "ended": "done",
       "reason": null,
       "executed": true,
       "said": false,
       "due": true
      },
-     "time": 1798315864.488886,
+     "time": 1798463280.2156017,
      "cause": {
       "what": "signal that arrived",
       "object": null,
-      "value": 59.3,
+      "value": 59.4,
       "each": [
        {
         "what": "signal that arrived",
         "object": "/App/tasks/1",
-        "value": 58.6
+        "value": 56.0
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/2",
-        "value": 54.9
+        "value": 59.4
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/3",
-        "value": 59.1
+        "value": 53.8
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/4",
-        "value": 57.2
+        "value": 57.1
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/5",
-        "value": 58.7
+        "value": 56.6
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/6",
-        "value": 59.3
+        "value": 56.2
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/7",
-        "value": 58.4
+        "value": 58.0
        },
        {
         "what": "signal that arrived",
         "object": "/App/tasks/8",
-        "value": 58.9
+        "value": 54.6
        }
       ]
      }
