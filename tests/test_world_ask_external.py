@@ -607,7 +607,7 @@ class OwnToolTests(ExternalCase):
         [one] = self.own(wake)
         self.assertEqual((one["own_tool"], one["title"], one["paths"], one["input"]), ("read", "Read notes.txt", [str(self.work / "notes.txt")], {"file_path": "notes.txt"}))
         self.assertEqual((wake.changed, self.result(wake)["changed_by"], self.commands()), ([], [], []))
-        self.assertEqual(self.grown(wake)[0], "Sequence")  # one that wakes the model again
+        self.assertEqual(self.grown(wake), ("leaf", "nothing"))
 
     def test_it_does_nothing_at_all(self):
         self.steps(then="silent")
@@ -617,7 +617,14 @@ class OwnToolTests(ExternalCase):
         self.steps(used("edit", "Edit", self.work / "a.txt", status="failed", content=[{"type": "content", "content": {"type": "text", "text": "no such text"}}]), then="silent")
         wake = self.wake()
         self.assertEqual(([one["failed"] for one in self.own(wake)], self.result(wake)["failed"], wake.changed, self.commands()), (["no such text"], 1, [], []))
-        self.assertEqual(self.grown(wake)[0], "Sequence")
+        self.assertEqual(self.grown(wake), ("leaf", "nothing"))
+        self.assertEqual(self.only_then(wake), True)
+
+    def only_then(self, wake):
+        """Whether what grew holds no more by now."""
+        [node] = map(self.content, wake.grown)
+        [until] = [one["threshold"] for one in node["condition"] if (one["item"]["what"], one["direction"]) == ("clock", "not above")] or [None]
+        return until is not None and until["at"] < wake.tick.situation["items"][1]["value"] + 60
 
     def test_it_writes_a_file_of_the_work_directory(self):
         self.steps({"write": ["made.txt", "by itself"]}, used("edit", "Write made.txt", self.work / "made.txt"), then="silent")
@@ -832,7 +839,7 @@ class PermissionTests(ExternalCase):
         self.asks(ONCE, NO, then="silent")
         with mock.patch.object(conversation, "ANSWER_SECONDS", 0.2):
             wake = self.wake()
-        self.assertEqual((wake.changed, self.result(wake)["failed"], [self.content(one)["kind"] for one in wake.grown]), ([T], 1, ["Sequence"]))  # it does not show that there is nothing to do
+        self.assertEqual((wake.changed, self.result(wake)["failed"], [self.content(one)["action"]["kind"] for one in wake.grown]), ([T], 1, ["nothing"]))  # it does not show that there is nothing to do
 
     def test_a_wake_in_which_the_model_asks_is_due(self):
         self.handled()
@@ -1162,7 +1169,7 @@ class EndTests(ExternalCase):
         self.nothing_grew(wake)
 
     def test_it_ends_before_the_model_was_done(self):
-        """Whether anything came back or not, and however it ends, a node grows that wakes the model again."""
+        """Whether anything came back or not, and however it ends, a node grows that is there for this time."""
         half = {"tool": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I will"}}}
         ends = {"cut off": {"then": "die"}, "cut off after half a text": {"steps": [half], "then": "die"}, "an error after half a text": {"steps": [half], "then": "error", "answer": {"code": -32603, "message": "gone"}},
                 "stopped": {"then": "wait"}, "closed": {"then": "wait"}}
@@ -1185,7 +1192,7 @@ class EndTests(ExternalCase):
                 result = self.result(wake)
                 self.assertEqual((result["ended"], result["executed"], result["due"], result["calls"]), ({"stopped": "stopped", "closed": "interrupted"}.get(how, "failed"), True, True, []))
                 [grown] = set(self.names(FIRST)) - there
-                self.assertEqual(self.content(f"{FIRST}/{grown}/2")["action"]["kind"], "wake")
+                self.assertEqual((self.content(f"{FIRST}/{grown}")["action"]["kind"], self.content(f"{FIRST}/{grown}")["condition"][1]["item"]["what"]), ("nothing", "clock"))
                 self.do("/Agent/behavior_tree", "remove", node=f"{FIRST}/{grown}")
 
     def test_what_a_call_returns_is_not_cut_again(self):
@@ -1216,7 +1223,7 @@ class FileTests(ExternalCase):
         self.assertNothingLeft()
 
     def test_a_file_that_is_there_when_no_wake_goes_on(self):
-        # The model does something for each, so the node that grows wakes it again.
+        # The model does something for each, and the node that grows does it again.
         self.stand_in.answer = lambda given, _stopped: Reply([] if calls_in(given) else [call("/App/probe", "ok", n=1)])
         for name in ("c.txt", "d.txt"):
             (self.work / name).write_text(name, encoding="utf-8")
@@ -1225,7 +1232,7 @@ class FileTests(ExternalCase):
             self.assertEqual(self.came_of(f"/{name}"), [situation.ARRIVED])
         first, second = self.ended[-2:]
         [grown] = first.grown
-        self.assertEqual(self.content(f"{grown}/1/1")["condition"][0]["item"], {"what": situation.ARRIVED, "object": "/c.txt", "id": self.w.resolve("/c.txt").id})
+        self.assertEqual(self.content(grown)["condition"][0]["item"], {"what": situation.ARRIVED, "object": "/c.txt", "id": self.w.resolve("/c.txt").id})
         self.assertEqual(second.node, first.node)
 
 

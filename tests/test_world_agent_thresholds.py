@@ -25,7 +25,7 @@ from harness_agent.app import exchanged
 from harness_agent.world import EXTERNAL_EVENT, Call, signals
 from harness_agent.world.signals import LEAST_RECEIVED, MOST
 from test_world_agent_growth import LAST, GrowthCase, TerminalCase
-from test_world_agent_tick import ADA, happens, judged, leaf, of_most
+from test_world_agent_tick import happens, judged, leaf, of_most
 from test_world_agent_wake import call, one_after_another
 
 DAY = 86400.0
@@ -456,37 +456,29 @@ class TriggerTests(ThresholdCase):
         self.assertGreater(self.threshold(LAST), begun)
 
     def test_a_node_that_wakes_the_model_for_nothing_is_not_triggered_any_more(self):
-        self.stand_in.answer = one_after_another(call("/App/chat", "read", participant=ADA))  # and never changed an object there
-        self.happened("a")
-        node, counts = self.grew(), []
-        expected = not_due_until_it_rests(self.threshold(node), "external event probe/a", MOST)
-        for due_at in (None, 10):
-            count = 0
+        """The model added it. One that grows does nothing at once."""
+        counts = []
+        for kind, due_at in (("a", None), ("b", 10)):
+            node, count = self.add({"kind": "leaf", "condition": happens(kind), "action": self.content(LAST)["action"]}), 0
+            expected = not_due_until_it_rests(self.threshold(node), f"external event probe/{kind}", MOST)
             while count < 200:
                 self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1)) if count == due_at else lambda given, stopped: Reply()
                 before = self.threshold(node)
-                [triggered] = self.happened("a")
+                [triggered] = self.happened(kind)
                 if triggered != node:
                     break
-                self.assertEqual((self.ended[-1].node, self.ended[-1].due, self.threshold(node) < before), (self.decides(node), count == due_at, count == due_at))
+                self.assertEqual((self.ended[-1].node, self.ended[-1].due, self.threshold(node) < before), (node, count == due_at, count == due_at))
                 count += 1
             counts.append(count)
             if due_at is None:
-                self.assertEqual((triggered, self.ended[-1].node), (LAST, LAST))
-                rests = self.grew()
-                self.assertEqual(self.content(rests)["action"], {"kind": "nothing"})
-                asked = len(self.stand_in.asked)
-                self.assertEqual([self.happened("a") for _ in range(3)], [[rests]] * 3)
-                self.assertEqual(len(self.stand_in.asked), asked)
-                self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
-                self.happened("b")  # the same once more, with one wake among them that is due
-                node = self.grew()
-                self.happened = lambda _kind, happened=self.happened: happened("b")
-        # The model changed an object in one of the wakes there, and all of them are at one time, by which nothing is kept
-        # apart, so what grows when it asks for nothing does not rest.
-        self.assertEqual((triggered, self.action(self.grew())), (LAST, "wake"))
+                self.assertEqual(count, expected)
+            self.assertEqual((triggered, self.ended[-1].node), (LAST, LAST))
+            rests = self.grew()
+            self.assertEqual(self.content(rests)["action"], {"kind": "nothing"})
+            asked = len(self.stand_in.asked)
+            self.assertEqual([self.happened(kind) for _ in range(3)], [[rests]] * 3)
+            self.assertEqual(len(self.stand_in.asked), asked)
         self.assertGreater(counts[1], counts[0])
-        self.assertEqual(counts[0], expected)
 
     def test_a_grown_node_inherits(self):
         begun = self.threshold(LAST)

@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.agent import Reply, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.thresholds import NOT_ABOVE, NOT_BELOW
-from harness_agent.world import Failed, WorldError, signals
+from harness_agent.world import Failed, WorldError
 from test_world_agent_growth import LAST, NOTHING, TerminalCase
 from test_world_agent_signals import CHATTING, PROBING, TEXT, TREE, WORKING, SignalCase, TextTests
 from test_world_agent_tick import CAUSED, FIRST, happens, judged, leaf, of_most
@@ -93,10 +93,10 @@ class RewriteCase(TerminalCase):
         return {"kind": "leaf", "condition": condition, "action": self.content(LAST)["action"]}
 
     def acted_at_40_and_not_at_60(self):
-        """The model acted on the signal of the Terminal when it was 40, and not when it was 60. Gives the node that wakes it for both."""
+        """The model acted on the signal of the Terminal when it was 40, and not when it was 60. Gives the node that wakes it for both, which it added."""
         self.acts = {40: ACT}
-        self.assertEqual(self.arrives(40), (LAST, True))
-        acting = self.grew()
+        acting = self.of_terminal(5, self.content(LAST)["action"])
+        self.assertEqual(self.arrives(40), (acting, True))
         self.assertEqual(self.arrives(60), (acting, True))
         return acting
 
@@ -273,18 +273,6 @@ class EvidenceTests(RewriteCase):
         self.assertGreater(self.until_moved(inner, 60)[-1], 40)
         self.assertNotIn(outer, self.determined())
 
-    def test_the_last_of_a_group_covers_what_one_of_its_writers_does(self):
-        self.acts = {60: ACT}
-        self.assertEqual(self.arrives(60), (LAST, True))
-        group = self.grew()
-        self.do(TREE, "change", node=f"{group}/2", condition=[CAUSED[0] | {"threshold": signals.LEAST_RECEIVED / 2}])  # it is not as one that grew any more
-        self.assertEqual(self.arrives(60), (group, True))
-        now, before = self.threshold(group), self.last()
-        for _ in range(2):  # the model does nothing for this
-            self.happened("b")
-        self.assertEqual([one.path for one in self.w.executions(before) if one.program in ("determine", "split") and one.path.startswith(group)], [])
-        self.assertEqual((self.threshold(group), len(self.content(f"{group}/2")["condition"]), self.arrives(60)), (now, 1, (group, True)))
-
     def test_only_another_order_leaves_everything_as_it_was(self):
         node, other = self.of_terminal(50, NOTHING), self.add(nothing(happens("a")))
         self.do(TREE, "change", node=FIRST, children=[{"node": path} for path in (other, node, LAST)])
@@ -306,19 +294,16 @@ class EvidenceTests(RewriteCase):
 
 class RemoveTests(RewriteCase):
     def test_the_node_that_woke_the_model_is_removed_in_the_wake(self):
-        self.on["a"] = [ACT]
-        self.happened("a")
-        node = self.grew()
-        self.assertEqual(self.children(), [node, LAST])
+        node = self.add(self.wakes(happens("a")))
         self.on["a"] = [remove(node)]
-        self.assertEqual([one["node"] for one in self.happen("a").result["triggered"]][-1], f"{node}/2")
+        self.assertEqual([one["node"] for one in self.happen("a").result["triggered"]][-1], node)
         self.settled()
         wake, new = self.ended[-1], self.grew()
         self.assertEqual((wake.ended, wake.due, self.content(wake.record)["result"]["ended"], self.content("/Agent")["contexts"], self.w.unfinished()), ("done", True, "done", {}, []))
         self.assertNotEqual(new, node)
         self.assertEqual(self.children(), [new, LAST])
-        self.assertEqual(self.do(MEMORY, "find", node=f"{new}/2")["records"], [])
-        found = self.do(MEMORY, "find", node=f"{node}/2")["records"]
+        self.assertEqual(self.do(MEMORY, "find", node=new)["records"], [])
+        found = self.do(MEMORY, "find", node=node)["records"]
         self.assertEqual([one["record"] for one in found], [wake.record])
         self.do(TREE, "remove", node=new)
         self.assertNotIn(self.add(nothing(happens("b"))), (node, new))
@@ -337,7 +322,7 @@ class RemoveTests(RewriteCase):
         self.refuse_all()
         self.on["a"] = [ACT]
         self.happened("a")
-        self.assertTrue(self.is_group(self.grew()))
+        self.assertEqual(self.action(self.grew()), "call")
         self.refuse_all()
 
     def test_a_selector_without_nodes_is_refused(self):
@@ -353,21 +338,6 @@ class RemoveTests(RewriteCase):
         self.assertEqual((self.happened("a"), self.happened("b")), ([rests], [last]))
         grown = self.grew()
         self.assertEqual((self.children()[-1], self.happened("b")), (last, [grown]))
-
-    def test_wakes_of_a_node_that_is_gone_or_rewritten_do_not_show_that_there_is_nothing_to_do(self):
-        read = call("/App/chat", "read", participant={"platform": "test", "account": "ada"})
-        for kind, rewrite in (("a", remove), ("b", lambda node: change(node, condition=happens("other")))):
-            with self.subTest(kind):
-                self.on[kind] = [read]
-                self.assertEqual(self.happened(kind), [LAST])
-                node = self.grew()
-                self.do(TREE, "remove", node=node)
-                node = self.add(self.wakes(happens(kind)))
-                self.assertEqual([self.happened(kind) for _ in range(3)], [[node]] * 3)
-                asked = rewrite(node)
-                self.do(asked["path"], asked["program"], **asked["arguments"])
-                self.assertEqual(self.happened(kind), [LAST])
-                self.assertEqual(self.action(self.grew()), "wake")
 
 
 class ByNodeTests(RewriteCase):
@@ -437,7 +407,7 @@ class MeanwhileTests(RewriteCase):
     def test_what_is_determined_anew_is_found_again(self):
         self.acts = {40: ACT}
         self.arrives(40)
-        node = self.of_terminal(50, NOTHING)
+        node = self.add(nothing(judged("signal that arrived", WORKING, of_most(50))), position=0)
         self.once_found("determined", lambda: self.do(TREE, "remove", node=node), lambda _world, _tree, unit, *_: unit.path == node)
         for _ in range(4):
             if node in self.children():

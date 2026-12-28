@@ -6,25 +6,26 @@ What is computed here only reads. The changes are made by programs of the behavi
 The last node is here the one that handles what no other does, and the Selector the one that contains it (`tick.Tree`).
 
 Growth. When a wake ends, each thing that came is judged by the tree as it is then, as if it had come alone. For those that another leaf
-handles nothing grows (`tick.handler`). For each of the others it is found first what there is to do (`action_after`), and then the condition is written: what came, and which object it is about, or that it is about none (`situation.itself`). It is
-the same whatever the node does, and however new the object is: another object is another situation. What grows is of two forms (`grown`). For what there is nothing to do, a leaf each that does nothing. For all the rest together one Sequence
-(`behavior_tree.group`): a node for each that writes what is of it, of which one is enough, and then the node that wakes the model, whose condition is that one of these came. So
-when some of them come again the model is woken once, with what is of those.
-A leaf that does nothing can grow for a situation in which the model changed an object once, or in which a wake was in vain: if there was none of that any more since (`_since_the_last`).
-It holds from a time after that on, so it does not cover what is recorded of that, and until a time (`_times`). When that is over the last node has the model look again. If there is still nothing to do, the times are determined anew and no other leaf is added
-(`there_again`). And what is to wake the model again when a node that did so is not triggered any more is no other node either (`_woken_again`): that node is determined anew, or
-if it is for other things too, what came is taken out of it into the one that grows. So each thing is in one such node at most.
+handles nothing grows (`tick.handler`); a leaf that failed in the tick that began the wake handled nothing. For the others a leaf grows, and none that grows wakes the model: with each there is one kind of
+situation less for which it is woken. Its condition is what came, and which object that is about, or that it is about none (`situation.itself`), whatever the leaf does and however new the object is: another object is another situation. What it
+does is one of three (`grown`):
+- the model ended the wake itself, changed nothing, and no call failed: it does nothing. There is a leaf for each thing that came;
+- the model ended it itself, and all that changed did so by programs that it called: it calls these again, as they were called and in the same order (`nodes.repeating`). It is one leaf, for whichever of
+  these things comes, as it is not known for which of them the model did it;
+- it is not known what the model would have done, or a node cannot do it: it does nothing, and only this time (`_only_then`). The next time the last node has the model look again.
+If such a leaf grew before, does the same and is only too hard to trigger by now, that one gets an easier threshold and no other is added (`there_again`). If another outcome is recorded of what a leaf that grows would cover, and no value but
+that of the clock keeps it apart, the leaf holds from a time after that on (`_since`).
+A leaf that grew and failed leaves the situation to the one that grows now: it holds no longer from a time before this tick on (`_yields`).
 If nothing came, the node that woke the model is there for the situation already, and nothing grows; unless that was removed or rewritten in the wake (`_in_place_of_what_woke`).
 
-Determination. What is looked at is a leaf, or such a Sequence as one (`Unit`). A condition covers the records of all situations it holds for now, whichever node was triggered then
-(`records`), and for which the walk comes to the node (`tick.Reach`); that of a Sequence those that one of its writing nodes holds for. The outcome is that of the node that decided what was done, for a Sequence the one that wakes the
-model. What only wrote to the context for another decided nothing, so its own result is no other outcome, and it is not looked at. The condition is in
+Determination. What is looked at is a leaf (`Unit`). A condition covers the records of all situations it holds for now, whichever node was triggered then
+(`records`), and for which the walk comes to the node (`tick.Reach`). The outcome is that of the node that decided what was done.
+What only wrote to the context for another decided nothing, so its own result is no other outcome, and it is not looked at. The condition is in
 order if all of the situations have the same outcome. If they do not, it is determined anew with the fewest judgments, in this order:
 - the threshold of one of its judgments is put between what has one outcome and what has another (`_moved`);
 - else the value of one of its judgments is bounded from the other side as well (`_bounded`);
-- else, if which of the things came keeps the outcomes apart, the Sequence is split in two that have some of them each (`_by_what_came`);
 - else one more judgment, of another value, keeps the outcomes apart, which takes more records. It is added, or if the node itself has to do
-  another thing on the other side of it, the node is split in two (`_apart`). For a Sequence it is a judgment of the whole.
+  another thing on the other side of it, the node is split in two (`_apart`). Only a node that wakes the model does one thing or another, and that is none that grew.
 Whatever is done, each situation that is recorded and that the condition covered is still covered by it, or by a part of the node, or is handled by
 another node than the last of the Selector, whichever node was triggered then. A way that would drop one is not taken. If none is left nothing is
 done, until there is another record or a threshold has changed. That holds for every leaf, whatever its
@@ -38,116 +39,88 @@ later is, and so is an older one that the node comes to cover only later. None o
 
 CHOICES, REPLACEABLE, all of them here:
 - how a condition says that something is about no object (`nodes`);
-- that all that wakes the model grows as one Sequence. The price is that the threshold which rises when the model was not due is one for all of it, until it is split;
+- that a leaf which grew without knowing what to do is there only for that time. The price is one more node each time a wake is cut short;
+- that all calls by which something changed are made again, in their order, those that change the Agent itself too, and none that only read;
+- that what grows for several things that came, of which something changed, is for whichever of them comes, and not only for all of them together;
 - that what grows in place of the node which woke the model when nothing came does nothing, and that nothing on the blackboard says that nothing came, so that it
   holds for no later situation (`_in_place_of_what_woke`);
 - that many nodes which are for one object each, as for the messages of one conversation, do not become one for all of these. The price is
   a wake and a node for each; the model can add such a node itself;
-- that in a world of an earlier version the nodes that grew for whatever is in an object are taken out, and not replaced (`too_wide`);
-- from when and until when one that does nothing holds (`_times`), and that it is determined anew when that is over (`there_again`). The price is that what there is
-  to do in such a situation meanwhile is not done, until the model looks again;
-- which node that woke the model is determined anew (`_woken_again`);
-- what a grown node does, and a part of a split (`action_after`, `_nothing_to_do`);
+- that in a world of an earlier version the nodes that grew and wake the model, or cover whatever is in an object, are taken out, and not replaced (`outgrown`);
+- that a node that grew and failed yields by the clock, whatever other value could keep the situation apart (`_yields`);
 - what the outcome of a trigger is when two are compared (`records.did`), and which judgment keeps them apart;
-- that no judgment of the clock is moved or bounded or added to keep outcomes apart: it only goes on, so it keeps what was from what comes and
+- that no judgment of the clock is moved or bounded or added to keep outcomes apart when a condition is determined anew: it only goes on, so it keeps what was from what comes and
   not one situation from another. The price is that outcomes which differ only by when they were are not kept apart;
 - that a value the node judges already comes before any other;
 - that of all others only leaves are looked at: what a Selector, a Sequence or a Parallel leads to is different by its nodes;
 - that a node that was rewritten is known by the last record at that moment and what it covered then (`nodes.REWRITTEN`);
-- of the two parts of a split, the one that wakes the model comes first. Where both conditions hold it is the one that is triggered, and by
-  what the wake comes to its thresholds change;
+- that of a node that is split the part for which something changed does what the node did, so it wakes the model if that did;
 - the numbers below, none of which was measured."""
 
 from __future__ import annotations
 
 import functools
-import itertools
-import math
 from collections.abc import Callable, Hashable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
 from harness_agent.agent import behavior_tree, nodes, situation, thresholds
-from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Point, Records, deciding
-from harness_agent.agent.tick import Node, Reach, Tree, handler, reaches
+from harness_agent.agent.records import CHANGED_NOTHING, Outcome, Point, Records
+from harness_agent.agent.tick import FAILURE, Node, Reach, Tree, handler, reaches
 from harness_agent.agent.wake import DONE, Wake
-from harness_agent.world import NoSuchObject, World
+from harness_agent.world import World
 
 ENOUGH = 4  # situations with the same outcome, on each side of one more judgment
+MOMENT = 0.001  # seconds that a wake lasts at least, if the clock does not show that it lasted
 
 
 # Growth.
 
 
-def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable[[], set[str]]) -> dict[str, Any] | None:
+def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable[[], set[str]], calls: list[dict[str, Any]] | None) -> dict[str, Any] | None:
     """What grows from a wake: the `nodes`, each with its `position` in the Selector, which is at the path `under` and whose nodes are `beside` it now; the nodes that are
-    determined `again` in place of others, each with the `conditions` that it, or nodes in it, have then; and what is `taken` out of others, as it is in one that grows: by the path of a node the names of those it contains
-    no longer, with the nodes that have `fewer` things in their condition by that. None if the situation is handled. The thresholds are inherited from the node that woke the model, as they were when it was triggered."""
+    determined `again` in place of others, each with the `condition` that it has then; and so those of which each `yields` the situation. None if the situation is handled. `calls` are those by which all changed that did in the wake,
+    whole, None if it was not only by calls; `made()` gives the paths of the nodes that grew. The thresholds are inherited from the node that woke the model, as they were when it was triggered."""
     now, source = wake.tick.situation, wake.condition[0]
-    left = [one for one in situation.came(now) if handler(tree, situation.alone(now, one)) is None]
+    failed = {told["node"] for told in wake.tick.triggered if told["result"] == FAILURE}
+    left = [one for one in situation.came(now) if handler(tree, situation.alone(now, one), failed=failed) is None]
     if not left:
         rests = None if situation.came(now) else _in_place_of_what_woke(world, wake, tree, records)
         return None if rests is None else _all_that_grows(tree, [rests])
     made = functools.cache(made)
 
-    def threshold(kind: tuple[str | None, str], values: Iterable[float], name: Any) -> Any:
-        return thresholds.inherited(source["threshold"], nodes.kind_of(source), kind, world.drawn(f"{wake.record} {name}"), values)
+    def condition_for(ones: list[dict[str, Any]], name: Any) -> list[dict[str, Any]]:
+        """For whichever of these things that came."""
+        items = list({repr(item): item for item in map(situation.itself, ones)}.values())
+        item = items[0] if len(items) == 1 else nodes.any_of(items)
+        kind = item["what"], thresholds.NOT_BELOW
+        return [{"item": item, "direction": thresholds.NOT_BELOW, "threshold": thresholds.inherited(
+            source["threshold"], nodes.kind_of(source), kind, world.drawn(f"{wake.record} {name}"), [one["value"] for one in ones])}]
 
-    def judgment(item: dict[str, Any], values: Iterable[float], name: Any) -> dict[str, Any]:
-        return {"item": item, "direction": thresholds.NOT_BELOW, "threshold": threshold((item["what"], thresholds.NOT_BELOW), values, name)}
-
-    def holding(condition: list[dict[str, Any]], alone: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
-        """A condition with another threshold for each judgment that does not hold in all of these situations."""
-        return [one if all(nodes.holds([one], each) for each in alone) else one | {"threshold": threshold(
-            nodes.kind_of(one), [found["value"] for each in alone for found in nodes.asked(one["item"], each)], f"{name} {place}")} for place, one in enumerate(condition)]
-
-    each: dict[str, tuple[dict[str, Any], list[dict[str, Any]]]] = {}  # what names it, and what came of that
-    for one in left:
-        item = situation.itself(one)
-        each.setdefault(repr(item), (item, []))[1].append(one)
-    waking, grows, again = [], [], []
-    for number, (item, ones) in enumerate(each.values()):
-        condition, alone = [judgment(item, [one["value"] for one in ones], number)], [situation.alone(now, one) for one in ones]
-        if (same := there_again(world, wake, tree, condition, records, made, alone, number)) is not None:
-            again.append({"node": same[0], "conditions": [dict(zip(("node", "condition"), same))]})
-        elif action_after(world, wake, tree.last, records.covered(condition))["kind"] == nodes.NOTHING and (times := _times_now(world, wake, records, condition, number)) is not None:
-            grows.append(_resting([*condition, *times]))
-        else:
-            waking.append((condition, alone))
-    taken: dict[str, set[str]] = {}
-    fewer: list[dict[str, Any]] = []
-    if waking:
-        there = [_woken_again(tree, condition, alone, made) for condition, alone in waking]
-        whole = next((unit for unit, _ in there[0] if len(unit.covers) == len(waking) and all(any(unit.path == one.path for one, _ in found) for found in there)), None)
-        every = [one for _, alone in waking for one in alone]
-        if whole is not None:
-            leaves = [next(leaf for unit, leaf in found if unit.path == whole.path) for found in there]
-            anew = {leaf.path: holding(leaf.condition, alone, f"again {number}") for number, (leaf, (_, alone)) in enumerate(zip(leaves, waking))}
-            anew |= {node.path: holding(node.condition, every, "wakes again") for node in (whole.node, whole.handles) if node.path not in anew}
-            again.append({"node": whole.path, "conditions": [{"node": node.path, "condition": anew[node.path]} for node in whole.node.each()
-                                                             if node.path in anew and node.condition != anew[node.path]]})
-        else:
-            out: dict[str, tuple[Unit, set[str]]] = {}
-            for unit, leaf in itertools.chain.from_iterable(there):
-                out.setdefault(unit.path, (unit, set()))[1].add(leaf.path)
-            taken, fewer = _taken_out(tree, out.values())
-            names = nodes.any_of(condition[0]["item"] for condition, _ in waking)
-            grows.append(behavior_tree.group([condition for condition, _ in waking], [judgment(names, [one["value"] for alone in every for one in situation.came(alone)], "wakes")],
-                                             tree.last.action["before"]))
-    return _all_that_grows(tree, grows, again, taken, fewer)
+    grows, again = [], []
+    if wake.ended == DONE and (calls if wake.changed else not any("failed" in one for one in wake.made)):
+        action = nodes.repeating(calls) if wake.changed else {"kind": nodes.NOTHING}
+        own = frozenset((one["path"], one["program"]) for one in calls) if wake.changed else CHANGED_NOTHING
+        each: dict[str, list[dict[str, Any]]] = {}
+        for one in left:
+            each.setdefault("" if wake.changed else repr(situation.itself(one)), []).append(one)
+        for number, ones in enumerate(each.values()):
+            condition, alone = condition_for(ones, number), [situation.alone(now, one) for one in ones]
+            if (same := there_again(tree, condition, action, own, records, made, alone, failed)) is not None:
+                again.append(same)
+            else:
+                grows.append(_leaf([*condition, *_since(world, wake, tree, records, condition, own, alone, number)], action))
+    else:
+        condition = condition_for(left, 0)
+        grows.append(_leaf([*condition, *_only_then(world, wake, records, [condition], MOMENT)]))
+    return _all_that_grows(tree, grows, again, _yields(world, wake, tree, records, made, failed, left))
 
 
-def _all_that_grows(tree: Tree, grows: list[dict[str, Any]], again: Iterable[dict[str, Any]] = (), taken: dict[str, set[str]] | None = None, fewer: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
-    """As `grown` gives it, with the place of each that `grows` in the Selector."""
-    taken = taken or {}
-    beside = [_name_of(one.path) for one in tree.selector.children]
-    there, places = [one.wakes for one in tree.selector.children if _name_of(one.path) not in taken.get(tree.selector.path, ())], []
-    for node in grows:
-        wakes = node["kind"] != nodes.LEAF
-        places.append(behavior_tree.before_the_last(there, wakes))
-        there.insert(places[-1], wakes)
-    return {"nodes": [{"node": node, "position": place} for node, place in zip(grows, places)], "again": list(again), "under": tree.selector.path, "beside": beside,
-            "taken": {path: sorted(names) for path, names in taken.items()}, "fewer": list(fewer)}
+def _all_that_grows(tree: Tree, grows: list[dict[str, Any]], again: Iterable[dict[str, Any]] = (), yields: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """As `grown` gives it, with the place of each that `grows` in the Selector: after all that do not wake the model."""
+    first = behavior_tree.before_the_last([one.wakes for one in tree.selector.children], False)
+    return {"nodes": [{"node": node, "position": first + place} for place, node in enumerate(grows)], "again": list(again), "yields": list(yields), "under": tree.selector.path,
+            "beside": [_name_of(one.path) for one in tree.selector.children]}
 
 
 def _in_place_of_what_woke(world: World, wake: Wake, tree: Tree, records: Records) -> dict[str, Any] | None:
@@ -155,34 +128,42 @@ def _in_place_of_what_woke(world: World, wake: Wake, tree: Tree, records: Record
     triggered, that does nothing. None if a node handles the situation.
 
     That condition names nothing that came, so by itself it would hold for whatever comes later too, and the model would not be woken by any of it. Only the clock keeps the situation apart from
-    all others. So the leaf holds until a time between this tick and the next recorded situation that the condition holds for, or the end of the wake if there is none; and from a time between the last
-    one before and this tick, if there is one.
+    all others (`_only_then`).
 
     CHOICE, REPLACEABLE: that nothing grows if the clock shows the same for two of these."""
     now, node = wake.tick.situation, next((node for node in tree.each() if node.path == wake.node), None)
     if node is not None and (node.rewritten is None or node.rewritten["records"] < int(_name_of(wake.record))) or handler(tree, now) is not None:
         return None
-    at, draw = _clock(now), lambda name: world.drawn(f"{wake.record} {name}")
-    condition = [judgment | {"threshold": thresholds.inherited(judgment["threshold"], nodes.kind_of(judgment), nodes.kind_of(judgment), draw(place), [
+    condition = [judgment | {"threshold": thresholds.inherited(judgment["threshold"], nodes.kind_of(judgment), nodes.kind_of(judgment), world.drawn(f"{wake.record} {place}"), [
         one["value"] for one in nodes.asked(judgment["item"], now) if nodes.holds_for(judgment, one["value"])])} for place, judgment in enumerate(wake.condition)]
-    others = [point.situation() for point in records.covered_by([wake.condition, condition])]
-    after = min([world.time(), *(_clock(one) for one in others if _clock(one) > at)])
-    if after <= at or any(_clock(one) == at and situation.came(one) for one in others):
-        return None
+    times = _only_then(world, wake, records, [wake.condition, condition])
+    return _leaf([*condition, *times]) if times else None
+
+
+def _only_then(world: World, wake: Wake, records: Records, conditions: list[list[dict[str, Any]]], least: float = 0.0) -> list[dict[str, Any]]:
+    """The judgments of the clock by which a leaf holds for the situation of a wake and for no other that one of these conditions holds for: until a time between this tick and the next of these that is recorded, or the end of the wake if there is none;
+    and from a time between the last one before and this tick, if there is one. The wake lasted for the `least` time if the clock shows less. None of them if the clock shows the same for two."""
+    now = wake.tick.situation
+    at, draw = _clock(now), lambda name: world.drawn(f"{wake.record} {name}")
+    others = [point.situation() for point in records.covered_by(conditions)]
+    after = min([max(world.time(), at + least), *(_clock(one) for one in others if _clock(one) > at)])
+    if after <= at or not least and any(_clock(one) == at and situation.came(one) for one in others):
+        return []
     until = _between(at, after)
     times = [_of_time(thresholds.NOT_ABOVE, until, after - until, draw("until"))]
     if earlier := [_clock(one) for one in others if _clock(one) < at]:
         since = _between(max(earlier), at)
         times.append(_of_time(thresholds.NOT_BELOW, since, at - since, draw("from")))
-    return _resting([*condition, *times]) if nodes.holds(times, now) else None
+    return times if nodes.holds(times, now) else []
 
 
 def _name_of(path: str) -> str:
     return path.rpartition("/")[2]
 
 
-def _resting(condition: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"kind": nodes.LEAF, "condition": condition, "action": {"kind": nodes.NOTHING}}
+def _leaf(condition: list[dict[str, Any]], action: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A leaf, which does nothing if no action is given."""
+    return {"kind": nodes.LEAF, "condition": condition, "action": action or {"kind": nodes.NOTHING}}
 
 
 def _of_time(direction: str, time: float, seconds: float, draw: float) -> dict[str, Any]:
@@ -190,117 +171,93 @@ def _of_time(direction: str, time: float, seconds: float, draw: float) -> dict[s
     return {"item": {"what": situation.CLOCK, "object": None}, "direction": direction, "threshold": thresholds.initial(situation.CLOCK, direction, draw, time, seconds)}
 
 
-def _since_the_last(points: list[Point]) -> tuple[Point | None, list[Point]]:
-    """Of some situations in their order the last in which the model changed an object, or its wake was in vain, and those after that. None and all of them if there is none."""
-    for place in range(len(points) - 1, -1, -1):
-        if any(one.acted or one.in_vain for one in points[place].by.values()):
-            return points[place], points[place + 1:]
-    return None, points
-
-
-def _times(last: Point | None, since: list[Point], ended: float, draw: Callable[[str], float]) -> list[dict[str, Any]] | None:
-    """The judgments of the clock that a leaf has which does nothing; `last` and `since` are of what it covers (`_since_the_last`). None if the clock does not keep these apart.
-
-    If there was never anything to do, it has none. Else it holds from a time between that last situation and the one after it on. And it holds
-    as long as nothing was to be done until now, when the wake has `ended`, once more: the longer that is, the later the model looks again.
-
-    CHOICE, REPLACEABLE: how long that is. If there is only one situation since, it is counted from the last one before."""
-    if last is None:
-        return []
-    if not since or not (before := _clock(last.situation())) < (first := _clock(since[0].situation())):
-        return None
-    between, lasted = _between(before, first), ended - (first if first < _clock(since[-1].situation()) else before)
-    return [_of_time(thresholds.NOT_BELOW, between, between - before, draw("from")), _of_time(thresholds.NOT_ABOVE, ended + lasted, lasted, draw("until"))]
-
-
 def _clock(now: dict[str, Any]) -> float:
     return situation.found(now, situation.CLOCK)[0]["value"]
 
 
-def action_after(world: World, wake: Wake, last: Node, points: Iterable[Point]) -> dict[str, Any]:
-    """What a node does that grows from a wake and is for something of which there were these situations.
-
-    What the model did by tools of its own, as an external agent does, counts as calls do: whether it changed something, only read, or failed.
-
-    It does nothing if the model called nothing and ended the wake itself, whatever it was that came: when the same comes of the same object again it is the same situation. The next message is another object, and
-    so another situation. Text that is no call reached no object, and makes no difference. If the wake was cut short, the model did not judge that there is nothing to do, and the node wakes it again.
-
-    CHOICE, REPLACEABLE: what follows. If the model called something and nothing changed, this one wake does not show that there is nothing to do. The node wakes the model
-    again, and if that goes on to come to nothing its thresholds rise until it is not triggered any more. When the last node is triggered for such
-    a situation then, and nothing changes once more, the records show it, and the node that grows does nothing. What was before the last
-    situation in which the model changed an object, or a wake was in vain, and that situation itself do not count: the node does not cover it (`_times`). If one takes this for nothing to do at
-    once, no wake would ever show that it was wrong; the other way round one does."""
-    let_be = wake.ended == DONE and not wake.changed and not any("failed" in one for one in wake.made)
-    rests = let_be and (not wake.made or _nothing_to_do(world, _since_the_last(list(points))[1], last.path))
-    return {"kind": nodes.NOTHING} if rests else last.action
-
-
-def _times_now(world: World, wake: Wake, records: Records, condition: list[dict[str, Any]], name: Any) -> list[dict[str, Any]] | None:
-    """The judgments of the clock with which a leaf by this condition, which has none, does nothing from now on (`_times`). None if the clock does not keep that apart from when there was something to do."""
-    times = _times(*_since_the_last(list(records.covered(condition))), world.time(), lambda which: world.drawn(f"{wake.record} {name} {which}"))
-    return times if times is not None and nodes.holds(times, wake.tick.situation) else None
+def _since(world: World, wake: Wake, tree: Tree, records: Records, condition: list[dict[str, Any]], own: Outcome, alone: list[dict[str, Any]], name: Any) -> list[dict[str, Any]]:
+    """The judgment of the clock that a leaf by this condition has besides, if it would cover situations with another outcome than its `own`: it holds from a time between the last of them and what it
+    covers after that. None if there are none, if the clock does not keep them apart, or if the values that it judges do and another node handles them: then its condition is determined anew by these
+    (`determined`)."""
+    covered = [(point.situation(), point.outcome) for point in records.covered(condition)]
+    at = _clock(wake.tick.situation)
+    others = [(now, outcome) for now, outcome in covered if outcome not in (own, None) and _clock(now) < at]
+    if not others:
+        return []
+    value = lambda now: max(one["value"] for one in nodes.asked(condition[0]["item"], now))
+    cuts = list(_cuts([(value(now), outcome) for now, outcome in covered if outcome is not None] + [(value(now), own) for now in alone]))
+    side = lambda now: sum(value(now) >= above for _, above in cuts)  # between which cuts it is
+    if all(side(now) != side(alone[0]) and handler(tree, now) is not None for now, _ in others):
+        return []
+    before = max(_clock(now) for now, _ in others)
+    since = _between(before, min([at, *(_clock(now) for now, _ in covered if _clock(now) > before)]))
+    return [_of_time(thresholds.NOT_BELOW, since, since - before, world.drawn(f"{wake.record} {name} from"))]
 
 
-def _nothing_to_do(world: World, points: Iterable[Point], last: str) -> int:
-    """How many wakes show that the model has nothing to do in some situations: it ended them itself, no call failed and nothing changed. It is none
-    if in any of them an object was changed, or a wake was cut short or had a call that failed. Those that the last node of the Selector began do not
-    count, as each situation has one at first, and neither do those of a node that is gone, or was rewritten after that: then it is not its
-    thresholds that leave the situation to another."""
-    @functools.cache
-    def since(node: str) -> float:
-        """The number of the record after which those of a node count."""
-        try:
-            return world.content(world.resolve(node)).get(nodes.REWRITTEN, {"records": -1})["records"]
-        except NoSuchObject:
-            return math.inf
-
-    every = [(node, one) for point in points for node, one in deciding(point.by).items()]
-    return 0 if any(one.changed or one.in_vain for _, one in every) else sum(
-        one.let_be for node, one in every if node != last and one.record > since(node))
-
-
-def there_again(world: World, wake: Wake, tree: Tree, grows: list[dict[str, Any]], records: Records, made: Callable[[], set[str]], alone: list[dict[str, Any]],
-                name: Any) -> tuple[str, list[dict[str, Any]]] | None:
-    """The leaf of the tree that is determined anew in place of one with the condition `grows`, by its path, with its condition then; the first in the
-    order they are walked, None if there is none. `alone` are the situations it is for, each as if nothing else had come. The clock goes on, so a node whose time is over would never
-    hold again, and there would be more of them with the time. It is one for which all of this is so:
-    - it does nothing, is for something that came, its time is over, and the walk comes to it in these situations;
-    - all else that it judges holds in these situations, or it judges the same as `grows`, and then what does not hold gets the threshold of that;
-    - by the condition it has then, a node that grew from this wake would do nothing (`action_after`), so not if an object was changed;
-    - it grew, or is a part of one that did: its path is in `made()`. What the model added stays as it is, with what that was split into, and so does what was rewritten.
-    Its other thresholds stay what triggers, time and wakes have made them. Nothing is removed, and what it does is not changed."""
-    for node, reach in reaches(tree.root):
-        if node.kind != nodes.LEAF or node.rewritten is not None or node.action["kind"] != nodes.NOTHING or all(
-                nodes.holds([judgment], wake.tick.situation) for judgment in node.condition if _is_time(judgment)):
+def _yields(world: World, wake: Wake, tree: Tree, records: Records, made: Callable[[], set[str]], failed: set[str], left: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The leaves that grew and `failed` for what is `left`, each with a condition that holds no longer from a time between the last situation it covers and this tick on. One stays as it is if it covers none before, or one after
+    this tick. What the model added or rewrote stays as well: the leaf that grows is walked after it."""
+    now, found = wake.tick.situation, []
+    at = _clock(now)
+    for node, reach in reaches(tree.root) if failed else ():
+        if node.path not in failed or node.path not in made() or node.rewritten is not None or not any(nodes.holds(node.condition, situation.alone(now, one)) for one in left):
             continue
-        others = [judgment for judgment in node.condition if not _is_time(judgment)]
-        if len(others) == len(grows) and all(map(_judge_the_same, others, grows)):
-            others = [judgment if all(nodes.holds([judgment], now) for now in alone) else given for judgment, given in zip(others, grows)]
+        covered = [_clock(point.situation()) for point in Unit(node, _above(node, reach)).covered(records)]
+        if max(covered, default=at) > at or not (before := [time for time in covered if time < at]):
+            continue
+        until = _between(max(before), at)
+        found.append({"node": node.path, "condition": [*node.condition, _of_time(thresholds.NOT_ABOVE, until, at - until, world.drawn(f"{wake.record} {node.path} until"))]})
+    return found
+
+
+def there_again(tree: Tree, grows: list[dict[str, Any]], action: dict[str, Any], own: Outcome, records: Records, made: Callable[[], set[str]], alone: list[dict[str, Any]],
+                failed: set[str]) -> dict[str, Any] | None:
+    """The leaf of the tree that is determined anew in place of one with the condition `grows` and this `action`, whose outcome is `own`, by its path as the `node`, with its `condition` then; the first in the
+    order they are walked, None if there is none. `alone` are the situations it is for, each as if nothing else had come. It is one for which all of this is so:
+    - it does the same, did not fail, and the walk comes to it in these situations;
+    - what it judges and does not hold in all of them, `grows` judges too, and it gets the threshold of that. That is none of the clock;
+    - by the condition it has then it covers nothing that is recorded with another outcome;
+    - it grew: its path is in `made()`. What the model added stays as it is, and so does what was rewritten.
+    Its other thresholds stay what triggers, time and wakes have made them."""
+    for node, reach in reaches(tree.root):
+        if node.kind != nodes.LEAF or node.rewritten is not None or node.action != action or node.path in failed:
+            continue
+        condition = [judgment if all(nodes.holds([judgment], now) for now in alone) else next((one for one in grows if _judge_the_same(judgment, one)), None) for judgment in node.condition]
+        if None in condition or not any(situation.arrives(one["what"]) for judgment in condition for one in _items(judgment["item"])):
+            continue
         above = _above(node, reach)
-        if (_is_of_what_came(others) and all(nodes.holds(others, now) and above.holds(now) for now in alone) and node.path in made()
-                and action_after(world, wake, tree.last, records.covered(others))["kind"] == nodes.NOTHING and (times := _times_now(world, wake, records, others, name)) is not None):
-            return node.path, [*others, *times]
+        if (all(above.holds(now) for now in alone) and node.path in made()
+                and all(point.outcome in (own, None) for point in Unit(node, above).having(condition).covered(records))):
+            return {"node": node.path, "condition": condition}
     return None
 
 
-def _is_of_what_came(condition: list[dict[str, Any]]) -> bool:
-    return any(judgment["item"] == nodes.CAUSE or situation.arrives(judgment["item"]["what"]) for judgment in condition)
+def _items(item: Any) -> list[dict[str, Any]]:
+    """The items that one item of a judgment names, one by one; none if it is whatever came."""
+    return [] if item == nodes.CAUSE else item.get(nodes.ANY, [item])
 
 
-def _covers_what_is_in_one(condition: list[dict[str, Any]]) -> bool:
-    """Whether a condition names whatever is in an object, as none does that grows now."""
-    return any(judgment["item"] != nodes.CAUSE and any(one.get("in") is not None for one in judgment["item"].get(nodes.ANY, [judgment["item"]])) for judgment in condition)
-
-
-def too_wide(tree: Tree, made: set[str]) -> dict[str, Any]:
-    """What is to be `taken` out of nodes, as in `grown`, in a world of an earlier version, and which have `fewer` things by that: all that grew, or is a part of what did (`made`), and covers whatever is in an
-    object. It would handle what comes there later too, which is another situation. Of a node for several things only those that are so are taken out. What somebody rewrote stays.
+def outgrown(tree: Tree, made: set[str]) -> dict[str, list[str]]:
+    """What is to be taken out of nodes in a world of an earlier version, by the path of a node the names of those it contains no longer: all that grew, or is a part of what did (`made`), and wakes the model, or covers whatever
+    is in an object. No such node grows now. What somebody rewrote stays.
 
     CHOICE, REPLACEABLE: that they are taken out. What they handled comes to the last node again."""
-    found = [(unit, wide) for unit in units(tree) if {unit.path, unit.handles.path} <= made and unit.node.rewritten is None and unit.handles.rewritten is None
-             and (wide := {leaf.path for leaf in unit.covers if leaf.path in made and leaf.rewritten is None and _covers_what_is_in_one(leaf.condition)})]
-    taken, fewer = _taken_out(tree, found)
-    return {"taken": {path: sorted(names) for path, names in taken.items()}, "fewer": fewer}
+    without: dict[str, list[str]] = {}
+
+    def goes(node: Node) -> bool:
+        if node.path in made and node.kind != nodes.SELECTOR:
+            inside = list(node.each())
+            return all(one.path in made and one.rewritten is None for one in inside) and (node.wakes or any(
+                item.get("in") is not None for one in inside for judgment in one.condition for item in _items(judgment["item"])))
+        gone = [child.path for child in node.children if goes(child)]
+        if node.path in made and gone and len(gone) == len(node.children):  # one that was split, of which nothing is left
+            return True
+        if gone:
+            without[node.path] = sorted(map(_name_of, gone))
+        return False
+
+    goes(tree.root)
+    return without
 
 
 def about_none(condition: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -323,21 +280,6 @@ def _above(node: Node, reach: Reach) -> Reach:
     return replace(reach, condition=reach.condition[:len(reach.condition) - len(node.condition)])
 
 
-def _is_time(judgment: dict[str, Any]) -> bool:
-    return nodes.kind_of(judgment)[0] == situation.CLOCK
-
-
-def _woken_again(tree: Tree, grows: list[dict[str, Any]], alone: list[dict[str, Any]], made: Callable[[], set[str]]) -> list[tuple[Unit, Node]]:
-    """The nodes that woke the model for what the condition `grows` names, and are not triggered by it any more in the situations `alone`, each with the leaf of it that says so.
-    One judges the same, whichever way its thresholds are, what else it judges holds, and the walk comes to it. It grew, or is a part of one that did, and nobody rewrote it."""
-    [named] = [judgment["item"] for judgment in grows]
-    return [(unit, leaf) for unit in units(tree) if unit.handles.wakes for leaf in unit.covers
-            if _name_the_same(leaf.condition[0]["item"], named)
-            and all(nodes.holds([judgment], now) for judgment in [*leaf.condition, *(unit.node.condition if leaf is not unit.node else ())]
-                    if not _name_the_same(judgment["item"], named) for now in alone)
-            and all(unit.above.holds(now) for now in alone) and all(node.rewritten is None for node in (unit.node, unit.handles, leaf)) and {unit.path, leaf.path} <= made()]
-
-
 def _name_the_same(one: Any, other: Any) -> bool:
     """Whether two items of judgments name the same. If one has no id, as in a node that grew in an earlier version, the path says which object it is."""
     if nodes.CAUSE in (one, other):
@@ -351,31 +293,6 @@ def _judge_the_same(one: dict[str, Any], other: dict[str, Any]) -> bool:
     return one["direction"] == other["direction"] and _name_the_same(one["item"], other["item"])
 
 
-def _taken_out(tree: Tree, taken: Iterable[tuple[Unit, set[str]]]) -> tuple[dict[str, set[str]], list[dict[str, Any]]]:
-    """Some of the leaves by which each unit says what it is for are taken out of it. Gives by the path of a node the names of what it contains no longer, and the nodes that
-    have another condition by that. A unit that is for nothing then is taken out itself, and so is a Selector that contains nothing any more."""
-    without: dict[str, set[str]] = {}
-    inside = {node.path: node for node in tree.each()}
-    fewer = []
-
-    def take(path: str) -> None:
-        above = path.rpartition("/")[0]
-        without.setdefault(above, set()).add(_name_of(path))
-        if above != tree.selector.path and len(without[above]) == len(inside[above].children):
-            take(above)
-
-    for unit, leaves in taken:
-        if len(leaves) == len(unit.covers):
-            take(unit.path)
-            continue
-        for path in leaves:
-            take(path)
-        [judgment] = unit.handles.condition
-        names = nodes.any_of(leaf.condition[0]["item"] for leaf in unit.covers if leaf.path not in leaves)
-        fewer.append({"node": unit.handles.path, "condition": [judgment | {"item": names}]})
-    return without, fewer
-
-
 def _name(judgment: dict[str, Any]) -> str:
     """What is the same of a judgment whatever its threshold is."""
     return repr((nodes.kind_of(judgment), judgment["item"] != nodes.CAUSE and sorted(judgment["item"].items(), key=str)))
@@ -386,75 +303,39 @@ def _name(judgment: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class Unit:
-    """What a condition is determined of: a leaf, or a Sequence that grew to wake the model (`behavior_tree.group`)."""
+    """What a condition is determined of: a leaf, with what has to be so for the walk to come to it."""
 
     node: Node
-    covers: tuple[Node, ...]  # the leaves of which one has to hold: itself, or those that write what came
-    handles: Node  # the leaf whose results are the outcomes
-    above: Reach  # what has to be so for the walk to come to the node
+    above: Reach
 
     @property
     def path(self) -> str:
         return self.node.path
 
     @property
-    def paths(self) -> set[str]:
-        return {self.path, self.handles.path, *(leaf.path for leaf in self.covers)}
-
-    @property
-    def conditions(self) -> list[list[dict[str, Any]]]:
-        """One of these has to hold."""
-        return [[*leaf.condition, *([] if leaf is self.node else self.node.condition), *self.above.condition] for leaf in self.covers]
+    def condition(self) -> list[dict[str, Any]]:
+        return [*self.node.condition, *self.above.condition]
 
     def holds(self, now: dict[str, Any]) -> bool:
-        return any(nodes.holds(condition, now) for condition in self.conditions) and self.above.is_come_to(now)
+        return nodes.holds(self.condition, now) and self.above.is_come_to(now)
 
     def covered(self, records: Records, but: Outcome | None = None) -> Iterator[Point]:
         """The recorded situations it holds for (`Records.covered`)."""
-        found = records.covered_by(self.conditions, but)
+        found = records.covered(self.condition, but)
         return (point for point in found if self.above.is_come_to(point.situation())) if self.above.before else found
 
-    @property
-    def nodes(self) -> list[Node]:
-        """Those with a condition that says what it covers."""
-        return [self.node, *(leaf for leaf in self.covers if leaf is not self.node)]
-
-    def having(self, path: str, condition: list[dict[str, Any]]) -> Unit:
-        """With another condition of one of these nodes."""
-        if self.handles is self.node:
-            node = replace(self.node, condition=condition)
-            return replace(self, node=node, covers=(node,), handles=node)
-        node = replace(self.node, condition=condition) if path == self.path else self.node
-        return replace(self, node=node, covers=tuple(replace(leaf, condition=condition) if leaf.path == path else leaf for leaf in self.covers))
+    def having(self, condition: list[dict[str, Any]]) -> Unit:
+        """With another condition of the node."""
+        return replace(self, node=replace(self.node, condition=condition))
 
 
 def units(tree: Tree) -> Iterator[Unit]:
-    """All of the tree but the last node, in the order they are walked. A leaf that only writes to the context, in a Sequence or a Parallel and so for what another
+    """All leaves of the tree but the last node, in the order they are walked. One that only writes to the context, in a Sequence or a Parallel and so for what another
     does, decides nothing and is none."""
     among = {child.path: node.kind for node in tree.each() for child in node.children}
-    in_groups = {inside.path for node in tree.each() if _is_group(node) for inside in node.each() if inside is not node}
     for node, reach in reaches(tree.root):
-        above = _above(node, reach)
-        if node.path in in_groups:
-            continue
-        if _is_group(node):
-            yield Unit(node, node.children[0].children, node.children[1], above)
-        elif node.kind == nodes.LEAF and node is not tree.last and (among.get(node.path) == nodes.SELECTOR or not node.only_writes):
-            yield Unit(node, (node,), node, above)
-
-
-def _is_group(node: Node) -> bool:
-    """Whether it is as such a Sequence grows. One that was rewritten and is so no longer is looked at as any other."""
-    if node.kind != nodes.SEQUENCE or len(node.children) != 2:
-        return False
-    first, second = node.children
-    return (first.kind == nodes.PARALLEL and first.succeeds == nodes.ONE and not first.condition and all(one.only_writes for one in first.children)
-            and second.kind == nodes.LEAF and second.wakes and len(second.condition) == 1 and nodes.kind_of(second.condition[0])[1] == thresholds.NOT_BELOW
-            and _items(second.condition[0]["item"]) == [one.condition[0]["item"] for one in first.children])
-
-
-def _items(item: Any) -> list[Any] | None:
-    return item[nodes.ANY] if item != nodes.CAUSE and nodes.ANY in item else None
+        if node.kind == nodes.LEAF and node is not tree.last and (among.get(node.path) == nodes.SELECTOR or not node.only_writes):
+            yield Unit(node, _above(node, reach))
 
 
 @dataclass(frozen=True)
@@ -478,12 +359,12 @@ Covered = list[tuple[Point, Outcome]]
 def determined(world: World, tree: Tree, unit: Unit, records: Records, own: Outcome | None) -> Anew | Parts | None:
     """What comes of a unit as its condition is determined anew; None if it stays. `own` is the outcome that the action
     of the node always has, None if it wakes the model, which can do one thing or another."""
-    handles = unit.handles.path
+    path = unit.path
 
     def result(point: Point) -> Outcome | None:
-        return own if own is not None and handles in point.by else point.outcome_for(handles)
+        return own if own is not None and path in point.by else point.outcome_for(path)
 
-    is_old = _is_old(unit.handles.rewritten)
+    is_old = _is_old(unit.node.rewritten)
     # That all have the one outcome that the node has itself is found without looking at them.
     if own is not None and all(result(point) in (own, None) or is_old(point) for point in unit.covered(records, but=own)):
         return None
@@ -493,25 +374,22 @@ def determined(world: World, tree: Tree, unit: Unit, records: Records, own: Outc
         return None
 
     def is_own(point: Point, outcome: Outcome) -> bool:
-        return outcome == own if own is not None else outcome != CHANGED_NOTHING or handles in point.by
+        return outcome == own if own is not None else outcome != CHANGED_NOTHING or path in point.by
 
     def drops_none(changed: Unit) -> bool:
         """Whether each situation is covered by the unit as it is then, or another node than the last of the Selector handles it, and so each thing that came in it and that
         the unit covers now."""
-        then = tree
-        for before, after in zip(unit.nodes, changed.nodes):
-            if after is not before:
-                then = replace(then, root=_with_condition(then.root, after.path, after.condition))
+        then = replace(tree, root=_with_condition(tree.root, path, changed.node.condition))
         for now in map(Point.situation, every):  # also if its outcome is not known
             alone = [one for one in (situation.alone(now, came) for came in situation.came(now)) if unit.holds(one)]
             if not all(changed.holds(one) or handler(then, one) is not None for one in alone or [now]):
                 return False
         return True
 
-    found = (_moved(unit, covered, is_own, drops_none) or _bounded(world, unit, every, covered, is_own, drops_none) or _by_what_came(world, unit, every, covered, tree.last)
-             or _apart(world, unit, every, covered, is_own, drops_none, tree.last))
-    if isinstance(found, Parts) and unit.handles.rewritten is not None:  # what is no reason for the whole is none for a part
-        return Parts([_as_rewritten(part, unit.handles.rewritten) for part in found.nodes])
+    found = (_moved(unit, covered, is_own, drops_none) or _bounded(world, unit, every, covered, is_own, drops_none)
+             or _apart(world, unit, every, covered, is_own, drops_none))
+    if isinstance(found, Parts) and unit.node.rewritten is not None:  # what is no reason for the whole is none for a part
+        return Parts([part | {nodes.REWRITTEN: unit.node.rewritten} for part in found.nodes])
     return found
 
 
@@ -523,56 +401,50 @@ def _is_old(rewritten: dict[str, Any] | None) -> Callable[[Point], bool]:
     return lambda point: point.last_record <= rewritten["records"] and covered.holds(point.situation())
 
 
-def _as_rewritten(node: dict[str, Any], rewritten: dict[str, Any]) -> dict[str, Any]:
-    if node["kind"] == nodes.LEAF:
-        return node | {nodes.REWRITTEN: rewritten}
-    return node | {"children": [_as_rewritten(child, rewritten) for child in node["children"]]}
-
-
 def _moved(unit: Unit, covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool]) -> Anew | None:
     """The unit with one threshold moved. Of several ways it is the one that leaves the fewest different outcomes, and of these the one
     that leaves out the fewest situations."""
-    return _best(unit, covered, is_own, drops_none, lambda _node, judgment, number: _with_number(judgment, number), (
-        (node, judgment, lambda new, node=node, place=place: [*node.condition[:place], new, *node.condition[place + 1:]])
-        for node in unit.nodes for place, judgment in enumerate(node.condition)))
+    own = unit.node.condition
+    return _best(unit, covered, is_own, drops_none, _with_number, (
+        (judgment, lambda new, place=place: [*own[:place], new, *own[place + 1:]]) for place, judgment in enumerate(own)))
 
 
 def _bounded(world: World, unit: Unit, every: list[Point], covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool]) -> Anew | None:
-    """The unit with one more judgment of an item that one of its nodes judges in one direction, in the other. Which way is chosen as for `_moved`."""
-    def beginning(node: Node, judgment: dict[str, Any], number: float) -> dict[str, Any]:
-        return _beginning(world, node.path, judgment, number, every, [one["value"] for point in every for one in nodes.asked(judgment["item"], point.situation())])
+    """The unit with one more judgment of an item that it judges in one direction, in the other. Which way is chosen as for `_moved`."""
+    def beginning(judgment: dict[str, Any], number: float) -> dict[str, Any]:
+        return _beginning(world, unit.path, judgment, number, every, [one["value"] for point in every for one in nodes.asked(judgment["item"], point.situation())])
 
     other = {thresholds.NOT_BELOW: thresholds.NOT_ABOVE, thresholds.NOT_ABOVE: thresholds.NOT_BELOW}
+    own = unit.node.condition
     return _best(unit, covered, is_own, drops_none, beginning, (
-        (node, {"item": one["item"], "direction": other[one["direction"]]}, lambda new, node=node: [*node.condition, new])
-        for node in unit.nodes for one in node.condition
-        if not any(also["item"] == one["item"] and also["direction"] == other[one["direction"]] for also in node.condition)))
+        ({"item": one["item"], "direction": other[one["direction"]]}, lambda new: [*own, new])
+        for one in own if not any(also["item"] == one["item"] and also["direction"] == other[one["direction"]] for also in own)))
 
 
 def _best(unit: Unit, covered: Covered, is_own: Callable[[Point, Outcome], bool], drops_none: Callable[[Unit], bool],
-          at: Callable[[Node, dict[str, Any], float], dict[str, Any]], ways: Iterable[tuple[Node, dict[str, Any], Callable[[dict[str, Any]], list[dict[str, Any]]]]]) -> Anew | None:
-    """`ways` are the judgments that can get another threshold, each with its node and what gives the condition of that with the new one. They
-    are compared with the threshold in the middle, and `at` gives the judgment of a node that is chosen, for the number there. It judges all that is recorded alike."""
+          at: Callable[[dict[str, Any], float], dict[str, Any]], ways: Iterable[tuple[dict[str, Any], Callable[[dict[str, Any]], list[dict[str, Any]]]]]) -> Anew | None:
+    """`ways` are the judgments that can get another threshold, each with what gives the condition with the new one. They
+    are compared with the threshold in the middle, and `at` gives the judgment that is chosen, for the number there. It judges all that is recorded alike."""
     best, least = None, None
     situations = [(point.situation(), outcome) for point, outcome in covered]
-    for node, judgment, condition_with in ways:
+    for judgment, condition_with in ways:
         if nodes.kind_of(judgment)[0] == situation.CLOCK:
             continue
         found = [([one["value"] for one in nodes.asked(judgment["item"], now)], outcome) for now, outcome in situations]
         most = max if judgment["direction"] == thresholds.NOT_BELOW else min
         for below, above in _cuts((most(values), outcome) for values, outcome in found if values):
             number = _between(below, above)
-            changed = unit.having(node.path, condition_with(_with_number(judgment, number)))
+            changed = unit.having(condition_with(_with_number(judgment, number)))
             kept = [one for one, (now, _) in zip(covered, situations) if changed.holds(now)]
             size = len({outcome for _, outcome in kept}), len(covered) - len(kept)
             if len(kept) == len(covered) or least is not None and size >= least or not any(is_own(*one) for one in kept):
                 continue
             if drops_none(changed):
-                best, least = (node, judgment, number, condition_with), size
+                best, least = (judgment, number, condition_with), size
     if best is None:
         return None
-    node, judgment, number, condition_with = best
-    return Anew(node.path, condition_with(at(node, judgment, number)))
+    judgment, number, condition_with = best
+    return Anew(unit.path, condition_with(at(judgment, number)))
 
 
 def _with_number(judgment: dict[str, Any], number: float) -> dict[str, Any]:
@@ -588,32 +460,8 @@ def _beginning(world: World, path: str, judgment: dict[str, Any], number: float,
     return judgment | {"threshold": thresholds.initial(*nodes.kind_of(judgment), draw, below=below, above=above)}
 
 
-def _by_what_came(world: World, unit: Unit, every: list[Point], covered: Covered, last: Node) -> Parts | None:
-    """The Sequence as two that have some of the things each that can come, so that no outcome is of both. That is seen from the situations in which some came without the others.
-    What always came together is not kept apart, as it is not known which of it an outcome is of."""
-    if len(unit.covers) < 2:
-        return None
-    came = {id(point): frozenset(place for place, condition in enumerate(unit.conditions) if nodes.holds(condition, point.situation())) for point in every}
-    together: dict[frozenset[int], set[int]] = {}
-    for place in range(len(unit.covers)):
-        together.setdefault(frozenset(point for point, places in came.items() if place in places), set()).add(place)
-    seen: list[tuple[set[int], set[Outcome]]] = []  # what comes together, or has an outcome in common, with the outcomes it had by itself
-    for places in together.values():
-        if outcomes := {outcome for point, outcome in covered if came[id(point)] == places}:
-            same = [one for one in seen if one[1] & outcomes]
-            seen = [one for one in seen if not one[1] & outcomes] + [(places.union(*(one[0] for one in same)), outcomes.union(*(one[1] for one in same)))]
-    if len(seen) < 2:
-        return None
-    apart, _ = min(seen, key=lambda one: min(one[0]))
-    parts = []
-    for name, places in (("first", apart), ("second", set(range(len(unit.covers))) - apart)):
-        points = [point for point in every if came[id(point)] & places]
-        parts += _part(world, unit, sorted(places), points, [one for one in covered if came[id(one[0])] & places], last, name)
-    return Parts(_waking_first(parts))
-
-
 def _apart(world: World, unit: Unit, every: list[Point], covered: Covered, is_own: Callable[[Point, Outcome], bool],
-           drops_none: Callable[[Unit], bool], last: Node) -> Anew | Parts | None:
+           drops_none: Callable[[Unit], bool]) -> Anew | Parts | None:
     """The unit with one more judgment, or two parts with one each, one for either direction. It is of a value that all these situations
     have, and each side has an outcome that was there often enough. Of several it is the one whose values are the farthest apart for the range they are in. `every` has
     also the situations of which the outcome is not known."""
@@ -643,39 +491,18 @@ def _apart(world: World, unit: Unit, every: list[Point], covered: Covered, is_ow
         points = [point for point in every if nodes.holds_for(more, having[id(point)][name])]
         side = [(point, outcome) for point, outcome in covered if nodes.holds_for(more, having[id(point)][name])]
         with_it = [*unit.node.condition, more]
-        if any(is_own(*one) for one in side) and drops_none(unit.having(unit.path, with_it)):
+        if any(is_own(*one) for one in side) and drops_none(unit.having(with_it)):
             return Anew(unit.path, with_it)
-        parts += _part(world, unit, range(len(unit.covers)), points, side, last, direction, more)
-    return Parts(_waking_first(parts)) if unit.handles.wakes else None
+        parts.append(_part(world, unit, points, side, direction, more))
+    return Parts(sorted(parts, key=nodes.wakes)) if unit.node.wakes else None
 
 
-def _part(world: World, unit: Unit, places: Iterable[int], points: list[Point], covered: Covered, last: Node, name: str,
-          *more: dict[str, Any]) -> list[dict[str, Any]]:
-    """The nodes for a part of a unit: for some of the things that can come, by their `places`, for these situations and with `more` judgments. It does what the unit does;
-    or if there was nothing to do in any of the situations since the last in which there was (`_since_the_last`), it is a leaf for each thing that does nothing. A part covers no more than the unit. The thresholds are inherited."""
-    def inherited(node: Node) -> list[dict[str, Any]]:
-        return [_inherited(world, judgment, points, f"{node.path} {name} {place}") for place, judgment in enumerate(node.condition)]
-
-    before, since = _since_the_last(points)
-    after = set(map(id, since))
-    rests = all(outcome == CHANGED_NOTHING for point, outcome in covered if id(point) in after) and _nothing_to_do(world, since, last.path) > 1
-    is_leaf = unit.handles is unit.node
-    whole = [] if is_leaf else inherited(unit.node)
-    covers = [(unit.covers[place], inherited(unit.covers[place])) for place in places]
-    conditions = [([*condition, *whole, *more], leaf) for leaf, condition in covers]
-    if rests:
-        times = [_times(before, since, world.time(), lambda which, leaf=leaf: world.drawn(f"{leaf.path} {name} {which}")) for _, leaf in conditions]
-        if None not in times:
-            return [_resting([*condition, *of_clock]) for (condition, _), of_clock in zip(conditions, times)]
-    if is_leaf:
-        return [{"kind": nodes.LEAF, "condition": [*condition, *more], "action": unit.node.action} for _, condition in covers]
-    names = nodes.any_of(condition[0]["item"] for _, condition in covers)
-    waking = [_inherited(world, judgment | {"item": names}, points, f"{unit.handles.path} {name}") for judgment in unit.handles.condition[:1]]
-    return [behavior_tree.group([condition for _, condition in covers], waking, last.action["before"], [*whole, *more])]
-
-
-def _waking_first(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return sorted(parts, key=lambda part: part["kind"] == nodes.LEAF and not nodes.wakes(part))
+def _part(world: World, unit: Unit, points: list[Point], covered: Covered, name: str, more: dict[str, Any]) -> dict[str, Any]:
+    """The leaf for a part of a unit that wakes the model, for these situations and with one judgment `more`. It does nothing if nothing changed in any of them and no wake was in vain, and else what the unit
+    does, as whoever added that said. A part covers no more than the unit. The thresholds are inherited."""
+    condition = [*(_inherited(world, judgment, points, f"{unit.path} {name} {place}") for place, judgment in enumerate(unit.node.condition)), more]
+    rests = all(outcome == CHANGED_NOTHING for _, outcome in covered) and not any(one.in_vain for point in points for one in point.by.values())
+    return _leaf(condition, None if rests else unit.node.action)
 
 
 def _cuts(found: Iterable[tuple[float, Hashable]]) -> Iterator[tuple[float, float]]:

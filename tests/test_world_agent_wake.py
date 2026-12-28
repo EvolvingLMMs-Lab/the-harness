@@ -425,7 +425,7 @@ class TogetherTests(WakeCase):
         self.settled()
         [record] = [one for one in self.w.executions(tick.number) if one.program == "wake"]
         self.assertEqual((record.result["ended"], record.result["reason"], len(self.stand_in.asked)), ("failed", "OSError: no network", 1))
-        self.assertEqual(self.content(f"{FIRST}/3/2")["action"]["kind"], "wake")  # what the model would have done is not known, so it is woken again
+        self.assertEqual(self.content(f"{FIRST}/3")["action"]["kind"], "nothing")  # and only this time (test_world_agent_growth)
         self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
 
 

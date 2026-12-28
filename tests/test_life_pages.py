@@ -64,9 +64,8 @@ class PagesTests(AgentCase):
         after = self.ask("behavior_tree")
         self.assertGreater(len(after["nodes"]), len(before["nodes"]))
         grown = next(row for row in after["nodes"] if row["node"] not in {one["node"] for one in before["nodes"]})
-        inside = [row for row in after["nodes"] if row["node"].startswith(f"{grown['node']}/")]
-        self.assertEqual([(row["kind"], (row.get("action") or {}).get("kind"), [one["item"]["what"] for one in row["condition"]]) for row in [grown, *inside]], [
-            ("Sequence", None, []), ("Parallel", None, []), ("leaf", "call", ["external event chat/message"]), ("leaf", "wake", ["external event chat/message"])])
+        self.assertEqual((grown["kind"], grown["action"], [one["item"]["what"] for one in grown["condition"]]), (
+            "leaf", {"kind": "call"} | asked("/Agent/memory", "create", text="they said hello"), ["external event chat/message"]))
         self.assertNotEqual(*(shown["nodes"][-1]["condition"][0]["threshold"] for shown in (before, after)))
 
     def test_the_blackboard(self):

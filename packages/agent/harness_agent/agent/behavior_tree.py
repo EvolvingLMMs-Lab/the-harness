@@ -6,9 +6,6 @@ Then the behavior tree itself is the root, a Parallel of this node and the Selec
 the behavior tree itself. So the Selector that a tree begins with has the same path in every world, also in one that began before there was this node, and its nodes stay the
 same objects, which the records name.
 
-A node that wakes the model and grew is a Sequence of two (`group`): a Parallel with a node for each thing that came, which writes what is of that, and then a
-node that writes the rest and wakes the model.
-
 The tree has programs to `add`, `change` and `remove` a node, for the model and for the actions of nodes, and one to `read` the nodes. By `permit` the Agent lets
 another object call the first three. Whoever calls them, the tree is rewritten: all of a node can change, the number of a threshold too, in one call that takes effect as a whole or not at
 all. Any node can be changed or removed. What has to be so is only how the tree is then (`_rewritten`): there is a node that handles what no other does, and no Selector,
@@ -17,7 +14,7 @@ CHOICE, REPLACEABLE: a node that comes to be in another Selector, Sequence or Pa
 another place among the same, or becomes what contains it as it was, stays the same.
 
 By `plant` the Agent gives a tree its first nodes, and by `grow` nodes are
-added at the end of a wake, or where one was split (`growth`). That is not to rewrite it. What a node contained that was split, or what was taken out of a node as it came into one that grew, stays in it, as the records name it,
+added at the end of a wake, or where one was split (`growth`). That is not to rewrite it. What a node contained that was split, or what was taken out of a node in a world of an earlier version, stays in it, as the records name it,
 but is not among its `children` and is not walked any more. A node has programs that change its own thresholds, one by which its condition is determined anew and one by which it splits, all steps of the
 Agent. How the tree is walked is in `tick`."""
 
@@ -90,17 +87,6 @@ def _call(program: str, **arguments: Any) -> dict[str, Any]:
     return {"path": nodes.AGENT, "program": program, "arguments": arguments}
 
 
-def group(writers: list[list[dict[str, Any]]], waking: list[dict[str, Any]], last: list[dict[str, Any]], condition: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """A node that wakes the model for some things that can come. `writers` are the conditions of the nodes that write what is of each, the first judgment of one
-    names it; `waking` is that of the node that then wakes the model, and that writes of what the `last` node of the tree writes the rest."""
-    writes = [{"kind": nodes.LEAF, "condition": one, "action": {"kind": nodes.CALL} | _call("write_came", **one[0]["item"])} for one in writers]
-    before = [call | ({"arguments": {"came": False}} if call["program"] == "write_programs" else {}) for call in last if call["program"] not in OF_WHAT_CAME]
-    return {"kind": nodes.SEQUENCE, "condition": condition or [], "children": [
-        {"kind": nodes.PARALLEL, "condition": [], nodes.SUCCEEDS: nodes.ONE, "children": writes},
-        {"kind": nodes.LEAF, "condition": waking, "action": {"kind": nodes.WAKE_MODEL, "before": before}}]}
-
-
-OF_WHAT_CAME = ("write_container", "write_cause")  # what `write_came` does for one thing, besides the programs of that
 STEPS = ("write_programs", "write_container", "write_records", "write_wakes")  # what the first node calls just before `write_cause`
 
 
@@ -125,7 +111,7 @@ def condition_as_now(condition: list[dict[str, Any]]) -> list[dict[str, Any]] | 
 
 
 def before_as_now(before: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """What a node that the tree began with or that grew calls before it wakes the model, as it is now: with every step, and without the record that now a node of its
+    """What the first node calls before it wakes the model, as it is now: with every step, and without the record that now a node of its
     own writes. None if it is so already."""
     now = [call for call in with_every_step(before) or before if call["program"] != "write_record"]
     return None if now == before else now
@@ -405,7 +391,7 @@ def _insert_in(me: Any, under: str, node: dict[str, Any], position: int) -> str:
 
 def _grow(me: Any, arguments: dict[str, Any]) -> list[str] | None:
     """Add `nodes`, each {"node", "position"}, `under` the Selector that they grow in, or the node that was split into them, after what is `taken` out of others:
-    by the path of a node the names of those that are not among its children any more, as what they are for is in a node that grows. Gives their paths; or None, and adds none, if the
+    by the path of a node the names of those that are not among its children any more. Gives their paths; or None, and adds none, if the
     tree was rewritten since it was read, when that had been done as many times as `rewrites` says."""
     only_in(me, me.id(mine(me, "..")), nodes.CONCLUDE, nodes.DETERMINE, nodes.SPLIT)
     if arguments.get(REWRITES) not in (None, me.content().get(REWRITES, 0)):
