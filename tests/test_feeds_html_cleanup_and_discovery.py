@@ -920,6 +920,49 @@ class FeedsHtmlCleanupAndDiscoveryTests(TestCase):
         self.assertEqual(json_feed({"url": "https://other.example/abc"}), "https://other.example/abc")
         self.assertEqual(json_feed({}), feed_url)
 
+    def test_18_the_text_of_an_atom_xhtml_construct_is_read(self):
+        from harness_agent.places.feeds import parse_feed_payload_with_type
+
+        def entry(inner: str, title: str = "<title>New article</title>") -> dict:
+            raw = (
+                "<feed xmlns='http://www.w3.org/2005/Atom'><title>Updates</title>"
+                f"<entry><id>urn:news:1</id>{title}{inner}</entry></feed>"
+            ).encode("utf-8")
+            _, items, source_type = parse_feed_payload_with_type(raw, "http://127.0.0.1:8000/feed.atom")
+            self.assertEqual(source_type, "atom")
+            return items[0]
+
+        def xhtml(tag: str, inner: str) -> str:
+            return f"<{tag} type='xhtml'><div xmlns='http://www.w3.org/1999/xhtml'>{inner}</div></{tag}>"
+
+        self.assertEqual(entry(xhtml("summary", "<p>New seats available</p>"))["summary"], "New seats available")
+        self.assertEqual(entry(xhtml("content", "<p>New seats available</p>"))["summary"], "New seats available")
+        # Text before, inside and after the elements, in its order, with a space between blocks and none inside a word.
+        self.assertEqual(
+            entry(xhtml("summary", "Now: <p>New <b>seat</b>s</p><p>available</p> today"))["summary"],
+            "Now: New seats available today",
+        )
+        # What is no text of the page is left out as in HTML, and a character that was escaped is that character.
+        self.assertEqual(
+            entry(xhtml("summary", "<style>p{color:red}</style><p>1 &lt; 2 &amp; <br/>3 &gt; 2</p><script>alert(1)</script>"))["summary"],
+            "1 < 2 & 3 > 2",
+        )
+        self.assertEqual(entry(xhtml("summary", "<p>&lt;b&gt;not bold&lt;/b&gt;</p>"))["summary"], "<b>not bold</b>")
+        # A prefix for the XHTML namespace is the same thing.
+        self.assertEqual(
+            entry("<summary type='xhtml' xmlns:x='http://www.w3.org/1999/xhtml'><x:div><x:p>New seats</x:p><x:p>available</x:p></x:div></summary>")["summary"],
+            "New seats available",
+        )
+        # An empty summary still leaves the content to be read.
+        self.assertEqual(entry(xhtml("summary", "") + xhtml("content", "<p>Body</p>"))["summary"], "Body")
+        # The title of an entry and of the feed are text constructs too.
+        self.assertEqual(entry("", xhtml("title", "New <em>seats</em>"))["title"], "New seats")
+        raw = f"<feed xmlns='http://www.w3.org/2005/Atom'>{xhtml('title', 'Garden <em>news</em>')}</feed>".encode("utf-8")
+        self.assertEqual(parse_feed_payload_with_type(raw, "http://127.0.0.1:8000/feed.atom")[0], "Garden news")
+        # `text` and `html` constructs are read as before.
+        self.assertEqual(entry("<summary>New seats &amp; tables</summary>")["summary"], "New seats & tables")
+        self.assertEqual(entry("<summary type='html'>&lt;p&gt;New &lt;b&gt;seats&lt;/b&gt;&lt;/p&gt;</summary>")["summary"], "New seats")
+
 
 if __name__ == "__main__":
     import unittest

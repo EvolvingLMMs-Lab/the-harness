@@ -558,6 +558,20 @@ def _xml_base(element: ET.Element, base: str) -> str:
     return _join_url(base, own) if own else base
 
 
+def _inner_markup(element: ET.Element) -> str:
+    parts = [html.escape(element.text or "", quote=False)]
+    for sub in element:
+        tag = _local_tag(sub.tag)
+        parts.append(f"<{tag}>{_inner_markup(sub)}</{tag}>{html.escape(sub.tail or '', quote=False)}")
+    return "".join(parts)
+
+
+def _atom_text(element: ET.Element) -> str:
+    """What an Atom text construct says, for `_strip_html`. With `type="xhtml"` (RFC 4287, 3.1.1.3) the text is in the
+    elements inside it and not in the element itself, so those are written out again as markup."""
+    return _inner_markup(element) if len(element) else element.text or ""
+
+
 def parse_feed_payload_with_type(
     raw_bytes: bytes,
     url: str,
@@ -653,7 +667,7 @@ def parse_feed_payload_with_type(
                 for child in root:
                     ctag = _local_tag(child.tag)
                     if ctag == "title" and not feed_title:
-                        feed_title = _strip_html(child.text or "", 120)
+                        feed_title = _strip_html(_atom_text(child), 120)
                     elif ctag == "entry":
                         et, el, es, ep, eid = "", url, "", "", ""
                         has_alternate = False
@@ -661,7 +675,7 @@ def parse_feed_payload_with_type(
                         for sub in child:
                             stag = _local_tag(sub.tag)
                             if stag == "title" and not et:
-                                et = _strip_html(sub.text or "", 200)
+                                et = _strip_html(_atom_text(sub), 200)
                             elif stag == "link":
                                 href = sub.attrib.get("href") or (sub.text or "").strip()
                                 # The entry's page is its `alternate` link, which a link without `rel` is too
@@ -672,7 +686,7 @@ def parse_feed_payload_with_type(
                                     link_base = _xml_base(sub, entry_base)
                                     has_alternate = rel == "alternate"
                             elif stag in ("summary", "content") and not es:
-                                es = _strip_html(sub.text or "", 400)
+                                es = _strip_html(_atom_text(sub), 400)
                             elif stag in ("updated", "published") and not ep:
                                 ep = (sub.text or "").strip()
                             elif stag == "id" and not eid:
