@@ -260,7 +260,7 @@ class NothingCalledTests(OwnCase):
                 self.assertEqual(self.happened("b" if object else "a", object), [LAST])
                 [grown], wake = set(self.children()) - there, self.ended[-1]
                 self.assertEqual((self.items(grown), self.action(grown), self.grew(wake), wake.due),
-                                 ([{"what": f"external event probe/{'b' if object else 'a'}", "object": object}], "nothing", grown, True))
+                                 ([{"what": f"external event probe/{'b' if object else 'a'}"} | ({"object": object} if object else {"no_object": True})], "nothing", grown, True))
                 asked = len(self.stand_in.asked)
                 for _ in range(self.COMES):
                     self.world_clock.now += 3600
@@ -302,24 +302,54 @@ class NothingCalledTests(OwnCase):
                 self.doCleanups()
                 self.setUp()
 
-    def test_in_a_world_of_an_earlier_version_a_node_that_does_nothing_for_all_of_a_conversation_is_taken_out(self):
-        """One that the model added so stays."""
-        wide = lambda participant: [{"item": {"what": "external event chat/message", "in": f"/App/chat/test:{participant}"}, "direction": "not below", "threshold": 0}]
-        with mock.patch.object(growth, "named", lambda _created, path: {"in": situation.container(path)}):  # it grows for whatever is there
-            with mock.patch.object(growth, "_resting", lambda _condition: {"kind": "leaf", "condition": wide("ada"), "action": NOTHING}):
-                self.said("hi")
-        self.said("hi", BOB)
-        own = self.add({"kind": "leaf", "condition": wide("bob"), "action": NOTHING})
-        [grown, _] = sorted(self.rest_for_what_is_in_one(), key=lambda path: path == own)
-        asked = len(self.stand_in.asked)
-        self.assertEqual((self.said("and you?"), self.said("and you?", BOB), len(self.stand_in.asked)), ([grown], [own], asked))
-        with self.w._changing():
-            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: 6})
-        self.open()
-        self.w.begin()
-        self.assertEqual((self.said("are you there?"), len(self.stand_in.asked)), ([LAST], 1))
-        self.assertEqual((self.rest_for_what_is_in_one(), self.said("and you?", BOB)), ([own], [own]))
-        self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
+    def test_in_a_world_of_an_earlier_version_what_grew_for_all_that_is_in_an_object_is_taken_out(self):
+        """What the model added so stays. What grew for something about no object says that now."""
+        cy, message = {"platform": "test", "account": "cy"}, "external event chat/message"
+        acts = lambda given, _stopped: Reply([] if calls_in(given) or "external event" not in cause_in(given) else [call("/App/probe", "ok", n=1)])
+
+        def earlier(one):
+            return {"what": one["what"]} | ({"object": None} if one["object"] is None else {"in": situation.container(one["object"])})
+
+        for version in (6, 7):
+            with self.subTest(version):
+                with mock.patch.object(situation, "itself", earlier):
+                    self.said("hi")
+                    self.happened("a")
+                    self.stand_in.answer = acts
+                    self.said("hi", BOB)
+                    self.happened("b")
+                own = self.add({"kind": "leaf", "condition": [{"item": {"what": message, "in": "/App/chat/test:cy"}, "direction": "not below", "threshold": 0}], "action": NOTHING})
+                wide = {self.items(path)[0]["in"]: path for path in self.children() if "in" in self.items(path)[0]}
+                [rests, wakes] = [next(path for path in self.children() if self.items(path)[0] == {"what": f"external event probe/{kind}", "object": None}) for kind in "ab"]
+                self.assertEqual({self.action(path) for path in wide.values()}, {"nothing", "wake"})
+                self.assertEqual([self.said("and you?", one) for one in (ADA, BOB, cy)], [[wide[f"/App/chat/test:{name}"]] for name in ("ada", "bob", "cy")])
+                self.assertEqual(self.happened("a", TERMINAL), [rests])
+                with self.w._changing():
+                    self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: version})
+                self.open()
+                self.w.begin()
+                self.assertEqual([(self.said("are you there?", one), len(self.stand_in.asked)) for one in (ADA, BOB, cy)], [([LAST], 1), ([LAST], 2), ([own], 2)])
+                self.assertEqual([path for path in self.children() if any("in" in item for item in self.items(path))], [own])
+                self.assertEqual([self.items(path) for path in (rests, wakes)], [[{"what": f"external event probe/{kind}", "no_object": True}] for kind in "ab"])
+                self.assertEqual([self.happened(kind) for kind in "ab"], [[rests], [wakes]])
+                self.assertEqual([self.happened(kind, TERMINAL) for kind in "ab"], [[LAST], [LAST]])
+                self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
+                self.doCleanups()
+                self.setUp()
+
+    def test_an_event_by_which_its_object_was_removed_is_of_that_one(self):
+        """At the same path there is another one later, and then that is removed."""
+        path = None
+        for _ in range(2):
+            self.event("browser", "subscribe", participant=ADA, content={"url": "https://example.org/feed"})
+            self.settled()
+            [name] = self.names("/App/browser")
+            path, id = f"/App/browser/{name}", self.w.resolve(f"/App/browser/{name}").id
+            before = self.last()
+            self.event("browser", "unsubscribe", participant=ADA, content={"url": "https://example.org/feed"})
+            self.settled()
+            self.assertEqual([(one["object"], one["id"]) for tick in self.ticks(before) for one in situation.came(tick.result["situation"])], [(path, id)])
+            self.assertEqual(self.ended[-1].node, LAST)
 
 
 del GrowthCase

@@ -16,6 +16,7 @@ test('a judgment says the item, the direction and the threshold as they are give
         'External event chat/message /App/Chat/you/3 not below 5')
     assert.equal(judgmentText({ item: { what: 'signal received', in: '/App/Tasks' }, direction: 'not above', threshold: 0.004 }),
         'Signal received /App/Tasks/* not above 0')
+    assert.equal(judgmentText({ item: { what: 'external event probe/a', no_object: true }, direction: 'not below', threshold: 5 }), 'External event probe/a no object not below 5')
     const at = 1766600000.5
     assert.equal(judgmentText({ item: { what: 'clock' }, direction: 'not below', threshold: { at, given: at - 60 } }), `Clock not below ${when(at)}`)
     setLanguage('zh')

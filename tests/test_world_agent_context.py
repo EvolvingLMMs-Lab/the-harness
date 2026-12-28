@@ -87,7 +87,7 @@ class ContextCase(WakeCase):
     @staticmethod
     def done(object, participant=None, what="external event chat/message", said=None):
         """A record of a wake in which the model called something, that was about an object."""
-        return {"node": LAST, "situation": {"items": [{"what": what, "object": object, "value": 100}]},
+        return {"node": LAST, "situation": {"items": [{"what": what, "object": object, "value": 100}, {"what": "clock", "object": None, "value": 900_000.0}]},
                 "result": {"calls": [{"path": "/App/probe", "program": "ok", "arguments": {}}], "failed": 0, "ended": "done", "executed": True, "due": True,
                            "changed_by": [{"path": "/App/probe", "program": "ok", "changed": ["/App/probe"]}]},
                 "programs": {"read": {"native": "Agent.memory.record.read"}}, "permissions": {"read": {"*": True}}} | (
@@ -127,7 +127,7 @@ class EventTests(ContextCase):
         self.assertIn('"command": 2, "read": {"number": 2}', cause_in(given))
         self.assertNotIn("echo one", cause_in(given))
         # It is no part of what a condition judges.
-        self.assertTrue(all(set(one) == {"what", "object", "value"} for one in self.content("/Agent/blackboard")["items"]))
+        self.assertTrue(all(set(one) - {"id"} == {"what", "object", "value"} for one in self.content("/Agent/blackboard")["items"]))
         self.assertNotIn("command", str(self.content(self.ended[-1].grown[0])["condition"]))
         self.assertEqual(self.content("/Agent")["ticks"], {})
 
@@ -176,9 +176,14 @@ class NodeTests(ContextCase):
         self.assertEqual([one["program"] for one in self.content(LAST)["action"]["before"]], ["write_facts", *STEPS, "write_cause"])
         self.assertEqual([(one["program"], one["arguments"]) for one in self.content(f"{grown}/2")["action"]["before"]],
                          [("write_facts", {}), ("write_programs", {"came": False}), ("write_records", {}), ("write_wakes", {})])
-        self.assertEqual(self.content(f"{grown}/1/1")["action"], call("/Agent", "write_came", what="external event chat/message", **{"in": CHAT}) | {"kind": "call"})
+        self.assertEqual(self.content(f"{grown}/1/1")["action"], call("/Agent", "write_came", what="external event chat/message", object=f"{CHAT}/1", id=self.w.resolve(f"{CHAT}/1").id) | {"kind": "call"})
         self.assertEqual([one for one in self.w.executions(program="determine")], [])  # they were created so
         self.assertIsNotNone(self.says("and"))
+        self.assertEqual(self.ended[-1].node, LAST)
+        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))
+        self.enters("probe", "a", object=f"{CHAT}/2")
+        [grown] = self.ended[-1].grown
+        self.assertIsNotNone(self.enters("probe", "a", object=f"{CHAT}/2"))
         self.assertEqual(self.ended[-1].node, f"{grown}/2")
         self.assertIn(f"{CHAT}/2", programs_in(self.stand_in.asked[-1]))
 

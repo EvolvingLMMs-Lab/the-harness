@@ -97,8 +97,12 @@ class GrowthCase(AgentCase):
     def action(self, path):
         return self.content(self.decides(path))["action"]["kind"]
 
-    def items(self, path):
+    def named(self, path):
         return [one["item"] for one in [*self.content(self.writer(path))["condition"], *(self.content(path)["condition"] if self.is_group(path) else [])]]
+
+    def items(self, path):
+        """What a node is for, without the ids of the objects."""
+        return [one if one == nodes.CAUSE else {name: value for name, value in one.items() if name != "id"} for one in self.named(path)]
 
     def threshold(self, path, number=0):
         """As it is now, computed up to now. Of a node that wakes the model for what came it is that of the leaf which does it."""
@@ -197,19 +201,89 @@ class GrowthTests(GrowthCase):
         self.assertEqual(len(self.happened("a")), 1)
         self.assertEqual(self.log(), ["own"])
 
-    def test_an_object_that_lasts_is_named_itself_and_of_what_comes_anew_what_contains_it(self):
-        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))  # so the node that grows wakes the model
-        self.do("/App/probe", "make", name="old")
-        self.happened("a", "/App/probe/old")
-        self.world_clock.now += growth.JUST_CREATED + 1
-        self.happened("b", "/App/probe/old")
-        self.assertEqual([self.items(self.grew(wake)) for wake in self.ended[-2:]], [
-            [{"what": "external event probe/a", "in": "/App/probe"}], [{"what": "external event probe/b", "object": "/App/probe/old"}]])
+    def there_are(self, *paths):
+        with self.w._changing():
+            for path in paths:
+                container, _, name = path.rpartition("/")
+                self.w._create(self.w.resolve(container) if container else None, name, {})
+        self.w.begin()  # their signals arrive now, and not with what comes next
+        self.settled()
 
-    def test_a_node_that_does_nothing_is_for_the_object_itself_however_new_that_is(self):
-        self.do("/App/probe", "make", name="new")
-        self.happened("a", "/App/probe/new")
-        self.assertEqual((self.items(self.grew()), self.action(self.grew())), ([{"what": "external event probe/a", "object": "/App/probe/new"}], "nothing"))
+    def acts(self, *calls):
+        self.stand_in.answer = lambda given, _stopped: Reply([] if calls_in(given) or "external event" not in cause_in(given) else calls)
+
+    def test_what_grows_is_for_the_one_object_however_new_that_is_and_whatever_the_node_does(self):
+        for calls, action in (((), "nothing"), ((call("/App/probe", "ok", n=1),), "wake")):
+            for place in ("", "/App/probe"):
+                with self.subTest(action, place=place):
+                    self.there_are(f"{place}/old")
+                    self.world_clock.now += 3600
+                    self.there_are(f"{place}/new", f"{place}/also")
+                    self.acts(*calls)
+                    self.assertEqual(self.happened("a", f"{place}/new"), [LAST])
+                    grown = self.grew()
+                    self.assertEqual((self.named(grown), self.action(grown)),
+                                     ([{"what": "external event probe/a", "object": f"{place}/new", "id": self.w.resolve(f"{place}/new").id}], action))
+                    self.assertEqual(self.happened("a", f"{place}/new"), [grown])
+                    for other in (f"{place}/also", f"{place}/old", *([place] if place else [])):
+                        self.assertEqual(self.happened("a", other), [LAST], other)
+                    self.doCleanups()
+                    self.setUp()
+
+    def test_it_is_written_the_same_whenever_the_object_was_created(self):
+        self.acts(call("/App/probe", "ok", n=1))
+        self.there_are("/App/probe/one")
+        found = []
+        for seconds, kind in ((1, "a"), (86400, "b")):
+            self.world_clock.now += seconds
+            self.assertEqual(self.happened(kind, "/App/probe/one"), [LAST])
+            found.append([one | {"what": None} for one in self.named(self.grew())])
+        self.assertEqual(found[0], found[1])
+
+    def test_what_is_about_no_object_is_another_thing_than_what_is_about_one(self):
+        for calls, action in (((), "nothing"), ((call("/App/probe", "ok", n=1),), "wake")):
+            with self.subTest(action):
+                self.acts(*calls)
+                self.assertEqual(self.happened("a"), [LAST])
+                grown = self.grew()
+                self.assertEqual((self.named(grown), self.action(grown)), ([{"what": "external event probe/a", "no_object": True}], action))
+                self.assertEqual((self.happened("a"), self.happened("a", "/App/terminal")), ([grown], [LAST]))
+                own = self.add({"kind": "leaf", "condition": happens("b"), "action": NOTHING})  # what the model adds can be for whatever it is about
+                self.assertEqual((self.happened("b"), self.happened("b", "/App/terminal")), ([own], [own]))
+                self.doCleanups()
+                self.setUp()
+
+    def test_another_object_at_the_same_path_is_another_one(self):
+        path = "/App/probe/r"
+        for calls in ((), (call("/App/probe", "ok", n=1),)):
+            with self.subTest(calls):
+                self.there_are(path)
+                self.acts(*calls)
+                self.assertEqual(self.happened("a", path), [LAST])
+                grown = self.grew()
+                own = self.add({"kind": "leaf", "condition": judged("external event probe/b", path), "action": NOTHING})
+                with self.w._changing():
+                    self.w._change(self.w.resolve(path), {"text": "other content"})
+                self.assertEqual((self.happened("a", path), self.happened("b", path)), ([grown], [own]))
+                with self.w._changing():
+                    self.w._remove(self.w.resolve(path))
+                self.there_are(path)
+                self.assertEqual((self.happened("a", path), self.happened("b", path)), ([LAST], [own]))  # what the model adds goes by the path
+                again = next(wake for wake in reversed(self.ended) if wake.node == LAST)
+                self.assertEqual(self.happened("a", path), [self.grew(again)])
+                self.doCleanups()
+                self.setUp()
+
+    def test_the_model_can_name_an_object_by_its_id_or_none(self):
+        self.there_are("/App/probe/r")
+        id = self.w.resolve("/App/probe/r").id
+        nothing = lambda **item: {"kind": "leaf", "condition": [{"item": {"what": "external event probe/a"} | item, "direction": "not below", "threshold": 0}], "action": NOTHING}
+        for item in ({"no_object": True, "object": "/App"}, {"no_object": 1}, {"no_object": True, "what": "clock"}, {"id": id}, {"id": id, "in": "/App"}, {"id": 3, "object": "/App"},
+                     {"id": id, "object": "/App", "what": "signal received"}):
+            with self.subTest(item), self.assertRaises(Exception):
+                self.add(nothing(**item))
+        none, one = self.add(nothing(no_object=True)), self.add(nothing(object="/App/probe/r", id=id))
+        self.assertEqual((self.happened("a"), self.happened("a", "/App/probe/r"), self.happened("a", "/App/probe")), ([none], [one], [LAST]))
 
     def removed_in_its_wake(self, lasts, meanwhile=lambda: None):
         """A node that judges the remaining quota wakes the model, which removes it in a wake that lasts so many seconds. Gives the node that grows from that, and the wake."""
@@ -326,15 +400,18 @@ class FarTests(GrowthCase):
     AT = FAR = DEEP
 
     def test_what_the_model_acts_on_wakes_it_again_by_a_node_of_its_own(self):
+        """That is for the one message. Each other one comes to the last node."""
         self.stand_in.answer = one_after_another(call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
-        self.assertEqual(self.said(), [LAST])
-        grown = self.grew()
-        self.assertEqual((self.items(grown), self.action(grown), self.ended[-1].due),
-                         ([{"what": "external event chat/message", "in": "/App/chat/test:ada"}], "wake", True))
-        before, asked = self.threshold(LAST), len(self.stand_in.asked)
-        self.assertEqual(self.said("and"), [grown])
-        self.assertEqual((self.threshold(LAST), len(self.stand_in.asked) - asked, self.ended[-1].due, self.grew()), (before, 2, True, None))
-        self.assertIn("test:ada/3", cause_in(self.stand_in.asked[-1]))
+        for number in range(20):
+            asked, came = len(self.stand_in.asked), f"/App/chat/test:ada/{2 * number + 1}"
+            self.assertEqual((self.said(), len(self.stand_in.asked) - asked), ([LAST], 2))
+            self.assertIn(came, cause_in(self.stand_in.asked[-1]))
+            grown = self.grew()
+            self.assertEqual((self.items(grown), self.action(grown), self.ended[-1].due), ([{"what": "external event chat/message", "object": came}], "wake", True))
+        self.assertEqual(self.happened("a", came), [LAST])
+        grown, asked = self.grew(), len(self.stand_in.asked)
+        self.assertEqual(self.happened("a", came), [grown])
+        self.assertEqual((len(self.stand_in.asked) - asked, self.ended[-1].due, self.grew()), (2, True, None))
         self.assertEqual(self.said("hi", BOB), [LAST])
 
     def test_a_record_has_what_the_model_asked_for(self):
@@ -976,7 +1053,8 @@ class RecordsTests(unittest.TestCase):
     def test_covered(self):
         dice, contents = random.Random(1), {}
         for number in range(1, 400):
-            items = [situation.item(dice.choice(("signal that arrived", "signal received")), dice.randrange(100), f"/{dice.choice('ab')}/{dice.choice('xyz')}")
+            items = [situation.item("external event a/b", 50) if dice.random() < 0.1 else
+                     situation.item(dice.choice(("signal that arrived", "signal received", "external event a/b")), dice.randrange(100), f"/{dice.choice('ab')}/{dice.choice('xyz')}", dice.choice((None, "1", "2")))
                      for _ in range(dice.randrange(1, 5))]
             contents[str(number)] = {"node": f"/n{dice.randrange(3)}", "tick": dice.randrange(1, 300), "situation": {"items": items} | dice.choice(({}, {"cause": dice.randrange(len(items))})),
                                      "result": dice.choice([None, {"calls": []}, {"calls": [{"path": "/p", "program": "ok"}]}, {"calls": [], "ended": "failed"},
@@ -989,7 +1067,8 @@ class RecordsTests(unittest.TestCase):
             if step >= 101:
                 records.add(str(step + 99)) if str(step + 99) in contents else None
             item = dice.choice(["cause", {"what": "signal received", "object": "/a/x"}, {"what": "signal that arrived", "in": "/b"},
-                                {"what": "signal that arrived", "object": None}, nodes.any_of([{"what": "signal that arrived", "object": "/a/y"}, {"what": "signal received", "in": "/a"}])])
+                                {"what": "signal that arrived", "object": None}, {"what": "external event a/b", "object": None}, {"what": "external event a/b", "no_object": True},
+                                {"what": "signal that arrived", "object": "/a/x", "id": "1"}, nodes.any_of([{"what": "signal that arrived", "object": "/a/y", "id": "2"}, {"what": "signal received", "in": "/a"}])])
             condition = [{"item": one, "direction": dice.choice(("not below", "not above")), "threshold": dice.randrange(100)} for one in (item, "cause")][:dice.randrange(1, 3)]
             known = [point for _, point in sorted(records._points.items())]
             self.assertEqual(list(records.covered(condition)), [point for point in known if nodes.holds(condition, point.situation())])
@@ -1167,7 +1246,8 @@ class EndTests(GrowthCase):
 def grown_earlier(writers, _waking, last, _condition=None):
     """What grew to wake the model in an earlier version, in place of `behavior_tree.group`: one leaf, whose condition said that the item had caused the tick."""
     [[named, *more]] = writers
-    return {"kind": "leaf", "condition": [named | {"item": named["item"] | {"cause": True}}, *more], "action": {"kind": "wake", "before": last}}
+    item = {"what": named["item"]["what"], "object": named["item"].get("object"), "cause": True}
+    return {"kind": "leaf", "condition": [named | {"item": item}, *more], "action": {"kind": "wake", "before": last}}
 
 
 class EarlierWorldTests(GrowthCase):
@@ -1220,7 +1300,8 @@ class EarlierWorldTests(GrowthCase):
         self.assertEqual((programs, self.content(LAST)["action"]), (["write_facts", *STEPS, "write_cause"], self.content(self.grown)["action"]))
         by = {(one.path, one.program) for one in self.w.executions(changed) if one.program == "determine"}
         self.assertEqual({path for path, _ in by}, {"/Agent", FIRST, LAST, self.grown, self.own})  # all get the programs that nodes have now
-        self.assertEqual(self.items(self.grown), [{"what": "external event probe/a", "object": None}])
+        self.assertEqual(self.items(self.grown), [{"what": "external event probe/a", "no_object": True}])
+        self.assertEqual(self.items(self.own), [{"what": "external event probe/b", "object": None}])
         release.set()
         self.settled()
 

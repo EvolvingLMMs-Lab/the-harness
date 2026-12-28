@@ -467,15 +467,16 @@ def _write_cause(me: Any, _arguments: dict[str, Any]) -> str:
     return page.written()
 
 
-@takes({"what": "what came, as in a condition"}, {"object": "the path of the object it is about", "in": "the path of what contains the object it is about"})
+@takes({"what": "what came, as in a condition"}, {"object": "the path of the object it is about", "id": "the id of that object", "in": "the path of what contains the object it is about",
+                                                  "no_object": "true for only what is about no object"})
 def _write_came(me: Any, arguments: dict[str, Any]) -> str:
     """Write what is of one thing that came, or of each that is named so: the programs of the object it is about and of all that contains it, what the one that contains it
     gives, and what caused the tick."""
-    if set(arguments) - {"what", "object", "in"}:
-        raise ValueError("what came is named by `what` and `object` or `in`")
+    if set(arguments) - {"what", "object", "id", "in", "no_object"}:
+        raise ValueError("what came is named by `what` and `object`, `in` or `no_object`")
     page = _Page(me)
     object, inside = (None if arguments.get(name) is None else there_or_gone(me.given_path, arguments[name]) for name in ("object", "in"))
-    came = situation.found({"items": _came(me)}, arguments["what"], object, inside)
+    came = situation.found({"items": _came(me)}, arguments["what"], object, inside, arguments.get("id"), bool(arguments.get("no_object")))
     _programs(page, [*(path for one in came for path in _outwards(one["object"])), *_to_put_away(me, [one["object"] for one in came])])
     page.write(CONTAINER_KIND, "\n".join(_containers(page, came)))
     page.write(CAME_KIND, "\n".join(_what_came(page, one) for one in _not_written(page, came)))

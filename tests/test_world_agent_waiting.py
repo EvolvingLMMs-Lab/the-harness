@@ -231,7 +231,7 @@ class PassingTests(WaitingCase):
         for tick in ticks:  # each is of one location, and has all that is received there
             self.assertIn(self.on_the_blackboard(tick), places)
         first = next(tick for tick in ticks for one in tick.result["triggered"] if one["node"] == self.node)
-        self.assertIn(situation.item(ARRIVED, self.received(BROWSER, "/App"), BROWSER), first.result["situation"]["items"])
+        self.assertIn(situation.item(ARRIVED, self.received(BROWSER, "/App"), BROWSER, self.w.resolve(BROWSER).id), first.result["situation"]["items"])
         self.assertEqual(self.on_the_blackboard(first), places[1])
 
     def moves(self):
@@ -336,7 +336,7 @@ class LocationTests(WaitingCase):
         self.w.begin()
         self.settled()
         first = self.ticks(before)[0]
-        self.assertEqual(situation.came(first.result["situation"]), [situation.item(ARRIVED, strength, "/App/probe/new")])
+        self.assertEqual(situation.came(first.result["situation"]), [situation.item(ARRIVED, strength, "/App/probe/new", self.w.resolve("/App/probe/new").id)])
 
 
 class OtherLocationTests(OtherWay, LocationTests):

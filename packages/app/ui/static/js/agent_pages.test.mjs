@@ -51,9 +51,9 @@ test('a judgment of several items says each of them', (t) => {
     for (const one of node.condition[0].item.any) assert.ok(text.includes(one.object || `${one.in}/*`), JSON.stringify(one))
     const added = samples.rewritten.behavior_tree.nodes.find((one) => one.condition.some(({ item }) => item.what === 'time of day')).node
     assert.match(nodeText(samples.rewritten, added),
-        /External event chat\/message \/App\/chat\/harness:@user\/\* or Signal that arrived \/App\/chat \/App\/calendar or Clock event not below 40 /)
+        /External event chat\/message \/App\/chat\/harness:@user\/\* or Signal that arrived \/App\/chat \/App\/calendar or External event probe\/a not below [\d.]+ /)
     setLanguage('zh')
-    assert.match(nodeText(samples.rewritten, added), /外部事件 chat\/message \S+ 或 到达的信号 \/App\/chat \/App\/calendar 或 时钟事件 不低于 40 /)
+    assert.match(nodeText(samples.rewritten, added), /外部事件 chat\/message \S+ 或 到达的信号 \/App\/chat \/App\/calendar 或 外部事件 probe\/a 不低于 [\d.]+ /)
 })
 
 test('the time of day is a time, on the blackboard and as a threshold', (t) => {
@@ -61,7 +61,7 @@ test('the time of day is a time, on the blackboard and as a threshold', (t) => {
     const row = () => words(rows(samples.earlier).find((one) => /Time of day|一天里的时刻/.test(one)))
     const { value } = samples.earlier.blackboard.items.find((one) => one.what === 'time of day')
     assert.equal(row(), `Time of day ${String(Math.floor(value)).padStart(2, '0')}:${String(Math.floor((value % 1) * 60 + 1e-3)).padStart(2, '0')}`)
-    assert.match(words(treeHtml(samples.rewritten.behavior_tree.nodes)), /Time of day not below 22:30/)
+    assert.match(words(treeHtml(samples.rewritten.behavior_tree.nodes)), /Time of day not below 22:\d\d/)
     setLanguage('zh')
     assert.match(row(), /^一天里的时刻 \d\d:\d\d$/)
     assert.deepEqual(marked(samples.own).map((one) => one.replace(/ [\d.]+$/, '')), ['进行中的唤醒做成的 本次处理 /App/tasks/9'])

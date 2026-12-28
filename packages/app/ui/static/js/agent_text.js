@@ -33,7 +33,7 @@ export function valueText(what, value) {
     return what === CLOCK ? when(value) : what === TIME_OF_DAY ? hoursText(value) : numberText(value)
 }
 
-const aboutText = (item) => item.object || (item.in ? `${item.in.replace(/\/$/, '')}/*` : '')
+const aboutText = (item) => item.object || (item.in ? `${item.in.replace(/\/$/, '')}/*` : item.no_object ? tt('无对象', 'no object') : '')
 
 // What a judgment is about: each kind of item with its objects, `<path>/*` for whatever that one contains.
 export function itemsText(item) {

@@ -71,7 +71,7 @@ class WithoutTasksTests(GrowthCase):
     def habit(self):
         """The one node that wakes the model for the signal of the place, or the part of it that does if it was split since."""
         [writer] = [one["node"] for one in self.do("/Agent/behavior_tree", "read") if one["kind"] == "leaf" and one["action"]["kind"] == "call"
-                    and one["condition"][0]["item"] == {"what": "signal that arrived", "object": self.place}]
+                    and one["condition"][0]["item"] == {"what": "signal that arrived", "object": self.place, "id": self.w.resolve(self.place).id}]
         return writer.removesuffix("/" + "/".join(writer.split("/")[-2:]))
 
     def goes_there(self):

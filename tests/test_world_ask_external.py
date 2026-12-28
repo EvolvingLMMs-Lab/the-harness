@@ -286,16 +286,16 @@ class ExternalCase(WakeCase):
         return self.ended[-1]
 
     def handled(self):
-        """A message from ADA is handled by a node from now on, so that a wake is not due only because one grows."""
-        self.plays(ada={"calls": [[call("/App/probe", "ok", n=1)]]})
-        self.assertEqual(len(self.wake().grown), 1)
+        """Every message from ADA is handled by a node from now on, which wakes the model, so that a wake is not due only because one grows. What grows from a message is for that one only,
+        so this node is added, as the model can do it."""
+        messages = {"what": "external event chat/message", "in": "/App/chat/test:ada"}
+        self.handles = self.add({"kind": "leaf", "condition": [{"item": messages, "direction": "not below", "threshold": 0}], "action": self.content(f"{FIRST}/1")["action"]})
         self.there = self.names(FIRST)
-        self.forget()
 
     def judged(self, wake):
         """What changed by a wake for which no node grew, and whether it was due, as it is recorded."""
         result = self.result(wake)
-        self.assertEqual(self.names(FIRST), self.there)
+        self.assertEqual((wake.node, self.names(FIRST)), (self.handles, self.there))
         return sorted({path for one in result["changed_by"] for path in one.get("changed", [])}), result["due"]
 
     def result(self, wake):
@@ -435,8 +435,7 @@ class ContentTests(ExternalCase):
         self.assertIn("in the file", where["text"])
 
     def test_what_the_agent_reads_out_of_a_document_is_no_change_by_the_model(self):
-        self.comes(("plan.pdf", PDF))
-        self.there = self.names(FIRST)
+        self.handled()
         for calls in ([[call("/App/chat", "read", participant=ADA)]], []):
             given = self.comes(("plan.pdf", PDF), ada={"calls": calls, "then": "silent"})
             self.assertIn("its text", json.dumps(given))
@@ -1226,8 +1225,8 @@ class FileTests(ExternalCase):
             self.assertEqual(self.came_of(f"/{name}"), [situation.ARRIVED])
         first, second = self.ended[-2:]
         [grown] = first.grown
-        self.assertEqual(self.content(f"{grown}/1/1")["condition"][0]["item"], {"what": situation.ARRIVED, "in": "/"})  # it is new, though no execution created it
-        self.assertEqual(second.node, f"{grown}/2")
+        self.assertEqual(self.content(f"{grown}/1/1")["condition"][0]["item"], {"what": situation.ARRIVED, "object": "/c.txt", "id": self.w.resolve("/c.txt").id})
+        self.assertEqual(second.node, first.node)
 
 
 del WakeCase, ExternalCase
