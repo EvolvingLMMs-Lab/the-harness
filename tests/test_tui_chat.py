@@ -244,6 +244,24 @@ class InputTests(Driven):
         await self.press(CTRL_R, "production", ENTER)   # taken and sent
         self.assertEqual(self.sent[-1], ("deploy to production", []))
 
+    async def test_a_cancelled_search_gives_back_the_draft_with_its_own_paste(self):
+        old, new = "Answer exactly OK.\nOne word.\nNo tools.\nNo other text.", "Reply in chat only.\nNEW-A\nLine three.\nLine four."
+        entry = {"text": "[Pasted text #1 +3 lines]", "time": 1.0, "cwd": os.getcwd(), "pastes": {"1": old}}
+        (self.data / "history.jsonl").write_text(json.dumps(entry) + "\n", encoding="utf-8")  # an earlier session's
+        chat = await self.open()
+        await self.press("QA-A ", "\x1b[200~" + new + "\x1b[201~")
+        self.assertEqual(chat.buffer.text, "QA-A [Pasted text #1 +3 lines]")
+        await self.press(CTRL_R, "Answer exactly")
+        self.assertEqual(chat.attachments.expand(chat.buffer.text)[0], old)
+        await self.press(CTRL_C)   # back to what was typed
+        self.assertEqual(chat.buffer.text, "QA-A [Pasted text #1 +3 lines]")
+        await self.press(UP, DOWN)   # the history walked and left: the draft still
+        self.assertEqual(chat.buffer.text, "QA-A [Pasted text #1 +3 lines]")
+        await self.press(ENTER)
+        self.assertEqual(self.sent, [("QA-A " + new, [])])
+        await self.press(CTRL_R, "Answer exactly", ENTER)   # the earlier one is still sent whole
+        self.assertEqual(self.sent[-1], (old, []))
+
     async def test_the_question_mark_opens_the_keys_only_on_an_empty_input(self):
         chat = await self.open()
         await self.press("?")

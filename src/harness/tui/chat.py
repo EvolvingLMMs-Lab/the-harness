@@ -661,8 +661,7 @@ class Chat(Commands):
 
     def _put(self, text: str, kept=None):
         """`text` into the input with the cursor at its end (a recalled message, a draft given back)."""
-        if kept:
-            self.attachments.restore(kept)
+        text = self.attachments.restore(text, kept)
         self.buffer.set_document(Document(text, len(text)))
 
     def _up(self):
@@ -746,8 +745,8 @@ class Chat(Commands):
             buffer.set_document(Document(""))
         elif self.stash is not None:
             (text, cursor, kept), self.stash = self.stash, None
-            self.attachments.restore(kept)
-            buffer.set_document(Document(text, cursor))
+            text = self.attachments.restore(text, kept)
+            buffer.set_document(Document(text, min(cursor, len(text))))
 
     async def _edit_draft(self):
         """Ctrl+G: the draft in the user's editor; what is saved there is the draft."""

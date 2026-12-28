@@ -93,8 +93,22 @@ class ChipTests(unittest.TestCase):
         chip = kept.paste("a\nb\nc\nd\ne")
         saved = json.loads(json.dumps(kept.kept(f"see {chip}")))  # as the history file keeps it
         later = editing.Attachments()
-        later.restore(saved)
+        self.assertEqual(later.restore(f"see {chip}", saved), f"see {chip}")
         self.assertEqual(later.expand(f"see {chip}")[0], "see a\nb\nc\nd\ne")
+
+    def test_a_recalled_chip_takes_a_free_number_when_its_own_stands_for_something_else(self):
+        earlier = editing.Attachments()
+        old = f"{earlier.paste('old\n1\n2\n3')} with {earlier.image('old.png')}"
+        saved = json.loads(json.dumps(earlier.kept(old)))  # an earlier session's, from the history file
+        now = editing.Attachments()
+        draft = f"{now.paste('new\n1\n2\n3')} with {now.image('new.png')}"
+        self.assertEqual(draft, old)  # the numbers start again in every session
+        recalled = now.restore(old, saved)
+        self.assertEqual(recalled, "[Pasted text #2 +3 lines] with [Image #2]")
+        self.assertEqual(now.expand(recalled), ("old\n1\n2\n3 with [Image #2]", ["old.png"]))
+        self.assertEqual(now.expand(draft), ("new\n1\n2\n3 with [Image #1]", ["new.png"]))
+        self.assertEqual(now.restore(old, saved), recalled)  # recalled again: the same number
+        self.assertEqual(now.restore(draft, now.kept(draft)), draft)
 
     def test_a_delete_that_cuts_into_a_chip_takes_all_of_it(self):
         buffer, ring = Buffer(multiline=True), InMemoryClipboard()

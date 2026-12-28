@@ -163,10 +163,31 @@ class Attachments:
                   if chip.group(2) and int(chip.group(2)) in self.images}
         return {**({"pastes": pastes} if pastes else {}), **({"images": images} if images else {})}
 
-    def restore(self, kept: dict) -> None:
-        """Know again what the chips of a recalled draft stand for."""
-        self.pastes.update({int(number): text for number, text in (kept.get("pastes") or {}).items()})
-        self.images.update({int(number): path for number, path in (kept.get("images") or {}).items()})
+    def restore(self, text: str, kept: dict | None) -> str:
+        """Know again what the chips of a recalled draft stand for, and the draft as it reads
+        here: a chip whose number stands for something else in this session (numbers start
+        again in every session) takes a free one, so that both keep what they stand for."""
+        moved = []
+        for group, known, mine in ((1, self.pastes, (kept or {}).get("pastes")), (2, self.images, (kept or {}).get("images"))):
+            mine = {int(number): value for number, value in (mine or {}).items()}
+            numbers = {}
+            for number, value in mine.items():
+                if known.get(number, value) != value:
+                    same = next((other for other, found in known.items() if found == value), None)
+                    numbers[number] = same or max([*known, *mine, *numbers.values()]) + 1
+                known[numbers.get(number, number)] = value
+            moved.append(numbers)
+        if not any(moved):
+            return text
+
+        def renumbered(chip):
+            group = 1 if chip.group(1) else 2
+            number = moved[group - 1].get(int(chip.group(group)))
+            if number is None:
+                return chip.group()
+            return chip.group()[:chip.start(group) - chip.start()] + str(number) + chip.group()[chip.end(group) - chip.start():]
+
+        return CHIP.sub(renumbered, text)
 
     def expand(self, text: str) -> tuple[str, list[str]]:
         """The message as it is sent: each paste chip replaced by its text, and the image
