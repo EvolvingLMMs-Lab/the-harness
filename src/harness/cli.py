@@ -1769,6 +1769,18 @@ def _library_command(args):
     return 0
 
 
+def _library_word(words):
+    """What harness library is asked for: its first word that is not an option (--json) or an
+    option's value (--identity ID), wherever the options stand."""
+    words = iter(words)
+    for word in words:
+        if word == "--identity":
+            next(words, None)
+        elif not word.startswith("-"):
+            return word
+    return None
+
+
 def _agent_library(words) -> int:
     """harness library tree | memory: an identity's (the agent package's library_command,
     installed first when it is not)."""
@@ -2847,7 +2859,7 @@ def _main(argv=None):
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
         return _guarded(lambda: update(words[1:]))
-    if words[:1] == ["library"] and len(words) > 1 and words[1] in AGENT_LIBRARY:
+    if words[:1] == ["library"] and _library_word(words[1:]) in AGENT_LIBRARY:
         return _guarded(lambda: _agent_library(words[1:]))
     if words[:2] == ["run", "experiment"]:
         return _guarded(lambda: _experiment(words[2:]))

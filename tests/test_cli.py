@@ -45,6 +45,27 @@ class ConversationTest(unittest.TestCase):
             self.assertEqual(_the_chat(_Host(), "default", SimpleNamespace(continue_last=False, session=name), ask=False), "c-1")
 
 
+class LibraryWordTest(unittest.TestCase):
+    """harness library tree | memory are the identity's, wherever the options stand."""
+
+    def test_options_before_tree_and_memory_reach_the_identity_library(self):
+        for words in (["tree"], ["--json", "tree"], ["--json", "memory"], ["--identity", "work", "tree"],
+                      ["--identity", "work", "--json", "memory", "-q", "tree"], ["memory", "--json"]):
+            with self.subTest(words=words), patch("harness.cli._agent_library", return_value=0) as agent, \
+                    patch("harness.cli._library_command", return_value=0) as core:
+                self.assertEqual(main(["library", *words]), 0)
+                agent.assert_called_once_with(words)
+                core.assert_not_called()
+
+    def test_ls_and_show_stay_the_core_library(self):
+        for words in (["--json"], ["--json", "ls"], ["show", "tree"], ["--json", "show", "memory"]):
+            with self.subTest(words=words), patch("harness.cli._agent_library", return_value=0) as agent, \
+                    patch("harness.cli._library_command", return_value=0) as core:
+                self.assertEqual(main(["library", *words]), 0)
+                agent.assert_not_called()
+                core.assert_called_once()
+
+
 class CommandTest(unittest.TestCase):
     def said(self, *words):
         out = io.StringIO()
