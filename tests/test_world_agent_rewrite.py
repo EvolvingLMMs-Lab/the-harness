@@ -93,12 +93,14 @@ class RewriteCase(TerminalCase):
         return {"kind": "leaf", "condition": condition, "action": self.content(LAST)["action"]}
 
     def acted_at_40_and_not_at_60(self):
-        """The model acted on the signal of the Terminal when it was 40, and not when it was 60. Gives the node that wakes it for both, which it added."""
+        """The model acted on the signal of the Terminal when it was 40, and not when it was 60. It had added a node that wakes it for both, and that has become two: one that does nothing for the latter, and one that wakes it, which is given."""
         self.acts = {40: ACT}
         acting = self.of_terminal(5, self.content(LAST)["action"])
         self.assertEqual(self.arrives(40), (acting, True))
         self.assertEqual(self.arrives(60), (acting, True))
-        return acting
+        rests, wakes = self.parts(acting)
+        self.assertEqual((self.action(rests), self.action(wakes)), ("nothing", "wake"))
+        return wakes
 
     def with_a_quota(self):
         self.quota, real = 90, self.model.remaining
@@ -260,8 +262,7 @@ class EvidenceTests(RewriteCase):
         outer = self.add({"kind": "Selector", "condition": judged("signal that arrived", "/App/browser"), "children": [nothing([CAUSED[0] | {"threshold": of_most(10)}])]})
         [inner] = self.parts(outer)
         self.acts = {41: ACT}
-        for strength in (41, 61):  # after it was added
-            self.assertEqual(self.arrives(strength), (acting, True))
+        self.assertEqual((self.arrives(41), self.arrives(61)[1]), ((acting, True), False))  # after it was added
         self.assertAlmostEqual(self.level(inner), 10, delta=2)
         self.assertEqual(len(self.content(inner)["condition"]), 1)
 

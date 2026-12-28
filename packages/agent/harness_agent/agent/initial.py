@@ -45,7 +45,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: up to which version it and its nodes were brought (`executions`). What a version brings is brought to a world once: what
 # is changed or removed after that is not put back. A world begins with all of it.
 BROUGHT = "brought"
-VERSION = 9
+VERSION = 10
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0
@@ -202,7 +202,7 @@ def _trigger(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     """What a trigger led to is over: its `result` goes into the `record`. For a wake there is more, in this order: with `grown` its `nodes` grow
-    (`behavior_tree`), and those that are to be determined `again`, or of which each `yields`, have the given `condition` from now on; with `settled` it is judged whether
+    (`behavior_tree`), and those that are to be determined `again` have the given `condition` from now on; with `settled` it is judged whether
     the model was due to be woken, and the thresholds of the `node` that woke it change, by its `condition` when it was triggered; and after the record the context of the wake is
     dropped. The model was due if and only if by its calls something `changed`, or a node grew or got another condition in place of that.
     All of it is one change of the world, or none of it if the tree has changed meanwhile: then this gives None. If the `node` is gone, or contains others now and has no
@@ -229,7 +229,7 @@ def _conclude(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
     if grows is not None:
         if me.call(grows["under"], "read")["children"] != grows["beside"]:
             return None
-        for one in [*grows["again"], *grows["yields"]]:
+        for one in grows["again"]:
             me.call(one["node"], "determine", {"condition": one["condition"]})
         grown = [*(one["node"] for one in grows["again"]),
                  *(me.call(mine(me, behavior_tree.NAME), "grow", {name: grows[name] for name in ("nodes", "under")}) if grows["nodes"] else ())]
@@ -295,12 +295,14 @@ def _determine(me: Any, arguments: dict[str, Any]) -> bool:
 
 
 def _split(me: Any, arguments: dict[str, Any]) -> list[str] | None:
-    """A `node` is split into the given `nodes`. Gives their paths; None if it is not, as the tree has changed meanwhile."""
+    """A `node` is split into the given `nodes`. Or it was before, and with a `position` they are added to its parts there. Gives their paths; None if it is not done, as the tree has changed meanwhile."""
     only_in(me, me.id(), TICK, WAKE)
     if not _is_as_read(me, arguments):
         return None
-    me.call(arguments["node"], "split")
-    return me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["node"], "nodes": [{"node": one, "position": place} for place, one in enumerate(arguments["nodes"])]})
+    if "position" not in arguments:
+        me.call(arguments["node"], "split")
+    return me.call(mine(me, behavior_tree.NAME), "grow", {"under": arguments["node"], "nodes": [
+        {"node": one, "position": place} for place, one in enumerate(arguments["nodes"], arguments.get("position", 0))]})
 
 
 def _wake(me: Any, arguments: dict[str, Any]) -> None:

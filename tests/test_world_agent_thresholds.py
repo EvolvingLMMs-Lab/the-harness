@@ -597,7 +597,7 @@ class SignalTests(TerminalCase):
                 self.assertEqual(self.arrives(100 * LEAST), (LAST, True))
                 self.assertEqual(self.arrives(100 * LEAST), (self.grew(self.ended[0]), False))
 
-    def test_a_node_that_got_easier_is_put_back_before_the_next_tick(self):
+    def test_a_node_that_got_easier_leaves_the_weaker_signal_to_another_before_the_next_tick(self):
         """Because the model was due it comes to hold for a weaker signal of the same object, for which another result is recorded."""
         self.acts[60] = self.ACT
         kind, begun = (NAMED, NOT_BELOW), of_most(45)
@@ -611,13 +611,15 @@ class SignalTests(TerminalCase):
         self.assertEqual(self.arrives(60), (acting, True))
         put(of_most(50))
         self.assertEqual(self.arrives(40), (LAST, True))
+        self.do("/Agent/behavior_tree", "remove", node=self.grew())  # so that none is there for it
         put(begun)
         self.assertLess(thresholds.after_wake(thresholds.triggered(begun, *kind), *kind, True), of_most(40))
         self.assertGreater(thresholds.triggered(begun, *kind), of_most(40))  # so it is the wake that does it
         self.assertEqual(self.arrives(60), (acting, True))
         self.assertTrue(self.ended[-1].due)
-        self.assertEqual(self.level(acting), 50)
-        self.assertNotEqual(self.arrives(40)[0], acting)
+        rests, wakes = self.parts(acting)
+        self.assertLess(self.level(wakes), 40)
+        self.assertEqual((self.arrives(40), self.arrives(60)), ((rests, False), (wakes, True)))
 
 
 class GivenTests(ThresholdCase):
@@ -650,11 +652,14 @@ class GivenTests(ThresholdCase):
 
     def test_what_a_node_gets_by_itself_keeps_all_that_is_recorded_where_it_is(self):
         """Also what is between the two outcomes and of which the outcome is not known."""
-        judgment = {"item": {"what": NAMED, "object": "/App/terminal"}}
-        points = [mock.Mock(last_record=number) for number in (3, 5)]
-        for direction, values, below, above in ((NOT_BELOW, (40, 50.5, 60), 40, 50.5), (NOT_BELOW, (40, 50, 60), 40, 50), (NOT_ABOVE, (40, 50, 60), 50, 60)):
-            begun = [growth._beginning(mock.Mock(drawn=lambda _name, draw=draw: draw), "/a", judgment | {"direction": direction}, 50, points, values)["threshold"] for draw in (0.0, 0.999)]
-            self.assertTrue(below < begun[0] != begun[1] < above and below < begun[1] and begun[0] < above, begun)
+        item = {"what": NAMED, "object": "/App/terminal"}
+        now = lambda value: {"items": [situation.item(NAMED, value, "/App/terminal")]}
+        for direction, mine, other, unknown, below, above in ((NOT_BELOW, 60, 40, 50.5, 50.5, 60), (NOT_BELOW, 50.5, 40, 60, 40, 50.5), (NOT_ABOVE, 40, 60, 50, 40, 50)):
+            apart = growth._Apart([now(other)], [now(unknown)], [], [item], False, True, lambda _side: False)
+            begun = [apart.condition([now(mine)], lambda _name, draw=draw: draw) for draw in (0.0, 0.999)]
+            self.assertEqual([[one["direction"] for one in found] for found in begun], [[direction]] * 2)
+            low, high = (found[0]["threshold"] for found in begun)
+            self.assertTrue(below < low != high and high < above and low < above and below < high, (low, high))
 
 
 class GivenTwoAgentsTests(TerminalCase):
