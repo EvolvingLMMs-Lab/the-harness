@@ -32,6 +32,7 @@ COPY = ".world-next-copy"  # what is not whole yet
 CHOSEN = ".world-chosen.json"  # the folder in which the world is to begin, until it can
 WORK_DIRECTORY = "work-directory.json"
 SETTING = "workspace_path"
+HELD = "close the programs that are in that folder or have a file of it open, such as a terminal, then: the-harness host restart"
 
 
 def places(identity: state.Identity) -> tuple[Path, Path] | None:
@@ -61,7 +62,8 @@ def _files(identity: state.Identity, directory: Path) -> Path:
 
 def upgrade(identity: state.Identity) -> bool:
     """Bring the world of an identity, which is not open, into its one directory. Whether anything was to be done. A WorkspaceError says what is
-    missing for it; then all is as it was."""
+    missing for it; then all is as it was. One says too which folder cannot be moved, as another program holds it; then the upgrade goes on from there
+    the next time."""
     if (found := places(identity)) is None:
         _forget(identity)
         return False
@@ -172,9 +174,10 @@ def _rename(old: Path, new: Path) -> None:
         try:
             os.rename(old, new)
             return
-        except PermissionError:  # on Windows another program can be looking at it
+        except PermissionError as error:  # on Windows another program can be looking at it
             if attempt == 5:
-                raise
+                # It stays so as long as a program is in that folder, a terminal for one, or has a file of it open.
+                raise state.WorkspaceError(f"{old} cannot be moved: {error.strerror or error}", HELD) from error
             time.sleep(0.15 * (attempt + 1))
 
 

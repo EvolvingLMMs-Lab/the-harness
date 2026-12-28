@@ -515,6 +515,54 @@ class EarlierTests(DirectoryCase):
         self.ada = self.opened()
         self.same(self.ada, found)
 
+    def not_opened(self, held):
+        """The world stays closed and says which folder cannot be moved, and what to do."""
+        life = self.opened()
+        self.assertEqual((life.world, life.state()), (None, "not open"))
+        problem = life.status()["problem"]
+        self.assertIn(f"{held} cannot be moved", problem["error"])
+        self.assertEqual(problem["fix"], earlier_world.HELD)
+        self.assertIn("the world is not open: WorkspaceError", life.said)
+        self.service.close_life("ada")
+
+    def test_a_folder_that_another_program_holds_is_named_and_the_upgrade_goes_on(self):
+        directory, real = self.ada.identity.directory, os.rename
+        for step, name in enumerate(("workspace", "world", earlier_world.NEXT)):
+            with self.subTest(name):
+                found = self.before()
+
+                def refused(old, new, held=directory / name):
+                    if Path(old) == held:
+                        raise PermissionError(13, "it is being used by another process", str(old))
+                    return real(old, new)
+
+                with mock.patch.object(earlier_world.os, "rename", refused):
+                    self.not_opened(directory / name)
+                    self.not_opened(directory / name)  # as often as it is tried
+                self.assertEqual((directory / "workspace").is_dir(), step == 0)  # what was moved before it stays moved
+                self.ada = self.opened()
+                self.assertIsNone(self.ada.status()["problem"])
+                self.same(self.ada, found)
+                self.service.close_life("ada")
+                self.ada.identity.begin_anew(None)
+                self.ada = self.opened()
+
+    @unittest.skipUnless(os.name == "nt", "elsewhere a folder that a program is in can be moved")
+    def test_a_program_that_is_in_the_folder_of_the_files_keeps_it_from_being_moved(self):
+        found = self.before()
+        files = self.ada.identity.directory / "workspace"
+        inside = subprocess.Popen([sys.executable, "-c", "import sys; print('in', flush=True); sys.stdin.read()"], cwd=files / "d",
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, **hidden_window_kwargs())
+        try:
+            self.assertEqual(inside.stdout.readline().strip(), b"in")
+            kept = on_disk(files)
+            self.not_opened(files)
+            self.assertEqual(on_disk(files), kept)
+        finally:
+            inside.communicate(b"", timeout=30)
+        self.ada = self.opened()
+        self.same(self.ada, found)
+
     def test_a_damaged_world_is_upgraded_and_put_aside(self):
         self.before(self.root / "named")
         (self.ada.identity.directory / "world" / "world.db").write_bytes(GARBAGE)
