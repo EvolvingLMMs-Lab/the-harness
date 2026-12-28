@@ -389,3 +389,30 @@ class Take(TestCase):
         (earlier / "SOUL.md").write_text(f"# Soul\n\n<!-- Who your agent is. -->\n\n{text}\n", encoding="utf-8")
         take.adopt(str(self.root / "earlier"), id="older", log=lambda text: None)
         self.assertEqual(state.Identity("older", create=False).beginning(), text)
+
+    def test_an_adopted_identity_has_the_color_that_was_chosen_for_the_shared_one(self):
+        """A color is no picture, so the package names it where the name is. An identity with the look that its id gives it names none."""
+        from harness_agent.identity import take
+        from harness_agent.memory import state
+
+        for id, chosen, new in (("red", "#12ABCD", "#12abcd"), ("mint", "ghost-mint", "ghost-mint"), ("plain", None, None)):
+            with self.subTest(id):
+                seen = []
+                sent = take.share(state.create(id, avatar_preset=chosen), str(self.root / "out"), confirm=lambda preview: seen.append(preview) or True,
+                                  log=lambda text: None)["sent"]
+                public = next(row["text"] for row in seen[0]["texts"] if row["file"].endswith("IDENTITY.md"))
+                self.assertEqual(public, state.identity_md(id, new))
+                take.adopt(sent, id=f"{id}-copy", log=lambda text: None)
+                info = state.Identity(f"{id}-copy", create=False).avatar_info()
+                if new is None:
+                    self.assertEqual(info["avatar_source"], "generated")
+                else:
+                    self.assertEqual((info["avatar_preset"], info["avatar_source"]), (new, "preset"))
+        # A picture goes as it is, and what is no color here is none for the new identity.
+        identity, _ = self.identity()
+        self.assertNotIn(b"Avatar", take.collect(identity)["IDENTITY.md"])
+        other = self.root / "other" / "identity" / "odd"
+        other.mkdir(parents=True)
+        (other / "IDENTITY.md").write_text(state.identity_md("Odd", "a red hat"), encoding="utf-8")
+        take.adopt(str(self.root / "other"), id="odd", log=lambda text: None)
+        self.assertEqual(state.Identity("odd", create=False).avatar_info()["avatar_source"], "generated")

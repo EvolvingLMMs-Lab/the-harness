@@ -7,7 +7,7 @@ is created, another git remote, an archive in a folder or on a computer reached 
 
     <name>/
       package.toml            [package] name, version, summary; [provides] identity = ["<name>"]
-      identity/<name>/        IDENTITY.md (the name), avatar.png, and SOUL.md: the text its world began
+      identity/<name>/        IDENTITY.md (the name, and the color chosen for it if it has no picture), avatar.png, and SOUL.md: the text its world began
                               with (Identity.beginning), if it began with one
       README.md               what it is and the line that adopts it
 
@@ -145,8 +145,10 @@ def collect(identity) -> dict[str, bytes]:
     text = identity.beginning() or ""
     for place in _places():
         text = text.replace(place, "~")
-    files = {"IDENTITY.md": state.identity_md(identity.name).encode("utf-8")} | ({"SOUL.md": f"{text}\n".encode("utf-8")} if text else {})
-    if (picture := _picture(identity)) is not None:
+    picture = _picture(identity)
+    files = {"IDENTITY.md": state.identity_md(identity.name, None if picture is not None else _color(identity)).encode("utf-8")} | (
+        {"SOUL.md": f"{text}\n".encode("utf-8")} if text else {})
+    if picture is not None:
         files["avatar.png"] = picture
     for secret in _secrets(identity):
         for relative, raw in files.items():
@@ -161,6 +163,22 @@ def _picture(identity) -> bytes | None:
         return worn
     file = identity.directory / "avatar.png"
     return look.wearing(file.read_bytes(), identity.accessories()) if file.is_file() else None
+
+
+def _color(identity) -> str | None:
+    """The color that was chosen for it (a preset or #rrggbb), None if it has the look that its id gives it. A share names it in
+    IDENTITY.md, since it is in no picture."""
+    info = identity.avatar_info()
+    return info["avatar_preset"] if info["avatar_source"] == "preset" else None
+
+
+def _color_in(folder: Path) -> str | None:
+    """The color that the IDENTITY.md of a shared identity names, if it is one here."""
+    from harness_agent.identity.presets import normalize_avatar_preset
+
+    file = folder / "IDENTITY.md"
+    found = re.search(r"(?mi)^\s*[-*]\s*Avatar:\s*(.+?)\s*$", _text(file)) if file.is_file() else None
+    return normalize_avatar_preset(found.group(1)) if found else None
 
 
 def preview_of(name, files) -> dict:
@@ -291,7 +309,8 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
                 break
         soul, avatar = folder / "SOUL.md", folder / "avatar.png"
         identity = state.create(_free_id(id or folder.name, root), display=state.display_name(folder), root=root,
-                                text=state.persona_text(soul), avatar_bytes=avatar.read_bytes() if avatar.is_file() else None)
+                                text=state.persona_text(soul), avatar_bytes=avatar.read_bytes() if avatar.is_file() else None,
+                                avatar_preset=None if avatar.is_file() else _color_in(folder))
         return _told(identity, note | {"kind": "package", "origin": origin, **package})
 
 
