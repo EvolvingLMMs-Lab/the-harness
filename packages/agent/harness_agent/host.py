@@ -314,8 +314,6 @@ def identity_change(server, body):
     from harness_agent.identity import presets as presets_mod
 
     action, name = body.get("action"), body.get("id")
-    if owner_name := str(body.get("owner_name") or "").strip():
-        presets_mod.save_owner_profile(owner_name)
     look = {"avatar_preset": str(body.get("avatar_preset") or "").strip() or None, "avatar_bytes": _decode_avatar_png(body.get("avatar_png_b64")),
             "avatar_source": str(body.get("avatar_source") or "").strip() or None}
 
@@ -393,6 +391,8 @@ def identity_change(server, body):
     else:
         raise Problem(f"no action {action!r} for identities",
                       "the actions are new, use, rename, delete and setup", code="no_action")
+    if owner_name := str(body.get("owner_name") or "").strip():
+        presets_mod.save_owner_profile(owner_name)  # the next wizard begins with it; only what was done changes it
     return Agent.list()
 
 

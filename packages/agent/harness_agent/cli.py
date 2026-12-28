@@ -241,8 +241,6 @@ def _run(args):
 
         card = cards.read(args.card) if args.card else None
         owner, text = (args.owner_name or "").strip(), args.text or (cards.soul(card) if card else None)
-        if owner:
-            presets.save_owner_profile(owner)
         if not text and (args.style or owner):
             text = presets.synthesize({"base_style": args.style or "default"}, name=args.name or args.id, owner_name=owner, lang="en")
         avatar = Path(card["avatar"]).read_bytes() if card and card["avatar"] else None
@@ -253,6 +251,8 @@ def _run(args):
             preset, avatar = None, Path(preset).read_bytes()
         identity = state.create(args.id, display=args.name or (card["name"] if card else None), text=text, avatar_preset=preset, avatar_bytes=avatar,
                                 work_directory=args.work_directory and args.work_directory.expanduser().absolute())
+        if owner:
+            presets.save_owner_profile(owner)  # the next new agent begins with it; one that was not created changes nothing
         _print(args, identity.to_dict(), f"new identity {identity.id} ({identity.name}): {identity.directory}"
                + ("" if state.current() else f"\nthe-harness agent use {identity.id} makes it the current one"))
         return 0
