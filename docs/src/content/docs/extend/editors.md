@@ -72,7 +72,9 @@ In Zed's `settings.json`:
 {"agent_servers": {"The Harness": {"command": "harness", "args": ["acp"]}}}
 ```
 
-Each thread is a session. The editor shows the agent's messages, each program it runs as
+Each thread is a session. It works where `session.environment` says, or in what
+`the-harness acp --workspace KIND` names; where the setting is `ask`, it works as a project.
+A project works in the folder the editor opened the thread in. The editor shows the agent's messages, each program it runs as
 a tool call, and asks you when the agent waits for an approval. A prompt ends with the
 agent's turn; the thread's next prompt goes to the same conversation, and cancelling ends
 the turn, not the conversation.

@@ -16,7 +16,8 @@ def main(arguments=None) -> int:
                                                  "logs on stderr.")
     parser.add_argument("--workspace", default="auto",
                         help="where a session's tasks run, as the-harness run --workspace takes it (default auto: "
-                             "the session host picks)")
+                             "session.environment, or a project where that asks); a project works in the editor's "
+                             "folder")
     args = parser.parse_args(list(arguments or []))
     # The protocol gets the process's stdout to itself: anything else written there
     # (by this process or one it starts) goes to stderr.

@@ -3,7 +3,8 @@
 An editor (Zed, or any other ACP client) starts `harness acp` and talks JSON-RPC 2.0 to
 it over stdio, one JSON message per line: stdout carries protocol messages only, logs go
 to stderr. Each ACP session is one conversation of the app's agent on this computer in
-the user's session host: the first prompt starts it with its text, later prompts are
+the user's session host: the first prompt starts it with its text in the folder the editor
+named for the session (when its workspace works in a folder), later prompts are
 messages to it, and its trace records reach the editor as session updates while a turn
 runs (Updates). When an agent of the session waits for the user's approval (a program's
 confirmation, or physical input under the physical-input policy), the editor is asked
@@ -336,9 +337,29 @@ class Session:
             raise AcpError(INTERNAL_ERROR, f"{type(turn.error).__name__}: {turn.error}")
         return {"stopReason": turn.reason}
 
+    def _place(self, host) -> tuple:
+        """Where the session's conversation works, as (workspace, folder) for Host.task:
+        the agent's workspace, bound to the editor's folder (the session's cwd) when it
+        is a kind that works in a folder. With "auto", session.environment names the kind;
+        where that asks (or has no last choice yet), nobody can be asked here and the
+        editor's folder alone names it, as a folder alone does for the host."""
+        workspace = self.agent.workspace
+        if not self.cwd:
+            return workspace, None
+        offered = host.get("/api/app/environments")
+        named = workspace
+        if workspace == "auto":
+            setting = offered.get("setting")
+            named = offered.get("selected") if setting in ("ask", "last") else setting
+            if setting == "ask" or named is None:
+                return workspace, self.cwd
+        takes_folder = any(row.get("value") == named and row.get("folder") for row in offered.get("options") or [])
+        return (named, self.cwd) if takes_folder else (workspace, None)
+
     def _start(self, text: str, turn: Turn) -> None:
         host = self.agent.host()
-        conversation = host.task(text, self.agent.workspace)
+        workspace, folder = self._place(host)
+        conversation = host.task(text, workspace, folder=folder)
         with self.lock:
             if turn.cancelled:
                 cancelled = True

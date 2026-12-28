@@ -64,7 +64,7 @@ the-harness install acp
 {"agent_servers": {"The Harness": {"command": "harness", "args": ["acp"]}}}
 ```
 
-每个对话线程是一个会话。编辑器会显示 agent 的消息，把它运行的每个程序显示成一次工具调用，agent 等批准时会问你。一次 prompt 随 agent 的这一轮结束；线程的下一次 prompt 发给同一个对话，取消结束的是这一轮，不是对话。
+每个对话线程是一个会话。它在 `session.environment` 指定的环境里工作，也可以用 `the-harness acp --workspace KIND` 指定；设置为 `ask` 时按项目工作。项目的文件夹就是编辑器打开这个线程时所在的文件夹。编辑器会显示 agent 的消息，把它运行的每个程序显示成一次工具调用，agent 等批准时会问你。一次 prompt 随 agent 的这一轮结束；线程的下一次 prompt 发给同一个对话，取消结束的是这一轮，不是对话。
 
 ## Claude Code 插件
 

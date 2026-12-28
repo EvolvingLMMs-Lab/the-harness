@@ -71,8 +71,10 @@ class FakeHost:
     """The session host's client: post starts a conversation that plays `script`;
     approve records the answer and plays `on_approve[accept]`."""
 
-    def __init__(self, script=(), on_approve=None, on_message=None, agents=None):
+    def __init__(self, script=(), on_approve=None, on_message=None, agents=None, setting="ask", selected=None):
         self.script = list(script)
+        # session.environment and the last conversation's choice, as the host offers them.
+        self.setting, self.selected = setting, selected
         self.on_approve = on_approve or {}
         self.on_message = on_message or {}
         # The session's agents as the host lists them (beyond the main one).
@@ -90,9 +92,16 @@ class FakeHost:
         self.main.play(*self.script)
         return {"run": run}
 
-    def task(self, text, workspace="auto", confirmation=None, runtime=None, timeout=600):
+    def task(self, text, workspace="auto", confirmation=None, runtime=None, timeout=600, *, folder=None):
         """As Host.task: POST /api/app/conversations, the conversation it started."""
-        return self.conversation(self.post("/api/tasks", {"text": text, "workspace": workspace})["run"])
+        return self.conversation(self.post("/api/tasks", {"text": text, "workspace": workspace,
+                                                          **({"folder": folder} if folder else {})})["run"])
+
+    def get(self, path):
+        """As Host.get: what a new conversation may work in (GET /api/app/environments)."""
+        assert path == "/api/app/environments", path
+        return {"options": [{"value": "none"}, {"value": "project", "folder": True}, {"value": "browser"}],
+                "selected": self.selected, "folder": "/last/project", "setting": self.setting}
 
     def conversation(self, identifier):
         if identifier not in self.conversations:
@@ -117,8 +126,8 @@ class Client:
     """A test ACP client: runs the agent's stdio loop on pipes, sends requests, collects
     the agent's notifications and answers its permission requests with `permission`."""
 
-    def __init__(self, host, permission="allow_once"):
-        self.agent = Agent(host, log=lambda message: None, poll=0.02)
+    def __init__(self, host, permission="allow_once", **options):
+        self.agent = Agent(host, log=lambda message: None, poll=0.02, **options)
         self.permission = permission
         agent_in, to_agent = os.pipe()
         from_agent, agent_out = os.pipe()
@@ -256,7 +265,7 @@ class AcpTest(unittest.TestCase):
         response = client.call("session/prompt", {"sessionId": session,
                                                   "prompt": [{"type": "text", "text": "count the files"}]})
         self.assertEqual(response["result"], {"stopReason": "end_turn"})
-        self.assertEqual(host.posts, [("/api/tasks", {"text": "count the files", "workspace": "auto"})])
+        self.assertEqual(host.posts, [("/api/tasks", {"text": "count the files", "workspace": "auto", "folder": "/work"})])
         self.assertEqual(client.kinds(), ["agent_thought_chunk", "tool_call", "tool_call_update", "tool_call_update",
                                           "agent_message_chunk"])
         updates = [item["update"] for item in client.updates]
@@ -411,6 +420,36 @@ class AcpTest(unittest.TestCase):
         result = client.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})["result"]
         self.assertEqual(result["protocolVersion"], 1)
         self.assertTrue(client.serving.is_alive())
+
+    def test_a_session_works_in_the_editors_folder(self):
+        """session/new names the editor's folder (cwd). A workspace that works in a folder
+        is bound to it, whether --workspace names the kind or session.environment does;
+        where the setting asks, nobody can be asked and the folder alone names the
+        workspace, as it does for the-harness run --folder. A kind that takes no folder
+        is given none."""
+        cases = [("auto", "ask", None, ("auto", "/work")),
+                 ("auto", "ask", "none", ("auto", "/work")),
+                 ("auto", "last", None, ("auto", "/work")),
+                 ("auto", "last", "project", ("project", "/work")),
+                 ("auto", "last", "none", ("auto", None)),
+                 ("auto", "project", None, ("project", "/work")),
+                 ("auto", "none", "project", ("auto", None)),
+                 ("project", "ask", None, ("project", "/work")),
+                 ("project", "none", None, ("project", "/work")),
+                 ("none", "ask", None, ("none", None)),
+                 ("browser", "project", "project", ("browser", None))]
+        for workspace, setting, selected, (kind, folder) in cases:
+            with self.subTest(workspace=workspace, setting=setting, selected=selected):
+                host = FakeHost(answer(), setting=setting, selected=selected)
+                client = Client(host, workspace=workspace)
+                try:
+                    response = client.call("session/prompt", {"sessionId": self.session(client),
+                                                              "prompt": [{"type": "text", "text": "hi"}]})
+                finally:
+                    client.close()
+                self.assertEqual(response.get("result"), {"stopReason": "end_turn"})
+                self.assertEqual(host.posts, [("/api/tasks", {"text": "hi", "workspace": kind,
+                                                              **({"folder": folder} if folder else {})})])
 
     def test_prompt_text(self):
         self.assertEqual(prompt_text([{"type": "text", "text": "open"}, {"type": "image", "data": "..."},

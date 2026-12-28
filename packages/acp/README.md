@@ -32,7 +32,7 @@ Then open a new thread with The Harness in the agent panel. Any other ACP client
 - When the agent waits for your approval (a program under ask-before-acting, or a step that uses your real mouse and keyboard under the physical-input policy), the editor asks you: Allow once or Reject. Nothing is approved without your answer.
 - Stopping the thread in the editor closes the conversation.
 
-`harness acp --workspace NAME` picks where tasks run, as `harness run --workspace` does (default `auto`). Logs go to stderr.
+`harness acp --workspace NAME` picks where tasks run, as `harness run --workspace` does. With the default `auto`, the setting `session.environment` decides; where it is `ask` (its default), the thread works as a project in the folder the editor opened it in. A project always works in that folder. Logs go to stderr.
 
 ## Protocol
 
