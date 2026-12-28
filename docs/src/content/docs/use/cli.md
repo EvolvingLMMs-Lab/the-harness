@@ -116,6 +116,8 @@ These are the commands of the terminal chat (`/pause`, `/continue`, `/approve [a
 
 A sub-agent approval includes an `agent` and a `request_id`. Copy both fields into its `approve`, `reject` or `confirm` reply. A main-agent reply can also carry the request ID from its waiting state record (`request.id`). A reply to a sensitive step, or to an [agent that works on its own](/docs/configure/models/#an-agent-that-works-on-its-own), must carry it.
 
+An agent that works on its own has no pause: `pause` ends its turn, and the next message starts another.
+
 | Out | |
 |---|---|
 | `{"type": "started", "run": "..."}` | the conversation started |
