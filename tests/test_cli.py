@@ -178,3 +178,16 @@ class ConfigTest(unittest.TestCase):
                 self.assertNotIn("fake-", str(refused.exception))
         self.assertEqual(self.kept(), "fake-first-value-1111")
         self.assertEqual(json.loads(self.config("get", "general.theme", "--json")[1])["value"], "system")
+
+    def test_an_empty_provider_key_is_refused_and_the_kept_one_stays(self):
+        from harness.problems import Problem
+
+        for kept in (None, "fake-first-value-1111"):
+            if kept:
+                self.config("set", self.KEY, kept)
+            for empty in ("", "   "):
+                with self.assertRaises(Problem) as refused:
+                    self.config("set", self.KEY, empty, "--json")
+                self.assertEqual(refused.exception.code, "setting_value")
+                self.assertEqual(refused.exception.fix, f"the-harness config unset {self.KEY}")
+                self.assertEqual(self.kept(), kept)

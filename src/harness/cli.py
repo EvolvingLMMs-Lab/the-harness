@@ -2593,6 +2593,9 @@ def _config(words) -> int:
                           f"the-harness config {args.action} {key}{' VALUE' if args.action == 'set' else ''} "
                           "(without --identity)", code="global_setting")
         if args.action == "set":
+            if not args.value.strip():
+                # An empty key would take the place of the one kept and be read as none.
+                raise Problem(f"{key} needs a value", f"the-harness config unset {key}", code="setting_value")
             credentials.save(args.value, key)
         else:
             credentials.keep(key, None)
