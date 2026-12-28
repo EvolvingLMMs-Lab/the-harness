@@ -1157,7 +1157,7 @@ def commons(server, body):
             raise Problem(str(err), "provide an existing room and message_id to delete", code="no_message") from None
         return {"ok": True, **res}
     if action == "send":
-        from harness_agent.places.commons import CommonsStaleConflict
+        from harness_agent.places.commons import CommonsMessageTooLong, CommonsStaleConflict
 
         text = str(body.get("text") or "").strip()
         if not text:
@@ -1181,6 +1181,8 @@ def commons(server, body):
             raise Problem(str(err), "you are not a member of this explicit room", code="forbidden") from None
         except CommonsStaleConflict as conflict:
             return conflict.to_dict()
+        except CommonsMessageTooLong as err:
+            raise Problem(str(err), "shorten it or send it in parts", code="message_too_long") from None
         except ValueError as err:
             raise Problem(str(err), "pick an existing message to reply to", code="bad_reply") from None
         return {

@@ -467,6 +467,10 @@ class StaleReaction(ValueError):
     """This sender's reaction changed after the caller's snapshot."""
 
 
+class CommonsMessageTooLong(ValueError):
+    """A message of more than `MESSAGE_MAX_LEN` characters: it is refused whole, never cut."""
+
+
 ROOM_MEMBERSHIP_MODES = ("open_default", "explicit")
 
 
@@ -2127,7 +2131,7 @@ class CommonsSpace:
         if not body:
             raise ValueError("message text must be non-empty")
         if len(body) > MESSAGE_MAX_LEN:
-            body = body[:MESSAGE_MAX_LEN]
+            raise CommonsMessageTooLong(f"message text is {len(body)} characters, more than the {MESSAGE_MAX_LEN} a message may have")
         clean_uris = [str(u).strip() for u in (uris or ()) if isinstance(u, str) and str(u).strip()]
         has_art = (
             bool(has_shared_artifact)
@@ -2738,6 +2742,8 @@ class CommonsSpace:
             return {"result": conflict.to_dict()}
         except CommonsAccessError as exc:
             raise Refused("commons.forbidden", str(exc)) from None
+        except CommonsMessageTooLong as exc:
+            raise Refused("commons.message_too_long", str(exc)) from None
         except ValueError as exc:
             raise Refused("commons.unknown_message", str(exc)) from None
         return {

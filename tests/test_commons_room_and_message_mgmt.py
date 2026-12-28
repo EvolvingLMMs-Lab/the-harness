@@ -274,5 +274,26 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         self.assertEqual(agent_host.commons(server, {"room": "lougne", "path": "note.md"})["file"]["content"], "hi")
 
 
+    def test_06_a_message_over_the_limit_is_refused_whole_and_never_cut(self):
+        from harness_agent.places.commons import MESSAGE_MAX_LEN
+
+        space = CommonsSpace(self.root / "commons")
+        server = _StubServer(space)
+        most = "x" * (MESSAGE_MAX_LEN - 3) + "END"
+        sent = agent_host.commons(server, {"action": "send", "room": DEFAULT_ROOM, "text": f"  {most}\n"})
+        self.assertEqual(sent["message"]["text"], most)  # the limit is of the text without the space around it
+
+        for long in ("x" + most, "中" * (3 * MESSAGE_MAX_LEN) + "END"):
+            with self.assertRaises(Problem) as ctx:
+                agent_host.commons(server, {"action": "send", "room": DEFAULT_ROOM, "text": long})
+            self.assertEqual(ctx.exception.code, "message_too_long")
+            self.assertIn(f"{len(long)} characters", str(ctx.exception))
+            self.assertIn(str(MESSAGE_MAX_LEN), str(ctx.exception))
+            # The same for an agent or whoever else posts: there is one place that takes messages.
+            with self.assertRaisesRegex(ValueError, f"{len(long)} characters"):
+                space.post_message(DEFAULT_ROOM, long, sender_id="a", sender_name="A")
+        self.assertEqual([m["text"] for m in space.read_room(DEFAULT_ROOM, actor_id="owner")["messages"]], [most])
+
+
 if __name__ == "__main__":
     unittest.main()
