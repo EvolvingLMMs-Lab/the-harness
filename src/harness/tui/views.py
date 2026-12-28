@@ -165,10 +165,12 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
     (a line under the title: where it is, a path), the rows in order (`headers`: indices of rows
     that name a group and are not picked), `hint` at the foot, `empty` when there are no
     rows. Returns (key, index): "enter" on a row, one of `keys` pressed on a row (index None
-    when there are no rows), "left" with `back` (← or Backspace: up a level); None when closed.
-    It moves with the keymap's Select keys, as every list; ? shows them."""
+    when there is no row to pick), "left" with `back` (← or Backspace: up a level); None when
+    closed. It moves with the keymap's Select keys, as every list; ? shows them. When every row
+    is a header (a page of text) the same keys scroll it."""
     headers = set(headers)
     picks = [index for index in range(len(rows)) if index not in headers]
+    stops = picks or list(range(len(rows)))  # where the cursor rests: the rows picked, else every row
     state = {"at": picks.index(current) if current in picks else 0, "help": False}
 
     def listing():
@@ -183,7 +185,7 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
         return out or [("class:dim", f"  {empty}")]
 
     def move(step):
-        state["at"] = max(0, min(state["at"] + step, len(picks) - 1))
+        state["at"] = max(0, min(state["at"] + step, len(stops) - 1))
 
     def chosen():
         return picks[state["at"]] if picks else None
@@ -214,8 +216,7 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
         state["help"] = not state["help"]
 
     def cursor():
-        found = chosen()
-        return Point(0, found if found is not None else 0)
+        return Point(0, stops[state["at"]] if stops else 0)
 
     parts = [Window(FormattedTextControl([("class:title", title)]), height=1)]
     if top:

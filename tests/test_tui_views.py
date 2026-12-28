@@ -682,6 +682,29 @@ class BrowseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await asyncio.wait_for(task, 3), ("c", None))
             self.assertIn("Nothing on the calendar.", shown)
 
+    async def test_a_list_of_headers_only_scrolls_with_the_keys_that_move(self):
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        real, apps = views.Application, []
+        listed = [f"2026-12-{day:02d}" for day in range(1, 29)] + ["By model (1)", "  a-model"]
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()), \
+                mock.patch.object(views, "Application", side_effect=lambda *a, **k: apps.append(real(*a, **k)) or apps[-1]):
+            task = asyncio.ensure_future(views.browse("Usage", listed, headers=range(len(listed)), keys=["o"]))
+            await asyncio.sleep(0.1)
+            control = apps[0].layout.container.children[2].content
+            self.assertEqual(control.get_cursor_position().y, 0)
+            pipe.send_text("\x1b[B")    # Down
+            await asyncio.sleep(0.1)
+            self.assertEqual(control.get_cursor_position().y, 1)
+            pipe.send_text("\x1b[F")    # End
+            await asyncio.sleep(0.1)
+            self.assertEqual(control.get_cursor_position().y, len(listed) - 1)   # the last row is in the window
+            pipe.send_text("\r")        # nothing to pick: Enter does nothing
+            pipe.send_text("o")
+            self.assertEqual(await asyncio.wait_for(task, 3), ("o", None))
+
 
 if __name__ == "__main__":
     unittest.main()
