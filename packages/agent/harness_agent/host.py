@@ -1073,6 +1073,7 @@ def commons(server, body):
             "capabilities": {"room_membership": True},
         }
     if action == "create_room":
+        known = {row["id"] for row in space.list_rooms(actor_id=actor_id)}
         try:
             info = space.create_room(
                 raw_room or str(body.get("title") or "room"),
@@ -1087,6 +1088,7 @@ def commons(server, body):
             raise Problem(str(err), "check room name and members list", code="bad_room") from None
         return {
             "ok": True,
+            "existed": info["id"] in known,  # then it is the room that was there, with the title it had
             "room": info,
             "membership_mode": info["membership_mode"],
             "members": info["members"],

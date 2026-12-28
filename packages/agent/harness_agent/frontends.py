@@ -742,6 +742,10 @@ def commons_main(arguments=None) -> int:
             _print(args, res, [f"reacted {args.reaction} on {args.message_id}"])
         elif what == "create":
             res = client.post("commons", {"action": "create_room", "room": args.room, "title": args.title or args.room})
+            if res.get("existed"):
+                from harness.sdk import Problem
+
+                raise Problem(f"room #{res['room']['id']} exists ({res['room'].get('title', '')})", "choose another name", code="room_exists")
             _print(args, res, [f"created #{res['room']['id']}"])
         elif what == "files":
             data_res = client.get("commons")

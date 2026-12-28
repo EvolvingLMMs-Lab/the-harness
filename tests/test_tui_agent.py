@@ -395,6 +395,26 @@ class AgentChatTests(unittest.TestCase):
 
 
 class CoreCommandTests(unittest.TestCase):
+    def test_a_new_room_that_exists_is_not_said_to_be_created(self):
+        from harness.tui.commands import Commands
+        from test_commons_room_and_message_mgmt import _StubServer
+        from harness_agent import host
+        from harness_agent.places.commons import CommonsSpace
+
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": tmp}))
+        space = CommonsSpace(Path(tmp))
+        self.addCleanup(space.close)
+        server, notes = _StubServer(space), []
+        client = SimpleNamespace(post=lambda path, body: host.commons(server, body), get=lambda path: {})
+        commands = SimpleNamespace(identity={}, _host=lambda: client, note=notes.append,
+                                   app=SimpleNamespace(create_background_task=asyncio.run),
+                                   _guarded=lambda fn: fn(), _view=mock.AsyncMock())
+        Commands.do_commons(commands, "new bed Old bed")
+        Commands.do_commons(commands, "new bed New bed")
+        self.assertEqual(notes, ["Created room #bed", "Room #bed exists (Old bed)"])
+        self.assertEqual([room["title"] for room in space.list_rooms() if room["id"] == "bed"], ["Old bed"])
+
     def test_terminal_unreact_only_removes_owner_vote(self):
         from harness.tui.commands import Commands
         from test_commons_room_and_message_mgmt import _StubServer

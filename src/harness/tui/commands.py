@@ -1415,6 +1415,9 @@ class Commands:
                 title = " ".join(parts[2:]) or room
                 res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "create_room", "room": room, "title": title}))
                 created = (res or {}).get("room") or {}
+                if (res or {}).get("existed"):
+                    self.note(f"Room #{created.get('id', room)} exists ({created.get('title', '')})")
+                    return
                 self.note(f"Created room #{created.get('id', room)}")
                 return
             if parts and parts[0] == "rename" and len(parts) >= 3:

@@ -78,6 +78,27 @@ class CommonsCommandLineTests(unittest.TestCase):
         status, out, _ = self.run_commons("write-file", "pot2.txt", "grown", "--json")
         self.assertEqual((status, json.loads(out)["file"]["path"]), (0, "pot2.txt"))
 
+    def test_creating_a_room_that_exists_says_so(self):
+        self.assertEqual(self.run_commons("create", "bed", "--title", "Old bed"), (0, "created #bed\n", ""))
+        self.run_commons("send", "bed", "Original group")
+        for words in (("bed", "--title", "New bed"), ("bed",), ("BED",), ("Old bed",), ("other", "--title", "old BED"), ("bed", "--json")):
+            status, out, err = self.run_commons("create", *words)
+            self.assertEqual((status, out), (1, ""), words)
+            self.assertEqual(err, "harness: room #bed exists (Old bed)\n  choose another name\n", words)
+        self.assertEqual(self.run_commons("create", "lounge")[0], 1)
+        rooms = {room["id"]: room for room in self.space.list_rooms(actor_id="owner")}
+        self.assertEqual(sorted(rooms), ["bed", DEFAULT_ROOM])
+        self.assertEqual((rooms["bed"]["title"], rooms["bed"]["message_count"]), ("Old bed", 1))
+        # The host says which it was, for every frontend, and a room that was not there is created as before.
+        server = _StubServer(self.space)
+        again = agent_host.commons(server, {"action": "create_room", "room": "bed", "title": "New bed"})
+        self.assertEqual((again["ok"], again["existed"], again["room"]["title"]), (True, True, "Old bed"))
+        closed = agent_host.commons(server, {"action": "create_room", "room": "closed", "title": "Closed", "members": ["ada"]})
+        self.assertEqual((closed["existed"], closed["membership_mode"]), (False, "explicit"))
+        self.assertTrue(agent_host.commons(server, {"action": "create_room", "room": "closed", "title": "Closed", "members": ["ada"]})["existed"])
+        status, out, _ = self.run_commons("create", "shed", "--json")
+        self.assertEqual((status, json.loads(out)["existed"], json.loads(out)["room"]["id"]), (0, False, "shed"))
+
 
 class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
     def setUp(self):
