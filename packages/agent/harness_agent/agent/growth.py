@@ -105,12 +105,13 @@ def grown(world: World, wake: Wake, tree: Tree, records: Records, made: Callable
         each: dict[str, list[dict[str, Any]]] = {}
         for one in left:
             each.setdefault("" if wake.changed else repr(situation.itself(one)), []).append(one)
+        among = _for_what_came(tree)
         for number, ones in enumerate(each.values()):
             condition, alone = condition_for(ones, number), [situation.alone(now, one) for one in ones]
-            if (same := there_again(tree, condition, action, own, records, made, alone, failed)) is not None:
+            if (same := there_again(tree, condition, action, own, records, made, alone, failed, among(ones))) is not None:
                 again.append(same)
             else:
-                grows.append(_leaf([*condition, *_since(world, wake, now, tree, records, condition, own, alone, number)], action))
+                grows.append(_leaf([*condition, *_since(world, wake, tree, records, condition, own, alone, number)], action))
     else:
         condition = condition_for(left, 0)
         grows.append(_leaf([*condition, *_only_then(world, wake, records, [condition], MOMENT)]))
@@ -176,12 +177,15 @@ def _clock(now: dict[str, Any]) -> float:
     return situation.found(now, situation.CLOCK)[0]["value"]
 
 
-def _since(world: World, wake: Wake, measured: dict[str, Any], tree: Tree, records: Records, condition: list[dict[str, Any]], own: Outcome, alone: list[dict[str, Any]], name: Any) -> list[dict[str, Any]]:
+def _since(world: World, wake: Wake, tree: Tree, records: Records, condition: list[dict[str, Any]], own: Outcome, alone: list[dict[str, Any]], name: Any) -> list[dict[str, Any]]:
     """The judgment of the clock that a leaf by this condition has besides, if it would cover situations with another outcome than its `own`: it holds from a time between the last of them and what it
     covers after that. None if there are none, if the clock does not keep them apart, or if the values that it judges do and another node handles them: then its condition is determined anew by these
-    (`determined`). `measured` is the situation of the tick that began the wake."""
-    covered = [(point.situation(), point.outcome) for point in records.covered(condition)]
-    at = _clock(measured)
+    (`determined`)."""
+    points = list(records.covered(condition))
+    if all(point.outcome in (own, None) for point in points):  # so it is for most, and their situations are not put together for that: one can be of very many things, and be covered for each of them
+        return []
+    covered = [(point.situation(), point.outcome) for point in points]
+    at = _clock(wake.tick.situation)
     others = [(now, outcome) for now, outcome in covered if outcome not in (own, None) and _clock(now) < at]
     if not others:
         return []
@@ -210,16 +214,37 @@ def _yields(world: World, wake: Wake, now: dict[str, Any], tree: Tree, records: 
     return found
 
 
+def _for_what_came(tree: Tree) -> Callable[[list[dict[str, Any]]], list[tuple[Node, Reach]]]:
+    """Gives, for some things that came, the leaves among which `there_again` can find one for them, each with how the walk comes to it, in the order they are walked. Left out is a leaf with a judgment that names
+    only other things that come: that does not hold when one of these has come alone, and what grows for these does not judge the same. So when there are very many leaves, for one object each, not all of
+    them are looked at for each of very many things that came."""
+    leaves = [(node, reach) for node, reach in reaches(tree.root) if node.kind == nodes.LEAF]
+    for_any: list[int] = []
+    by: dict[tuple[str, str | None], list[int]] = {}
+    for place, (node, _) in enumerate(leaves):
+        only = next((items for items in (_items(judgment["item"]) for judgment in node.condition) if items and all(
+            situation.arrives(one["what"]) and one.get("in") is None and (one.get("object") is not None or one.get("no_object")) for one in items)), None)
+        if only is None:
+            for_any.append(place)
+        for name in {(one["what"], one.get("object")) for one in only or ()}:
+            by.setdefault(name, []).append(place)
+
+    def among(ones: list[dict[str, Any]]) -> list[tuple[Node, Reach]]:
+        return [leaves[place] for place in sorted({*for_any, *(place for one in ones for place in by.get((one["what"], one["object"]), ()))})]
+
+    return among
+
+
 def there_again(tree: Tree, grows: list[dict[str, Any]], action: dict[str, Any], own: Outcome, records: Records, made: Callable[[], set[str]], alone: list[dict[str, Any]],
-                failed: set[str]) -> dict[str, Any] | None:
+                failed: set[str], among: Iterable[tuple[Node, Reach]] | None = None) -> dict[str, Any] | None:
     """The leaf of the tree that is determined anew in place of one with the condition `grows` and this `action`, whose outcome is `own`, by its path as the `node`, with its `condition` then; the first in the
     order they are walked, None if there is none. `alone` are the situations it is for, each as if nothing else had come. It is one for which all of this is so:
     - it does the same, did not fail, and the walk comes to it in these situations;
     - what it judges and does not hold in all of them, `grows` judges too, and it gets the threshold of that. That is none of the clock;
     - by the condition it has then it covers nothing that is recorded with another outcome;
     - it grew: its path is in `made()`. What the model added stays as it is, and so does what was rewritten.
-    Its other thresholds stay what triggers, time and wakes have made them."""
-    for node, reach in reaches(tree.root):
+    Its other thresholds stay what triggers, time and wakes have made them. `among` are the leaves that are looked at, as `_for_what_came` gives them for what came in these situations; all of the tree if not given."""
+    for node, reach in reaches(tree.root) if among is None else among:
         if node.kind != nodes.LEAF or node.rewritten is not None or node.action != action or node.path in failed:
             continue
         condition = [judgment if all(nodes.holds([judgment], now) for now in alone) else next((one for one in grows if _judge_the_same(judgment, one)), None) for judgment in node.condition]

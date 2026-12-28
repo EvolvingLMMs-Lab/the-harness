@@ -22,7 +22,7 @@ from harness.sdk import Preempted
 from harness_agent.agent import AgentExecutions, Reply, behavior_tree, executions, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.records import Records, did
-from harness_agent.agent.tick import handler, read_tree
+from harness_agent.agent.tick import handler, read_tree, reaches
 from harness_agent.app import ANYONE, exchanged, having
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, signals
 from said import words
@@ -902,6 +902,24 @@ class RepeatedTests(GrowthCase):
         with mock.patch.object(situation, "alone", one_alone):
             self.assertEqual(self.comes(), ([first, LAST], 1))
         self.assertEqual((bool(kept), all(kept)), (True, True))
+
+    def test_the_leaves_looked_at_for_what_came_are_all_but_those_that_name_only_other_things(self):
+        """Among them the one is looked for that is there again (`growth._for_what_came`). A leaf with a judgment of other things that come, and of nothing else, cannot hold when this has come alone."""
+        a, at = "external event probe/a", lambda item: [{"item": item, "direction": "not below", "threshold": 0}]
+        walked = lambda: [node.path for node, _ in reaches(read_tree(self.w, self.w.resolve("/Agent/behavior_tree")).root) if node.kind == "leaf"]
+        others = [path for path in walked() if path != LAST and not self.is_of_own_doings(path)]  # what grew for the tool that there is here: another thing that comes
+        of = {name: self.add(leaf("ok", number, condition)) for number, (name, condition) in enumerate({
+            "whatever it is about": judged(a), "the browser": judged(a, "/App/browser"), "the terminal": judged(a, "/App/terminal"), "in the App": at({"what": a, "in": "/App"}),
+            "about none": at({"what": a, "no_object": True}), "the browser, at a time": [*judged(a, "/App/browser"), *judged("clock", None, self.world_clock.now + 60, "not above")],
+            "either": at(nodes.any_of([{"what": a, "object": "/App/browser"}, {"what": a, "object": "/App/terminal"}])), "a signal": judged("signal received", "/App/browser")}.items())}
+        leaves, among = walked(), growth._for_what_came(read_tree(self.w, self.w.resolve("/Agent/behavior_tree")))
+        for objects, left_out in ((("/App/terminal",), ("the browser", "about none", "the browser, at a time")), ((None,), ("the browser", "the terminal", "the browser, at a time", "either")),
+                                  (("/App/terminal", "/App/browser"), ("about none",)), (("/App/probe",), ("the browser", "the terminal", "about none", "the browser, at a time", "either"))):
+            with self.subTest(objects):
+                found = [node.path for node, _ in among([situation.item(a, 1.0, object) for object in objects])]
+                self.assertEqual(found, [path for path in leaves if path not in [*others, *(of[name] for name in left_out)]])
+        self.assertLess({*of.values(), *others, LAST}, set(leaves))
+        self.assertTrue(others)
 
     def test_when_it_fails_and_it_is_not_known_what_the_model_would_do_the_next_time_wakes_it(self):
         self.does(self.USE)
