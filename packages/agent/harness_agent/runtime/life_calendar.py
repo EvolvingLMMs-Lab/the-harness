@@ -8,6 +8,7 @@ read here without a program being executed. One is shown as a row: `id` is its p
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,6 +34,7 @@ REMOVED = 50  # removals that are looked back on for one to be put back
 FIELDS = ("text", "time", "repeat", "lasts", "kind")  # of an entry, that it is created with
 PERSON = {"platform": PLATFORM, "account": USER}
 AGENT_ITSELF = {"object": f"/{AGENT}"}
+_NUMBER = re.compile(r"\d+(\.\d+)?")  # seconds written as text
 
 A_TIME = "a time is an ISO time (2026-11-26T15:00), HH:MM, or seconds"
 
@@ -41,7 +43,8 @@ _BY = {participant_name(PERSON): "owner", f"/{AGENT}": "agent"}
 
 
 def seconds(value: Any, now: float) -> float:
-    """Seconds from a number, an ISO time, or HH:MM (today, or tomorrow when it has passed)."""
+    """Seconds from a number, an ISO time, or HH:MM (today, or tomorrow when it has passed). A number can be written as text, as a
+    command line or a query gives it; what is also an ISO date, such as 20261126, is the date."""
     if isinstance(value, (int, float)):
         return float(value)
     text = str(value).strip()
@@ -50,7 +53,12 @@ def seconds(value: Any, now: float) -> float:
         moment = datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
         # Tomorrow is the next local date at that time, which is not always 24 hours later.
         return moment.timestamp() if moment.timestamp() > now else (moment + timedelta(days=1)).timestamp()
-    return datetime.fromisoformat(text).timestamp()
+    try:
+        return datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        if not _NUMBER.fullmatch(text):
+            raise
+        return float(text)
 
 
 def _time(value: Any, now: float) -> float:

@@ -21,7 +21,7 @@ from harness_agent import host
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
-from harness_agent.runtime.life_calendar import CALENDAR
+from harness_agent.runtime.life_calendar import CALENDAR, seconds
 from harness_agent.runtime.world_exchange import USER
 from world_entries import add, not_by_the_agent
 
@@ -143,6 +143,18 @@ class RouteTests(ExchangeCase):
                 self.ask(action="move", id=path, **body)
             self.assertEqual(refused.exception.code, "calendar_time")
         self.assertEqual(self.content(self.ada, path), before)
+
+    def test_seconds_can_be_given_as_text(self):
+        soon = (int(time.time()) // 60 + 100) * 60
+        made = self.ask(action="add", title="tea", at=str(soon), until=f"{soon + 1800}.0")["result"]  # as a command line gives them
+        self.assertEqual((made["at"], made["until"]), (soon, soon + 1800))
+        shown = self.ask(**{"from": str(soon - 60), "to": str(soon + 60)})  # and a query
+        self.assertEqual((shown["start"], shown["end"], len(self.shown(shown, made["id"]))), (soon - 60, soon + 60, 1))
+        self.assertEqual(seconds("20261126", 0), datetime(2026, 11, 26).timestamp())  # an ISO date stays one
+        for text in ("-5", "1e9", "nan", "inf", "12 30", ""):
+            with self.subTest(text), self.assertRaises(Problem) as refused:
+                self.ask(action="add", title="x", at=text)
+            self.assertEqual(refused.exception.code, "calendar_time")
 
     def test_a_time_that_has_passed_is_missed(self):
         past = time.time() - 3600
