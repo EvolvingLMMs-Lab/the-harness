@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 import sys
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -24,6 +26,7 @@ from harness_agent.app import exchanged, natives
 from harness_agent.runtime.world_ask import CALL, ask_of, told
 from harness_agent.world import Call
 from harness_documents import Extracted
+from test_world_agent_tick import FIRST
 from test_world_contents import Store
 from test_world_agent_wake import ADA, BOB, WakeCase, call, calls_in
 
@@ -267,6 +270,86 @@ class EndTests(HttpCase):
         [record] = self.w.executions(wake.execution.number - 1, limit=1)
         self.assertEqual((record.result["ended"], self.contexts(), self.charged), ("failed", {}, []))
         self.assertIn("Provider HTTP 401: no key", record.result["reason"])
+
+    def served(self, answer, **settings):
+        """The Agent is asked over the network, at a server here: `answer(handler)` is what that does with a request. Gives the event that is set when there was one."""
+        asked = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]))
+                asked.set()
+                self.close_connection = True
+                answer(self)
+
+            def log_message(self, *_):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.reached(server.server_address[1], **settings)
+        return asked
+
+    def reached(self, port, **settings):
+        chat = chat_model(SETTINGS | {"base_url": f"http://127.0.0.1:{port}/v1"} | settings)
+        self.go._ask = ask_of(chat, self.model, lambda *_: None, folder=self.base, at_once=None)
+
+    @staticmethod
+    def begins_to_answer(handler, *lines):
+        handler.send_response(200)
+        handler.send_header("content-type", "text/event-stream")
+        handler.end_headers()
+        for line in lines:
+            handler.wfile.write(f"data: {json.dumps(line)}\n\n".encode())
+        handler.wfile.flush()
+
+    def test_it_ends_before_the_model_was_done(self):
+        """Whether anything came back or not, and however it ends, a node grows that wakes the model again."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        half = {"choices": [{"delta": {"content": "I will"}}]}
+        ends = {"cut off": lambda _handler: None, "cut off as it began": lambda handler: self.begins_to_answer(handler), "cut off after half a text": lambda handler: self.begins_to_answer(handler, half),
+                "no answer in time from behind it": lambda handler: handler.send_error(504), "stopped": lambda _handler: release.wait(30), "closed": lambda _handler: release.wait(30)}
+        for how, answer in ends.items():
+            for stream in (True, False):
+                with self.subTest(how, stream=stream):
+                    asked, there = self.served(answer, stream=stream), set(self.names(FIRST))
+                    self.message()
+                    self.assertTrue(asked.wait(20))
+                    if how == "stopped":
+                        self.go.stop(self.go.wakes[0])
+                    elif how == "closed":
+                        [wake], before = self.go.wakes, self.go
+                        self.open()
+                        self.w.begin()
+                        self.assertTrue(before.wait(wake, 30))
+                    self.settled()
+                    result = self.content(self.last_record())["result"]
+                    self.assertEqual((result["ended"], result["executed"], result["due"], result["calls"]), ({"stopped": "stopped", "closed": "interrupted"}.get(how, "failed"), True, True, []))
+                    [grown] = set(self.names(FIRST)) - there
+                    self.assertEqual(self.content(f"{FIRST}/{grown}/2")["action"]["kind"], "wake")
+                    self.do("/Agent/behavior_tree", "remove", node=f"{FIRST}/{grown}")
+
+    def last_record(self):
+        return max((f"/Agent/memory/{name}" for name in self.names("/Agent/memory")), key=lambda path: int(path.rpartition("/")[2]))
+
+    def test_the_model_did_not_begin(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            nobody = free.getsockname()[1]
+        for how, reach, reason in (("refused", lambda: self.served(lambda handler: handler.send_error(401)), "HTTP 401"),
+                                   ("busy", lambda: self.served(lambda handler: handler.send_error(503)), "HTTP 503"), ("not there", lambda: self.reached(nobody), "request failed")):
+            with self.subTest(how):
+                reach()
+                there = self.names(FIRST)
+                wake = self.wake()
+                result = self.content(wake.record)["result"]
+                self.assertEqual((result["ended"], result["executed"], "due" in result, wake.grown, self.names(FIRST)), ("not begun", False, False, [], there))
+                self.assertIn(reason, result["reason"])
+                self.assertEqual(self.content("/Agent")["answered"], [])
 
     def test_two_wakes_at_once(self):
         both = threading.Barrier(2, timeout=20)

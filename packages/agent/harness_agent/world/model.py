@@ -192,10 +192,11 @@ class Model:
     # Models that are asked over HTTP.
 
     def complete(self, chat: Any, system: Any, messages: Any, *, on_begin: Callable[[ModelExecution], Any] | None = None,
-                 **options: Any) -> Any:
+                 on_asked: Callable[[], Any] = lambda: None, on_refused: Callable[[], Any] = lambda: None, **options: Any) -> Any:
         """The reply of `chat` to `messages`, its `complete(system, messages, **options)`: the only way to have it
         execute. SpendingLimit when an execution is not let begin or is stopped for the quota. `on_begin(execution)`
-        is given each execution, one for every request that is sent. `messages` can be a function that gives them, which is called once the execution has begun."""
+        is given each execution, one for every request that is sent. `messages` can be a function that gives them, which is called once the execution has begun.
+        `on_asked()` is called just before each request is sent, and `on_refused()` after one with which the model did certainly not begin."""
         takes = _parameters(chat.complete)
         cancellation = options.get("cancellation")
         if cancellation is None and takes("cancellation"):
@@ -211,6 +212,15 @@ class Model:
 
         execution = begin()
 
+        def sent(send: Callable[[], Any]) -> Any:
+            on_asked()
+            try:
+                return send()
+            except BaseException as error:
+                if getattr(error, "refused", False):
+                    on_refused()
+                raise
+
         def request(send: Callable[[], Any], usage_of: Callable[[Any], Mapping[str, Any]]) -> Any:
             nonlocal execution
             if execution.finished:  # it is sent again
@@ -218,7 +228,7 @@ class Model:
                     raise Preempted()
                 execution = begin()
             try:
-                body = send()
+                body = sent(send)
             except BaseException as error:
                 self._take(execution, _of_failure(error), True)
                 raise
@@ -228,7 +238,9 @@ class Model:
         if takes("request"):
             options["request"] = request
         try:
-            reply = chat.complete(system, messages() if callable(messages) else messages, **options)
+            given = messages() if callable(messages) else messages
+            ask = lambda: chat.complete(system, given, **options)
+            reply = ask() if "request" in options else sent(ask)
         except BaseException as error:
             if not execution.finished:
                 self._take(execution, _of_failure(error), True)

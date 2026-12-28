@@ -16,14 +16,14 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 import test_world_agent_tick
-from harness_agent.agent import Reply, initial, situation, thresholds
+from harness_agent.agent import Reply, growth, initial, situation, thresholds
 from harness_agent.app import COMPONENTS, create_initial_objects, exchanged
 from harness_agent.app.consent import ALLOW
 from harness_agent.world import EXTERNAL_EVENT, signals
 from harness_agent.world.backends import WorkDirectory
 from test_world_agent_growth import LAST, NOTHING, GrowthCase
 from test_world_agent_tick import ADA, FIRST, PROBE, of_most
-from test_world_agent_wake import call, calls_in, cause_in
+from test_world_agent_wake import BOB, call, calls_in, cause_in
 
 ARRIVED, OWN = situation.ARRIVED, situation.OWN
 TREE = "/Agent/behavior_tree"
@@ -152,8 +152,7 @@ class ResultTests(OwnCase):
 
         thread = threading.Thread(target=ends)
         thread.start()
-        came, woken = self.in_a_wake(call(TERMINAL, "execute", command="weather"))
-        thread.join()
+        came, woken = self.in_a_wake(call(TERMINAL, "execute", command="weather"), then=thread.join)  # the wake goes on until it has ended
         self.settled()
         self.assertEqual((came, woken), ([("external event terminal/ended", TERMINAL)], 2))
         self.assertIn("it is snowing", str([given for given in self.stand_in.asked if "terminal/ended" in cause_in(given)]))
@@ -212,7 +211,15 @@ class NodeTests(OwnCase):
 
 
 class NothingCalledTests(OwnCase):
-    """The model calls nothing: whether it gives a text besides makes no difference, but which condition the node that grows has."""
+    """The model calls nothing and ends the wake itself: a node grows that does nothing for the same of the same object. Whether it gives a text besides makes no difference."""
+
+    COMES = 60  # times
+
+    def setUp(self):
+        disk = mock.patch("os.fsync")  # so much comes here that waiting for the disk would be most of the time
+        disk.start()
+        self.addCleanup(disk.stop)
+        super().setUp()
 
     def gives(self, text):
         self.stand_in.answer = lambda _given, _stopped: Reply(text=text)
@@ -226,21 +233,81 @@ class NothingCalledTests(OwnCase):
                 grown = self.grew()
                 self.assertEqual((self.items(grown), self.content(grown)["action"]), ([{"what": ARRIVED, "object": TERMINAL}], NOTHING))
                 asked = len(self.stand_in.asked)
-                self.assertEqual((self.signal_of(TERMINAL), len(self.stand_in.asked)), ([grown], asked))
+                for _ in range(self.COMES if text else 1):
+                    self.world_clock.now += 3600
+                    self.assertEqual((self.signal_of(TERMINAL), len(self.stand_in.asked)), ([grown], asked))
+                self.assertTrue(self.ended[-1].due)
                 self.doCleanups()
                 self.setUp()
 
-    def test_for_a_message_it_is_not(self):
+    def test_the_same_event_does_not_wake_it_again(self):
+        self.world_clock.now += 3600
+        for object in (None, TERMINAL):
+            with self.subTest(object):
+                there = set(self.children())
+                self.assertEqual(self.happened("b" if object else "a", object), [LAST])
+                [grown], wake = set(self.children()) - there, self.ended[-1]
+                self.assertEqual((self.items(grown), self.action(grown), self.grew(wake), wake.due),
+                                 ([{"what": f"external event probe/{'b' if object else 'a'}", "object": object}], "nothing", grown, True))
+                asked = len(self.stand_in.asked)
+                for _ in range(self.COMES):
+                    self.world_clock.now += 3600
+                    self.assertEqual(self.happened("b" if object else "a", object), [grown])
+                self.assertEqual(len(self.stand_in.asked), asked)
+        self.assertEqual(self.happened("b", "/App/chat"), [LAST])  # of another object
+        self.assertEqual(self.happened("c", TERMINAL), [LAST])  # another event
+
+    def test_each_message_is_another_one(self):
         for text in ("that was not for me", ""):
             with self.subTest(text):
                 self.gives(text)
-                self.said("hi")
-                [grown] = [path for path in self.children() if self.items(path)[0] == {"what": "external event chat/message", "in": "/App/chat/test:ada"}]
-                self.assertEqual(self.action(grown), "wake")
-                asked = len(self.stand_in.asked)
-                self.assertEqual((self.said("and you?"), len(self.stand_in.asked)), ([grown], asked + 1))
+                for number in range(1, 4):
+                    asked = len(self.stand_in.asked)
+                    self.assertEqual((self.said("hi"), len(self.stand_in.asked)), ([LAST], asked + 1))
+                    [grown] = [path for path in self.children() if self.items(path)[0] == {"what": "external event chat/message", "object": f"/App/chat/test:ada/{number}"}]
+                    self.assertEqual(self.action(grown), "nothing")
                 self.doCleanups()
                 self.setUp()
+
+    def rest_for_what_is_in_one(self):
+        return [path for path in self.children() if self.action(path) == "nothing" and any("in" in item for item in self.items(path))]
+
+    def test_after_very_many_messages_without_an_answer_the_next_wakes_it(self):
+        reads = call("/App/chat", "read", participant=ADA)
+        for asks in ((), (reads,)):
+            with self.subTest(asks):
+                self.stand_in.answer = lambda given, _stopped, asks=asks: Reply([] if calls_in(given) else asks)
+                resting = 0
+                for _ in range(self.COMES):
+                    self.world_clock.now += 3600
+                    self.said("hi")
+                resting = sum(self.action(path) == "nothing" for path in self.children())
+                self.assertGreater(resting, 0)
+                asked = len(self.stand_in.asked)
+                self.said("are you there?")
+                self.assertGreater(len(self.stand_in.asked), asked)
+                self.assertEqual(self.rest_for_what_is_in_one(), [])
+                self.doCleanups()
+                self.setUp()
+
+    def test_in_a_world_of_an_earlier_version_a_node_that_does_nothing_for_all_of_a_conversation_is_taken_out(self):
+        """One that the model added so stays."""
+        wide = lambda participant: [{"item": {"what": "external event chat/message", "in": f"/App/chat/test:{participant}"}, "direction": "not below", "threshold": 0}]
+        with mock.patch.object(growth, "named", lambda _created, path: {"in": situation.container(path)}):  # it grows for whatever is there
+            with mock.patch.object(growth, "_resting", lambda _condition: {"kind": "leaf", "condition": wide("ada"), "action": NOTHING}):
+                self.said("hi")
+        self.said("hi", BOB)
+        own = self.add({"kind": "leaf", "condition": wide("bob"), "action": NOTHING})
+        [grown, _] = sorted(self.rest_for_what_is_in_one(), key=lambda path: path == own)
+        asked = len(self.stand_in.asked)
+        self.assertEqual((self.said("and you?"), self.said("and you?", BOB), len(self.stand_in.asked)), ([grown], [own], asked))
+        with self.w._changing():
+            self.w._change(self.agent, self.content("/Agent") | {initial.BROUGHT: 6})
+        self.open()
+        self.w.begin()
+        self.assertEqual((self.said("are you there?"), len(self.stand_in.asked)), ([LAST], 1))
+        self.assertEqual((self.rest_for_what_is_in_one(), self.said("and you?", BOB)), ([own], [own]))
+        self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
 
 
 del GrowthCase

@@ -612,7 +612,7 @@ class OwnToolTests(ExternalCase):
 
     def test_it_does_nothing_at_all(self):
         self.steps(then="silent")
-        self.assertEqual(self.grown(self.wake()), ("Sequence", None))  # a message is another one each time: that there was nothing to do for this one says nothing of the next
+        self.assertEqual(self.grown(self.wake()), ("leaf", "nothing"))  # for this message
 
     def test_it_fails(self):
         self.steps(used("edit", "Edit", self.work / "a.txt", status="failed", content=[{"type": "content", "content": {"type": "text", "text": "no such text"}}]), then="silent")
@@ -1145,9 +1145,49 @@ class EndTests(ExternalCase):
     def test_no_session_is_opened(self):
         self.plays(new="fail", ada={})
         wake = self.wake()
-        self.assertEqual((wake.ended, self.charged), ("failed", []))
+        self.assertEqual((wake.ended, self.charged), ("not begun", []))
         self.assertIn("no session today", wake.reason)
+        self.nothing_grew(wake)
         self.assertNothingLeft()
+
+    def nothing_grew(self, wake):
+        result = self.result(wake)
+        self.assertEqual((wake.grown, "due" in result, result["ended"], result["executed"], result["reason"]), ([], False, "not begun", False, wake.reason))
+
+    def test_it_refuses_the_prompt(self):
+        """That it tells how its session is set up does not say that its model has begun."""
+        self.steps({"tool": {"sessionUpdate": "available_commands_update", "availableCommands": []}}, then="error", answer={"code": -32003, "message": "You've hit your limit"})
+        wake = self.wake()
+        self.assertEqual(wake.ended, "not begun")
+        self.assertIn("hit your limit", wake.reason)
+        self.nothing_grew(wake)
+
+    def test_it_ends_before_the_model_was_done(self):
+        """Whether anything came back or not, and however it ends, a node grows that wakes the model again."""
+        half = {"tool": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I will"}}}
+        ends = {"cut off": {"then": "die"}, "cut off after half a text": {"steps": [half], "then": "die"}, "an error after half a text": {"steps": [half], "then": "error", "answer": {"code": -32603, "message": "gone"}},
+                "stopped": {"then": "wait"}, "closed": {"then": "wait"}}
+        for how, does in ends.items():
+            with self.subTest(how):
+                self.forget()
+                self.plays(ada=does)
+                there = set(self.names(FIRST))
+                self.message()
+                [wake], before = self.go.wakes, self.go
+                if does["then"] == "wait":
+                    self.until(lambda: self.came("tools"))
+                if how == "stopped":
+                    self.go.stop(wake)
+                elif how == "closed":
+                    self.open()
+                    self.w.begin()
+                    self.assertTrue(before.wait(wake, 30))
+                self.settled()
+                result = self.result(wake)
+                self.assertEqual((result["ended"], result["executed"], result["due"], result["calls"]), ({"stopped": "stopped", "closed": "interrupted"}.get(how, "failed"), True, True, []))
+                [grown] = set(self.names(FIRST)) - there
+                self.assertEqual(self.content(f"{FIRST}/{grown}/2")["action"]["kind"], "wake")
+                self.do("/Agent/behavior_tree", "remove", node=f"{FIRST}/{grown}")
 
     def test_what_a_call_returns_is_not_cut_again(self):
         self.assertLessEqual(context.LONGEST, tool_bridge.MAX_RESULT_CHARS)

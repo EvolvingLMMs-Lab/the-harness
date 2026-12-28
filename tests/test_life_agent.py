@@ -553,12 +553,14 @@ class ExternalTests(AgentCase):
             patched.start()
             self.addCleanup(patched.stop)
 
-    def run_agent(self, chat, _tools, *, world_model, on_begin, cwd, **_more):
+    def run_agent(self, chat, _tools, *, world_model, on_begin, cwd, on_asked, on_refused, **_more):
         execution = world_model.begin(chat)
         try:
             on_begin(execution)
             self.asked.append((chat.model, cwd))
+            on_asked()
             if self.error is not None:
+                on_refused()
                 raise self.error
             return ""
         finally:
@@ -594,6 +596,11 @@ class ExternalTests(AgentCase):
         self.ada._limited = (self.ada._limited[0], time.time() - 1)
         self.comes_to_nothing()
         self.assertEqual((len(self.asked), self.ask("life")["state"], self.ask("life")["problem"]), (2, "running", None))
+
+    def test_whoever_waits_for_the_answer_is_told_why_there_is_none(self):
+        self.reached(None)
+        with self.assertRaisesRegex(Exception, "hit your limit"):
+            self.ask("dialogue", text="hi", timeout=60)
 
     def test_another_model_is_not_held_by_it(self):
         self.reached(time.time() + 3600)

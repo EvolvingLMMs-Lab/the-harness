@@ -214,7 +214,7 @@ class CallTests(WakeCase):
             ("/Agent", "write_facts"), ("/App/chat", "accounts"), ("/Agent", "write_programs"), ("/Agent/blackboard", "read"), ("/Agent", "write_container"),
             ("/Agent/blackboard", "read"), ("/Agent", "write_records"), ("/Agent/blackboard", "read"), *[("/Agent/behavior_tree", "read"), (FIRST, "read"), ("/Agent/behavior_tree", "read"), (FIRST + "/1", "read")], *[("/Agent/memory", "find")] * 4,
             ("/Agent", "write_wakes"), ("/Agent/blackboard", "read"), ("/Agent", "write_cause"), ("/Agent/blackboard", "read"), ("/Agent", "conclude"), ("/Agent/memory/1", "complete"), ("/Agent", "wake"),
-            ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), ("/Agent/behavior_tree", "grow"), (FIRST, "insert"), *[(FIRST + "/3", "insert")] * 2, (FIRST + "/3/1", "insert"),
+            ("/Agent", "conclude"), ("/Agent/behavior_tree", "grow"), (FIRST, "read"), ("/Agent/behavior_tree", "grow"), (FIRST, "insert"),
             (FIRST + "/1", "settle"), ("/Agent/memory/1", "complete"), ("/Agent/memory", "record"), ("/Agent/memory/1", "read")])
         self.assertEqual(self.sent, [])
         self.assertFalse(any(b"hello Ada" in file.read_bytes() for file in (self.base / "world").rglob("*") if file.is_file()))
@@ -403,7 +403,7 @@ class TogetherTests(WakeCase):
             stop(wake)
             self.settled()
             self.assertEqual((wake.ended, self.contexts(), self.w.unfinished()), ("stopped", {}, []))
-        self.assertEqual(self.message().result["triggered"][0]["result"], "failure")  # as all of them are
+        self.assertEqual(self.message().result["triggered"][-1]["result"], "failure")  # as all of them are
         self.model.resume()
 
     def test_a_stopped_execution_has_no_calls_made(self):
@@ -425,7 +425,7 @@ class TogetherTests(WakeCase):
         self.settled()
         [record] = [one for one in self.w.executions(tick.number) if one.program == "wake"]
         self.assertEqual((record.result["ended"], record.result["reason"], len(self.stand_in.asked)), ("failed", "OSError: no network", 1))
-        self.assertEqual(self.names(FIRST), ["1", "2"])  # what the model would have done is not known, so nothing grows
+        self.assertEqual(self.content(f"{FIRST}/3/2")["action"]["kind"], "wake")  # what the model would have done is not known, so it is woken again
         self.assertEqual((self.contexts(), self.w.unfinished()), ({}, []))
 
 

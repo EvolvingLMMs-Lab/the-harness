@@ -41,15 +41,18 @@ class Reply:
 # `Reply` without calls in the end. What it does by tools of its own it says with `call.did`, and before `on_begin` it can wait for its turn
 # after `call.waits` (`executions.Calling`).
 #
-# The model has executed in a wake once something it put out was received: when `ask` returned, or used `call`. An `ask` that raises after it
-# received something in another way says so by setting the attribute `model_answered` of the exception to True.
+# Whether the model has begun is kept in the world as soon as it is known, so it is there however the wake ends. An `ask` says `call.asked()` just before it sends the context
+# out: from then on the model counts as begun. It says `call.refused()` if it is certain that the model did not begin with what was sent last, as when that was refused or nothing
+# could be reached, and `call.answers()` when something comes back; that a call was used or `ask` returned says that too. What was cut off or stopped before anything came back
+# stays as begun: CHOICE, REPLACEABLE, as it cannot be known here, and a node that wakes the model once more is all that comes of it if it is wrong. An `ask` that raises and has
+# not said `call.asked()` had nothing sent.
 Ask = Callable[..., Reply]
 
 # How a wake ended.
 DONE = "done"  # the model asked for no call
 STOPPED = "stopped"  # whoever runs the world stopped the model, or the quota ran out while it was executing
-FAILED = "failed"  # it was not let execute again, or gave no reply; there is a `reason`
-NOT_BEGUN = "not begun"  # the model was not let execute at all
+FAILED = "failed"  # it began, and was not let execute again, or gave no reply; there is a `reason`
+NOT_BEGUN = "not begun"  # the model did not begin: it was not let execute, or was not reached, or refused what it was sent; there is a `reason`
 INTERRUPTED = "interrupted"  # the world was closed before the end
 
 
@@ -58,8 +61,8 @@ class Wake:
     """A wake and what came of it. `calls` are the entries of the context that calls wrote, in their order, whole; `made` are
     the same with their paths from the top level, for the record, and among them what the model did by tools of its own (`own_tool`), with what that `changed`
     besides objects whose programs it called in `changed_by`; `changed` the paths of the objects whose content changed by them, or that
-    were created or removed. `tick` has the situation and the nodes that were triggered. `answered` is whether anything the model put out was
-    received. If it was, then when the wake has ended `grown` is the path of the node that grew from it, None if another node handles the
+    were created or removed. `tick` has the situation and the nodes that were triggered. `executed` is whether the model has begun (`Ask`),
+    and `open_to_refusal` whether that is still taken back if it refuses. If it has, then when the wake has ended `grown` is the path of the node that grew from it, None if another node handles the
     situation, and `due` whether the model was due to be woken."""
 
     tick: Tick
@@ -70,7 +73,8 @@ class Wake:
     model_execution: ModelExecution | None = None  # the present or the last one
     begun: bool = False  # the world let the model execute
     queued: bool = False  # it has to wait for its turn before that, or had to
-    answered: bool = False
+    executed: bool = False
+    open_to_refusal: bool = False
     said: bool = False  # the model gave something that is no call
     takes: Any = None  # what the model is given of what its calls return (`fitting.Takes`), once that is known
     stopping: str = ""  # why it is to stop (`AgentExecutions.stop`)

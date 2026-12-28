@@ -215,17 +215,17 @@ class LinkTests(SignalCase):
         [tick] = self.ticks()[-1:]  # its signal is there all the same
         self.assertIn(f"{self.HERS}/1/about", [one["value"]["object"]["path"] for one in tick.arguments["events"] if one["event"] == SIGNAL])
 
-    def test_the_tree_does_not_grow_with_each_message_with_a_link_that_the_agent_sends(self):
+    def test_with_each_message_with_a_link_that_the_agent_sends_one_node_grows_and_none_for_the_link(self):
+        """The model does nothing for it, and the next message is another one."""
         self.add(leaf("ok", 1, happens("a")) | {"action": {"kind": "call"} | call(CHATTING, "send", participant=ADA, content={"text": "look", "about": PROBING})})
         counts = []
         for _ in range(10):
-            # So strong that the node for this is still triggered by the last: it wakes the model for nothing each time.
             with mock.patch.object(signals, "received", lambda whole, distance: of_most(max(0, 100 - 10 * distance))):
                 self.happen("a")
                 self.settled()
             counts.append(len(self.do(TREE, "read")))
         self.assertEqual(len(self.names(self.HERS)), 10)
-        self.assertEqual(counts, counts[:1] * 10)
+        self.assertEqual(counts, list(range(counts[0], counts[0] + 10)))
 
     def test_a_task_is_one_and_its_link_is_not_another(self):
         before = set(self.names("/App/tasks"))
@@ -539,6 +539,7 @@ class GroupTests(SignalCase):
         self.assertEqual(self.woken(self.arrive, *self.THREE)[0], [])
 
     def test_several_that_come_to_one_condition_have_one_node(self):
+        self.stand_in.answer = one_after_another(call(PROBING, "ok", n=1))
         event = exchanged("maker", "made", content={"names": list("abcdef"), "about": "a"})
         with mock.patch.object(signals, "received", lambda whole, _distance: whole):
             self.w.event_occurred(EXTERNAL_EVENT, event)

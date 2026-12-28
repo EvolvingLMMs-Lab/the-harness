@@ -36,6 +36,8 @@ CANCEL_SECONDS = 8.0
 # Tokens of one result that the agent hands to its model whole. What a call returns is cut before it gets there, to
 # `tool_bridge.MAX_RESULT_CHARS`; no character is more tokens than this counts.
 RESULT_TOKENS = 480_000
+# Updates that tell how the session is set up. An agent can send them at any time, and they do not say that its model has begun.
+OF_THE_SESSION = ("available_commands_update", "current_mode_update", "config_option_update", "session_info_update")
 
 
 def _begin_execution(world_model: Any, chat: Any, agent: str, model: str | None) -> Any:
@@ -134,6 +136,9 @@ def complete_acp_with_tool(
     on_tool: Callable[[dict[str, Any]], Any] | None = None,
     permit: Callable[..., str | None] | None = None,
     on_other: Callable[[str], Any] | None = None,
+    on_asked: Callable[[], Any] = lambda: None,
+    on_refused: Callable[[], Any] = lambda: None,
+    on_answer: Callable[[], Any] = lambda: None,
 ) -> str:
     """One prompt, in a process and a session of its own, to an agent that has `tools` besides its own and uses them while it executes. Gives what
     it says.
@@ -154,11 +159,14 @@ def complete_acp_with_tool(
 
     `on_other(type)` is called for each content it gives that is no text. Contents that it can only open as files are in a folder that is removed when the process has ended.
 
+    `on_asked()` is called just before the agent is given the prompt, and `on_answer()` when it does anything for the first time then. `on_refused()` is called if it answers the
+    prompt with an error before that, and was not told to stop: its model did not begin.
+
     An AcpError says in `limited` that a limit of the account is reached."""
     agent, model = str(chat.agent), chat.model if chat.model and chat.model != "default" else None
     execution = _begin_execution(world_model, chat, agent, chat.model)
     used: dict[str, Any] = {"cost_usd": 0.0}
-    asked = False
+    asked = heard = False
     began = time.monotonic()
 
     def go_on(report: bool = False) -> None:
@@ -196,6 +204,7 @@ def complete_acp_with_tool(
             go_on()
             content = for_prompt(prompt, takes(agent, connection.capabilities, connection.version, files, lambda: server.protocol))
             go_on()
+            on_asked()
             answering = connection.prompt(content)
             asked, used, reported, cancelled, chunks = True, {}, time.monotonic(), None, []
             while not answering.done() or not handler.updates.empty():
@@ -215,6 +224,9 @@ def complete_acp_with_tool(
                     update, tool = handler.updates.get(timeout=0.05)
                 except Empty:
                     continue
+                if not heard and update.get("sessionUpdate") not in OF_THE_SESSION:
+                    heard = True
+                    on_answer()
                 if tool is not None and on_tool is not None and not is_acp_host_bridge_tool(tool):
                     on_tool(_told(tool))
                 if update.get("sessionUpdate") == "agent_message_chunk":
@@ -228,6 +240,8 @@ def complete_acp_with_tool(
             try:
                 answer = answering.result()
             except AcpError:
+                if not heard and cancelled is None:
+                    on_refused()
                 if not used:  # a provider that refuses uses nothing
                     asked, used = False, {"cost_usd": 0.0}
                 raise

@@ -18,10 +18,10 @@ for _sub in ("src", "packages/agent", "tests"):
         sys.path.insert(0, str(REPO / _sub))
 
 from harness.sdk import Preempted
-from harness_agent.agent import AgentExecutions, Reply, behavior_tree, growth, initial, nodes, situation, thresholds
+from harness_agent.agent import AgentExecutions, Reply, behavior_tree, executions, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.records import Records, did
-from harness_agent.agent.tick import read_tree
+from harness_agent.agent.tick import handler, read_tree
 from harness_agent.app import exchanged
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, signals
 from said import words
@@ -34,6 +34,29 @@ NOTHING = {"kind": "nothing"}
 
 
 class GrowthCase(AgentCase):
+    def setUp(self):
+        """At the end of each wake in which the model began, each thing that came is handled by another node than the last."""
+        conclude = AgentExecutions._conclude
+
+        def concluded(go, wake):
+            def not_handled():
+                tree, now = read_tree(self.w, self.w.resolve("/Agent/behavior_tree")), wake.tick.situation
+                return [one for one in situation.came(now) if handler(tree, situation.alone(now, one)) is None]
+
+            with go._changing:
+                before = not_handled()
+                conclude(go, wake)
+                # A wake that was not due makes the node that handled it harder to trigger after that, but then nothing was left before.
+                if wake.executed and (left := not_handled() if wake.due else before and not_handled()):
+                    self.not_handled.append((wake.node, left))
+
+        self.not_handled = []
+        concluding = mock.patch.object(AgentExecutions, "_conclude", concluded)
+        concluding.start()
+        self.addCleanup(concluding.stop)
+        self.addCleanup(lambda: self.assertEqual(self.not_handled, []))
+        super().setUp()
+
     def as_of_an_earlier_version(self):
         """The world has not been brought up to the present version."""
         with self.w._changing():
@@ -175,6 +198,7 @@ class GrowthTests(GrowthCase):
         self.assertEqual(self.log(), ["own"])
 
     def test_an_object_that_lasts_is_named_itself_and_of_what_comes_anew_what_contains_it(self):
+        self.stand_in.answer = one_after_another(call("/App/probe", "ok", n=1))  # so the node that grows wakes the model
         self.do("/App/probe", "make", name="old")
         self.happened("a", "/App/probe/old")
         self.world_clock.now += growth.JUST_CREATED + 1
@@ -182,7 +206,33 @@ class GrowthTests(GrowthCase):
         self.assertEqual([self.items(self.grew(wake)) for wake in self.ended[-2:]], [
             [{"what": "external event probe/a", "in": "/App/probe"}], [{"what": "external event probe/b", "object": "/App/probe/old"}]])
 
-    def test_a_wake_of_which_nothing_is_known_grows_nothing(self):
+    def test_a_node_that_does_nothing_is_for_the_object_itself_however_new_that_is(self):
+        self.do("/App/probe", "make", name="new")
+        self.happened("a", "/App/probe/new")
+        self.assertEqual((self.items(self.grew()), self.action(self.grew())), ([{"what": "external event probe/a", "object": "/App/probe/new"}], "nothing"))
+
+    def test_the_model_removes_the_node_that_woke_it_when_nothing_came(self):
+        node = self.add({"kind": "leaf", "condition": judged("remaining quota", threshold=50), "action": self.content(LAST)["action"]})
+        there = self.children()
+        self.stand_in.answer = one_after_another(call("/Agent/behavior_tree", "remove", node=node))
+        self.world_clock.now += initial.CLOCK_INTERVAL
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+        [grown] = set(self.children()) - set(there)
+        self.assertEqual((self.ended[-1].node, self.grew(), self.ended[-1].due), (node, grown, True))
+        self.assertEqual((self.items(grown)[0], self.content(grown)["condition"][0]["direction"], self.content(grown)["action"]),
+                         ({"what": "remaining quota", "object": None}, "not below", NOTHING))
+        self.assertTrue(nodes.holds(self.content(grown)["condition"], self.ended[-1].tick.situation))
+        # That there is as much of the quota as then is no reason to do nothing for whatever comes, however often it does.
+        for kind in "abc":
+            self.world_clock.now += 60
+            self.assertEqual(self.happened(kind), [LAST])
+        asked = len(self.stand_in.asked)
+        self.w.event_occurred(CLOCK_EVENT)
+        self.settled()
+        self.assertEqual(len(self.stand_in.asked), asked)
+
+    def test_a_wake_of_which_nothing_is_known_grows_a_node_that_wakes_the_model_again(self):
         there, before = self.children(), self.threshold(LAST)
 
         def answer(_given, _stopped):
@@ -190,8 +240,8 @@ class GrowthTests(GrowthCase):
 
         self.stand_in.answer = answer
         self.happened("a")
-        self.assertEqual((self.children(), self.ended[-1].due, self.records()[-1]["result"]),
-                         (there, None, {"calls": [], "failed": 0, "changed_by": [], "ended": "failed", "reason": "OSError: no network", "executed": False, "said": False}))
+        self.assertEqual((len(self.children()), self.action(self.grew()), self.records()[-1]["result"]),
+                         (len(there) + 1, "wake", {"calls": [], "failed": 0, "changed_by": [], "ended": "failed", "reason": "OSError: no network", "executed": True, "said": False, "due": True}))
         self.assertTrue(self.easier(LAST, before))  # it was triggered
 
     def test_the_quota_is_used_up(self):
@@ -564,6 +614,8 @@ class DeterminationTests(TerminalCase):
                 if cut_short:
                     self.stand_in.answer = mock.Mock(side_effect=OSError("no network"))
                     self.assertEqual(self.arrives(60)[0], LAST)
+                    for path in [path for wake in self.ended for path in wake.grown]:  # so that there is no node for it but the last
+                        self.do("/Agent/behavior_tree", "remove", node=path)
                 node = self.of_terminal(20, NOTHING)
                 with self.w._changing():  # as if it had grown: of one that somebody adds, what was before does not say that it is wrong
                     self.w._change(self.w.resolve(node), {name: value for name, value in self.content(node).items() if name != nodes.REWRITTEN})
@@ -606,6 +658,18 @@ class NothingToDoCase(TerminalCase):
         """The judgments of the clock that a node has, by their direction."""
         return {one["direction"]: one["threshold"] for one in self.content(node).get("condition", []) if nodes.kind_of(one)[0] == "clock"}
 
+    def waking(self):
+        """The one node that wakes the model but for the last."""
+        [node] = [path for path in self.children()[:-1] if self.action(path) == "wake"]
+        return node
+
+    def stopped(self, node):
+        """The node that wakes the model is not triggered any more, as after very many wakes for nothing."""
+        path = self.decides(node)
+        with self.w._changing():
+            own = self.content(path)
+            self.w._change(self.w.resolve(path), own | {"condition": [own["condition"][0] | {"threshold": of_most(110)}, *own["condition"][1:]]})
+
 
 class NothingToDoTests(NothingToDoCase):
     def not_due(self, condition, now, seconds):
@@ -639,11 +703,12 @@ class NothingToDoTests(NothingToDoCase):
                 self.tearDownWorld()
 
     def test_a_wake_without_a_call_is_enough_whatever_failed_before(self):
-        for kind in (43,):  # for an event it is not: the next one is another one (test_world_agent_own_doings)
+        for kind in self.KINDS:
             with self.subTest(kind):
                 self.stand_in.answer = mock.Mock(side_effect=OSError("no network"))
                 self.assertEqual(self.comes(kind)[0], LAST)
                 self.answers(kind, None)
+                self.stopped(self.waking())
                 self.assertEqual(self.comes(kind), (LAST, True))
                 self.MINUTE = 20.0  # it holds as long again as it was since that
                 self.assertFalse(self.comes(kind)[1])
@@ -774,18 +839,6 @@ class RestsForATimeTests(NothingToDoCase):
                 self.assertEqual(changed, [True, True])
                 del self.MINUTE
                 self.tearDownWorld()
-
-    def waking(self):
-        """The one node that wakes the model but for the last."""
-        [node] = [path for path in self.children()[:-1] if self.action(path) == "wake"]
-        return node
-
-    def stopped(self, node):
-        """The node that wakes the model is not triggered any more, as after very many wakes for nothing."""
-        path = self.decides(node)
-        with self.w._changing():
-            own = self.content(path)
-            self.w._change(self.w.resolve(path), own | {"condition": [own["condition"][0] | {"threshold": of_most(110)}, *own["condition"][1:]]})
 
     def test_what_comes_at_one_time_is_not_kept_apart(self):
         self.MINUTE = 0
@@ -936,9 +989,33 @@ class EndTests(GrowthCase):
         self.stand_in.answer = answer
 
     def test_nothing_was_received_and_the_connection_failed(self):
-        self.raising(ConnectionError("refused"))
+        self.raising(ConnectionError("cut off"))
+        self.assertEqual(self.happened("a"), [LAST])
+        wake = self.ended[-1]
+        self.assertEqual((self.action(self.grew(wake)), wake.due), ("wake", True))
+        self.assertEqual(self.records()[-1]["result"], {"calls": [], "failed": 0, "changed_by": [], "ended": "failed", "reason": "ConnectionError: cut off", "executed": True, "said": False, "due": True})
+        self.assertEqual(self.happened("a"), [self.grew(wake)])
+        self.assertEqual((self.grew(), self.ended[-1].due), (None, False))
+
+    def test_the_model_refused(self):
+        def answer(_given, _stopped):
+            self.stand_in.call.refused()
+            raise ConnectionError("refused")
+
+        self.stand_in.answer = answer
         self.happened("a")
-        self.nothing_but_the_trigger("failed", "refused")
+        self.nothing_but_the_trigger("not begun", "refused")
+
+    def test_it_was_refused_after_it_may_have_begun(self):
+        """What was sent first was cut off, and is sent again."""
+        def answer(_given, _stopped):
+            self.stand_in.call.asked()
+            self.stand_in.call.refused()
+            raise ConnectionError("refused")
+
+        self.stand_in.answer = answer
+        self.happened("a")
+        self.assertEqual((self.ended[-1].ended, self.action(self.grew())), ("failed", "wake"))
 
     def test_nothing_was_received_and_it_was_stopped(self):
         asked = threading.Event()
@@ -953,24 +1030,14 @@ class EndTests(GrowthCase):
         self.assertTrue(asked.wait(20))
         self.go.stop(self.go.wakes[0])
         self.settled()
-        self.nothing_but_the_trigger("stopped", "stopped")
+        [wake] = self.ended
+        self.assertEqual((wake.ended, wake.reason, self.action(self.grew(wake)), wake.due, self.records()[-1]["result"]["due"]), ("stopped", "stopped", "wake", True, True))
 
     def test_the_quota_was_used_up(self):
         self.model.change(limit=6)
         self.model.report(self.model.begin(None), {"cost_usd": 50.0}, finished=True)
         self.happened("a")
         self.nothing_but_the_trigger("not begun", "SpendingLimit")
-
-    def test_something_was_received_but_no_call(self):
-        error = ConnectionError("cut off")
-        error.model_answered = True
-        self.raising(error)
-        self.assertEqual(self.happened("a"), [LAST])
-        wake = self.ended[-1]
-        self.assertEqual((self.action(self.grew(wake)), wake.due), ("wake", True))
-        self.assertEqual(self.records()[-1]["result"], {"calls": [], "failed": 0, "changed_by": [], "ended": "failed", "reason": "ConnectionError: cut off", "executed": True, "said": False, "due": True})
-        self.assertEqual(self.happened("a"), [self.grew(wake)])
-        self.assertEqual((self.grew(), self.ended[-1].due), (None, False))
 
     def test_a_call_was_made(self):
         def cut_off(given, _stopped):
@@ -1037,8 +1104,14 @@ class EndTests(GrowthCase):
 
     def test_the_world_was_closed_before_anything_was_received(self):
         result = self.left(lambda given: None)
-        self.assertEqual(result, {"calls": [], "failed": 0, "changed_by": [], "ended": "interrupted", "reason": None, "executed": False, "said": False})
-        self.assertEqual((self.children(), self.threshold(LAST)), (self.there, thresholds.triggered(self.before, None, "not below")))
+        self.assertEqual(result, {"calls": [], "failed": 0, "changed_by": [], "ended": "interrupted", "reason": None, "executed": True, "said": False, "due": True})
+        [grown] = set(self.children()) - set(self.there)
+        self.assertEqual((self.items(grown), self.action(grown)), ([{"what": "external event probe/a", "object": "/App/chat"}], "wake"))
+
+    def test_the_world_was_closed_before_anything_was_sent(self):
+        with mock.patch.object(executions.Calling, "asked", lambda _call: None):
+            result = self.left(lambda given: None)
+        self.assertEqual((result["ended"], result["executed"], "due" in result, self.children()), ("not begun", False, False, self.there))
 
 
 def grown_earlier(writers, _waking, last, _condition=None):
@@ -1123,6 +1196,7 @@ class RecordTests(GrowthCase):
         self.assertEqual(set(self.content("/Agent/memory/1")), {"node", "tick", "situation", "result", "time", "programs", "permissions"})
 
     def test_the_records_are_found_and_are_of_one_kind_with_what_the_model_records(self):
+        self.stand_in.answer = one_after_another(call("/App/chat", "read", participant=ADA))  # so what grows is not a node that does nothing either
         self.happened("a")
         node = self.add({"kind": "leaf", "condition": happens("a"), "action": NOTHING})
         self.happened("a")
@@ -1156,6 +1230,7 @@ class RecordTests(GrowthCase):
         self.assertEqual(len(self.ticks(before)), 1)
 
     def test_the_last_records_of_a_node_are_found_among_thousands(self):
+        self.stand_in.answer = one_after_another(call("/App/chat", "read", participant=ADA))  # so what grows is not a node that does nothing either
         self.happened("a")
         node = self.add({"kind": "leaf", "condition": happens("a"), "action": NOTHING})
         for _ in range(5):
