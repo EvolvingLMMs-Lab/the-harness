@@ -25,7 +25,8 @@ world is made of (`harness_agent.app.connected`), comes from that table and from
     way = "dm"                                          # a choice: "pairing", others are asked for; "allowlist" or "off", nobody else; "open", everyone
     people = "senders"                                  # accounts, separated by commas; "*" is everyone
     groups = "rooms"                                    # the same for what the innermost thing of a group is called
-    people_like = "U.*"                                 # only those of the field that are like this
+    people_like = "U.*"                                 # only those of the field that are like this; the part of it that is named `id`, if one
+                                                        # is, is what comes in: "(?:https://example\\.com/)?(?P<id>.+)" takes an address too
     group_as = "group:{}"                               # how the thing is called for what is in the field
     hears = "addressed"                                 # of a group only what is `addressed` is heard, until a participant says otherwise
 
@@ -279,7 +280,8 @@ def admitted_by(declaration, values) -> tuple[dict, dict]:
         for one in re.split(r"[\s,]+", str(values.get(rule.get(what)) or "")):
             if one == "*":
                 ways[what] = EVERYONE
-            elif one and re.fullmatch(rule.get(like) or ".*", one):
+            elif one and (found := re.fullmatch(rule.get(like) or ".*", one)):
+                one = found.groupdict().get("id") or one
                 one = one.lower() if any_case else one
                 lists[what].append(one if what == PEOPLE else {"group": str(rule.get("group_as") or "{}").replace("{}", one)})
     return ways, lists

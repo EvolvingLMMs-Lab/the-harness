@@ -526,6 +526,13 @@ class DeclaredTests(unittest.TestCase):
                 ways, lists = channels.admitted_by(kinds[kind], {})
                 self.assertEqual((ways, {what: list(one) for what, one in lists.items()}), ({"people": ASK_FIRST, "groups": ASK_FIRST}, {"people": [], "groups": []}))
 
+    def test_a_repository_given_by_its_address_comes_in_by_the_name_its_comments_have(self):
+        """What is watched and what is let in from the beginning are the same repositories, however they were given."""
+        given = "Org/Plain, https://github.com/org/extra, https://github.com/Org/Url.git, github.com/org/short/"
+        ways, lists = channels.admitted_by(channels.kinds()[0]["github"], {"repos": given})
+        watched = [repo.lower() for repo in github.parse_repos(given)]
+        self.assertEqual(([one["group"] for one in lists["groups"]], watched, ways["groups"]), (watched, ["org/plain", "org/extra", "org/url", "org/short"], ASK_FIRST))
+
 
 del PlatformCase, TalkCase
 

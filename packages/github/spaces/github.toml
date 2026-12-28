@@ -49,8 +49,10 @@ any_case = true
 event = "github.notification"
 said = ["comment"]
 
+# A repository can be given by its address, as the space reads it (parse_repos): it comes in by the name that what is said in it has.
 [channel.admission]
 groups = "repos"
+group_like = '(?i:(?:https?://)?github\.com/)?/*(?P<id>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?i:\.git)?/*'
 
 [channel.things.repository]
 programs = ["github.tree", "github.file", "github.search"]
