@@ -246,6 +246,16 @@ class McpTests(Base):
         self.assertEqual(connectors.mcp_add(brave["name"], title=brave["title"], command=brave["command"],
                                             args=brave["args"], env=brave["env"])["title"], "Brave Search")
 
+    def test_a_comma_inside_a_quoted_value_is_kept_when_trailing_commas_are_dropped(self):
+        for layout, pattern in (("mcpServers", "[a-z,]"), ("servers", "[0-9,]"), ("context_servers", 'a\\",}')):
+            text = json.dumps({layout: {"demo": {"command": "python3", "args": ["demo.py", "--pattern", pattern, ", ]"],
+                                                 "env": {"SEPARATORS": ",}"}}}})
+            row = connectors.mcp_from_json(text)[0]
+            self.assertEqual((row["args"], row["env"]), (["demo.py", "--pattern", pattern, ", ]"], {"SEPARATORS": ",}"}))
+        # The trailing commas themselves still go, next to such a value too.
+        row = connectors.mcp_from_json('{"mcpServers": {"demo": {"command": "grep", "args": ["[a-z,]", ], }, }, }')[0]
+        self.assertEqual((row["command"], row["args"]), ("grep", ["[a-z,]"]))
+
     def test_the_command_line_imports_changes_and_turns_tools_off(self):
         connectors.mcp_add("files", command="files-server", env={"API_KEY": "one", "MODE": "a"})
         config = Path(self.folder.name) / "claude_desktop_config.json"

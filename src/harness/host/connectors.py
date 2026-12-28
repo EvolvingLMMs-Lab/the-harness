@@ -574,6 +574,10 @@ def _probe(name: str, directory=None) -> list:
 _PLACEHOLDER = re.compile(r"\$\{[^}]*\}|^<[^<>]*>$")
 
 
+# A string as it stands, or a comma before a closing bracket (group 1: what follows it): only the second is dropped.
+_TRAILING_COMMA = re.compile(r'"(?:[^"\\]|\\.)*"|,(\s*[}\]])')
+
+
 def mcp_from_json(text, directory=None) -> list:
     """The MCP servers of a configuration as other tools write it, each as mcp_add takes it:
     [{name, title, command, args, env} or {name, title, url, headers}], with `needs` (the keys
@@ -588,7 +592,7 @@ def mcp_from_json(text, directory=None) -> list:
     found = None
     for attempt in (text, "{" + text + "}"):
         try:
-            found = json.loads(re.sub(r",(\s*[}\]])", r"\1", attempt))
+            found = json.loads(_TRAILING_COMMA.sub(lambda match: match[1] or match[0], attempt))
             break
         except ValueError:
             continue
