@@ -22,7 +22,7 @@ for _sub in ("src", "packages/agent", "packages/documents", "tests"):
 import harness_documents
 import test_world_agent_tick
 from harness_agent.world import blocks
-from harness_agent.agent import Reply, context
+from harness_agent.agent import Reply, context, situation
 from harness_agent.agent.fitting import Takes
 from harness_agent.app import exchanged, natives
 from harness_agent.app.attachments import IN_BLOCKS, stored
@@ -232,14 +232,18 @@ class MessageTests(ContentCase):
         self.assertNotIn("attachments", [one.result for one in self.w.executions(program="receive") if one.path == "/App"][-1])
 
     def test_one_wake_and_no_node_for_each(self):
+        """A message has one wake, and the node that grows from it is for the message. None is for an attachment, or for what the Agent sends."""
         self.takes()
         self.sends(self.file("cat.png"), self.file("song.mp3"), self.file("plan.pdf"))
         self.assertEqual(len(self.ended), 1)
-        nodes = len(self.do("/Agent/behavior_tree", "read"))
         for _ in range(10):
             (self.folder / "own.png").write_bytes(PNG)
             self.as_agent("/App/chat", "send", participant=ADA, content=[{"type": "resource_link", "uri": "/own.png", "name": "own.png"}])
-        self.assertLessEqual(len(self.do("/Agent/behavior_tree", "read")), nodes + 4)
+        came = [one["object"] for wake in self.ended for one in situation.came(wake.tick.situation)]
+        self.assertEqual((len(came), len(set(came)), [len(wake.grown) for wake in self.ended]), (11, 11, [1] * 11))
+        items = [judgment["item"] for node in self.do("/Agent/behavior_tree", "read") if node["kind"] == "leaf" for judgment in node["condition"]]
+        self.assertEqual({one["object"] for one in items if one != "cause" and one.get("object")}, set(came))
+        self.assertFalse([path for path in came if "attachment" in path])
 
     def test_the_first_messages_of_two_participants(self):
         self.takes()

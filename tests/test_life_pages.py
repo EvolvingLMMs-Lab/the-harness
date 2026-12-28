@@ -76,7 +76,8 @@ class PagesTests(AgentCase):
         shown, kept = self.ask("blackboard"), self.content(self.ada, "/Agent/blackboard")
         self.assertEqual(shown["items"], kept["items"])
         self.assertIn("clock", [one["what"] for one in shown["items"]])
-        self.assertEqual(set(shown["items"][0]), {"what", "object", "value"})
+        came, clock = shown["items"][0], next(one for one in shown["items"] if one["what"] == "clock")
+        self.assertEqual((came["what"], set(came), set(clock)), ("external event chat/message", {"what", "object", "value", "id"}, {"what", "object", "value"}))
         self.assertEqual(self.everything(self.ada), still)
 
     def test_the_memory(self):
