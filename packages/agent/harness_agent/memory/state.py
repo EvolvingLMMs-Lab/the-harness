@@ -352,9 +352,14 @@ class Identity:
             path = self.directory / "identity.json"
             if not path.exists():
                 self._create(work_directory)
-            self.config = read(path, {})
+            try:
+                self.config = read(path, {})
+            except ValueError as error:
+                raise IdentityError(f"{path} cannot be read: {error}") from None
+            if not isinstance(self.config, dict):
+                raise IdentityError(f"{path} cannot be read: it holds no JSON object")
             if self.config.get("schema") != 1 or self.config.get("id") != self.id:
-                raise ValueError("identity schema or ID mismatch")
+                raise IdentityError(f"{path}: identity schema or ID mismatch")
             if self.config.get("format") != FORMAT:  # of an earlier version, which had no key
                 self._write_new_files()
         self._ws_usage_cache: tuple[str, float, int] | None = None
@@ -1073,6 +1078,16 @@ class Identity:
         if verbose:
             row["fingerprint"] = self.fingerprint
         return row
+
+
+def row(name, *, root=None, verbose=False) -> dict:
+    """What a list shows of one identity (`Identity.to_dict`). Of one whose identity.json cannot be read that is its ID, its name, its folder and
+    the `error`: it is listed, and the others are listed with it."""
+    try:
+        return Identity(name, root=root, create=False).to_dict(verbose=verbose)
+    except IdentityError as error:
+        directory = agents_root(root) / name
+        return {"id": name, "name": display_name(directory), "folder": str(directory), "error": str(error)}
 
 
 # The lives this process holds: {identity folder: the entered file lock}.

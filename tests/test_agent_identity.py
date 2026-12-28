@@ -110,6 +110,23 @@ class IdentityTests(TestCase):
                 state.delete("lockedbot", root=self.root)
         self.assertTrue((self.root / "lockedbot").is_dir())
 
+    def test_an_identity_json_that_cannot_be_read_says_which_file_and_hides_no_other_identity(self):
+        state.create("alice", display="Alice", root=self.root)
+        state.create("bob", display="Bob", root=self.root)
+        path = self.root / "alice" / "identity.json"
+        for damaged in ("{", "null", "[1]", '"text"', "{}"):  # cut off, no object, of nobody
+            with self.subTest(damaged):
+                path.write_text(damaged, encoding="utf-8")
+                with self.assertRaises(IdentityError) as refused:
+                    Identity("alice", root=self.root, create=False)
+                self.assertIn(str(path), str(refused.exception))
+                alice, bob = (state.row(name, root=self.root) for name in state.identities(self.root))
+                self.assertEqual((alice["id"], alice["name"], alice["folder"], alice["error"]),
+                                 ("alice", "Alice", str(self.root / "alice"), str(refused.exception)))
+                self.assertEqual((bob["id"], bob["name"], "error" in bob), ("bob", "Bob", False))
+        self.assertEqual(path.read_text(encoding="utf-8"), "{}")  # it is left as it is, for whoever repairs it
+
+
 HOLD = """
 import sys, time
 sys.path[:0] = {paths!r}
@@ -202,6 +219,29 @@ class CommandTests(TestCase):
             self.assertEqual(self.run_agent(home, "delete", "work", "--yes").returncode, 0)
             self.assertEqual(self.run_agent(home, "about", "--json").returncode, 0)  # the only one again
 
+    def test_an_identity_whose_json_cannot_be_read_is_listed_with_the_others_and_refused_by_name(self):
+        with tempfile.TemporaryDirectory() as home:
+            for name in ("alice", "bob"):
+                self.assertEqual(self.run_agent(home, "new", name).returncode, 0)
+            self.assertEqual(self.run_agent(home, "use", "bob").returncode, 0)
+            path = Path(home).resolve() / "agents" / "alice" / "identity.json"
+            for damaged in ("{", "null"):
+                with self.subTest(damaged):
+                    path.write_text(damaged, encoding="utf-8")
+                    listed = self.run_agent(home, "list", "--json")
+                    self.assertEqual((listed.returncode, listed.stderr), (0, ""))
+                    alice, bob = json.loads(listed.stdout)
+                    self.assertEqual((alice["id"], bob["id"], bob["current"]), ("alice", "bob", True))
+                    self.assertIn(str(path), alice["error"])
+                    lines = self.run_agent(home, "list").stdout.splitlines()
+                    self.assertIn(str(path), lines[0])
+                    self.assertEqual(lines[1].split(), ["*", "bob", "bob"])
+                    about = self.run_agent(home, "about", "--identity", "alice")
+                    self.assertEqual(about.returncode, 2)
+                    self.assertNotIn("Traceback", about.stderr)
+                    self.assertIn(str(path), about.stderr)
+                    self.assertEqual(self.run_agent(home, "about").returncode, 0)  # bob
+
 
 class TerminalTests(TestCase):
     def test_terminal_conversations_carry_the_identity(self):
@@ -265,3 +305,5 @@ class SdkTests(TestCase):
             Agent.use("play")
             self.assertEqual(Agent().id, "play")
             self.assertEqual([row["id"] for row in Agent.list()], ["play", "work"])
+            (Path(home).resolve() / "agents" / "play" / "identity.json").write_text("null", encoding="utf-8")
+            self.assertEqual([(row["id"], "error" in row, row["current"]) for row in Agent.list()], [("play", True, True), ("work", False, False)])

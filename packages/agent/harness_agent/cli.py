@@ -264,12 +264,11 @@ def _run(args):
     if command == "list":
         state.first()   # a new user has the identity `default`, here as everywhere
         chosen = state.current()
-        rows = [{**Identity(name, create=False).to_dict(verbose=args.verbose), "current": name == chosen}
-                for name in state.identities()]
+        rows = [{**state.row(name, verbose=args.verbose), "current": name == chosen} for name in state.identities()]
         lines = []
         for row in rows:
             mark = "*" if row["current"] else " "
-            lines.append(f"{mark} {row['id']:<20} {row['name']}" + (f"  {row['fingerprint']}" if args.verbose else ""))
+            lines.append(f"{mark} {row['id']:<20} {row['name']}" + (f"  {row['error']}" if "error" in row else f"  {row['fingerprint']}" if args.verbose else ""))
         _print(args, rows, "\n".join(lines) or "no identities yet")
         return 0
     if command == "delete":

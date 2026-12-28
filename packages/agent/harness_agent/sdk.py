@@ -50,7 +50,7 @@ class Ghost:
         # As an identity is resolved when none is named: the chosen one, else the only one
         # (the list marked none until `agent use` had been run once).
         chosen = state.current() or (names[0] if len(names) == 1 else None)
-        return [{**Identity(name, create=False).to_dict(), "current": name == chosen} for name in names]
+        return [{**state.row(name), "current": name == chosen} for name in names]
 
     @staticmethod
     def use(id) -> None:

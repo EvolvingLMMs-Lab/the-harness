@@ -2225,6 +2225,10 @@ def status_report() -> dict:
         report["problems"] = dict(info.get("problems") or {})
         try:
             for row in host.get("/api/agent/identities"):
+                if row.get("error"):  # it cannot be opened, so it has no life to ask about
+                    report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
+                                                 "error": row["error"]})
+                    continue
                 life = host.get(f"/api/agent/life?identity={quote(row['id'])}")
                 report["identities"].append({"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
                                              "paused": life.get("paused"), "quota": life.get("quota"),
@@ -2242,7 +2246,8 @@ def status_report() -> dict:
         try:
             activate()
             agent = first("Agent")
-            report["identities"] = [{"id": row["id"], "name": row.get("name"), "current": bool(row.get("current"))}
+            report["identities"] = [{"id": row["id"], "name": row.get("name"), "current": bool(row.get("current")),
+                                     **({"error": row["error"]} if row.get("error") else {})}
                                     for row in (agent.list() if agent is not None else [])]
         except (OSError, ValueError, RuntimeError):
             pass
@@ -2272,7 +2277,8 @@ def status_lines(report: dict) -> list[str]:
         lines.append(f"  model      not set up ({model['detail']}): the-harness setup")
     current = [row for row in report["identities"] if row.get("current")] or report["identities"][:1]
     for row in report["identities"]:
-        state = "paused" if row.get("paused") else "quota used up" if (row.get("quota") or {}).get("left") == 0 else \
+        state = row["error"] if row.get("error") else "paused" if row.get("paused") else \
+            "quota used up" if (row.get("quota") or {}).get("left") == 0 else \
             f"{row['working']} working" if row.get("working") else "" if "working" not in row else "idle"
         if row.get("spent_today"):
             spent = f" · today ${row['spent_today']:.2f}"
