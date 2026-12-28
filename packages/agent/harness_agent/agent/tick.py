@@ -179,11 +179,32 @@ class Tick:
 
 def read_tree(world: World, tree: WorldObject) -> Tree:
     """The nodes as they are now, with their thresholds computed up to now. Reading executes nothing."""
-    now = world.time()
+    return written_tree(world, tree).at(world.time())
+
+
+@dataclass(frozen=True)
+class Written:
+    """The tree as it is written in the world, with the time up to which the thresholds of each node are computed there, by its path."""
+
+    tree: Tree
+    computed_until: dict[str, float]
+
+    def at(self, time: float) -> Tree:
+        """The tree with its thresholds as they are at a time."""
+        def now(node: Node) -> Node:
+            until = self.computed_until.get(node.path, time)
+            return replace(node, condition=nodes.up_to(node.condition, time - until), children=tuple(map(now, node.children)))
+
+        return replace(self.tree, root=now(self.tree.root))
+
+
+def written_tree(world: World, tree: WorldObject) -> Written:
+    computed_until = {}
 
     def read(obj: WorldObject, path: str) -> Node:
         node = world.content(obj)
-        return Node(path, node["kind"], nodes.up_to(node["condition"], now - node["computed_until"]), node.get("action"),
+        computed_until[path] = node["computed_until"]
+        return Node(path, node["kind"], node["condition"], node.get("action"),
                     within(obj, path, node.get("children", ())), node.get(nodes.SUCCEEDS), node.get(nodes.REWRITTEN))
 
     def within(obj: WorldObject, path: str, names: Iterable[str]) -> tuple[Node, ...]:
@@ -195,7 +216,7 @@ def read_tree(world: World, tree: WorldObject) -> Tree:
             [root] = within(tree, path, [name for name, _ in world.components(tree)])
         else:
             root = Node(path, own["kind"], own["condition"], None, within(tree, path, own["children"]), own.get(nodes.SUCCEEDS))
-        return Tree(root, own.get("rewrites", 0))
+        return Written(Tree(root, own.get("rewrites", 0)), computed_until)
 
 
 def signals_asked_for(tree: Tree) -> list[str]:

@@ -85,13 +85,19 @@ class LifeWorldCase(unittest.TestCase):
         return life
 
     def settled(self, life):
-        """The loop has nothing to do and sleeps, and no wake goes on."""
+        """The loop has nothing to do and sleeps, and no wake goes on. It has looked at the world since this was called: what somebody wrote into the directory before is seen, and what
+        comes of that is over."""
         def came_round():
             """The loop has done all that came before this. While it does the last of it nothing waits for it either."""
             reached = threading.Event()
             life.in_turn(reached.set)
             self.assertTrue(reached.wait(60))
 
+        def look_now():
+            """The next look at the clock, which else can be a second later, comes at once: right after this."""
+            life._world_due = life.clock()
+
+        life.in_turn(look_now)
         since, version = time.monotonic(), None
 
         def still():
@@ -284,6 +290,25 @@ class EventTests(LifeWorldCase):
         self.assertTrue(2 <= len(looked) - seen <= 4, len(looked) - seen)  # it looks each second, and nothing comes of it
         self.assertEqual((self.disk(life), changed.call_count), (still, 0))
         self.assertEqual(len(self.records(life, program="come_due")), 1)
+
+    def test_a_look_at_the_clock_by_which_nothing_happens_asks_little(self):
+        """Each question to a storage lets the other threads go first. With hundreds of them in each second a loop did not get round for a minute as soon as one was busy."""
+        life = self.life()
+        self.settled(life)
+        asked = []
+        with life._world_lock:
+            storages = [getattr(storage, "_store", storage)._db for storage in (life.world._own, *life._world_storages)]
+            time.sleep(CLOCK_INTERVAL)
+            life._world_look()  # what is there is read once
+            before = life.world.changes()
+            for storage in storages:
+                storage.set_trace_callback(asked.append)
+            time.sleep(CLOCK_INTERVAL)
+            life._world_look()
+            for storage in storages:
+                storage.set_trace_callback(None)
+            self.assertEqual(life.world.changes(), before)
+        self.assertTrue(10 < len(asked) < 60, len(asked))
 
     def test_an_entry_comes_due_after_a_restart(self):
         life = self.life()

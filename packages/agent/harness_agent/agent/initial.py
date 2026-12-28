@@ -22,13 +22,13 @@ from harness_agent.agent import accessories, adjacent, behavior_tree, blackboard
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import ANSWERED, CONTEXTS, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, MEASURE, SPLIT, TICK, TRIGGER, WAKE
-from harness_agent.agent.tick import begins, in_progress, read_tree, signals_asked_for
+from harness_agent.agent.tick import Written, begins, in_progress, signals_asked_for, written_tree
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.consent import RENEWED
 from harness_agent.app.given import unused
 from harness_agent.app.installing import APP
 from harness_agent.app.participants import participant_of
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, World, WorldError, WorldObject
 from harness_agent.world.backends import ANY, held_by
 from harness_agent.world.programs import shortened, sizes_for_bytes
 
@@ -105,13 +105,19 @@ def renewed(world: World, given: Callable[[], dict[str, Any]] = dict) -> bool:
 
 
 def _has_something_to_do(me: Any) -> bool:
-    """Whether a tick in which nothing came would trigger a node, or has to bring the Agent of an earlier version to this one. This only reads, by the same measures and the same walk as the tick."""
-    if me.content().get(BROUGHT, 0) < VERSION:
+    """Whether a tick in which nothing came would trigger a node, or has to bring the Agent of an earlier version to this one. This only reads, by the same measures and the same walk as the tick.
+    It is asked each second. The tree and the signals are read again only when the world has changed."""
+    world = me.world
+
+    def read() -> tuple[WorldObject, bool, Written, list[dict[str, Any]]]:
+        agent = world.resolve(me.path())
+        written = written_tree(world, world.resolve(behavior_tree.NAME, agent))
+        return agent, me.content().get(BROUGHT, 0) >= VERSION, written, blackboard.signals(me, signals_asked_for(written.tree), {})
+
+    agent, is_as_now, written, signals = world.read_once("Agent", read)
+    if not is_as_now:
         return True
-    world, agent = me.world, me.world.resolve(me.path())
-    tree = read_tree(world, world.resolve(behavior_tree.NAME, agent))
-    now = {"items": blackboard.quantities(me, signals_asked_for(tree), {})}
-    return begins(tree.root, now, lambda node: in_progress(world, agent, node, nothing_came=True))
+    return begins(written.at(world.time()).root, {"items": [*blackboard.always(me), *signals]}, lambda node: in_progress(world, agent, node, nothing_came=True))
 
 
 def _tick(me: Any, arguments: dict[str, Any]) -> int | None:
