@@ -195,6 +195,29 @@ class UsageTests(unittest.TestCase):
         self.assertRegex(text, r"learning: review")
         self.assertRegex(text, r"an agent's plan +plan +1 call")
 
+    def test_usage_month_in_a_session_is_the_last_thirty_days(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        from harness import spending
+        from test_tui_recovery import chat as bare_chat
+
+        with tempfile.TemporaryDirectory() as directory:
+            account = spending.Account(directory)
+            account.charge(SimpleNamespace(model="a-model"), {"cost_usd": 0.01}, {"kind": "task", "id": "t1"})
+            printed = []
+            chat = bare_chat(conversation=SimpleNamespace(), identity={"id": "default", "name": "Default", "account": directory},
+                             _print=lambda *lines: printed.append([str(line) for line in lines]))
+            quota = SimpleNamespace(change=lambda **_: {"limit": None, "left": 100})
+            with mock.patch("harness.extensions.first", return_value=lambda identity: quota):
+                chat.do_usage("month")
+                chat.do_usage("")
+            span = account.span("month")
+        month, today = printed
+        self.assertTrue(month[0].startswith(f"{span['start']} to {span['end']}: "), month[0])
+        self.assertIn("1 calls", month[0])
+        self.assertTrue(today[0].startswith("Today ("), today[0])
+
 
 CHANNELS = {"identity": "default", "from": {"en": "Channels come from channel packages: harness install NAME."},
             "kinds": [{"kind": "example", "package": "example-chat", "name": {"en": "Example Chat"}, "about": {"en": "a test"},

@@ -1234,8 +1234,9 @@ class Commands:
         except ValueError as error:
             self.note(f"/usage {first} {rest}: {error}", "red")
             return
-        lines = [*spending.report(spending.Account(identity["account"]), week=first == "week"),
-                 *(f"{name}: {value}" for name, value in spending.quota_rows(quota))]
+        account = spending.Account(identity["account"])
+        spent = spending.span_lines(account.span("month")) if first == "month" else spending.report(account, week=first == "week")
+        lines = [*spent, *(f"{name}: {value}" for name, value in spending.quota_rows(quota))]
         self._print(*[Text(line, style="bold" if index == 0 else "") for index, line in enumerate(lines)])
 
     def do_copy(self, words):
