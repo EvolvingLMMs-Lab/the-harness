@@ -2578,9 +2578,13 @@ def _config(words) -> int:
                           "(without --identity)", code="global_setting")
         if args.action == "set":
             credentials.save(args.value, key)
-            print(f"{key} is kept with the credentials ({store.file})")
         else:
             credentials.keep(key, None)
+        if args.json:
+            output({"key": key, "set": args.action == "set"})
+        elif args.action == "set":
+            print(f"{key} is kept with the credentials ({store.file})")
+        else:
             print(f"{key} is no longer kept")
         return 0
     try:

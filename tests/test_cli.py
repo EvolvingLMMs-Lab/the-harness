@@ -116,3 +116,17 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(self.kept(), "fake-first-value-1111")
         self.assertEqual(self.config("unset", self.KEY), (0, f"{self.KEY} is no longer kept\n"))
         self.assertIsNone(self.kept())
+
+    def test_setting_and_unsetting_a_provider_key_answer_in_json(self):
+        import json
+
+        status, text = self.config("set", self.KEY, "fake-first-value-1111", "--json")
+        self.assertEqual((status, json.loads(text)), (0, {"key": self.KEY, "set": True}))
+        self.assertEqual(self.kept(), "fake-first-value-1111")
+        status, text = self.config("unset", self.KEY, "--json")
+        self.assertEqual((status, json.loads(text)), (0, {"key": self.KEY, "set": False}))
+        self.assertIsNone(self.kept())
+        # Without --json the sentences are as before.
+        status, text = self.config("set", self.KEY, "fake-first-value-1111")
+        self.assertEqual((status, text.startswith(f"{self.KEY} is kept with the credentials (")), (0, True))
+        self.assertNotIn("fake-", text)
