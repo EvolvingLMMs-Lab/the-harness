@@ -1381,6 +1381,16 @@ def _watch_sub_agents(host, conversation, ask, seconds: float = 1.0) -> threadin
     return done
 
 
+def _rpc_files(command) -> list[str]:
+    """The paths a prompt, message or steer line of run rpc attaches: a list of strings, or none."""
+    files = command.get("files")
+    if files is None:
+        return []
+    if not isinstance(files, list) or not all(isinstance(path, str) for path in files):
+        raise ValueError("files must be a list of paths")
+    return files
+
+
 def _rpc(args):
     """harness run rpc: one conversation driven by JSON lines on stdin, its records on stdout.
     In: {"type": "prompt", "text", "files"} (the first starts the conversation, later ones are
@@ -1440,7 +1450,7 @@ def _rpc(args):
                 raise ValueError("a command must be an object with a string type")
             kind = command["type"]
             if kind in ("prompt", "message") and conversation is None:
-                host, conversation = start(str(command.get("text") or ""), files=command.get("files") or (),
+                host, conversation = start(str(command.get("text") or ""), files=_rpc_files(command),
                                            model_entry=args.model, reasoning_effort=args.effort)
                 send({"type": "started", "run": conversation.run})
                 watching = _watch_sub_agents(host, conversation, lambda agent, what, request_id: send(
@@ -1450,10 +1460,10 @@ def _rpc(args):
             elif conversation is None:
                 raise ValueError("start with {\"type\": \"prompt\", \"text\": ...}")
             elif kind in ("prompt", "message"):
-                conversation.send_message(str(command.get("text") or ""),
-                                          **({"files": command["files"]} if command.get("files") else {}))
+                files = _rpc_files(command)
+                conversation.send_message(str(command.get("text") or ""), **({"files": files} if files else {}))
             elif kind == "steer":
-                conversation.steer(str(command.get("text") or ""), command.get("files") or ())
+                conversation.steer(str(command.get("text") or ""), _rpc_files(command))
             elif kind == "cancel":
                 conversation.cancel()
             elif kind == "terminal":

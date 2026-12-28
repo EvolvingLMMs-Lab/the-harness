@@ -2,14 +2,17 @@
 
 import contextlib
 import io
+import json
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import helpers  # noqa: F401  (the repository on sys.path)
 
 from types import SimpleNamespace
 
 from harness import __version__  # noqa: E402
+from harness import cli  # noqa: E402
 from harness.cli import _identity, _the_chat, main  # noqa: E402
 
 
@@ -65,6 +68,45 @@ class CommandTest(unittest.TestCase):
             if line.strip().startswith(("agent)", "ghost)", "library)", "sessions)")):
                 for gone in ("queue", "compact", "skills", "undo", "rename CHAT", "archive", "pin"):
                     self.assertNotIn(gone, line)
+
+
+class RpcTest(unittest.TestCase):
+    def drive(self, *lines):
+        """run rpc fed `lines`: (what it wrote, the calls that started a conversation, the conversation)."""
+        args = cli.parser(packages=False).parse_args(["run", "rpc", "--model", "offline:test"])
+        ended, conversation, start = threading.Event(), Mock(run="r1"), Mock()
+
+        def records():
+            ended.wait(5)
+            yield {"event": "state", "status": "FINISHED"}
+
+        conversation.records.side_effect = records
+        conversation.close.side_effect = ended.set
+        start.return_value = (Mock(), conversation)
+        text = "".join(json.dumps(line) + "\n" for line in lines)
+        with patch.object(cli, "_starter", return_value=start), \
+                patch.object(cli, "_watch_sub_agents", return_value=threading.Event()), \
+                patch("sys.stdin", io.StringIO(text)), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli._rpc(args), 0)
+        return [json.loads(line) for line in out.getvalue().splitlines()], start, conversation
+
+    def test_files_that_are_not_a_list_of_paths_are_a_line_error(self):
+        refused = {"type": "error", "message": "ValueError: files must be a list of paths"}
+        wrote, start, conversation = self.drive(
+            {"type": "prompt", "text": "one", "files": 42},
+            {"type": "prompt", "text": "two", "files": "notes.txt"},
+            {"type": "prompt", "text": "three", "files": ["notes.txt"]},
+            {"type": "message", "text": "four", "files": 42},
+            {"type": "steer", "text": "five", "files": [7]},
+            {"type": "message", "text": "six", "files": ["more.txt"]},
+            {"type": "message", "text": "seven", "files": None})
+        self.assertEqual(wrote[:6], [refused, refused, {"type": "started", "run": "r1"}, refused, refused,
+                                     {"type": "record", "record": {"event": "state", "status": "FINISHED"}}])
+        start.assert_called_once()
+        self.assertEqual((start.call_args.args[0], start.call_args.kwargs["files"]), ("three", ["notes.txt"]))
+        conversation.steer.assert_not_called()
+        self.assertEqual([(call.args, call.kwargs) for call in conversation.send_message.call_args_list],
+                         [(("six",), {"files": ["more.txt"]}), (("seven",), {})])
 
 
 if __name__ == "__main__":
