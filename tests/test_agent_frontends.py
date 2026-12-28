@@ -147,6 +147,51 @@ class FrontendTests(Base):
         self.assertIn("claimed", err)
         self.assertEqual(life.showcase.rows(), [])
 
+    def test_options_before_the_subcommand_are_kept(self):
+        """--identity and --json say the same before a subcommand as after it, in every command."""
+        from harness_agent import frontends
+
+        self.life()
+        asked_for = []
+
+        def resolve(name, **how):
+            asked_for.append(name)
+            return "default"
+
+        mock.patch("harness_agent.frontends.state.resolve", resolve).start()
+        commands = {"calendar": (frontends.calendar_main, "list"), "channels": (frontends.channels_main, "list"),
+                    "library": (frontends.library_main, "tree"), "commons": (frontends.commons_main, "rooms"),
+                    "showcase": (frontends.showcase_main, "list"), "tasks": (frontends.tasks_main, "list"),
+                    "feeds": (frontends.feeds_main, "list")}
+        for name, (main, word) in commands.items():
+            with self.subTest(command=name, options="before"):
+                del asked_for[:]
+                status, out, err = run(main, "--identity", "other", "--json", word)
+                self.assertEqual((status, asked_for[:1]), (0, ["other"]), err)  # the command asks first, the host after it
+                json.loads(out)
+            with self.subTest(command=name, options="after"):
+                del asked_for[:]
+                status, out, err = run(main, word, "--identity", "other", "--json")
+                self.assertEqual((status, asked_for[:1]), (0, ["other"]), err)  # the command asks first, the host after it
+                json.loads(out)
+            with self.subTest(command=name, options="both"):  # the later one is the one meant
+                del asked_for[:]
+                status, out, err = run(main, "--identity", "other", word, "--identity", "another")
+                self.assertEqual((status, asked_for[:1]), (0, ["another"]), err)
+                self.assertRaises(ValueError, json.loads, out)
+
+    def test_calendar_keeps_a_stretch_given_before_list(self):
+        from harness_agent.frontends import calendar_main
+
+        self.life()
+        before = json.loads(run(calendar_main, "--from", "2031-02-03", "--to", "2031-02-05", "-q", "nothing", "--json", "list")[1])
+        after = json.loads(run(calendar_main, "list", "--from", "2031-02-03", "--to", "2031-02-05", "-q", "nothing", "--json")[1])
+        self.assertEqual((before["start"], before["end"]), (after["start"], after["end"]))
+        asked_weeks = [query for _, path, query in self.host.calls if path.endswith("/calendar")]
+        self.assertEqual(len(asked_weeks), 2)
+        self.assertEqual(asked_weeks[0], asked_weeks[1])  # the same question to the host, the query too
+        self.assertIn("q=nothing", asked_weeks[0])
+
     def test_chats_and_usage_come_from_the_host(self):
         from harness_agent.sdk import Agent
 

@@ -174,10 +174,16 @@ def _iso(value):
 # -- the command line ------------------------------------------------------------------------
 
 def _common():
-    given = argparse.ArgumentParser(add_help=False)
-    given.add_argument("--identity", help="the identity (default: the current one, the-harness agent use)")
-    given.add_argument("--json", action="store_true", help="print JSON")
-    return given
+    """The options of every command, given before its subcommand or after it: (the command's,
+    its subcommands'). A subcommand's parser sets only what it was given, so that it keeps
+    what came before."""
+    def options(default):
+        given = argparse.ArgumentParser(add_help=False)
+        given.add_argument("--identity", default=default,
+                           help="the identity (default: the current one, the-harness agent use)")
+        given.add_argument("--json", action="store_true", default=default or False, help="print JSON")
+        return given
+    return options(None), options(argparse.SUPPRESS)
 
 
 def _interactive() -> bool:
@@ -298,18 +304,19 @@ def _calendar_line(row, with_day=False) -> str:
 
 def calendar_main(arguments=None):
     """harness calendar: the identity's calendar (as /calendar and the app's Calendar)."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness calendar", parents=[common],
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness calendar", parents=[top],
                                      description="The identity's calendar: what it did and when (the tree's "
                                                  "reactions, what it did on its own, what you asked, refusals, "
                                                  "outcomes, when it was asleep) and what is planned")
     commands = parser.add_subparsers(dest="command")
     listed = commands.add_parser("list", parents=[common], help="a week (default: this one)")
-    for command in (parser, listed):
-        command.add_argument("--from", dest="start", help="from this time (ISO; default: this Monday)")
-        command.add_argument("--to", dest="end", help="to this time (ISO; default: a week after --from)")
-        command.add_argument("-q", "--query", help="only the entries whose title or note holds this text (default "
-                                                   "stretch: a year back to a year ahead)")
+    for command, default in ((parser, None), (listed, argparse.SUPPRESS)):  # as _common: list keeps what came before
+        command.add_argument("--from", dest="start", default=default, help="from this time (ISO; default: this Monday)")
+        command.add_argument("--to", dest="end", default=default, help="to this time (ISO; default: a week after --from)")
+        command.add_argument("-q", "--query", default=default,
+                             help="only the entries whose title or note holds this text (default "
+                                  "stretch: a year back to a year ahead)")
     add = commands.add_parser("add", parents=[common], help="put an entry on it")
     add.add_argument("title")
     add.add_argument("--at", required=True, help="when: ISO time, or HH:MM (the next one)")
@@ -479,8 +486,8 @@ def _field_values(words) -> dict:
 
 def channels_main(arguments=None):
     """harness channels: the identity's chat channels (as /channels and Settings › Connectors)."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness channels", parents=[common],
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness channels", parents=[top],
                                      description="Chat channels: each account belongs to one identity, chosen "
                                                  "first. The kinds come from the installed packages (the-harness "
                                                  "channels kinds), with the fields each asks for")
@@ -673,8 +680,8 @@ def window_lines(messages, commands) -> list:
 
 def library_main(words) -> int:
     """harness library tree | memory: the behavior tree of the Agent and the records of its memory (the core's harness library calls this)."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness library", parents=[common], description="The behavior tree and the memory of an agent")
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness library", parents=[top], description="The behavior tree and the memory of an agent")
     commands = parser.add_subparsers(dest="what", required=True)
     commands.add_parser("tree", parents=[common], help="its behavior tree")
     records = commands.add_parser("memory", parents=[common], help="the records of its memory, the latest first")
@@ -698,8 +705,8 @@ def library_main(words) -> int:
 
 def commons_main(arguments=None) -> int:
     """the-harness commons rooms | read [ROOM] | send ROOM TEXT | react ROOM MSG_ID REACTION | create ROOM."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness commons", parents=[common],
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness commons", parents=[top],
                                      description="Local multi-agent Commons rooms")
     sub = parser.add_subparsers(dest="what")
     sub.add_parser("rooms", parents=[common], help="list rooms and members")
@@ -762,8 +769,8 @@ def commons_main(arguments=None) -> int:
 
 def showcase_main(arguments=None) -> int:
     """the-harness showcase list | read ID | publish TITLE (--file PATH | --content TEXT) | comment ID TEXT | remove ID."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness showcase", parents=[common],
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness showcase", parents=[top],
                                      description="Showcase: the works that you and the Ghost Bots here published")
     sub = parser.add_subparsers(dest="what")
     sub.add_parser("list", parents=[common], help="list showcase works")
@@ -814,8 +821,8 @@ def _not_published(item) -> str:
 
 def tasks_main(arguments=None) -> int:
     """the-harness tasks list | create TEXT | claim ID."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness tasks", parents=[common], description="The tasks of an identity")
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness tasks", parents=[top], description="The tasks of an identity")
     sub = parser.add_subparsers(dest="what")
     sub.add_parser("list", parents=[common], help="list tasks")
     made = sub.add_parser("create", parents=[common], help="create a task")
@@ -844,8 +851,8 @@ def tasks_main(arguments=None) -> int:
 
 def feeds_main(arguments=None) -> int:
     """the-harness feeds list | subscribe URL | unsubscribe ID | poll [ID] | read [ID]."""
-    common = _common()
-    parser = argparse.ArgumentParser(prog="the-harness feeds", parents=[common],
+    top, common = _common()
+    parser = argparse.ArgumentParser(prog="the-harness feeds", parents=[top],
                                      description="Zero-domain-prior world subscriptions")
     sub = parser.add_subparsers(dest="what")
     sub.add_parser("list", parents=[common], help="list subscribed feeds")
