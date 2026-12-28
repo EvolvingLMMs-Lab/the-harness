@@ -117,7 +117,7 @@ def _has_something_to_do(me: Any) -> bool:
         going_on = own.get(GOING_ON, {})
         waited = awaited(world, going_on, written.tree)
         goes_on = len(waited) == len(going_on) and all(one.returns == RUNNING for one in waited.values())
-        return agent, own.get(BROUGHT, 0) >= VERSION and goes_on, written, blackboard.signals(me, signals_asked_for(written.tree), {}), waited
+        return agent, own.get(BROUGHT, 0) >= VERSION and goes_on, written, blackboard.signals(me, blackboard.received(me, signals_asked_for(written.tree), me.location())), waited
 
     agent, is_as_kept, written, signals, waited = world.read_once("Agent", read)
     if not is_as_kept:
@@ -136,21 +136,28 @@ def _tick(me: Any, arguments: dict[str, Any]) -> int | None:
     if cause["kind"] == "call":
         before = me.content()[TICKS][str(only_in(me, me.id(), TICK))]
         # From now on this one has the rest, however the other ends.
-        me.change(context.of_tick(context.of_tick(me.content(), cause["number"], rest=[]), number, **{name: before.get(name) for name in ("event", "since", "received", "elsewhere")}))
+        me.change(context.of_tick(context.of_tick(me.content(), cause["number"], rest=[]), number, **{name: before.get(name) for name in ("event", "since", "at", "received", "created")}))
     else:
         for one in events:
             if one["event"] == EXTERNAL_EVENT and one["value"]["kind"] == RENEWED:
                 _gain(me, CREATE)
         event = sizes_for_bytes(next((one["value"] for one in events if one["event"] == EXTERNAL_EVENT), None))
-        received = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
-        here = me.location()
-        elsewhere = any(me.path(path) is not None and me.received(path, here) != strength for path, strength in received.items())  # it has gone on already
+        # What has arrived did so at one location. All that is received there is kept with it: the Agent can be at another one when the tick is walked.
+        arrived = {one["value"]["object"]["path"]: one["value"]["strength"] for one in events if one["event"] == SIGNAL}
+        at = next((one["value"].get("at") for one in events if one["event"] == SIGNAL), None)
+        received = _received_at(me, at) | arrived if at is not None else None
         # By these it is found what of it a wake in progress brought about (`executions`). There is a context of each until it ends.
         created = [one["value"]["object"]["path"] for one in events if one["event"] == SIGNAL and one["value"].get("created")]
         during = sorted(map(int, me.content()[CONTEXTS]))
-        me.change(context.of_tick(me.content(), number, event=event, since=number, received=received, elsewhere=elsewhere, created=created, during=during))
+        me.change(context.of_tick(me.content(), number, event=event, since=number, at=at, received=received, created=created, during=during))
     me.go_on([situation.of_event(one["event"], one["value"]) for one in events])
     return number
+
+
+def _received_at(me: Any, location: str) -> dict[str, float]:
+    if me.path(location) is None:  # it is gone
+        return {}
+    return blackboard.received(me, signals_asked_for(written_tree(me.world, me.world.resolve(mine(me, behavior_tree.NAME))).tree), location)
 
 
 def _measure(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:

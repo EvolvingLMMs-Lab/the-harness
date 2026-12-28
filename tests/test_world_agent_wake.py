@@ -91,7 +91,7 @@ class ContextTests(WakeCase):
             self.assertIn(fact, given[0]["text"])
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
         self.assertEqual(self.contexts(), {})
-        self.assertEqual([one[0] for one in self.blackboard()], ["external event chat/message", "clock", "time of day", "remaining quota", "strongest signal received"])
+        self.assertEqual(list(dict.fromkeys(one[0] for one in self.blackboard())), ["external event chat/message", "clock", "time of day", "remaining quota", "strongest signal received", "signal received"])
 
     def test_the_model_reads_and_sends_a_message(self):
         wake = self.woken(call("/App/chat", "read", participant=ADA), call("/App/chat", "send", participant=ADA, content={"text": "hello"}))
@@ -269,7 +269,7 @@ class TopLevelTests(WakeCase):
         [tick], [given] = self.ticks(before), self.stand_in.asked
         self.assertEqual([one[:2] for one in self.blackboard()], [
             ("external event chat/message", "/App/chat/test:ada/1"), ("clock", None), ("time of day", None), ("remaining quota", None), ("strongest signal received", "/App"),
-            ("signal received", "/App/chat/test:ada"), ("signal received", "/App/chat/test:ada/1")])
+            *(("signal received", path) for obj, _ in self.w.signals(None) if not (path := self.w.path(obj)).startswith("/Agent"))])
         self.assertNotIn("rest", tick.result)
         self.assertIn("external event chat/message, about /App/chat/test:ada/1", cause_in(given))
 
@@ -608,10 +608,11 @@ class LeftTests(WakeCase):
         tick = self.happen("a", "/App/chat")
         self.settled()
         [wake] = self.ended
-        strongest, strength = next((path, strength) for obj, strength in self.w.signals(self.w.location(self.agent)) if not (path := self.w.path(obj)).startswith("/Agent"))
+        there = [(path, strength) for obj, strength in self.w.signals(self.w.location(self.agent)) if not (path := self.w.path(obj)).startswith("/Agent")]
         self.assertEqual(wake.tick.situation, {"items": [
             {"what": "external event probe/a", "object": "/App/chat", "value": signals.MOST}, {"what": "clock", "object": None, "value": 1_000_000.0},
-            {"what": "time of day", "object": None, "value": situation.time_of_day(1_000_000.0)}, {"what": "remaining quota", "object": None, "value": 100}, {"what": "strongest signal received", "object": strongest, "value": strength}]})
+            {"what": "time of day", "object": None, "value": situation.time_of_day(1_000_000.0)}, {"what": "remaining quota", "object": None, "value": 100}, *(
+                {"what": what, "object": path, "value": strength} for what, those in (("strongest signal received", there[:1]), ("signal received", there)) for path, strength in those)]})
         self.assertEqual([(one["node"], one["result"]) for one in wake.tick.triggered], [(FIRST + "/3/1", "success"), (FIRST + "/3/2", "success")])
         self.assertEqual(([(one["path"], one["program"], "failed" in one) for one in wake.calls], wake.changed),
                          ([("/App/chat", "send", False), ("/App/probe", "fail", True), ("/App/chat", "read", False)],

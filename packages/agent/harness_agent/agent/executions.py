@@ -12,8 +12,8 @@ signals of what the App created with it. Each of these is handled as if it had c
 ticks as that takes, one after another (`_share`): of each it is found, by the same tree, which leaf would handle it alone (`tick.handler`). Those that the same leaf handles are
 for one tick, and so are those that none does. When a tick is over, what it was for and did not handle (`tick.handled_in`) is left with the rest, and that is
 for the next one, which begins with this anew. Each handles something, so there is an end. A signal has arrived once it has: also if the Agent has gone on meanwhile there is a tick
-for it. All signals on the blackboard are of one location, so then they are there as they were received where they arrived, and what is received where the Agent is now is
-not there (`blackboard.quantities`).
+for it. All signals on the blackboard are of one location, and are all that are received there (`blackboard.received`). For a tick that a signal is for that is where it arrived, so if the Agent
+has gone on they are there as they were received then, which was kept (`initial`). For one that is only for an external event or for the clock it is where the Agent is now.
 Before each of them it is found anew, by the tree as it is then, for which tick what is left is. But all of them are judged by the thresholds there were when the first of
 them began, but for those of nodes that were rewritten since (`Tree.judged_as`): what came at the same time is judged by the same. Else the node that was triggered for some
 of it, and is easier to hold by that, could take what it did not handle a moment before, and wake the model twice for one change.
@@ -195,18 +195,23 @@ class AgentExecutions:
                     done[node.path] = self._triggered(tick, me, node)
                 return done[node.path]
 
+            def is_signal(one: dict[str, Any]) -> bool:
+                """And not an external event, which can be done in a wake that goes on, too."""
+                return one["what"] == situation.ARRIVED or one["what"] == situation.OWN and one["object"] in (kept.get("created") or ())
+
             def go(me: Own) -> Node | None:
                 """The walk until a node is triggered whose action concerns others, which is given; None if it is over."""
                 if tick.situation is None:
                     self._leave_what_is_of_no_node(tick, me, waited)
-                    received = kept.get("received") or {}
-                    of_signals = bool(received) and any(one["what"] in (situation.ARRIVED, situation.OWN) for one in came)
-                    elsewhere = bool(received) and (kept.get("elsewhere", False) or self._has_moved(execution))
-                    quantities = blackboard.quantities(me, asked, {} if elsewhere and not of_signals else received, elsewhere and of_signals)
-                    now_for = self._share(tree, came, quantities, waited) if len(came) > 1 else came
+                    here, of_signals = me.location(), [one for one in came if is_signal(one)]
+                    there = kept["received"] if of_signals and kept.get("at") not in (None, here) else None  # the Agent has gone on
+                    now = blackboard.quantities(me, blackboard.received(me, asked, here)) if there is None or len(of_signals) < len(came) else None
+                    then = now if there is None else blackboard.quantities(me, there)
+                    now_for = self._share(tree, came, lambda one: then if is_signal(one) else now, waited) if len(came) > 1 else came
+                    quantities = then if any(map(is_signal, now_for)) else now
                     # What came to this tick is not there as received besides, but where a condition asks for that.
-                    here = {one["object"] for one in now_for if one["what"] in (situation.ARRIVED, situation.OWN)} - set(asked)
-                    quantities = [one for one in quantities if one["what"] != situation.RECEIVED or one["object"] not in here]
+                    arrived = {one["object"] for one in now_for if is_signal(one)} - set(asked)
+                    quantities = [one for one in quantities if one["what"] != situation.RECEIVED or one["object"] not in arrived]
                     tick.situation = me.call(AGENT, MEASURE, {"came": now_for, "quantities": quantities, "wakes": wakes, "rest": [one for one in came if one not in now_for]})
                 try:
                     tick.result = walk(tree.root, tick.situation, functools.partial(trigger, me), tick.returned, waited)
@@ -228,10 +233,10 @@ class AgentExecutions:
             tick.over.set()
 
     @staticmethod
-    def _share(tree: Tree, came: list[dict[str, Any]], quantities: list[dict[str, Any]], waited: Waited) -> list[dict[str, Any]]:
-        """What of all that came the next tick is for: the first, and all else that the same leaf handles, or if none handles the first all that none does."""
-        now = {"items": quantities}
-        by = [handler(tree, situation.alone(now, one), waited) for one in came]
+    def _share(tree: Tree, came: list[dict[str, Any]], quantities: Callable[[dict[str, Any]], list[dict[str, Any]]], waited: Waited) -> list[dict[str, Any]]:
+        """What of all that came the next tick is for: the first, and all else that the same leaf handles, or if none handles the first all that none does.
+        `quantities` gives for each what there is besides."""
+        by = [handler(tree, situation.alone({"items": quantities(one)}, one), waited) for one in came]
         return [one for one, node in zip(came, by) if node == by[0]]
 
     def _leave_what_is_of_no_node(self, tick: Tick, me: Own, waited: Waited) -> None:
@@ -357,11 +362,6 @@ class AgentExecutions:
                     if id in leads_to or isinstance(link := content.get("link"), str) and link in leads_to:
                         found.add(path)
         return found
-
-    def _has_moved(self, execution: UnfinishedExecution) -> bool:
-        """Whether the Agent has moved since that came which a tick is for."""
-        since = self._kept(execution).get("since") or execution.number
-        return any(one.changed for one in execution.world.executions(since, object=execution.object, program="move"))
 
     def _go_on_with(self, execution: UnfinishedExecution, me: UnfinishedExecution | Own, rest: list[dict[str, Any]]) -> int | None:
         """Another tick follows for the rest of what came, wherever the Agent is by now. Gives its number, None if there is nothing."""

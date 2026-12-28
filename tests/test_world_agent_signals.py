@@ -176,7 +176,7 @@ class PassingTests(SignalCase):
         before = self.last()
         given, tick = self.woken(self.comes_from_ada)
         self.assertEqual((len(self.ticks(before)), len(given), self.came(tick)), (1, 1, [f"{CHATTING}/test:ada/1"]))
-        self.assertEqual([one["object"] for one in tick.result["situation"]["items"] if one["what"] == situation.RECEIVED], [f"{CHATTING}/test:ada", f"{CHATTING}/test:ada/1"])
+        self.assertLessEqual({f"{CHATTING}/test:ada", f"{CHATTING}/test:ada/1"}, {one["object"] for one in tick.result["situation"]["items"] if one["what"] == situation.RECEIVED})
 
     def test_the_signal_of_what_the_agent_sends_comes(self):
         self.add(leaf("ok", 1, happens("a")) | {"action": {"kind": "call"} | call(CHATTING, "send", participant=ADA, content={"text": "from the Agent"})})
