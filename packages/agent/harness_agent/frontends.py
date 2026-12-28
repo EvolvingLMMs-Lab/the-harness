@@ -363,7 +363,9 @@ def calendar_main(arguments=None):
             return 0
         if args.command == "remove":
             week = client.calendar_change("remove", id=args.id)
-            _print(args, week, [f"✓ removed {args.id} (the-harness calendar restore puts it back)"])
+            kept = (week.get("result") or {}).get("restorable", True)
+            _print(args, week, [f"✓ removed {args.id} " + ("(the-harness calendar restore puts it back)" if kept
+                                                           else "(its text is too long to be put back)")])
             return 0
         if args.command == "restore":
             week = client.calendar_change("restore", id=args.id)

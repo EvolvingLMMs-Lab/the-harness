@@ -272,9 +272,12 @@ async def calendar_view(client, note) -> None:
         elif key in ("x", "delete"):
             if not entry.get("planned") or str(entry.get("id", "")).startswith("log-"):
                 await views.read("Not removed", "Only what is planned can be removed; what happened stays.")
-            elif await post({"action": "remove", "id": entry["id"]}):
-                undo.append(("restore", entry["id"], None))
-                note(f"removed {entry.get('title')} from the calendar · z in /calendar puts it back")
+            elif answer := await post({"action": "remove", "id": entry["id"]}):
+                if (answer.get("result") or {}).get("restorable", True):
+                    undo.append(("restore", entry["id"], None))
+                    note(f"removed {entry.get('title')} from the calendar · z in /calendar puts it back")
+                else:
+                    note(f"removed {entry.get('title')} from the calendar · its text is too long to be put back")
         elif key == "z":
             if not undo:
                 await views.read("Nothing to undo", "Nothing was changed in this calendar view yet.")

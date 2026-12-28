@@ -159,17 +159,26 @@ class LifeCalendar:
 
     def do(self, action: str, body: dict[str, Any], event: Callable[..., Occurred]) -> dict[str, Any]:
         """Do what a frontend asks for, `add`, `update`, `move`, `remove` or `restore`, by an external event: `event(kind, content=,
-        object=, id=)` has it occur as what the person did. Gives the entry as it is then, or was when it was removed."""
+        object=, id=)` has it occur as what the person did. Gives the entry as it is then, or was when it was removed; of a removed one
+        `restorable` says whether `restore` can put it back."""
         if action == "add":
             return self.find(self._entered(event(CREATE, content=self._given(body, None))))
         if action == "restore":
             return self._restore(body.get("id"), event)
         before = self.find(body["id"])
         if action == "remove":
+            # The record of the removal is all that puts it back, and keeps of a text only so much.
+            kept = len(self._text(before["id"])) <= RECORDED_TEXT
             self._entered(event(REMOVE, object=before["id"]))
-            return before
+            return before | {"restorable": kept}
         given = self._given(body, before)
         return self.find(self._entered(event(CHANGE, content=given, object=before["id"]))) if given else before
+
+    def _text(self, path: str) -> str:
+        """The whole text of an entry."""
+        with self._life._world_lock:
+            world = self._life.world
+            return world.content(world.resolve(path))["text"]
 
     def _entered(self, occurred: Occurred) -> str:
         """The path of the entry that an event was about, once it entered."""

@@ -835,7 +835,7 @@ def calendar(server, body):
         update   {id, and any of title, at, until, kind, repeat, note}: what is given
                  changes (until: null takes the end away); dragging and resizing an entry
         move     {id, at, until}: update of its times
-        remove   {id}
+        remove   {id}: `result.restorable` says whether restore can put it back (one with a very long text cannot be)
         restore  {id}: create an entry anew with what was in one that was removed (no id: the last one removed)
 
     An entry is an object of the agent's world, and its `id` the path of it; the last step of the path will do. What is

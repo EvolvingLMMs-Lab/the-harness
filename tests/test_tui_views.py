@@ -142,6 +142,26 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("z in /calendar puts it back" in note for note in notes))
         self.assertIn({"q": "report"}, client.asked)   # / asks the host for the entries with the text
 
+    async def test_an_entry_that_cannot_be_put_back_is_not_offered_for_undo(self):
+        now = time.time()
+        entry = {"id": "c1", "title": "long note", "start": now + 600, "end": now + 2400, "kind": "task", "planned": True,
+                 "by": "owner", "has_end": True}
+        client = Client({"calendar": {"entries": [entry], "paused": False}, "usage": {"today": {}},
+                         "post:calendar": {"result": {"id": "c1", "restorable": False}}})
+        notes = []
+        keys = iter([("x", 1), ("z", 1), None])
+
+        async def browse(title, rows, **options):
+            return next(keys)
+
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "read", new=mock.AsyncMock()) as read:
+            await calendar.calendar_view(client, notes.append)
+        self.assertEqual([body for _, body in client.posted], [{"action": "remove", "id": "c1"}])
+        self.assertEqual(read.await_args.args[0], "Nothing to undo")
+        self.assertTrue(any("too long to be put back" in note for note in notes))
+        self.assertFalse(any("puts it back" in note for note in notes))
+
+
 
 class UsageTests(unittest.TestCase):
     TODAY = {"date": "2026-11-26", "cost_usd": 0.5, "own_usd": 0.1, "unpriced_calls": 3}

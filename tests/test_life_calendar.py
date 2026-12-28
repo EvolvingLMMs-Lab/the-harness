@@ -98,6 +98,19 @@ class RouteTests(ExchangeCase):
         self.ask(action="remove", id=first[1])
         self.assertEqual(self.ask(action="restore", id=first[0])["result"]["title"], "two")
 
+    def test_a_removal_says_whether_the_entry_can_be_put_back(self):
+        soon = time.time() + 9000
+        for note, kept in (("x" * 1900, True), ("x" * 2100, False)):
+            with self.subTest(note=len(note)):
+                path = self.ask(action="add", title="tea", note=note, at=soon)["result"]["id"]
+                self.assertIs(self.ask(action="remove", id=path)["result"]["restorable"], kept)
+                if kept:
+                    self.assertEqual(self.ask(action="restore", id=path)["result"]["note"], note)
+                else:
+                    with self.assertRaises(Problem) as gone:
+                        self.ask(action="restore", id=path)
+                    self.assertEqual(gone.exception.code, "calendar_gone")
+
     def test_what_is_not_right_changes_nothing(self):
         soon = time.time() + 9000
         path = self.ask(action="add", title="tea", at=soon)["result"]["id"]

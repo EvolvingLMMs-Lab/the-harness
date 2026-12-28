@@ -147,6 +147,19 @@ class FrontendTests(Base):
         self.assertIn("claimed", err)
         self.assertEqual(life.showcase.rows(), [])
 
+    def test_removing_an_entry_promises_only_an_undo_that_there_is(self):
+        from harness_agent.frontends import calendar_main
+
+        self.life()
+        at = time.strftime("%Y-%m-%dT%H:%M", time.localtime(time.time() + 3600))
+        for number, note, said in (("1", "x" * 2100, "too long to be put back"), ("2", "short", "restore puts it back")):
+            with self.subTest(note=len(note)):
+                self.assertEqual(run(calendar_main, "add", "tea", "--at", at, "--note", note)[0], 0)
+                status, out, _ = run(calendar_main, "remove", number)
+                self.assertEqual(status, 0)
+                self.assertIn(said, out)
+                self.assertEqual("restore puts it back" in out, run(calendar_main, "restore", number)[0] == 0)
+
     def test_chats_and_usage_come_from_the_host(self):
         from harness_agent.sdk import Agent
 
