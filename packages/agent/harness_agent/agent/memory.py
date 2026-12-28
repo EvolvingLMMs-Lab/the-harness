@@ -189,7 +189,7 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
             record = me.call(mine(me, str(number)), "read", {"brief": True})
             if since is not None and record["time"] < since:
                 break
-            if text is None or text.casefold() in (record["text"] if "text" in record else json.dumps(record, ensure_ascii=False)).casefold():
+            if text is None or _says(record, text):
                 if (of := lines.created_in(number)) is not None:
                     record["about"] = _outermost_left_out(of.paths)
                 found.append({"record": mine(me, str(number))} | record)
@@ -202,6 +202,15 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(me, ReadingOwn):  # what only reads finds the same, and leaves it to the next
             _keep_lines(me, own)
         return found_by(Lines(_segments(me, own)))
+
+
+def _says(record: dict[str, Any], text: str) -> bool:
+    """Whether a record says a text, in upper or lower case. That of a trigger is looked at as it is written, in which a quote, a backslash
+    and the end of a line of what somebody said are written otherwise; so the text is looked for as it was said and as it is written there."""
+    if "text" in record:
+        return text.casefold() in record["text"].casefold()
+    written = json.dumps(record, ensure_ascii=False).casefold()
+    return text.casefold() in written or json.dumps(text, ensure_ascii=False)[1:-1].casefold() in written
 
 
 def _of_node(me: Any, node: str) -> Iterator[int]:

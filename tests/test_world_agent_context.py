@@ -682,6 +682,20 @@ class AboutTests(ContextCase):
     def find(self, **asked):
         return [one["record"] for one in self.do("/Agent/memory", "find", limit=100, **asked)["records"]]
 
+    def test_a_text_is_found_in_a_message_as_it_was_written(self):
+        said_to_it = 'use label "Lemon77" and the path C:\\Lemon77\\log,\nthen a tab\there, and say caf\u00e9'
+        self.says(said_to_it, ADA, call("/Agent/memory", "create", text='a note of "Lemon77" at C:\\Lemon77'))
+        for text in ('label "Lemon77"', "C:\\Lemon77\\log", 'LABEL "lemon77"', "log,\nthen", "tab\there", "CAF\u00c9"):
+            with self.subTest(text):
+                self.assertEqual(self.find(text=text, kind="trigger"), ["/Agent/memory/1"])
+        for text in ('"Lemon77" at C:\\Lemon77', '"lemon77"'):
+            with self.subTest(text):
+                self.assertEqual(self.find(text=text, kind="text"), ["/Agent/memory/2"])
+        for text in ('"text": "use label', '"program": "create"'):  # and as the record is written, as before
+            with self.subTest(text):
+                self.assertEqual(self.find(text=text), ["/Agent/memory/1"])
+        self.assertEqual(self.find(text='label "Lemon78"'), [])
+
     def test_a_find_leaves_as_many_executions_however_large_the_memory_is(self):
         self.says("I like tea", ADA, call("/Agent/memory", "create", text="Ada likes tea"), call("/App/chat", "send", participant=ADA, content={"text": "so do I"}))
         counts = []
