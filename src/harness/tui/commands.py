@@ -180,11 +180,20 @@ class Commands:
         the one made current opens here."""
         async def manage():
             host = await self._request(self._host)
-            picked = await self._view(tui_settings.identities_view(host, (self.identity or {}).get("id")))
-            if picked is not None and picked["id"] != (self.identity or {}).get("id"):
+            open_here = self.identity or {}
+            picked = await self._view(tui_settings.identities_view(host, open_here.get("id")))
+            if picked is not None and picked["id"] != open_here.get("id"):
                 self.identity = picked
                 self._print(Text(f"── {picked['name']} " + "─" * 40, style="dim"))
                 self._follow(life.AgentChat(host, picked))
+            elif open_here:
+                # The one open here may have been renamed in the view: its name as the host has it now.
+                found = await self._request(host.get, "/api/agent/identities")
+                rows = found if isinstance(found, list) else (found or {}).get("identities") or []
+                name = next((row.get("name") for row in rows if row.get("id") == open_here["id"]), None)
+                if name and name != open_here.get("name"):
+                    open_here["name"] = name
+                    self.app.invalidate()
 
         self.app.create_background_task(self._guarded(manage))
 

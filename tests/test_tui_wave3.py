@@ -236,6 +236,29 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Custom Rules" in str(a[0]) for a in read_calls))
         self.assertEqual(len(changed), 1)
 
+    async def test_renaming_the_identity_open_here_shows_its_new_name_at_once(self):
+        host = FakeHost()
+        names = {"main": "Main"}
+        real_get = host.get
+        host.get = lambda path, timeout=None: [{"id": "main", "name": names["main"], "current": True}] \
+            if path == "/api/agent/identities" else real_get(path, timeout)
+        chat = make_agent_chat(host)
+        chat._host = lambda *a, **kw: host
+        chat._guarded = lambda function: function()
+
+        async def renamed_then(result):
+            names["main"] = "Pine"       # r in the view: the host has the new name
+            return result
+
+        for left_with, name in ((None, "Pine"), ({"id": "main", "name": "Pine"}, "Pine")):
+            names["main"], chat.identity["name"] = "Main", "Main"
+            with mock.patch.object(tui_settings, "identities_view", new=lambda *a, result=left_with: renamed_then(result)):
+                chat.do_ghost("")
+                await asyncio.gather(*chat._tasks)
+            self.assertEqual(chat.identity["name"], name)
+            self.assertIs(chat.conversation.identity, chat.identity)   # the same conversation, not a new one
+            self.assertIn("Pine (main)", chat._identity_part())
+
 
 if __name__ == "__main__":
     unittest.main()
