@@ -132,7 +132,8 @@ work.stop()
 work.chats(q="ferry"); work.choose_model("openrouter/some-model", effort="high")
 work.behavior_tree(); work.blackboard(); work.memory("ferry")
 work.usage("week"); work.settings(); work.quota(limit=3)
-work.calendar_add("Call Lin", "2026-12-01T15:00"); work.calendar_update(entry, until="2026-12-01T16:00")
+entry = work.calendar_add("Call Lin", "2026-12-01T15:00")["result"]["id"]
+work.calendar_update(entry, until="2026-12-01T16:00")
 work.calendar_remove(entry); work.calendar_restore()
 Agent.channel_kinds(); work.channel_add("chat", dm="pairing"); work.channels()
 ```
