@@ -45,6 +45,16 @@ def _lines(rows) -> list:
     return [f"  {row['id']:<{width}}  {row['name'][:28]:<28}  {_state(row)}" for row in rows]
 
 
+def _command(given, arguments) -> list:
+    """The command that follows NAME [--]: `given` is what argparse left of it, with or
+    without the -- that came first, as the Python at hand does."""
+    words = list(sys.argv[1:] if arguments is None else arguments)
+    after = words[words.index("--") + 1:] if "--" in words else None
+    if after is not None and [word for word in given if word != "--"] == [word for word in after if word != "--"]:
+        return after
+    return given[1:] if given[:1] == ["--"] else list(given)
+
+
 def main(arguments=None):
     from harness.sdk import connectors, problems
 
@@ -121,7 +131,8 @@ def main(arguments=None):
             else:
                 print(f"Saved {connectors.registry_refresh()['entries']} ACP Registry entries.")
         elif action in ("add", "install"):
-            argv = [word for word in getattr(args, "argv", []) if word != "--"] if action == "add" else []
+            # The -- before the command is not the command's; one after it is.
+            argv = _command(getattr(args, "argv", []), arguments) if action == "add" else []
             if action == "add" and args.terminal:
                 if not argv:
                     parser.error("a terminal agent needs its command: the-harness agents add --terminal NAME -- COMMAND")
