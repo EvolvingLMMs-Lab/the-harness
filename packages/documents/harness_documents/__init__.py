@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -93,7 +94,7 @@ def extract(source: bytes | Path, mime_type: str, *, name: str, uri: str, most_t
     if kind == "":
         called = NOT_READ.get(mime_type.partition(";")[0].strip().lower()) or NOT_READ[NOT_READ_ENDS[name.rpartition(".")[2].lower()]]
         return Extracted(missing=[Missing(WHOLE, f"it is {called}, which no program here reads")])
-    if kind == "text" and (said := _utf8(data)) is not None:
+    if kind == "text" and (said := _utf8(data, mime_type)) is not None:
         found = {"text": said[:most_text], "missing": [Missing(f"what follows after {most_text} characters", "it is longer than what can be given")] if len(said) > most_text else []}
         return _as_blocks(found, mime_type if kind == "text" else "text/markdown", name, uri)
     asked = hashlib.sha256(data).hexdigest(), kind, name.rpartition(".")[2].lower(), most_text
@@ -104,11 +105,15 @@ def extract(source: bytes | Path, mime_type: str, *, name: str, uri: str, most_t
     return _as_blocks(found, mime_type if kind == "text" else "text/markdown", name, uri)
 
 
-def _utf8(data: bytes) -> str | None:
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
+def _utf8(data: bytes, mime_type: str = "") -> str | None:
+    """The text of bytes that are UTF-8, or else in the encoding that the type of the file says (`charset=`). None if they are in neither."""
+    said = re.search(r";\s*charset\s*=\s*\"?([\w.:+-]+)", mime_type, re.I)
+    for encoding in ("utf-8-sig", *([said[1]] if said else [])):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    return None
 
 
 def _as_blocks(found: dict[str, Any], mime_type: str, name: str, uri: str) -> Extracted:

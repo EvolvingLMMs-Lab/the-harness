@@ -123,6 +123,16 @@ class EntranceTests(unittest.TestCase):
                 self.assertEqual((found.blocks, [one.where for one in found.missing]), ([], ["the whole file"]))
                 self.assertIn(why, found.missing[0].why)
 
+    def test_text_in_the_encoding_that_its_type_says(self):
+        found = extract(b"Prize: \xa3100", "text/plain; charset=iso-8859-1", name="price.txt", uri="/price.txt", most_text=100)
+        self.assertEqual((said(found), found.missing), ("Prize: \xa3100", []))
+        self.assertNotIn("inferred", found.blocks[0]["text"])
+        found = extract("tea é".encode(), 'text/plain; charset="iso-8859-1"', name="a.txt", uri="/a.txt", most_text=100)
+        self.assertEqual(said(found), "tea é")  # what is UTF-8 is read as that, whatever is said of it
+        self.asked.assert_not_called()
+        extract(b"\xa3", "text/plain; charset=no-such", name="a.txt", uri="/a.txt", most_text=100)
+        self.asked.assert_called_once()  # an encoding that is not known is inferred, as before
+
     def test_a_type_with_parameters_and_a_file_that_is_gone(self):
         found = extract(b"test", 'application/msword; name="file.doc"', name="file.dat", uri="/file.dat", most_text=100)
         self.assertEqual((found.blocks, found.missing), ([], [Missing("the whole file", "it is an old Word format, which no program here reads")]))
