@@ -28,7 +28,7 @@ async function api(path, asked) {
     return {}
 }
 window.fetch = async (url, given) => Response.json(await api(new URL(url, location.href).pathname, given?.body))
-const ctx = {id:'default',name:'Default',app,get:api,value:key=>key==='agent.model'?chosen:'',setting:()=>'',spec:()=>({}),group:()=>''}
+const ctx = {id:'default',name:'Default',app,advanced:[],get:api,value:key=>key==='agent.model'?chosen:'',setting:()=>'',spec:()=>({}),group:()=>''}
 const check = (cond,msg) => { if(!cond) throw new Error(msg) }
 try {
     setLanguage('en')
