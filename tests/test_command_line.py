@@ -172,6 +172,14 @@ class LookTests(Base):
         self.assertEqual([row["name"] for row in report["checks"]], ["python", "model"])
         self.assertTrue(report["problems"][0].endswith(": the-harness setup"))
 
+    def test_doctor_and_install_answer_a_wrong_command_line_with_one_json_line(self):
+        for words, said in ((("doctor", "no-such-name", "--json"), "usage: no service or experiment called 'no-such-name'"),
+                            (("doctor", "no-such-name"), "usage: no service or experiment called 'no-such-name'"),
+                            (("install",), "usage: name packages, services or benches")):
+            status, out, err = run(*words)
+            self.assertEqual((status, out), (2, ""), words)
+            self.assertTrue(json.loads(err)["error"].startswith(said), err)
+
     def test_logs_are_listed_and_shown_from_their_end(self):
         logs = Path(self.folder.name) / "logs"
         logs.mkdir()

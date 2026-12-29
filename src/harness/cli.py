@@ -477,7 +477,7 @@ def _services(args):
     # The deploy and its GPUs matter only where a package places services and a deploy says where.
     placed = doctor is not None and not isinstance(deploy, NoDeploy)
     if args.names and not placed:
-        return _usage("doctor", "checking services needs the local-models package (the-harness install local-models)")
+        raise UsageError("checking services needs the local-models package (the-harness install local-models)")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
     report = _core_report(host=True) if not args.names else {"ok": True, "problems": [], "notes": [], "checks": []}
@@ -641,7 +641,7 @@ def _install(args):
         if result.get("needs_trust"):
             return 1
     elif not args.names and not terminal:
-        return _usage("install", "name packages, services or benches (or run it where harness.toml names the "
+        raise UsageError("name packages, services or benches (or run it where harness.toml names the "
                                  "project's packages)")
     # A name a package just brought (a bench) is installed as one now too: its environment.
     known = set(deploy.services) | set(bench_specs())
@@ -675,11 +675,6 @@ def _install(args):
         if rows:
             print(table(rows, ["name", "what", "installed", "environment"]))
     return 0
-
-
-def _usage(command, message):
-    print(f"harness {command}: {message}", file=sys.stderr)
-    return 2
 
 
 MCP_COMMANDS = ("list", "ls", "browse", "install", "add", "import", "edit", "tools", "login", "logout", "get", "remove",
@@ -955,18 +950,18 @@ def _doctor(args, words) -> int:
                    or bool(find(f"configs/experiments/{name}.toml"))]
     both = [name for name in experiments if name in services]
     if both:
-        return _usage("doctor", f"{both[0]!r} is both a service and an experiment: for the experiment give its "
+        raise UsageError(f"{both[0]!r} is both a service and an experiment: for the experiment give its "
                                 f"file (configs/experiments/{both[0]}.toml)")
     options = [word for word in words if word.startswith("--") and word.split("=")[0] not in ("--deploy", "--json")]
     if args.names and all(name in services for name in args.names) and options:
-        return _usage("doctor", f"{', '.join(options)} need an experiment: the-harness doctor EXPERIMENT {options[0]} ...")
+        raise UsageError(f"{', '.join(options)} need an experiment: the-harness doctor EXPERIMENT {options[0]} ...")
     if experiments or options:
         from .extensions import require
 
         return int(require("doctor_experiment", "commands", "program")(list(words)) or 0)
     unknown = [name for name in args.names if name not in services]
     if unknown:
-        return _usage("doctor", f"no service or experiment called {unknown[0]!r}")
+        raise UsageError(f"no service or experiment called {unknown[0]!r}")
     return _services(args)
 
 
