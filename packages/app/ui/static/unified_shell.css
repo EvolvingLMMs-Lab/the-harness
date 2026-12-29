@@ -229,6 +229,10 @@
     display: flex;
 }
 
+/* Without a partner each page of the rail is one and the same. */
+.app.no-agent .app-body > :not(.pg-rail, .us-page[data-page="alone"], .pg-settings, .pg-layer) { display: none !important; }
+.app.no-agent .us-page[data-page="alone"] { display: flex; }
+
 /* Layer 2 Rounded Stage Card (Messages & Customize) */
 .us-stage-card {
     flex: 1;

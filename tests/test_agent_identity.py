@@ -128,12 +128,12 @@ class CardTests(TestCase):
             from harness_agent import cli
 
             png_card(Path(temp) / "card.png", {"name": "Yu", "description": "Calm.", "personality": "Brief."})
-            (Path(temp) / "card.json").write_text(json.dumps({"data": {"name": "Yu", "description": "Calm."}}), encoding="utf-8")
-            for file, avatar in (("card.png", True), ("card.json", False)):
+            (Path(temp) / "card.json").write_text(json.dumps({"data": {"name": "Yun", "description": "Calm."}}), encoding="utf-8")
+            for file, name, avatar in (("card.png", "Yu", True), ("card.json", "Yun", False)):
                 with self.subTest(file), mock.patch("builtins.print"):
                     self.assertEqual(cli.main(["new", file[5:], "--card", str(Path(temp) / file)]), 0)
                     made = Identity(file[5:], create=False)
-                    self.assertEqual((made.name, made.avatar_info()["has_avatar"]), ("Yu", avatar))
+                    self.assertEqual((made.name, made.avatar_info()["has_avatar"]), (name, avatar))
                     self.assertIn("Calm.", made.beginning())
 
 

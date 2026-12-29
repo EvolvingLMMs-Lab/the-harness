@@ -227,36 +227,48 @@ def _kept(key, find, wait: bool, default=None):
     return answer
 
 
-def _signed_in(path: str, agent, wait: bool) -> bool | None:
-    return _kept(("signed", path), lambda: signed_in(path, agent), wait)
+def _signed_in(provider: str, path: str | None, agent, wait: bool) -> bool | None:
+    """What the agent's own command says; of one that has none, what its last try or sign-in told (_told)."""
+    if path and agent and agent.status:
+        return _kept(("signed", provider), lambda: signed_in(path, agent), wait)
+    return _FOUND.get(("signed", provider), (0.0, None))[1]
+
+
+def _told(provider: str, signed: bool) -> None:
+    """The agent itself said just now whether its user is signed in."""
+    _FOUND[("signed", provider)] = (time.time(), signed)
 
 
 def agent_sources(wait: bool = True) -> list[dict]:
     """The agents that can be the model: the ones people use most (providers.AGENTS), each
-    with whether its command line is on this computer (`installed`; `install` is how to get
-    it) and whether it is signed in, then the ACP agents the user connected (a package's
-    agents()). `standalone`: it needs no command line here: choosing it installs its adapter,
-    and its user signs in through it (sign_in). What can be chosen as it is comes first."""
-    rows = []
-    for agent in providers.AGENTS.values():
-        path = providers.which_agent(agent.executable)
-        rows.append({"kind": "agent", "provider": f"acp:{agent.id}", "name": agent.name, "plan": agent.plan,
-                     "installed": path is not None, "install": agent.install, "standalone": agent.standalone,
-                     "signed_in": _signed_in(path, agent, wait) if path else None, "sign_in": agent.sign_in,
-                     "model": "default"})
-    listed = {row["provider"] for row in rows}
+    with whether it is on this computer (`installed`: its command line, or `standalone` its
+    adapter; `install` is how to get it, `page` its maker's page) and whether it is signed in
+    (`checking`: that is being found out), then the ACP agents the user connected (a package's
+    agents()). `standalone`: it needs no command line here (`command`: there is one): choosing
+    it installs its adapter, and its user signs in through it (sign_in). `account`: what its
+    user knows the account by. What can be chosen as it is comes first."""
+    connected = {}
     try:
         from .extensions import modules
 
         for module in modules():
             for row in getattr(module, "agents", lambda: [])():
-                if row.get("kind") == "acp" and row.get("installed") and row["id"] not in listed:
-                    listed.add(row["id"])
-                    rows.append({"kind": "agent", "provider": row["id"], "name": row.get("name") or row["id"],
-                                 "plan": "", "installed": True, "install": "", "standalone": True,
-                                 "signed_in": None, "sign_in": "", "model": "default"})
+                if row.get("kind") == "acp" and row.get("installed"):
+                    connected[row["id"]] = row.get("name") or row["id"]
     except (OSError, ValueError):
         pass
+    rows = []
+    for agent in providers.AGENTS.values():
+        provider, path = f"acp:{agent.id}", providers.which_agent(agent.executable)
+        installed = path is not None or agent.standalone and provider in connected
+        rows.append({"kind": "agent", "provider": provider, "name": agent.name, "account": agent.account, "plan": agent.plan,
+                     "installed": installed, "command": path is not None, "install": agent.install, "page": agent.page, "standalone": agent.standalone,
+                     "signed_in": _signed_in(provider, path, agent, wait) if installed else None, "sign_in": agent.sign_in,
+                     "checking": ("signed", provider) in _FINDING, "model": "default"})
+    listed = {row["provider"] for row in rows}
+    rows += [{"kind": "agent", "provider": provider, "name": name, "account": name, "plan": "", "installed": True, "command": False,
+              "install": "", "page": "", "standalone": True, "signed_in": _signed_in(provider, None, None, wait), "sign_in": "",
+              "checking": False, "model": "default"} for provider, name in connected.items() if provider not in listed]
     return sorted(rows, key=lambda row: (not usable(row), not row["installed"]))
 
 
@@ -774,7 +786,11 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
         except Problem:
             raise
         except Exception as error:  # noqa: BLE001 - whatever the probe raised is explained
-            raise refused(entry, name, error) from None
+            said = refused(entry, name, error)
+            if said.code == "not_signed_in":
+                _told(entry["provider"], False)
+            raise said from None
+        _told(entry["provider"], True)
         return {"seconds": round(time.monotonic() - started, 1), "reply": "ok"}
     if provider is not None and provider.key_env:
         Credentials(Path(directory), [provider.key_env]).load()
@@ -841,8 +857,22 @@ def prepare_agent(provider: str, log) -> None:
     except Problem:
         raise
     except (ValueError, OSError, subprocess.SubprocessError) as error:
+        if offline := _unreachable(source_name(provider), error):
+            raise offline from None
         raise Problem(f"{source_name(provider)} could not be connected: {error}",
                       "the-harness agents list shows the agents here, the-harness agents list --registry the ones that can be added", code="agent_unavailable") from None
+
+
+# What the transports, npm and the agents themselves say when there is no network.
+NO_NETWORK = ("getaddrinfo", "enotfound", "econnrefused", "econnreset", "enetunreach", "etimedout", "eai_again", "fetch failed", "urlopen error",
+              "unable to connect", "network is unreachable", "failed to lookup address", "error sending request", "temporary failure in name resolution")
+
+
+def _unreachable(name: str, text) -> Problem | None:
+    """That there was no connection, when that is what `text` says."""
+    if not any(word in str(text).lower() for word in NO_NETWORK):
+        return None
+    return Problem(f"no connection to {name}", "check the network, then try again", code="network")
 
 
 def refused(entry: dict, name: str, error: Exception) -> Problem:
@@ -857,6 +887,8 @@ def refused(entry: dict, name: str, error: Exception) -> Problem:
         if "extra usage" in low:
             return Problem(f"{name} says that this use is not part of the plan but extra usage ({text[:300]})",
                            "see the usage settings of your account, or pick another source", code="extra_usage")
+        if offline := _unreachable(name, text):  # before the sign-in: the address it could not reach can be that of one
+            return offline
         if any(word in low for word in ("auth", "log in", "login", "sign in", "signed in", "credential", "401")):
             # one whose command line is here is signed in to with that; any other through the agent itself
             here = known is not None and providers.which_agent(known.executable) is not None
@@ -916,10 +948,15 @@ def sign_in(provider: str, method: str | None = None, log=None):
         raise Problem("the package that connects agents (external-agents) is older than this version of The Harness",
                       "the-harness install --update external-agents, then start The Harness again", code="package_old")
     try:
-        return hook(provider, method)
+        answer = hook(provider, method)
+        if method is not None:
+            _told(provider, True)
+        return answer
     except Problem:
         raise
     except (ValueError, RuntimeError, OSError, TimeoutError) as error:
+        if offline := _unreachable(name, error):
+            raise offline from None
         raise Problem(f"{name} was not signed in to: {error}",
                       "start the sign-in again and go through the page it opens, or sign in with the agent's own command",
                       code="sign_in_failed") from None
@@ -927,6 +964,14 @@ def sign_in(provider: str, method: str | None = None, log=None):
         if method is not None:  # what it offers is asked again once it is signed in to
             for key in [key for key in _OFFERED if key[0] == provider]:
                 _OFFERED.pop(key, None)
+
+
+def stop_sign_in(provider: str) -> None:
+    """End the sign-in to the agent `provider` that waits for its user."""
+    from .extensions import first
+
+    if hook := first("agent_sign_in_stop"):
+        hook(provider)
 
 
 def sign_in_offer(provider, problem) -> dict:
@@ -973,7 +1018,7 @@ def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, s
     return next(row for row in saved if row["id"] == wanted)
 
 
-def next_steps() -> list[str]:
+def next_steps(lang: str = "en") -> list[str]:
     """What is shown right after the first run: where the commands are, as Claude Code's
     first screen does, and nothing that explains the product."""
-    return ["/help for commands · /model to change the model"]
+    return ["/help 查看命令 · /model 更换模型" if lang == "zh" else "/help for commands · /model to change the model"]

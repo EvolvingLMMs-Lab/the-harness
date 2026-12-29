@@ -225,6 +225,7 @@ def avatar(server, body):
 
 def presets(server, body):
     """GET: what there is to choose for a new agent: `title`, `fields` and `persona`, the choices that a persona is drafted from (`harness_agent.identity.creation`).
+    POST {action: "check", <what is chosen of the fields>}: {wrong}, the problem of each field that cannot be as it is, by its id; nothing is made.
     POST {action: "synthesize", persona: {choice: value}, name?, lang?, text?}: {text}, a draft of who it is, from these choices."""
     from harness_agent.identity import creation, presets as presets_mod
 
@@ -237,8 +238,10 @@ def presets(server, body):
         if owner := chosen.get("owner_name"):
             presets_mod.save_owner_profile(owner)
         return {"text": presets_mod.synthesize(chosen, name=str(body.get("name") or ""), lang=body.get("lang"), extra_text=str(body.get("text") or ""))}
+    if action == "check":
+        return {"wrong": {field: problem.as_dict() for field, problem in creation.wrong(body).items()}}
     if action:
-        raise Problem(f"no action {action!r} for presets", "the action is synthesize", code="no_action")
+        raise Problem(f"no action {action!r} for presets", "the actions are check and synthesize", code="no_action")
     return creation.offered()
 
 
@@ -306,7 +309,7 @@ def identity_change(server, body):
     if action == "use":
         state.use(name)
     elif action == "rename":
-        _rename(Identity(name, create=False), body.get("name"))
+        Agent(Identity(name, create=False).id).rename(body.get("name"))
     elif action == "delete":
         _close_life(server, name)
         state.delete(name)
@@ -314,18 +317,6 @@ def identity_change(server, body):
     else:
         raise Problem(f"no action {action!r} for identities", "the actions are new, use, rename and delete", code="no_action")
     return Agent.list()
-
-
-def _rename(identity: Identity, given) -> None:
-    """A name that a person gives an agent: one line, which no other agent here has."""
-    name = str(given or "").strip()
-    if not name:
-        raise Problem("Enter a name", code="name_empty", zh="填一个名字")
-    if len(name) > 200 or "\n" in name:
-        raise Problem("A name is one line of at most 200 characters", code="name_long", zh="名字只能有一行，最多 200 个字")
-    if any(one["id"] != identity.id and one["name"].casefold() == name.casefold() for one in Agent.list()):
-        raise Problem(f"Another agent is called {name}. Enter another name", code="name_taken", zh=f"已经有一个伙伴叫“{name}”，换一个名字")
-    identity.rename(name)
 
 
 def _look(target: Identity, *, clear: bool, avatar_preset, avatar_bytes, avatar_source) -> None:

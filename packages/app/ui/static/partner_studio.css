@@ -42,6 +42,10 @@
 .ps-workspace > span { min-width: 128px; color: var(--ar-muted) }
 .dlg.ps-card .ps-workspace button.btn { flex: 1; display: block; min-width: 0; text-align: left; font-weight: 400; color: var(--ar-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .ps-foot { justify-content: flex-end; padding-top: 18px; border-top: 1px solid var(--ps-line); margin-top: 18px }
+/* what is wrong and the buttons are there however long the card is */
+.dlg.ps-card .ps-end { position: sticky; bottom: -24px; z-index: 3; margin: 0 -24px -24px; padding: 0 24px 24px; background: var(--ar-bg) }
+.dlg.ps-card { scroll-padding-bottom: 120px }
+.dlg.ps-card .ps-status:not(:empty) { margin-top: 0; padding-top: 10px }
 .ps-status { font-size: var(--fs-12); line-height: 1.4; color: var(--ar-muted); overflow-wrap: anywhere }
 .ps-status:not(:empty) { margin-top: 10px }
 .ps-status.c-failed { color: var(--ar-outcome-failed) }

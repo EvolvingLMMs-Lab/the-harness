@@ -37,6 +37,49 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "title": ("谁能进来", "Who comes in"), "people": ("私聊", "Direct messages"), "groups": ("群", "Groups"), "each": ("每条消息发出前先问", "Ask before each message is sent"),
         "admit": ("允许", "Admit"), "refuse": ("拒绝", "Refuse"),
     },
+    # What can be the model: an external agent, a provider, a model of this computer (/api/app/found).
+    "source": {
+        "ready": ("可以用", "Ready"), "installed": ("已安装", "Installed"), "not signed in": ("未登录", "Not signed in"),
+        "not installed": ("未安装", "Not installed"), "checking": ("正在检查…", "Checking…"),
+    },
+    # Why it is not, by the `code` of the failure (`harness.onboarding`), and what to do then.
+    "source failed": {
+        "not_signed_in": ("{name} 还没有登录", "{name} is not signed in"), "sign_in_failed": ("没有登录上 {name}", "Could not sign in to {name}"),
+        "network": ("连不上 {name}", "No connection to {name}"), "plan_limit": ("{name} 已到套餐上限", "{name} has reached its plan limit"),
+        "extra_usage": ("{name} 的套餐不包含这种用法", "The {name} plan does not include this use"), "agent_missing": ("还没有安装 {name}", "{name} is not installed"),
+        "agent_unavailable": ("没有装好 {name}", "Could not install {name}"), "node_missing": ("安装 {name} 需要 Node.js", "Installing {name} needs Node.js"),
+        "package_old": ("这个版本用不了 {name}", "This version cannot use {name}"), "no_key": ("没有填 {name} 的 API Key", "No API key for {name}"),
+        "key_refused": ("{name} 不接受这个 Key", "{name} refused the key"), "no_credit": ("{name} 的账户没有余额", "The {name} account has no credit left"),
+        "no_model": ("{name} 没有这个模型", "{name} has no such model"), "rate_limited": ("{name} 暂时限制了请求", "{name} is limiting requests"),
+        "failed": ("{name} 没有回应", "{name} did not answer"),
+    },
+    "source next": {
+        "not_signed_in": ("点“登录”", "Choose Sign in"), "sign_in_failed": ("再登录一次，在打开的网页里完成", "Sign in again and finish on the page that opens"),
+        "network": ("检查网络，再试一次", "Check the network, then try again"), "plan_limit": ("等它重置，或换一个", "Wait until it resets, or choose another"),
+        "extra_usage": ("在它的账号里看用量设置，或换一个", "See the usage settings of the account, or choose another"), "agent_missing": ("点“安装”", "Choose Install"),
+        "agent_unavailable": ("再试一次，或换一个", "Try again, or choose another"), "node_missing": ("从 nodejs.org 装好 Node.js，再试一次", "Install Node.js from nodejs.org, then try again"),
+        "package_old": ("更新 The Harness，再打开一次", "Update The Harness, then open it again"), "no_key": ("填上再试", "Enter it, then try again"),
+        "key_refused": ("检查它是否完整、是不是这个提供方的", "Check that it is complete and belongs to this provider"), "no_credit": ("充值，或换一个", "Add credit, or choose another"),
+        "no_model": ("从列表里选一个", "Choose one from the list"), "rate_limited": ("过一分钟再试", "Try again in a minute"),
+        "failed": ("再试一次，或换一个", "Try again, or choose another"),
+    },
+    "source doing": {
+        "reading": ("正在读取…", "Loading…"), "installing": ("正在安装 {name}…", "Installing {name}…"), "connecting": ("正在连接 {name}…", "Connecting to {name}…"),
+        "opening": ("正在打开登录网页…", "Opening the sign-in page…"), "signing in": ("在打开的网页里完成登录…", "Finish signing in on the page that opened…"),
+    },
+    # A new agent (`harness_agent.identity.creation` has its fields and what cannot be typed there), and one that is brought here.
+    "new agent": {
+        "write for me": ("帮我写…", "Write it for me…"), "write": ("生成", "Write"), "more": ("更多", "More"), "create": ("创建", "Create"), "creating": ("正在创建…", "Creating…"),
+        "import": ("导入本机的 {name}", "Import {name} from this computer"), "created": ("已创建 {name}", "Created {name}"),
+        "workspace not opened": ("已创建 {name}，工作区没有打开", "Created {name}. The workspace was not opened"), "keep working": ("开机后继续工作", "Keep working after restart"),
+    },
+    # Why it is not made, by the `code` of the failure where that says more than that it was not.
+    "new agent failed": {
+        "not created": ("没有创建成功，再试一次", "It was not created. Try again"), "not written": ("没有写成，再试一次", "It was not written. Try again"),
+        "folder not opened": ("没有打开文件夹，再试一次", "The folder was not opened. Try again"),
+        "not imported": ("没有导入，检查来源，再试一次", "It was not imported. Check the source, then try again"), "unreachable": ("连不上 The Harness，再试一次", "No connection to The Harness. Try again"),
+        "workspace_refused": ("个人空间不能用这个文件夹，换一个空文件夹", "This folder cannot be its own folder. Choose an empty one"),
+    },
     # What an agent asks the person for, and who may let it do that (/api/agent/consent).
     "rule": {"nobody": ("先问我", "Ask first"), "agent": ("不用问", "Don't ask"), "anyone": ("所有对象都允许", "Allowed for all objects")},
     "program": {

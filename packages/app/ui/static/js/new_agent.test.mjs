@@ -23,6 +23,11 @@ test('what was chosen is sent under the names of the fields, and the look as wha
     assert.deepEqual(chosen(fields, draft, { face }), { action: 'new', lang: language(), name: 'Nova', model: 'm1', text: 'Dry.', limit: 7, later: 'x', accessories: wornBy(face) })
 })
 
+test('a limit that is none is sent as it was typed, for the host to say so', () => {
+    const sent = limit => chosen(fields, { limit }, { face: initialFace('claude', 'abcd') }).limit
+    assert.deepEqual([sent('7'), sent('5000'), sent('x'), sent(' ')], [7, '5000', 'x', undefined])
+})
+
 test('another draft takes the place of the one before and not of what was typed', () => {
     assert.equal(ownWords('Mine.', ''), 'Mine.')
     assert.equal(ownWords('You are Nova.', 'You are Nova.'), '')
