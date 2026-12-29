@@ -62,3 +62,26 @@ test('the open list of partners stays open when what it shows changes, with the 
         check(open().said.includes('hello from mika'), 'Mika is open')
     `)), 'PASS')
 })
+
+test('a conversation that is read late leaves the keyboard where the person has put it, and has it otherwise', { skip }, async () => {
+    assert.equal(await inChromium(wholeApp(`
+        const read = answers['/api/agent/chat'], field = $('.pg-compose textarea')
+        const late = async (id, meanwhile) => {
+            let go
+            const gone = new Promise((resolve) => { go = resolve })
+            answers['/api/agent/chat'] = async (q) => { await gone; return read(q) }
+            await choose(id)
+            await meanwhile?.()
+            go()
+            answers['/api/agent/chat'] = read
+            await settle(400)
+        }
+        await late('mika', async () => { $('.us-agent-picker').click(); await settle() })
+        isOpen('Mika', 'mika', 'read')
+        check($('.us-agent-menu') && document.activeElement === $('.us-agent-search'), 'the list is still open: ' + document.activeElement.className)
+        $('.us-agent-picker').click()
+        await late('j')
+        isOpen('J', 'j', 'read')
+        check(document.activeElement === field, 'one can write: ' + document.activeElement.className)
+    `)), 'PASS')
+})

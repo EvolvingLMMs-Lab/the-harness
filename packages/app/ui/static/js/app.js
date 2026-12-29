@@ -597,7 +597,7 @@ async function openChat(chat) {
         navIndex = navHistory.length - 1
     }
     const root = $('.app')
-    const prevChat = app.chat
+    const prevChat = app.chat, keyboard = document.activeElement
     if (app.view === 'chat') composer.leave(app)
     if (prevChat && prevChat !== chat) clearHandoff(prevChat)
     app.shell?.show('work')
@@ -618,7 +618,10 @@ async function openChat(chat) {
     if (identityEpoch !== myEpoch || app.chat !== chat) return
     ensureChatStream()
     loop()
-    if (identityEpoch === myEpoch && app.view === 'chat' && app.chat === chat) { seen(app.identity.id, chat).finally(() => tick()); if (!document.querySelector('.pg-layer.open')) composer.focus() }
+    if (app.view !== 'chat') return
+    seen(app.identity.id, chat).finally(() => tick())
+    // One can write now, unless the person has put the keyboard elsewhere while the conversation was read.
+    if ([keyboard, document.body].includes(document.activeElement) && !document.querySelector('.pg-layer.open')) composer.focus()
 }
 app.openChat = openChat
 
