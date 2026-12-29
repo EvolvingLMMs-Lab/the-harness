@@ -205,8 +205,8 @@ def _workspace_argument(command):
     command.add_argument("--workspace", metavar="KIND",
                          help="where the agent works: none (no environment: the conversation, the model and "
                               "the connected tools only), space (any Agent Space Protocol space, entered by its "
-                              "address: --space) or a kind the installed packages give (harness packages "
-                              "lists them; one that works in a folder takes it with --folder). Without it (and "
+                              "address: --space) or a kind the installed packages give (the-harness list "
+                              "shows them; one that works in a folder takes it with --folder). Without it (and "
                               "without --folder) the setting session.environment decides: ask (the default) asks "
                               "in an interactive terminal and is an error elsewhere, last takes the last choice, a "
                               "kind takes that kind")
