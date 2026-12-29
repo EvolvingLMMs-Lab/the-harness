@@ -134,7 +134,7 @@ class BroughtTests(EarlierFilesCase):
         self.assertEqual(self.content(life, "/App/echo")["state"], "disconnected")
         self.assertEqual(self.talk(life, "echo/private:u1"), [(LIN, "hi", "received"), (AGENT, "hello", "not sent"), (AGENT, "again", "sent"),
                                                            (AGENT, "from elsewhere", "sent")])
-        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin", "ada", "bo"])
+        self.assertEqual([row["title"] for row in self.ask("chats", identity="cy")["chats"]], ["Main conversation", "Echo · Lin"])
 
         about = (self.folder / "USER.md").stat().st_mtime
         now = self.remembered(life)[-1][1]

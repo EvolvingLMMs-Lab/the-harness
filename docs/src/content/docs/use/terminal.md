@@ -32,12 +32,12 @@ Up and Down move between the rows of a draft first. From its first or last row t
 
 ## While it works
 
-A line over the input box says that it works, for how long, and how to stop it. Its reply appears as it is written.
+A line over the input box says that it works, for how long, and how to stop it. Each step that is over is a line, `● Read notes.md`, with what became of it under it; a failure is red, and several reads one after the other are one line. Its reply appears as it is written.
 
 - **Esc** stops what it does for you. What it did so far is kept.
 - **A message you send meanwhile** reaches it at once. While the agent is paused or has no model, your messages are listed over the input box, and it receives them when it goes on.
 - **Ctrl+C** stops the turn; when nothing runs it clears the input, and a second press leaves. **Ctrl+D** deletes the character after the cursor when there is text; on an empty input a second press leaves.
-- **Ctrl+O** opens the transcript: every message with its time, and in the window of a workspace every command with its whole output; in a session every step in full, with the model of each call and its tokens. Ctrl+E shows all of it. `q`, Esc, Ctrl+C or Ctrl+O closes it.
+- **Ctrl+O** opens the transcript: every message with its time and every step with its arguments, its output, how long it took and the model; in a session every step in full, with the model of each call and its tokens. Ctrl+E shows all of it. `q`, Esc, Ctrl+C or Ctrl+O closes it.
 - **Ctrl+T**, in a session, opens the timeline: a row for each part that works on its own under an axis of the time. `+` and `-` zoom, `0` shows the whole run.
 - **Shift+Tab**, in a session, cycles its execution mode (`plan`, `ask`, `auto`, `full`), which is shown under the input box.
 - **Alt+P** switches the model without clearing what you typed.

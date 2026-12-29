@@ -35,12 +35,13 @@ test('a call is said as it is written, and as a person says it', (t) => {
     t.after(() => setLanguage('en'))
     const call = { path: '/App/chat', program: 'send', arguments: { text: 'hi', to: { platform: 'harness', account: '@user' } } }, time = 1766600000
     assert.equal(callText(call), '/App/chat send(text: hi, to: {"platform":"harness","account":"@user"})')
-    assert.deepEqual(callsText({ kind: 'call', ...call }), [{ name: 'Send a message', path: '', given: [{ name: 'Text', value: 'hi' }, { name: 'To', value: '@user' }] }])
+    assert.deepEqual(callsText({ kind: 'call', ...call }), [{ name: 'Send message', path: '', given: [{ name: 'Text', value: 'hi' }, { name: 'To', value: '@user' }] }])
     const both = [{ path: '/App/calendar', program: 'create', arguments: { text: 'x', time } }, { path: '/Agent', program: 'write_record', arguments: { record: '/Agent/memory/1' } }]
     assert.deepEqual(callsText({ kind: 'call', path: '/Agent', program: 'call_in_order', arguments: { calls: both } }), callsText({ kind: 'wake', before: both }))
-    assert.deepEqual(callsText({ kind: 'wake', before: both }).map(({ name, given }) => [name, ...given.map((one) => one.value)]), [['Create an event', 'x', when(time)], ['Add a memory', 'Memory/1']])
-    assert.deepEqual(callsText({ kind: 'call', path: '/App/terminal/x', program: 'execute', arguments: '{' }), [{ name: 'Run a command', path: '/App/terminal/x', given: [{ name: '', value: '{' }] }])
+    assert.deepEqual(callsText({ kind: 'wake', before: both }).map(({ name, given }) => [name, ...given.map((one) => one.value)]), [['Create event', 'x', when(time)], ['Add one memory', 'Memory/1']])
+    assert.deepEqual(callsText({ kind: 'call', path: '/App/terminal/x', program: 'execute', arguments: '{' }), [{ name: 'Run command', path: '/App/terminal/x', given: [{ name: '', value: '{' }] }])
     assert.deepEqual(callsText({ kind: 'call', path: '/App/new', program: 'go', arguments: { list: [1.234, { a: 'b' }] } }), [{ name: 'new go', path: '', given: [{ name: 'list', value: '1.23; a b' }] }])
+    assert.deepEqual([['/notes.md', 'write'], ['/App/slack', 'send']].map(([path, program]) => callsText({ kind: 'call', path, program })[0].name), ['Edit notes.md', 'Send message slack'])
     assert.deepEqual([callsText({ kind: 'nothing' }), callsText(undefined)], [[], []])
     setLanguage('zh')
     assert.equal(callsText({ kind: 'call', ...call })[0].name, '发消息')
@@ -63,7 +64,7 @@ test('a node is called by what it does, or by what it is for, or by what it is',
     const of = (action, ...condition) => nodeName({ kind: 'leaf', condition, action })
     assert.equal(nodeName({ kind: 'Selector', condition: [] }, 0), 'Behavior tree')
     assert.equal(nodeName({ kind: 'Selector', condition: [judgment('cause')] }), 'Selector')
-    assert.equal(of({ kind: 'call', path: '/Agent/memory', program: 'create', arguments: {} }, judgment({ what: 'time of day' }, 5)), 'Remember')
+    assert.equal(of({ kind: 'call', path: '/Agent/memory', program: 'create', arguments: {} }, judgment({ what: 'time of day' }, 5)), 'Write memory')
     assert.equal(of(nothing, judgment('cause')), 'Nothing')
     assert.equal(of({ kind: 'wake', before: [] }, judgment({ what: 'signal that arrived', object: '/App/chat/you/3' })), 'Messages/you/3')
     assert.equal(of(nothing, judgment({ any: [{ what: 'external event chat/message', in: '/App/chat' }, { what: 'external event probe/a' }, { what: 'signal received', in: '/App/tasks/' }] })),

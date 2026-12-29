@@ -39,6 +39,7 @@ from harness.sdk import Preempted, SpendingLimit
 from harness_agent.agent.accessories import OWN_PARTS, shown
 from harness_agent.agent import INITIAL_AGENT, AgentExecutions, Reply, beginning, initial_agent, upgrade
 from harness_agent.agent.executions import Calling
+from harness_agent.agent.wake import Wake
 from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_conversations, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
@@ -220,12 +221,13 @@ class _LifeWorldMixin:
         outside = self._world_outside = Outside(folder / "sent.json", self._answer_from_outside)
         for (component, kind), (performer, repeatable) in self._world_performers.items():
             outside.register(component, kind, performer, repeatable=repeatable)
-        self._executions = AgentExecutions(self._ask, on_end=lambda _wake: self._world_touched())
+        self._executions = AgentExecutions(self._ask, on_end=self._wake_ended)
         world = self.world = open_world(self.identity, clock=self.clock, **storages, send=outside.send, go_on=self._world_goes_on, model=self.world_model)
         for component in COMPONENTS:
             world.resolve(f"/{APP}/{component.name}")
         world.resolve(f"/{AGENT}")
         self.world_chat.open(folder)
+        self.steps.open()
         self._world_taken_up = False
 
     def _beginning(self) -> dict[str, Any]:
@@ -423,6 +425,10 @@ class _LifeWorldMixin:
         if self.limited_until() is None:  # else another one that executed meanwhile said so
             self.problem = None
         return reply
+
+    def _wake_ended(self, wake: Wake) -> None:
+        self.steps.ended(wake)
+        self._world_touched()
 
     def _world_touched(self) -> None:
         """Something can have been done in the world by another thread than that of the loop: have the loop look, and the frontends."""

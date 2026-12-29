@@ -12,7 +12,7 @@ import json
 import math
 
 from .core.format import number, when
-from .words import WORDS, word
+from .words import KINDS, OWN_TOOLS, PROGRAMS, WORDS, word
 
 EXTERNAL, CLOCK, TIME_OF_DAY = "external event ", "clock", "time of day"
 
@@ -260,6 +260,107 @@ def calendar_who(entry: dict) -> str:
         by = entry.get("by")
         return word("calendar", "created by you") if by == "owner" else word("calendar", "created by the agent") if by == "agent" else word("calendar", "created by", name=by) if by else ""
     return word("calendar", "requested" if entry.get("who") == "owner" else "on its own")
+
+
+# -- what it did, step by step (/api/agent/steps) --------------------------------------------
+
+def took_text(seconds, language: str = "en") -> str:
+    """How long something took: whole seconds from ten on."""
+    seconds = max(float(seconds or 0), 0.0)
+    if seconds < 9.95:
+        return word("took", "seconds", language, seconds=number(math.floor(seconds * 10 + 0.5) / 10))
+    whole = math.floor(seconds + 0.5)
+    if whole < 60:
+        return word("took", "seconds", language, seconds=whole)
+    if whole < 3600:
+        return word("took", "minutes", language, minutes=whole // 60, seconds=whole % 60)
+    return word("took", "hours", language, hours=whole // 3600, minutes=whole % 3600 // 60)
+
+
+def _component(path) -> str:
+    """Of which component of the App or the Agent an object is, by the names of `PROGRAMS`."""
+    top, component, *_ = [*str(path or "").strip("/").split("/"), "", ""]
+    if top == "App" and last(path).startswith("attachment-"):
+        return "attachments"
+    if top == "App":
+        return "app" if not component else component if component in PROGRAMS else "connected"
+    if top == "Agent":
+        return component if component in PROGRAMS else "agent"
+    return "file"
+
+
+def _said_of(value, language: str) -> str:
+    """What an argument names: a participant by the account, an object by the last step of its path."""
+    if isinstance(value, dict):
+        account = str(value.get("account") or last(value.get("object")))
+        return word("participant", "you", language) if account == "@user" else account.lstrip("@")
+    text = " ".join(str(value).split())
+    return last(text) if text.startswith("/") else text
+
+
+def why_text(failed: dict, language: str = "en") -> str:
+    """Why a step or a work failed: in our words where the world said it, which has words for the model, and else as whoever failed said it."""
+    return word("result", failed["why"], language) if failed.get("why") else " ".join(str(failed.get("reason") or "").split())
+
+
+def step_text(step: dict, language: str = "en") -> dict:
+    """One step in words: {kind, verb, object, outcome, failed}."""
+    files = step.get("files") or ()
+    if "own_tool" in step:
+        kind, verb = OWN_TOOLS.get(step["own_tool"], OWN_TOOLS["other"])
+        given = step.get("input") if isinstance(step.get("input"), dict) else {}
+        named = given.get("command") if kind == "execute" else next((given[name] for name in ("pattern", "query", "url") if given.get(name)), None) if kind in ("search", "web") else None
+        named = " ".join(map(str, named)) if isinstance(named, list) else named
+        about = " ".join(str(named).split()) if named else ", ".join(one["name"] for one in files) or " ".join(str(step.get("title") or "").split())
+    else:
+        given, program = step.get("arguments") if isinstance(step.get("arguments"), dict) else {}, str(step.get("program") or "")
+        component = "file" if files else _component(step.get("path"))
+        kind, verb, names = PROGRAMS[component].get(program, ("other", program or "use", ()))
+        name = next((given[one] for one in names if given.get(one) not in (None, "")), None)
+        about = " ".join(str(name).split()) if kind == "execute" and name else ", ".join(one["name"] for one in files) or (
+            _said_of(name, language) if name is not None else "" if str(step.get("path") or "").count("/") < 3 else last(step["path"]))
+    changes = {one.get("change") for one in files}
+    if kind == "edit" and verb == "edit" and changes in ({"created"}, {"removed"}):
+        verb = "create" if changes == {"created"} else "delete"
+    state, code, lines = step.get("state"), step.get("exit_code"), step.get("lines")
+    failed, ended, outcome = state == "failed", "" if code is None else word("command", "ended", language, code=code), []
+    if failed:
+        outcome += [ended, why_text(step, language) or ("" if ended else word("command", "failed", language))]
+    elif state == "waiting":
+        outcome.append(word("step", "waiting", language))
+    elif state == "done":
+        outcome.append(word("step", "line" if lines == 1 else "lines", language, count=lines) if lines and kind in ("read", "search", "execute", "web") else ended)
+    elif state != "in progress":
+        outcome.append(word("answered", state, language))
+    return {"kind": kind, "verb": word("step" if about or verb not in WORDS["alone"] else "alone", verb, language), "object": about, "outcome": " · ".join(filter(None, outcome)), "failed": failed}
+
+
+def step_words(step: dict) -> str:
+    """The words that a step sent or wrote down. Not for a file: that is opened."""
+    given = step.get("arguments") if isinstance(step.get("arguments"), dict) and not step.get("files") else {}
+    said = next((given[name] for name in ("content", "body", "text") if given.get(name)), "")
+    if isinstance(said, dict):
+        said = said.get("text") or "\n".join(str(one.get("text") or one.get("name") or "") for one in said.get("blocks") or () if isinstance(one, dict))
+    return said if isinstance(said, str) else ""
+
+
+def steps_done(work: dict) -> list[dict]:
+    """The steps of a work without what it said in the conversation, which is shown as a message."""
+    return [one for one in work.get("steps") or () if "said" not in one]
+
+
+def counts_text(work: dict, language: str = "en") -> str:
+    """How many steps of each kind there were, and how many that were asked for and not allowed, or not yet."""
+    kinds = ["not done" if one.get("state") in ("waiting", "refused", "unanswered", "cancelled") else step_text(one)["kind"] for one in steps_done(work)] + ["not recorded"] * (work.get("not_recorded") or 0)
+    return " · ".join(word("steps", kind, language, count=kinds.count(kind)) if kind in WORDS["steps"] else f"{word('object', kind, language)} {kinds.count(kind)}" for kind in KINDS if kind in kinds)
+
+
+def work_text(work: dict, language: str = "en") -> dict:
+    """A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did."""
+    over = work.get("ended") is not None
+    state = "" if work["state"] == "done" else word("result", work["state"], language)
+    took = word("took", "took", language, time=took_text(work["ended"] - work["time"], language)) if over else ""
+    return {"text": " · ".join(filter(None, (took, counts_text(work, language)))), "state": state, "reason": "" if work.get("why") == work["state"] else why_text(work, language)}
 
 
 # -- what is said to it ----------------------------------------------------------------------

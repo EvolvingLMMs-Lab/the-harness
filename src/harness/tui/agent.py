@@ -7,10 +7,10 @@ the session host), so the terminal shows the same ones as the app, the command l
                      What goes on is told in records of their own: "live_now" (what it does now),
                      "waiting_now" (the messages that wait until it goes on), "agent_state" and
                      "meta_now" (the model), "requests_now" what the identity requests of the person
-                     (requests.py), and "request" one that was answered. With `about`, the path of a
-                     workspace, it is the window of that one: the messages of the main conversation
-                     about it and, in "command" records, what was executed there; what is said is
-                     about it.
+                     (requests.py), and "request" one that was answered and is no step. What it did are "steps"
+                     and "work" records (steps.py). With `about`, the path of a workspace, it is the
+                     window of that one: the messages of the main conversation about it and what was
+                     done there; what is said is about it.
     lines(record)    a record as styled lines
     details(records) the records in full, for the transcript viewer
 
@@ -39,14 +39,15 @@ from .. import requests, workspaces
 from ..agent_text import content_of, life_text
 from ..problems import Problem
 from ..words import word
+from . import steps
 
 MAIN = "main"
 BRANCH = "branch:"
 NOT_SENT = "not sent"
 # How many records of its history a conversation shows when it is opened.
 HISTORY = 40
-# How many commands of a workspace, and how many lines of an output are shown among the messages.
-COMMANDS = 20
+# How many requests that were answered, and how many lines of an output are shown among the messages.
+ANSWERED = 20
 OUTPUT_LINES = 6
 # Seconds between two reads of the conversation where its stream cannot be followed: POLL when
 # nothing happens, FAST while it works.
@@ -73,16 +74,6 @@ class Client:
         return self.host.post(f"/api/agent/{name}", {"identity": self.identity, **(body or {})})
 
 
-def _live(answer: dict):
-    """What it does now, from an answer of `chat` or `stream`: None when it does nothing."""
-    found = answer.get("live")
-    if not isinstance(found, dict):
-        return None
-    step = found.get("step")
-    return {"job": found.get("job"), "text": str(found.get("text") or ""), "reasoning": str(found.get("reasoning") or ""),
-            "since": found.get("since"), "step": dict(step) if isinstance(step, dict) else None}
-
-
 class AgentChat:
     """One conversation of an identity, as the terminal chat's conversation."""
 
@@ -94,8 +85,9 @@ class AgentChat:
                  files=()):
         self.host, self.identity, self.chat, self.about = host, identity, chat, about
         self.at = {"chat": chat, **({"about": about} if about else {})}  # which messages, as the routes take it
-        self.commands = {}  # of the workspace: the state of each command that was shown, by its number
         self.client = Client(host, identity["id"])
+        self.steps = steps.Steps(self.client)  # what it did for it
+        self._executing = None  # what the host said last of what it does now
         self.title = title or (word("branch", "main") if chat == MAIN else chat)
         self.model = None
         self.effort = None
@@ -152,7 +144,9 @@ class AgentChat:
         if cursor[0]:
             self._opened(cursor[0])
         since = rows[0].get("time", 0) if rows and answer.get("has_more") else 0
-        between = sorted([*self._commands(), *self._answered_before()], key=lambda one: one["time"])
+        self._read_steps(since)
+        did = [self._row(one) for one in self.steps.next(steps.SHOWN)]
+        between = sorted([*did, *self._answered_before()], key=lambda one: one["time"])
         shown = _by_time([self._row(row) for row in rows], [one for one in between if one["time"] >= since])
         for row in self._with_branch(shown, answer.get("has_more")):
             yield {**row, "history": True}
@@ -240,17 +234,18 @@ class AgentChat:
         if cursor[0] and isinstance(meta, dict):  # messages that were put before those on the screen are not said now
             cursor[0] += int(meta.get("earlier") or 0) - int(self.meta.get("earlier") or 0)
             self.meta["earlier"] = meta.get("earlier")
-        before = cursor[0]
-        yield from self._over()
+        before, new = cursor[0], []
+        self._read_steps()
         yield from self._look_at_requests()
         for row in payload.get("records") or ():
             seq = int(row.get("seq") or 0)
             if not seq or seq > cursor[0]:
                 cursor[0] = max(cursor[0], seq)
-                yield self._row(row)
+                new.append(self._row(row))
             elif row.get("state") == NOT_SENT:
                 yield {"event": "notice", "agent_chat": self.chat, "text": f"— {_not_sent(row)}: {_text(row.get('text'), 80)}",
                        "style": "red"}
+        yield from _by_time(new, [self._row(one) for one in self.steps.next()])
         if cursor[0] > before:
             self._opened(cursor[0])  # it is on the screen: read
         yield from self._goes_on(payload)
@@ -258,9 +253,8 @@ class AgentChat:
     def _goes_on(self, payload: dict):
         if self._sync_meta(payload.get("meta")):
             yield {"event": "meta_now", "meta": dict(self.meta), "agent_chat": self.chat}
-        if (now := _live(payload)) != self.live:
-            self.live = now
-            yield {"event": "live_now", "live": now, "agent_chat": self.chat}
+        self._executing = payload.get("live")
+        yield from self._now()
         if (waiting := list(payload.get("waiting") or ())) != self.waiting:
             self.waiting = waiting
             yield {"event": "waiting_now", "waiting": waiting, "agent_chat": self.chat}
@@ -275,33 +269,22 @@ class AgentChat:
         """A message; in the window of a workspace nothing says that it is about that."""
         return {**{name: value for name, value in row.items() if name != "about" or not self.about}, "agent_chat": self.chat}
 
-    # The commands of the workspace.
+    # What it did and does now.
 
-    def _commands(self) -> list[dict]:
-        """The last commands as records, those that are over with their output."""
-        if not self.about:
-            return []
-        found = self.client.get("workspaces", workspace=self.about, limit=COMMANDS)["workspace"]["commands"]
-        self.commands = {one["number"]: one["state"] for one in found}
-        return [self._command(one) for one in found]
-
-    def _command(self, one: dict) -> dict:
-        if one["state"] != "started":
-            one = self.client.get("workspaces", workspace=self.about, number=one["number"])["command"]
-        return {**one, "event": "command", "agent_chat": self.chat}
-
-    def _over(self):
-        """The commands that are over since the last look."""
-        if not self.about:
-            return
+    def _read_steps(self, since: float = 0) -> None:
         try:
-            found = self.client.get("workspaces", workspace=self.about, limit=COMMANDS)["workspace"]["commands"]
+            self.steps.read(self.at, since)
         except Problem:  # looked at again
-            return
-        for one in found:
-            if one["state"] != "started" and self.commands.get(one["number"], "started") == "started":
-                self.commands[one["number"]] = one["state"]
-                yield self._command(one)
+            pass
+
+    def _now(self):
+        """What it does now: what its model writes and the step that it is at, or a command that goes on without the model."""
+        found, step = self._executing or {}, self.steps.going_on()
+        now = {"job": found.get("job"), "text": str(found.get("text") or ""), "reasoning": str(found.get("reasoning") or ""),
+               "since": found.get("since") or (step or {}).get("time"), "step": found.get("step") or step, "held": list(self.steps.held)} if found or step else None
+        if now != self.live:
+            self.live = now
+            yield {"event": "live_now", "live": now, "agent_chat": self.chat}
 
     # What the identity requests of the person: in the window of a workspace what is to be executed there, in the main conversation all, and in
     # one that is only read none.
@@ -335,22 +318,25 @@ class AgentChat:
         return {**done, "event": "command", "answer": one["state"], "agent_chat": self.chat}
 
     def _answered_before(self) -> list[dict]:
-        """The last requests that were answered. The window of a workspace has the commands of those that were allowed already."""
+        """The last requests that were answered, but for those that are steps."""
         if not self._read_requests():
             return []
         found = self._answers()
         self.answered = {requests.key(one): (one.get("command") or {}).get("state") for one in found}
-        return [self._answer(one) for one in found[-COMMANDS:] if not self.about or one.get("command") is None]
+        return [self._answer(one) for one in found[-ANSWERED:] if requests.key(one) not in self.steps.asked()]
 
     def _look_at_requests(self):
         if not self._read_requests():
             return
         known, self.answered = self.answered, {requests.key(one): (one.get("command") or {}).get("state") for one in self._answers()}
+        asked = self.steps.asked()
         for one in self._answers() if known is not None else ():
+            if requests.key(one) in asked:
+                continue
             at, state = requests.key(one), self.answered[requests.key(one)]
             if at not in known:
                 yield self._request(one)
-            if state not in (None, "started") and known.get(at, "started") == "started" and not self.about:
+            if state not in (None, "started") and known.get(at, "started") == "started":
                 yield self._answer(one)
         yield from self._did_not_enter()
         yield from self._requested()
@@ -395,7 +381,10 @@ class AgentChat:
             listed = [row for row in self.client.get("chats")["chats"] if row["chat"] != self.chat]
         except Exception:  # noqa: BLE001 - looked at again
             return
-        yield from self._over()
+        if self._executing is None and not self.steps.settled():  # a command is allowed, or over, without anything new in the conversation
+            self._read_steps()
+            yield from map(self._row, self.steps.next())
+            yield from self._now()
         yield from self._look_at_requests()
         first = not others
         if first:
@@ -415,9 +404,10 @@ class AgentChat:
 
     def transcript_records(self) -> list[dict]:
         """All its records, for the transcript."""
-        found = [self._answer(one) for one in self._answers() if not self.about or one.get("command") is None] if self._read_requests() else []
+        did = [self._row(one) for one in self.steps.all(self.at)]
+        found = [self._answer(one) for one in self._answers() if requests.key(one) not in self.steps.asked()] if self._read_requests() else []
         return self._with_branch(_by_time([self._row(row) for row in self.client.get("chat", **self.at, all=1)["records"]],
-                                          sorted([*self._commands(), *found], key=lambda one: one["time"])))
+                                          sorted([*did, *found], key=lambda one: one["time"])))
 
     # What the person does.
 
@@ -483,9 +473,9 @@ def _text(value, limit=160) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def _by_time(messages: list, commands: list) -> list:
-    """The messages in the order they have, each command before the first that is later."""
-    out, left = [], list(commands)
+def _by_time(messages: list, between: list) -> list:
+    """The messages in the order they have, each of the others before the first that is later."""
+    out, left = [], list(between)
     for row in messages:
         while left and left[0]["time"] < (row.get("time") or 0):
             out.append(left.pop(0))
@@ -496,8 +486,7 @@ def _by_time(messages: list, commands: list) -> list:
 def _command_lines(record, limit=OUTPUT_LINES) -> list:
     """A command, what became of it, and its output: the first lines, or with `limit` None all."""
     failed = record["state"] == "failed" or record.get("exit_code") not in (0, None)
-    allowed = f"{word('answered', 'allowed')} · " if record.get("answer") else ""
-    out = [(f"$ {requests.exact(record['command'])}  · {allowed}{workspaces.became(record)}", "red" if failed else "dim")]
+    out = [(f"$ {requests.exact(record['command'])}  · {word('answered', 'allowed')} · {workspaces.became(record)}", "red" if failed else "dim")]
     if record.get("reason"):
         out.append((f"  {record['reason']}", "red"))
     output = str(record.get("output") or "").rstrip().splitlines()
@@ -536,9 +525,11 @@ def spend(life) -> str:
     return f"${float(life['spent_today']):.2f} today"
 
 
-def lines(record) -> list:
+def lines(record, language: str = "en") -> list:
     """A record as (text, style) lines; ("answer", text) for what the identity sent, in Markdown."""
     kind = record.get("event")
+    if kind in ("steps", "work"):
+        return steps.lines(record, language)
     if kind == "notice":
         text = record["text"]
         return [(text if text.startswith("—") else f"— {text}", record.get("style") or "dim")]
@@ -560,7 +551,21 @@ def lines(record) -> list:
     return out + ([(f"  {_not_sent(record)}", "red")] if record.get("state") == NOT_SENT else [])
 
 
-def details(records, *, live: dict | None = None) -> list:
+def since(before: list, seen: list) -> list:
+    """The records that came after those that were read before."""
+    last = max((int(row.get("seq") or 0) for row in before), default=0)
+    known = {one["step"] for row in before for one in row.get("steps") or ()}
+    ended = {row["work"]["work"] for row in before if "work" in row}
+    out = []
+    for row in seen:
+        if row.get("steps"):
+            row = {**row, "steps": [one for one in row["steps"] if one["step"] not in known]}
+        if row.get("steps") or int(row.get("seq") or 0) > last or "work" in row and row["work"]["work"] not in ended:
+            out.append(row)
+    return out
+
+
+def details(records, *, live: dict | None = None, language: str = "en") -> list:
     """The records in full for the transcript viewer, as (the person said it, lines), each with
     its time; last the reasoning of what is written now."""
     out = []
@@ -570,6 +575,10 @@ def details(records, *, live: dict | None = None) -> list:
         out.append((said, [f"{clock}  {head}", *[f"          {line}" for line in rest]]))
 
     for record in records:
+        if record.get("event") in ("steps", "work"):
+            for detail in steps.details(record, language):
+                add(False, *detail)
+            continue
         if record.get("event") not in ("user", "reply", "command", "request"):
             continue
         shown = []

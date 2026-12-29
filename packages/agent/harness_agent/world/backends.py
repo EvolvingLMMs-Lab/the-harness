@@ -57,6 +57,12 @@ class Failed(WorldError):
     """A program was executed and did not finish."""
 
 
+# What these errors say to who asked for the call. A record of a call keeps that text only, so who reads the record finds in it by these what it was (`runtime.life_steps`).
+NO_OBJECT = "no object {path!r}: {there!r} contains no {name!r}"
+NO_PROGRAM = "{path!r} has no program {name!r}"
+RAISED = "{program!r} of {path!r}: {said}"  # a program was executed and raised an error: that error as text, after the name of its class unless it is a `WorldError`
+
+
 class OtherFormat(WorldError):
     """The files of a world are in another format than this version reads, and are as they were. Nothing says that they are
     damaged: what is in them is there for a version that can read them."""

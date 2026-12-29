@@ -435,7 +435,8 @@ def _going_on(found, chat: str, about: str | None = None) -> dict:
     """What goes on for a conversation, in the answers of `chat` and `stream`. `state` and `problem` are those of `life`; `waiting` are the
     messages that enter when the world goes on, {id, text, queued: the time, files, about?}, in the order they were sent."""
     chats = found.world_chat
-    return {"live": chats.live(chat, about), "busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about),
+    # What it does now is asked last: that waits for the world, and meanwhile the wake can be over.
+    return {"busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about), "live": chats.live(chat, about),
             "state": found.state(), "problem": found.problem, "waiting": chats.waiting(chat, about)}
 
 
@@ -521,6 +522,30 @@ def stream(server, body):
             return
 
     return _serve
+
+
+def steps(server, body):
+    """GET {chat, about?, since?, record?, before?, limit?, work?, after?, whole?}: {chat, works, before}: what the agent did for a conversation, the earliest
+    first (`runtime.life_steps`). A work is {work: its number, time, ended, state: "in progress" | "done" | "stopped" | "failed" | "not begun" | "interrupted",
+    reason?, why?, steps, not_recorded?: how many more there were}, and with `whole` also the `models` that executed meanwhile. A step is {step: its name, state:
+    "in progress" | "waiting" | "done" | "failed" | "refused" | "unanswered" | "cancelled", reason?, why?: the name of the reason in `result` of
+    `harness.words`, if it is one that the world says in its own words, time?, seconds?, lines?: of what it gave, files?: [{path,
+    name, change?: "created" | "changed" | "removed"}]} with {path, program, arguments} of a program that was called, or {own_tool: its kind, title, input?} of
+    a tool of the model itself; `command` and exit_code? of a command; `asked`, "<object>#<number>", of one that was requested; `said`, the path of a message,
+    if that is what it sent here.
+    - `since=<time>`: those that began then or later. `record=<number>`: those to which something was added since the record with this number.
+      `before=<number>`: those that precede, at most `limit`; `before` in the answer is what to give next, null if there are none.
+    - `work=<number>&after=<step>`: of that work only the steps that follow this one; it has `after` then.
+    - `whole=1`: all that is known of each step, with the text that it gave as `output` and as the world has it as `record`, in place of the beginning of it.
+    GET {step}: {step}: the same for one."""
+    found, name = _life(server, body), _one(body.get("chat")) or MAIN
+    if (one := _one(body.get("step"))) is not None:
+        return {"step": found.steps.step(one)}
+    try:
+        asked = {key: kind(value) for key, kind in (("since", float), ("record", int), ("before", int), ("limit", int), ("work", int), ("after", str)) if (value := _one(body.get(key))) not in (None, "")}
+    except ValueError:
+        raise Problem("since, record, before, limit and work are numbers", "refresh the page", code="not_read") from None
+    return {"chat": name} | found.steps.works(name, _about(found, body), whole=_flag(body.get("whole")), **asked)
 
 
 def stop(server, body):
@@ -1682,7 +1707,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
-       "stream": stream, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
+       "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,

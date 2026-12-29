@@ -4,7 +4,7 @@ import test from 'node:test'
 globalThis.location ??= { search: '' }
 globalThis.document ??= { documentElement: { lang: 'en' }, querySelector: () => null, querySelectorAll: () => [] }
 
-const { collectPreviewHandoff, fmtDur, matchesPending, reconcilePending, renderFeed, stateCard } = await import('./chat.js')
+const { collectPreviewHandoff, matchesPending, reconcilePending, renderFeed, stateCard } = await import('./chat.js')
 const { setLanguage } = await import('./i18n.js')
 setLanguage('en')
 
@@ -80,8 +80,4 @@ test('a picture of this window goes over to the attachment of the host', () => {
     const got = collectPreviewHandoff({ files: [{ id: 'a', previewUrl: 'blob:1' }, { id: 'gone', previewUrl: 'blob:2' }, { id: 'c' }] }, { files: [{ id: 'a' }] })
     assert.deepEqual(got.handoffs.map((h) => [h.id, h.blobUrl]), [['a', 'blob:1']])
     assert.deepEqual(got.orphanBlobs, ['blob:2'])
-})
-
-test('a duration is whole seconds', () => {
-    assert.deepEqual([0, 9.9, 60, 125, -1, NaN].map(fmtDur), ['0s', '9s', '1m 0s', '2m 5s', '', ''])
 })

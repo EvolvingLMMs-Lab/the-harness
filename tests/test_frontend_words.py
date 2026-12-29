@@ -1,6 +1,7 @@
 """What the desktop app, the terminal chat and the command line call things is declared once (harness/words.py), and what is composed of these names is the
 same in each: the cases of `frontend_cases.json` are said here as the terminal chat and the command line say them, and in
 packages/app/ui/static/js/frontend_words.test.mjs as the app does."""
+import ast
 import json
 from pathlib import Path
 import re
@@ -38,9 +39,12 @@ SAID = {
     "rule": lambda rule: {"on": requests.allowed(rule), "text": requests.rule_text(rule).split(" · ")[0]},
     "workspace": workspaces.state_of, "command": workspaces.became, "task": lambda state: words.word("task", state),
     "quota": quota, "typed quota": typed, "content": agent_text.content_of,
+    "step": agent_text.step_text, "step words": agent_text.step_words, "work": agent_text.work_text, "took": agent_text.took_text,
+    "does": lambda path, program, language="en": agent_text.step_text({"path": path, "program": program, "arguments": {}}, language)["verb"],
 }
-# Those that are said in both languages outside the app: what a page of settings shows, and the state in the status line.
-IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True)}
+# Those that are said in both languages outside the app: what a page of settings shows, the state in the status line, and what it did.
+IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True),
+              **{name: lambda *given, say=SAID[name]: say(*given, language="zh") for name in ("step", "work", "took", "does")}}
 
 
 class FrontendWordsTests(unittest.TestCase):
@@ -63,6 +67,20 @@ class FrontendWordsTests(unittest.TestCase):
     def test_the_words_of_the_app_are_those_that_are_declared(self):
         found = subprocess.run([sys.executable, str(ROOT / "tools" / "words.py"), "--check"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(found.returncode, 0, found.stdout + found.stderr)
+
+    def test_every_program_and_tool_is_of_a_kind_and_does_something_that_have_names(self):
+        for kind, verb, *_ in (*(one for programs in words.PROGRAMS.values() for one in programs.values()), *words.OWN_TOOLS.values()):
+            with self.subTest(kind=kind, verb=verb):
+                self.assertIn(kind, words.KINDS)
+                self.assertTrue(kind in words.WORDS["steps"] or kind in words.WORDS["object"])
+                self.assertIn(verb, words.WORDS["step"])
+
+    def test_no_group_of_words_is_declared_twice(self):
+        """The later one would hold, and nothing would say so."""
+        tree = ast.parse((ROOT / "src" / "harness" / "words.py").read_text(encoding="utf-8"))
+        for table in (one for one in ast.walk(tree) if isinstance(one, ast.Dict)):
+            names = [one.value for one in table.keys if isinstance(one, ast.Constant)]
+            self.assertEqual(sorted(names), sorted(set(names)))
 
     def test_every_word_has_both_languages_with_the_same_places_to_fill(self):
         for group, names in words.WORDS.items():

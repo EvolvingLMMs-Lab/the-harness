@@ -359,6 +359,7 @@ class Commands:
             conversation = self.conversation
             try:
                 if isinstance(conversation, life.AgentChat):  # what was before the records shown here too
+                    conversation.steps.whole = True  # those that follow are shown too
                     self._transcript_records = await self._request(conversation.transcript_records)
                 await self._view(views.read("Transcript", lambda: self.transcript_text(state["all"]),
                                             keymap=self.keymap, live=True, end=True,
@@ -367,6 +368,8 @@ class Commands:
             finally:
                 self.transcript_open = False
                 self._transcript_records = None
+                if isinstance(conversation, life.AgentChat):
+                    conversation.steps.whole = False
 
         self.app.create_background_task(self._guarded(show))
 

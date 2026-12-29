@@ -186,7 +186,7 @@ test('whose consent counts is added and removed, and the reason of the host is s
     assert.deepEqual(['bo', 'mail:a@b', 'x: y', 'nobody'].map((text) => consent.participantOf(text, app.identities)), [BO, { platform: 'mail', account: 'a@b' }, null, null])
 })
 
-test('what was answered stays, with what became of it, in the place of its command', async (t) => {
+test('what was answered stays, with what became of it, but what is a step of the agent is shown only there', async (t) => {
     const done = { number: 4, state: 'ended', exit_code: 3, reason: null }
     await host(t, shown({ requests: [ask(9, { object: PAPERS })], answered: [over(1, 'refused'), over(2, 'allowed', { object: PAPERS, command: done }), over(3, 'allowed', { command: { ...done, state: 'started' } }), over(5, 'allowed')] }))
     const [refused, exited, running, gone, waits] = html()
@@ -197,9 +197,14 @@ test('what was answered stays, with what became of it, in the place of its comma
     assert.match(waits, /ask-once/)
     const asks = consent.rows('ada', 'Ada', PAPERS)
     const feed = renderFeed([{ seq: 1, event: 'user', text: 'a', time: 50 }, { seq: 2, event: 'user', text: 'b', time: 500 }],
-        { chat: PAPERS, name: 'Ada', asks, commands: [{ ...done, command: 'c2', time: 102 }, { ...done, number: 6, command: 'other', time: 103 }] })
-    assert.deepEqual(feed.map((row) => (row.match(/data-(?:seq|ask|command)="[^"]*"/) || [])[0]),
-        ['data-seq="1"', `data-ask="${PAPERS}#2"`, 'data-command="6"', 'data-seq="2"', `data-ask="${PAPERS}#9"`])
+        { chat: PAPERS, name: 'Ada', asks })
+    const kinds = (rows) => rows.map((row) => (row.match(/data-(?:seq|ask|work)="[^"]*"/) || [])[0])
+    assert.deepEqual(kinds(feed), ['data-seq="1"', `data-ask="${PAPERS}#2"`, 'data-seq="2"', `data-ask="${PAPERS}#9"`])
+    const requested = (number, state) => ({ step: `4.${number}`, path: PAPERS, program: 'request', arguments: { command: `c${number}` }, state, asked: `${PAPERS}#${number}` })
+    const works = [{ work: 4, time: 60, ended: null, state: 'in progress', steps: [requested(2, 'done'), requested(9, 'waiting')] }]
+    const once = renderFeed([{ seq: 1, event: 'user', text: 'a', time: 50 }, { seq: 2, event: 'user', text: 'b', time: 500 }], { chat: PAPERS, name: 'Ada', asks, works })
+    assert.deepEqual(kinds(once), ['data-seq="1"', 'data-work="4"', 'data-seq="2"', `data-ask="${PAPERS}#9"`])
+    assert.match(once[1], /c2[\s\S]*c9[\s\S]*Waiting for approval/)
     t.mock.method(agent, 'workspace', async (_id, path, { number }) => ({ command: { ...done, number, output: `out of ${path === PAPERS}` } }))
     await press('ask-toggle', over(2, 'allowed', { object: PAPERS }))
     assert.ok(html(PAPERS)[0].includes('<p>Ada → You · Work directory</p>'))

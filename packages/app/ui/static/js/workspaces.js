@@ -54,6 +54,3 @@ export function moveBy(all, visible, path, delta) {
     const at = visible.indexOf(path), target = visible[at + delta]
     return at < 0 || !delta || !target ? null : reorder(all, visible, path, target, delta < 0 ? 'before' : 'after')
 }
-
-// When its commands have to be read again: one began or was over.
-export const commandsStamp = (row) => (row ? `${row.running}/${row.last_command}` : '')

@@ -38,13 +38,13 @@ CTRL_C, CTRL_D, CTRL_J, CTRL_R, CTRL_S, CTRL_UNDERSCORE = "\x03", "\x04", "\n", 
 
 class Host:
     """A session host's /api/agent routes for one identity, in memory: the messages of its main
-    conversation, what it does now, and what waits while it is stopped."""
+    conversation, what it did and does now, and what waits while it is stopped."""
 
     url = "http://127.0.0.1:0"
 
     def __init__(self):
         self.records, self.waiting, self.live, self.busy = [], [], None, False
-        self.calls, self.state = [], "running"
+        self.calls, self.state, self.works = [], "running", []
 
     def record(self, event, **data):
         self.records.append({"seq": len(self.records) + 1, "event": event, "time": time.time(), **data})
@@ -71,6 +71,8 @@ class Host:
         if name == "chat":
             return {"records": [row for row in self.records if row["seq"] > int(query.get("after") or 0)], "live": self.live,
                     "busy": self.busy, "stopping": False, "state": self.state, "problem": None, "waiting": list(self.waiting)}
+        if name == "steps":
+            return {"works": self.works, "before": None}
         raise RemoteError("no such route")
 
     def post(self, path, body, timeout=None):
@@ -90,6 +92,7 @@ class Host:
             return {"ok": True}
         if name == "stop":
             stopped, self.busy, self.live = self.busy, False, None
+            self.works = [{"work": 1, "time": time.time(), "ended": time.time(), "state": "stopped", "steps": []}] if stopped else []
             return {"chat": "main", "stopped": stopped, "stopping": False}
         raise RemoteError("no such route")
 
@@ -353,7 +356,7 @@ class WorkingTests(Driven):
         await self.press("a long task", ENTER)
         await self.until(lambda: chat.status == "RUNNING")
         await self.press(ESC)
-        await self.until(lambda: any("Interrupted" in line for line in self.printed), 4)
+        await self.until(lambda: "  ⎿  Stopped" in self.printed, 4)
         self.assertEqual(host.posted("stop"), [{"identity": "default", "chat": "main"}])
         self.assertEqual((chat.status, chat.interrupted), ("IDLE", False))
 
@@ -366,9 +369,9 @@ class WorkingTests(Driven):
         host.live = {"job": "wake 7", "text": "", "reasoning": "", "since": time.time() - 75}
         await self.until(lambda: chat.live is not None)
         self.assertRegex(self.text(chat._working()), r"Thinking… \(1m 1\ds · esc to interrupt\)")
-        host.live = {**host.live, "step": {"skill": "send", "label": "/App/chat send"}}
+        host.live = {**host.live, "step": {"step": "7.0", "path": "/notes.md", "program": "read", "files": [{"path": "C:/w/notes.md", "name": "notes.md"}], "state": "in progress"}}
         await self.until(lambda: bool(chat.live.get("step")))
-        self.assertRegex(self.text(chat._working()), r"/App/chat send \(1m 1\ds · esc to interrupt\)")
+        self.assertRegex(self.text(chat._working()), r"Read notes\.md \(1m 1\ds · esc to interrupt\)")
         host.live = {**host.live, "text": "A **bold** start"}
         await self.until(lambda: chat.live["text"])
         self.assertIn("A bold start", "".join(part[1] for part in chat._writing().__pt_formatted_text__()))

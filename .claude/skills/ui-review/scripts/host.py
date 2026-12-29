@@ -7,12 +7,16 @@ is started or installed either: a stand-in that is not signed in has the name of
 on which the app was never opened: no model, no agent, and an agent of OpenClaw to bring over.
 """
 import argparse
+import functools
 import json
 import os
+import re
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[4]
 LONG = "负责跨时区发布与回归验证以及所有人都不想接的那些事的伙伴"
@@ -59,8 +63,108 @@ def fill(server):
     for account, number in (("j", 9), ("@user", 10), ("solid", 11)):
         tasks(account, "long", "tasks", "claim", object=f"/App/tasks/{number}")
     connected(lives.life("long"), exchanged)
+    workers(server, agent, lives)
     for room, title, members in (("two", "J", ["owner", "j"]), ("many", LONG * 2, ["owner", *(p for p, _ in PEOPLE)])):
         agent.commons(server, {"action": "create_room", "room": room, "title": title, "members": members})
+
+
+# ── what a partner did, step by step ──
+# "maker" calls programs and "outside" is an external agent with tools of its own. Whatever is said to them in the app, they do the same task, a step a
+# second; "steps 2000" makes them read as many files, "run <command>" execute it, "ask <command>" request it, and "fail" ends in an error.
+WORKERS = [("maker", "Mika"), ("outside", "Otto")]
+PACE = {"seconds": 0.0}  # between two steps
+TOLD = ["Check the report", "steps 200", "fail", *(f"Again {n}" for n in range(1, 7))]  # what is said to them before the app is opened
+CHECK = "import sys\nprint('collected 14 items')\n[print(f'test_{n} ... ok') for n in range(13)]\nsys.exit('AssertionError: 3 != 4' if sys.argv[1:] else 0)\n"
+
+
+def workers(server, agent, lives):
+    from harness_agent.app import exchanged
+    from harness_agent.app.consent import ALLOW
+
+    person = {"platform": "harness", "account": "@user"}
+    for name, title in WORKERS:
+        agent.identity_change(server, {"action": "new", "id": name, "name": title, "text": title})
+        life, work = lives.life(name), lives.life(name).identity.world_directory
+        (work / "docs").mkdir()
+        for file, text in (("notes.md", "# Notes\n\n" + "\n".join(f"- point {n}" for n in range(40)) + "\n"), ("docs/config.json", '{"limit": 3}\n'), ("check.py", CHECK)):
+            (work / file).write_text(text, encoding="utf-8")
+        life.world_event(exchanged("terminal", ALLOW, participant=person, object="/App/terminal", content={"program": "execute"}), wait=60)
+        for text in TOLD:
+            agent.say(server, {"identity": name, "chat": "main", "text": text})
+            still = 0
+            while still < 8:  # it is over once nothing goes on for a while, and what it had executed neither
+                time.sleep(0.1)
+                still = 0 if life.executing() or any(one["state"] == "in progress" for one in life.steps.works("main", limit=1)["works"]) else still + 1
+    PACE["seconds"] = 1.0
+
+
+def asked_of(life, context):
+    """What the person said last if that woke the model, None if something else did."""
+    if not any("What caused this wake: external event chat/message" in entry.get("text", "") for entry in context if entry["from"] == "node"):
+        return None
+    return next(blocks[0]["text"] for _, one in life.world_chat.latest(life.world_chat.path("main")) if "object" not in one["sender"] and (blocks := one["content"]["blocks"]))
+
+
+def works(self, context, *, on_begin, call):
+    """In place of the model of a worker."""
+    from harness_agent.agent import Reply
+    from harness_agent.runtime.own_tools import OwnTools
+
+    stopped, model = threading.Event(), self.world_model
+    execution = model.begin(None, on_stop=stopped.set)
+    on_begin(execution)
+    call.asked()
+    try:
+        if (said := asked_of(self, context)) is None:
+            return Reply()
+        work, own, many = self.identity.world_directory, OwnTools(call, self.identity.world_directory), re.search(r"steps (\d+)", said)
+        person = {"platform": "harness", "account": "@user"}
+
+        def program(path, called, **arguments):
+            return lambda: call({"path": path, "program": called, "arguments": arguments})
+
+        def tool(kind, title, *paths, write=None, **told):
+            def use():
+                for path, text in (write or {}).items():
+                    (work / path).write_text(text, encoding="utf-8")
+                own.did({"id": title, "kind": kind, "title": title, "paths": [str(work / path) for path in paths], "input": None, "output": ""} | told)
+            return use
+
+        def run(command, output, code=0):
+            return tool("execute", command, input={"command": command}, output=output, exit_code=code, **({"failed": output} if code else {}))
+
+        notes = (work / "notes.md").read_text(encoding="utf-8")
+        failed = "collected 14 items\n" + "\n".join(f"test_{n} ... ok" for n in range(13)) + "\nAssertionError: 3 != 4"
+        send = program("/App/chat", "send", participant=person, content={"text": "`report.md` and `docs/config.json` are changed; `python check.py --all` fails."})
+        if said.startswith("run "):
+            steps = [program("/App/terminal", "execute", command=said.removeprefix("run "))]
+        elif said.startswith("ask "):
+            steps = [program("/App/terminal", "request", command=said.removeprefix("ask "))]
+        elif many:
+            steps = [program("/notes.md", "read") if self.identity.id == "maker" and n % 9 == 0 else tool("read", f"Read docs/{n}.md", f"docs/{n}.md", output="one\ntwo") for n in range(int(many[1]))]
+        elif self.identity.id == "maker":
+            steps = [program("/notes.md", "read"), program("/docs/config.json", "read"), program("/missing.md", "read"), program("/Agent/memory", "find", text="report"),
+                     program("/Agent", "create", name="report.md", content={"data": {"$bytes": "ZHJhZnQK"}}) if not (work / "report.md").exists() else program("/report.md", "write", text="draft\n"),
+                     program("/docs/config.json", "write", text='{"limit": 4}\n'), program("/App/terminal", "execute", command="python check.py --all"),
+                     program("/notes.md", "read"), program("/report.md", "write", text="final\n"), program("/App/terminal", "execute", command="python check.py"),
+                     program("/App/terminal", "execute", command="git --version"), program("/Agent/memory", "create", text="The check needs a final report.")]
+        else:
+            steps = [tool("read", "Read notes.md", "notes.md", output=notes), tool("search", "grep limit", input={"pattern": "limit"}, output="docs/config.json:1"),
+                     tool("read", "Read missing.md", "missing.md", failed="File does not exist: missing.md"), tool("edit", "Write report.md", "report.md", write={"report.md": f"draft {time.time()}\n"}),
+                     tool("edit", "Edit docs/config.json", "docs/config.json", write={"docs/config.json": f'{{"limit": 4, "at": {time.time()}}}\n'}, input={"old_string": "3", "new_string": "4"}),
+                     run("python check.py --all", failed, 1), tool("read", "Read notes.md", "notes.md", output=notes), tool("edit", "Edit report.md", "report.md", write={"report.md": f"final {time.time()}\n"}),
+                     run("python check.py", "collected 14 items\n14 passed"), tool("fetch", "Fetch https://example.com/release", input={"url": "https://example.com/release"}, output="Release 2"),
+                     run("git status --short", " M docs/config.json\n M report.md"), program("/Agent/memory", "create", text="The check needs a final report.")]
+        for step in (*steps, send):
+            if stopped.wait(PACE["seconds"] if not many else PACE["seconds"] / 50):
+                break
+            step()
+            if said == "fail":
+                raise ConnectionError("the provider closed the connection")
+        return Reply(text="done")
+    finally:
+        model.report(execution, {"cost_usd": 0.01}, finished=True)
+        self.identity.account().charge(SimpleNamespace(model="sample-model"), {"cost_usd": 0.01})
 
 
 def connected(life, exchanged):
@@ -120,6 +224,7 @@ def main():
         for name in list(os.environ):
             if name.startswith("HARNESS_") or name.endswith(("_API_KEY", "_TOKEN")):
                 del os.environ[name]
+        os.environ["PATH"] = os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"]))  # for the commands of a worker
         os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data", HOME=folder, USERPROFILE=folder)
         sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir())]
         apart(folder)
@@ -132,8 +237,13 @@ def main():
         from harness.spending import SpendingLimit
         from harness_agent.runtime.life import Life
 
-        # The partners stay still: no model is asked. Nothing here has to survive a power cut either.
+        # The partners stay still but for the two that work, whose model is a script: no model is asked. Nothing here has to survive a power cut either.
+        asks = Life._ask
+
         def no_model(self, context, *, on_begin, call):
+            if self.identity.id in dict(WORKERS):
+                self.given_ask = functools.partial(works, self)
+                return asks(self, context, on_begin=on_begin, call=call)
             raise SpendingLimit("no model is asked here")
 
         Life._ask = no_model

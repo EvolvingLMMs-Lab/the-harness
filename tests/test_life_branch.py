@@ -121,13 +121,12 @@ class BranchTests(BranchCase):
             self.ada = self.service.life("ada")
 
     def test_unread_and_found(self):
-        [bo] = set(self.rows()) - {MAIN}  # the conversation with the other agent
         self.talked(("where is it", "in the hall"))
         self.ask("opened")
         branch = self.say("the umbrella", chat=f"branch:{HERE}/2")["chat"]
-        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 0, bo: 0})
+        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 0})
         self.settled_message(self.ada, self.call(self.ada, self.path(branch), "send", content="behind the hall door"))
-        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 1, bo: 0})
+        self.assertEqual({chat: row["unread"] for chat, row in self.rows().items()}, {MAIN: 0, branch: 1})
         self.assertEqual(self.ask("chat", chat=branch)["meta"]["last_unread_seq"], 4)
         self.assertEqual([(hit["chat"], hit["seq"]) for hit in self.ask("find", q="hall")["messages"]], [(branch, 4), (MAIN, 2)])
         self.ask("opened", chat=branch, through=2)

@@ -68,7 +68,7 @@ from harness.runtime.learning.active import progress_line
 from ..terminal import APPROVE_WORDS, all_commands, command, find, item_lines
 from ..words import word as called
 from . import agent as life
-from . import editing, keymap as keymaps, keys, terminal_setup, views
+from . import editing, keymap as keymaps, keys, steps, terminal_setup, views
 from .answer import Answer
 from .commands import Commands
 from .history import History
@@ -131,6 +131,7 @@ class Chat(Commands):
     elsewhere = 0
     put_off = answering = frozenset()
     level = "ask_once_session"
+    lang = "en"
     exec_mode = "auto"
 
     def __init__(self, conversation=None, records=None, *, host=None, start=None, input=None, output=None):
@@ -235,7 +236,7 @@ class Chat(Commands):
         return min(12, len(editing.rows(self.buffer.text, max(1, self._columns() - 2))))
 
     def _busy(self) -> bool:
-        return self.status in ("RUNNING", "starting") and self.ask is None
+        return (self.status in ("RUNNING", "starting") or bool((self.live or {}).get("step"))) and self.ask is None
 
     def _working(self):
         """The line over the input while it works: what it does, for how long, how to stop it."""
@@ -246,11 +247,11 @@ class Chat(Commands):
         elif self.interrupted:
             words, stop = "Stopping…", ""
         else:
-            label = str(((self.live or {}).get("step") or {}).get("label") or "").strip()
+            label = steps.doing(self.live, self.lang) if self.live else ""
             words = formats.clip(label, 100) if label else "Thinking…" if self.live and not self.live["text"] else "Working…"
-            key = self.keymap.key("chat:cancel")
+            key = self.keymap.key("chat:cancel") if self.status == "RUNNING" else ""
             stop = f" · {key} to interrupt" if key else ""
-        since = (self.live or {}).get("since") or self.since
+        since = ((self.live or {}).get("step") or {}).get("time") or (self.live or {}).get("since") or self.since
         if since is None:
             since = self.since = now
         return [("class:status.busy", f"{frame} {words} "), ("class:status.hint", f"({_elapsed(now - float(since))}{stop})")]
@@ -841,7 +842,10 @@ class Chat(Commands):
 
     def _read_settings(self):
         """What settings say of the chat (via /api/app/settings when host is connected, else config.toml)."""
+        from . import settings as tui_settings
+
         values = self.settings_values()
+        self.lang = tui_settings.lang_of(values)
         if not values:
             return
         approvals = values.get("approvals") or {}
@@ -1077,8 +1081,6 @@ class Chat(Commands):
             self._sync_agent_meta(record["meta"])
         elif kind == "agent_state":
             running = record["status"] == "RUNNING"
-            if self.interrupted and not running:
-                self._print(Text("⎿  Interrupted", style="dim"))
             self.interrupted = running and (self.interrupted or bool(record.get("stopping")))
             self._state(record["status"])
         else:
@@ -1087,7 +1089,7 @@ class Chat(Commands):
             if kind == "reply":
                 self.answers.append(str(record.get("text") or ""))
             if kind != "user" or record.get("history") or not self._pop_echo(record.get("text")):
-                self._print(*[part for text, style in life.lines(record)
+                self._print(*[part for text, style in life.lines(record, self.lang)
                               for part in ((Answer(style), Text("")) if text == "answer" else (Text(text, style=style),))])
         self.app.invalidate()
 
@@ -1613,8 +1615,7 @@ class Chat(Commands):
         unless `everything`."""
         if isinstance(self.conversation, life.AgentChat):
             before = self.__dict__.get("_transcript_records") or []
-            last = max((int(row.get("seq") or 0) for row in before), default=0)
-            rows = life.details([*before, *(row for row in self.seen if int(row.get("seq") or 0) > last)], live=self.live)
+            rows = life.details([*before, *life.since(before, self.seen)], live=self.live, language=self.lang)
         else:
             rows, names, programs = [], {}, 0
             for record in self.seen:
