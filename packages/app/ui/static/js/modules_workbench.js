@@ -1,11 +1,11 @@
 // One stage, two scrollports. Package changes are host operations. Tags added
 // here and user-named switch sets are desktop preferences, never host receipts.
 import { get, post, failed } from './api.js'
-import { esc, tt } from './i18n.js'
+import { esc, tt, word } from './i18n.js'
 import { confirm, ic, menu, reasonIn, said, toast } from './ui.js'
 import { icon } from './icons.js'
 import * as updates from './package_updates.js'
-import { packageRows, filterPackages, planChanges, installSource } from './modules_workbench_logic.js'
+import { packageRows, filterPackages, planChanges, installSource, summaryOf, tagText } from './modules_workbench_logic.js'
 
 const api = '/api/app/packages'
 const button = (op, text, attrs = '') => '<button type="button" data-mw="' + op + '" ' + attrs + '>' + text + '</button>'
@@ -79,7 +79,7 @@ export function mountModules(app, host) {
             tag: !!state.tag, changed: state.changed })) {
             op(key).setAttribute('aria-pressed', String(pressed))
         }
-        op('tag').innerHTML = '<span>' + esc(state.tag || tagLabel) + '</span>' + icon('down', 12)
+        op('tag').innerHTML = '<span>' + esc(state.tag ? tagText(state.tag) : tagLabel) + '</span>' + icon('down', 12)
         op('changed').disabled = !state.local
         op('plan').disabled = !ready || locked() || !localRows().some(p => p.mutable)
         op('add').disabled = locked()
@@ -96,7 +96,7 @@ export function mountModules(app, host) {
         }
         index.innerHTML = [...groups].map(([label, list]) => '<h3>' + esc(label) + '</h3>' +
             list.map(p => `<button type="button" data-name="${esc(p.name)}" aria-current="${p.name === selected}" class="${p.changed ? 'is-changed' : ''}">
-              ${icon('plugins', 17)}<span><b>${esc(p.name)}</b><small>${esc(p.problem || p.summary || p.version)}</small></span>
+              ${icon('plugins', 17)}<span><b>${esc(p.name)}</b><small>${esc(p.problem || summaryOf(p) || p.version)}</small></span>
               <i class="${p.problem ? 'problem' : p.running ? (p.core ? 'core' : 'active') : ''}"></i></button>`).join('')).join('')
         const owned = localRows()
         const counts = owned.filter(p => p.running).length + ' / ' + owned.length
@@ -120,16 +120,16 @@ export function mountModules(app, host) {
             <div><h2>${esc(p.name)}</h2><small>${esc([p.version, p.shown?.source || p.source].filter(Boolean).join(' · '))}</small></div>
             ${primary}${p.mutable ? button('more', icon('more'), 'aria-label="' + tt('更多操作', 'More actions') + '" ' + lock) : ''}
           </header>
-          <div class="mw-tags">${p.tags.map(t => '<span>' + esc(t) + '</span>').join('')}</div>
+          <div class="mw-tags">${p.tags.map(t => '<span>' + esc(tagText(t)) + '</span>').join('')}</div>
           ${p.problem ? '<p role="alert">' + esc(p.problem) + '</p>' : ''}
-          <p>${esc(p.summary || p.shown?.summary || '')}</p>
+          ${summaryOf(p) ? '<p>' + esc(summaryOf(p)) + '</p>' : ''}
           ${p.capabilities.length ? '<h3>' + tt('提供的能力', 'Capabilities') + '</h3><div class="mw-cap">' +
-              p.capabilities.map(([key, values]) => '<div><b>' + esc(key) + '</b><p>' + esc(values.join(', ')) + '</p></div>').join('') + '</div>' : ''}
-          ${data.platforms?.length ? '<p>' + esc(data.platforms.join(' · ')) + '</p>' : ''}
+              p.capabilities.map(([key, values]) => '<div><b>' + esc(tagText(key)) + '</b><p>' + esc(values.join(', ')) + '</p></div>').join('') + '</div>' : ''}
+          ${data.platforms?.length ? '<p>' + esc(data.platforms.map(p => ({ windows: 'Windows', macos: 'macOS', linux: 'Linux' })[p] || p).join(' · ')) + '</p>' : ''}
           ${deps.length ? '<h3>' + tt('前置依赖', 'Dependencies') + '</h3><div class="mw-tags">' +
               deps.map(d => rows.some(row => row.name === d) ? button('dep', esc(d), 'data-ref="' + esc(d) + '"') : '<span>' + esc(d) + '</span>').join('') + '</div>' : ''}
           ${info.has(p.name) ? (data.shown?.facts || []).filter(f => !['depends','provides','platforms'].includes(f.key))
-              .map(f => '<p><b>' + esc(f.label) + '</b> · ' + esc(f.value) + '</p>').join('') :
+              .map(f => '<p><b>' + esc(word('module fact', f.key)) + '</b>' + (f.key === 'code' ? '' : ' · ' + esc(f.value)) + '</p>').join('') :
               button('info', tt('查看版本与依赖', 'Check versions and dependencies'), lock)}
         `
     }
@@ -273,7 +273,7 @@ export function mountModules(app, host) {
             case 'tag': {
                 const pool = rows.filter(r => r.local === state.local)
                 return menu(hit, ['', ...new Set(pool.flatMap(r => r.tags))].map(tag => ({
-                    label: tag || all, checked: state.tag === tag, run: () => { state.tag = tag; paint() },
+                    label: tag ? tagText(tag) : all, checked: state.tag === tag, run: () => { state.tag = tag; paint() },
                 })), { filter: tt('搜索标签', 'Search tags'), label: tagLabel })
             }
             case 'plan': return menu(hit, [

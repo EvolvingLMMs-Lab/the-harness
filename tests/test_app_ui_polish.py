@@ -333,3 +333,23 @@ class AppUiPolishTests(TestCase):
         ssh_src = Path(core_ssh.__file__).read_text(encoding="utf-8")
         self.assertIn("number,title,state,isDraft,url,headRefName", ssh_src)
         self.assertIn('"draft": bool(r.get("isDraft"))', ssh_src)
+
+    def test_what_goes_on_has_a_title_a_person_gave_or_none(self):
+        """The number of a wake or of a session is no title: a frontend says that the agent works (panel.js)."""
+        from harness_app import overview
+
+        def rows(live, sessions=()):
+            life = SimpleNamespace(world_chat=SimpleNamespace(live=lambda chat: live))
+            return [(row["id"], row["title"]) for row in overview._collect_background_tasks(SimpleNamespace(conversations=SimpleNamespace(sessions=lambda: sessions)), life)]
+
+        self.assertEqual(rows({"job": "wake 7"}), [("wake 7", "")])
+        self.assertEqual(rows({"job": "wake 7", "step": {"label": "Read notes.md"}}), [("wake 7", "Read notes.md")])
+        self.assertEqual(rows(None, [{"id": "s-1", "status": "RUNNING"}, {"id": "s-2", "status": "RUNNING", "title": "Sort the photos"}]), [("s-1", ""), ("s-2", "Sort the photos")])
+
+    def test_a_folder_that_is_not_there_is_said_in_both_languages(self):
+        given = str(self.root / "none")
+        with self.assertRaises(app_host.sdk.Problem) as refused:
+            app_host.folders(None, {"path": given})
+        said = refused.exception.as_dict()
+        self.assertEqual((said["error"], said["error_zh"]), (f"there is no folder {given}", f"没有这个文件夹：{given}"))
+        self.assertTrue(said["fix"] and said["fix_zh"])

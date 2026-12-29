@@ -129,8 +129,10 @@ class ConnectingTests(WorkspaceCase):
                               *(({"folder": str(over)}, "work directory of") for over in (
                                   mine, mine / "in", mine.parent, self.bo.identity.world_directory, Identity("cy").world_directory.parent, chosen, chosen / "in", self.root)),
                               ({"ssh": {"host": "-x"}}, "valid host"), ({"ssh": {"host": "far", "folder": str(self.root / "none")}}, "no folder")):
-            with self.subTest(str(place)), self.assertRaisesRegex(Problem, reason):
+            with self.subTest(str(place)), self.assertRaisesRegex(Problem, reason) as refused:
                 self.ask("workspaces", action="connect", place=place)
+            if reason != "valid host":  # that is in the words of ssh
+                self.assertTrue(refused.exception.zh and refused.exception.fix_zh, place)
             with self.subTest(str(place)), self.assertRaisesRegex(Problem, reason):  # nor by the route for all that a participant does
                 self.post(component="terminal", kind="connect", content={"place": place})
         self.assertEqual(self.ask("workspaces")["workspaces"], [])

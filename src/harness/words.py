@@ -117,7 +117,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     "command": {"started": ("运行中", "Running"), "failed": ("失败", "Failed"), "ended": ("退出码 {code}", "Exit {code}"), "by itself": ("由模型自己执行", "By the model itself")},
     # The behavior tree, the blackboard and the records of the memory.
     "item": {
-        "signal received": ("收到的信号", "Signal received"), "signal that arrived": ("到达的信号", "Signal that arrived"), "done in a wake that goes on": ("进行中的唤醒做成的", "Done in a wake that goes on"),
+        "signal received": ("收到的信号", "Signal received"), "signal that arrived": ("来了信号", "Signal arrived"), "done in a wake that goes on": ("手上的事有进展", "Progress in its work"),
         "strongest signal received": ("最强的信号", "Strongest signal received"), "clock event": ("时钟事件", "Clock event"), "clock": ("时钟", "Clock"), "time of day": ("一天里的时刻", "Time of day"),
         "remaining quota": ("剩余额度", "Remaining quota"),
     },
@@ -140,6 +140,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "chat/sent": ("消息已发出", "Message sent"), "chat/not sent": ("消息没有发出", "Message not sent"),
         "group_chat/message": ("群里来了消息", "Group message arrived"), "group_chat/joined": ("已加入群", "Joined a group"),
         "moments/post": ("有新动态", "New moment"), "moments/comment": ("有新回复", "New reply"), "moments/like": ("有人点赞", "New like"),
+        "showcase/work": ("有新作品", "New work"), "showcase/comment": ("作品有新评论", "New comment on a work"), "showcase/remove": ("作品已移除", "Work removed"),
         "calendar/create": ("新建了日程", "Event created"), "calendar/change": ("日程有改动", "Event changed"), "calendar/remove": ("日程已移除", "Event removed"),
         "tasks/create": ("新建了任务", "Task created"), "tasks/claim": ("任务已领取", "Task claimed"), "tasks/told": ("任务有变化", "Task changed"),
         "browser/opened": ("网页已打开", "Page opened"), "browser/not opened": ("网页没有打开", "Page not opened"), "browser/new item": ("订阅有更新", "New item in a subscription"),
@@ -210,6 +211,19 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     # What was paid for besides a conversation.
     "spent on": {
         "learning": ("学习", "Learning"), "task": ("任务", "Task"), "skill": ("技能", "Skill"), "title": ("标题生成", "Titles"), "other": ("其他", "Other"),
+    },
+    # What a module brings, by the keys of its manifest, and the facts of it (packages/describe.py).
+    "brings": {
+        "kinds": ("环境种类", "Kinds of environment"), "embodiments": ("环境", "Environments"), "skills": ("技能", "Skills"), "agent_skills": ("Agent 技能", "Agent Skills"),
+        "benches": ("评测", "Benchmarks"), "services": ("服务", "Services"), "spaces": ("渠道", "Channels"), "prompts": ("提示词", "Prompts"), "profiles": ("配置", "Profiles"),
+        "experiments": ("实验", "Experiments"), "libraries": ("学到的", "What was learned"), "pages": ("页面", "Pages"), "identity": ("伙伴", "Agents"), "settings": ("设置", "Settings"),
+        "config_keys": ("配置项", "Configuration keys"), "commands": ("命令", "Commands"), "agents": ("外部 Agent", "External agents"), "host": ("后台", "Background"),
+        "workspaces": ("工作区", "Workspaces"),
+    },
+    "module fact": {
+        "installed": ("已安装", "Installed"), "problem": ("问题", "Problem"), "services": ("能启动的服务", "Services it can start"), "environment": ("会安装的环境", "Installs an environment for"),
+        "skill": ("为技能安装", "Installs for the skill"), "commands": ("命令", "Commands"), "code": ("含 Python 代码", "Contains Python code"), "versions": ("版本", "Versions"),
+        "registry": ("来源", "Registry"),
     },
     # What stays on this computer when an agent is shared, by what the preview says of it.
     "kept here": {

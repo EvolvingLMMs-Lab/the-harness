@@ -79,7 +79,7 @@ test('a node is called by what it does, or by what it is for, or by what it is',
 test('a record is of a trigger, with what it led to, or of the model', () => {
     assert.deepEqual(recordText({ record: '/m/1', time: 1, text: 'remember' }), { trigger: false, by: 'Model', text: 'remember', came: [], result: null })
     const trigger = { record: '/m/2', time: 2, node: '/t/1', tick: 9, cause: { what: 'signal that arrived', object: '/App/Chat', value: 60 }, result: null }
-    assert.deepEqual(recordText(trigger), { trigger: true, by: '/t/1', text: '', came: [{ name: 'Signal that arrived', object: '/App/Chat', value: '60' }], result: null })
+    assert.deepEqual(recordText(trigger), { trigger: true, by: '/t/1', text: '', came: [{ name: 'Signal arrived', object: '/App/Chat', value: '60' }], result: null })
     assert.deepEqual(resultText({ calls: [{ path: '/a', program: 'p', arguments: {}, failed: 'no' }], returned: 'failure', reason: 'it broke' }),
         { state: 'Failed', tone: 'failed', due: '', reason: 'it broke', calls: [{ text: '/a p', output: '', failed: 'no' }] })
     assert.deepEqual(resultText({ calls: [], ended: 'done', reason: null, executed: true, due: false }), { state: 'Done', tone: 'eff', due: 'Not due', reason: '', calls: [] })

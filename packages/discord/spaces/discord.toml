@@ -12,7 +12,7 @@ kind = "secret"
 env = "HARNESS_DISCORD_TOKEN"
 required = true
 label = { en = "Bot token", zh = "机器人 Token" }
-help = { en = "Bot token from Discord Developer Portal (stored in credentials and passed via HARNESS_DISCORD_TOKEN)", zh = "从 Discord Developer Portal 获取的机器人 Token（保存在凭据中，通过 HARNESS_DISCORD_TOKEN 传入）" }
+help = { en = "From the Discord Developer Portal", zh = "从 Discord Developer Portal 获取" }
 
 [[channel.fields]]
 id = "dm"

@@ -23,10 +23,10 @@ const nodeOf = (sample, path, given = {}) => nodeHtml(find(rootOf(sample), path)
 const said = (...given) => words(nodeOf(...given))
 
 test('the items that the last tick was for are marked on the blackboard, one or several', () => {
-    assert.deepEqual(marked(samples.own).map((row) => row.replace(/ [\d.]+$/, '')), ['Done in a wake that goes on This tick /App/tasks/9'])
+    assert.deepEqual(marked(samples.own).map((row) => row.replace(/ [\d.]+$/, '')), ['Progress in its work This tick /App/tasks/9'])
     const several = marked(samples.together)
     assert.equal(several.length, 8)
-    for (const row of several) assert.match(row, /^Signal that arrived This tick \/App\/tasks\/\d [\d.]+$/)
+    for (const row of several) assert.match(row, /^Signal arrived This tick \/App\/tasks\/\d [\d.]+$/)
     assert.equal(words(blackboardHtml({ items: [], came: [] })), 'Empty')
 })
 
@@ -34,7 +34,7 @@ test('a node says when it is triggered, what it does and what it did last', () =
     const { nodes } = samples.together.behavior_tree, records = samples.together.memory.records.filter((one) => one.node === `${TREE}/3`)
     assert.ok(records.length)
     const html = nodeOf(samples.together, `${TREE}/3`, { records }), text = words(html)
-    assert.match(text, /^Write memory Call · 1 trigger Learned When Signal that arrived Tasks\/1 .* Does Write memory Text Something is here Recent triggers Signal that arrived .* Done \/Agent\/behavior_tree\/1\/3$/)
+    assert.match(text, /^Write memory Call · 1 trigger Learned When Signal arrived Tasks\/1 .* Does Write memory Text Something is here Recent triggers Signal arrived .* Done \/Agent\/behavior_tree\/1\/3$/)
     assert.doesNotMatch(text, /[{}[\]"]|Selector|leaf/)
     assert.match(said(samples.together, `${TREE}/1`), /Whatever arrived strength not below [\d.]+ Does Wake the model Before that Add facts /)
     const inside = nodes.length - 1
@@ -44,7 +44,7 @@ test('a node says when it is triggered, what it does and what it did last', () =
 })
 
 test('a tree begins with a node that does nothing for what the agent does itself, and one that wakes the model', () => {
-    assert.match(said(samples.beginning, `${TREE}/2`), /^Done in a wake that goes on Nothing · 0 triggers When Done in a wake that goes on strength not below [\d.]+ Does Nothing \/Agent/)
+    assert.match(said(samples.beginning, `${TREE}/2`), /^Progress in its work Nothing · 0 triggers When Progress in its work strength not below [\d.]+ Does Nothing \/Agent/)
     assert.match(said(samples.beginning, `${TREE}/1`), /^Wake the model 2 triggers When Whatever arrived strength not below /)
 })
 
@@ -55,9 +55,9 @@ test('a judgment of several items says each of them', (t) => {
     for (const one of node.condition[0].item.any) assert.ok(html.includes(`title="${one.object || `${one.in}/*`}"`), JSON.stringify(one))
     const added = samples.rewritten.behavior_tree.nodes.find((one) => one.condition.some(({ item }) => item.what === 'time of day')).node
     assert.match(said(samples.rewritten, added),
-        /When · all of Message arrived Messages\/harness:@user · any or Signal that arrived Messages Calendar or External event probe\/a strength not below [\d.]+ Time of day not below 22:\d\d /)
+        /When · all of Message arrived Messages\/harness:@user · any or Signal arrived Messages Calendar or External event probe\/a strength not below [\d.]+ Time of day not below 22:\d\d /)
     setLanguage('zh')
-    assert.match(said(samples.rewritten, added), /条件 · 全部满足 来了消息 消息\/harness:@user · 任一 或 到达的信号 消息 日历 或 外部事件 probe\/a 强度 不低于 [\d.]+ 一天里的时刻 不低于 22:\d\d /)
+    assert.match(said(samples.rewritten, added), /条件 · 全部满足 来了消息 消息\/harness:@user · 任一 或 来了信号 消息 日历 或 外部事件 probe\/a 强度 不低于 [\d.]+ 一天里的时刻 不低于 22:\d\d /)
 })
 
 test('the time of day is a time on the blackboard', (t) => {
@@ -67,7 +67,7 @@ test('the time of day is a time on the blackboard', (t) => {
     assert.equal(row(), `Time of day ${String(Math.floor(value)).padStart(2, '0')}:${String(Math.floor((value % 1) * 60 + 1e-3)).padStart(2, '0')}`)
     setLanguage('zh')
     assert.match(row(), /^一天里的时刻 \d\d:\d\d$/)
-    assert.deepEqual(marked(samples.own).map((one) => one.replace(/ [\d.]+$/, '')), ['进行中的唤醒做成的 本次处理 /App/tasks/9'])
+    assert.deepEqual(marked(samples.own).map((one) => one.replace(/ [\d.]+$/, '')), ['手上的事有进展 本次处理 /App/tasks/9'])
 })
 
 test('a node that was rewritten is marked, and the root says how often the tree was', (t) => {
@@ -86,7 +86,7 @@ test('a node that goes on says so, in its own words and in the list', () => {
     const root = nested(samples.beginning.behavior_tree.nodes.map((one) => (one.node === `${TREE}/1` ? { ...one, running: true } : one)))
     assert.match(words(nodeHtml(find(root, `${TREE}/1`))), /In progress When/)
     assert.equal(listHtml(root, { open: new Set([TREE]) }).match(/<i title="In progress">/g).length, 1)
-    assert.match(words(triggersHtml([{ record: '/m/2', time: 2, node: TREE, tick: 9, cause: { what: 'signal that arrived', object: '/App/chat', value: 60 }, result: null }])), /Signal that arrived Messages .* In progress$/)
+    assert.match(words(triggersHtml([{ record: '/m/2', time: 2, node: TREE, tick: 9, cause: { what: 'signal that arrived', object: '/App/chat', value: 60 }, result: null }])), /Signal arrived Messages .* In progress$/)
 })
 
 test('a change says what happened to how many nodes, and those that are gone are named by what they were', (t) => {

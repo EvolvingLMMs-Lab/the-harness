@@ -12,7 +12,7 @@ kind = "secret"
 env = "HARNESS_TELEGRAM_TOKEN"
 required = true
 label = { en = "Bot token", zh = "机器人 Token" }
-help = { en = "Token from @BotFather (stored in credentials and passed via HARNESS_TELEGRAM_TOKEN)", zh = "从 @BotFather 获取的 Token（保存在凭据中，通过 HARNESS_TELEGRAM_TOKEN 传入）" }
+help = { en = "From @BotFather", zh = "从 @BotFather 获取" }
 
 [[channel.fields]]
 id = "dm"

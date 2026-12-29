@@ -66,11 +66,24 @@ test('what an account lacks is told by the names of its fields, and another reas
 
 test('a Chinese page has what only the host says in English behind its own sentence', async () => {
     const { problem, reasonIn } = await import('./ui.js'), said = { error: 'boom.py line 3', fix: 'Restart the host.' }
-    assert.doesNotMatch(problem(said, { title: 'Failed' }), /<details>/)
+    assert.doesNotMatch(problem(said, { title: 'Failed' }), /<details/)
     setLanguage('zh')
     try {
-        assert.match(problem(said, { title: '读不到' }), /<span>读不到<\/span><\/b><details><summary>详情<\/summary><span class="why">boom\.py line 3/)
-        assert.doesNotMatch(problem({ error: '额度要在 1–9 之间' }), /<details>/)
+        assert.match(problem(said, { title: '读不到' }), /<span>读不到<\/span><\/b><details class="told"><summary>详情<\/summary><span class="why">boom\.py line 3/)
+        assert.doesNotMatch(problem({ error: '额度要在 1–9 之间' }), /<details/)
         assert.deepEqual([reasonIn(said, '读不到'), reasonIn({ error: '已经满了' }, '读不到'), reasonIn(null, '读不到')], ['读不到', '已经满了', '读不到'])
     } finally { setLanguage('en') }
+})
+
+test('on a Chinese page the words of a platform are behind the state of its account, and what is said in Chinese is in the row', async () => {
+    const failed = account('c', { state: 'not connected', reason: 'ConnectionError: <closed> by the provider' })
+    setLanguage('zh')
+    try {
+        const html = await page({ kinds: [FAR], channels: [failed] }), [, folded] = html.match(/<details class="told"><summary>详情<\/summary>([\s\S]*?)<\/details>/)
+        assert.match(html, /没有接上/)
+        assert.match(folded, /ConnectionError: &lt;closed&gt;/)
+        assert.equal(html.match(/ConnectionError/g).length, 1) // only there
+        assert.doesNotMatch(await page({ kinds: [FAR], channels: [account('c', { state: 'not connected', reason: '登录过期了' })] }), /<details/)
+    } finally { setLanguage('en') }
+    assert.doesNotMatch(await page({ kinds: [FAR], channels: [failed] }), /<details/)
 })

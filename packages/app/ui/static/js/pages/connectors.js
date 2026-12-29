@@ -13,7 +13,7 @@ import { channelState, messagesText } from '../chat-state.js'
 import { plain } from '../talk_logic.js'
 import { esc, tt, when, word } from '../i18n.js'
 import { get, post, failed } from '../api.js'
-import { $$, on, dialog, closeDialog, press, confirm, said, toast, row, mark, act, empty, problem, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
+import { $$, on, dialog, closeDialog, press, confirm, said, toast, row, mark, act, empty, folded, problem, reasonIn, radios, toggle, ic, menu, selectTriggerHtml, wireSelect } from '../ui.js'
 import { icon } from '../icons.js'
 import { clearOfferedCache } from '../models.js'
 import { said as words } from '../names.js'
@@ -33,7 +33,12 @@ let dir = null
 let found = { q: '', registry: [], problem: '' }
 let searching = null
 
-const fail = (d, r) => { d.querySelector('.res').innerHTML = `<span class="c-failed">✕ ${esc(r.error || tt('操作失败', 'Action failed'))}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}` }
+// Why something was not done, with what to do; `name`: of what.
+const whyHtml = ({ error, fix }, name = '', otherwise = tt('操作失败', 'Action failed')) => {
+    const said = reasonIn({ error }, otherwise), line = (text) => `<span class="c-failed">✕ ${esc([name, text].filter(Boolean).join(tt('：', ': ')))}</span>`, more = fix ? `<small class="fix">${esc(fix)}</small>` : ''
+    return said === error || !error ? line(said) + more : line(said) + folded(error, `<span>${esc(error)}</span>${more}`)
+}
+const fail = (d, r) => { d.querySelector('.res').innerHTML = whyHtml(r) }
 const busy = (d, text) => { d.querySelector('.res').innerHTML = `<span class="spin"></span>${esc(text)}` }
 const foot = (yes, { back = '' } = {}) => `<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${back || tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${esc(yes)}</button></div>`
 // a command line as its words: quotes keep spaces together
@@ -62,12 +67,13 @@ export function accountRows(ctx, ch, { mcp = false, retired = false, plain = fal
     kinds = ch.kinds || []
     servers = ch.mcp || []
     return (ch.channels || []).filter((a) => isServer(a.kind) === mcp).map((a) => {
-        const k = kindOf(a.kind) || {}, off = a.state === 'connected' && !a.online, name = words(a.name || k.name) || a.kind
-        return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, reasonOf(a, k)])].filter(Boolean).join(' · ')),
+        const k = kindOf(a.kind) || {}, off = a.state === 'connected' && !a.online, name = words(a.name || k.name) || a.kind, why = reasonOf(a, k), said = reasonIn({ error: why }, '')
+        return row({ title: esc(a.title || a.account), sub: esc([...new Set([name === (a.title || a.account) ? a.account : name, a.called, said])].filter(Boolean).join(' · ')),
             marks: mark(channelState(a), off ? 'prop' : STATE[a.state] || 'prop'),
             actions: retired || plain ? '' : (isOff(a) ? act(tt('连接…', 'Connect…'), 'channel-connect', a.account) : a.state === 'connecting' ? act(tt('登录…', 'Log in…'), 'channel-login', a.account) : '')
                 + (a.speaks && !mcp ? act(tt('谁能进来…', 'Who comes in…'), 'channel-who', a.account) : '')
-                + ic('more', tt('更多', 'More'), { act: 'channel-more', attrs: `data-arg="${esc(a.account)}" data-off="${isOff(a) ? 1 : ''}" data-fields="${(k.fields || []).some((f) => !f.at_first) ? 1 : ''}" data-title="${esc(a.title || a.account)}"` }) })
+                + ic('more', tt('更多', 'More'), { act: 'channel-more', attrs: `data-arg="${esc(a.account)}" data-off="${isOff(a) ? 1 : ''}" data-fields="${(k.fields || []).some((f) => !f.at_first) ? 1 : ''}" data-title="${esc(a.title || a.account)}"` }),
+            more: why && !said ? `<div class="ld">${folded(why, `<p>${esc(why)}</p>`)}</div>` : '' })
     }).join('')
 }
 
@@ -333,9 +339,10 @@ function mcpRow(s) {
     const listed = ch && ch.ok ? ch.tools || [] : null
     const off = new Set(s.tools_off || [])
     const [state, kind] = mcpState(s)
-    const more = ch && !ch.ok && !(s.auth && !s.auth.signed_in) ? `<div class="ld"><p class="c-failed">${esc(ch.error)}</p>${ch.fix ? `<small class="fix">${esc(ch.fix)}</small>` : ''}</div>`
+    const more = ch && !ch.ok && !(s.auth && !s.auth.signed_in) ? `<div class="ld">${folded(ch.error, `<p class="c-failed">${esc(ch.error)}</p>${ch.fix ? `<small class="fix">${esc(ch.fix)}</small>` : ''}`)}</div>`
         : listed && listed.length ? `<details class="ld mcp-tools" data-tools-of="${esc(s.name)}"${openTools.has(s.name) ? ' open' : ''}><summary>${tt('工具', 'Tools')}</summary><ul>${listed.map((t) => `<li>${toggle(!off.has(t.name), t.name, `data-act="mcp-tool" data-arg="${esc(s.name)}" data-tool="${esc(t.name)}"`)}<span><code>${esc(t.name)}</code>${t.description ? ` <small>${esc(t.description)}</small>` : ''}</span></li>`).join('')}</ul></details>` : ''
-    const signIn = s.auth && !s.auth.signed_in && s.enabled !== false ? act(tt('登录…', 'Sign in…'), 'mcp-signin', s.name) : ''
+    const signIn = s.auth && !s.auth.signed_in && s.enabled !== false ? act(tt('登录…', 'Sign in…'), 'mcp-signin', s.name)
+        : s.state === 'failed' ? act(tt('重试', 'Try again'), 'mcp-test', s.name) : ''
     return `<div class="li mcp-li" data-mcp="${esc(s.name)}"${s.auth ? ` data-auth="oauth" data-signed-in="${s.auth.signed_in ? 1 : 0}"` : ''}>${mcpIcon(e && e.icon, s.title || s.name)}<div class="lm"><b>${esc(s.title || s.name)}</b><small title="${esc(s.target)}">${esc(where(s))}</small></div>`
         + `<div class="lk">${mark(state, kind)}</div><div class="la">${signIn}${toggle(s.enabled !== false, tt('启用', 'Enabled'), `data-act="mcp-enable" data-arg="${esc(s.name)}"`)}${ic('more', tt('更多', 'More'), { act: 'mcp-more', attrs: `data-arg="${esc(s.name)}"` })}</div>${more}</div>`
 }
@@ -373,7 +380,7 @@ function dirHtml() {
     out += chosen.length ? grid(chosen) : ''
     if (found.q === words.join(' ')) {
         if (found.registry.length) out += `<div class="lg">MCP Registry</div>${grid(found.registry.map((e, i) => [e, `r${i}`]))}`
-        if (found.problem) out += `<p class="note">${esc(found.problem)}</p>`
+        if (found.problem) out += `<div class="note">${whyHtml({ error: found.problem }, '', tt('搜索不了 MCP Registry，稍后再试', 'The MCP Registry cannot be searched'))}</div>`
     } else out += `<p class="note"><span class="spin"></span>${tt('正在搜索 MCP Registry…', 'Searching the MCP Registry…')}</p>`
     if (!chosen.length && found.q === words.join(' ') && !found.registry.length) out = empty(tt('没有找到', 'Nothing found'), '') + out
     return out
@@ -435,7 +442,7 @@ async function signedIn(name, still = () => true) {
 async function connected(name, title) {
     const t = await post('/api/app/mcp', { action: 'test', name })
     if (t.ok) toast(tt(`已连接 ${title}：${t.data.result.tools.length} 个工具`, `Connected ${title}: ${t.data.result.tools.length} tool${t.data.result.tools.length === 1 ? '' : 's'}`))
-    else toast(tt(`${title} 已添加，但连接失败`, `${title} was added, but it did not connect`), { error: true, fix: t.error })
+    else toast(tt(`${title} 已添加，但连接失败`, `${title} was added, but it did not connect`), { error: true, fix: reasonIn(t, '') }) // the row has the rest
     return c.reload()
 }
 // One click: a server of the directory that asks for nothing is added there and then, and
@@ -592,7 +599,7 @@ function settled(d, results) {
             : tt(`已连接 ${results.length} 个 MCP 服务`, `Connected ${results.length} MCP servers`))
         return c.reload()
     }
-    d.querySelector('.res').innerHTML = results.map((x) => (x.error ? `<span class="c-failed">✕ ${esc(x.name)}：${esc(x.error)}</span>${x.fix ? `<small class="fix">${esc(x.fix)}</small>` : ''}` : `<span class="c-done">✓ ${esc(x.name)}</span>`)).join('<br>')
+    d.querySelector('.res').innerHTML = results.map((x) => (x.error ? whyHtml(x, x.name, tt('连接失败', 'failed')) : `<span class="c-done">✓ ${esc(x.name)}</span>`)).join('<br>')
     d.querySelector('[data-default]').hidden = true
     const close = d.querySelector('[data-no]')
     close.textContent = tt('关闭', 'Close')

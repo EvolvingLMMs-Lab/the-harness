@@ -7,7 +7,7 @@ import { get, post, failed } from '../api.js'
 import { $, on, confirm, said, toast, row, mark, act, empty, loading, problem } from '../ui.js'
 import { icon } from '../icons.js'
 import * as updates from '../package_updates.js'
-import { packageRows } from '../modules_workbench_logic.js'
+import { packageRows, summaryOf } from '../modules_workbench_logic.js'
 
 export const identity = false
 let c = null
@@ -32,7 +32,7 @@ export async function draw(ctx) {
         + left.map(([name, why]) => row({ title: esc(name), sub: esc(why), marks: mark(tt('未加载', 'not loaded'), 'failed') })).join('')
         + (rows.length ? rows.map((p) => {
             const shown = p.shown || {}
-            return row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(shown.problem || p.summary || shown.summary || ''),
+            return row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(shown.problem || summaryOf(p)),
                 marks: (shown.problem ? mark(tt('有问题', 'problem'), 'failed') : '') + (p.link ? mark(tt('链接到文件夹', 'linked folder'), 'none') : '') + (p.enabled === false ? mark(tt('已停用', 'off'), 'off') : ''),
                 actions: act(p.enabled === false ? tt('启用', 'Enable') : tt('停用', 'Disable'), 'package-enable', p.name, { more: `data-on="${p.enabled === false ? 1 : 0}"` })
                     + (!updateable.includes(p.name) ? '' : act(tt('更新', 'Update'), 'package-update', p.name)) + act(tt('移除', 'Remove'), 'package-remove', p.name, { danger: true }) })
@@ -52,7 +52,7 @@ async function search() {
     if (!got) { box.innerHTML = problem(failed.get('/api/app/packages/search'), { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
     if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者换一个模块来源。', 'Check the network, or give another registry above.') }, { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
     const rows = got.results || []
-    box.innerHTML = rows.length ? rows.map((p) => row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(p.summary || ''),
+    box.innerHTML = rows.length ? rows.map((p) => row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(summaryOf(p)),
         marks: installed.has(p.name) ? mark(tt('已安装', 'installed'), 'eff') : '',
         actions: installed.has(p.name) ? '' : act(tt('安装', 'Install'), 'package-install', p.name, { glyph: 'plus' }) })).join('')
         : empty(query ? tt('没有找到', 'Nothing found') : tt('空', 'Empty'))

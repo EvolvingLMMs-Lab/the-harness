@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { filterPackages, installSource, packageRows, planChanges } from './modules_workbench_logic.js'
+globalThis.document ??= { documentElement: {} }
+const { setLanguage } = await import('./i18n.js')
+const { filterPackages, installSource, packageRows, planChanges, summaryOf, tagText } = await import('./modules_workbench_logic.js')
 
 test('registry never shadows a local package and checkout problems are not installable entries', () => {
     const rows = packageRows([{ name: 'alpha', version: '1', enabled: true }],
@@ -46,4 +48,17 @@ test('source trust is explicit, per source, and only follows the host preview', 
     assert.deepEqual(calls.slice(1), [{ source: 'y' }, { source: 'y', trust: true }])
     const failure = { ok: false, error: 'offline' }
     assert.equal(await installSource('z', () => failure, assert.fail), failure)
+})
+
+test('on a Chinese page a module has the Chinese of its manifest or its name only, and what it brings has a name', () => {
+    const english = { summary: 'Search and browse the web' }, chinese = { summary: '在后台浏览器里搜索 web' }
+    try {
+        setLanguage('zh')
+        assert.deepEqual([summaryOf(english), summaryOf(chinese), summaryOf({ shown: english }), summaryOf({})], ['', chinese.summary, '', ''])
+        assert.deepEqual([tagText('agent_skills'), tagText('spaces'), tagText('优先')], ['Agent 技能', '渠道', '优先'])
+        const rows = packageRows([{ name: 'alpha', provides: { spaces: ['telegram'] } }])
+        assert.deepEqual(filterPackages(rows, { query: '渠道' }), rows)
+        setLanguage('en')
+        assert.deepEqual([summaryOf(english), tagText('spaces')], [english.summary, 'Channels'])
+    } finally { setLanguage('system') }
 })

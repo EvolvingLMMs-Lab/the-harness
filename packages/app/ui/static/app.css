@@ -61,7 +61,7 @@ button[aria-busy="true"]::after { content: ''; position: absolute; right: 3px; t
 .st-problem .why { color: var(--ar-fg); }
 .st-problem .fix { color: var(--ar-muted); }
 .st-problem small { font: 400 var(--fs-11) var(--ar-mono); overflow-wrap: anywhere; }
-.st-problem details { max-width: 100%; } .st-problem summary { cursor: pointer; } .st-problem details > * + * { display: block; margin-top: 6px; }
+.told { max-width: 100%; } .told summary { cursor: pointer; } .told > * + * { display: block; margin-top: 6px; overflow-wrap: anywhere; }
 .st-acts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
 .b { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line-card); font: 500 var(--fs-13) var(--ar-body); color: var(--ar-fg); background: var(--ar-surface); }
 .b:hover { border-color: var(--ar-accent); }

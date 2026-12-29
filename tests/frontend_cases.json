@@ -4,7 +4,7 @@
   {"given": [{"item": {"what": "external event chat/message", "object": "/App/chat/you/3"}, "direction": "not below", "threshold": 5}], "en": "Message arrived /App/chat/you/3 not below 5", "zh": "来了消息 /App/chat/you/3 不低于 5"},
   {"given": [{"item": {"what": "signal received", "in": "/App/tasks"}, "direction": "not above", "threshold": 0.004}], "en": "Signal received /App/tasks/* not above 0", "zh": "收到的信号 /App/tasks/* 不高于 0"},
   {"given": [{"item": {"what": "external event probe/a", "no_object": true}, "direction": "not below", "threshold": 5}], "en": "External event probe/a no object not below 5", "zh": "外部事件 probe/a 无对象 不低于 5"},
-  {"given": [{"item": {"any": [{"what": "signal that arrived", "object": "/App/chat"}, {"what": "signal that arrived", "object": "/App/tasks"}, {"what": "signal received", "in": "/App/tasks"}]}, "direction": "not below", "threshold": 2}], "en": "Signal that arrived /App/chat, /App/tasks or Signal received /App/tasks/* not below 2", "zh": "到达的信号 /App/chat, /App/tasks 或 收到的信号 /App/tasks/* 不低于 2"},
+  {"given": [{"item": {"any": [{"what": "signal that arrived", "object": "/App/chat"}, {"what": "signal that arrived", "object": "/App/tasks"}, {"what": "signal received", "in": "/App/tasks"}]}, "direction": "not below", "threshold": 2}], "en": "Signal arrived /App/chat, /App/tasks or Signal received /App/tasks/* not below 2", "zh": "来了信号 /App/chat, /App/tasks 或 收到的信号 /App/tasks/* 不低于 2"},
   {"given": [{"item": {"what": "time of day"}, "direction": "not below", "threshold": 22.4089}], "en": "Time of day not below 22:24", "zh": "一天里的时刻 不低于 22:24"},
   {"given": [{"item": {"what": "remaining quota"}, "direction": "not above", "threshold": 20}], "en": "Remaining quota not above 20", "zh": "剩余额度 不高于 20"}
  ],

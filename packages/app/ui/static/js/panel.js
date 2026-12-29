@@ -1378,7 +1378,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
     const visibleTasks = taskShowAll ? bgTasks : bgTasks.slice(0, 4)
     const tasksHtml = bgTasks.length
         ? `<details class="${secCls}"${isFull ? ' open' : ''}><summary class="ov-sec-h"><span>${tt('后台任务', 'Background Tasks')}</span><span class="ov-cnt">${bgTasks.length}</span></summary><div class="ov-list">`
-            + visibleTasks.map((t) => `<div class="ov-row"><span class="ov-dot ${esc(t.status || 'running')}"></span><span class="ov-txt">${esc(t.title || t.id)}</span></div>`).join('')
+            + visibleTasks.map((t) => `<div class="ov-row"><span class="ov-dot ${esc(t.status || 'running')}"></span><span class="ov-txt">${esc(t.title || word('step', 'working'))}</span></div>`).join('')
             + (bgTasks.length > 4 ? `<button type="button" class="ov-more" data-ov-more="${esc(taskExpKey)}">${taskShowAll ? tt('收起', 'Show less') : tt('查看全部', 'See all')}</button>` : '')
             + `</div></details>`
         : ''

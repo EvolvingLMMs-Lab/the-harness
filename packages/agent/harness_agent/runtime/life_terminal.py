@@ -132,7 +132,7 @@ class LifeTerminal:
         elif isinstance(place, dict) and set(place) == {"ssh"} and isinstance(place["ssh"], dict):
             found = self._machine(place["ssh"])
         else:
-            raise Problem("a workspace is a folder, or a machine and a folder there", "give the path of a folder", code="no_place")
+            raise Problem("a workspace is a folder, or a machine and a folder there", "give the path of a folder", code="no_place", zh="工作区是一个文件夹", fix_zh="填文件夹的路径")
         try:
             text = _instructions(found["place"], found["system"])
         except (OSError, ValueError, ssh.SshError) as error:
@@ -143,7 +143,8 @@ class LifeTerminal:
     def _folder(self, given: Any) -> dict[str, Any]:
         path = Path(str(given or "")).expanduser()
         if not str(given or "").strip() or not path.is_absolute() or not path.is_dir():
-            raise Problem(f"there is no folder {given or ''}".rstrip(), "give the path of a folder that exists", code="no_folder")
+            raise Problem(f"there is no folder {given or ''}".rstrip(), "give the path of a folder that exists", code="no_folder",
+                          zh=f"没有这个文件夹：{given}" if given else "没有填文件夹", fix_zh="换一个存在的文件夹")
         path = path.resolve()
         self._no_work_directory(path)
         return {"place": {"folder": str(path)}, "here": True, "title": path.name or str(path), "system": platform.system(), "shell": _shell(platform.system())}
@@ -151,7 +152,7 @@ class LifeTerminal:
     def _no_work_directory(self, path: Path) -> None:
         if (over := work_directory_over(path, self._life.identity.root)) is not None:
             raise Problem(f"{path} is the work directory of {over[0]}" if path == over[1] else f"{path} overlaps {over[1]}, the work directory of {over[0]}",
-                          "choose another folder", code="work_directory")
+                          "choose another folder", code="work_directory", zh=f"{path} 和 {over[0]} 的个人空间重叠", fix_zh="换一个文件夹")
 
     def _machine(self, given: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -164,7 +165,8 @@ class LifeTerminal:
         except ssh.SshError as error:
             raise Problem(str(error), error.fix, code=error.code) from None
         if not found.get("path_is_dir"):
-            raise Problem(f"there is no folder {spec['folder']} on {spec['target']}", "give the path of a folder that exists", code="no_folder")
+            raise Problem(f"there is no folder {spec['folder']} on {spec['target']}", "give the path of a folder that exists", code="no_folder",
+                          zh=f"{spec['target']} 上没有这个文件夹：{spec['folder']}", fix_zh="换一个存在的文件夹")
         folder, target = str(found["path"]), spec["target"]
         leaf = folder.replace("\\", "/").rstrip("/").rpartition("/")[2] or folder
         machine = {"target": target, "folder": folder} | ({"port": spec["port"]} if "port" in spec else {})

@@ -86,13 +86,16 @@ const inner = (text) => language() === 'zh' && Boolean(text) && !/[\u4e00-\u9fff
 // A failure in one line: what the host says of it where a person can read that, else `otherwise`.
 export const reasonIn = (said, otherwise) => (said?.error && !inner(said.error) ? said.error : otherwise)
 
+// `html`, or inside "Details" where `text` is no sentence for a person to read here.
+export const folded = (text, html) => (inner(text) ? `<details class="told"><summary>${tt('详情', 'Details')}</summary>${html}</details>` : html)
+
 export function problem(p, { title, retry, more = '' } = {}) {
     const said = p || {}
     const why = `<span class="why">${esc(said.error || tt('未返回具体原因。', 'No details returned.'))}</span>`
         + (said.fix ? `<span class="fix">${esc(said.fix)}</span>` : '')
         + (said.log ? `<small>${esc(tt('日志：', 'Log: '))}${esc(said.log)}</small>` : '')
     return `<div class="st st-problem" role="alert"><b>${icon('alert')}<span>${esc(title || tt('加载失败', 'Failed to load'))}</span></b>`
-        + (inner(said.error) ? `<details><summary>${tt('详情', 'Details')}</summary>${why}</details>` : why)
+        + folded(said.error, why)
         + (retry || more ? `<div class="st-acts">${retry ? `<button type="button" class="b" data-act="${esc(retry)}">${icon('retry')}${esc(tt('重试', 'Try again'))}</button>` : ''}${more}</div>` : '')
         + `</div>`
 }

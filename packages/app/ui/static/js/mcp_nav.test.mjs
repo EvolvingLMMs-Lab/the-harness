@@ -21,7 +21,7 @@ globalThis.localStorage = {
     setItem: (k, v) => { store.set(k, String(v)) },
     removeItem: (k) => { store.delete(k) },
 }
-globalThis.document = { body: new El(), createElement: () => new El(), querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }
+globalThis.document = { documentElement: {}, body: new El(), createElement: () => new El(), querySelector: () => null, querySelectorAll: () => [], addEventListener() {} }
 
 const ANSWERS = {
     '/api/app/mcp': { servers: [] },
@@ -61,6 +61,17 @@ test('Settings › Global › MCP renders installed servers and browses the MCP 
     const installedHtml = await connectors.draw(ctxInstalled)
     assert.match(installedHtml, /data-mcp="linear"/)
     assert.match(installedHtml, /data-act="mcp-enable" data-arg="linear"/)
+
+    // One that failed: that it did and what to do is in the row; what the server said is in it too, on a Chinese page inside "Details".
+    const { language, setLanguage } = await import('./i18n.js'), before = language()
+    const failedServer = { name: 'notes', title: 'Notes', transport: 'stdio', target: 'notes', enabled: true, state: 'failed', checked: { ok: false, error: 'ConnectionError: closed', fix: 'Check the command.' } }
+    const failedHtml = () => connectors.draw({ ...ctxInstalled, get: async (p) => ({ ...ANSWERS, '/api/app/mcp': { servers: [failedServer] } }[p] || null) })
+    try {
+        setLanguage('zh')
+        assert.match(await failedHtml(), /连接失败[\s\S]*data-act="mcp-test" data-arg="notes"[\s\S]*<details class="told"><summary>详情<\/summary><p class="c-failed">ConnectionError: closed/)
+        setLanguage('en')
+        assert.doesNotMatch(await failedHtml(), /class="told"/)
+    } finally { setLanguage(before) }
 
     const ctxEmpty = {
         id: 'default',

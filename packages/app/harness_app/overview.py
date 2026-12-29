@@ -235,7 +235,7 @@ def _collect_background_tasks(server, life) -> list[dict]:
     seen: set[str] = set()
     if life is not None and (live := life.world_chat.live("main")) is not None:
         seen.add(live["job"])
-        tasks.append({"id": live["job"], "title": str((live.get("step") or {}).get("label") or live["job"])[:100], "status": "running", "kind": "wake"})
+        tasks.append({"id": live["job"], "title": str((live.get("step") or {}).get("label") or "")[:100], "status": "running", "kind": "wake"})
     # Active host conversations/sessions (`server.conversations.sessions()`)
     convs = getattr(server, "conversations", None)
     if convs is not None and callable(getattr(convs, "sessions", None)):
@@ -250,7 +250,7 @@ def _collect_background_tasks(server, life) -> list[dict]:
                 seen.add(tid)
                 tasks.append({
                     "id": tid,
-                    "title": str(sess.get("title") or tid)[:100],
+                    "title": str(sess.get("title") or "")[:100],
                     "status": status.lower() or "running",
                     "kind": "session",
                 })

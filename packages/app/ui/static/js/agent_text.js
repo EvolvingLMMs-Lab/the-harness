@@ -108,10 +108,13 @@ export const triggerName = (cause) => listed((!cause ? [] : cause.each || [cause
     return kind === 'message' ? word('event', 'chat/message') : word('event', 'other', { object: word('object', object) })
 })) || word('item', 'clock event')
 
+// What a node writes for the model to read is nothing that was done.
+const forTheModel = ({ path, program }) => !!path && componentOf(path) === 'agent' && /^write(_|$)/.test(program)
+
 // What was done in it, in the words for the calls of a node, each once. What an external agent did by its own tools is called as its steps are, and where the
 // model went before it did something is not said.
 export const doneText = (calls) => listed((calls || []).map((call) => {
-    if (!call || typeof call !== 'object' || call.program === 'move') return ''
+    if (!call || typeof call !== 'object' || call.program === 'move' || forTheModel(call)) return ''
     return call.own_tool ? verbText(ownKind(call.own_tool)[1]) : call.path ? callsText({ kind: 'call', ...call })[0].name : ''
 }).filter(Boolean))
 
@@ -188,6 +191,17 @@ export function recordText(record) {
         came: !trigger || !cause ? [] : (cause.each || [cause]).map((one) => ({ name: whatText(one.what), object: one.object || '', value: valueText(one.what, one.value) })),
         result: trigger ? resultText(record.result) : null,
     }
+}
+
+// The records of what it went through as a person sees them: what several nodes did about the same is one thing. Next to each other, with an equal cause, and no node twice.
+export function together(records) {
+    const groups = [], same = (a, b) => (a.cause || b.cause ? JSON.stringify(a.cause) === JSON.stringify(b.cause) : a.tick != null && a.tick === b.tick)
+    for (const record of records) {
+        const last = groups[groups.length - 1]
+        if (last && 'node' in record && 'node' in last[0] && same(record, last[0]) && !last.some((one) => one.node === record.node)) last.push(record)
+        else groups.push([record])
+    }
+    return groups
 }
 
 // The records that are shown after the latest were read again: those that changed as they are now, and the new ones

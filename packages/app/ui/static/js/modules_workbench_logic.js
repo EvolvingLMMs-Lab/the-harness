@@ -1,5 +1,11 @@
 // Installed state and registry results are independent host snapshots.
 // A checkout's own code isn't an installable or toggleable package.
+import { language, word } from './i18n.js'
+
+// What a module says it is for. Its manifest says it in one language: on a Chinese page a module that has no Chinese there has its name only.
+export const summaryOf = p => { const text = p.summary || p.shown?.summary || ''; return language() !== 'zh' || /\p{Script=Han}/u.test(text) ? text : '' }
+export const tagText = tag => word('brings', tag)
+
 const words = value => (Array.isArray(value) ? value : []).filter(v => typeof v === 'string' && v.trim())
 const unique = values => [...new Set(values)]
 const registry = source => !source || source === 'registry' || source.startsWith('registry:')
@@ -37,7 +43,7 @@ export function filterPackages(rows, { local = true, tag, query = '', changed = 
     const terms = query.toLowerCase().trim().split(/\s+/)
     return rows.filter(p => {
         if (local !== p.local || (tag && !p.tags.includes(tag)) || (changed && !p.changed)) return false
-        const text = [p.name, p.summary, ...p.tags, ...p.capabilities.flatMap(([, names]) => names)].join(' ').toLowerCase()
+        const text = [p.name, p.summary, ...p.tags, ...p.tags.map(tagText), ...p.capabilities.flatMap(([, names]) => names)].join(' ').toLowerCase()
         return terms.every(term => fuzzy(text, term))
     })
 }

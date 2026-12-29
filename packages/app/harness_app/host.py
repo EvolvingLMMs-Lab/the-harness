@@ -267,7 +267,8 @@ def folders(server, body):
     given = str(_one(body, "path") or "").strip()
     here = Path(given).expanduser() if given else Path.home()
     if not here.is_dir():
-        raise Problem(f"there is no folder {given!r}", "give the path of a folder that exists", code="no_folder")
+        raise Problem(f"there is no folder {given}", "give the path of a folder that exists", code="no_folder",
+                      zh=f"没有这个文件夹：{given}", fix_zh="换一个存在的文件夹")
     here = here.resolve()
     rows = []
     try:
