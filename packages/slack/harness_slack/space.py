@@ -15,7 +15,7 @@ import sys
 from uuid import uuid4
 
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
-from harness.sdk import space_media as media
+from harness.sdk import space_media as media, space_online
 
 from .transport import SlackAPI, SlackError
 
@@ -67,8 +67,6 @@ class SlackChannel:
             raise ValueError("Specify the owning ASP identity")
         self.api, self.team, self.bot, self.owner = api, team, bot, owner
         self.joined = asyncio.Event()
-        self.online = False
-        self.login_refused = None
         self.coming = media.InOrder()
         self.chats = {}
         self.recent = deque(maxlen=RECENT)
@@ -90,6 +88,7 @@ class SlackChannel:
             },
             vocabulary=VOCABULARY, store=store, keep_seconds=90 * 86400,
         )
+        self.online = space_online.Online(self.space, "slack.online", lambda: {"account": f"{self.team}/{self.bot}"})
         self.space.handlers.admit = self.admit
         self.space.handlers.observe = self.observe
         self.space.handlers.verbs.update({
@@ -108,7 +107,7 @@ class SlackChannel:
 
     def observe(self, ctx):
         account = {"id": "account", "type": "slack.account", "team": self.team,
-                   "user": self.bot, "account": f"{self.team}/{self.bot}", "online": self.online}
+                   "user": self.bot, "account": f"{self.team}/{self.bot}", **self.online.shown()}
         # Text is delivered on its own chat's event or via a chat-scoped read.
         result = {"structure": {"things": [
             account, *({"id": chat, "type": "slack.chat"} for chat in sorted(self.chats)),
@@ -294,12 +293,6 @@ class SlackChannel:
             raise Failed("slack.api_error", "Slack returned no message list")
         return {"result": {"chat": ctx.object, "messages": response["messages"]}}
 
-    def status(self, online, refused=None):
-        """`refused`: why Slack does not let the bot in, if it is that and no cut."""
-        if self.online != online or refused != self.login_refused:
-            self.online, self.login_refused = online, refused
-            self.space.emit("slack.online", {"online": online, "account": f"{self.team}/{self.bot}", **({"login": False, "reason": refused} if refused else {})}, things=["account"], source="outside")
-
     async def session(self, socket):
         closed = asyncio.Event()
 
@@ -321,7 +314,7 @@ class SlackChannel:
                 lifetime = info.get("approximate_connection_time") if isinstance(info, dict) else None
                 duration = lifetime if isinstance(lifetime, int) and 0 < lifetime <= 86400 else 3600
                 timeout = asyncio.get_running_loop().call_later(duration + 60, closed.set)
-                self.status(True)
+                self.online.is_now(True)
             elif kind == "disconnect":
                 closed.set()
             elif isinstance(frame.get("envelope_id"), str):
@@ -342,7 +335,7 @@ class SlackChannel:
         finally:
             timeout.cancel()
             closed.set()
-            self.status(False)
+            self.online.is_now(False)
             await socket.aclose()
 
     async def gateway(self, sleep=asyncio.sleep):
@@ -356,8 +349,8 @@ class SlackChannel:
             except SlackError as error:
                 print(f"Slack Socket Mode: {error}", file=sys.stderr, flush=True)
                 retry_after = error.retry_after
-                if error.code in ("invalid_auth", "account_inactive", "token_revoked", "token_expired", "not_authed", "not_allowed_token_type"):
-                    self.status(False, f"Slack refuses the token: {error}")
+                refused = error.code in ("invalid_auth", "account_inactive", "token_revoked", "token_expired", "not_authed", "not_allowed_token_type")
+                self.online.is_now(False, f"Slack refuses the token: {error}" if refused else str(error), refused)
             if asyncio.get_running_loop().time() - started >= 30:
                 delay = 1
             await sleep(max(delay, retry_after))
@@ -373,7 +366,6 @@ class SlackChannel:
             for task in done:
                 task.result()
         finally:
-            self.online = False
             self.coming.stop()
             gateway.cancel()
             await asyncio.gather(gateway, return_exceptions=True)

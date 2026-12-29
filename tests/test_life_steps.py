@@ -16,7 +16,7 @@ from harness_agent.app.consent import WITHDRAW
 from harness_agent.app.terminal import NOTE
 from harness_agent.memory.state import Identity
 from harness_agent.runtime.own_tools import OwnTools
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world.backends import WorkDirectory
 from earlier_worlds import STORED, lay
 from test_life_chat import PERSON, PERSON_THERE, on_host
@@ -84,7 +84,7 @@ class DoneTests(StepsCase):
                   [asked("/Agent/memory", "create", text="noted"), sends("On it")], then=[sends("Done")])
         self.say("go")
         # The wake that starts the commands ends before they do.
-        self.assertTrue(until(lambda: self.works() and self.one()["state"] == "done" and len(self.one()["steps"]) > 9))
+        self.assertTrue(until(lambda: (works := self.works()) and works[0]["state"] == "done" and len(works[0]["steps"]) > 9))
         self.settled(self.ada)
         work = self.one()
         steps = work["steps"]
@@ -113,6 +113,30 @@ class DoneTests(StepsCase):
         self.service.close_life("ada")  # and it is what the world has recorded
         self.ada = self.service.life("ada")
         self.assertEqual(self.one()["steps"], steps)
+
+    def test_what_files_held_before_and_after(self):
+        """Each step that changed a file names the execution by which the route gives that, also after the life was opened again."""
+        (self.work / "notes.md").write_bytes(b"one\ntwo\n")
+        self.does([asked("/notes.md", "read"), asked("/notes.md", "write", text="one\nthree\n"), asked("/Agent", "create", name="b.bin", content={"data": {"$bytes": "AP8="}}), asked("/notes.md", "remove"),
+                   asked("/none.md", "remove")])
+        self.say("go")
+        self.settled(self.ada)
+        for _ in range(2):
+            read, written, created, removed, failed = self.one()["steps"][:5]
+            self.assertEqual(("file_changes" in read, "file_changes" in failed), (False, False))
+            found = [self.ask("file_changes", **{name: str(value) for name, value in one["file_changes"].items()}) for one in (written, created, removed)]
+            notes, made = ({"path": str(self.work / name), "name": name} for name in ("notes.md", "b.bin"))
+            before, after = {"size": 8, "text": "one\ntwo\n"}, {"size": 10, "text": "one\nthree\n"}
+            self.assertEqual([one["files"] for one in found], [[notes | {"change": "changed", "before": before, "after": after}], [made | {"change": "created", "before": None, "after": {"size": 2, "data": "AP8="}}],
+                                                               [notes | {"change": "removed", "before": after, "after": None}]])
+            self.assertEqual([one["execution"] for one in found], [one["file_changes"]["execution"] for one in (written, created, removed)])
+            self.assertEqual(self.ask("steps", step=written["step"])["step"]["file_changes"], written["file_changes"])
+            self.service.close_life("ada")
+            self.ada = self.service.life("ada")
+        self.assertEqual(self.ask("file_changes", execution="1")["files"], [])
+        for wrong in ({"execution": "999999"}, {"execution": "x"}, {}):
+            with self.assertRaises(Problem):
+                self.ask("file_changes", **wrong)
 
     def test_how_many_tokens_were_used(self):
         """For a work that is of all its wakes together, and the context is that of the last; the record of each wake has its own."""
@@ -193,6 +217,14 @@ class DoneTests(StepsCase):
             return Reply([] if made else [sends("hello")] if "external event chat/message" in cause else [asked("/Agent/memory", "create", text="said")] if "external event chat/sent" in cause else [])
 
         self.ada.given_ask.answer = answer
+        send, repeatable = self.ada._world_performers["chat", "message"]
+
+        def after_the_wake(*given):
+            """While the wake goes on that it was sent is of what is done in that, and wakes nothing."""
+            self.assertTrue(until(lambda: not self.ada.executing()))
+            return send(*given)
+
+        self.ada.register_outside("chat", "message", after_the_wake, repeatable=repeatable)
         self.say("hi")
         self.settled(self.ada)
         self.assertEqual([self.names(one) for one in self.one()["steps"]], ["send", "create"])
@@ -268,6 +300,31 @@ class OwnToolTests(StepsCase):
         self.assertEqual((failed["state"], failed["reason"]), ("failed", "no such file"))
         self.assertIn("said", said)
         self.assertEqual(self.ask("steps", step=executed["step"])["step"]["output"], "1 failed")
+
+    def test_what_its_tools_changed_in_files(self):
+        """As it says it, for each use of a tool by itself, wherever the file is."""
+        notes, elsewhere = self.work / "notes.md", self.root / "elsewhere.txt"
+
+        def use(own, call, _stopped):
+            notes.write_text("two", encoding="utf-8")
+            own.did(told("1", "edit", "Edit notes.md", [notes], changes=[{"path": str(notes), "before": "one", "after": "two"}, {"path": str(notes), "before": "a", "after": "b"}]))
+            call(asked("/notes.md", "write", text="three"))
+            own.did(told("2", "edit", "Write elsewhere.txt", [elsewhere], changes=[{"path": str(elsewhere), "before": None, "after": "new"}]))
+            own.did(told("3", "edit", "Edit none.md", [self.work / "none.md"], failed="no such file", changes=[{"path": "none.md", "before": "x", "after": "y"}]))
+            own.did(told("4", "edit", "Edit notes.md", [notes]))
+
+        self.by_itself(use)
+        self.say("go")
+        self.settled(self.ada)
+        for _ in range(2):
+            edited, written, new, failed, unsaid = self.one()["steps"]
+            self.assertEqual(["file_changes" in one for one in (failed, unsaid)], [False, False])
+            first, by_program, second = ([(file["name"], file.get("excerpt"), *(side and side["text"] for side in (file["before"], file["after"])))
+                                          for file in self.ask("file_changes", **{name: str(value) for name, value in one["file_changes"].items()})["files"]] for one in (edited, written, new))
+            self.assertEqual((first, by_program), ([("notes.md", True, "one", "two"), ("notes.md", True, "a", "b")], [("notes.md", None, "two", "three")]))
+            self.assertEqual(second, [(elsewhere.as_posix(), True, None, "new")])
+            self.service.close_life("ada")
+            self.ada = self.service.life("ada")
 
     def test_it_was_not_allowed(self):
         self.enters(self.ada, "terminal", WITHDRAW, participant=PERSON_THERE, object=TERMINAL, content={"program": "execute"})
@@ -394,7 +451,7 @@ class StoredWorldTests(StepsCase):
                 self.assertEqual([life.steps.step(one["step"])["step"] for one in steps], [one["step"] for one in steps])
 
 
-del WorkspaceCase, StepsCase
+del WorkspaceCase
 
 if __name__ == "__main__":
     unittest.main()

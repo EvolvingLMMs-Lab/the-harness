@@ -13,16 +13,21 @@ What the world does not have cannot be shown here. The record of a wake keeps so
 left out there, the calls of programs have records of their own, and commands and changes by the tools of an external agent are written down elsewhere, without what such
 a tool read or looked for: `not_recorded` counts these. While this life is open the calls of its wakes are known in full. A tool of an external agent has a
 time only if it was written down so, and is known only once it is over, unless a participant allowed it.
+
+Nothing here waits for what occurs in the world: one answer is of one moment (`Life.seeing_world`), and what is known of the wakes that go on was read just before that.
+What is kept from one answer to the next is only what does not change any more, so it does not matter which of two threads kept it.
 """
 
 from __future__ import annotations
 
+import base64
 import codecs
+import contextlib
 import re
 from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from harness.sdk import Problem
 from harness_agent.agent import context, nodes
@@ -35,6 +40,7 @@ from harness_agent.app.consent import ALLOWED, REQUEST, WAITING
 from harness_agent.app.conversations import MESSAGE, place_of
 from harness_agent.app.exchange import NOT_SENT, SENT
 from harness_agent.app.terminal import ENDED, EXECUTE, FAILED, NOTE, OF_A_WAKE, PATH as TERMINAL, STARTED
+from harness_agent.runtime.life_component import LifeComponent
 from harness_agent.runtime.own_tools import CHANGING_NOTHING
 from harness_agent.runtime.world_outside import INTERRUPTED as COMMAND_INTERRUPTED
 from harness_agent.world import EXTERNAL_EVENT, WorldError, tokens_of
@@ -47,7 +53,7 @@ if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 MEMORY = f"{nodes.AGENT}/memory"
-AT_ONCE = 100  # records that are looked at in one turn of the lock of the world
+AT_ONCE = 100  # records that are looked for at once
 WORKS = 100  # works at most in one answer
 KEPT = 500  # works that are over, and wakes, of which the steps are kept while the life is open
 BRIEF = 300  # characters of a text of an argument in a list of steps; all that is recorded is given for one step
@@ -56,18 +62,27 @@ NO_STEPS = {*nodes.STEPS, *context.PROGRAMS}  # programs of the Agent of which a
 MORE = re.compile(r"\.\.\. \[(\d+) more\]\Z")
 
 
-class LifeSteps:
+class GoingOn(NamedTuple):
+    """What a wake that goes on had made when it was looked at: what the world has of a call is there by then."""
+
+    made: list[Any]
+    changed_by: list[dict[str, Any]]
+    used: dict[str, Any]
+
+
+class LifeSteps(LifeComponent):
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
         self._made: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()  # by the path of a record: all calls of a wake that is over
         self._over: OrderedDict[int, tuple[Any, dict[str, Any]]] = OrderedDict()  # works that nothing is added to, and what of the world they are made of
         self._origins: dict[int, int] = {}  # by the number of a record, that of the first record of its work
         self._causes: dict[str, list[str]] = {}  # by the path of the record of a wake that goes on: what caused the first of its work (`caused_by`)
-        self._called: dict[int, tuple[int, list[Any]]] = {}  # by the number of a wake that goes on: up to which execution it was read what it called, and these
+        self._called: dict[int, tuple[int, tuple[Any, ...]]] = {}  # by the number of a wake that goes on: up to which execution it was read what it called, and these
         self._commands: dict[tuple[str, int], tuple[dict[str, Any], float | None]] = {}  # by the object and the number: commands that are over, and since when
 
-    def open(self) -> None:
-        """A world was opened: the numbers are of others now."""
+    def world_opened(self, folder: Path) -> None:
+        """The numbers are of others now."""
+        super().world_opened(folder)
         self._made.clear()
         self._over.clear()
         self._origins.clear()
@@ -91,7 +106,12 @@ class LifeSteps:
         time `since` or later, and with `record` those to which something was added from the record with this number on, however early they began. `before` in
         the result is what to give for those that precede, None if there are none. Of `work` only the steps that follow the one named `after` are given. With
         `whole` each step has all that is known of it and its `record`."""
-        places, found, open, wakes = self._places(chat, about), {}, set(), self._wakes()
+        wakes = self._wakes()
+        with self._life.seeing_world():
+            return self._works(self._places(chat, about), wakes, since, record, before, limit, work, after, whole)
+
+    def _works(self, places: _Places, wakes: Mapping[str, GoingOn], since: float, record: int, before: int | None, limit: int, work: int | None, after: str | None, whole: bool) -> dict[str, Any]:
+        found, open = {}, set()
 
         def add(one: dict[str, Any]) -> int:
             origin = self._origin(one)
@@ -99,8 +119,7 @@ class LifeSteps:
             return origin
 
         if before is None:  # what a wake that goes on changed is not in its record yet, by which it is looked for
-            with self._life._world_lock:
-                going_on = [one for path in wakes if (one := self._record(_number(path))) is not None]
+            going_on = [one for path in wakes if (one := self._record(_number(path))) is not None]
             open |= {origin for one in going_on if (origin := add(one)) != _number(one["record"])}
         while True:
             records, following = self._records(places.scope, before)
@@ -123,28 +142,38 @@ class LifeSteps:
         """The first records of works that were not among those that were looked at, which have come to this number."""
         for origin in [one for one in open if one > number]:
             open.discard(origin)
-            with self._life._world_lock:
-                if origin not in found[origin] and (record := self._record(origin)) is not None:
-                    found[origin][origin] = record
+            if origin not in found[origin] and (record := self._record(origin)) is not None:
+                found[origin][origin] = record
 
     def step(self, name: str) -> dict[str, Any]:
         """All that is known of one step."""
         number, _, _ = name.partition(".")
-        with self._life._world_lock:
+        wakes = self._wakes()
+        with self._life.seeing_world():
             record = self._record(int(number)) if number.isdecimal() else None
-        if record is not None:
-            for one in self._steps([record], self._wakes(), whole=True)[0]:
+            for one in [] if record is None else self._steps([record], wakes, whole=True)[0]:
                 if one["step"] == name:
                     return {field: value for field, value in one.items() if field != "result"}
         raise Problem(f"there is no step {name!r}", "refresh the page", code="no_step")
 
+    def file_changes(self, execution: int, part: int = 0) -> dict[str, Any]:
+        """What files held before and after they were changed by an execution, or by what a tool of the model did in one `part` of it (`harness_agent.world.FileChange`)."""
+        with self._life.seeing_world() as world:
+            if world is None or self._execution(execution) is None:
+                raise Problem(f"there is no execution {execution}", "refresh the page", code="no_execution")
+            found, more = world.file_changes(execution, part)
+            files = _Files(self._life.identity.world_directory, world)
+            rows = [files.named(one.path if part else files.real(one.path)) | (
+                {"excerpt": True} if part else {"change": "created" if one.before is None else "removed" if one.after is None else "changed"}) for one in found]
+        return {"files": [row | {"before": _side(one.before), "after": _side(one.after)} for row, one in zip(rows, found)]} | ({"more": True} if more else {})
+
     def caused_by(self, wake: Wake) -> list[str]:
-        """The paths of the objects that what caused a wake is about, and what caused the first of the work that it is of. A message is the first of one itself; so whether a
-        wake goes on for a conversation is known while the world is held by another."""
+        """The paths of the objects that what caused a wake is about, and what caused the first of the work that it is of. A message is the first of one itself, so nothing is
+        looked for then."""
         items = came(wake.tick.situation) if wake.tick.situation else []
         first = [] if all(one["what"].endswith(f"/{MESSAGE}") for one in items) else self._causes.get(wake.record)
         if first is None:
-            with self._life._world_lock:
+            with self._life.seeing_world():
                 record = self._record(_number(wake.record))
                 if record is not None and (origin := self._origin(record)) != _number(wake.record):
                     first = _objects(self._record(origin) or record)
@@ -154,15 +183,15 @@ class LifeSteps:
 
     def now(self, wake: Wake) -> dict[str, Any]:
         """Which `work` a wake is of, how many calls it `made` until now, and the `step` that it is at, if one is known."""
-        with self._life._world_lock:
+        made = list(wake.made)
+        with self._life.seeing_world():
             if (record := self._record(_number(wake.record))) is None:
                 return {}
-            with self._life.world.reading():
-                steps = _Reader(self, record, self._wake_of(record), list(wake.made), False).present()
+            steps = _Reader(self, record, self._wake_of(record), made, False).present()
             step = steps[-1] if steps else None
-            return {"work": self._origin(record), "made": len(wake.made)} | ({} if step is None else {"step": step})
+            return {"work": self._origin(record), "made": len(made)} | ({} if step is None else {"step": step})
 
-    def _given(self, found: Mapping[int, dict[int, dict[str, Any]]], before: int | None, wakes: Mapping[str, Wake], places: _Places, work: int | None, after: str | None, whole: bool) -> dict[str, Any]:
+    def _given(self, found: Mapping[int, dict[int, dict[str, Any]]], before: int | None, wakes: Mapping[str, GoingOn], places: _Places, work: int | None, after: str | None, whole: bool) -> dict[str, Any]:
         works = []
         for number in sorted(found):
             records = [found[number][one] for one in sorted(found[number])]
@@ -173,11 +202,12 @@ class LifeSteps:
                 works.append(one)
         return {"works": works, "before": before}
 
-    def _work(self, number: int, records: list[dict[str, Any]], wakes: Mapping[str, Wake], places: _Places, whole: bool) -> dict[str, Any] | None:
+    def _work(self, number: int, records: list[dict[str, Any]], wakes: Mapping[str, GoingOn], places: _Places, whole: bool) -> dict[str, Any] | None:
         """None if nothing was done and nothing is to be said of it."""
         settled = (places.name, [(one["record"], one["result"] is not None) for one in records])
         if not whole and (kept := self._over.get(number)) is not None and kept[0] == settled:
-            self._over.move_to_end(number)
+            with contextlib.suppress(KeyError):  # another thread has just dropped it
+                self._over.move_to_end(number)
             return kept[1]
         steps, last, missing, until = self._steps(records, wakes, whole)
         for one in steps:
@@ -192,16 +222,16 @@ class LifeSteps:
             {"used": used} if (used := self._used(records, wakes)) else {})
         if whole:
             return work | {"models": self._models(work["time"], work["ended"])}
-        if not goes_on and all(one["state"] != WAITING for one in steps):
+        if not goes_on and all(ended for _, ended in settled[1]) and all(one["state"] != WAITING for one in steps):
             self._over[number] = settled, work
             while len(self._over) > KEPT:
                 self._over.popitem(last=False)
         return work
 
     @staticmethod
-    def _used(records: list[dict[str, Any]], wakes: Mapping[str, Wake]) -> dict[str, Any]:
+    def _used(records: list[dict[str, Any]], wakes: Mapping[str, GoingOn]) -> dict[str, Any]:
         """The tokens that the wakes of a work used together, and the context of the last."""
-        return tokens_of(wakes[one["record"]].used() if one["record"] in wakes else (one["result"] or {}).get("used", {}) for one in records)
+        return tokens_of(wakes[one["record"]].used if one["record"] in wakes else (one["result"] or {}).get("used", {}) for one in records)
 
     def _models(self, begun: float, ended: float | None) -> list[str]:
         """The models that executed for this agent in a stretch of time, as its account has them."""
@@ -214,22 +244,21 @@ class LifeSteps:
 
     # Which record follows from which.
 
-    def _wakes(self) -> dict[str, Wake]:
+    def _wakes(self) -> dict[str, GoingOn]:
+        """Those that go on, by the paths of their records. To be asked before the world is looked at."""
         executions = self._life._executions
-        return {} if executions is None else {wake.record: wake for wake in executions.wakes}
+        return {} if executions is None else {wake.record: GoingOn(list(wake.made), list(wake.changed_by), wake.used()) for wake in executions.wakes}
 
     def _records(self, scope: list[str], before: int | None) -> tuple[list[dict[str, Any]], int | None]:
-        with self._life._world_lock:
-            world = self._life.world
-            if world is None:
-                return [], None
-            found = world.given_by(MEMORY, "find", {"objects": scope, "kind": "trigger", "limit": AT_ONCE} | ({} if before is None else {"before": before}))
-            return found["records"], found["before"]
+        if (world := self._life.world_seen) is None:
+            return [], None
+        found = world.given_by(MEMORY, "find", {"objects": scope, "kind": "trigger", "limit": AT_ONCE} | ({} if before is None else {"before": before}))
+        return found["records"], found["before"]
 
     def _record(self, number: int) -> dict[str, Any] | None:
         path = f"{MEMORY}/{number}"
         try:
-            record = self._life.world.given_by(path, "read", {"brief": True}) if self._life.world is not None else {}
+            record = {} if (world := self._life.world_seen) is None else world.given_by(path, "read", {"brief": True})
         except (WorldError, ValueError):
             return None
         return record | {"record": path} if "node" in record else None
@@ -239,16 +268,14 @@ class LifeSteps:
         number, seen = _number(record["record"]), []
         while True:
             if (known := self._origins.get(number)) is None:
-                with self._life._world_lock:
-                    known = self._origins[number] = self._followed(record) or number
+                known = self._origins[number] = self._followed(record) or number
             seen.append(number)
             if known == number:
                 break
             number = known
             if number not in self._origins:
-                with self._life._world_lock:
-                    if (earlier := self._record(number)) is None:
-                        break
+                if (earlier := self._record(number)) is None:
+                    break
                 record = earlier
         self._origins.update(dict.fromkeys(seen, number))
         return number
@@ -261,7 +288,7 @@ class LifeSteps:
         return found.pop() if len(found) == 1 else None
 
     def _begun_by(self, event: Mapping[str, Any], before: int) -> int | None:
-        world, path = self._life.world, event["object"]
+        world, path = self._life.world_seen, event["object"]
         if event.get("kind") in (SENT, NOT_SENT):
             said = next((one for one in world.executions(program="send", before=before, latest_first=True, failed=False) if one.result == path), None)
             return None if said is None else self._record_of(said)
@@ -282,7 +309,7 @@ class LifeSteps:
         return None if begun is None else self._record_of(begun)
 
     def _execution(self, number: int) -> Any:
-        return next(self._life.world.executions(number - 1, before=number + 1), None)
+        return next(self._life.world_seen.executions(number - 1, before=number + 1), None)
 
     def _record_of(self, execution: Any) -> int | None:
         """The number of the record of the wake that called something."""
@@ -294,44 +321,39 @@ class LifeSteps:
     def _places(self, chat: str, about: str | None) -> _Places:
         chats = self._life.world_chat
         path = chats.path(chat)
-        with self._life._world_lock:
-            parts = [(part, own, count) for part, own, count in chats._parts(path) if own]
-            linked = None if about is None else {part: set(chats._about(part, about)) for part, _, _ in parts}
+        parts = [(part, own, count) for part, own, count in chats._parts(path) if own]
+        linked = None if about is None else {part: set(chats._about(part, about)) for part, _, _ in parts}
         return _Places((path, about), parts, about, linked)
 
     # The steps of some records.
 
-    def _steps(self, records: list[dict[str, Any]], wakes: Mapping[str, Wake], whole: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any], int, float]:
+    def _steps(self, records: list[dict[str, Any]], wakes: Mapping[str, GoingOn], whole: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any], int, float]:
         """The steps of these, then what the last of them came to, how many steps are not recorded, and when the last thing was over."""
         steps, missing, last, until = [], 0, {}, records[0]["time"]
         for record in records:
             wake = wakes.get(record["record"])
             result = record["result"] or {}
-            made = list(wake.made) if wake is not None else self._made.get(record["record"]) or result.get("calls") or []
-            with self._life._world_lock:
-                if (world := self._life.world) is None:
-                    break
-                with world.reading():
-                    begun = self._wake_of(record) or self._execution(record["tick"])
-                    found = _Reader(self, record, begun, made, whole)
-                    steps += found.steps(list(wake.changed_by) if wake is not None else result.get("changed_by") or [], wake is not None)
-                    missing += found.missing
-                    until = max(until, record["time"], *((begun.ended or 0,) if begun is not None else ()), found.until)
+            made = wake.made if wake is not None else self._made.get(record["record"]) or result.get("calls") or []
+            begun = self._wake_of(record) or self._execution(record["tick"])
+            found = _Reader(self, record, begun, made, whole)
+            steps += found.steps(wake.changed_by if wake is not None else result.get("changed_by") or [], wake is not None)
+            missing += found.missing
+            until = max(until, record["time"], *((begun.ended or 0,) if begun is not None else ()), found.until)
             last = result | ({"ended": None} if wake is not None else {})
         return steps, last, missing, until
 
     def _wake_of(self, record: Mapping[str, Any]) -> Any:
         """The execution of the wake that a trigger began, None if it began none."""
-        world = self._life.world
+        world = self._life.world_seen
         begun = world.executions(record["tick"], object=world.resolve(nodes.AGENT), program=WAKE, limit=AT_ONCE)
         return next((one for one in begun if one.arguments["record"] == record["record"]), None)
 
     def called_by(self, begun: Any) -> list[Any]:
         """What a wake, or a tick by its nodes, had executed until now, in that order."""
-        after, found = self._called.get(begun.number, (begun.number, []))
+        after, found = self._called.get(begun.number, (begun.number, ()))
         of = {begun.number, *(one.number for one in found if one.program == nodes.IN_ORDER)}
         read, settled = list(found), True
-        for one in self._life.world.executions(after, caller=begun.object):
+        for one in self._life.world_seen.executions(after, caller=begun.object):
             if begun.ended is not None and one.time > begun.ended:
                 break
             of_this = isinstance(one.cause, Call) and one.cause.number in of
@@ -339,7 +361,7 @@ class LifeSteps:
             read += [one] if of_this else []
             settled = settled and not (of_this and one.ended is None)
             if settled and begun.ended is None:
-                found += [one] if of_this else []
+                found += (one,) if of_this else ()
                 self._called[begun.number] = one.number, found
         return read
 
@@ -347,7 +369,7 @@ class LifeSteps:
         """What became of a command that was executed after an execution, and when it was over: as the object that had it executed holds it, or if it does so no more as it was told."""
         if (known := self._commands.get((path, number))) is not None:
             return known
-        world = self._life.world
+        world = self._life.world_seen
         try:
             obj = world.resolve(path)
         except WorldError:
@@ -378,7 +400,7 @@ class _Places:
         own, count = self._parts[part]
         return place_of(own, int(number)) <= count and (self._linked is None or int(number) in self._linked[part])
 
-    def has(self, record: Mapping[str, Any], wake: Wake | None) -> bool:
+    def has(self, record: Mapping[str, Any], wake: GoingOn | None) -> bool:
         caused = _objects(record)
         changed = [(how, path) for one in (wake.changed_by if wake is not None else (record["result"] or {}).get("changed_by") or ()) for how in CHANGES for path in one.get(how, ())]
         if self._about is not None and any(f"{path}/".startswith(f"{self._about}/") for _, path in changed):
@@ -387,16 +409,15 @@ class _Places:
 
 
 class _Reader:
-    """The steps of one record, with the lock of the world. `made` are its calls as they are recorded."""
+    """The steps of one record, in `Life.seeing_world`. `made` are its calls as they are recorded."""
 
     def __init__(self, of: LifeSteps, record: Mapping[str, Any], begun: Any, made: list[Any], whole: bool) -> None:
-        self._of, self._world, self._record, self._begun, self._whole = of, of._life.world, record, begun, whole
+        self._of, self._world, self._record, self._begun, self._whole = of, of._life.world_seen, record, begun, whole
         self.missing, self.until, self._number = 0, 0.0, 0
         cut = MORE.match(made[-1]) if made and isinstance(made[-1], str) else None
         self._made, self._left = (made[:-1], int(cut[1])) if cut else (made, 0)
         self._work = of._life.identity.world_directory
-        self._files: dict[str, dict[str, str]] = {}  # by the path that was given
-        self._folders: list[Path] | None = None
+        self._files = _Files(self._work, self._world)
         self._own_changes: dict[str, str] = {}  # by the path of a file, what tools of the model did to it
 
     def steps(self, changed_by: list[dict[str, Any]], live: bool) -> list[dict[str, Any]]:
@@ -485,9 +506,11 @@ class _Reader:
         request = self._request_of(entry, asked)
         code, refused = note.get("exit_code"), None if request is None or request["state"] in (ALLOWED, WAITING) else request["state"]
         given = entry.get("input")
+        part = entry.get("file_changes")
         return self._as_recorded(entry, notes) | self._step({"own_tool": kind, "title": str(entry.get("title") or "")} | ({} if given is None else {"input": given}) | {"paths": paths},
                           state=refused or (FAILED if failed is not None or code else DONE), time=notes[0].time if notes else None, exit_code=code,
                           reason=_end_of(failed or output) if code else None if failed is None else str(failed), asked=None if request is None else f"{request['object']}#{request['number']}",
+                          file_changes=None if part is None or self._begun is None else {"execution": self._begun.number, "part": part},
                           **self._outcome(output))
 
     def _as_recorded(self, entry: Mapping[str, Any], executions: list[Any]) -> dict[str, Any]:
@@ -517,7 +540,8 @@ class _Reader:
             return self._step(about, **self._command(path, result, *begun))
         if program == REQUEST and type(result) is int:
             return self._step(about, asked=f"{path}#{result}", **self._requested(path, result, times.get("time")))
-        return self._step(about, state=DONE, result=result if isinstance(result, str) and len(result) < BRIEF else None, **times,
+        kept = {"execution": execution.number} if changed and self._world.changed_files(execution.number) else None
+        return self._step(about, state=DONE, result=result if isinstance(result, str) and len(result) < BRIEF else None, **times, file_changes=kept,
                           **self._outcome(entry.get("content") if result is None else result))
 
     def _command(self, path: str, number: int, after: int, time: float) -> dict[str, Any]:
@@ -550,20 +574,46 @@ class _Reader:
         return ({"lines": len(text.splitlines())} if whole else {}) | ({"output": text} if self._whole else {})
 
     def _real(self, path: str) -> str:
+        return self._files.real(path)
+
+    def _file(self, path: str) -> dict[str, str]:
+        return self._files.named(path)
+
+
+class _Files:
+    """Files as a step has them. Used in `Life.seeing_world`."""
+
+    def __init__(self, work: Path, world: Any) -> None:
+        self._work, self._world = work, world
+        self._known: dict[str, dict[str, str]] = {}  # by the path that was given
+        self._folders: list[Path] | None = None
+
+    def real(self, path: str) -> str:
         """Where the file is that is this object of the work directory."""
         return str(self._work / path.lstrip("/"))
 
-    def _file(self, path: str) -> dict[str, str]:
-        """A file of a step: its `path` on this computer, and its `name` from the folder it is worked in."""
-        if (known := self._files.get(path)) is not None:
+    def named(self, path: str) -> dict[str, str]:
+        """The `path` of a file on this computer, and its `name` from the folder it is worked in."""
+        if (known := self._known.get(path)) is not None:
             return known
         if self._folders is None:
             places = (self._world.content(obj)["place"] for _, obj in self._world.components(self._world.resolve(TERMINAL)))
             self._folders = [self._work, *(Path(place["folder"]) for place in places if "folder" in place)]
         file = self._work / path
         folder = next((folder for folder in sorted(self._folders, key=lambda one: -len(one.parts)) if file.is_relative_to(folder)), None)
-        self._files[path] = found = {"path": str(file), "name": file.as_posix() if folder is None or file == folder else file.relative_to(folder).as_posix()}
+        self._known[path] = found = {"path": str(file), "name": file.as_posix() if folder is None or file == folder else file.relative_to(folder).as_posix()}
         return found
+
+
+def _side(held: Any) -> dict[str, Any] | None:
+    """What a file held, as it is given to a frontend: as `text`, or if it is none as `data` in base64."""
+    if held is None or held.data is None:
+        return None if held is None else {"size": held.size}
+    try:
+        text = held.data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = "\0"
+    return {"size": held.size} | ({"data": base64.b64encode(held.data).decode("ascii")} if "\0" in text else {"text": text})
 
 
 def _number(record: str) -> int:

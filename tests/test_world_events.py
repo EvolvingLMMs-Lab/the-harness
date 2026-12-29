@@ -69,6 +69,7 @@ class StartupTests(EventCase):
         started = [("/a", "count", Startup()), ("/plain/inner", "count", Startup())]
         self.assertEqual(self.causes(), started)
         self.assertEqual([self.w.content(obj).get("n") for obj in (a, inner, plain)], [1, 1, None])
+        self.reopen()  # with this the log of SQLite is over
         still = self.disk()
         self.w.begin()
         self.reopen()
@@ -94,6 +95,7 @@ class StartupTests(EventCase):
         self.assertEqual([(one.path, one.cause, [change.path for change in one.changed], one.failure) for one in self.records()], [
             ("/a", Startup(), ["/a"], None), ("/bad", Startup(), [], "'go' of '/bad': ZeroDivisionError: division by zero"),
             ("/missing", Startup(), [], "'/missing' has no program 'none'"), ("/last", Startup(), ["/last"], None)])
+        self.reopen()  # with this the log of SQLite is over
         still = self.disk()
         self.reopen()
         self.w.begin()
@@ -597,6 +599,7 @@ class NothingElseTests(EventCase):
 
     def test_without_an_event_nothing_changes(self):
         [a] = self.begun(a=noting((EXTERNAL_EVENT, "note"), (CLOCK_EVENT, "note", 0)))
+        self.reopen()  # with this the log of SQLite is over
         still, count = self.disk(), len(self.records())
         for _ in range(3):
             self.w.earliest_awaited_time(), self.w.content(a), self.w.begin()
@@ -615,7 +618,7 @@ class NothingElseTests(EventCase):
                 elif isinstance(node, ast.Attribute):
                     self.assertNotIn(node.attr, ("sleep", "Timer", "Thread", "getmtime", "st_mtime", "st_mtime_ns"), file.name)
                     if isinstance(node.value, ast.Name) and node.value.id == "threading":
-                        self.assertEqual(node.attr, "RLock", file.name)  # held while the storage is read or changed
+                        self.assertIn(node.attr, ("RLock", "Condition"), file.name)  # held while the storage is read or changed; who closes waits for whoever reads
 
     def test_nothing_outside_the_module_executes_a_program_itself(self):
         inside = ("packages/agent/harness_agent/world/", "tests/")

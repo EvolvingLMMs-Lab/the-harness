@@ -18,8 +18,8 @@ from harness_agent import host
 from harness_agent.app import exchanged
 from harness_agent.app.chat import RECEIVED, SENDING
 from harness_agent.places.commons import CommonsAccessError
-from harness_agent.runtime import life_group_chat
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime import life_component
+from harness_agent.runtime.who import USER
 from harness_agent.world import Call, NoSuchObject, WorldError
 
 GROUPS = "/App/group_chat"
@@ -80,7 +80,7 @@ class InTests(GroupCase):
         for life in (self.ada, self.bo):
             self.assertTrue(until(lambda: self.messages(life)))
             message, = self.messages(life)
-            self.assertEqual((message["sender"], message["state"]), (on_host(USER), RECEIVED))
+            self.assertEqual((message["by"], message["state"]), (on_host(USER), RECEIVED))
             self.assertEqual({name: message["content"][name] for name in ("id", "seq", "time")} | {"text": words(message["content"])},
                              {name: posted[name] for name in ("text", "id", "seq", "time")})
 
@@ -103,7 +103,7 @@ class InTests(GroupCase):
         by_person = programs(lambda text: self.ask("send", text=text), 2)
         self.assertGreater(len(by_person), 1)
         self.assertEqual(by_person, programs(lambda text: self.say(self.bo, text), 3))
-        self.assertEqual([message["sender"] for message in self.messages(self.ada)][1:], [on_host(USER), on_host("bo")])
+        self.assertEqual([message["by"] for message in self.messages(self.ada)][1:], [on_host(USER), on_host("bo")])
 
     def test_an_event_that_the_connection_repeats(self):
         entries, tell = [], self.ada.tell
@@ -235,10 +235,10 @@ class MissedTests(GroupCase):
         self.assertTrue(until(lambda: len(self.texts(bo)) == 4))
         self.settled(bo)
         self.assertEqual(self.texts(bo), ["one", "two", "three", "@bo four"])
-        self.assertEqual([message["sender"] for message in self.messages(bo)], [on_host(USER), {"object": "/Agent"}, on_host(USER), on_host("ada")])
+        self.assertEqual([message["by"] for message in self.messages(bo)], [on_host(USER), {"object": "/Agent"}, on_host(USER), on_host("ada")])
         self.assertEqual(self.told(bo), [f"{G}/1"])  # of the others in one event
         last = bo._last_execution()
-        bo.group_chat.catch_up()
+        bo.group_chat.missed.now()
         self.assertEqual(bo._last_execution(), last)  # there is nothing more to take
 
         self.ask("send", text="@bo five")
@@ -251,7 +251,7 @@ class MissedTests(GroupCase):
         self.ada.places["commons"].tell = lambda place, entry: held.append((place, entry))
         self.ask("send", text="@ada hello")
         self.assertTrue(until(lambda: held))
-        self.ada.group_chat.catch_up()
+        self.ada.group_chat.missed.now()
         self.assertEqual((self.texts(self.ada), self.told(self.ada)), (["@ada hello"], []))
         for place, entry in held * 2:
             tell(place, entry)
@@ -268,17 +268,17 @@ class MissedTests(GroupCase):
         (self.bo.identity.world_storage / "world.db").write_bytes(b"not a database" * 999)
         bo = self.start("bo")
         self.assertEqual(self.texts(bo), ["one", "two"])
-        self.assertEqual([(message["sender"], message["state"]) for message in self.messages(bo)], [(on_host(USER), RECEIVED), (on_host("bo"), RECEIVED)])
+        self.assertEqual([(message["by"], message["state"]) for message in self.messages(bo)], [(on_host(USER), RECEIVED), (on_host("bo"), RECEIVED)])
 
     def test_no_more_than_the_last_ones(self):
         self.service.close_life("bo")
-        for number in range(life_group_chat.CAUGHT_UP + 5):
+        for number in range(life_component.AT_MOST + 5):
             self.space.post_message("tea", str(number), sender_id="owner", sender_name="Owner", from_owner=True)
         started = time.monotonic()
         bo = self.start("bo")
         self.assertTrue(until(lambda: self.texts(bo)))
         self.assertLess(time.monotonic() - started, 30)
-        self.assertEqual(self.texts(bo), [str(number) for number in range(5, life_group_chat.CAUGHT_UP + 5)])
+        self.assertEqual(self.texts(bo), [str(number) for number in range(5, life_component.AT_MOST + 5)])
 
 
 class OtherTests(GroupCase):

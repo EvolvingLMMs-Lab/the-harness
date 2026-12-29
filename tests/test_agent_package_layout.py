@@ -44,7 +44,7 @@ LIFE_MIXIN_MODULES: dict[str, str] = {
 }
 EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
     "runtime": frozenset(
-        {"life", "recover", "earlier_files", "world_ask", "own_tools", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "world_tasks", "world_chat", "life_chat", "life_steps", "life_consent", "life_group_chat", "group_platforms", "contents", "life_connected"}
+        {"life", "recover", "earlier_files", "world_ask", "own_tools", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "world_tasks", "world_chat", "life_chat", "life_consent", "life_group_chat", "contents", "life_connected", "connected_kinds", "life_component", "unopened_world", "who", "life_steps"}
         | set(LIFE_MIXIN_MODULES)
     ),
     "memory": frozenset({"activity", "earlier_world", "state"}),
@@ -53,7 +53,7 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
         "moments", "servers",
     }),
     "safety": frozenset({"keys"}),
-    "world": frozenset({"blocks", "objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals", "kept", "layout", "upgrade"}),
+    "world": frozenset({"blocks", "objects", "backends", "parameters", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals", "kept", "layout", "upgrade"}),
     "app": frozenset({"attachments", "consent", "storage", "component", "exchange", "participants", "initial_state", "chat", "browser", "terminal", "group_chat", "moments", "calendar", "showcase", "connected", "admission", "installing", "conversations", "given", "upgrade"}),
     "agent": frozenset({"initial", "situation", "thresholds", "nodes", "behavior_tree", "blackboard", "memory", "context", "adjacent", "callers", "tick", "wake", "executions", "fitting", "growth", "records", "accessories", "permission", "upgrade"}),
     "identity": frozenset({"presets", "cards", "take", "look", "creation", "pinyin"}),
@@ -61,9 +61,9 @@ EXPECTED_SUBPACKAGES: dict[str, frozenset[str]] = {
 
 SUBPKG_ONLY_MODULES: frozenset[str] = frozenset({
     "moments", "blocks", "contents", "look", "creation", "pinyin",
-    "objects", "backends", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals", "kept", "layout", "upgrade",
+    "objects", "backends", "parameters", "programs", "events", "sandbox", "model", "signals", "distances", "arrivals", "kept", "layout", "upgrade",
     "storage", "component", "exchange", "participants", "initial_state", "chat", "browser", "terminal", "group_chat",
-    "earlier_world", "earlier_files", "world_ask", "own_tools", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "world_tasks", "world_chat", "life_chat", "life_steps", "life_group_chat", "group_platforms", "activity",
+    "earlier_world", "earlier_files", "world_ask", "own_tools", "world_exchange", "world_outside", "life_calendar", "life_feeds", "world_moments", "life_showcase", "life_tasks", "life_terminal", "world_showcase", "world_tasks", "world_chat", "life_chat", "life_group_chat", "connected_kinds", "life_component", "unopened_world", "who", "activity", "life_steps",
 }) | set(LIFE_MIXIN_MODULES)
 
 MOVED_TO_SUBPKG: dict[str, str] = {

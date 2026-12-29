@@ -22,14 +22,16 @@ import struct
 import sys
 import threading
 import uuid
+import zlib
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from harness_agent.memory.state import STORAGE, is_storage
 from harness_agent.world import blocks, layout
 from harness_agent.world.kept import KeptFields, Step, joined, steps
+from harness_agent.world.parameters import A_PATH, A_TEXT, ANY_TEXT, SOME_FIELDS, SOME_BYTES, YES_OR_NO, named, takes
 
 _LOG = logging.getLogger(__name__)
 NOT_GIVEN: Any = object()  # where `None` has a meaning of its own
@@ -77,33 +79,6 @@ READ_AS_TEXT = "read_as_text"  # the name of the program `read_as_text` of every
 CHANGE_PERMISSIONS = "change_permissions"  # the name of the program `_change_permissions` of every file and directory
 
 
-# What a program takes: for each of its arguments by name, `{"required": true or false, "about": text}`. A native program
-# has it in its attribute `parameters`, which `takes` sets; for one that is source it is in the content of the object, next to
-# the program. It is for whoever wants to call the program: nothing checks a call against it, and a program can be without.
-
-
-def takes(required: Mapping[str, str] | None = None, optional: Mapping[str, str] | None = None) -> Callable[[Native], Native]:
-    """Say of a native program which arguments it takes, each by its name with a word on what it is."""
-    def say(program: Native) -> Native:
-        program.parameters = {name: {"required": needed, "about": about}
-                              for given, needed in ((required, True), (optional, False)) for name, about in (given or {}).items()}
-        return program
-
-    return say
-
-
-def said_to_take(said: Any) -> dict[str, dict[str, Any]] | None:
-    """What is said that a program takes, as a copy; None if nothing is, or nothing that can be read."""
-    if not isinstance(said, dict):
-        return None
-    found = {}
-    for name, one in said.items():
-        if not isinstance(one, dict) or not isinstance(one.get("required"), bool) or not isinstance(one.get("about"), str):
-            return None
-        found[name] = {"required": one["required"], "about": one["about"]}
-    return found
-
-
 # The permissions of an object say who may call its programs: `{program: {id of an object: true or false}}`. `ANY` in place of a program
 # is for every program that is not named, and in place of an id for every object that is not named; `ITSELF` in place of an id is the object
 # itself. What is not allowed there is refused, so
@@ -136,6 +111,13 @@ def native_name(program: Any) -> str | None:
 def natives(kind: str, names: Iterable[str]) -> dict[str, Any]:
     """How a content holds programs that come with the storage, by their names, for a `kind` of object."""
     return {name: {"native": f"{kind}.{name}"} for name in names}
+
+
+class Held(NamedTuple):
+    """What a file holds, or held: how many bytes, and which; None in their place if they are too many to be kept."""
+
+    size: int
+    data: bytes | None
 
 
 class Backend(Protocol):
@@ -194,6 +176,9 @@ class Backend(Protocol):
     def forget(self, keys: Collection[str]) -> None:
         """The world knows from now on that these objects are gone. Nothing of them is kept any more, and what is found at the place of one is
         another object, with another key. Only asked of a storage that is `shared`, in a change."""
+
+    def held(self, key: str, most: int) -> Held | None:
+        """Only of a storage that is `shared`: what the file holds that an object is, with the bytes if they are at most so many. None if it is no file."""
 
     def file_size(self, key: str) -> int | None:
         """How many bytes the file has that an object is; None if it is none. Only asked of a storage that is `shared`."""
@@ -254,6 +239,10 @@ class Backend(Protocol):
     def reading(self) -> AbstractContextManager[None]:
         """Every read inside sees one state of this storage, as far as only the world changes it."""
 
+    def reader(self) -> Backend:
+        """The same storage for one who only reads it and does not wait for a change that is under way: what the world does here is seen there once it is committed.
+        What is `shared` is as it is now. It is given its own `keep_in`."""
+
     def begin(self, folder: Path, number: int) -> None:
         """A change of the world begins, the `number`th. What it takes to undo it after a crash may be kept
         in `folder`. A number found there from before belongs to a change that was cut short: a lower one
@@ -292,8 +281,9 @@ class WorldStore:
     field `startup` names the program to execute when the world begins with the object; `waits` holds the events
     the object waits for (`events`).
 
-    A change is one SQLite transaction. Reading writes nothing to the disk, and neither does a transaction
-    that is rolled back: hence a rollback journal, not a write-ahead log.
+    A change is one SQLite transaction. The file has a write-ahead log beside it while it is open: a `reader` has what was committed when it began to read,
+    whatever is being changed meanwhile, and neither waits for the other. A commit is on the disk when it returns, as the storages of a world are
+    committed one after another and each relies on the one before.
 
     Bytes in a content are written as `{PLACE: {"bytes": base64}}`.
 
@@ -311,20 +301,26 @@ class WorldStore:
     top = "0"
     shared = False
     LAYOUT = layout.WORLD
-    FORMAT = 14
+    FORMAT = 15
     UPGRADED = range(7, FORMAT)  # the formats that `upgrade` makes the present one of
     PAGE = 256
     APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
     PLACE = "$apart"  # the field that is in place of a text, with its digest, or of bytes, with these as text
     FEW = 32  # the signals that are read at once
 
-    def __init__(self, file: Path | str) -> None:
-        self._lock = threading.RLock()
-        self._db = sqlite3.connect(str(file), timeout=10.0, check_same_thread=False, isolation_level=None)
+    def __init__(self, file: Path | str, *, only_reads: bool = False) -> None:
+        """With `only_reads` this is the `reader` of one that is open."""
+        self._file, self._lock = str(file), threading.RLock()
+        self._db = sqlite3.connect(self._file, timeout=10.0, check_same_thread=False, isolation_level=None)
         self._texts: dict[tuple[int, str], str] = {}  # those that are kept apart and were read or written since the file was opened
+        self._found: dict[tuple[Any, ...], Any] | None = None  # in `reading`, what each query gave so far
+        if only_reads:
+            self._db.execute("PRAGMA query_only=ON")
+            return
         try:
             self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.execute("PRAGMA journal_mode=DELETE")
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=FULL")
             with self.transaction():
                 found = self._db.execute("PRAGMA user_version").fetchone()[0]
                 if found == 0:
@@ -528,16 +524,26 @@ class WorldStore:
 
     @contextmanager
     def reading(self) -> Iterator[None]:
-        """Every read inside sees one state of the world, which no change comes between."""
+        """Every read inside sees one state of the world, which no change comes between. So the same is asked of SQLite once: with each query a thread lets the others of the
+        process go on, and waits for its turn when they are busy."""
         with self._lock:
             if self._db.in_transaction:
                 yield
                 return
             self._db.execute("BEGIN")
+            self._found = {}
             try:
                 yield
             finally:
+                self._found = None
                 self._db.execute("ROLLBACK")
+
+    def reader(self) -> WorldStore:
+        return WorldStore(self._file, only_reads=True)
+
+    def forget_texts(self) -> None:
+        """What was read is read again."""
+        self._texts.clear()
 
     def changes(self) -> int:
         """How many changes were committed."""
@@ -662,6 +668,26 @@ class WorldStore:
                                     (number,)).fetchall()
         return [(how, json.loads(id), json.loads(path)) for how, id, path in rows]
 
+    def keep_file_changes(self, number: int, part: int, changes: Iterable[tuple[str, Held | None, Held | None]]) -> None:
+        """What files held before and after an execution changed them, by their paths."""
+        def kept(held: Held | None) -> tuple[int | None, bytes | None]:
+            return (None, None) if held is None else (held.size, None if held.data is None else zlib.compress(held.data))
+
+        self._db.executemany("INSERT INTO file_changes (execution, part, path, before_size, before, after_size, after) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             [(number, part, json.dumps(path), *kept(before), *kept(after)) for path, before, after in changes])
+
+    def file_changes(self, number: int, part: int) -> list[tuple[str, Held | None, Held | None]]:
+        def held(size: int | None, data: bytes | None) -> Held | None:
+            return None if size is None else Held(size, None if data is None else zlib.decompress(data))
+
+        with self._lock:
+            rows = self._db.execute("SELECT path, before_size, before, after_size, after FROM file_changes WHERE execution = ? AND part = ? ORDER BY number", (number, part)).fetchall()
+        return [(json.loads(path), held(*rest[:2]), held(*rest[2:])) for path, *rest in rows]
+
+    def last_part_of(self, number: int) -> int:
+        """The last `part` of an execution that has changes of files, -1 if none has."""
+        return self._row("SELECT COALESCE(MAX(part), -1) FROM file_changes WHERE execution = ?", number)[0]
+
     def keep_unfinished(self, number: int, value: str) -> None:
         """This execution goes on."""
         self._db.execute("INSERT INTO unfinished (number, value) VALUES (?, ?)", (number, value))
@@ -702,8 +728,15 @@ class WorldStore:
             self._db.execute("COMMIT")
 
     def _row(self, query: str, *values: Any) -> tuple | None:
+        return self._asked(sqlite3.Cursor.fetchone, query, values)
+
+    def _asked(self, fetch: Callable[[sqlite3.Cursor], Any], query: str, values: tuple[Any, ...]) -> Any:
         with self._lock:
-            return self._db.execute(query, values).fetchone()
+            if self._found is None:
+                return fetch(self._db.execute(query, values))
+            if (query, values) not in self._found:
+                self._found[query, values] = fetch(self._db.execute(query, values))
+            return self._found[query, values]
 
     def entry(self, key: str) -> tuple[str, str] | None:
         row = self._row("SELECT container, name FROM objects WHERE id = ?", int(key))
@@ -835,8 +868,7 @@ class WorldStore:
             yield str(id)
 
     def links_in(self, key: str) -> list[tuple[str, str]]:
-        with self._lock:
-            found = self._db.execute("SELECT name, id FROM objects WHERE container = ? AND link = 1 ORDER BY id", (int(key),)).fetchall()
+        found = self._asked(sqlite3.Cursor.fetchall, "SELECT name, id FROM objects WHERE container = ? AND link = 1 ORDER BY id", (int(key),))
         return [(name, str(id)) for name, id in found]
 
     def linked(self, key: str) -> list[tuple[str, Any]]:
@@ -976,7 +1008,7 @@ def _born_on_linux(file: str) -> float | None:
     return seconds + nanoseconds / 1e9
 
 
-@takes(optional={"text": "true to get text, which fails if the file is not UTF-8; without it, bytes"})
+@takes(optional={"text": ("true to get text, which fails if the file is not UTF-8; without it, bytes", YES_OR_NO)})
 def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
     as_text = arguments.get("text", False)
     if not isinstance(as_text, bool):
@@ -992,8 +1024,8 @@ def _read_file(me: Any, arguments: dict[str, Any]) -> bytes | str:
         raise ValueError(f"the file is not text in UTF-8, from byte {err.start} on; it can be read as bytes, without `text`") from None
 
 
-@takes(optional={"text": "what the file is to hold, as text, which is written in UTF-8; this or `data`",
-                 "data": "what the file is to hold, as bytes; this or `text`"})
+@takes(optional={"text": ("what the file is to hold, as text, which is written in UTF-8; this or `data`", ANY_TEXT),
+                 "data": ("what the file is to hold, as bytes; this or `text`", SOME_BYTES)})
 def _write_file(me: Any, arguments: dict[str, Any]) -> None:
     given = _file_content(arguments)
     if not given:
@@ -1001,14 +1033,14 @@ def _write_file(me: Any, arguments: dict[str, Any]) -> None:
     me.change(me.content() | given)
 
 
-@takes({"name": "the name of the new file or directory"},
-       {"text": "what the new file is to hold, as text, which is written in UTF-8",
-        "data": "the same as bytes",
-        "object": "the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
-                  "or `object` it is a directory",
-        "content": "the other fields of its content by their names, such as `permissions`, `programs` or `link`; without `permissions` every object may call every program "
-                   "of it, and without `programs` it has those of every file or directory. Only the object that calls this may call `change_permissions` of it, "
-                   "unless `permissions` names that program"})
+@takes({"name": ("the name of the new file or directory", A_TEXT)},
+       {"text": ("what the new file is to hold, as text, which is written in UTF-8", ANY_TEXT),
+        "data": ("the same as bytes", SOME_BYTES),
+        "object": ("the path of an object: the new file is to hold what the program `read` of that gives, such as an attachment of a message. Without `text`, `data` "
+                   "or `object` it is a directory", A_PATH),
+        "content": ("the other fields of its content by their names, such as `permissions`, `programs` or `link`; without `permissions` every object may call every program "
+                    "of it, and without `programs` it has those of every file or directory. Only the object that calls this may call `change_permissions` of it, "
+                    "unless `permissions` names that program", SOME_FIELDS)})
 def _create_in_directory(me: Any, arguments: dict[str, Any]) -> None:
     if unknown := arguments.keys() - _create_in_directory.parameters.keys():
         raise ValueError(f"a new file or directory is given no {', '.join(sorted(unknown))}")
@@ -1058,7 +1090,7 @@ def _remove_file(me: Any, _arguments: dict[str, Any]) -> None:
     me.remove()
 
 
-@takes(optional={"name": "what to remove in the directory; without it, the directory itself"})
+@takes(optional={"name": ("what to remove in the directory; without it, the directory itself", A_TEXT)})
 def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
     if "name" in arguments:
         me.remove(arguments["name"])
@@ -1066,8 +1098,8 @@ def _remove_directory(me: Any, arguments: dict[str, Any]) -> None:
         me.remove()
 
 
-@takes({"permissions": 'what is to be different: `{program: {id of an object, "." for this object itself, or "*" for all others: true or false}}`, with "*" in place of a '
-                       "program for all that are not named. What is not given here stays as it is"})
+@takes({"permissions": ('what is to be different: `{program: {id of an object, "." for this object itself, or "*" for all others: true or false}}`, with "*" in place of a '
+                       "program for all that are not named. What is not given here stays as it is", named(named(YES_OR_NO)))})
 def _change_permissions(me: Any, arguments: dict[str, Any]) -> None:
     """Change who may call the programs of this object. Nothing else of it changes."""
     if unknown := arguments.keys() - _change_permissions.parameters.keys():
@@ -1320,6 +1352,15 @@ class WorkDirectory:
         if found is None or not stat.S_ISREG(found[1].st_mode) or kept is not None and kept.bare and found[1].st_size == 0:
             return None
         return found[1].st_size
+
+    def held(self, key: str, most: int) -> Held | None:
+        found = self._state(key)
+        if found is None or not stat.S_ISREG(found[1].st_mode):
+            return None
+        if found[1].st_size > most:
+            return Held(found[1].st_size, None)
+        data = Path(self._file(found[0])).read_bytes()
+        return Held(len(data), data)
 
     def programs(self, key: str) -> Mapping[str, Any]:
         found = self._fields(key).get("programs")
@@ -1575,6 +1616,9 @@ class WorkDirectory:
 
     def reading(self) -> AbstractContextManager[None]:
         return nullcontext()
+
+    def reader(self) -> WorkDirectory:
+        return type(self)(self._plain)
 
     def savepoint(self) -> int:
         return len(self._changing().notes())

@@ -23,7 +23,8 @@ from harness_agent.app.terminal import (COMMAND, CONNECT, DISCONNECT, ENDED, EXE
                                         READ, SECONDS, SECONDS_AT_MOST, TERMINAL, workspace_name)
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError, open_world
-from test_agent_app import OWNER, AppCase
+from harness_agent.world import parameters
+from test_agent_app import ALONE, OWNER, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -32,6 +33,8 @@ T = "/App/terminal"
 
 
 class TerminalCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {  # what the Agent will be able to do, by an object of the test
@@ -164,14 +167,14 @@ class CommandTests(TerminalCase):
         self.begin()
         for db in (self.w._own._db, self.store._db):
             db.execute("PRAGMA synchronous=OFF")
-        file, sizes = self.base / "world" / "app.db", []
+        sizes = []
         with mock.patch("os.fsync"):
             self.ask("execute", command="never over")
             for number in range(2, 201):
                 self.ask("execute", command=f"echo {number}")
                 self.became(ENDED, number, exit_code=0, output=str(number % 10) * 2000)
                 if number % 50 == 0:
-                    sizes.append(file.stat().st_size)
+                    sizes.append(self.store._db.execute("PRAGMA page_count").fetchone())
         kept = [one["number"] for one in self.content(T)["commands"]]
         self.assertEqual(kept, [1, *range(202 - KEPT, 201)])  # what is not over is kept
         self.assertEqual(len(set(sizes[1:])), 1, sizes)
@@ -229,9 +232,9 @@ class CommandTests(TerminalCase):
         found = {name for node in ast.walk(tree) for name in (
             [alias.name for alias in node.names] if isinstance(node, ast.Import) else
             [node.module] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.consent", "harness_agent.app.exchange"})
+        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.consent", "harness_agent.app.exchange", "harness_agent.world.parameters"})
         self.assertEqual({function.__module__ for function in TERMINAL.natives.values()}, {module.__name__, consent.__name__})
-        for one in (component, consent, exchange):
+        for one in (component, consent, exchange, parameters):
             self.assertFalse({"subprocess", "os", "socket"} & set(vars(one)))
 
 
@@ -256,9 +259,9 @@ class WorkspaceTests(TerminalCase):
         self.assertEqual(self.told(self.connect), [{"kind": CONNECT, "object": P, "participant": ADA, "component": "terminal"}])
         self.connect(FAR, BOB, system="Linux", shell="/bin/sh", title="100% @ far", instructions="Be brief.")
         self.assertEqual(self.names(T), [P.rpartition("/")[2], F.rpartition("/")[2]])
-        known = {"place": PAPERS, "title": "Papers", "creator": ADA, "time": 100, "state": "connected", "since": 100, "system": "Windows",
+        known = {"place": PAPERS, "title": "Papers", "by": ADA, "time": 100, "state": "connected", "since": 100, "system": "Windows",
                  "shell": "powershell"}
-        far = known | {"place": FAR, "title": "100% @ far", "creator": BOB, "system": "Linux", "shell": "/bin/sh"}
+        far = known | {"place": FAR, "title": "100% @ far", "by": BOB, "system": "Linux", "shell": "/bin/sh"}
         self.assertEqual(self.ask("read")["workspaces"], [{"workspace": P} | known, {"workspace": F} | far])
         self.assertEqual(self.ask("read", P), known | {"commands": [], "before": None})
         self.assertEqual(self.ask("read", F), far | {"instructions": "Be brief.", "instructions_time": 100, "commands": [], "before": None})
@@ -282,7 +285,7 @@ class WorkspaceTests(TerminalCase):
         self.assertEqual(self.told(lambda: self.connect(participant=BOB, title="Mine", instructions="New.")),
                          [{"kind": CONNECT, "object": P, "participant": BOB, "component": "terminal"}])
         again = self.ask("read", P)
-        self.assertEqual([again[name] for name in ("state", "title", "creator", "instructions")], ["connected", "Mine", ADA, "New."])
+        self.assertEqual([again[name] for name in ("state", "title", "by", "instructions")], ["connected", "Mine", ADA, "New."])
         self.assertEqual((self.ask("read", P, number=1)["output"], self.names(T)), ("late", [P.rpartition("/")[2]]))
         self.assertEqual(self.ask("execute", P, command="ls"), 2)
 

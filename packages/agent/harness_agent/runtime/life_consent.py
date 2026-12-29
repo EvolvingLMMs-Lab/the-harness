@@ -9,16 +9,17 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
+from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS
 from harness_agent.app.connected import RULES
 from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, WAITING, who_may
 from harness_agent.app.installing import OPEN as OF_THE_APP
 from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
-from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.world import NoSuchObject, WorldError, WorldObject
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import PERSON
+from harness_agent.world import NoSuchObject, Occurred, World, WorldError, WorldObject
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
@@ -29,78 +30,76 @@ FAILURES = 20  # what did not enter after the world was stopped: as many are sho
 BECAME = ("number", "state", "exit_code", "reason")  # of the command that was executed for one
 
 
-class LifeConsent:
-    def __init__(self, life: Life) -> None:
-        self._life = life
-        self._failures: list[dict[str, Any]] = []  # of this process
-        self._known: tuple[str, list[dict[str, Any]]] | None = None  # until the world changes: a stamp of what is shown, and the requests of it
+class LifeConsent(LifeComponent):
+    KEEPS = "decisions of participants"
 
-    def world_changed(self) -> None:
-        self._known = None
+    def __init__(self, life: Life) -> None:
+        super().__init__(life)
+        self._failures: list[dict[str, Any]] = []  # of this process
 
     def shown(self) -> dict[str, Any]:
         """The `requests` that wait, the earliest first, each that a model asked itself with its `options`; those that were `answered`, in the order they were, each with the `command` that was
         executed for it, if that is still known; the `objects` on whose programs participants decide, each that executes commands with `where`; and
         what is `held` of what was decided while the world is stopped, `{object, kind, content}`, and what of that did `not_entered` when it went on,
         with the `reason` and the `time`. Nothing if no world is open."""
-        requests, answered, objects = [], [], []
-        with self._life._world_lock:
-            if (world := self._life.world) is None:
+        with self._life.seeing_world() as world:
+            if world is None:
                 return {"requests": [], "answered": [], "objects": [], "held": [], "not_entered": []}
-            with world.reading():
-                agent = world.resolve(f"/{AGENT}").id
-                for obj, open in self._deciding():
-                    own, path = world.content(obj), world.path(obj)
-                    where = {"where": where_of(own)} if "commands" in own else {}
-                    if open is None:  # a connection, which has what was decided itself
-                        where, who = {"title": own["title"]}, {name: RULES.who(None, own, name) for name in RULES.open(own)}
-                    else:
-                        who = {name: who_may(own["permissions"].get(name), agent) for name in open if name in own["programs"]}
-                    objects.append({"object": path, "consenting": own.get(CONSENTING, []), "programs": who} | where)
-                    commands = {one["number"]: one for one in own.get("commands", [])}
-                    for one in own.get("requests", []):
-                        row = {"object": path} | {name: one[name] for name in SHOWN} | ({"of": one["object"]} if one.get("object") not in (None, path) else {}) | ({"options": one["options"]} if "options" in one else {})
-                        if one["state"] == WAITING:
-                            requests.append(row)
-                            continue
-                        command = commands.get(one.get("result")) if "commands" in own else None
-                        answered.append(row | {name: one.get(name) for name in ANSWER} | {
-                            "command": command and {name: command.get(name) for name in BECAME}})
-        return {"requests": sorted(requests, key=lambda one: one["time"]), "answered": sorted(answered, key=lambda one: one["answered"]),
-                "objects": objects, "held": self._held(), "not_entered": list(self._failures)}
+            return self._there(world)[0] | {"held": self._held(), "not_entered": list(self._failures)}
+
+    def _there(self, world: World) -> tuple[dict[str, Any], str]:
+        """What of it is in the world, and a stamp of that."""
+        def read() -> tuple[dict[str, Any], str]:
+            requests, answered, objects = [], [], []
+            agent = world.resolve(f"/{AGENT}").id
+            for obj, open in self._deciding(world):
+                own, path = world.content(obj), world.path(obj)
+                where = {"where": where_of(own)} if "commands" in own else {}
+                if open is None:  # a connection, which has what was decided itself
+                    where, who = {"title": own["title"]}, {name: RULES.who(None, own, name) for name in RULES.open(own)}
+                else:
+                    who = {name: who_may(own["permissions"].get(name), agent) for name in open if name in own["programs"]}
+                objects.append({"object": path, "consenting": own.get(CONSENTING, []), "programs": who} | where)
+                commands = {one["number"]: one for one in own.get("commands", [])}
+                for one in own.get("requests", []):
+                    row = {"object": path} | {name: one[name] for name in SHOWN} | ({"of": one["object"]} if one.get("object") not in (None, path) else {}) | ({"options": one["options"]} if "options" in one else {})
+                    if one["state"] == WAITING:
+                        requests.append(row)
+                        continue
+                    command = commands.get(one.get("result")) if "commands" in own else None
+                    answered.append(row | {name: one.get(name) for name in ANSWER} | {
+                        "command": command and {name: command.get(name) for name in BECAME}})
+            found = {"requests": sorted(requests, key=lambda one: one["time"]), "answered": sorted(answered, key=lambda one: one["answered"]), "objects": objects}
+            return found, hashlib.sha256(json.dumps(found).encode()).hexdigest()[:16]
+
+        return world.read_once("consent", read)
 
     def _held(self) -> list[dict[str, Any]]:
         values = [one["value"] for one in self._life.entering()]
         return [{name: value[name] for name in ("object", "kind", "content")} for value in values
                 if value["kind"] in CONSENTS and isinstance(value["content"], dict)]
 
-    def did_not_enter(self, value: dict[str, Any], reason: str | None) -> None:
-        """What came while the world was stopped did not enter when it went on. Of a consent of the person the frontends say why."""
-        if value["kind"] in CONSENTS and value["participant"] == PERSON:
-            failure = {name: value[name] for name in ("object", "kind", "content")} | {"reason": reason, "time": self._life.clock()}
+    def held_entered(self, value: dict[str, Any], occurred: Occurred) -> None:
+        """Of a consent of the person that did not enter the frontends say why."""
+        if not occurred.entered and value["kind"] in CONSENTS and value["participant"] == PERSON:
+            failure = {name: value[name] for name in ("object", "kind", "content")} | {"reason": occurred.reason, "time": self._life.clock()}
             self._failures = [*self._failures, failure][-FAILURES:]
-            self.world_changed()
             self._life.chats.notify()
 
     def stamp(self) -> tuple[str, int]:
         """What is another when what is shown is, and how many requests are `unanswered`."""
-        return f"{self._now()[0]}:{len(self._held())}", len(self.unanswered())
+        with self._life.seeing_world() as world:
+            there = "" if world is None else self._there(world)[1]
+            return f"{there}:{len(self._held())}:{self._failures[-1]['time'] if self._failures else ''}", len(self.unanswered())
 
     def unanswered(self) -> list[dict[str, Any]]:
         """The requests that wait and that nobody has answered while the world is stopped."""
-        held = [(one["object"], one["content"].get("request")) for one in self._held() if one["kind"] in (ALLOW, ALLOW_ONCE, REFUSE, CHOOSE)]
-        return [one for one in self._now()[1] if (one["object"], one["number"]) not in held]
+        shown = self.shown()
+        held = [(one["object"], one["content"].get("request")) for one in shown["held"] if one["kind"] in (ALLOW, ALLOW_ONCE, REFUSE, CHOOSE)]
+        return [one for one in shown["requests"] if (one["object"], one["number"]) not in held]
 
-    def _now(self) -> tuple[str, list[dict[str, Any]]]:
-        with self._life._world_lock:
-            if self._known is None:
-                shown = self.shown()
-                self._known = hashlib.sha256(json.dumps(shown | {"held": []}).encode()).hexdigest()[:16], shown["requests"]
-            return self._known
-
-    def _deciding(self) -> Iterator[tuple[WorldObject, tuple[str, ...] | None]]:
+    def _deciding(self, world: World) -> Iterator[tuple[WorldObject, tuple[str, ...] | None]]:
         """The App, its components, the workspaces and the connections, each with the programs that participants decide on; those of a connection are as it declares."""
-        world = self._life.world
         yield world.resolve(f"/{APP}"), OF_THE_APP
         yield from ((world.resolve(f"/{APP}/{name}"), None) for name in self._life.connected.names())
         for component in COMPONENTS:
@@ -109,28 +108,22 @@ class LifeConsent:
             if component.name == TERMINAL:
                 yield from ((workspace, OPEN_THERE) for _, workspace in world.components(obj))
 
-    def bring_from(self, aside: Path) -> None:
-        """What participants had decided in a world that was put aside is so in this one, for each object that is here too: whose consent counts, who may
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """What participants had decided there is so in this one, for each object that is here too: whose consent counts, who may
         call the programs, and what was requested. A world from before they decided has nothing of that."""
-        if not (aside / "app.db").is_file():
-            return
         failed = []
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            for component in COMPONENTS:
-                if (there := store.component(store.top, component.name)) is None:
-                    continue
-                path = f"/{APP}/{component.name}"
-                found = [(path, there, component.open)]
-                if component.name == TERMINAL:
-                    found += [(f"{path}/{name}", held, OPEN_THERE) for name, held in store.components(there)]
-                for path, obj, open in found:
-                    try:
-                        self._bring(component.name, path, store.content(obj), open)
-                    except (WorldError, ValueError, KeyError, TypeError) as error:  # the others are brought
-                        failed.append(f"{path}: {error}")
-        finally:
-            store.close()
+        for component in COMPONENTS:
+            if (there := before.component(component.name)) is None:
+                continue
+            path = f"/{APP}/{component.name}"
+            found = [(path, there, component.open)]
+            if component.name == TERMINAL:
+                found += [(f"{path}/{name}", held, OPEN_THERE) for name, held in there.components()]
+            for path, held, open in found:
+                try:
+                    self._bring(component.name, path, held.content(), open)
+                except (WorldError, ValueError, KeyError, TypeError) as error:  # the others are brought
+                    failed.append(f"{path}: {error}")
         if failed:
             raise WorldError("; ".join(failed))
 
@@ -141,9 +134,7 @@ class LifeConsent:
         if "requests" in own:
             requests = [one | {"by": {"id": self._id(one["by"]["path"]), "path": one["by"]["path"]}} for one in own["requests"]]
             content |= {"requests": requests, "last_request": own["last_request"]}
-        became = self._life._world_event(exchanged(component, DECIDED, object=path, content=content))
-        if not became.entered:
-            raise WorldError(became.reason)
+        self._must_occur(component, DECIDED, object=path, content=content)
 
     def _id(self, path: str) -> str | None:
         """The id that the object at a path has in this world."""

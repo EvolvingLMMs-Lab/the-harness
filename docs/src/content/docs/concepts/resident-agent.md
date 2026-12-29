@@ -66,7 +66,8 @@ harder as time goes by without one. The last node, which wakes the model for wha
 something new does not reach it. After a wake a node can grow for the situation there was, so that the
 next time the same thing happens it is handled without being asked anew. The model can also add, change and remove
 nodes, and so can a program that a node calls. Objects in its world and participants can, too, unless the agent does
-not let them: it says so for one, or for all others at once, by the program `permit` of the tree. The app and the terminal show the tree as it is.
+not let them: it says so for one, or for all others at once, by the program `permit` of the tree. A node that calls
+a program with arguments that the program does not take is refused, with the one that is wrong. The app and the terminal show the tree as it is.
 
 ## Memory
 

@@ -8,7 +8,7 @@ import unittest
 from test_life_agent import AgentCase  # first: it finds the packages
 
 from harness_agent.app import exchanged
-from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.who import PERSON
 from harness_agent.world import WorldError
 from test_life_world import until
 
@@ -83,11 +83,13 @@ class PersonTests(RewriteCase):
         before = self.content(self.ada, TREE), {path: one["action"] if "action" in one else one["children"] for path, one in self.nodes().items()}
         for why, asked in (("there would be no node that handles what no other does", lambda: self.asked("remove", node=LAST)),
                            ("contains no such node", lambda: self.asked("change", node=f"{SELECTOR}/99", action={"kind": "nothing"})),
+                           ("`lasts` is a number or null, above 0, not \"an hour\"", lambda: self.asked("change", node=node, action={
+                               "kind": "call", "path": "/App/calendar", "program": "create", "arguments": {"text": "tea", "time": 2_000_000_000, "lasts": "an hour"}})),
                            ("has to begin with '/'", lambda: self.asked("remove", node=node.lstrip("/"))),
                            ("does not let", lambda: self.asked("permit", permissions={"add": {"*": True}})),
                            ("does not let", lambda: self.asked("grow", nodes=[])),
                            ("for whom it is done is not among them", lambda: self.asked("remove", node=node, participant=EVE)),
-                           ("no more than", lambda: self.ask("exchange", component="App", kind="behavior_tree", content={"program": "remove", "arguments": {"node": node}, "by": EVE}))):
+                           ("not by", lambda: self.ask("exchange", component="App", kind="behavior_tree", content={"program": "remove", "arguments": {"node": node}, "by": EVE}))):
             with self.subTest(why):
                 self.refused(asked(), why)
         self.assertEqual((self.content(self.ada, TREE), {path: one["action"] if "action" in one else one["children"] for path, one in self.nodes().items()}), before)
@@ -153,6 +155,22 @@ class PersonTests(RewriteCase):
         self.refused(self.asked("change", node=second, before=None), "there would be no node that handles what no other does")
         self.assertTrue(self.asked("remove", node=first)["entered"])
         self.refused(self.asked("change", node=second, before=first), "beside")  # it is gone since they read the tree
+
+    def test_a_new_node_is_beside_the_one_it_was_put_by(self):
+        """Also if there are fewer nodes when a stopped world goes on, so that the number it had there is no longer one."""
+        gone = self.added()
+        last = f"{SELECTOR}/{self.nodes()[SELECTOR]['children'][-1]}"
+        self.ada.pause()
+        self.assertTrue(until(lambda: self.ada._world_stopped))
+        self.refused(self.asked("remove", node=gone), "this enters when it goes on")
+        self.refused(self.asked("add", **NODE, before=last), "this enters when it goes on")
+        self.ada.resume()
+        added = lambda: [one for one in self.ask("behavior_tree_changes")["changes"] if one["program"] == "add"]
+        self.assertTrue(until(lambda: len(added()) == 2))
+        self.settled(self.ada)
+        [new], given = added()[0]["nodes"], added()[0]["given"]
+        names = [f"{SELECTOR}/{name}" for name in self.nodes()[SELECTOR]["children"]]
+        self.assertEqual((given["before"], gone in names, new in names, names[-1]), (last, False, True, last))
 
     def test_with_a_stopped_world_it_waits(self):
         self.ada.pause()

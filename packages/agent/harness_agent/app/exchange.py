@@ -25,7 +25,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from typing import Any
+
+from harness_agent.app.component import mine
+from harness_agent.world.parameters import A_TEXT, fields_of
 
 SENT = "sent"
 NOT_SENT = "not sent"
@@ -62,6 +66,19 @@ def created_for(content: dict[str, Any], key: str | None) -> str | None:
 def remembering(content: dict[str, Any], key: str | None, name: str) -> dict[str, Any]:
     """The content of an object that creates something with this name for an event."""
     return content if key is None else content | {"events": [*content.get("events", ()), [key, name]][-EVENTS_KEPT:]}
+
+
+A_PARTICIPANT = fields_of(platform=A_TEXT, account=A_TEXT) | {"format": "participant"}  # how a program says that it takes one (`harness_agent.world.parameters`)
+
+
+def once(me: Any, event: str | None, create: Callable[[], str]) -> str | None:
+    """The path of what `create` creates in this object for an event, and gives the path of. For the same event nothing is created again; if it was removed since, that
+    stays so, and there is none."""
+    if name := created_for(me.content(), event):
+        return me.path(mine(me, name))
+    path = create()
+    me.change(remembering(me.content(), event, path.rpartition("/")[2]))
+    return path
 
 
 def is_participant(value: Any) -> bool:

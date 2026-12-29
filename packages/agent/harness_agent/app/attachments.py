@@ -61,6 +61,11 @@ def attachment(file: str, name: str, mime_type: str, size: int | None) -> dict[s
         read=(native("attachments.read"), ANYONE), **{READ_AS_TEXT: (native(f"attachments.{READ_AS_TEXT}"), ANYONE)})
 
 
+def of_the_store(given: dict[str, Any]) -> dict[str, Any]:
+    """The content of an attachment for a file of the store, from what `laid_out` gives for it."""
+    return attachment(given["file"], given["called"], given["mimeType"], given["size"])
+
+
 def laid_out(content: dict[str, Any], path: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The content of an object that will be at this path, with links to its attachments, and what it is to be given for each to create it (`contain`)."""
     given: list[dict[str, Any]] = []
@@ -95,49 +100,23 @@ def create_in(me: Any, name: str, given: list[dict[str, Any]]) -> list[str]:
 def create_known(me: Any, given: list[dict[str, Any]]) -> list[str]:
     """This object creates its attachments, which are all files of the store."""
     for one in given:
-        me.create(one["name"], attachment(one["file"], one["called"], one["mimeType"], one["size"]))
+        me.create(one["name"], of_the_store(one))
     return [f"{me.path()}/{one['name']}" for one in given]
 
 
 def from_files(files: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The blocks for the files that a content of an earlier version names, `{"id", "name", "type", "size"}`."""
+    """The blocks for files of the store, `{"id", "name", "type", "size"}`."""
     return [stored(str(one["id"]), str(one.get("name") or one["id"]), one.get("type"), one.get("size") if type(one.get("size")) is int else None)
             for one in files if isinstance(one, dict) and one.get("id")]
 
 
 def as_now(content: dict[str, Any]) -> dict[str, Any]:
-    """A content of an earlier version as it is now: `text` and `files` are blocks."""
+    """A content of which the words and the files can be in the fields `text` and `files`, as an earlier version had them, with blocks for them."""
     if BLOCKS in content:
         return content
     files = content.get("files") if isinstance(content.get("files"), list) else []
     now = blocks.content_of({name: value for name, value in content.items() if name != "files"})
     return now | {BLOCKS: [*now[BLOCKS], *from_files(files)]}
-
-
-IN_BLOCKS = "in blocks"  # the kind of the event by which contents of an earlier version become as they are now
-
-
-def all_as_now(me: Any, value: dict[str, Any]) -> dict[str, Any]:
-    """What a component does with the event `IN_BLOCKS`, which no participant can bring about: each object that it names, `{"objects": [{"object": path, "files"?:
-    [...]}, ...]}`, has its content as it is now, with attachments for its files, or for the `files` that are given with it."""
-    if value["participant"] is not None:
-        raise ValueError(f"no participant brings about what is {IN_BLOCKS!r}")
-    created: list[str] = []
-    for one in value["content"]["objects"]:
-        if (path := me.given_path(one["object"])) is None or not path.startswith(me.path() + "/"):
-            raise ValueError(f"{me.path()!r} contains no {one['object']!r}")
-        created += me.call(path, "settle", {IN_BLOCKS: one.get("files")})
-    return happened(IN_BLOCKS, me.path(), created)
-
-
-def as_now_itself(me: Any, files: list[dict[str, Any]] | None) -> list[str]:
-    """This object has its content as it is now. Gives the paths of the attachments it created for that. If it is so already nothing changes."""
-    own = me.content()
-    if BLOCKS in own["content"]:
-        return []
-    content, given = laid_out(as_now(own["content"] | ({} if files is None else {"files": files})), me.path())
-    me.change(own | {"content": content})
-    return create_known(me, given)
 
 
 def happened(kind: str, path: str | None, attachments: list[str] = ()) -> dict[str, Any]:

@@ -1,14 +1,12 @@
 """The contents of messages, posts and comments where they leave a world or come into one: what a platform gives and takes in place of content blocks
 (`harness_agent.world.blocks`), and the files of the attachments, which are in the store of the App of each agent (`places.chats`). Two worlds share nothing, so
-what goes from one agent to another is put into the store of that one.
-
-Contents of a world of an earlier version become as they are now once (`bring_into_blocks`)."""
+what goes from one agent to another is put into the store of that one."""
 
 from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 import harness_documents
@@ -16,22 +14,15 @@ import harness_documents
 from harness_agent.world import blocks
 from harness_agent.agent.context import LONGEST
 from harness_agent.agent.fitting import INLINE, NOT_READ
-from harness_agent.app import APP, exchanged
-from harness_agent.app.attachments import GONE, IN_BLOCKS, STORED, stored
+from harness_agent.app.attachments import GONE, STORED, stored
 from harness_agent.world.blocks import BLOCKS
-from harness_agent.memory.state import read, save
 from harness_agent.runtime.world_outside import NotDone
 from harness_agent.world import UnfinishedExecution, WorldError
-from harness_agent.world.objects import TOGETHER
-from harness_agent.world.programs import VALUE_SIZE
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
 _LOG = logging.getLogger(__name__)
-BROUGHT = "contents-brought.json"  # in the world: of which components all contents are as they are now
-OBJECT_VALUES = 8  # of a value, for one object of an event `IN_BLOCKS`
-FILE_VALUES = VALUE_SIZE // TOGETHER + 6  # and for each of its files: what it is given with, and its signal
 
 
 # Out of a world. None of this takes the lock of the world: whoever closes that waits for the threads that do this.
@@ -132,54 +123,6 @@ def read_as_text(execution: UnfinishedExecution, stopped: Callable[[], bool]) ->
         _LOG.info("%s: %s", execution.record.path, error)
 
 
-# Contents of an earlier version.
-
-
-def bring_into_blocks(life: Life, component: str, files: Callable[[str, dict[str, Any]], list[dict[str, Any]] | None] = lambda _path, _content: None) -> None:
-    """Have all contents in a component of the App be as they are now, once. `files` gives for an object with its content the files that its content does not name
-    itself. If that is cut short, it goes on with those that are left. In the thread of the loop, with the world open."""
-    marker = life.world_folder / BROUGHT
-    if component in (done := read(marker, [], recover=True)):
-        return
-    for objects in _parts(_earlier(life, f"/{APP}/{component}", files)):
-        became = life._world_event(exchanged(component, IN_BLOCKS, content={"objects": objects}))
-        if not became.entered:
-            raise WorldError(became.reason)
-    save(marker, [*done, component])
-
-
-def _earlier(life: Life, component: str, files: Callable[[str, dict[str, Any]], list[dict[str, Any]] | None]) -> list[tuple[dict[str, Any], int]]:
-    """The objects in a component whose content is of an earlier version, each as the event names it, with how many files it has."""
-    found, ahead = [], [component]
-    with life._world_lock:
-        world = life.world
-        while ahead:
-            path = ahead.pop()
-            for name, obj in world.components(world.resolve(path)):
-                own, here = world.content(obj), f"{path}/{name}"
-                if isinstance(content := own.get("content"), dict) and "settle" in own.get("programs", {}) and BLOCKS not in content:
-                    others = files(here, own)
-                    count = len(content.get("files") or () if others is None else others)
-                    found.append(({"object": here} | ({} if others is None else {"files": others}), count))
-                if "link" not in own:
-                    ahead.append(here)
-    return found
-
-
-def _parts(objects: Iterable[tuple[dict[str, Any], int]]) -> Iterator[list[dict[str, Any]]]:
-    """These in as few parts as events can hold."""
-    part, size, most = [], 0, VALUE_SIZE // 2  # the other half is for what the signals of these are given with
-    for one, count in objects:
-        more = OBJECT_VALUES + FILE_VALUES * count
-        if part and size + more > most:
-            yield part
-            part, size = [], 0
-        part.append(one)
-        size += more
-    if part:
-        yield part
-
-
 def without_paths(content: dict[str, Any], attachments: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """The content of a message of a world that was put aside, with the files of the store in place of its attachments, of which these are the contents by their
     names."""
@@ -187,7 +130,7 @@ def without_paths(content: dict[str, Any], attachments: dict[str, dict[str, Any]
         own = attachments.get(block["uri"].rpartition("/")[2]) if block["type"] == "resource_link" else None
         return [block] if own is None else [stored(own["file"], own["name"], own["mimeType"], own["size"])]
 
-    return content | {BLOCKS: blocks.replaced(content[BLOCKS], there)} if BLOCKS in content else content
+    return content | {BLOCKS: blocks.replaced(content[BLOCKS], there)}
 
 
 def is_stored(block: dict[str, Any]) -> bool:

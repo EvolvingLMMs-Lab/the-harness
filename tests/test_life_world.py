@@ -34,7 +34,7 @@ from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_connected import LifeConnected
 from harness_agent.world import CLOCK_EVENT, Event, NoSuchObject, Startup
 from said import words
-from test_world_objects import A_DIRECTORY, a_file
+from test_world_objects import a_file
 from world_entries import StandIn, as_agent
 
 ADA = {"platform": "test", "account": "ada"}
@@ -133,7 +133,8 @@ class LifeWorldCase(unittest.TestCase):
 
     def disk(self, life):
         folder = life.identity.world_storage
-        files = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in sorted(folder.rglob("*")) if file.is_file()}
+        files = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in sorted(folder.rglob("*"))
+                 if file.is_file() and not file.name.endswith("-shm")}  # where SQLite notes who reads
         self.assertLessEqual({"world.db", "app.db", "agent.db"}, set(files))
         return files
 

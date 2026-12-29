@@ -23,7 +23,7 @@ from harness_agent.agent import AgentExecutions, Reply, executions, initial, nod
 from harness_agent.agent.records import Records, did, outcome_of
 from harness_agent.agent.tick import handler, read_tree
 from harness_agent.app import ANYONE, exchanged, having
-from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, signals
+from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Failed, signals
 from said import words
 from test_world_agent_tick import ADA, DEEP, FIRST, AgentCase, happens, judged, leaf, of_most
 from test_world_agent_wake import BOB, call, calls_in, cause_in, one_after_another
@@ -948,7 +948,13 @@ class RepeatedTests(GrowthCase):
 
     def test_calls_in_order_are_no_way_to_what_no_action_may_call(self):
         for one in (call("/Agent", "conclude", record="/Agent/memory/1", result=None), call("/App/terminal", "model_did", command="x")):
-            self.add({"kind": "leaf", "condition": happens(one["program"].replace("_", "")), "action": nodes.repeating([one, self.ACT])}, position=0)
+            leaf = {"kind": "leaf", "condition": happens(one["program"].replace("_", "")), "action": nodes.repeating([one, self.ACT])}
+            with self.assertRaises(Failed):
+                self.add(leaf, position=0)
+            # Nor if a node has it all the same, as one from before.
+            node = self.add(leaf | {"action": NOTHING}, position=0)
+            with self.w._changing():
+                self.w._change(self.w.resolve(node), self.content(node) | {"action": leaf["action"]})
             tick = self.happen(one["program"].replace("_", "")).result
             self.settled()
             self.assertEqual((tick["triggered"][0]["result"], self.log()), ("failure", []))

@@ -28,9 +28,10 @@ from typing import Any
 
 from harness_agent.world import blocks
 from harness_agent.app import attachments, exchange
-from harness_agent.app.component import mine, takes
+from harness_agent.app.component import contained, last_of, limit_in, mine, only_these, takes, whole_number
 from harness_agent.app.attachments import ABOUT
 from harness_agent.app.exchange import created_for, participant_name, remembering
+from harness_agent.world.parameters import A_TIME, SOME_FIELDS, WHOLE, or_null, up_to
 
 MESSAGE = "message"
 CHANGED = "changed"
@@ -45,19 +46,20 @@ REACTION = "reaction"
 RECEIVED = "received"
 SENDING = "sending"
 
-READABLE = ("sender", "content", "time", "state", "reason", "edited", "withdrawn", "reactions")  # what a message holds besides its programs
+READABLE = ("by", "content", "time", "state", "reason", "edited", "withdrawn", "reactions")  # what a message holds besides its programs
 
 READ = 50  # messages at once, if the reader does not say
 READ_AT_MOST = 100
 
 # What the programs take that several have.
-CONTENT = {"content": 'a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
+A_CONTENT = {"type": ["string", "array", "object"], "items": SOME_FIELDS, "minLength": 1}  # a content, which mostly is a text
+CONTENT = {"content": ('a text; or a list of content blocks as in the Agent Client Protocol, such as {"type": "text", "text": text}, and for a file, a picture or whatever '
                       'else an object of the world gives by its program `read` {"type": "resource_link", "uri": path of that object, "name": text}, which is '
                       'sent as it is then, with "./" before a path that does not begin with "/" if there is a ":" in its first name; or named fields with these as "blocks" or with "text", and "about": path if the message belongs to an object, such as a workspace of the Terminal: it then contains '
-                      'a link to that object. The path is not sent'}
-MESSAGES = {"since": "only what came after this time, in seconds since the epoch",
-            "before": "only messages that precede the one with this number",
-            "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"}
+                      'a link to that object. The path is not sent', A_CONTENT)}
+MESSAGES = {"since": ("only what came after this time, in seconds since the epoch", or_null(A_TIME)),
+            "before": ("only messages that precede the one with this number", or_null(WHOLE)),
+            "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", up_to(READ_AT_MOST))}
 
 # Gives the content of a message of an object, `made(me, fields, given)`.
 Made = Callable[[Any, dict[str, Any], list[dict[str, Any]]], dict[str, Any]]
@@ -120,14 +122,6 @@ def _first(own: dict[str, Any], count: int) -> list[list[int]]:
 # What the object does in which something is said.
 
 
-def contained(me: Any, path: Any) -> str:
-    """The path from the top level of an object in this one, which the arguments name by its path."""
-    found = me.given_path(path) if isinstance(path, str) else None
-    if found is None or not found.startswith(me.path() + "/"):
-        raise ValueError(f"{me.path()!r} contains no {path!r}")
-    return found
-
-
 def change_message(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Have a message do with itself what the event `CHANGED` says. Gives what happened, None if it was so already."""
     path = contained(me, value["object"])
@@ -137,7 +131,7 @@ def change_message(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     return {"kind": CHANGED, "object": path, "change": change["change"]}
 
 
-def create_message(me: Any, made: Made, content: Any, sender: dict[str, str], state: str, event: str | None = None,
+def create_message(me: Any, made: Made, content: Any, by: dict[str, str], state: str, event: str | None = None,
                    own: dict[str, Any] | None = None, id: str | None = None) -> tuple[str, dict[str, Any]]:
     """Create a message; with `own` this object is that then, with one message more. `id` is what it is called where it was said, if that is the same for who sent it. Gives the path of the message and the content it has."""
     content = blocks.content_of(content)
@@ -147,7 +141,7 @@ def create_message(me: Any, made: Made, content: Any, sender: dict[str, str], st
     number = own["messages"] + 1
     content, given = attachments.laid_out(content, f"{me.path()}/{number}")
     me.change(remembering(_with_one_more(own), event, str(number)))
-    me.create(str(number), made(me, {"sender": sender, "content": content, "time": me.time(), "state": state} | ({} if id is None else {"id": id}), given))
+    me.create(str(number), made(me, {"by": by, "content": content, "time": me.time(), "state": state} | ({} if id is None else {"id": id}), given))
     attachments.create_in(me, str(number), given)
     _point(me, number, content)
     return mine(me, str(number)), content
@@ -204,27 +198,13 @@ def read_messages(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The last messages, the earliest of them first: at most `limit`, only those after the time `since`, and only
     those that precede the one with the number `before`. `before` in the result is what to give for those that precede
     these, None if there are no more."""
-    if unknown := set(arguments) - set(MESSAGES):
-        raise ValueError(f"messages are not read by {', '.join(sorted(unknown))}")
-    since, before, limit = arguments.get("since"), arguments.get("before"), arguments.get("limit", READ)
-    if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
-        raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
-    if since is not None and type(since) not in (int, float):
-        raise ValueError("since is a time")
-    if before is not None and type(before) is not int:
-        raise ValueError("before is the number of a message")
-    own = me.content()
-    found: list[dict[str, Any]] = []
-    # From the last one back. The time of the world goes on, so what precedes a message is not later.
-    for place in range(own["messages"] if before is None or before > own["messages"] else place_of(own, before) - 1, 0, -1):
-        number = number_at(own, place)
-        message = me.call(mine(me, str(number)), "read")
-        if since is not None and (message["time"] is None or message["time"] <= since):
-            break
-        if len(found) == limit:
-            return {"messages": found[::-1], "before": found[-1]["number"]}
-        found.append({"number": number} | message)
-    return {"messages": found[::-1], "before": None}
+    only_these(arguments, *MESSAGES)
+    own, before = me.content(), whole_number(arguments, "before")
+    last = own["messages"] if before is None or before > own["messages"] else place_of(own, before) - 1
+    numbers = (number_at(own, place) for place in range(last, 0, -1))
+    messages, before = last_of(((number, {"number": number} | me.call(mine(me, str(number)), "read")) for number in numbers),
+                               limit_in(arguments, READ, READ_AT_MOST), arguments.get("since"))
+    return {"messages": messages, "before": before}
 
 
 # Programs of a message.
@@ -243,8 +223,6 @@ def contain_link(me: Any, arguments: dict[str, Any]) -> None:
 def settle(me: Any, arguments: dict[str, Any]) -> Any:
     """What became of a message: of one that was sent out, which stays and is not sent again; or, with a `change`, what was done with it where it was
     said, and then this gives whether it is another now."""
-    if attachments.IN_BLOCKS in arguments:
-        return attachments.as_now_itself(me, arguments[attachments.IN_BLOCKS])
     own = me.content()
     if "change" in arguments:
         if (new := changed(own, arguments["change"], me.time())) == own:
@@ -261,7 +239,6 @@ def settle(me: Any, arguments: dict[str, Any]) -> Any:
 
 def _with(content: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
     """A content with what else a platform says that belongs to it. A `text` is how the platform has the words."""
-    content = attachments.as_now(content)
     if isinstance(more.get("text"), str) and more["text"] != blocks.text_of(content):
         content = blocks.with_text(content, more["text"])
     return content | {name: value for name, value in more.items() if name != "text"}
@@ -278,7 +255,7 @@ def changed(own: dict[str, Any], change: dict[str, Any], time: float) -> dict[st
         if (one in there) != bool(change.get("removed")):
             return own
         return own | {"reactions": [other for other in there if other != one] if change.get("removed") else [*there, one]}
-    if participant not in (None, own["sender"]):
+    if participant not in (None, own["by"]):
         raise ValueError("a message is edited or withdrawn by who sent it")
     if what == WITHDRAWN:
         return own if WITHDRAWN in own else own | {WITHDRAWN: time}
@@ -286,5 +263,4 @@ def changed(own: dict[str, Any], change: dict[str, Any], time: float) -> dict[st
         raise ValueError(f"a message is not changed by {what!r}")
     if not isinstance(change.get("text"), str):
         raise ValueError("the text of an edited message is text")
-    content = attachments.as_now(own["content"])
-    return own if change["text"] == blocks.text_of(content) else own | {"content": blocks.with_text(content, change["text"]), EDITED: time}
+    return own if change["text"] == blocks.text_of(own["content"]) else own | {"content": blocks.with_text(own["content"], change["text"]), EDITED: time}

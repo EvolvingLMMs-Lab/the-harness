@@ -28,12 +28,13 @@ from typing import Any
 
 from harness_agent.app import admission, connected, given as gifts
 from harness_agent.app.admission import ASK_FIRST, GROUPS, PEOPLE
-from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, takes
-from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, only_these, permitting,
+from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, only_these, takes
+from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, permitting,
                                        receive_consent, requested, requesting_any)
 from harness_agent.app.connected import CONNECT, CONNECTED, CONNECTING, DISCONNECT, DISCONNECTED, NOT_CONNECTED
 from harness_agent.app.exchange import exchanged, is_participant, participant_name
 from harness_agent.world.backends import Native, WorldError
+from harness_agent.world.parameters import A_PATH, A_TEXT, SOME_FIELDS, WHOLE
 
 APP = "App"
 INSTALL = "install"
@@ -246,22 +247,21 @@ def _adopted(me: Any, given: dict[str, Any]) -> None:
 # The programs for others.
 
 
-SAID = {"settings": "named fields, of those that it says it has; none of them a secret: what is one is given by a participant, and not here"}
+SAID = {"settings": ("named fields, of those that it says it has; none of them a secret: what is one is given by a participant, and not here", SOME_FIELDS)}
 
 
-@takes(optional={"what": "what a work of the showcase says that it installs, or the path of that work, which has a / in it", "connection": "in place of `what`: the path of one that is not connected any more, to have it connected again",
-                 "title": "what it is called"} | SAID)
+@takes(optional={"what": ("what a work of the showcase says that it installs, or the path of that work, which has a / in it", A_TEXT), "connection": ("in place of `what`: the path of one that is not connected any more, to have it connected again", A_PATH),
+                 "title": ("what it is called", A_TEXT)} | SAID)
 def _install(me: Any, arguments: dict[str, Any]) -> str:
     """Install something. Gives the path of the object of the connection."""
-    if unknown := set(arguments) - set(_install.parameters):
-        raise ValueError(f"not among {', '.join(_install.parameters)}: {', '.join(sorted(unknown))}")
+    only_these(arguments, *_install.parameters)
     if ("what" in arguments) == ("connection" in arguments):
         raise ValueError("either `what` or a `connection` is installed")
     by = me.content().get(ANSWERING)  # the participant who allows it, if one does now
     return _installed(me, arguments, by, [by] if by is not None else [])
 
 
-CONNECTION = {"connection": "the path of a connection"}
+CONNECTION = {"connection": ("the path of a connection", A_PATH)}
 
 
 @takes(CONNECTION)
@@ -283,7 +283,7 @@ def _only_connection(arguments: dict[str, Any]) -> None:
         raise ValueError("a connection is given, and nothing else")
 
 
-@takes(optional={"request": "the number of a request, to read what became of it"})
+@takes(optional={"request": ("the number of a request, to read what became of it", WHOLE)})
 def _connections(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """What is connected, and the last requests. It has not the name `read`: that would have it written in every wake for something that an object of the App tells."""
     own = me.content()

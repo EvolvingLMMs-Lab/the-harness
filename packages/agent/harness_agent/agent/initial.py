@@ -29,6 +29,7 @@ from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, WorldObject
 from harness_agent.world.backends import held_by
 from harness_agent.world.events import waiting_for
+from harness_agent.world.parameters import A_CALL, A_PATH, A_TEXT, SOME_FIELDS, list_of
 from harness_agent.world.programs import shortened, sizes_for_bytes
 
 START = "start"
@@ -42,7 +43,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: the version of what this package creates in a world, the App and the Agent with all that they contain. With each change of that this is one more, and `upgrade` says
 # how what there was becomes what is created now.
 BROUGHT = "brought"
-VERSION = 13
+VERSION = 15
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0
@@ -252,12 +253,12 @@ def _at_first(program: str, app: str) -> dict[str, bool]:
     return only(app) if program in accessories.PROGRAMS else NOBODY
 
 
-@takes({"name": "of the object, which is at the top level then"},
-       {"object": "the path of an object, in place of `content`: what is created is a file in the work directory that holds what the program `read` of that object gives, such as "
-                  "an attachment of a message",
-        "content": "named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
-                   "defines `run(me, arguments)`, and `parameters` says what they take. `permissions` says who may call them, "
-                   '`{program: {id of an object, "." for the object itself, or "*" for all others: true or false}}`; without it every object may call all of them, but only the Agent `change_permissions` of a file'})
+@takes({"name": ("of the object, which is at the top level then", A_TEXT)},
+       {"object": ("the path of an object, in place of `content`: what is created is a file in the work directory that holds what the program `read` of that object gives, such as "
+                   "an attachment of a message", A_PATH),
+        "content": ("named fields, what the object is to hold. `programs` among them are its programs by their names, each the text of Python source that "
+                   "defines `run(me, arguments)`, and `parameters` says what they take, `{program: {name of an argument: {\"required\": true or false, \"about\": text, \"schema\": a JSON Schema of it}}}`. `permissions` says who may call them, "
+                   '`{program: {id of an object, "." for the object itself, or "*" for all others: true or false}}`; without it every object may call all of them, but only the Agent `change_permissions` of a file', SOME_FIELDS)})
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create an object. Gives its path."""
     if unknown := set(arguments) - set(_create.parameters):
@@ -268,7 +269,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     return f"/{arguments['name']}"
 
 
-@takes({"calls": 'a list of calls, each {"path", "program", "arguments"}'})
+@takes({"calls": ('a list of calls, each {"path", "program", "arguments"}', list_of(A_CALL) | {"minItems": 1})})
 def _call_in_order(me: Any, arguments: dict[str, Any]) -> None:
     """Make some calls one after another, each when the one before is over. If one fails those after it are not made, and this fails; what was done by those before it stays. A path that does not begin with `/` goes from the
     current location that you have when the call is made."""
@@ -279,7 +280,7 @@ def _call_in_order(me: Any, arguments: dict[str, Any]) -> None:
     me.go_on([{"arguments": {}} | one for one in calls])  # the calls are made by `executions`
 
 
-@takes({"step": "the name of an object at the current location, or `..` for what contains the current location"})
+@takes({"step": ("the name of an object at the current location, or `..` for what contains the current location", A_TEXT)})
 def _move(me: Any, arguments: dict[str, Any]) -> str:
     """Move the Agent by one step. Gives its current location."""
     return me.move(arguments["step"])

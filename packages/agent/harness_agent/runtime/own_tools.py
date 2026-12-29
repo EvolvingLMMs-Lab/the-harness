@@ -59,7 +59,7 @@ class OwnTools:
             for path in left:
                 places.setdefault(self._place(path), []).append(path)
             notes = [(place, note | {"paths": paths}) for place, paths in places.items()] or ([] if changed_by else [(TERMINAL, note | {"paths": []})])
-        self._call.did(_entry(told, **outcome), changed_by=changed_by, notes=notes)
+        self._call.did(_entry(told, **outcome), changed_by=changed_by, notes=notes, files=[_file_change(one) for one in told.get("changes", ())])
 
     def permit(self, told: Mapping[str, Any], options: Sequence[Mapping[str, str]], seconds: float) -> str | None:
         """Which of the `options` is chosen for one that it asks for, None if nobody has answered in so many `seconds`. Raises if the wake is to stop before."""
@@ -134,6 +134,11 @@ def _entry(told: Mapping[str, Any], **outcome: str) -> dict[str, Any]:
     """What is recorded of it, the longest at the end."""
     return {"own_tool": told["kind"], "title": told["title"], "paths": told["paths"]} | outcome | (
         {} if told["input"] is None else {"input": _plain(told["input"])})
+
+
+def _file_change(said: Mapping[str, Any]) -> tuple[str, bytes | None, bytes | None]:
+    before, after = (None if text is None else text.encode("utf-8", "replace") for text in (said["before"], said["after"]))
+    return said["path"], before, after
 
 
 def _command(told: Mapping[str, Any]) -> str:

@@ -3,6 +3,7 @@ to one component, a component that is only registered, and the storage behind th
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import sqlite3
@@ -20,7 +21,10 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, InitialAgent, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
+from harness_agent.app import component
+from harness_agent.app.component import last_of, limit_in, only_these, text_in, whole_number
 from harness_agent.app.participants import ONLY
+from harness_agent.app.tasks import TASKS
 from harness_agent.memory.state import Identity
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, Refused, WorldError, open_world
 from test_world_objects import WorldCase, everything, execute
@@ -45,6 +49,9 @@ BOARD = Component("board", lambda app: {"n": 1, "startup": "start"} | having(
 
 
 OWNER = {"platform": "mail", "account": "owner"}  # whose consent counts
+
+# For the tests of what one component does: until the introduction is over the tasks look at whatever happens in the world, which is an execution each time.
+ALONE = tuple(component for component in COMPONENTS if component is not TASKS)
 
 
 class AppCase(WorldCase):
@@ -88,8 +95,9 @@ class AppCase(WorldCase):
         self.assertEqual((record.path, " ".join(record.failure.split()), record.changed), ("/App", occurred.reason, []))
 
     def disk(self):
+        """Every byte of the world, but not where SQLite notes who reads."""
         return {str(file): hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None
-                for file in sorted((self.base / "world").rglob("*"))}
+                for file in sorted((self.base / "world").rglob("*")) if not file.name.endswith("-shm")}
 
     def content(self, path):
         return self.w.content(self.w.resolve(path))
@@ -161,7 +169,7 @@ class InitialStateTests(AppCase):
 
 
 class OneMoreComponentTests(AppCase):
-    COMPONENTS = (*COMPONENTS, BOARD)
+    COMPONENTS = (*ALONE, BOARD)
 
     def test_a_component_is_added_by_registering_it(self):
         agent = self.add("caller", {"programs": {"call": CALL}})
@@ -207,6 +215,51 @@ def agent_start(me, arguments):
 
 def agent_take(me, arguments):
     me.change(me.content() | {"seen": me.content()["seen"] + [arguments["value"]]})
+
+
+class ComponentHelpersTests(unittest.TestCase):
+    """What the components have in common is there once (harness_agent.app.component)."""
+
+    def test_the_last_of_what_an_object_holds(self):
+        things = [(str(number), {"time": number}) for number in range(5, 0, -1)]
+        asked = []
+
+        def given():
+            for one in things:
+                asked.append(one[0])
+                yield one
+
+        times = lambda found: ([one["time"] for one in found[0]], found[1])
+        self.assertEqual((times(last_of(given(), 2)), asked), (([4, 5], "4"), ["5", "4", "3"]))  # no more is read than is needed
+        self.assertEqual(times(last_of(things[2:], 3)), ([1, 2, 3], None))
+        self.assertEqual(times(last_of(things, 5, since=3)), ([4, 5], None))
+        self.assertEqual(times(last_of(things, 1, since=3)), ([5], "5"))
+        self.assertEqual(last_of([], 5), ([], None))
+        with self.assertRaisesRegex(ValueError, "since is a time"):
+            last_of(things, 5, since="yesterday")
+
+    def test_what_the_arguments_hold(self):
+        only_these({"a": 1}, "a", "b")
+        self.assertEqual((text_in({"a": " x"}, "a"), text_in({"a": ""}, "a", empty=True)), (" x", ""))
+        self.assertEqual((whole_number({}, "n", 3), whole_number({"n": 4}, "n"), limit_in({}, 5, 9)), (3, 4, 5))
+        for refused, why in ((lambda: only_these({"a": 1, "c": 2}, "a", "b"), "what can be given is a, b, not c"), (lambda: only_these([], "a"), "named fields"),
+                             (lambda: text_in({"a": " "}, "a"), "not empty"), (lambda: text_in({}, "a"), "is text"), (lambda: whole_number({"n": True}, "n"), "is a number"),
+                             (lambda: limit_in({"limit": 10}, 5, 9), "from 1 to 9"), (lambda: limit_in({"limit": 0}, 5, 9), "from 1 to 9")):
+            with self.assertRaisesRegex(ValueError, why):
+                refused()
+
+    def test_no_component_has_one_of_its_own(self):
+        app = Path(component.__file__).parent
+        functions = {file.relative_to(app).as_posix(): [node for node in ast.parse(file.read_text(encoding="utf-8")).body if isinstance(node, ast.FunctionDef)]
+                     for file in app.rglob("*.py")}
+        shared = {one.name for one in functions.pop("component.py")}
+        self.assertGreaterEqual(shared, {"last_of", "asked", "contained", "component_name", "only_these", "text_in", "whole_number", "limit_in"})
+        for file, found in functions.items():
+            self.assertFalse({one.name.lstrip("_") for one in found} & shared, file)
+            for one in found:  # who pages or takes a caller for a participant does it by these
+                text = ast.unparse(one)
+                self.assertNotIn("since is a time", text, f"{file}: {one.name}")
+                self.assertFalse("me.caller()" in text and ".pop('participant')" in text, f"{file}: {one.name}")
 
 
 class AgentTests(AppCase):
@@ -308,17 +361,14 @@ class StorageTests(AppCase):
         self.assertEqual(self.names("/App/board"), ["first", "n", "m"])
 
     def test_a_change_that_cannot_be_written_now_is_written_with_the_next(self):
-        self.store._db.execute("PRAGMA busy_timeout=20")
         reader = sqlite3.connect(self.base / "world" / "app.db", isolation_level=None)
         self.addCleanup(reader.close)
-        reader.execute("BEGIN")
-        reader.execute("SELECT * FROM objects").fetchone()
-        with self.assertLogs("harness_agent.app", "WARNING"):
-            self.external("board", "note", content={"name": "n", "text": "hi"})
-        self.assertEqual(self.names("/App/board"), ["first", "n"])
-        with self.assertRaisesRegex(WorldError, "cannot be changed now"):
-            execute(self.w, self.w.resolve("/App/board"), "tell")
-        reader.execute("COMMIT")
+        with mock.patch.object(ObjectStore, "_committed", side_effect=sqlite3.OperationalError("database or disk is full")):
+            with self.assertLogs("harness_agent.app", "WARNING"):
+                self.external("board", "note", content={"name": "n", "text": "hi"})
+            self.assertEqual(self.names("/App/board"), ["first", "n"])
+            with self.assertRaisesRegex(WorldError, "cannot be changed now"):
+                execute(self.w, self.w.resolve("/App/board"), "tell")
         self.external("board", "note", content={"name": "m", "text": "hi"})
         self.assertEqual(reader.execute("SELECT name FROM objects WHERE container > 0 ORDER BY id").fetchall(),
                          [("first",), ("n",), ("m",)])

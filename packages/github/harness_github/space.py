@@ -62,6 +62,7 @@ import urllib.parse
 
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.util import now
+from harness.sdk import space_online
 
 POLL_SECONDS = 60.0
 PAGE, PAGES = 50, 10                    # notifications per page, pages per poll at most
@@ -438,9 +439,6 @@ class GitHubSpace:
         self.owner_identity, self.gh = owner_identity, gh
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.login: str | None = None
-        self.online = False
-        self.reason: str | None = None
-        self.refused = False  # gh is not signed in, or is not there: that is no cut
         self.threads: dict[str, dict[str, Any]] = {}
         self.order: deque[str] = deque(maxlen=RECENT * 10)
         self.seen: dict[str, str] = dict(settings.seen)                  # notification thread id -> updated_at last told
@@ -473,6 +471,7 @@ class GitHubSpace:
             store=store, keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": {"role": "member", "owner": "owner"}},
         )
+        self.online = space_online.Online(self.space, "github.online", lambda: {"account": self.login})
         h = self.space.handlers
         h.observe = self._observe
         h.admit = self._admit
@@ -495,8 +494,7 @@ class GitHubSpace:
         return request["role"]
 
     def _observe(self, ctx):
-        account = {"id": "account", "type": "github.account", "account": self.login, "online": self.online,
-                   **({"login": False} if self.refused else {}), **({"reason": self.reason} if self.reason else {}), "confirmed": now()}
+        account = {"id": "account", "type": "github.account", "account": self.login, **self.online.shown(), "confirmed": now()}
         recent = [self.threads[t] for t in list(self.order)[-RECENT:] if t in self.threads]
         out: dict[str, Any] = {"structure": {"things": [account, *recent]}, "confirmed": account["confirmed"]}
         if "text" in ctx.forms:
@@ -838,16 +836,9 @@ class GitHubSpace:
     async def _login(self, ctx):
         if self.login:
             return {"result": {"text": f"gh is signed in as {self.login}."}}
-        return {"result": {"text": self.reason or "Run `gh auth login` in a terminal, then wait a minute."}}
+        return {"result": {"text": self.online.reason or "Run `gh auth login` in a terminal, then wait a minute."}}
 
     # -- Polling --------------------------------------------------------------------------
-
-    def _set_online(self, online: bool, reason: str | None = None, refused: bool = False) -> None:
-        if (online, reason, refused) != (self.online, self.reason, self.refused):
-            self.online, self.reason, self.refused = online, reason, refused
-            self.space.emit("github.online", {"online": online, "account": self.login, **({"login": False} if refused else {}),
-                                              **({"reason": reason} if reason else {})},
-                            things=["account"], source="outside")
 
     def _trim_cache(self, cache: dict[str, Any]) -> None:
         if len(cache) > 2000:
@@ -1233,13 +1224,13 @@ class GitHubSpace:
                 auth_hint = " (check HARNESS_GITHUB_TOKEN)" if has_token else " (run `gh auth login`)"
                 refused = error.code == "gh.failed" and not offline and any(word in text for word in ("401", "authentic", "auth login", "credential", "token"))
                 hint = auth_hint if error.code == "gh.failed" and not offline else ""
-                self._set_online(False, f"{error}{hint}", refused or error.code == "gh.missing")
+                self.online.is_now(False, f"{error}{hint}", refused or error.code == "gh.missing")
                 wait = min(max(wait, self.poll) * 2, RETRY_MAX)
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-                self._set_online(False, f"{type(error).__name__}: {error}")
+                self.online.is_now(False, f"{type(error).__name__}: {error}")
                 wait = min(max(wait, self.poll) * 2, RETRY_MAX)
             else:
-                self._set_online(True)
+                self.online.is_now(True)
                 for row in changed:
                     self._record(row)
                 wait = next_wait

@@ -7,35 +7,39 @@ objects in `/App/group_chat` (`harness_agent.app.group_chat`). This is what lies
   (`LifeGroupChat.takes`). Who sent a message is what the platform says, which knows it by the connection.
 - Out: what the group chat sends out, a message, joining and leaving, is done on the platform (`post`, `join`, `leave`).
 
-That a group is one of this platform is what `group_platforms` says, which hands on to this what concerns such a group.
+It is the only platform whose groups are there: those of what a participant connected are in the object of that. One of another platform, which an earlier version had there, is
+only what is left of it: nothing is sent to it.
 
-The platform keeps every message. So nothing is brought over from a world that was put aside: `catch_up` has the last messages of
-each group come in again, as it does with those that were sent while the agent was not running.
+The platform keeps every message. So nothing is brought over from a world that was put aside: the last messages of each group come in again
+(`missed`), as do those that were sent while the agent was not running.
 """
 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.app import APP, SENT, exchanged
 from harness_agent.app.chat import MESSAGE
-from harness_agent.app.group_chat import EARLIER, JOINED, LEAVING, NAME, NOT_JOINED, group_name
+from harness_agent.app.conversations import KEPT
+from harness_agent.app.group_chat import EARLIER, JOIN, JOINED, LEAVE, LEAVING, NAME, NOT_JOINED, group_name
 from harness_agent.places.commons import DEFAULT_ROOM
-from harness_agent.runtime import contents
-from harness_agent.runtime.world_exchange import PLATFORM, USER
+from harness_agent.runtime import contents, life_component
+from harness_agent.runtime.life_chat import conversations_in
+from harness_agent.runtime.life_component import LifeComponent, Missed
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import COMMONS, PLATFORM, USER
 from harness_agent.runtime.world_outside import Held, NotDone, Request
 from harness_agent.world import WorldError
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
-COMMONS = "commons"  # the platform, and the place by which its events come
 GROUPS = f"/{APP}/{NAME}"
 MEMBERS_CHANGED = "commons.members_changed"
-CAUGHT_UP = 100  # messages of a group at most that come in later than they were sent
-LOOKED_AT = 2 * CAUGHT_UP  # messages of a group in the world, the last ones, among which one of the platform is looked for
+LOOKED_AT = 2 * life_component.AT_MOST  # messages of a group in the world, the last ones, among which one of the platform is looked for
 CAME = 1000  # events of the platform that are remembered, which a connection can repeat
 
 # What the platform says of a message besides who sent it and where: the content of the message in the world.
@@ -65,10 +69,26 @@ def _fields(message: dict[str, Any]) -> dict[str, Any]:
     return {name: message[name] for name in FIELDS if message.get(name) is not None}
 
 
-class LifeGroupChat:
+class LifeGroupChat(LifeComponent):
+    KEEPS = "messages of groups"
+
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
         self._came: deque[str] = deque(maxlen=CAME)
+        self.missed = Missed(life, self.KEEPS, self._lacking)
+        for kind, performer in ((MESSAGE, self.post), (JOIN, self.join), (LEAVE, self.leave)):
+            life.register_outside(NAME, kind, performer, repeatable=False)  # what may be done again does not `begin`
+
+    def world_goes_on(self) -> None:
+        self.missed.now()  # before the agent goes on
+
+    def bring_from(self, before: UnopenedWorld) -> None:
+        for _, _, own, kept in conversations_in(before.component(NAME)):
+            if slug_of(own["group"]) is None:
+                messages = list(kept.values())
+                for first in range(0, max(len(messages), 1), life_component.AT_MOST):
+                    self._must_occur(NAME, KEPT, content={"group": own["group"], "state": own["state"], "messages": messages[first:first + life_component.AT_MOST]})
+        self.missed.now()  # the platform has all the others
 
     # What the world has.
 
@@ -108,7 +128,7 @@ class LifeGroupChat:
         if kind in (MEMBERS_CHANGED, "commons.room_created", "commons.room_deleted"):
             self.look(data["room"])
         elif kind == "place.online":
-            self.catch_up()  # from now on each message comes by itself
+            self.missed.now()  # from now on each message comes by itself
         elif kind == "commons.message":
             self._message(data)
 
@@ -144,30 +164,22 @@ class LifeGroupChat:
         if is_in != self._is_in(slug) and self._occurs(JOINED if is_in else NOT_JOINED, slug) and is_in:
             self._catch_up_with(slug)
 
-    def catch_up(self) -> None:
-        """Have the world know which groups the agent is in, and have the messages it has not got come in as earlier ones, in one event for a
-        group. At most the last `CAUGHT_UP` of a group. The agent goes on without them if that fails."""
-        try:
-            self._catch_up()
-        except Exception as error:
-            self._life._world_warning(f"earlier messages of the groups are not in the world: {type(error).__name__}: {error}")
-
-    def _catch_up(self) -> None:
+    def _lacking(self, _of: None) -> Iterator[Callable[[], None]]:
+        """The world is to know which groups the agent is in, and the messages it has not got come in as earlier ones, in one event for a group. The last ones of each group."""
         life, space = self._life, self._life.commons_space
-        if space is None or life.world is None or life._world_stopped:
+        if space is None:
             return
         with life._world_lock:
+            if life.world is None:
+                return
             known = [life.world.content(group)["group"] for _, group in life.world.components(life.world.resolve(GROUPS))]
         there = [row["id"] for row in space.list_rooms(actor_id=life.identity.id) if row["can_read"]]
         for slug in dict.fromkeys([*there, *(slug for group in known if (slug := slug_of(group)) is not None)]):
-            if self._is_in(slug) and slug in there:
-                self._catch_up_with(slug)
-            else:
-                self.look(slug)
+            yield partial(self._catch_up_with if self._is_in(slug) and slug in there else self.look, slug)
 
     def _catch_up_with(self, slug: str) -> None:
         try:
-            messages = self._life.commons_space.read_room(slug, limit=CAUGHT_UP, actor_id=self._life.identity.id)["messages"]
+            messages = self._life.commons_space.read_room(slug, limit=life_component.AT_MOST, actor_id=self._life.identity.id)["messages"]
         except ValueError:  # it was removed from the group just now, or the group is gone
             return
         known = set(self._known(slug)) if messages else set()

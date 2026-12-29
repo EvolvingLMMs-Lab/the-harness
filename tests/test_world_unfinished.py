@@ -83,7 +83,7 @@ class UnfinishedCase(EventCase):
         return record
 
     def disk(self):
-        return {file.name: file.read_bytes() for file in (self.base / "unfinished").rglob("*") if file.is_file()} | {"top": dict(self.top.rows)}
+        return {file.name: file.read_bytes() for file in (self.base / "unfinished").rglob("*") if file.is_file() and not file.name.endswith("-shm")} | {"top": dict(self.top.rows)}
 
     def elsewhere(self, what):
         """What another thread gets, which waits for no one."""

@@ -122,8 +122,8 @@ class SameRulesTests(SameRulesCase):
 
     @for_each_kind
     def test_programs(self):
-        one = self.make(content=having(double=source("return a['n'] * 2"), broken="no") | {"parameters": {"double": {"n": {"required": True, "about": "a number"}}}})
-        self.assertEqual(self.w.programs(self.w.resolve(one), parameters=True), {"double": {"n": {"required": True, "about": "a number"}}})
+        one = self.make(content=having(double=source("return a['n'] * 2"), broken="no") | {"parameters": {"double": {"n": {"required": True, "about": "a number", "schema": {"type": "number"}}}}})
+        self.assertEqual(self.w.programs(self.w.resolve(one), parameters=True), {"double": {"n": {"required": True, "about": "a number", "schema": {"type": "number"}}}})
         self.assertEqual((self.do(one, "double", n=2), self.by_hand(one, "double", n=3)), (4, 6))
         with self.assertRaisesRegex(WorldError, "has no program"):
             self.do(one, "read")

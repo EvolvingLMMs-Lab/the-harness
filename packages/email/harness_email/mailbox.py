@@ -17,6 +17,7 @@ from .mime import compose, parse_message
 FETCH_BYTES = 256 * 1024
 WHOLE_BYTES = 30 * 1024 * 1024  # of a mail with attachments, which are a third longer in it
 BATCH = 20
+LOGIN = "email.login"  # the code of what fails because the mail server does not let the account in
 TIMEOUT = 30
 
 
@@ -102,7 +103,6 @@ class Mailbox:
                       for folder in self.folders}
         self._password = os.environ["EMAIL_PASSWORD"]
         self._tls = ssl.create_default_context()
-        self.problem, self.refused = None, False  # why the last session was none, and whether it was the login
 
     @contextmanager
     def _session(self, folder=None, *, writable=False):
@@ -114,9 +114,7 @@ class Mailbox:
                 try:
                     _ok(client.login(_quote(self.username), self._password))
                 except (imaplib.IMAP4.error, Failed):
-                    self.problem, self.refused = "the mail server refuses the user name or the password", True
-                    raise
-                self.problem, self.refused = None, False
+                    raise Failed(LOGIN, "the mail server refuses the user name or the password") from None
                 if folder is not None:
                     _ok(client.select(_folder(folder), readonly=not writable))
                 yield client
@@ -125,8 +123,7 @@ class Mailbox:
                     client.logout()
         except (OSError, imaplib.IMAP4.error, ValueError):
             # Provider errors can contain credentials or message content.
-            self.problem = self.problem or "IMAP failed. Check the account, TLS and folder settings."
-            raise Failed("email.imap", self.problem) from None
+            raise Failed("email.imap", "IMAP failed. Check the account, TLS and folder settings.") from None
 
     def _resolve(self, chat):
         if chat not in self.chats:

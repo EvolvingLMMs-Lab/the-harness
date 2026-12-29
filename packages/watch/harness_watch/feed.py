@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from agent_space.space import Refused, Space, SqliteStore
 from agent_space.util import now
+from harness.sdk import space_online
 
 RETRY_MAX = 3600.0
 RECENT = 30
@@ -98,9 +99,6 @@ class WatchSpace:
         self.source, self.settings = source, settings
         self.poll = source.poll if poll is None else poll
         self.owner_identity = owner_identity
-        self.online = False
-        self.reason: str | None = None
-        self.refused = False  # it is not signed in: that is no cut
         self.things: dict[str, dict[str, Any]] = {}
         self.order: deque[str] = deque(maxlen=RECENT * 10)
         self._closing = False
@@ -132,6 +130,7 @@ class WatchSpace:
             vocabulary=vocabulary, store=store, keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": {"role": "member", "owner": "owner"}},
         )
+        self.online = space_online.Online(self.space, f"{ns}.online", dict)
         h = self.space.handlers
         h.observe = self._observe
         h.admit = self._admit
@@ -145,8 +144,7 @@ class WatchSpace:
         return request["role"]
 
     def _observe(self, ctx):
-        account = {"id": "account", "type": f"{self.source.namespace}.account", "online": self.online,
-                   **({"login": False} if self.refused else {}), **({"reason": self.reason} if self.reason else {}), "confirmed": now()}
+        account = {"id": "account", "type": f"{self.source.namespace}.account", **self.online.shown(), "confirmed": now()}
         recent = [self.things[t] for t in list(self.order)[-RECENT:] if t in self.things]
         out: dict[str, Any] = {"structure": {"things": [account, *recent]}, "confirmed": account["confirmed"]}
         if "text" in ctx.forms:
@@ -157,15 +155,9 @@ class WatchSpace:
     async def _login(self, ctx):
         if self.online:
             return {"result": {"text": "It is signed in and the service answers."}}
-        return {"result": {"text": self.reason or self.source.login_text}}
+        return {"result": {"text": self.online.reason or self.source.login_text}}
 
     # -- Polling --------------------------------------------------------------------------
-
-    def _set_online(self, online: bool, reason: str | None = None, refused: bool = False) -> None:
-        if (online, reason, refused) != (self.online, self.reason, self.refused):
-            self.online, self.reason, self.refused = online, reason, refused
-            self.space.emit(f"{self.source.namespace}.online", {"online": online, **({"login": False} if refused else {}), **({"reason": reason} if reason else {})},
-                            things=["account"], source="outside")
 
     def _take(self) -> list[Item]:
         items = self.source.take(self.settings.seen)
@@ -189,12 +181,12 @@ class WatchSpace:
         try:
             items = await asyncio.to_thread(self._take)
         except WatchError as error:
-            self._set_online(False, f"{error.code}: {error}", error.code == "watch.missing")
+            self.online.is_now(False, f"{error.code}: {error}", error.code == "watch.missing")
             return False
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            self._set_online(False, f"{type(error).__name__}: {error}")
+            self.online.is_now(False, f"{type(error).__name__}: {error}")
             return False
-        self._set_online(True, getattr(self.source, "problem", None))
+        self.online.is_now(True, getattr(self.source, "problem", None))
         for item in items:
             self._record(item)
         return True

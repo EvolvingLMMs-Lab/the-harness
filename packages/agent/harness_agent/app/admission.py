@@ -31,10 +31,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from harness_agent.app.component import ANYONE, given_name, having, mine, native, only, takes
-from harness_agent.app.consent import ADMIT, ADMITTING, closed, counts, only_these
+from harness_agent.app.component import ANYONE, given_name, having, mine, native, only, only_these, takes
+from harness_agent.app.consent import ADMIT, ADMITTING, closed, counts
 from harness_agent.app.exchange import participant_name
 from harness_agent.world.backends import Native
+from harness_agent.world.parameters import A_PATH, YES_OR_NO
 
 PEOPLE = "people"
 GROUPS = "groups"
@@ -60,6 +61,8 @@ ADMITTED = "admitted"
 REFUSED = "refused"
 
 OPEN = ("admit", "read_request")
+
+ONE_REQUEST = {"request": ("the name or the path of a request that is in this object", A_PATH)}  # what its programs take
 
 
 def fields(people: str = EVERYONE, groups: str = EVERYONE) -> dict[str, Any]:
@@ -139,7 +142,7 @@ def arrive(me: Any, what: str, name: str, who: dict[str, Any], held: dict[str, A
     return mine(me, there), False
 
 
-def _asked(me: Any, name: Any) -> str:
+def _request_name(me: Any, name: Any) -> str:
     """The name of a request, from that or from its path."""
     path = given_name(me, name)
     found = path.removeprefix(me.path() + "/") if path is not None else ""
@@ -160,7 +163,7 @@ def natives(name: str, becomes: Becomes) -> dict[str, Native]:
             raise ValueError("whether somebody is admitted is true or false")
         told = {"kind": ADMIT, "admitted": let_in}
         if "request" in given:
-            there = _asked(me, given["request"])
+            there = _request_name(me, given["request"])
             what, who, state = me.call(mine(me, there), "of")
             if state == (now := ADMITTED if let_in else REFUSED):
                 return None
@@ -210,17 +213,17 @@ def natives(name: str, becomes: Becomes) -> dict[str, Native]:
         me.change(new)
         return {"kind": kind, "object": me.path()}
 
-    @takes({"request": "the name or the path of a request that is in this object"}, {"admitted": "false if it is refused"})
+    @takes(ONE_REQUEST, {"admitted": ("false if it is refused", YES_OR_NO)})
     def admit(me: Any, arguments: dict[str, Any]) -> str:
         """Gives the path of what the messages are in now that were held."""
         only_these(arguments, "request", "admitted")
-        return (settled(me, arguments, {"object": me.caller()["path"]}) or {"object": mine(me, _asked(me, arguments["request"]))})["object"]
+        return (settled(me, arguments, {"object": me.caller()["path"]}) or {"object": mine(me, _request_name(me, arguments["request"]))})["object"]
 
-    @takes({"request": "the name or the path of a request that is in this object"})
+    @takes(ONE_REQUEST)
     def read_request(me: Any, arguments: dict[str, Any]) -> list[dict[str, Any]]:
         """What was said until now by whom a request is of."""
         only_these(arguments, "request")
-        return [{part: one[part] for part in ("sender", "content", "time")} for one in me.call(mine(me, _asked(me, arguments["request"])), "words")]
+        return [{part: one[part] for part in ("by", "content", "time")} for one in me.call(mine(me, _request_name(me, arguments["request"])), "words")]
 
     return {f"{name}.{ADMITTING}": admitting, f"{name}.admit": admit, f"{name}.read_request": read_request}
 
@@ -247,8 +250,8 @@ def _keep(me: Any, arguments: dict[str, Any]) -> None:
         me.create(name, {"said": []} | having(read=(native("admission.words.read"), only(me.id())), events=(native("admission.words.events"), only(me.id())),
                                               add=(native("admission.words.add"), only(me.id()))))
     me.call(mine(me, name), "add", held | {"time": me.time()})
-    by = own.get("from", [])
-    me.change(own | {"said": own["said"] + 1, "last": me.time()} | ({"from": [*by, held["sender"]]} if "from" in own and held["sender"] not in by else {}))
+    there = own.get("from", [])
+    me.change(own | {"said": own["said"] + 1, "last": me.time()} | ({"from": [*there, held["by"]]} if "from" in own and held["by"] not in there else {}))
 
 
 def _words(me: Any, _arguments: dict[str, Any]) -> list[dict[str, Any]]:

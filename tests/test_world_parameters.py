@@ -1,8 +1,10 @@
 """What the programs of objects say that they take: native ones where they are defined, those that are source next to the
-source; that every program of the App that others may call says it, and that it is what the program knows."""
+source; that every program of the App that others may call says it, and that it is what the program knows; and what a value is
+refused for that is no such argument."""
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -17,7 +19,9 @@ from harness_agent import host
 from harness_agent.app import AGENT, COMPONENTS
 from harness_agent.app.terminal import OF_A_WAKE
 from harness_agent.world import WorldError
-from harness_agent.world.backends import said_to_take, takes
+from harness_agent.places.channels import taken
+from harness_agent.world.parameters import (A_PATH, A_TEXT, A_TIME, SOME_BYTES, SOME_SECONDS, WHOLE, YES_OR_NO, check, either, fields_of, list_of, named, one_of, or_null,
+                                            said_to_take, takes, up_to)
 from harness_agent.world.programs import allows
 from test_agent_app import OWNER, AppCase
 from test_life_world import LifeWorldCase
@@ -32,13 +36,14 @@ PROGRAMS = "def run(me, a):\n    return me.programs(a['path'], parameters=a['par
 
 class SayingTests(ProgramCase):
     def test_a_program_that_is_source_says_it_in_the_content(self):
-        about = {"n": {"required": True, "about": "a number"}, "by": {"required": False, "about": "another"}}
+        about = {"n": {"required": True, "about": "a number", "schema": {"type": "number"}}, "by": {"required": False, "about": "another", "schema": {}}}
         a, asker = self.begin(
-            a=having(fields={"parameters": {"double": about, "gone": about, "odd": {"n": "a number"}, "worse": 3}},
-                     double=source("return a['n'] * a.get('by', 2)"), odd=source("return 1"), worse=source("return 2"),
+            a=having(fields={"parameters": {"double": about, "gone": about, "odd": {"n": "a number"}, "worse": 3, "bad": {"n": about["n"] | {"schema": "number"}}, "older": {"n": {"required": True, "about": "a number"}}}},
+                     double=source("return a['n'] * a.get('by', 2)"), odd=source("return 1"), worse=source("return 2"), bad=source("return 3"),
+                     older=source("return 4"),
                      silent=source("return a")),
             asker=having(ask=PROGRAMS))
-        said = {"double": about, "odd": None, "worse": None, "silent": None}
+        said = {"double": about, "odd": None, "worse": None, "bad": None, "older": {"n": {"required": True, "about": "a number", "schema": {}}}, "silent": None}
         self.assertEqual(self.w.programs(a), list(said))
         self.assertEqual(self.w.programs(a, parameters=True), said)
         self.assertEqual(execute(self.w, asker, "ask", {"path": "/a", "parameters": True}), said)
@@ -56,11 +61,11 @@ class SayingTests(ProgramCase):
                 self.assertEqual(execute(w, a, "f"), 1)
 
     def test_a_native_program_says_it_where_it_is_defined(self):
-        @takes({"a": "one"}, {"b": "two"})
+        @takes({"a": ("one", A_TEXT)}, {"b": ("two", WHOLE)})
         def program(me, arguments):
             return arguments
 
-        said = {"a": {"required": True, "about": "one"}, "b": {"required": False, "about": "two"}}
+        said = {"a": {"required": True, "about": "one", "schema": A_TEXT}, "b": {"required": False, "about": "two", "schema": {"type": "integer"}}}
         self.assertEqual(said_to_take(program.parameters), said)
         self.assertEqual(program(None, 1), 1)
         self.begin()
@@ -71,7 +76,68 @@ class SayingTests(ProgramCase):
         self.assertEqual({name: sorted(one) for name, one in given.items()}, {"read": ["text"], "write": ["data", "text"], "remove": [], "read_as_text": [],
                                                                                         "change_permissions": ["permissions"]})
         given["write"]["data"]["about"] = "spoiled"  # a copy
-        self.assertNotEqual(self.w.programs(file, parameters=True), given)
+        given["write"]["data"]["schema"]["properties"]["$bytes"]["type"] = "spoiled"
+        self.assertEqual(self.w.programs(file, parameters=True)["write"]["data"]["schema"], SOME_BYTES)
+        self.assertEqual(SOME_BYTES["properties"]["$bytes"]["type"], "string")
+
+    def test_what_a_schema_from_outside_says_is_handed_on(self):
+        def of(name, one, needed=()):
+            return taken({"type": "object", "properties": {name: one}, "required": list(needed)})[name]
+
+        self.assertEqual(of("n", {"type": "integer", "minimum": 1, "maximum": 9, "description": "How  many."}, ["n"]),
+                         {"required": True, "about": "How many.; a whole number, at least 1, at most 9", "schema": {"type": "integer", "minimum": 1, "maximum": 9}})
+        self.assertEqual(of("how", {"type": "string", "enum": ["a", "b"]}), {"required": False, "about": "text, one of a, b", "schema": {"type": "string", "enum": ["a", "b"]}})
+        self.assertEqual(of("list", {"type": "array", "items": {"type": "string"}})["about"], 'a list; as in {"type": "string"}'.replace(";", ","))
+        self.assertEqual(of("any", True), {"required": False, "about": "any value", "schema": {}})
+
+
+class CheckTests(unittest.TestCase):
+    """What `check` refuses, and that it says which argument it is and what that should be."""
+
+    def test_what_a_value_is(self):
+        person = fields_of(platform=A_TEXT, account=A_TEXT)
+        for schema, right, wrong in (
+                (A_TEXT, ["a", " "], [("", "`x` is empty"), (3, "`x` is text, not 3"), (None, "not null")]),
+                (or_null(A_TEXT), ["a", None], [(3, "text or null")]),
+                (WHOLE, [3, -3], [(3.5, "a whole number, not 3.5"), ("3", 'not "3"'), (True, "not true")]),
+                (up_to(9), [1, 9], [(0, "at least 1"), (10, "at most 9")]),
+                (SOME_SECONDS, [0.5, 60], [(0, "a number, above 0, not 0"), ("an hour", 'above 0, not "an hour"'), (float("inf"), "a number"), (10 ** 400, "a number")]),
+                (YES_OR_NO, [True, False], [("yes", "true or false"), (1, "true or false, not 1")]),
+                (one_of("daily", "weekly", None), ["daily", None], [("monthly", 'one of daily, weekly, null, not "monthly"'), (["daily"], "one of")]),
+                (one_of(1), [1], [(True, "one of 1, not true")]),
+                (A_TIME, [NOW, 0.5], [("2026-12-25T09:00", "seconds since the epoch"), (True, "not true")]),
+                (A_TIME | {"type": ["number", "string"]}, [NOW, "2026-12-25T09:00", "2026-12-25", "2028-02-29 23:59:59.5", "2026-12-25T09:00+08:00", "2026-12-25T09:00Z"], [
+                    ("2026-02-29", "a local time"), ("2026-12-25T24:01", "a local time"), ("0000-01-01", "a local time"), ("tomorrow", 'or a local time such as 2026-12-25T09:00, not "tomorrow"')]),
+                (A_PATH, ["/App", "."], [(["/App"], "the path of an object")]),
+                (person, [ADA], [("ada", 'named fields, not "ada"'), ({"platform": "mail"}, "`x` needs account"), (ADA | {"name": "A"}, "`x` has platform, account, not name"),
+                                 (ADA | {"account": 3}, "`x.account` is text, not 3")]),
+                (list_of(A_TEXT), [[], ["a"]], [("a", "a list"), (["a", 3], r"`x\[1\]` is text, not 3")]),
+                (list_of(A_TEXT) | {"minItems": 1}, [["a"]], [([], "`x` is empty")]),
+                (either(person, list_of(person)), [ADA, [ADA, ADA]], [("ada", "named fields or a list, not"), ([3], "named fields or a list")]),
+                (named(named(YES_OR_NO)), [{}, {"a": {"b": True}}], [({"a": {"b": 1}}, "`x.a.b` is true or false, not 1")]),
+                (SOME_BYTES, [b"ab", {"$bytes": "YWI="}], [("ab", "bytes"), ({"$bytes": "?"}, "bytes")]),
+                (either({"type": "string"}, SOME_BYTES), ["", b"ab"], [(3, "text or bytes, not 3")]),
+                ({"type": "string", "maxLength": 3}, ["abc"], [("abcd", "of at most 3 characters")]),
+                # What it does not know, or cannot read, it lets pass.
+                ({}, [None, 3, {"a": b"b"}], []), ({"$ref": "#/a", "pattern": "a", "type": "odd"}, [3], []), ({"type": ["string", "odd"]}, [3], []),
+                ({"type": "string", "format": "path"}, ["C:/a"], []), ({"type": "object", "additionalProperties": False, "patternProperties": {"^x": {}}}, [{"x1": 3}], []),
+                ({"type": 3, "enum": "ab", "minimum": "a", "anyOf": [], "properties": 3}, [3, {"a": 1}], [])):
+            for value in right:
+                with self.subTest(schema=schema, right=value):
+                    check("do", {"x": {"required": True, "schema": schema}}, {"x": value})
+            for value, why in wrong:
+                with self.subTest(schema=schema, wrong=str(value)[:40]):
+                    with self.assertRaisesRegex(ValueError, why):
+                        check("do", {"x": {"required": True, "schema": schema}}, {"x": value})
+
+    def test_which_arguments_there_are(self):
+        said = {"a": {"required": True, "about": ""}, "b": {"required": False, "about": "", "schema": WHOLE}}
+        check("do", said, {"a": object, "b": 3})  # nothing says what `a` is
+        for given, why in (({"b": 3}, "'do' needs a"), ({"a": 1, "c": 2}, "'do' takes a, b, not c"), ({"a": 1, "b": "3"}, "'do' does not take this: `b` is a whole number, not \"3\"")):
+            with self.assertRaisesRegex(ValueError, why):
+                check("do", said, given)
+        with self.assertRaisesRegex(ValueError, "'do' takes nothing, not a"):
+            check("do", {}, {"a": 1})
 
 
 class AppTests(AppCase):
@@ -99,7 +165,7 @@ class AppTests(AppCase):
             for name, said in programs.items():
                 with self.subTest(component.name, program=name):
                     self.assertIsNotNone(said)
-                    self.assertTrue(all(one["about"] for one in said.values()))
+                    self.assertTrue(all(one["about"] and one["schema"] for one in said.values()))
 
     def test_what_they_say_is_what_they_know(self):
         text, back = {"text": "hi"}, {"since": NOW - 9, "limit": 5}
@@ -181,7 +247,7 @@ class AppTests(AppCase):
 
     def test_of_what_is_connected_too(self):
         """The programs of a connection, of what is in it, and the App's own. What a package declares is declared here with what it takes."""
-        text, back, about = {"text": "hi"}, {"since": NOW - 9, "limit": 5}, {"n": {"required": True, "about": "a number"}, "m": {"required": False, "about": "another"}}
+        text, back, about = {"text": "hi"}, {"since": NOW - 9, "limit": 5}, {"n": {"required": True, "about": "a number", "schema": {"type": "integer"}}, "m": {"required": False, "about": "another", "schema": {}}}
         given = {"n": 1}, {"n": 1, "m": 2}
         read = {"news": 1}, {"act": 1}, {"before": 9} | back
         there = {"things": {"chat": {"in": None}}, "messages": {"send": True, "reply": True, "private": "private:", "kind": "chat"},
@@ -206,7 +272,7 @@ class AppTests(AppCase):
             ("/App", "remove", {"connection": f"{S}-2"}),
         ]
         chat = {"in": [{"kind": "chat", "id": "private:ada", "name": "Ada"}], "person": ADA | {"platform": "there"}}
-        one = {"title": "There", "kind": "connection", "body": "b", "publisher": {"platform": "a", "account": "b"},
+        one = {"title": "There", "kind": "connection", "body": "b", "by": {"platform": "a", "account": "b"},
                "installs": {"what": "there", "title": "There", "declared": there, "settings": [], "needs": []}}
         happens = {name: {"component": "there", "participant": None, "object": None} | one for name, one in {
             "offered": {"component": "showcase", "kind": "offered", "content": {"works": [one]}}, "there": {"kind": "state", "content": {"state": "connected", "account": "me"}},
@@ -230,6 +296,7 @@ class AppTests(AppCase):
                 arguments = {name: made if value == "TASK" else value for name, value in arguments.items()}
                 with self.subTest(path, program=program, given=arguments):
                     self.assertLessEqual(needed, set(arguments))
+                    check(program, said, arguments)  # what it takes is not refused where a call is written down for later
                     for name in needed if number == 0 and "delivers" not in arguments else ():
                         with self.assertRaises(WorldError):
                             self.ask(path, program, {other: value for other, value in arguments.items() if other != name})
@@ -265,7 +332,14 @@ class ToolTests(LifeWorldCase):
         view = host.world(server, {"identity": ["ada"], "path": ["/App/chat"]})
         self.assertEqual(view["programs"], ["send", "read", "accounts", "receive", "inside", "admitting", "admit", "read_request", "permit"])
         self.assertEqual(set(view["parameters"]), {"send", "read", "accounts", "inside", "admit", "read_request"})
-        self.assertEqual(view["parameters"]["read"]["participant"], {"required": True, "about": '{"platform": text, "account": text}'})
+        self.assertEqual(view["parameters"]["read"]["participant"], {
+            "required": True, "about": '{"platform": text, "account": text}', "schema": {"type": "object", "format": "participant", "properties": {
+                "platform": {"type": "string", "minLength": 1}, "account": {"type": "string", "minLength": 1}}, "required": ["platform", "account"], "additionalProperties": False}})
+        create = host.world(server, {"identity": ["ada"], "path": ["/App/calendar"]})["parameters"]["create"]
+        self.assertEqual({name: one["schema"] for name, one in create.items()}, {
+            "text": {"type": "string", "minLength": 1}, "time": {"type": ["number", "string"], "format": "epoch-time"}, "repeat": {"enum": ["daily", "weekly", None]},
+            "lasts": {"type": ["number", "null"], "exclusiveMinimum": 0}, "kind": {"type": ["string", "null"], "minLength": 1, "maxLength": 40}})
+        json.dumps(create)
         self.assertEqual(host.world(server, {"identity": ["ada"]})["parameters"], {})
 
 

@@ -12,9 +12,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from agent_space.space import Failed, Refused, Space, SqliteStore
-from harness.sdk import atomic_write, space_media as media
+from harness.sdk import atomic_write, space_media as media, space_online
 
-from .mailbox import Mailbox
+from .mailbox import LOGIN, Mailbox
 from .mime import answering
 
 
@@ -98,7 +98,6 @@ class EmailSpace:
         if not owner:
             raise ValueError("Specify the owning identity")
         self.mailbox, self.owner = mailbox, owner
-        self.online = None
         self.joined = asyncio.Event()
         store = _record(data, owner, mailbox)
         # Keep the record identity stable so reconnecting clients resume at the right sequence.
@@ -115,6 +114,7 @@ class EmailSpace:
                 },
             },
         )
+        self.online = space_online.Online(self.space, "email.online", lambda: {"account": mailbox.account}, [mailbox.account])
         self.recent = deque(maxlen=30)
         self.last = {}  # by private chat: the last mail that came there
         for event in store.read():
@@ -138,7 +138,7 @@ class EmailSpace:
         return "owner"
 
     def observe(self, ctx):
-        things = [{"id": self.mailbox.account, "type": "email.account", "account": self.mailbox.account, "online": bool(self.online)},
+        things = [{"id": self.mailbox.account, "type": "email.account", "account": self.mailbox.account, **self.online.shown()},
                   *self.mailbox.list_folders()["folders"]]
         things.extend({"id": msg["message"], "type": "email.message", **msg} for msg in self.recent)
         out = {"structure": {"things": things}}
@@ -185,14 +185,14 @@ class EmailSpace:
 
     async def poll_once(self):
         store = self.space.store
-        online = True
+        failed = None
         cursors = json.loads(store.get_meta("uids") or "{}")
         for chat, folder in self.mailbox.chats.items():
             previous = cursors.get(chat)
             try:
                 cursor, messages = await asyncio.to_thread(self.mailbox.poll, chat, previous)
-            except (Failed, Refused):
-                online = False
+            except (Failed, Refused) as error:
+                failed = error
                 continue
             if cursor == previous:
                 continue
@@ -212,10 +212,7 @@ class EmailSpace:
                     self.space.emit("email.message", msg, things=[msg["message"]], source="outside")
             for msg in messages:
                 self.remember(msg)
-        if self.online != online:
-            self.online = online
-            self.space.emit("email.online", {"online": online, "account": self.mailbox.account, **(
-                {} if online else {"reason": self.mailbox.problem or "the mail server did not answer", **({"login": False} if self.mailbox.refused else {})})}, things=[self.mailbox.account], source="outside")
+        self.online.is_now(failed is None, failed and str(failed), failed is not None and failed.code == LOGIN)
 
     async def poll(self):
         await self.joined.wait()

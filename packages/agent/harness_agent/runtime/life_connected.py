@@ -1,4 +1,5 @@
 """What is connected to an agent's world, and what is outside it: the accounts and servers that places connect (`places.places`), each with an object in the App (`harness_agent.app.connected`).
+What of this an account on a platform and a server of tools each do in their way is in `connected_kinds`.
 
 In: what a place tells is an external event for its object, as the declaration of its package says (`places.channels`): a message that a participant sent, a change of one, news of what is there, that the
 account is in a group now or no longer, that it is connected or why it is not, and what there is and can be done. Nothing is left out here because of who it is from; the object decides that. Only the account's own
@@ -12,12 +13,11 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable, Iterable, Iterator
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness.sdk import Problem, connectors, mcp_directory
+from harness.sdk import Problem
 from harness_agent.world import blocks
-from harness_agent.app import APP, COMPONENTS, NOT_SENT, SENT, ObjectStore, exchanged, natives
+from harness_agent.app import APP, COMPONENTS, NOT_SENT, SENT, exchanged
 from harness_agent.app.admission import GROUPS, PEOPLE
 from harness_agent.app.attachments import stored
 from harness_agent.app.chat import NAME as CHAT
@@ -26,13 +26,15 @@ from harness_agent.app.connected import (ACT, CONNECT, CONNECTED, CONNECTING, DE
 from harness_agent.app.consent import CONSENTING
 from harness_agent.app.conversations import CHANGED, EDITED, KEPT, MESSAGE, REACTION, WITHDRAWN
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
-from harness_agent.app.installing import ADOPTED, INSTALL, REMOVE, SAME
-from harness_agent.memory.state import read
+from harness_agent.app.installing import ADOPTED, REMOVE, SAME
 from harness_agent.places import channels, places as places_module
 from harness_agent.runtime import contents
-from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.runtime.life_chat import parts
-from harness_agent.runtime.world_exchange import PLATFORM
+from harness_agent.runtime.connected_kinds import SERVER, Channels, Servers
+from harness_agent.runtime.life_chat import as_it_was, parts
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.life_group_chat import slug_of
+from harness_agent.runtime.unopened_world import Kept, UnopenedWorld
+from harness_agent.runtime.who import PERSON, PLATFORM
 from harness_agent.runtime.world_outside import INTERRUPTED, EVERY, Held, NotDone, Request
 from harness_agent.world import Occurred, WorldError
 from harness_agent.world.programs import VALUE_SIZE
@@ -40,31 +42,40 @@ from harness_agent.world.programs import VALUE_SIZE
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
-SERVER = "mcp-"  # what installs a server of tools of this host begins with, and then its name
 AT_MOST, WORDS_SHOWN = 5, 500  # of what somebody said who waits, and the characters of each
 SIZE_SAID = "The file {name} has {size} and was left where it is."
 
 
-class LifeConnected:
-    SERVER = SERVER
+class LifeConnected(LifeComponent):
+    KEEPS = "connections"
 
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
+        self._channels, self._servers = Channels(life), Servers(life)
         self.kinds: dict[str, dict[str, Any]] = {}  # by the name of a connection: what the channel of its package declares
         self._offered: list[dict[str, Any]] | None = None
         for kind, performer, repeatable in ((MESSAGE, self._send, False), (ACT, self._act, False), (CONNECT, self._connect, True), (DISCONNECT, self._disconnect, True), (SETTINGS, self._settle, True)):
             life.register_outside(EVERY, kind, performer, repeatable=repeatable)
         life.register_outside(APP, REMOVE, self._forget)
 
+    # Which kind something is of.
+
+    def _of(self, what: str) -> Channels | Servers:
+        return self._servers if what.startswith(SERVER) else self._channels
+
+    def _of_row(self, row: dict[str, Any]) -> Channels | Servers:
+        return self._servers if row.get("kind") == "mcp" else self._channels
+
     # What the world has.
 
     def names(self) -> list[str]:
         """The names of the connections."""
-        with self._life._world_lock:
-            return [] if self._life.world is None else list(self._app().get("connections", []))
+        with self._life.seeing_world() as world:
+            return [] if world is None else list(self._app().get("connections", []))
 
     def _app(self) -> dict[str, Any]:
-        return self._life.world.content(self._life.world.resolve(f"/{APP}"))
+        world = self._life.world_seen
+        return world.content(world.resolve(f"/{APP}"))
 
     def content(self, name: str) -> dict[str, Any] | None:
         return self._life._content_there(f"/{APP}/{name}")
@@ -86,11 +97,11 @@ class LifeConnected:
         """The connections as the frontends show them. `asking`: who waits to be let in, `{request, name, group, said, words, time}`: how
         much was said, and the last of it, which only who decides on it is shown. `declaration`: what the package declares now, None if it is not installed."""
         life, listed = self._life, []
-        found, _ = channels.kinds() if self.names() else ({}, {})
+        there = {name: own for name in self.names() if (own := self.content(name)) is not None}
+        now = {name: one for kind in (self._channels, self._servers) for name, one in kind.shown({name: own for name, own in there.items() if self._of(own["what"]) is kind}).items()}
         with life._world_lock:
             for name in self.names():
-                own, place = self.content(name), life.places.get(name)
-                declaration = found.get(own["what"]) if not own["what"].startswith(SERVER) else {"name": channels.words(own["title"])}
+                own, place, declaration = self.content(name), life.places.get(name), now.get(name)
                 asking = [self.content(f"{name}/{request}") | {"request": request} for what in (PEOPLE, GROUPS) for request in own["asking"][what].values()]
                 listed.append({
                     "account": name, "object": f"/{APP}/{name}", "kind": own["what"], "title": own["title"], "name": (declaration or {}).get("name") or channels.words(own["title"]),
@@ -105,7 +116,7 @@ class LifeConnected:
         """The last of what was said by who waits: `{name, text}`."""
         world = self._life.world
         held = [world.content(one)["said"] for _, one in sorted(world.components(world.resolve(f"/{APP}/{request}")), key=lambda one: int(one[0].rpartition("-")[2]))][-2:]
-        return [{"name": ((one["content"].get("entry") or {}).get("data") or {}).get("name") or one["sender"].get("account"), "text": blocks.text_of(one["content"])[:WORDS_SHOWN]}
+        return [{"name": ((one["content"].get("entry") or {}).get("data") or {}).get("name") or one["by"].get("account"), "text": blocks.text_of(one["content"])[:WORDS_SHOWN]}
                 for said in held for one in said][-AT_MOST:]
 
     def _title(self, name: str, one: str) -> str:
@@ -117,7 +128,7 @@ class LifeConnected:
 
     def conversations(self, name: str) -> Iterator[tuple[str, dict[str, Any]]]:
         """The things of a connection in which something is said, with their contents."""
-        world, ahead = self._life.world, [f"/{APP}/{name}"]
+        world, ahead = self._life.world_seen, [f"/{APP}/{name}"]
         while ahead:
             path = ahead.pop(0)
             for step, held in world.components(world.resolve(path)):
@@ -172,7 +183,7 @@ class LifeConnected:
         if account.get("online"):
             return self._is_there(name, account)
         if account.get("login") is False:
-            return [exchanged(name, STATE, content={"state": NOT_CONNECTED, "reason": str(account.get("reason") or account.get("error") or "the login is refused")})]
+            return [exchanged(name, STATE, content={"state": NOT_CONNECTED, "reason": str(account.get("reason") or "the login is refused")})]
         return []
 
     def _is_there(self, name: str, data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -185,9 +196,7 @@ class LifeConnected:
 
     def _declaration(self, name: str) -> dict[str, Any]:
         place = self._life.places[name]
-        if hasattr(place, "declaration"):
-            return place.declaration()
-        return channels.for_the_world(self.kinds[name], place.vocabulary())
+        return self._of_row(place.row).declaration(place, self.kinds[name])
 
     def _told(self, name: str, declared: dict[str, Any], type: str | None, entry: dict[str, Any], data: dict[str, Any]) -> dict[str, Any] | None:
         messages, notifications = declared["messages"] or {}, declared["notifications"] or {}
@@ -336,62 +345,37 @@ class LifeConnected:
 
     def _connect(self, request: Request) -> tuple[str, dict[str, Any]]:
         """Something is to be connected. If a participant gave what it needs that is there already (`channels.add`)."""
-        life, name, what, settings = self._life, request.value["component"], request.content["what"], request.content.get("settings") or {}
-        row = next((row for row in places_module.load(life.identity) if row["id"] == name), None)
+        identity, name, what = self._life.identity, request.value["component"], request.content["what"]
         try:
-            row = self._server_row(name, what, settings, row) if what.startswith(SERVER) else self._channel_row(name, what, settings, row)
+            row = self._of(what).row(name, what, request.content.get("settings") or {}, places_module.found(identity, name))
         except Problem as problem:
             raise NotDone(": ".join(filter(None, (problem.reason, problem.fix)))) from None
-        places_module.put(life.identity, {part: one for part, one in row.items() if part != "disconnected"})
+        places_module.put(identity, {part: one for part, one in row.items() if part != "disconnected"})
         self.start_again(name)
         return SENT, {}  # that it is there, or why not, is told by what is there now
 
-    def _channel_row(self, name: str, what: str, settings: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
-        declaration = channels._declaration(what)
-        given = {part: one for part, one in settings.items() if part in {field["id"] for field in declaration["fields"] if field["kind"] != "secret"}}
-        values, _ = channels._values(declaration, given, complete=False)
-        values = {field["id"]: field["default"] for field in declaration["fields"] if field["default"] not in (None, "") and field["kind"] != "secret"} | values
-        kept = (row or {}).get("secrets") or {}
-        if missing := channels.lacking(declaration, values, kept):
-            raise NotDone(f"a participant has to give: {', '.join(missing)}")
-        row = row or channels.row_of(self._life, name, declaration, values, kept)
-        channels.write_config(self._life, row, values)
-        return row
-
     def _disconnect(self, request: Request) -> tuple[str, dict[str, Any]]:
-        name = request.value["component"]
-        self._stop(name)
-        self._cut(name)
+        self._ends(request.value["component"], lambda kind, row: kind.cut(row))
         return SENT, {}
-
-    def _cut(self, name: str) -> None:
-        row = next((row for row in places_module.load(self._life.identity) if row["id"] == name), None)
-        if row is not None and row["kind"] == "mcp":
-            self._forget_server(row)
-            places_module.put(self._life.identity, row | {"disconnected": True})
-        else:
-            channels.cut(self._life, name)
 
     def _forget(self, request: Request) -> tuple[str, dict[str, Any]]:
         """A connection was removed."""
-        name = request.content["name"]
-        self._stop(name)
-        row = next((row for row in places_module.load(self._life.identity) if row["id"] == name), None)
-        if row is not None and row["kind"] == "mcp":
-            self._forget_server(row)
-            places_module.remove(self._life.identity, name)
-        else:
-            channels.forget(self._life, name)
+        self._ends(request.content["name"], lambda kind, row: kind.forget(row))
         return SENT, {}
 
+    def _ends(self, name: str, ending: Callable[[Channels | Servers, dict[str, Any]], None]) -> None:
+        self._stop(name)
+        if (row := places_module.found(self._life.identity, name)) is not None:
+            ending(self._of_row(row), row)
+
     def _settle(self, request: Request) -> tuple[str, dict[str, Any]]:
-        channels.settle(self._life, request.value["component"], request.content["settings"])
+        name = request.value["component"]
+        self._of(self.content(name)["what"]).settle(name, request.content["settings"])
         return SENT, {}
 
     def start_again(self, name: str) -> None:
         self._stop(name)
-        row = next(row for row in places_module.load(self._life.identity) if row["id"] == name)
-        self._life._open_place(row)
+        self._life._open_place(places_module.found(self._life.identity, name))
 
     def _stop(self, name: str) -> None:
         if (place := self._life.places.pop(name, None)) is not None:
@@ -399,12 +383,9 @@ class LifeConnected:
         self.kinds.pop(name, None)
 
     def opens(self, row: dict[str, Any]) -> None:
-        """A place is about to be opened. What it tells is as its package declares."""
-        if row.get("channel"):
-            if (declared := channels.declared(row["channel"])) is not None:
-                self.kinds[row["id"]] = declared
-        elif row["kind"] == "mcp":
-            self.kinds[row["id"]] = {"kind": "mcp", "login": {"online": None, "verb": None}, "messages": None, "notifications": None, "groups": None, "things": {"resource": {"in": None}}, "programs": {}}
+        """A place is about to be opened. What it tells is as its package declares, or as every one of its kind."""
+        if (declared := self._of_row(row).declared(row)) is not None:
+            self.kinds[row["id"]] = declared
 
     # The same account again.
 
@@ -424,88 +405,25 @@ class LifeConnected:
         if not became.entered:
             self._life._world_warning(f"{name} is the account of {before} and does not go on as that: {became.reason}")
 
-    # Servers of tools.
-
-    @staticmethod
-    def servers() -> list[dict[str, Any]]:
-        """The servers that can be connected: those of the host, and the ones it offers. Each with `what`, `title`, `inputs`."""
-        found = [{"what": SERVER + row["name"], "title": row["title"], "about": row["target"], "inputs": []} for row in connectors.mcp_servers()]
-        there = {one["what"] for one in found}
-        return found + [{"what": SERVER + entry["name"], "title": entry["title"], "about": entry["about"], "about_zh": entry.get("about_zh"), "inputs": entry["inputs"]}
-                        for entry in mcp_directory.entries() if SERVER + entry["name"] not in there]
+    # What can be connected.
 
     @staticmethod
     def server_kinds() -> list[dict[str, Any]]:
-        """The servers that can be connected, each declared as a kind of channel is (`channels.kinds`): what it asks for are its fields."""
-        return [{"kind": one["what"], "name": channels.words(one["title"]), "about": channels.words({"en": one["about"] or "", "zh": one.get("about_zh") or one["about"] or ""}), "fields": [
-            {"id": row["name"], "label": channels.words({"en": str(row.get("label") or row["name"]), "zh": str(row.get("label_zh") or row.get("label") or row["name"])}),
-             "kind": "secret" if row.get("secret") else "text", "required": not row.get("optional"), "at_first": False} for row in one["inputs"]]} for one in LifeConnected.servers()]
+        """The servers of tools that can be connected, each declared as a kind of channel is (`channels.kinds`)."""
+        return Servers.kinds()
 
-    def _server(self, what: str) -> dict[str, Any]:
-        found = next((one for one in self.servers() if one["what"] == what), None)
-        if found is None:
-            raise Problem(f"no server is called {what.removeprefix(SERVER)!r}", "the-harness mcp list shows the ones there are", code="no_mcp_server")
-        return found
-
-    def _server_row(self, name: str, what: str, settings: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
-        """What places.json has of a server. One that this host has not yet is added to it, if it needs nothing that only a participant has."""
-        there = {one["name"] for one in connectors.mcp_servers()}
-        if row is not None and row.get("server") in there:
-            return row
-        found, server = self._server(what), what.removeprefix(SERVER)
-        added = server not in there
-        if added:
-            if missing := [str(one.get("label") or one["name"]) for one in found["inputs"] if not one.get("optional") and one["name"] not in settings]:
-                raise NotDone(f"a participant has to give: {', '.join(missing)}")
-            server = mcp_directory.install(server, values=settings)["name"]
-        return {"id": name, "kind": "mcp", "title": found["title"], "server": server} | ({"added": True} if added else {})
-
-    @staticmethod
-    def _forget_server(row: dict[str, Any]) -> None:
-        """The host does not keep a server that was added to it for this."""
-        if row.get("added") and row["server"] in {one["name"] for one in connectors.mcp_servers()}:
-            connectors.mcp_remove(row["server"])
-
-    def add_server(self, event: Callable[..., Occurred], body: dict[str, Any]) -> dict[str, Any]:
-        """The person connects a server, with the `values` of what it needs. Nothing of these enters the world."""
-        again, what = body.get("account"), str(body.get("kind"))
-        name = again or self.free_name(what)
-        old = next((row for row in places_module.load(self._life.identity) if row["id"] == name), None)
-        try:
-            row = self._server_row(name, what, dict(body.get("values") or {}), old)
-        except NotDone as error:
-            raise Problem(str(error), "give a value for it", code="field_required") from None
-        places_module.put(self._life.identity, row)
-        became = event(APP, INSTALL, content={"connection": f"/{APP}/{again}"} if again else {"what": what, "name": name, "title": row["title"], "declared": {"things": {}, "programs": {}}})
-        if not self.enters(became):
-            if not again:
-                self._forget_server(row)
-                places_module.remove(self._life.identity, name)
-            raise Problem(f"it was not connected: {became.reason}", code="not_entered")
-        return {"account": name, "kind": what}
-
-    # What can be installed.
+    def add(self, event: Callable[..., Occurred], body: dict[str, Any]) -> dict[str, Any]:
+        """The person connects something: one of a `kind`, with the `values` of what it needs, or with `account` one that is there already again. `event` as in `Exchange`."""
+        what = str(body.get("kind") or (self.content(str(body.get("account") or "")) or {}).get("what") or "")
+        return self._of(what).add(event, body)
 
     def offers(self) -> list[dict[str, Any]]:
         """The works of the showcase for what comes with the app: the channels of the packages, and the servers. None if they cannot be read now."""
         try:
-            return self._works()
+            return [*self._channels.works(), *self._servers.works()]
         except (OSError, ValueError) as error:
             self._life._world_warning(f"what can be installed is not in the showcase: {error}")
             return []
-
-    def _works(self) -> list[dict[str, Any]]:
-        works = []
-        for kind, one in channels.kinds()[0].items():
-            fields = one["fields"]
-            works.append({"title": one["name"]["en"], "kind": "connection", "body": one["about"]["en"], "publisher": {"platform": "package", "account": one["package"]}, "installs": {
-                "what": kind, "title": one["name"]["en"], "declared": channels.for_the_world(one), "needs": [field["label"]["en"] for field in fields if field["kind"] == "secret" and field["required"]],
-                "settings": [{"name": field["id"], "label": field["label"]["en"], "required": field["required"]} for field in fields if field["kind"] != "secret"]}})
-        for one in self.servers():
-            works.append({"title": one["title"], "kind": "connection", "body": one["about"] or one["title"], "publisher": {"platform": "mcp", "account": one["what"].removeprefix(SERVER)}, "installs": {
-                "what": one["what"], "title": one["title"], "declared": {}, "needs": [str(row.get("label") or row["name"]) for row in one["inputs"] if row.get("secret") and not row.get("optional")],
-                "settings": [{"name": row["name"], "label": str(row.get("label") or row["name"]), "required": not row.get("optional")} for row in one["inputs"] if not row.get("secret")]}})
-        return works
 
     def offer(self) -> None:
         """What can be installed now is in the showcase as it is, once for each time that it is another."""
@@ -525,39 +443,36 @@ class LifeConnected:
 
     # What was connected before.
 
-    def adopt(self) -> None:
+    def world_will_go_on(self) -> None:
+        self._adopt()  # before whatever comes for what is connected
+        self.offer()
+
+    def _adopt(self) -> None:
         """What is connected and has no object gets one, and so does every platform that something was said by before, as one that is disconnected."""
-        life = self._life
-        names, rows = set(self.names()), {row["id"]: row for row in places_module.load(life.identity) if row.get("channel") or row["kind"] == "mcp"}
-        said = self._said_before()
+        names, said = set(self.names()), self._said_before()
+        rows = {row["id"]: row for row in places_module.load(self._life.identity) if self._of_row(row).what(row) is not None}
         for name in [*rows, *(name for name in said if name not in rows)]:
             if name in names:
                 continue
             row = rows.get(name) or {}
-            declaration = channels.declared(row.get("channel") or name)
-            content = {"name": name, "what": row.get("channel") or (SERVER + row["server"] if row.get("server") else name), "title": row.get("title") or name.title(), "settings": {part: "allowlist" if one == "off" else one for part, one in (row.get("values") or {}).items()},
-                       "declared": channels.for_the_world(declaration) if declaration else _anything(), "state": CONNECTING if row and not row.get("disconnected") else DISCONNECTED, "connected_by": PERSON, CONSENTING: [PERSON],
-                       "went_on": [one | {"in": self._where(declaration, one)} for one in said.get(name, ())]}
-            if declaration and row:
-                config = read(life.identity.directory / row["config"], {}) if row.get("config") else {}
-                ways, lists = channels.before(declaration, row.get("values"), config, row.get("owner"))
-                content |= {"admission": ways, "admitted": lists, "rules": _rules_before(row.get("values") or {}, declaration)}
-            elif not row:
-                content |= {"admission": {PEOPLE: "ask first", GROUPS: "ask first"}, "admitted": {PEOPLE: [one["person"]["account"] for one in said[name] if "person" in one], GROUPS: [
-                    {"group": one["group"]} for one in said[name] if "group" in one]}}
-            became = life._world_event(exchanged(APP, ADOPTED, content=content))
-            if not became.entered:
-                life._world_warning(f"{name} has no object in the App: {became.reason}")
+            before, declaration = self._of_row(row).before(name, row), self._of_row(row).declared(row | {"channel": row.get("channel") or name})
+            went_on = [one | {"in": self._where(declaration, one)} for one in said.get(name, ())]
+            if not row:
+                before["admitted"] = {PEOPLE: [one["person"]["account"] for one in said[name] if "person" in one], GROUPS: [{"group": one["group"]} for one in said[name] if "group" in one]}
+            try:
+                self._must_occur(APP, ADOPTED, content={
+                    "name": name, "title": row.get("title") or name.title(), "state": CONNECTING if row and not row.get("disconnected") else DISCONNECTED, "connected_by": PERSON, CONSENTING: [PERSON],
+                    "went_on": went_on} | before)
+            except WorldError as error:
+                self._life._world_warning(f"{name} has no object in the App: {error}")
 
     def _said_before(self) -> dict[str, list[dict[str, Any]]]:
         """By the platform: the conversations and groups of platforms that an earlier version had in the chat and the group chat."""
-        from harness_agent.runtime.group_platforms import platform_of
-
         world, found = self._life.world, {}
         for component in (CHAT, GROUP_CHAT):
             for name, held in world.components(world.resolve(f"/{APP}/{component}")):
                 own = world.content(held)
-                if ":" not in name or (who := own.get("participant") or own.get("group") or {}).get("platform") in (None, PLATFORM) or component == GROUP_CHAT and platform_of(who).here:
+                if ":" not in name or (who := own.get("participant") or own.get("group") or {}).get("platform") in (None, PLATFORM) or component == GROUP_CHAT and slug_of(who) is not None:
                     continue
                 last = next((one["content"] for _, one in self._life.world_chat.latest(f"/{APP}/{component}/{name}")), {})
                 title = ((last.get("entry") or {}).get("data") or {}).get("name" if component == CHAT else "group_name")
@@ -575,17 +490,13 @@ class LifeConnected:
         kind = channels.spoken_in(declaration) if declaration else channels.THING
         return [{"kind": kind, "id": id, "name": str(one.pop("title", None) or id.partition(":")[2] or id)}]
 
-    def bring_over(self, conversations: Iterable[dict[str, Any]]) -> None:
+    def goes_on_there(self, conversations: Iterable[dict[str, Any]]) -> None:
         """What was said in private by way of platforms, in files of an earlier version, comes into the objects of these."""
         for one in conversations:
             who = one["participant"]
             if who["platform"] not in self.names():
-                declaration = channels.declared(who["platform"])
-                became = self._life._world_event(exchanged(APP, ADOPTED, content={
-                    "name": who["platform"], "what": who["platform"], "title": who["platform"].title(), "declared": channels.for_the_world(declaration) if declaration else _anything(), "state": DISCONNECTED,
-                    "connected_by": PERSON, CONSENTING: [PERSON], "admission": {PEOPLE: "ask first", GROUPS: "ask first"}, "admitted": {PEOPLE: [who["account"]]}}))
-                if not became.entered:
-                    raise WorldError(became.reason)
+                self._must_occur(APP, ADOPTED, content={"name": who["platform"], "title": who["platform"].title(), "state": DISCONNECTED, "connected_by": PERSON, CONSENTING: [PERSON],
+                                                       "admitted": {PEOPLE: [who["account"]]}} | self._channels.before(who["platform"], {}))
             named = next((name for message in reversed(one["messages"]) if (name := ((message["content"].get("entry") or {}).get("data") or {}).get("name"))), None)
             layers = self._where(self.kinds.get(who["platform"]) or channels.declared((self.content(who["platform"]) or {}).get("what") or ""), {"person": who, "title": named})
             self._keep(who["platform"], {"in": layers, "person": who}, one["messages"])
@@ -595,67 +506,41 @@ class LifeConnected:
         here = [message_called(own["content"]) or (own["time"], blocks.text_of(own["content"])) for _, own in self._life.world_chat.latest(path)]
         new = [one for one in messages if (message_called(one["content"]) or (one["time"], blocks.text_of(one["content"]))) not in here]
         for [part] in parts([where | {"messages": new, "fields": fields or {}}]):
-            became = self._life._world_event(exchanged(name, KEPT, content=part))
-            if not became.entered:
-                raise WorldError(became.reason)
+            self._must_occur(name, KEPT, content=part)
 
-    def bring_from(self, aside: Path) -> None:
-        """Create the connections of a world that was put aside in this one, with what was decided on them and what is in them."""
-        if not (aside / "app.db").is_file():
-            return
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            for name, held in list(store.components(store.top)):
-                own = store.content(held)
-                if "declared" not in own or name in self.names():
-                    continue
-                admitted = {PEOPLE: [{"name": one.partition(":")[2]} | row for one, row in own["admitted"][PEOPLE].items()], GROUPS: [{"group": one} | row for one, row in own["admitted"][GROUPS].items()]}
-                became = self._life._world_event(exchanged(APP, ADOPTED, content={part: own[part] for part in (
-                    "what", "title", "settings", "declared", "connected_by", CONSENTING, "state", "account", "rules", "requests", "last_request", "time", "since", "news", "last_news", "reason")} | {
-                    "name": name, "admission": {part: own["admission"][part] for part in (PEOPLE, GROUPS)}, "admitted": admitted}))
-                if not became.entered:
-                    raise WorldError(became.reason)
-                self._bring_things(store, name, held, [])
-        finally:
-            store.close()
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """The connections are here as they were there, with what was decided on them and what is in them."""
+        for name, held in [] if (app := before.app()) is None else app.components():
+            own = held.content()
+            if "declared" not in own or name in self.names():
+                continue
+            admitted = {PEOPLE: [{"name": one.partition(":")[2]} | row for one, row in own["admitted"][PEOPLE].items()], GROUPS: [{"group": one} | row for one, row in own["admitted"][GROUPS].items()]}
+            self._must_occur(APP, ADOPTED, content={part: own[part] for part in (
+                "what", "title", "settings", "declared", "connected_by", CONSENTING, "state", "account", "rules", "requests", "last_request", "time", "since", "news", "last_news", "reason")} | {
+                "name": name, "admission": {part: own["admission"][part] for part in (PEOPLE, GROUPS)}, "admitted": admitted})
+            self._bring_things(name, held, [])
 
-    def _bring_things(self, store: ObjectStore, name: str, held: str, layers: list[dict[str, Any]]) -> None:
-        for step, thing in list(store.components(held)):
+    def _bring_things(self, name: str, held: Kept, layers: list[dict[str, Any]]) -> None:
+        for step, thing in held.components():
             if ":" not in step:
                 continue
-            own = store.content(thing)
+            own = thing.content()
             here = [*layers, {"kind": own["kind"], "id": own["id"], "name": own["name"]}]
             events = {number: event for event, number in own.get("events", ())}
             messages = []
-            for number, message in sorted(((one, key) for one, key in store.components(thing) if one.isdecimal()), key=lambda one: int(one[0])):
-                said = self._life.world_chat._as_it_was(store.content(message), events.get(number), dict(store.components(message)), store)
+            for number, message in thing.numbered():
+                said = as_it_was(message, events.get(number))
                 messages.append(said | {"state": NOT_SENT, "reason": INTERRUPTED} if said["state"] == WAITING else said)
             fields = {part: own[part] for part in ("state", "news", "last_news", "wrote", "result") if part in own}
             where = {"person": own["participant"]} if PEOPLE in (own.get("whose") or {}) else {"group": own["whose"][GROUPS]} if own.get("whose") else {}
             self._keep(name, {"in": here} | where, messages, fields)
-            self._bring_things(store, name, thing, here)
+            self._bring_things(name, thing, here)
 
 
 def _participant_in(platform: str, name: str) -> dict[str, str]:
     from urllib.parse import unquote
 
     return {"platform": platform, "account": unquote(name.partition(":")[2])}
-
-
-def _anything() -> dict[str, Any]:
-    """What there is where no package says it."""
-    return {"things": {channels.THING: {"in": None}}, "programs": {}, "messages": {"send": True, "reply": True, "private": channels.PRIVATE, "kind": channels.THING}}
-
-
-def _rules_before(values: dict[str, Any], declaration: dict[str, Any]) -> dict[str, str]:
-    """What a setting of an earlier version said of programs, by `before` of each of them in the declaration: which value of which field lets the Agent call it."""
-    found = {}
-    for verb, one in declaration["programs"].items():
-        if isinstance(rule := one.get("before"), dict):
-            kind = next((name for name, thing in declaration["things"].items() if verb in thing["programs"]), "")
-            name = verb.partition(".")[2]
-            found[f"{kind}/{name}" if kind else name] = "agent" if values.get(rule["field"]) in rule["values"] else "nobody"
-    return found
 
 
 def _shortened(result: Any) -> Any:

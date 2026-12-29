@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from harness_agent.app import given
+from harness_agent.world.parameters import A_TEXT, SOME_FIELDS
 
 DAY = 86_400  # seconds; the time of the world is counted in them
 
@@ -51,11 +52,11 @@ def run(me, arguments):
         raise ValueError("there is no such object here")
     me.remove(arguments["name"])
 """
-_NAME = {"required": True, "about": "text, the name of the object"}
+_NAME = {"required": True, "about": "text, the name of the object", "schema": A_TEXT}
 GIFT = ("Space", {
     "programs": {"create": _CREATE, "read": _READ, "remove": _REMOVE},
     "parameters": {
-        "create": {"name": _NAME, "content": {"required": False, "about": "named fields, what the object is to hold; `programs` among them are its programs"}},
+        "create": {"name": _NAME, "content": {"required": False, "about": "named fields, what the object is to hold; `programs` among them are its programs", "schema": SOME_FIELDS}},
         "read": {"name": _NAME | {"required": False, "about": "the object to read; without it, the names of all that are here"}},
         "remove": {"name": _NAME}},
 })

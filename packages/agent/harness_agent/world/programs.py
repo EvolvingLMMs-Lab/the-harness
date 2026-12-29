@@ -19,12 +19,13 @@ import functools
 import json
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from harness_agent.world.backends import ANY, ITSELF, NO_PROGRAM, NOT_GIVEN, RAISED, Failed, NoSuchObject, NoSuchProgram, Refused, WorldError, takes
-from harness_agent.world.events import Call, Cause, Event, Startup, waiting_for
+from harness_agent.world.backends import ANY, ITSELF, NO_PROGRAM, NOT_GIVEN, RAISED, Failed, Held, NoSuchObject, NoSuchProgram, Refused, WorldError
+from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Startup, waiting_for
+from harness_agent.world.parameters import A_NUMBER, A_PATH, A_TEXT, A_TIME, ANY_TEXT, COUNTED, SOME_SECONDS, WHOLE, YES_OR_NO, one_of, takes
 from harness_agent.world.sandbox import SandboxAbort, load_source
 
 if TYPE_CHECKING:
@@ -37,6 +38,8 @@ VALUE_SIZE = 200_000  # in one value handed from one program to another
 RECORDS = 256  # of executions, given to a program at once
 SIGNALS = 256  # given to a program at once
 RECORDED_TEXT = 2_000  # characters of one text, or bytes, in the record of an execution
+KEPT_BYTES = 1 << 20  # of the files that one change is about, before it and as many after it
+KEPT_FILES = 100  # of a directory that is removed
 RECORDED_SIZE = 20_000  # characters, bytes and values of the arguments, and as many of the result, in the record
 
 
@@ -197,6 +200,22 @@ class Changed:
     how: str
     object: WorldObject
     path: str
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """What a file held before an execution changed it, and after; None if there was no such file. It is kept with the execution and not in its record, which is given to programs, and has
+    effect as all else that the execution did, or none. `path` is that of the object.
+
+    Of what is done outside of the world meanwhile, as by a tool of a model that is an external agent, only whoever did it can say this (`NativeOwn.changed_outside`). Each time
+    that it is said is one `part` of the execution, counted from 1; 0 is what the execution changed itself. In such a part the path is as it was said, and what is given can be only
+    the piece of the file that is different.
+
+    CHOICE, REPLACEABLE: how much is kept of one change (`KEPT_BYTES`, `KEPT_FILES`), and that it is kept as long as the record of the execution."""
+
+    path: str
+    before: Held | None
+    after: Held | None
 
 
 @dataclass
@@ -477,6 +496,16 @@ def _operation(what: Callable[..., Any]) -> Callable[..., Any]:
     return asked
 
 
+_WAITED_FOR = (  # what `Own.wait` takes, and what it can take
+    {"event": ('"external event", "clock event" or "signal"', one_of(EXTERNAL_EVENT, CLOCK_EVENT, SIGNAL)), "program": ("the name of the program of this object to execute", A_TEXT)},
+    {"time": ("of a clock event, and required for it: seconds since the epoch", A_TIME),
+     "object": ("of a signal: the path of the only object whose signal is waited for; without it, any", A_PATH),
+     "strength": ("of a signal: the least that it has to be received with", A_NUMBER),
+     "without": ("of a signal: the path of an object; its signal and those of all it contains are not waited for", A_PATH),
+     "together": ("true to have the program executed once for all that one change of the world has occur", YES_OR_NO),
+     "every": ("of a clock event: the seconds from that time to the next one that is waited for, and so on; without it, there is no next one. An execution for it that changes nothing is not recorded", SOME_SECONDS)})
+
+
 class Own:
     """What a program is given as `me`: the object it belongs to, and calls to other objects.
 
@@ -512,9 +541,14 @@ class Own:
     def _did(self, how: str, obj: WorldObject, path: str) -> None:
         self._execution.changed.append(Changed(how, obj, path))
 
+    def _keep(self, before: Mapping[str, Held], after: Mapping[str, Held]) -> None:
+        """Keep what files held, by their paths, and hold now (`FileChange`)."""
+        self._world._keep_file_changes(self._execution.number, 0, [FileChange(path, before.get(path), after.get(path)) for path in {**before, **after}])
+
     def _create(self, container: WorldObject | None, name: str, content: Any, creator: WorldObject | None, stored_in: str | None = None) -> str:
         made = self._world._create(container, name, copied({} if content is None else content), stored_in, creator)
         self._did("created", made, self._world.path(made))
+        self._keep({}, self._world._in_files(made))
         return made.id
 
     def _resolve(self, path: str) -> WorldObject | None:
@@ -540,10 +574,14 @@ class Own:
     @_operation
     def change(self, content: dict[str, Any]) -> None:
         """Replace the content of this object. If the new one is the same, nothing has changed, and the record does not say so."""
-        before = self._world.content(self._execution.object)
-        self._world._change(self._execution.object, copied(content))
+        obj = self._execution.object
+        before = self._world.content(obj)
+        held = self._world._in_files(obj) if content.get("data") != before.get("data") else None
+        self._world._change(obj, copied(content))
         if content != before:
-            self._did("changed", self._execution.object, self._execution.path)
+            self._did("changed", obj, self._execution.path)
+        if held is not None:
+            self._keep(held, self._world._in_files(obj))
 
     @_operation
     def create(self, name: str, content: dict[str, Any] | None = None) -> str:
@@ -566,9 +604,10 @@ class Own:
             container, obj = obj, self._world._component(obj, name)
             if obj is None:
                 raise NoSuchObject(f"{self._world.path(container)!r} contains no {name!r}")
-        path = self._world.path(obj)
+        path, held = self._world.path(obj), self._world._in_files(obj)
         self._world._remove(obj)
         self._did("removed", obj, path)
+        self._keep(held, {})
 
     def call(self, path: str, program: str, arguments: dict[str, Any] | None = None, *, given_from: str | None = NOT_GIVEN) -> Any:
         """Execute a program of the object at a path and return its result. The paths in the arguments go from the current location of this object as it is now; or, if
@@ -615,13 +654,7 @@ class Own:
         return self._tree.read(self._execution, path, lambda: self._at(path), program, {} if arguments is None else arguments, self._origin_of(NOT_GIVEN))
 
     @_operation
-    @takes({"event": '"external event", "clock event" or "signal"', "program": "the name of the program of this object to execute"},
-           {"time": "of a clock event, and required for it: seconds since the epoch",
-            "object": "of a signal: the path of the only object whose signal is waited for; without it, any",
-            "strength": "of a signal: the least that it has to be received with",
-            "without": "of a signal: the path of an object; its signal and those of all it contains are not waited for",
-            "together": "true to have the program executed once for all that one change of the world has occur",
-            "every": "of a clock event: the seconds from that time to the next one that is waited for, and so on; without it, there is no next one. An execution for it that changes nothing is not recorded"})
+    @takes(*_WAITED_FOR)
     def wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
              without: Any = None, together: bool = False, every: float | None = None) -> None:
         """From now on this object waits for an event, an "external event", a "clock event" or a "signal", and
@@ -642,8 +675,7 @@ class Own:
             self._did("changed", self._execution.object, self._execution.path)
 
     @_operation
-    @takes({"event": "as for `wait`", "program": "as for `wait`"},
-           {name: "as for `wait`" for name in ("time", "object", "strength", "without", "together", "every")})
+    @takes(*({name: ("as for `wait`", schema) for name, (_, schema) in given.items()} for given in _WAITED_FOR))
     def cancel_wait(self, event: str, program: str, time: float | None = None, object: Any = None, strength: float | None = None,
                     without: Any = None, together: bool = False, every: float | None = None) -> None:
         """This object no longer waits for what it asked for with the same words."""
@@ -667,20 +699,20 @@ class Own:
         return None if object is None else self._at(object).id
 
     @_operation
-    @takes(optional={"path": "of the object; without it, this one"})
+    @takes(optional={"path": ("of the object; without it, this one", A_PATH)})
     def strength(self, path: str = NOT_GIVEN) -> float:
         """The strength of the signal of the object at a path, or of this one. The world determined it when the object was created."""
         return self._world.strength(self._at(path))
 
     @_operation
-    @takes({"path": "of the object"}, {"location": "the path of where; without it, the current location of this object"})
+    @takes({"path": ("of the object", A_PATH)}, {"location": ("the path of where; without it, the current location of this object", A_PATH)})
     def received(self, path: str, location: str | None = None) -> float:
         """The strength that the signal of the object at a path is received with at a location; 0 if it is not received."""
         return self._world.received(self._at(path), self._location(location))
 
     @_operation
-    @takes(optional={"location": "the path of where; without it, the current location of this object",
-                     "limit": "how many at most; never more than 256", "offset": "how many of the strongest are left out"})
+    @takes(optional={"location": ("the path of where; without it, the current location of this object", A_PATH),
+                     "limit": ("how many at most; never more than 256", WHOLE), "offset": ("how many of the strongest are left out", COUNTED)})
     def signals(self, location: str | None = None, limit: int = SIGNALS, offset: int = 0) -> list[dict[str, Any]]:
         """The signals that are received at a location, the strongest first, each as `{"object": {"id": id, "path": path},
         "strength": what it is received with}`. For those that follow, ask again with an offset."""
@@ -727,7 +759,7 @@ class Own:
         return self._world.time()
 
     @_operation
-    @takes({"name": "any text"})
+    @takes({"name": ("any text", ANY_TEXT)})
     def drawn(self, name: str) -> float:
         """The number that the seed of the world gives for a name, at least 0 and below 1: for the same name the same again."""
         return self._world.drawn(name)
@@ -804,8 +836,8 @@ class Own:
 
     @_operation
     def programs(self, path: str = NOT_GIVEN, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
-        """The names of the programs of the object at a path, or of this one. With `parameters`, for each name what the program takes,
-        `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
+        """The names of the programs of the object at a path, or of this one. With `parameters`, for each name what the program takes
+        (`harness_agent.world.parameters`), or None if nothing says it."""
         return self._world.programs(self._at(path), parameters=parameters)
 
 
@@ -833,6 +865,23 @@ class NativeOwn(Own):
     def create_for_caller(self, name: str, content: dict[str, Any] | None = None) -> str:
         """Like `create`, for the object whose program called this one: that one has created the new object, and not this one."""
         return self._create(self._execution.object, name, content, self._execution.caller)
+
+    @_operation
+    def changed_outside(self, files: Iterable[tuple[str, bytes | None, bytes | None]]) -> int:
+        """Keep what was changed in files while this execution goes on, but by no program: of each the path, and what was there before and after. Gives the `part` that this is (`FileChange`)."""
+        left = [KEPT_BYTES, KEPT_BYTES]
+
+        def held(data: bytes | None, side: int) -> Held | None:
+            if data is None:
+                return None
+            fits = len(data) <= left[side]
+            left[side] -= len(data) if fits else 0
+            return Held(len(data), data if fits else None)
+
+        number = self._execution.number
+        part = max(self._world._own.last_part_of(number), 0) + 1
+        self._world._keep_file_changes(number, part, [FileChange(path, held(before, 0), held(after, 1)) for path, before, after in files])
+        return part
 
 
 class SendingOwn(NativeOwn):
@@ -864,7 +913,7 @@ class ReadingOwn(SendingOwn):
     __slots__ = ()
 
     change, create, create_at_top_level, create_for_caller, remove = map(_refused, ("change", "create", "create_at_top_level", "create_for_caller", "remove"))
-    wait, cancel_wait, move, go_on, send = map(_refused, ("wait", "cancel_wait", "move", "go_on", "send"))
+    wait, cancel_wait, move, go_on, send, changed_outside = map(_refused, ("wait", "cancel_wait", "move", "go_on", "send", "changed_outside"))
 
 
 def native_own(world: World, obj: WorldObject) -> type[Own]:

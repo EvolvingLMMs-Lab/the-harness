@@ -400,7 +400,7 @@ def _world_files(storage: Path, directory: Path | None = None) -> dict[str, byte
             files[file.name] = _database(file)
         for file in sorted(storage.rglob("*")):
             name = file.relative_to(storage).as_posix()
-            if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal")):
+            if file.is_file() and name not in files and not name.endswith((".tmp", ".db-journal", ".db-wal", ".db-shm")):
                 files[name] = file.read_bytes()
         if directory is not None:
             files = {f"{state.STORAGE}/{name}": payload for name, payload in files.items()} | dict(_work_files(directory))

@@ -23,7 +23,7 @@ from harness_agent.app import exchanged
 from harness_agent.memory.state import STORAGE, Identity, save
 from harness_agent.runtime import earlier_files, life_chat
 from harness_agent.runtime.life_world import _LifeWorldMixin
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world.programs import size_of
 
 THEN = 1_790_000_000.0  # when the first thing was said
@@ -205,7 +205,7 @@ class BroughtTests(EarlierFilesCase):
         file = (self.folder / "sessions" / "main" / "events.jsonl").stat()
         with contextlib.closing(self.database()) as database, database:  # it has taken the file in, and lacks what was taken back since
             database.execute("INSERT INTO migrated_legacy VALUES ('main', ?, ?)", (file.st_size, file.st_mtime_ns))
-        self.assertEqual([one["content"]["text"] for one in earlier_files.conversations(self.folder)[0]["messages"]], ["as the database has it"])
+        self.assertEqual([words(one["content"]) for one in earlier_files.conversations(self.folder)[0]["messages"]], ["as the database has it"])
 
 
 class OnceTests(EarlierFilesCase):
@@ -378,7 +378,7 @@ class AboutTests(EarlierFilesCase):
         as_it_is()
 
         # More comes in that was said before all this or between it, when it is known already what the messages are about.
-        said = [{"sender": on_host(USER), "content": {"text": text} | about, "time": when, "state": "received"} for text, when, about in (
+        said = [{"by": on_host(USER), "content": {"text": text} | about, "time": when, "state": "received"} for text, when, about in (
             ("first of all", 1.0, {"about": path}), ("and then", 2.0, {}),
             ("in between", (self.content(life, f"{MAIN_PATH}/5")["time"] + self.content(life, f"{MAIN_PATH}/6")["time"]) / 2, {"about": path}))]
         life.in_turn(lambda: life.world_chat._keep([{"participant": on_host(USER), "messages": said}]))

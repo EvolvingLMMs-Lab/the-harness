@@ -23,9 +23,9 @@ const nodeOf = (sample, path, given = {}) => nodeHtml(find(rootOf(sample), path)
 const said = (...given) => words(nodeOf(...given))
 
 test('the items that the last tick was for are marked on the blackboard, one or several', () => {
-    assert.deepEqual(marked(samples.own).map((row) => row.replace(/ [\d.]+$/, '')), ['Progress in its work This tick /App/tasks/9'])
+    assert.deepEqual(marked(samples.own).map((row) => row.replace(/ [\d.]+$/, '')), ['Progress in its work This tick /App/tasks/4'])
     const several = marked(samples.together)
-    assert.equal(several.length, 8)
+    assert.equal(several.length, 3)
     for (const row of several) assert.match(row, /^Signal arrived This tick \/App\/tasks\/\d [\d.]+$/)
     assert.equal(words(blackboardHtml({ items: [], came: [] })), 'Empty')
 })
@@ -67,7 +67,7 @@ test('the time of day is a time on the blackboard', (t) => {
     assert.equal(row(), `Time of day ${String(Math.floor(value)).padStart(2, '0')}:${String(Math.floor((value % 1) * 60 + 1e-3)).padStart(2, '0')}`)
     setLanguage('zh')
     assert.match(row(), /^一天里的时刻 \d\d:\d\d$/)
-    assert.deepEqual(marked(samples.own).map((one) => one.replace(/ [\d.]+$/, '')), ['手上的事有进展 本次处理 /App/tasks/9'])
+    assert.deepEqual(marked(samples.own).map((one) => one.replace(/ [\d.]+$/, '')), ['手上的事有进展 本次处理 /App/tasks/4'])
 })
 
 test('a node that was rewritten is marked, and the root says how often the tree was', (t) => {

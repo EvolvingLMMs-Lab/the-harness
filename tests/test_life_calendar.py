@@ -22,7 +22,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_calendar import CALENDAR
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from world_entries import add, not_by_the_agent
 
 AGENT = {"object": "/Agent"}
@@ -52,9 +52,9 @@ class RouteTests(ExchangeCase):
         path = made["id"]
         self.assertEqual(path, f"{CALENDAR}/1")
         entry = self.content(self.ada, path)
-        self.assertEqual({name: entry[name] for name in ("text", "time", "lasts", "kind", "repeat", "creator")},
+        self.assertEqual({name: entry[name] for name in ("text", "time", "lasts", "kind", "repeat", "by")},
                          {"text": "call Lin\nabout the talk", "time": start, "lasts": 1800, "kind": "reminder", "repeat": None,
-                          "creator": on_host(USER)})
+                          "by": on_host(USER)})
         self.assertEqual({name: made[name] for name in ("title", "note", "at", "until", "kind", "repeat", "by", "chat", "done")},
                          {"title": "call Lin", "note": "about the talk", "at": start, "until": start + 1800, "kind": "reminder",
                           "repeat": None, "by": "owner", "chat": MAIN, "done": None})
@@ -80,7 +80,7 @@ class RouteTests(ExchangeCase):
         back = self.ask(action="restore")["result"]
         self.assertEqual((back["id"], back["title"], back["at"], back["until"], back["repeat"], back["kind"]),
                          (f"{CALENDAR}/2", "call Lin and Bo", start + 3600, start + 7200, "daily", "reminder"))
-        self.assertEqual(self.content(self.ada, back["id"])["creator"], on_host(USER))
+        self.assertEqual(self.content(self.ada, back["id"])["by"], on_host(USER))
         with self.assertRaises(Problem) as nothing:  # it is back already
             self.ask(action="restore")
         self.assertEqual(nothing.exception.code, "calendar_gone")
@@ -135,7 +135,7 @@ class RouteTests(ExchangeCase):
                 self.assertTrue(self.service.exchange.event(account, "ada", "calendar", kind, content=content, object=path).entered)
                 if kind == "create":
                     path = f"{CALENDAR}/{self.names(self.ada, CALENDAR)[-1]}"
-                    self.assertEqual(self.content(self.ada, path)["creator"], on_host(account))
+                    self.assertEqual(self.content(self.ada, path)["by"], on_host(account))
                     name = path
             return [(one.path.replace(name, "ENTRY"), one.program, [(change.how, change.path.replace(name, "ENTRY")) for change in one.changed])
                     for one in not_by_the_agent(self.records(self.ada, after=last)) if one.path.startswith("/App")]
@@ -181,7 +181,7 @@ class BroughtOverTests(LifeWorldCase):
         return directory
 
     def entries(self, life):
-        return [(own["text"], own["time"], own["repeat"], own.get("lasts"), own["kind"], own["creator"])
+        return [(own["text"], own["time"], own["repeat"], own.get("lasts"), own["kind"], own["by"])
                 for own in (self.content(life, f"{CALENDAR}/{name}") for name in self.names(life, CALENDAR))]
 
     def test_once(self):

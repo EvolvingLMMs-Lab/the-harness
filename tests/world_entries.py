@@ -10,7 +10,8 @@ from harness_agent.agent import Reply
 from harness_agent.agent.nodes import WAKE
 from harness_agent.app import exchanged
 from harness_agent.app.consent import ALLOW
-from harness_agent.runtime.life_calendar import CALENDAR, PERSON
+from harness_agent.runtime.life_calendar import CALENDAR
+from harness_agent.runtime.who import PERSON
 from harness_agent.world import Call, Refused
 from harness_agent.world.programs import From, allows
 
@@ -78,6 +79,11 @@ def not_by_the_agent(records):
         else:
             found.append(one)
     return found
+
+
+def given(record):
+    """The arguments of an execution, to compare what is done for one object and for another. Of a signal, which has the id of its object and a strength of its own, only that it arrived."""
+    return [one["event"] for one in record.arguments["events"]] if "events" in record.arguments else record.arguments
 
 
 def opened(life):

@@ -36,16 +36,16 @@ BY_ALL = 13  # every object may rewrite the tree at first, and the Agent can say
 
 
 def upgrade(world: World, *, consenting: list[dict[str, str]], is_here: Callable[[dict[str, Any] | None], bool], given: Callable[[], dict[str, Any]],
-            worn: Callable[[], list[dict[str, Any]]], look: Callable[[], list[dict[str, Any]]]) -> bool:
+            worn: Callable[[], list[dict[str, Any]]], look: Callable[[], list[dict[str, Any]]], pictures: of_the_app.Pictures) -> bool:
     """Have a world be as one that the present version creates. Gives whether there was something to do.
 
-    `consenting` and `is_here` are as for the App (`harness_agent.app.upgrade`). `given` is what an Agent begins with (`initial.beginning`), for one that has nothing of its own yet; `worn` what the Agent wears,
+    `consenting`, `is_here` and `pictures` are as for the App (`harness_agent.app.upgrade`). `given` is what an Agent begins with (`initial.beginning`), for one that has nothing of its own yet; `worn` what the Agent wears,
     each `{"name", "content"}`, if there are no objects for that, and `look` the same without accessories, if there are objects for these."""
     agent = world.resolve(AGENT)
     if world.content(agent).get(initial.BROUGHT, 0) >= initial.VERSION:
         return False
     with world.upgrading() as state:
-        of_the_app.upgrade(world, state, consenting, is_here)
+        of_the_app.upgrade(world, state, consenting, is_here, pictures)
         _Agent(world, state, agent).upgrade(given, worn, look)
     return True
 
