@@ -1029,6 +1029,9 @@ def commons(server, body):
     raw_room = str(_one(body.get("room")) or "").strip()
     room = raw_room or "lounge"
     actor_id = "owner"  # what the Commons calls the person at a frontend
+    if action in ("send", "react") and not raw_room and _one(body.get("room")) is not None:
+        # A room that was given and is blank is no room: what was written for it goes nowhere else.
+        raise Problem("room is required", "name the room to post in", code="bad_room")
 
     if not action:
         file_path = str(_one(body.get("path")) or "").strip()
