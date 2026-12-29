@@ -761,6 +761,8 @@ def calendar(server, body):
         remove   {id}
         restore  {id}: create an entry anew with what was in one that was removed (no id: the last one removed)
 
+    An entry that repeats is there once for each of its times, and `first` is its own time: that is what `at` changes.
+
     An entry is an object of the agent's world, and its `id` the path of it; the last step of the path will do. What is
     asked for is done there as what the person at the frontend does (`exchange`)."""
     found = _life(server, body)
@@ -1535,7 +1537,8 @@ def _moments_store(server):
 
 
 def moments(server, body):
-    """GET {identity?, before?, limit?}: shared bidirectional Moments timeline, as the person at the frontend has it.
+    """GET {identity?, author_id?, before?, limit?}: shared bidirectional Moments timeline, or what `author_id` posted there, as the person at the
+    frontend has it.
     POST {op: publish | like | comment | delete | delete_comment | mark_read, ...}: what the person at the frontend does there. Who it is
     follows from this route, and nothing in the request says it."""
     store = _moments_store(server)

@@ -25,7 +25,7 @@ class DesktopWorldApiTests(TestCase):
     def test_reads_keep_active_partner_and_cursor_without_impersonation(self):
         read = mock.Mock(return_value={"ok": True, "moments": [], "unread_count": 0})
         with mock.patch.object(host, "_agent", return_value=read) as lookup:
-            query = {"identity": "blue", "viewer": "other", "before": "abc", "limit": "12"}
+            query = {"identity": "blue", "viewer": "other", "author_id": "reed", "before": "abc", "limit": "12"}
             self.assertIs(self.api(self.server, query), read.return_value)
             lookup.assert_called_once_with("moments")
             read.assert_called_once_with(self.server, {**query, "viewer": "owner"})

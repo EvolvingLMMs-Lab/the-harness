@@ -109,7 +109,7 @@ def moments(server, body):
             raise ValueError("unknown moments operation")
         request["actor_id"] = "owner"
     else:
-        if set(request) - {"viewer", "identity", "before", "limit"}:
+        if set(request) - {"viewer", "identity", "author_id", "before", "limit"}:
             raise ValueError("use a JSON POST to change moments")
         request["viewer"] = "owner"
     fn = _agent("moments")

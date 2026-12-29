@@ -13,6 +13,7 @@ import time
 
 from ..agent_text import calendar_who
 from ..core import format as formats
+from ..words import word
 from . import views
 
 DAY = 86400
@@ -72,7 +73,7 @@ def entry_row(entry: dict) -> str:
         missed = entry.get("missed") or entry.get("outcome") == "missed"
         mark = MISSED if missed else "✓" if entry.get("outcome") == "done" else "·"
         tail = " · ".join(part for part in (calendar_who(entry), "missed: put at a time already past" if missed else "",
-                                           kind if kind not in ("task", None) else "", entry.get("repeat") or "") if part)
+                                           word("calendar", kind) if kind != "task" else "", entry.get("repeat") or "") if part)
     else:
         mark = MARKS["refused"] if entry.get("refused") else MARKS.get(entry.get("outcome") or "", "·")
         outcome = "in progress" if entry.get("live") or entry.get("outcome") == "pending" else entry.get("outcome")
@@ -139,7 +140,7 @@ def details(entry: dict) -> str:
         else entry.get("outcome") or "—"
     )
     return "\n".join(f"{name:<9} {value}" for name, value in (
-        ("when", f"{formats.timestamp(entry['start'])} – {end_text}"), ("kind", entry.get("kind")),
+        ("when", f"{formats.timestamp(entry['start'])} – {end_text}"), ("kind", entry.get("kind") and word("calendar", entry["kind"])),
         ("who", {"owner": "you", "own": "it", "agent": "it"}.get(
             entry.get("who") or entry.get("by"), entry.get("who") or entry.get("by"))),
         ("outcome", outcome_text),
@@ -230,7 +231,7 @@ async def calendar_view(client, note) -> None:
                                    hint="Enter next · Esc cancel")
             if not when:
                 continue
-            kind = await views.choose("What kind of thing", list(KINDS), hint="↑↓ move · Enter add · Esc cancel")
+            kind = await views.choose("What kind of thing", [word("calendar", kind) for kind in KINDS], hint="↑↓ move · Enter add · Esc cancel")
             if kind is None:
                 continue
             answer = await post({"action": "add", "title": title_, "at": when.strip(), "kind": KINDS[kind]})
@@ -250,14 +251,14 @@ async def calendar_view(client, note) -> None:
                       ("until", "Ends (empty: no end)", iso(entry["end"])[:16] if entry.get("has_end") else ""),
                       ("kind", "Kind", str(entry.get("kind") or "task")), ("repeat", "Repeats", str(entry.get("repeat") or "")),
                       ("note", "Note", str(entry.get("note") or ""))]
-            which = await views.choose(str(entry.get("title")), [f"{label:<22} {value or '—'}" for _, label, value in fields],
+            which = await views.choose(str(entry.get("title")), [f"{label:<22} {(word('calendar', value) if name == 'kind' else value) or '—'}" for name, label, value in fields],
                                        text=details(entry), hint="↑↓ move · Enter change · Esc back")
             if which is None:
                 continue
             name, label, value = fields[which]
             if name in ("kind", "repeat"):
                 options = KINDS if name == "kind" else REPEATS
-                chosen = await views.choose(label, [option or "does not repeat" for option in options])
+                chosen = await views.choose(label, [word("calendar", option) if name == "kind" else option or "does not repeat" for option in options])
                 new = None if chosen is None else options[chosen]
             else:
                 new = await views.ask(label, value, hint="Enter save · Esc cancel")

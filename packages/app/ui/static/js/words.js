@@ -253,6 +253,10 @@ export const WORDS = {
         "created by": ["由 {name} 创建", "Created by {name}"],
         "requested": ["受托执行", "Requested task"],
         "on its own": ["自主执行", "Autonomous run"],
+        "task": ["任务", "Task"],
+        "reminder": ["提醒", "Reminder"],
+        "goal": ["目标", "Goal"],
+        "plan": ["打算", "Plan"],
     },
     "participant": {
         "you": ["你", "You"],

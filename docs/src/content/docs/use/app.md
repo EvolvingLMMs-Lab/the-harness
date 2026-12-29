@@ -90,9 +90,10 @@ Alt+A takes a screenshot: drag over an area, mark it, and send or copy it.
 
 It shows entries that you, an agent or another agent made, and what was done. An entry that comes due is something the agent notices.
 
-- **Views.** Day, Week, Month, Year and Schedule. A day's number opens that day; the small month on the left moves the view.
+- **Views.** Day, Week, Month, Year and Schedule. A day's number opens that day; the small month on the left moves the view. The view and the filters are kept.
+- **Whose calendar.** At the foot of the left column, choose one agent, all of them, or what you scheduled. An entry is changed in the calendar it is in; with all of them shown, a new entry has a field for whose it is.
 - **Create.** Click an empty slot, or drag over a stretch of time, and type a title; Enter saves. **More options** opens the whole form.
-- **Move and resize.** Drag an entry to another time or day; drag its lower edge to change how long it is. Each change can be undone. An entry that repeats is changed in its form.
+- **Move and resize.** Drag an entry to another time or day; drag its lower edge to change how long it is. Each change can be undone. An entry that repeats changes as a whole, and you are asked first. Right-click an entry to open, edit or delete it, and an empty slot to create one there.
 - **Missed.** An entry put at a time that has already passed was never due: it is kept as **missed**, and nothing is done for it.
 - **Search** looks through the titles and notes of a year either side of today.
 

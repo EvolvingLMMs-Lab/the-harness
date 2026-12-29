@@ -54,7 +54,25 @@ function reached(found) {
     for (const listener of listeners) listener(down)
 }
 
-export async function get(path, query, opts = {}) {
+// A browser has six connections to one host, and what is asked beyond them waits there, unseen, in the order it was asked. What is read
+// of an agent is answered between two of its steps, which takes seconds while it is at work, and a start asks that of every partner. So
+// these reads have four connections together: with the one of the pulse there is always one left for a page that waits for no agent.
+// `low` ones, the conversations that nobody has open, come after the others.
+const AT_ONCE = 4
+let reading = 0
+const next = [], later = []
+async function inTurn(low, read) {
+    if (reading < AT_ONCE) reading++
+    else await new Promise((go) => (low ? later : next).push(go))
+    try { return await read() } finally {
+        const go = next.shift() || later.shift()
+        if (go) go()
+        else reading--
+    }
+}
+
+export const get = (path, query, opts) => path.startsWith('/api/agent/') ? inTurn(opts?.low, () => ask(path, query, opts)) : ask(path, query, opts)
+async function ask(path, query, opts = {}) {
     try {
         const init = { headers: headers(false), credentials: 'same-origin' }
         if (opts && opts.signal) init.signal = opts.signal
@@ -107,16 +125,16 @@ export const sessionKey = () => token
 export const agent = {
     // The messages after number `after`, and what goes on for the conversation:
     // {chat, meta, records, has_more, oldest_seq, busy, stopping, state, problem, live: null | {step, since}, waiting: [{id, text, queued, files, about?}]}.
-    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, ...at(chat), after, ...extra }, opts),
+    chat: (identity, chat, after, extra = {}, opts = {}) => get('/api/agent/chat', { identity, ...at(chat), after, ...extra }, { low: true, ...opts }),
     // What changed since `seen`: the answer waits until something did (see the agent host's pulse).
-    pulse: (identity, seen, opts = {}) => get('/api/agent/pulse', { identity, seen }, opts),
+    pulse: (identity, seen, opts = {}) => ask('/api/agent/pulse', { identity, seen }, opts),
     chatStream: (identity, chat, after) => new EventSource(url('/api/agent/stream', { identity, ...at(chat), after, token })),
     // What the person says, a text or content blocks (content.js): {chat: where it is, message_id}, or {queued: id} while the agent is stopped. `more`: {client_id}.
     say: (identity, chat, content, more = {}) => post('/api/agent/say', { identity, ...at(chat), content, ...more }),
     // Stop what goes on for the conversation: {stopped, stopping}.
     stop: (identity, chat) => post('/api/agent/stop', { identity, ...at(chat) }),
     // The conversations: [{chat, kind, title, updated, unread, busy, model, effort}]; q finds by title and content.
-    chats: (identity, { q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, q }, opts),
+    chats: (identity, { q = '' } = {}, opts = {}) => get('/api/agent/chats', { identity, q }, { low: true, ...opts }),
     // {model, effort, model_options}: the entry of the model list the agent uses from now on, null for the one of its settings → the list.
     setModel: (identity, more = {}) => post('/api/agent/chats', { identity, action: 'model', ...more }),
     // Another title for a branch, its first message again if it is empty; and whether it is left out of the lists.

@@ -502,7 +502,7 @@ async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id) return
     const after = app.last[chat] || 0
-    const got = await agent.chat(id, chat, after, { limit: after === 0 ? INITIAL_CHAT_LIMIT : 0 }, { signal: identitySignal() })
+    const got = await agent.chat(id, chat, after, { limit: after === 0 ? INITIAL_CHAT_LIMIT : 0 }, { signal: identitySignal(), low: false })
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     if (!got) {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
@@ -526,7 +526,7 @@ app.loadOlder = async (chat = app.chat) => {
     if (app.view === 'chat' && app.chat === chat) drawChat()
     let got = null
     try {
-        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT }, { signal: identitySignal() })
+        got = await agent.chat(id, chat, 0, { before, limit: INITIAL_CHAT_LIMIT }, { signal: identitySignal(), low: false })
     } finally {
         if (epoch === identityEpoch && app.identity.id === id) delete app.loadingOlder[chat]
     }
@@ -1333,6 +1333,7 @@ function shortcuts() {
     keys.onEscape(46, () => sidebar.escape(app))
     keys.onEscape(50, () => thread.closeFind())
     keys.onEscape(55, () => app.view === 'calendar' && !app.section && calendar.escape())
+    keys.onEscape(56, () => app.view === 'moments' && !app.section && app.shell.escapeMoments())
     keys.onEscape(60, () => { if (!settings.isOverlay()) return false; settings.closeSettings(app); return true })
     keys.onEscape(65, () => { if (!panel.isOpen() || matchMedia('(min-width: 1040px)').matches) return false; panel.closePanel(app); return true })
     keys.onEscape(68, () => app.view === 'customizations' && !!app.shell?.escape())
