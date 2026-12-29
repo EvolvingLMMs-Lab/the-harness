@@ -34,7 +34,10 @@ the tick does not wait for it, and it is recorded at its end, also if the model 
 
 After that the conditions are looked at that can be in order no longer (`_review`): those of the nodes whose thresholds changed, and those that
 cover a new record. A tick does not begin to read the tree between a change of thresholds at the end of a wake and this: both are done
-under one lock."""
+under one lock.
+
+Before a tick uses the tree, the condition of each node is determined anew that judges an object which is gone by now (`_without_what_is_gone`): what the Agent does by itself does not end with an object that was there
+when the node grew."""
 
 from __future__ import annotations
 
@@ -376,11 +379,32 @@ class AgentExecutions:
         """The tree by which a tick is judged: as it is now, but if the tick is for the rest of what came by one change with the thresholds there were for the first."""
         since = self._kept(execution).get("since") or execution.number
         with self._changing:
-            tree = self._tree(execution)
+            tree = self._without_what_is_gone(execution)
         if self._judged_by is not None and self._judged_by[0] == since:
             tree = tree.judged_as(self._judged_by[1])
         self._judged_by = since, tree
         return tree
+
+    def _without_what_is_gone(self, execution: UnfinishedExecution) -> Tree:
+        """The tree as it is now. Before that, each node that judges an object which was removed since has its condition determined anew (`growth.without_what_is_gone`)."""
+        world = execution.world
+        while True:
+            tree = self._tree(execution)
+            for unit in growth.judging_what_is_gone(world, tree):
+                if (found := growth.without_what_is_gone(world, tree, unit, self._recorded(execution), self._own_outcome(execution, unit.node))) is not None:
+                    self._determine(execution, tree, found)
+                    break
+            else:
+                return tree
+
+    @staticmethod
+    def _determine(execution: UnfinishedExecution, tree: Tree, found: growth.Anew | growth.Parts) -> list[str] | None:
+        """Do what was found for a node by reading this tree. Gives the paths of its parts if it is split. If the tree was rewritten since nothing is done, and the node is to be looked at again."""
+        as_read = {behavior_tree.REWRITES: tree.rewrites, "node": found.node}
+        if isinstance(found, growth.Parts):
+            return execution.call(AGENT, SPLIT, as_read | {"nodes": found.nodes} | ({} if found.position is None else {"position": found.position}))
+        execution.call(AGENT, DETERMINE, as_read | {"condition": found.condition})
+        return None
 
     @staticmethod
     def _tree(execution: UnfinishedExecution) -> Tree:
@@ -609,11 +633,7 @@ class AgentExecutions:
                 found = growth.determined(world, tree, unit, recorded, self._own_outcome(execution, unit.node))
                 if found is None:
                     break
-                as_read = {behavior_tree.REWRITES: tree.rewrites}  # if it was rewritten since nothing is done, and it is looked at again
-                if isinstance(found, growth.Parts):
-                    parts = execution.call(AGENT, SPLIT, as_read | {"node": found.node, "nodes": found.nodes} | ({} if found.position is None else {"position": found.position}))
-                else:
-                    parts = execution.call(AGENT, DETERMINE, as_read | {"node": found.node, "condition": found.condition}) and None
+                parts = self._determine(execution, tree, found)
                 tree = self._tree(execution)
                 if parts:
                     ahead += parts
