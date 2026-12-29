@@ -103,9 +103,8 @@ app.navForward = () => {
 app.busy = (chat) => !!app.live[chat] || (app.life.busy || []).includes(chat)
 // Whether the host says so of a conversation: `name` is busy or stopping.
 const setLife = (name, chat, on) => { app.life[name] = [...(app.life[name] || []).filter((c) => c !== chat), ...(on ? [chat] : [])] }
-// What goes on is to stop: the host says so, or was asked for it and has not answered (app.stopping). What begins after that is not.
+// What goes on is to stop: the host says so, or was asked for it and has said nothing since of what became of that (app.stopping).
 app.isStopping = (chat = app.chat) => app.busy(chat) && (app.stopping.has(chat) || (app.life.stopping || []).includes(chat))
-app.setStopping = (chat, on) => setLife('stopping', chat, on)
 // The list's row of a conversation (the open one by default), or what its own record says of it.
 app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat)
     || (isWorkspace(chat) ? { chat, kind: 'workspace', title: app.workspaceName(chat) || chat } : null)
@@ -317,7 +316,8 @@ function pull(opts = {}) {
     }
     return pulling.promise
 }
-function applyChatPayload(id, chat, got, { fromStream = false, initial = false, epoch = identityEpoch } = {}) {
+// `older`: the stream said since how it is, so of what goes on this says nothing.
+function applyChatPayload(id, chat, got, { fromStream = false, initial = false, older = false, epoch = identityEpoch } = {}) {
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     delete app.problems[chat]
     app.loaded[chat] = true
@@ -373,14 +373,17 @@ function applyChatPayload(id, chat, got, { fromStream = false, initial = false, 
         if (typeof got.newest_seq === 'number' && got.newest_seq > 0) app.last[chat] = got.newest_seq
         if (typeof got.has_more === 'boolean') app.hasMore[chat] = got.has_more
     }
-    app.live[chat] = got.live || null
-    app.waiting[chat] = got.waiting || []
-    if (typeof got.state === 'string') { app.life.state = got.state; app.life.problem = got.problem }
+    if (!older) {
+        app.live[chat] = got.live || null
+        app.waiting[chat] = got.waiting || []
+        if (typeof got.state === 'string') { app.life.state = got.state; app.life.problem = got.problem }
+    }
     settlePending(chat, unseen)
-    if (typeof got.busy === 'boolean') {
+    if (!older && typeof got.busy === 'boolean') {
         if (fromStream) lastSseBusyAt[chat] = Date.now()
         setLife('busy', chat, got.busy)
-        app.setStopping(chat, got.busy && got.stopping)
+        setLife('stopping', chat, got.busy && got.stopping)
+        if (!got.busy || got.stopping) app.stopping.delete(chat) // what follows is not what was asked to stop
     }
     const nowBusy = app.busy(chat)
     if (fromStream && !initial && !addedRecords && wasBusy === nowBusy) {
@@ -523,14 +526,14 @@ function ensureChatStream() {
 async function read({ initial = false, epoch = identityEpoch } = {}) {
     const chat = app.chat, id = app.identity.id
     if (!id) return
-    const after = app.last[chat] || 0
+    const after = app.last[chat] || 0, heard = lastSseBusyAt[chat]
     const got = await agent.chat(id, chat, after, { limit: after === 0 ? INITIAL_CHAT_LIMIT : 0 }, { signal: identitySignal(), low: false })
     if (epoch !== identityEpoch || app.chat !== chat || app.identity.id !== id) return
     if (!got) {
         if (!app.loaded[chat]) app.problems[chat] = failed.get('/api/agent/chat')
         return drawChat()
     }
-    applyChatPayload(id, chat, got, { initial, epoch })
+    applyChatPayload(id, chat, got, { initial, epoch, older: lastSseBusyAt[chat] !== heard })
 }
 app.loadOlder = async (chat = app.chat) => {
     const id = app.identity && app.identity.id, epoch = identityEpoch

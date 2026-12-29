@@ -539,12 +539,15 @@ def stream(server, body):
 def steps(server, body):
     """GET {chat, about?, since?, record?, before?, limit?, work?, after?, whole?}: {chat, works, before}: what the agent did for a conversation, the earliest
     first (`runtime.life_steps`). A work is {work: its number, time, ended, state: "in progress" | "done" | "stopped" | "failed" | "not begun" | "interrupted",
-    reason?, why?, steps, not_recorded?: how many more there were}, and with `whole` also the `models` that executed meanwhile. A step is {step: its name, state:
+    reason?, why?, steps, not_recorded?: how many more there were, used?}, and with `whole` also the `models` that executed meanwhile. A step is {step: its name, state:
     "in progress" | "waiting" | "done" | "failed" | "refused" | "unanswered" | "cancelled", reason?, why?: the name of the reason in `result` of
     `harness.words`, if it is one that the world says in its own words, time?, seconds?, lines?: of what it gave, files?: [{path,
     name, change?: "created" | "changed" | "removed"}]} with {path, program, arguments} of a program that was called, or {own_tool: its kind, title, input?} of
     a tool of the model itself; `command` and exit_code? of a command; `asked`, "<object>#<number>", of one that was requested; `said`, the path of a message,
     if that is what it sent here.
+    `used` is what the model used for the work, all its wakes together and up to now while it goes on: {input_tokens: all that went in, cached_tokens: of these those read
+    from the cache of the provider, cache_write_tokens: those written to it, output_tokens, context_tokens: how many the context of the last wake had at last,
+    context_window: how many it can have, context_share: which part of that it is, 0 to 1}. What is not known is not there; an external agent says its tokens only at the end.
     - `since=<time>`: those that began then or later. `record=<number>`: those to which something was added since the record with this number.
       `before=<number>`: those that precede, at most `limit`; `before` in the answer is what to give next, null if there are none.
     - `work=<number>&after=<step>`: of that work only the steps that follow this one; it has `after` then.
@@ -1363,7 +1366,8 @@ def blackboard(server, body):
 def memory(server, body):
     """GET {identity, text?, node?, kind?, before?, limit?}: {identity, records, before}: the records of the memory, the latest first. A record is
     {record: its path, time} with the text of one that the model made, or with {node, tick, cause: {what, object, value, each?}, result} of a trigger;
-    the value is None if it was the clock event, and the result is None until it is over. `text`: only those that hold it. `kind`: "text" for only those that the model made,
+    the value is None if it was the clock event, and the result is None until it is over. The result of a trigger that woke the model has in `used` what that wake used,
+    as in `steps`. `text`: only those that hold it. `kind`: "text" for only those that the model made,
     "trigger" for only those of triggers. `before` is what to give for those that follow, None if there are none. An agent that did not begin yet has no records.
     `objects`: what a person knows the objects by that these records name, by their paths (`LifeChat.told`).
     GET {identity, record: the path of one that the model made}: {identity, record, made_in, objects}: the record of the trigger that led to it, None if that is not known."""

@@ -112,6 +112,36 @@ class DoneTests(StepsCase):
         self.ada = self.service.life("ada")
         self.assertEqual(self.one()["steps"], steps)
 
+    def test_how_many_tokens_were_used(self):
+        """For a work that is of all its wakes together, and the context is that of the last; the record of each wake has its own."""
+        each = {"input_tokens": 100, "cached_tokens": 80, "output_tokens": 10, "context_tokens": 110, "context_window": 1000}
+        self.ada.given_ask.usage = each | {"cost_usd": 0.01}
+        there = self.root / "go"
+        waits = python(f"import os,time; [time.sleep(0.05) for _ in iter(lambda: os.path.exists(r'{there}'), True)]")
+        self.does([asked(TERMINAL, "execute", command=waits)], then=[asked("/Agent/memory", "create", text="noted")])
+        answer, seen = self.ada.given_ask.answer, []
+
+        def looked_at(context, *given):
+            if any(entry["from"] == "call" for entry in context) and not seen:
+                seen.append(self.one())
+            return answer(context, *given)
+
+        self.ada.given_ask.answer = looked_at
+        self.say("hi")
+        self.assertTrue(until(lambda: seen and self.ask("chat")["live"] is None))
+        there.write_text("", encoding="utf-8")
+        self.assertTrue(until(lambda: self.works()[0]["state"] == "done" and len(self.works()[0]["steps"]) == 2, 30))
+        self.settled(self.ada)
+        one = {"input_tokens": 200, "cached_tokens": 160, "output_tokens": 20, "context_tokens": 110, "context_window": 1000, "context_share": 0.11}
+        self.assertEqual([(work["state"], work["used"]) for work in seen], [("in progress", each | {"context_share": 0.11})])  # after the first request
+        both = one | {"input_tokens": 400, "cached_tokens": 320, "output_tokens": 40}
+        self.assertEqual([self.one(whole=whole)["used"] for whole in (None, 1)], [both, both])
+        records = [row["result"] for row in self.ask("memory")["records"] if (row.get("cause") or {}).get("what") in ("external event chat/message", f"external event {TERMINAL.rpartition('/')[2]}/ended")]
+        self.assertEqual([result["used"] for result in records], [one, one])
+        self.service.close_life("ada")
+        self.ada = self.service.life("ada")
+        self.assertEqual(self.one()["used"], both)
+
     def test_nothing_was_done(self):
         self.ada.given_ask.answer = lambda *_: Reply()
         self.say("hi")

@@ -51,11 +51,11 @@ def _begin_execution(world_model: Any, chat: Any, agent: str, model: str | None)
 
 
 def _prompt_tokens(answer: dict | None) -> dict[str, int]:
-    """The tokens an agent says a prompt used, as a model's usage has them."""
+    """The tokens an agent says a prompt used, as a model's usage has them. What it does not say of the cache is not there."""
     usage = (answer or {}).get("usage") or {}
     new, read, written = (int(usage.get(key) or 0) for key in ("inputTokens", "cachedReadTokens", "cachedWriteTokens"))
-    return {"input_tokens": new + read + written, "cached_tokens": read, "cache_write_tokens": written,
-            "output_tokens": int(usage.get("outputTokens") or 0)}
+    cache = {name: value for name, key, value in (("cached_tokens", "cachedReadTokens", read), ("cache_write_tokens", "cachedWriteTokens", written)) if usage.get(key) is not None}
+    return {"input_tokens": new + read + written, **cache, "output_tokens": int(usage.get("outputTokens") or 0)}
 
 
 def _text_of(tool: dict[str, Any]) -> str:
@@ -157,13 +157,14 @@ def complete_acp_with_tool(
     adapter = adapter_of(agent)
     execution = _begin_execution(world_model, chat, agent, chat.model)
     used: dict[str, Any] = {"cost_usd": 0.0}
+    context: dict[str, int] = {}  # how many tokens its context has and can have, as it said last
     asked = heard = False
     began = time.monotonic()
 
     def go_on(report: bool = False) -> None:
         """Raise if it is to stop."""
         if report:
-            world_model.report(execution, {**used, "seconds": time.monotonic() - began})
+            world_model.report(execution, {**used, **context, "seconds": time.monotonic() - began})
         if execution.stopped:
             raise SpendingLimit() if execution.stopped in ("quota", "paused") else Preempted()
 
@@ -224,6 +225,9 @@ def complete_acp_with_tool(
                     chunks.append(str(given.get("text") or ""))
                     if on_other is not None and given.get("type") not in (None, "text"):
                         on_other(str(given["type"]))
+                if update.get("sessionUpdate") == "usage_update" and update.get("used"):
+                    context = {name: int(update[key]) for name, key in (("context_tokens", "used"), ("context_window", "size")) if update.get(key)}
+                    reported = 0.0
                 amount = update.get("cost") or {}
                 if update.get("sessionUpdate") == "usage_update" and amount.get("currency") == "USD" and amount.get("amount"):
                     used["cost_usd"], reported = float(amount["amount"]), 0.0
@@ -242,6 +246,6 @@ def complete_acp_with_tool(
             return "".join(chunks).strip()
     finally:
         used["seconds"] = time.monotonic() - began
-        world_model.report(execution, used, finished=True)
+        world_model.report(execution, {**used, **context}, finished=True)
         if asked and charge is not None:
             charge(chat, used)

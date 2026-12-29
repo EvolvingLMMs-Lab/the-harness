@@ -539,17 +539,18 @@ export function stopButtonState(app) {
 export async function stop(app) {
     const chat = app.chat
     if (stopButtonState(app) !== 'ready') return app.busy(chat)
-    const asked = app.stopping, id = app.identity.id
-    asked.set(chat, true)
+    const asked = app.stopping, id = app.identity.id, mine = {}
+    asked.set(chat, mine)
     app.drawChat()
     const r = await agent.stop(id, chat)
-    asked.delete(chat)
-    if (app.identity.id === id) {
-        if (r.ok) app.setStopping(chat, r.data?.stopping)
-        app.drawChat()
+    // What becomes of it only the conversation says, read after this: the answer can come after another state that it said since.
+    const read = app.kick()
+    if (r.ok) await read
+    if (asked.get(chat) === mine) {
+        asked.delete(chat)
+        if (app.identity.id === id) app.drawChat()
     }
     if (!r.ok) said(r, tt('停止失败', 'Failed to stop'))
-    app.kick()
     return true
 }
 
