@@ -126,7 +126,7 @@ try {
     check($$('[data-act="data-retire"]').length === 0, 'retire button hidden while already retired')
     const rLight = unretireBtns[0].getBoundingClientRect()
     check(rLight.width > 40 && rLight.height > 18, 'light theme re-enable button visible')
-    check($('.pg-settings .pane').textContent.includes('已在此设备停用'), 'shows retired status text in zh')
+    check($('.pg-settings .pane').textContent.includes('已在这台电脑上停用'), 'shows retired status text in zh')
 
     // 2. Click Re-enable -> POST unretire -> UI flips back to active with Retire button
     unretireBtns[0].click()

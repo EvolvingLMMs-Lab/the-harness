@@ -27,7 +27,7 @@ async function api(path) {
     return {}
 }
 window.fetch = async url => Response.json(await api(new URL(url, location.href).pathname))
-const ctx = {id:'default',name:'Default',app,get:api,value:key=>key==='agent.model'?chosen:'',setting:()=>'',spec:()=>({}),group:()=>''}
+const ctx = {id:'default',name:'Default',app,get:api,value:key=>key==='agent.model'?chosen:'',setting:()=>'',spec:()=>({}),group:()=>'',advanced:[]}
 const check = (cond,msg) => { if(!cond) throw new Error(msg) }
 try {
     setLanguage('en')
@@ -38,7 +38,7 @@ try {
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Follow global default (Not set)'),theme+': profile')
         await newAgent(app)
-        check($('[data-model]').textContent.includes('Follow global default (Not set)'),theme+': new partner')
+        check($('[data-model]').textContent.trim() === 'Select model…',theme+': new partner')
         chosen = 'local'
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Local model'),theme+': explicit override')
@@ -47,7 +47,7 @@ try {
         $('#profile').innerHTML = await profile.draw(ctx)
         check($('[data-own-model]').textContent.includes('Follow global default (Local model)'),theme+': ready default')
         await newAgent(app)
-        check($('[data-model]').textContent.includes('Follow global default (Local model)'),theme+': ready new partner')
+        check($('[data-model]').textContent.trim() === 'Local model',theme+': ready new partner')
     }
     $('#result').textContent = 'PASS'
 } catch (error) { $('#result').textContent = 'FAIL: '+error.stack }
