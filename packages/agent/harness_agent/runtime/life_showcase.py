@@ -12,22 +12,20 @@ from __future__ import annotations
 
 import base64
 import json
-import os
-import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
-from harness_agent.app.exchange import created_for, event_key
-from harness_agent.app.showcase import (_OF_A_WORK, COMMENT, KEPT, MORE, NAME, NOT_PUBLISHED, PUBLISHED, PUBLISHING, READ_AT_MOST,
-                                        REMOVING, WORK, _checked_work, body_of)
+from harness_agent.app import APP, NOT_SENT
+from harness_agent.app.showcase import COMMENT, KEPT, MORE, NAME, NOT_PUBLISHED, PUBLISHED, PUBLISHING, READ_AT_MOST, REMOVING, WORK, body_of
 from harness_agent.memory.state import read, save
 from harness_agent.places.showcase import LARGEST, body_from, mime_of, work_of
-from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import AGENT_ITSELF, called
 from harness_agent.runtime.world_outside import NotDone
-from harness_agent.world import NoSuchObject, Occurred, WorldError
+from harness_agent.world import NoSuchObject, WorldError
 from harness_agent.world.programs import outgoing_text
 
 if TYPE_CHECKING:
@@ -37,26 +35,17 @@ SHOWCASE = f"/{APP}/{NAME}"
 FROM_BEFORE = "it is from an earlier version and was not published yet"  # why a work that was brought over is not published
 _MIME = {"markdown": "text/markdown", "html": "text/html"}  # of a work without the name of a file
 
-# How the frontends call who published or commented; everybody else by the name of the participant.
-_BY = {participant_name(PERSON): "owner", f"/{AGENT}": "agent"}
 
+class LifeShowcase(LifeComponent):
+    KEEPS = "works of the agent"
 
-def _by(participant: dict[str, str]) -> str:
-    name = participant["object"] if "object" in participant else participant_name(participant)
-    return _BY.get(name, name)
-
-
-class LifeShowcase:
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
         self._file: Path | None = None
         self._known: dict[str, Any] = _nothing_known()
         self._rows: tuple[int, list[dict[str, Any]]] | None = None  # as they were read last, and after which execution
-        self.delivering = threading.Lock()
-        self.catch_up: Callable[[], None] = lambda: None  # have the world get what it does not have of the shared showcase
 
-    def open(self, folder: Path) -> None:
-        """A world was opened, in this folder."""
+    def world_opened(self, folder: Path) -> None:
         self._file = folder / "showcase.json"
         self._known, self._rows = _nothing_known() | read(self._file, {}, recover=True), None
 
@@ -107,7 +96,7 @@ class LifeShowcase:
             body = self.with_body({name: own[name] for name in ("object", "name") if name in own} if "object" in own else {"body": body_of(own)})["body"]
         except NotDone:  # the object is another by now, or gone
             body = None
-        comments = [{"id": f"{path}/{name}", "by": _by(one["commenter"]), "text": one["text"], "time": one["time"], "state": one["state"],
+        comments = [{"id": f"{path}/{name}", "by": called(one["by"]), "text": one["text"], "time": one["time"], "state": one["state"],
                      **({"reason": one["reason"]} if "reason" in one else {})} for name, one in commented]
         return self._row(path, own) | ({"content": body} if isinstance(body, str) else {} if body is None else
                                        {"content_b64": base64.b64encode(body).decode("ascii")}) | {"comments": comments}
@@ -119,7 +108,7 @@ class LifeShowcase:
         preview = " ".join(body[:2000].split())[:220] if isinstance(body, str) and own["kind"] not in ("html", "image") else ""
         return {"id": path, "title": own["title"], "summary": own.get("summary", ""), "name": name,
                 "mime": mime_of(name) if name else _MIME.get(own["kind"], "text/plain"), "kind": own["kind"], "size": size, "preview": preview,
-                "tags": own.get("tags", []), "created": own["time"], "updated": own.get("changed", own["time"]), "by": _by(own["publisher"]),
+                "tags": own.get("tags", []), "created": own["time"], "updated": own.get("changed", own["time"]), "by": called(own["by"]),
                 "state": own["state"], "comment_count": own["comments"], **({"reason": own["reason"]} if "reason" in own else {})}
 
     def with_body(self, content: dict[str, Any]) -> dict[str, Any]:
@@ -158,25 +147,15 @@ class LifeShowcase:
                 self._known |= {"shared": shared, "seen": 0}
             return self._known
 
-    def has_seen(self, known: dict[str, Any], number: int) -> bool:
-        """All up to this number is here. False if the world is another by now."""
+    def has_seen(self, number: int) -> None:
+        """All up to this number is here."""
         with self._life._world_lock:
-            if known is not self._known or self._life.world is None:
-                return False
-            known["seen"] = number
+            self._known["seen"] = number
             self._save()
-            return True
 
     def id_of(self, path: str) -> str | None:
         with self._life._world_lock:
             return next((id for id, there in self._known["paths"].items() if there == path), None)
-
-    def shared_id(self, path: str) -> str | None:
-        """The same for a work that may have come just now, and is noted in a moment."""
-        if (id := self.id_of(path)) is None:
-            with self.delivering:
-                id = self.id_of(path)
-        return id
 
     def path(self, id: str) -> str | None:
         return self._known["paths"].get(id)
@@ -187,53 +166,21 @@ class LifeShowcase:
                 self._known["paths"] = {one: there for one, there in self._known["paths"].items() if not there.startswith(path + "/")}
                 self._save()
 
-    def arrived(self, known: dict[str, Any], id: str, occurred: Occurred) -> None:
-        """The event with which a work or a comment came entered."""
+    def arrives(self, id: str, kind: str, **value: Any) -> None:
+        """Have what somebody published be in the world, and note which one it is: nobody finds it there before that."""
         with self._life._world_lock:
-            if known is self._known and self._life.world is not None and (path := self._life.world_happened(occurred)["object"]) is not None:
-                known["paths"][id] = path
+            if (path := self._must_occur(NAME, kind, id=id, **value)["object"]) is not None:
+                self._known["paths"][id] = path
                 self._save()
 
-    def created_work(self, account: str, id: str, known: dict[str, Any] | None = None) -> str | None:
-        """Where a work from `account` with `id` is in the world, when `arrived` did not note it yet."""
-        with self._life._world_lock:
-            world = self._life.world
-            if world is None or known is not None and known is not self._known:
-                return None
-            showcase = world.resolve(SHOWCASE)
-            own = world.content(showcase)
-            for _, name in reversed(own.get("events", ())):
-                try:
-                    work = world.resolve(path := f"{SHOWCASE}/{name}")
-                except NoSuchObject:
-                    continue
-                publisher = world.content(work).get("publisher") or {}
-                if publisher.get("account") == account and created_for(
-                    own, event_key(exchanged(NAME, WORK, participant=publisher, id=id))
-                ) == name:
-                    if known is not None and known["paths"].get(id) != path:
-                        known["paths"][id] = path
-                        self._save()
-                    return path
-            return None
+    def is_so(self, path: str, content: dict[str, Any]) -> bool:
+        """Whether the work at this path is this one already. What was changed twice before anybody here looked is taken as it is then, once."""
+        own = self._life._content_there(path)
+        return own is not None and own["state"] == PUBLISHED and _what_is_said(own) == content
 
-    def same_published_work(self, path: str, content: dict[str, Any]) -> bool:
-        """Whether the work at `path` is already `PUBLISHED` with this exact content."""
-        with self._life._world_lock:
-            world = self._life.world
-            if world is None:
-                return False
-            try:
-                own = world.content(world.resolve(path))
-            except (NoSuchObject, WorldError):
-                return False
-        try:
-            checked = _checked_work(dict(content))
-        except ValueError:
-            return False
-        return own.get("state") == PUBLISHED and {
-            name: own[name] for name in _OF_A_WORK if name in own and name != "reason"
-        } == checked
+    def changes(self, path: str, kind: str, **value: Any) -> None:
+        """Have what was done with a work that is here be so in the world too."""
+        self._must_occur(NAME, kind, object=path, **value)
 
     @contextmanager
     def sending(self, path: str, id: str) -> Iterator[str]:
@@ -253,106 +200,75 @@ class LifeShowcase:
 
     # What the Agent did in a world that was put aside.
 
-    def keep(self, known: dict[str, Any], id: str | None, kind: str, content: dict[str, Any], state: str, work: str | None = None,
-             reason: str | None = None) -> str | None:
+    def keep(self, id: str | None, kind: str, content: dict[str, Any], state: str, work: str | None = None, reason: str | None = None) -> str:
         """Have a work of the Agent, or a comment of it on a `work`, be in this world as it was in an earlier one. With an `id` it is that one
         of the shared showcase."""
-        life = self._life
-        with life._world_lock:  # so that it is noted before anybody else asks for it
-            if known is not self._known or life.world is None:
-                return None
-            content = content | {"publisher" if kind == WORK else "commenter": AGENT_ITSELF, "state": state} | ({} if reason is None else {"reason": reason})
-            occurred = life._world_event(exchanged(NAME, KEPT, content=content, object=work), hold=False)
-            if not occurred.entered:
-                raise WorldError(occurred.reason)
-            path = life.world_happened(occurred)["object"]
+        with self._life._world_lock:  # so that it is noted before anybody else asks for it
+            path = self._must_occur(NAME, KEPT, content=content | {"by": AGENT_ITSELF, "state": state} | ({} if reason is None else {"reason": reason}), object=work)["object"]
             if id is not None:
-                known["paths"][id] = path
+                self._known["paths"][id] = path
                 self._save()
             return path
 
-    def bring_from(self, aside: Path) -> dict[str, str]:
-        """Create the works that the Agent published in a world that was put aside, as far as they can be read. The works of others, and
-        all comments that were sent, come from the shared showcase. A comment that was not sent is nowhere else and is noted
-        until its work is here. Gives the new path of each work by the one it had."""
-        moved: dict[str, str] = {}
-        if not (aside / "app.db").is_file():
-            return moved
-        before = _nothing_known() | read(aside / "showcase.json", {}, recover=True)
-        ids = {path: id for id, path in before["paths"].items()}
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            showcase = store.component(store.top, NAME)
-            works = [] if showcase is None else sorted((int(name), key) for name, key in store.components(showcase))
-            for number, key in works:
-                own, id = store.content(key), ids.get(f"{SHOWCASE}/{number}")
-                if own["state"] == PUBLISHING and (was := before.get("brought", {}).get(f"{SHOWCASE}/{number}")) and was["reason"]:
-                    own |= {"state": NOT_PUBLISHED, "reason": was["reason"]}  # an earlier version noted that it was not to go out
-                if own["publisher"] == AGENT_ITSELF and own["state"] != REMOVING:
-                    if (path := self._bring_work(own, id)) is not None:
-                        moved[f"{SHOWCASE}/{number}"] = path
-                left = [store.content(comment) for name, comment in store.components(key) if name.isdigit()]
-                self._known["comments"] += [{"work": id, "text": one["text"], "reason": one.get("reason") or NOT_SENT} for one in left
-                                            if id and one["commenter"] == AGENT_ITSELF and one["state"] == NOT_SENT]
-        finally:
-            store.close()
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """The works that the Agent published there. Those of others, and all comments that were sent, come from the shared showcase. A comment that was not sent is nowhere else
+        and is noted until its work is here."""
+        if (showcase := before.component(NAME)) is None:
+            return
+        known = _nothing_known() | before.beside("showcase.json", {})
+        ids = {path: id for id, path in known["paths"].items()}
+        for number, work in showcase.numbered():
+            path, own = f"{SHOWCASE}/{number}", work.content()
+            id = ids.get(path)
+            if own["state"] == PUBLISHING and (was := known.get("brought", {}).get(path)) and was["reason"]:
+                own |= {"state": NOT_PUBLISHED, "reason": was["reason"]}  # an earlier version noted that it was not to go out
+            if own["by"] == AGENT_ITSELF and own["state"] != REMOVING and (new := self._bring_work(own, id)) is not None:
+                before.moved[path] = new
+            left = [comment.content() for _, comment in work.numbered()]
+            self._known["comments"] += [{"work": id, "text": one["text"], "reason": one.get("reason") or NOT_SENT} for one in left
+                                        if id and one["by"] == AGENT_ITSELF and one["state"] == NOT_SENT]
         self._save()
-        return moved
 
     def _bring_work(self, own: dict[str, Any], id: str | None) -> str | None:
-        content = {name: own[name] for name in ("title", "kind", "object", *MORE) if name in own}
-        if "object" not in own:
-            content["body"] = body_of(own)
+        content = _what_is_said(own)
         try:
             if own["state"] in (PUBLISHING, NOT_PUBLISHED):  # of the first it is not known what became of it: it is sent out
-                return self.keep(self._known, id, WORK, content, own["state"], reason=own.get("reason"))
+                return self.keep(id, WORK, content, own["state"], reason=own.get("reason"))
             if id is not None:
-                return self.keep(self._known, id, WORK, content, PUBLISHED)
+                return self.keep(id, WORK, content, PUBLISHED)
         except WorldError as error:  # the object it was is gone; if it was published, the shared showcase has it
             self._life._world_warning(f"a work is not in the showcase: {own['title']!r}: {error}")
         return None
 
     def bring_comments(self) -> None:
         """Create the comments that were noted, now that the works of the shared showcase are here."""
-        with self._life._world_lock:
-            known = self._known
-            left, known["comments"] = known["comments"], []
-            for one in left:
-                if (work := known["paths"].get(one["work"])) is not None:
-                    self.keep(known, None, COMMENT, {"text": one["text"]}, NOT_SENT, work, one["reason"])
-            if left:
-                self._save()
+        left, self._known["comments"] = self._known["comments"], []
+        for one in left:
+            if (work := self.path(one["work"])) is not None:
+                self.keep(None, COMMENT, {"text": one["text"]}, NOT_SENT, work, one["reason"])
+        if left:
+            self._save()
 
     def bring_over(self) -> None:
-        """Create the works that earlier versions kept in the folder `showcase` of the identity, once, as works of the Agent that are not
-        published: nobody else could see them, and whether anybody shall is for the Agent to say, by `publish`. The files
-        stay, under other names, and `showcase-moved.json` says that it was done and which work each of them is now."""
+        """What earlier versions kept in the folder `showcase` of the identity comes in as works of the Agent that are not published: nobody else could see them, and whether anybody
+        shall is for the Agent to say, by `publish`."""
+        folder = self._life.identity.directory / "showcase"
+        self._bring_files(folder / "index.json", marker="showcase-moved.json", called="works", rows=_earlier_works, bring=self._bring_earlier, with_it=[folder / "items"])
+
+    def _bring_earlier(self, row: dict[str, Any]) -> str:
         folder = self._life.identity.directory
-        old, marker = folder / "showcase", folder / "showcase-moved.json"
-        state = read(marker, {"done": False, "works": {}}, recover=True)
-        if state["done"] or not (old / "index.json").is_file() or self._life.world is None:
-            return
-        try:
-            rows = [row for row in read(old / "index.json", []) if isinstance(row, dict) and row.get("id")]
-        except (ValueError, TypeError) as error:
-            self._life._world_warning(f"showcase/index.json cannot be read, and its works are not in the showcase: {error}")
-            return
-        for row in sorted(rows, key=lambda row: float(row.get("created") or 0)):
-            if row["id"] in state["works"]:
-                continue
-            try:
-                work = work_of(row | {"content": (old / "items" / str(row["file"])).read_bytes(), "path": None}, folder)
-                work["body"] = body_from(work["body"], work["name"])
-                path = self.keep(self._known, None, WORK, work, NOT_PUBLISHED, reason=FROM_BEFORE)
-            except (WorldError, OSError, KeyError, ValueError) as error:
-                self._life._world_warning(f"a work of showcase/index.json is not in the showcase: {row.get('title')!r}: {error}")
-                path = None
-            state["works"][row["id"]] = path
-            save(marker, state)
-        save(marker, state | {"done": True})
-        for name in ("index.json", "items"):
-            if (old / name).exists():
-                os.replace(old / name, old / f"{name}.moved")
+        work = work_of(row | {"content": (folder / "showcase" / "items" / str(row["file"])).read_bytes(), "path": None}, folder)
+        work["body"] = body_from(work["body"], work["name"])
+        return self.keep(None, WORK, work, NOT_PUBLISHED, reason=FROM_BEFORE)
+
+
+def _earlier_works(kept: Any) -> Iterable[dict[str, Any]]:
+    return sorted((row for row in kept if isinstance(row, dict) and row.get("id")), key=lambda row: float(row.get("created") or 0))
+
+
+def _what_is_said(own: dict[str, Any]) -> dict[str, Any]:
+    """What was published, of a work with this content."""
+    return {name: own[name] for name in ("title", "kind", "object", *MORE) if name in own} | ({} if "object" in own else {"body": body_of(own)})
 
 
 def _nothing_known() -> dict[str, Any]:

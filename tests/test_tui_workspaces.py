@@ -19,7 +19,7 @@ from harness.problems import Problem
 from harness.tui import agent as life_view, views
 from harness_agent import cli, frontends
 from harness_agent.agent import Reply
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from test_life_chat import Routes, on_host
 from test_tui_agent import Following
 from test_tui_recovery import chat as bare_chat

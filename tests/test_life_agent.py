@@ -27,7 +27,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime import world_ask
 from harness_agent.runtime.life_world import NO_MODEL
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world import Model
 from harness_agent.world.programs import shortened
 from test_world_agent_wake import calls_in, cause_in
@@ -404,7 +404,7 @@ class DueTests(LifeWorldCase):
                     self.assertTrue(until(lambda: self.content(life, entry)["due"] == now[0]))
                     self.settled(life)
                     self.assertEqual(self.names(life, entry), ["due"])
-                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"participant": self.content(life, entry)["creator"], "entry": entry, "due": now[0]})
+                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"participant": self.content(life, entry)["by"], "entry": entry, "due": now[0]})
                     causes = [event["value"]["object"]["path"] for tick in self.records(life, program="tick")[ticks:]
                               for event in tick.arguments["events"] if event["event"] == "signal"]
                     self.assertEqual(causes.count(f"{entry}/due"), 1)

@@ -53,7 +53,7 @@ from math import inf
 from typing import Any
 
 from harness_agent.app import browser, chat, group_chat, showcase, terminal
-from harness_agent.app.component import ANYONE, NOBODY, Component, given_object, having, mine, native, only, takes
+from harness_agent.app.component import ANYONE, NOBODY, Component, asked, given_object, having, limit_in, mine, native, only, only_these, takes
 from harness_agent.app.consent import REQUEST
 from harness_agent.app.exchange import A_PARTICIPANT, EVENTS_KEPT, NOT_SENT, SENT, created_for, event_key, exchanged, participant_name, remembering
 from harness_agent.app.given import to_give
@@ -125,13 +125,13 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     `attached`, `{"name": name, "content": fields}`, an object that is created at the top level when the task is
     completed. A task that `delivers` another, given by its path, has besides only a `text` and a `target`, what was
     made. With `board`, another participant, it is on the board of that one. Gives the path of the task, which is there from when it appears."""
-    who, asked = _participant(me, arguments)
+    given, who = asked(me, arguments)
     now = _time(me)
-    if (board := _board(me, who, asked)) is not None:
-        return _create_there(me, who, asked, board, now)
-    if "delivers" in asked:
-        return _deliver(me, who, asked, now)
-    task = _asked_for(me, who, asked, now)
+    if (board := _board(me, who, given)) is not None:
+        return _create_there(me, who, given, board, now)
+    if "delivers" in given:
+        return _deliver(me, who, given, now)
+    task = _asked_for(me, who, given, now)
     own = me.content()
     later = task["appears"] > now
     number = _add(me, own, task, {"target": task["target"]}, later)
@@ -145,10 +145,10 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
 @takes({"task": ("the path of a task", A_PATH)})
 def _claim(me: Any, arguments: dict[str, Any]) -> str | None:
     """Claim the `task` at a path. If it is on the board of another participant that one is asked for it, and this gives its path."""
-    who, asked = _participant(me, arguments)
-    _only(asked, "task")
+    given, who = asked(me, arguments)
+    only_these(given, "task")
     now = _time(me)
-    number = _number(me, asked["task"])
+    number = _number(me, given["task"])
     own = me.content()
     task = _content(me, own, number)
     if task.get("board"):
@@ -180,13 +180,13 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     order, each group in the order they were created; none that has ended. At most `limit`, and
     only those that follow `after`, which in the result is what to give for the next ones, None if there are no more.
     With a `task`, a path, everything about that one instead."""
-    who, asked = _participant(me, arguments)
+    given, who = asked(me, arguments)
     own = me.content()
-    if "task" in asked:
-        _only(asked, "task")
-        number = _number(me, asked["task"])
+    if "task" in given:
+        only_these(given, "task")
+        number = _number(me, given["task"])
         return _all_of(me, mine(me, number), *_looked_at(me, own, number))
-    return _listed(me, own, who, asked)
+    return _listed(me, own, who, given)
 
 
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
@@ -203,7 +203,7 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         return _told(me, value["participant"], value["content"])
     if value["kind"] == CREATE:
         given, event = value["content"], event_key(value)
-        _only(given, *_ASKED, "delivers")
+        only_these(given, *_ASKED, "delivers")
         if name := created_for(me.content(), event):
             return _happened(me, CREATE, name)
     elif value["kind"] == CLAIM:
@@ -348,14 +348,6 @@ def _appear(me: Any, _arguments: dict[str, Any]) -> None:
 _ASKED = ("text", "target", "assigned_to", "done_when", "appears", "open_until", "deliver_within", "attached")
 
 
-def _participant(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, str], dict[str, Any]]:
-    """Who calls, and what is asked. Only the object of the tasks itself says for whom it calls."""
-    caller, asked = me.caller(), dict(arguments)
-    if caller["id"] == me.id():
-        return asked.pop("participant"), asked
-    return {"object": caller["path"]}, asked
-
-
 def _name(participant: dict[str, str]) -> str:
     """What `lists` knows a participant by. The name of one outside has no `/`."""
     return participant["object"] if "object" in participant else participant_name(participant)
@@ -365,13 +357,6 @@ def _time(me: Any) -> float:
     if (now := me.time()) is None:
         raise ValueError("the clock has shown no time yet, and a task has times")
     return now
-
-
-def _only(asked: Any, *names: str) -> None:
-    if not isinstance(asked, dict):
-        raise ValueError("what is asked for is named fields")
-    if unknown := set(asked) - set(names):
-        raise ValueError(f"the tasks are not asked with {', '.join(sorted(unknown))}")
 
 
 def _number(me: Any, path: Any) -> str:
@@ -397,7 +382,7 @@ def _content(me: Any, own: dict[str, Any], number: str) -> dict[str, Any]:
 
 def _asked_for(me: Any, who: dict[str, str], asked: dict[str, Any], now: float) -> dict[str, Any]:
     """A new task by its creator."""
-    _only(asked, *_ASKED)
+    only_these(asked, *_ASKED)
     text, target, assigned, done_when, attached = (asked.get(name) for name in ("text", "target", "assigned_to", "done_when", "attached"))
     if not isinstance(text, str) or not text.strip():
         raise ValueError("the text of a task is text and not empty")
@@ -426,12 +411,12 @@ def _asked_for(me: Any, who: dict[str, str], asked: dict[str, Any], now: float) 
                    open_until=open_until, deliver_within=deliver_within, attached=attached)
 
 
-def _fields(text: str, creator: dict[str, str], **others: Any) -> dict[str, Any]:
+def _fields(text: str, by: dict[str, str], **others: Any) -> dict[str, Any]:
     """The content of a task, besides its programs: `group` is that of the introduction, `claim` who claimed it, when, after
     which execution, and until when; `delivery` the task that delivers it, when, until when it can be answered, when
     it was accepted, and the task that returned it."""
     return dict.fromkeys(("target", "assigned_to", "done_when", "delivers", "appears", "open_until", "deliver_within", "group", "attached",
-                          "claim", "delivery")) | {"text": text, "creator": creator} | others
+                          "claim", "delivery")) | {"text": text, "by": by} | others
 
 
 def _checked_participant(me: Any, participant: Any) -> dict[str, str]:
@@ -473,7 +458,7 @@ def _board(me: Any, who: dict[str, str], asked: dict[str, Any]) -> dict[str, str
             raise ValueError(f"{asked['delivers']!r} is on the board of {participant_name(task['board']['participant'])!r}, and is delivered there")
         there = task["board"]["participant"]
     elif given is None and "object" in who and asked.get("target") is not None and (task := _task_there(me, asked["target"])) is not None \
-            and task["board"]["delivers"] and (task["assigned_to"], task["creator"]) == ({"object": AGENT}, asked.get("assigned_to")):
+            and task["board"]["delivers"] and (task["assigned_to"], task["by"]) == ({"object": AGENT}, asked.get("assigned_to")):
         there = task["board"]["participant"]  # it is the answer of a creator who does not accept what was delivered
     if there is not None and given not in (None, there):
         raise ValueError(f"that task is on the board of {participant_name(there)!r}")
@@ -495,7 +480,7 @@ def _task_there(me: Any, path: Any) -> dict[str, Any] | None:
 
 def _create_there(me: Any, who: dict[str, str], asked: dict[str, Any], board: dict[str, str], now: float) -> str:
     """Send out a task for the board of another participant. What that one refuses is known later."""
-    _only(asked, *_ASKED, "delivers")
+    only_these(asked, *_ASKED, "delivers")
     text = asked.get("text", "")
     if not isinstance(text, str) or not (text.strip() or "delivers" in asked):
         raise ValueError("the text of a task is text and not empty")
@@ -562,12 +547,12 @@ def _told(me: Any, board: dict[str, str], told: dict[str, Any]) -> dict[str, Any
     if before == mark:
         return None
     delivery, delivered = told["delivery"], known["tasks"].get(told["delivers"])
-    fields = {name: told[name] for name in ("text", "creator", "assigned_to", "appears", "open_until", "deliver_within", "claim", "ended", "done")} | {
+    fields = {name: told[name] for name in ("text", "by", "assigned_to", "appears", "open_until", "deliver_within", "claim", "ended", "done")} | {
         "delivers": delivered and mine(me, delivered[0]), "delivery": delivery,
         "board": _on_board(board, task=there, target=told["target"], done_when=told["done_when"], delivers=told["delivers"], attached=told["attached"])}
     was = None if number is None else me.call(mine(me, number), "tell")
     if number is None:
-        number = _add(me, own, _fields(**{"creator": None, "text": None} | fields), {"delivers": fields["delivers"]})
+        number = _add(me, own, _fields(**{"by": None, "text": None} | fields), {"delivers": fields["delivers"]})
     else:
         me.call(mine(me, number), "note", fields)
         _place(own, number, was | fields)
@@ -584,9 +569,9 @@ def _told(me: Any, board: dict[str, str], told: dict[str, Any]) -> dict[str, Any
 def _by_others(task: dict[str, Any]) -> list[Any]:
     """What others have done with a task that is on the board of another, if this one created or claimed it."""
     me, claimed, delivery = {"object": AGENT}, task["claim"] and task["claim"]["participant"], task["delivery"] or {}
-    if me not in (task["creator"], claimed):
+    if me not in (task["by"], claimed):
         return []
-    answered = task["creator"] != me
+    answered = task["by"] != me
     found = {"claimed": claimed if claimed != me else None, "accepted": answered and delivery.get("accepted"), "returned": answered and delivery.get("returned"),
              "completed": task["ended"] == COMPLETED and (answered or not delivery.get("accepted"))}
     return [[what, value] for what, value in found.items() if value]
@@ -617,7 +602,7 @@ def told_of(me: Any, number: str) -> dict[str, Any] | None:
     state, done = _judged(me, task)
     claim, delivery = task["claim"], task["delivery"]
     event = next((event for event, name in own.get("events", ()) if name == number), None)
-    return {"task": mine(me, number), **{name: task[name] for name in ("text", "creator", "assigned_to", "target", "done_when", "delivers", "appears", "open_until", "deliver_within")},
+    return {"task": mine(me, number), **{name: task[name] for name in ("text", "by", "assigned_to", "target", "done_when", "delivers", "appears", "open_until", "deliver_within")},
             "attached": task["attached"] and {name: task["attached"][name] for name in ("name", "content")},
             "claim": claim and {name: claim[name] for name in ("participant", "time", "until")}, "delivery": delivery,
             "ended": state if state in (COMPLETED, EXPIRED) else None, "done": done and {"time": done["time"]}} | ({} if event is None else {"event": event})
@@ -748,10 +733,8 @@ def _looked_at(me: Any, own: dict[str, Any], number: str) -> tuple[dict[str, Any
 
 
 def _listed(me: Any, own: dict[str, Any], who: dict[str, str], asked: dict[str, Any]) -> dict[str, Any]:
-    _only(asked, "after", "limit")
-    limit = asked.get("limit", defaults.READ)
-    if type(limit) is not int or not 1 <= limit <= defaults.READ_AT_MOST:
-        raise ValueError(f"the limit is a number from 1 to {defaults.READ_AT_MOST}")
+    only_these(asked, "after", "limit")
+    limit = limit_in(asked, defaults.READ, defaults.READ_AT_MOST)
     first = _position(asked.get("after"))
     now, passed, found, last = _now(me), set(), [], None
     for place, name in enumerate(LISTS):
@@ -765,7 +748,7 @@ def _listed(me: Any, own: dict[str, Any], who: dict[str, str], asked: dict[str, 
                 continue
             if len(found) == limit:
                 return {"tasks": found, "after": last}
-            found.append({"task": mine(me, str(number)), "text": task["text"], "creator": task["creator"], "state": state}
+            found.append({"task": mine(me, str(number)), "text": task["text"], "by": task["by"], "state": state}
                          | ({"board": task["board"]["participant"]} if task.get("board") else {}))
             last = f"{name} {number}"
         passed.update(here)
@@ -808,7 +791,7 @@ def shown(me: Any, participant: dict[str, str]) -> list[dict[str, Any]]:
         state, _ = _judged(me, task)
         # One that was claimed and not delivered in time is open again.
         claim = task["claim"] if state in (CLAIMED, COMPLETED) else None
-        found.append({"task": mine(me, number), "text": task["text"], "state": state, "creator": task["creator"],
+        found.append({"task": mine(me, number), "text": task["text"], "state": state, "by": task["by"],
                       "claimed_by": claim and claim["participant"], "assigned_to": task["assigned_to"], "delivers": task["delivers"],
                       "appeared": task["appears"],
                       "claimable": state == OPEN and not task.get("board") and task["assigned_to"] in (None, participant)
@@ -864,7 +847,7 @@ def _place(own: dict[str, Any], number: str, task: dict[str, Any]) -> None:
         put(f"assigned {_name(task['assigned_to'])}", task["appears"], end)
     else:
         put(OPEN, since, until)
-    put(f"created {_name(task['creator'])}", task["appears"], end)
+    put(f"created {_name(task['by'])}", task["appears"], end)
 
 
 def _forget(own: dict[str, Any], number: str) -> None:
@@ -922,7 +905,7 @@ def _create_at_top_level(me: Any, name: str, content: dict[str, Any]) -> str:
 
 def _deliver(me: Any, who: dict[str, str], asked: dict[str, Any], now: float) -> str:
     """Whoever claimed a task delivers it, by a task for its creator to accept."""
-    _only(asked, "delivers", "text", "target", "assigned_to")
+    only_these(asked, "delivers", "text", "target", "assigned_to")
     text = asked.get("text", "")
     if not isinstance(text, str):
         raise ValueError("the text of a task is text")
@@ -935,7 +918,7 @@ def _deliver(me: Any, who: dict[str, str], asked: dict[str, Any], now: float) ->
         raise ValueError(f"{path!r} is not claimed by who delivers it")
     if task["delivery"] and task["delivery"]["returned"] is None:
         raise ValueError(f"{path!r} was delivered and is not answered yet")
-    creator = task["creator"]
+    creator = task["by"]
     if asked.get("assigned_to", creator) != creator:
         raise ValueError(f"what is delivered is for the creator of {path!r} to accept")
     until = now + defaults.ACCEPT_WITHIN
@@ -971,7 +954,7 @@ def _return(me: Any, own: dict[str, Any], task: dict[str, Any], made: str, now: 
     if answered is None:
         return
     acceptance = me.call(mine(me, answered), "tell")
-    if acceptance.get("board") or not acceptance["delivers"] or (acceptance["assigned_to"], acceptance["creator"]) != (task["creator"], task["assigned_to"]):
+    if acceptance.get("board") or not acceptance["delivers"] or (acceptance["assigned_to"], acceptance["by"]) != (task["by"], task["assigned_to"]):
         return
     number = _number(me, acceptance["delivers"])
     delivered = me.call(mine(me, number), "tell")

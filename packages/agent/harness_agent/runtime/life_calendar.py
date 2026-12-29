@@ -2,26 +2,25 @@
 
 The entries are objects of the world, `/App/calendar/<number>` (`harness_agent.app.calendar`), and are kept nowhere else. They are
 read here without a program being executed. One is shown as a row: `id` is its path, `title` the first line of its text and
-`note` the rest, `by` who created it (`_BY`).
+`note` the rest, `by` who created it (`who.called`).
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem
-from harness_agent.app import AGENT, APP, ObjectStore, exchanged, natives, participant_name
+from harness_agent.app import APP
 from harness_agent.app.calendar import CHANGE, CREATE, KEPT, NAME, REMOVE, REPEATS, _around, _nth
 from harness_agent.app.exchange import created_for, event_key
-from harness_agent.memory.state import read, save
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime.world_exchange import PLATFORM, USER
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import AGENT_ITSELF, PERSON, called
 from harness_agent.runtime.world_outside import Held
-from harness_agent.world import Occurred, WorldError
+from harness_agent.world import Occurred
 from harness_agent.world.programs import RECORDED_TEXT
 
 if TYPE_CHECKING:
@@ -31,11 +30,6 @@ CALENDAR = f"/{APP}/{NAME}"
 KINDS = ("goal", "task", "reminder", "plan")  # that the frontends give; an entry can have any
 REMOVED = 50  # removals that are looked back on for one to be put back
 FIELDS = ("text", "time", "repeat", "lasts", "kind")  # of an entry, that it is created with
-PERSON = {"platform": PLATFORM, "account": USER}
-AGENT_ITSELF = {"object": f"/{AGENT}"}
-
-# How the frontends call who created an entry; everybody else by the name of the participant.
-_BY = {participant_name(PERSON): "owner", f"/{AGENT}": "agent"}
 
 
 def seconds(value: Any, now: float) -> float:
@@ -60,11 +54,6 @@ def text_of(title: Any, note: Any) -> str:
     return f"{title}\n{note}" if note else title
 
 
-def _creator_name(creator: dict[str, str]) -> str:
-    name = creator["object"] if "object" in creator else participant_name(creator)
-    return _BY.get(name, name)
-
-
 def _times(row: dict[str, Any], low: float, high: float) -> list[float]:
     """The times of an entry in [low, high)."""
     first, repeat = row["at"], row["repeat"]
@@ -79,9 +68,11 @@ def _times(row: dict[str, Any], low: float, high: float) -> list[float]:
     return found
 
 
-class LifeCalendar:
+class LifeCalendar(LifeComponent):
+    KEEPS = "entries of the calendar"
+
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
         self._rows: list[dict[str, Any]] | None = None  # as they were read last, until something is done in the world
 
     def world_changed(self) -> None:
@@ -110,7 +101,7 @@ class LifeCalendar:
 
     def _row(self, path: str, own: dict[str, Any]) -> dict[str, Any]:
         title, _, note = own["text"].partition("\n")
-        by = _creator_name(own["creator"])
+        by = called(own["by"])
         return {"id": path, "title": title, "at": own["time"],
                 "until": own["time"] + own["lasts"] if own.get("lasts") else None,
                 "kind": own.get("kind") or ("plan" if by == "agent" else "task"), "repeat": own["repeat"], "by": by, "chat": MAIN,
@@ -237,65 +228,27 @@ class LifeCalendar:
     # What was kept elsewhere. An entry that repeats goes on with its next time, and one whose only time has passed stays there.
 
     def bring_over(self) -> None:
-        """Create the entries that earlier versions kept in `calendar.json`, once. The file stays, under another name, and
-        `calendar-moved.json` says that it was done and which entry each of them is now."""
         folder = self._life.identity.directory
-        file, marker = folder / "calendar.json", folder / "calendar-moved.json"
-        state = read(marker, {"done": False, "entries": {}}, recover=True)
-        if state["done"] or not file.is_file() or self._life.world is None:
-            return
-        try:
-            entries = read(file, [])
-        except ValueError as error:
-            self._life._world_warning(f"calendar.json cannot be read, and its entries are not in the calendar: {error}")
-            return
-        for old in entries:
-            if old["id"] in state["entries"]:
-                continue
-            try:
-                lasts = old["until"] - old["at"] if old.get("until") else None
-                path = self._bring(
-                    {"text": text_of(old["title"], old.get("note")), "time": old["at"], "repeat": old.get("repeat"),
-                     "lasts": lasts if lasts and lasts > 0 else None, "kind": old.get("kind")},
-                    creator=AGENT_ITSELF if old.get("by") == "agent" else PERSON, id=f"calendar.json {old['id']}")
-            except (WorldError, KeyError, TypeError, ValueError) as error:
-                self._life._world_warning(f"an entry of calendar.json is not in the calendar: {old.get('title')!r}: {error}")
-                path = None
-            state["entries"][old["id"]] = path
-            save(marker, state)
-        save(marker, state | {"done": True})
-        for name in ("calendar.json", "calendar-removed.json"):
-            if (folder / name).is_file():
-                os.replace(folder / name, folder / f"{name}.moved")
+        self._bring_files(folder / "calendar.json", marker="calendar-moved.json", called="entries", rows=lambda entries: entries, bring=self._bring_earlier,
+                          with_it=[folder / "calendar-removed.json"])
 
-    def bring_from(self, aside: Path) -> dict[str, str]:
-        """Create the entries of a world that was put aside in this one, as far as they can be read. Gives the new path of each by the
-        one it had."""
-        if not (aside / "app.db").is_file():
-            return {}
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            calendar = store.component(store.top, NAME)
-            entries = [] if calendar is None else [(name, store.content(key)) for name, key in store.components(calendar)]
-        finally:
-            store.close()
-        moved = {}
-        for name, own in sorted(entries, key=lambda one: int(one[0])):
-            path = self._bring({field: own.get(field) for field in FIELDS}, creator=own["creator"], id=f"{aside.name} {name}")
+    def _bring_earlier(self, old: dict[str, Any]) -> str | None:
+        lasts = old["until"] - old["at"] if old.get("until") else None
+        return self._bring({"text": text_of(old["title"], old.get("note")), "time": old["at"], "repeat": old.get("repeat"), "lasts": lasts if lasts and lasts > 0 else None,
+                            "kind": old.get("kind")}, by=AGENT_ITSELF if old.get("by") == "agent" else PERSON, id=f"calendar.json {old['id']}")
+
+    def bring_from(self, before: UnopenedWorld) -> None:
+        for name, own in before.contents(NAME):
+            path = self._bring({field: own.get(field) for field in FIELDS}, by=own["by"], id=f"{before.name} {name}")
             if path is not None:
-                moved[f"{CALENDAR}/{name}"] = path
-        return moved
+                before.moved[f"{CALENDAR}/{name}"] = path
 
-    def _bring(self, given: dict[str, Any], *, creator: dict[str, str], id: str) -> str | None:
-        life, now = self._life, self._life.clock()
+    def _bring(self, given: dict[str, Any], *, by: dict[str, str], id: str) -> str | None:
+        now = self._life.clock()
         if given["time"] <= now:
             if given["repeat"] is None:
                 return None
             given = given | {"time": _around(given["time"], given["repeat"], now)[1]}
-        if "object" in creator:
-            occurred = life._world_event(exchanged(NAME, KEPT, content=given | {"creator": creator}))
-        else:
-            occurred = life._world_event(exchanged(NAME, CREATE, participant=creator, content=given, id=id))
-        if not occurred.entered:
-            raise WorldError(occurred.reason)
-        return life.world_happened(occurred)["object"]
+        if "object" in by:
+            return self._must_occur(NAME, KEPT, content=given | {"by": by})["object"]
+        return self._must_occur(NAME, CREATE, participant=by, content=given, id=id)["object"]

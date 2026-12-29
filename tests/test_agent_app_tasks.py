@@ -105,7 +105,7 @@ class TasksCase(AppCase):
     def days(self):
         """The paths of the tasks of the day so far."""
         there = {path: self.content(path) for path in map("/App/tasks/{}".format, self.names("/App/tasks"))}
-        return [path for path, task in there.items() if task["creator"] == {"object": "/App"} and not task["group"]]
+        return [path for path, task in there.items() if task["by"] == {"object": "/App"} and not task["group"]]
 
     def of_the_day(self):
         """The components that these were about."""
@@ -130,7 +130,7 @@ class IntroductionTests(TasksCase):
             self.assertEqual(self.listed(), ([TEXTS[name][0] for name in ("chat", "browser", "tasks")], None))
         self.assertEqual(self.listed("/other"), ([], None))
         found = self.all_of("/App/tasks/2")
-        self.assertEqual((found["creator"], found["assigned_to"], found["claim"]["participant"]), ({"object": "/App"}, ME, ME))
+        self.assertEqual((found["by"], found["assigned_to"], found["claim"]["participant"]), ({"object": "/App"}, ME, ME))
 
     def test_each_task_has_a_link_to_its_component(self):
         self.begin()
@@ -475,8 +475,8 @@ class CommissionTests(TasksCase):
         path = self.ask("create", text="chess")
         self.assertEqual(path, "/App/tasks/4")
         found = self.all_of(path)
-        self.assertEqual({name: found[name] for name in ("state", "text", "creator", "assigned_to", "appears", "open_until")},
-                         {"state": "open", "text": "chess", "creator": ME, "assigned_to": None, "appears": self.now, "open_until": self.now + 7 * DAY})
+        self.assertEqual({name: found[name] for name in ("state", "text", "by", "assigned_to", "appears", "open_until")},
+                         {"state": "open", "text": "chess", "by": ME, "assigned_to": None, "appears": self.now, "open_until": self.now + 7 * DAY})
         self.ask("claim", task=path)
         self.assertEqual((self.state(path), self.all_of(path)["claim"]), ("claimed", {"participant": ME, "time": self.now, "until": self.now + 3 * DAY}))
         accepted = self.ask("create", delivers=path, target="/other")
@@ -485,7 +485,7 @@ class CommissionTests(TasksCase):
 
     def test_a_task_of_somebody_outside(self):
         path = self.comes(ADA, text="draw a cat")
-        self.assertEqual(self.ask("read")["tasks"][-1], {"task": path, "text": "draw a cat", "creator": ADA, "state": "open"})
+        self.assertEqual(self.ask("read")["tasks"][-1], {"task": path, "text": "draw a cat", "by": ADA, "state": "open"})
         self.ask("claim", task=path)
         self.fails("'claimed'", "claim", "/other", task=path)
         self.refused({"component": "tasks", "kind": "claim", "participant": BOB, "content": None, "object": path})
@@ -617,15 +617,15 @@ class CommissionTests(TasksCase):
                 self.fails("no task", "read", task=path)
 
     def test_who_it_is_cannot_be_said(self):
-        for name in ("participant", "creator", "claim"):
+        for name in ("participant", "by", "claim"):
             self.fails(name, "create", text="a", **{name: ADA})
             self.refused({"component": "tasks", "kind": "create", "participant": BOB, "content": {"text": "a", name: ADA}, "object": None})
         path = self.ask("create", text="a")
         self.fails("participant", "claim", task=path, participant=ADA)
         self.fails("does not let", "receive", component="tasks", kind="create", participant=ADA, content={"text": "a"}, object=None)
-        for program, given in (("note", {"creator": ADA}), ("tell", {}), ("point", {})):
+        for program, given in (("note", {"by": ADA}), ("tell", {}), ("point", {})):
             self.fails("does not let", program, path=path, **given)
-        self.assertEqual(self.all_of(path)["creator"], ME)
+        self.assertEqual(self.all_of(path)["by"], ME)
         for wrong in (None, {"platform": "mail"}, ME):
             self.refused({"component": "tasks", "kind": "create", "participant": wrong, "content": {"text": "a"}, "object": None})
 
@@ -693,8 +693,8 @@ class AcceptanceTests(TasksCase):
     def test_it_is_accepted(self):
         path, acceptance = self.delivered()
         found = self.all_of(acceptance, "/other")
-        self.assertEqual({name: found[name] for name in ("state", "text", "creator", "assigned_to", "delivers", "target", "open_until")},
-                         {"state": "open", "text": "done\n领取即认可。", "creator": ME, "assigned_to": OTHER, "delivers": path, "target": "/App/chat",
+        self.assertEqual({name: found[name] for name in ("state", "text", "by", "assigned_to", "delivers", "target", "open_until")},
+                         {"state": "open", "text": "done\n领取即认可。", "by": ME, "assigned_to": OTHER, "delivers": path, "target": "/App/chat",
                           "open_until": self.now + 3 * DAY})
         self.assertEqual(self.names(acceptance), ["delivers", "target"])
         self.assertEqual(self.listed("/other")[0], ["done\n领取即认可。", "a pen"])
@@ -786,7 +786,7 @@ class ReadingTests(TasksCase):
         self.ask("claim", task="/App/tasks/10")
         everything = [TEXTS[name][0] for name in ("terminal", "calendar", "showcase")] + ["assigned", "taken", "mine", "open", "open too"]
         self.assertEqual(self.listed(), (everything, None))
-        self.assertEqual(self.ask("read", limit=5)["tasks"][-1], {"task": "/App/tasks/10", "text": "taken", "creator": OTHER, "state": "claimed"})
+        self.assertEqual(self.ask("read", limit=5)["tasks"][-1], {"task": "/App/tasks/10", "text": "taken", "by": OTHER, "state": "claimed"})
         for limit in range(1, 9):
             found, after = [], None
             while True:

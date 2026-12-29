@@ -9,16 +9,17 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, ObjectStore, exchanged, natives
+from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS
 from harness_agent.app.connected import RULES
 from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CONSENTS, DECIDED, PERMIT, REFUSE, WAITING, who_may
 from harness_agent.app.installing import OPEN as OF_THE_APP
 from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
-from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.world import NoSuchObject, World, WorldError, WorldObject
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import PERSON
+from harness_agent.world import NoSuchObject, Occurred, World, WorldError, WorldObject
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
@@ -29,9 +30,11 @@ FAILURES = 20  # what did not enter after the world was stopped: as many are sho
 BECAME = ("number", "state", "exit_code", "reason")  # of the command that was executed for one
 
 
-class LifeConsent:
+class LifeConsent(LifeComponent):
+    KEEPS = "decisions of participants"
+
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
         self._failures: list[dict[str, Any]] = []  # of this process
 
     def shown(self) -> dict[str, Any]:
@@ -76,10 +79,10 @@ class LifeConsent:
         return [{name: value[name] for name in ("object", "kind", "content")} for value in values
                 if value["kind"] in CONSENTS and isinstance(value["content"], dict)]
 
-    def did_not_enter(self, value: dict[str, Any], reason: str | None) -> None:
-        """What came while the world was stopped did not enter when it went on. Of a consent of the person the frontends say why."""
-        if value["kind"] in CONSENTS and value["participant"] == PERSON:
-            failure = {name: value[name] for name in ("object", "kind", "content")} | {"reason": reason, "time": self._life.clock()}
+    def held_entered(self, value: dict[str, Any], occurred: Occurred) -> None:
+        """Of a consent of the person that did not enter the frontends say why."""
+        if not occurred.entered and value["kind"] in CONSENTS and value["participant"] == PERSON:
+            failure = {name: value[name] for name in ("object", "kind", "content")} | {"reason": occurred.reason, "time": self._life.clock()}
             self._failures = [*self._failures, failure][-FAILURES:]
             self._life.chats.notify()
 
@@ -105,28 +108,22 @@ class LifeConsent:
             if component.name == TERMINAL:
                 yield from ((workspace, OPEN_THERE) for _, workspace in world.components(obj))
 
-    def bring_from(self, aside: Path) -> None:
-        """What participants had decided in a world that was put aside is so in this one, for each object that is here too: whose consent counts, who may
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """What participants had decided there is so in this one, for each object that is here too: whose consent counts, who may
         call the programs, and what was requested. A world from before they decided has nothing of that."""
-        if not (aside / "app.db").is_file():
-            return
         failed = []
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            for component in COMPONENTS:
-                if (there := store.component(store.top, component.name)) is None:
-                    continue
-                path = f"/{APP}/{component.name}"
-                found = [(path, there, component.open)]
-                if component.name == TERMINAL:
-                    found += [(f"{path}/{name}", held, OPEN_THERE) for name, held in store.components(there)]
-                for path, obj, open in found:
-                    try:
-                        self._bring(component.name, path, store.content(obj), open)
-                    except (WorldError, ValueError, KeyError, TypeError) as error:  # the others are brought
-                        failed.append(f"{path}: {error}")
-        finally:
-            store.close()
+        for component in COMPONENTS:
+            if (there := before.component(component.name)) is None:
+                continue
+            path = f"/{APP}/{component.name}"
+            found = [(path, there, component.open)]
+            if component.name == TERMINAL:
+                found += [(f"{path}/{name}", held, OPEN_THERE) for name, held in there.components()]
+            for path, held, open in found:
+                try:
+                    self._bring(component.name, path, held.content(), open)
+                except (WorldError, ValueError, KeyError, TypeError) as error:  # the others are brought
+                    failed.append(f"{path}: {error}")
         if failed:
             raise WorldError("; ".join(failed))
 
@@ -137,9 +134,7 @@ class LifeConsent:
         if "requests" in own:
             requests = [one | {"by": {"id": self._id(one["by"]["path"]), "path": one["by"]["path"]}} for one in own["requests"]]
             content |= {"requests": requests, "last_request": own["last_request"]}
-        became = self._life._world_event(exchanged(component, DECIDED, object=path, content=content))
-        if not became.entered:
-            raise WorldError(became.reason)
+        self._must_occur(component, DECIDED, object=path, content=content)
 
     def _id(self, path: str) -> str | None:
         """The id that the object at a path has in this world."""

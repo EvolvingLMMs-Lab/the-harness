@@ -36,8 +36,9 @@ class FakeHost:
         self.life = life
         from harness_agent.runtime.world_exchange import Exchange
 
-        self.server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life, exchange=Exchange(lambda name: life),
-                                                                           lives={life.identity.id: life})})
+        exchange = Exchange(lambda name: life)
+        exchange.connect(life)
+        self.server = SimpleNamespace(background={"agent": SimpleNamespace(life=lambda name: life, exchange=exchange, lives={life.identity.id: life})})
         self.calls = []
 
     def _route(self, path):

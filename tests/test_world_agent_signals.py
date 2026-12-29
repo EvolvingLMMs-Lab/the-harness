@@ -258,7 +258,7 @@ class LinkTests(SignalCase):
         self.assertEqual((every.count(f"/App/tasks/{task}"), f"/App/tasks/{task}/target" in every), (1, False))
 
     def test_messages_that_were_brought_together_come_each(self):
-        messages = [{"sender": ADA, "content": {"text": str(number)} | ({"about": PROBING} if number == 2 else {}), "time": float(number), "state": "received"}
+        messages = [{"by": ADA, "content": {"text": str(number)} | ({"about": PROBING} if number == 2 else {}), "time": float(number), "state": "received"}
                     for number in range(1, 4)]
         _, came = self.enters(exchanged("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": messages}]}))
         every = [one for each in came for one in each]

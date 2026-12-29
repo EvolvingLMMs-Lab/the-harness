@@ -40,6 +40,7 @@ from harness_agent.app.consent import ALLOWED, REQUEST, WAITING
 from harness_agent.app.conversations import MESSAGE, place_of
 from harness_agent.app.exchange import NOT_SENT, SENT
 from harness_agent.app.terminal import ENDED, EXECUTE, FAILED, NOTE, OF_A_WAKE, PATH as TERMINAL, STARTED
+from harness_agent.runtime.life_component import LifeComponent
 from harness_agent.runtime.own_tools import CHANGING_NOTHING
 from harness_agent.runtime.world_outside import INTERRUPTED as COMMAND_INTERRUPTED
 from harness_agent.world import EXTERNAL_EVENT, WorldError, tokens_of
@@ -69,9 +70,9 @@ class GoingOn(NamedTuple):
     used: dict[str, Any]
 
 
-class LifeSteps:
+class LifeSteps(LifeComponent):
     def __init__(self, life: Life) -> None:
-        self._life = life
+        super().__init__(life)
         self._made: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()  # by the path of a record: all calls of a wake that is over
         self._over: OrderedDict[int, tuple[Any, dict[str, Any]]] = OrderedDict()  # works that nothing is added to, and what of the world they are made of
         self._origins: dict[int, int] = {}  # by the number of a record, that of the first record of its work
@@ -79,8 +80,9 @@ class LifeSteps:
         self._called: dict[int, tuple[int, tuple[Any, ...]]] = {}  # by the number of a wake that goes on: up to which execution it was read what it called, and these
         self._commands: dict[tuple[str, int], tuple[dict[str, Any], float | None]] = {}  # by the object and the number: commands that are over, and since when
 
-    def open(self) -> None:
-        """A world was opened: the numbers are of others now."""
+    def world_opened(self, folder: Path) -> None:
+        """The numbers are of others now."""
+        super().world_opened(folder)
         self._made.clear()
         self._over.clear()
         self._origins.clear()

@@ -28,8 +28,8 @@ from typing import Any
 
 from harness_agent.app import admission, connected, given as gifts
 from harness_agent.app.admission import ASK_FIRST, GROUPS, PEOPLE
-from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, takes
-from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, only_these, permitting,
+from harness_agent.app.component import ANYONE, NOBODY, having, mine, native, only_these, takes
+from harness_agent.app.consent import (AGENT, ANSWERING, CONSENT, CONSENTING, CONSENTS, DECIDED, PERMIT, REQUEST, Permissions, answer, closed, consented, counts, for_the_agent, permitting,
                                        receive_consent, requested, requesting_any)
 from harness_agent.app.connected import CONNECT, CONNECTED, CONNECTING, DISCONNECT, DISCONNECTED, NOT_CONNECTED
 from harness_agent.app.exchange import exchanged, is_participant, participant_name
@@ -254,8 +254,7 @@ SAID = {"settings": ("named fields, of those that it says it has; none of them a
                  "title": ("what it is called", A_TEXT)} | SAID)
 def _install(me: Any, arguments: dict[str, Any]) -> str:
     """Install something. Gives the path of the object of the connection."""
-    if unknown := set(arguments) - set(_install.parameters):
-        raise ValueError(f"not among {', '.join(_install.parameters)}: {', '.join(sorted(unknown))}")
+    only_these(arguments, *_install.parameters)
     if ("what" in arguments) == ("connection" in arguments):
         raise ValueError("either `what` or a `connection` is installed")
     by = me.content().get(ANSWERING)  # the participant who allows it, if one does now

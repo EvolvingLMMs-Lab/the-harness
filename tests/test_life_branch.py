@@ -20,7 +20,7 @@ from harness_agent.agent import Reply
 from harness_agent.app.component import ANYONE
 from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from test_world_agent_wake import calls_in, cause_in
 from world_entries import asked
 

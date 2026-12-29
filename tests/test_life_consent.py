@@ -25,7 +25,7 @@ from harness_agent.app.consent import (ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CHOO
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import world_outside
 from harness_agent.runtime.life_terminal import is_here
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.runtime.world_outside import Outside
 from harness_agent.world import Refused
 from harness_agent.world.programs import outgoing_text, outgoing_value

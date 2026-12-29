@@ -18,9 +18,9 @@ from harness.sdk import Problem
 from harness_agent import host
 from harness_agent.memory.state import Identity
 from harness_agent.places.showcase import LARGEST, work_of
-from harness_agent.runtime import world_exchange, world_showcase
+from harness_agent.runtime import life_component
 from harness_agent.runtime.life_showcase import FROM_BEFORE, SHOWCASE
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 
 AGENT = {"object": "/Agent"}
 PNG = b"\x89PNG\r\n\x1a\n\x00\xff"
@@ -59,8 +59,7 @@ class SharedCase(ExchangeCase):
     def arrives(self, life, count=1):
         """The works that are in the world of a life, once there are so many."""
         self.assertTrue(until(lambda: len(life.showcase.rows()) >= count), life.showcase.rows())
-        with life.showcase.delivering:
-            return list(reversed(life.showcase.rows()))
+        return list(reversed(life.showcase.rows()))
 
     def comments(self, life, work, count=1):
         self.assertTrue(until(lambda: len(life.showcase.item(work)["comments"]) >= count))
@@ -82,25 +81,26 @@ class AgentsTests(SharedCase):
         states.append(answer["item"]["state"])
         self.assertEqual(states, ["publishing", "published"])
         path = answer["item"]["id"]
-        self.assertEqual(self.content(self.ada, path)["publisher"], AGENT)
+        self.assertEqual(self.content(self.ada, path)["by"], AGENT)
         self.assertEqual(self.records(self.ada, program="publish")[-1].cause.path, "/Agent")
 
         there, = self.arrives(self.bo)
         got = self.content(self.bo, there["id"])
-        self.assertEqual({name: got[name] for name in ("title", "kind", "body", "name", "tags", "publisher", "state")},
+        self.assertEqual({name: got[name] for name in ("title", "kind", "body", "name", "tags", "by", "state")},
                          {"title": "Rain", "kind": "markdown", "body": "# Rain\nIt rains.", "name": "Rain.md", "tags": ["sky"],
-                          "publisher": on_host("ada"), "state": "published"})
+                          "by": on_host("ada"), "state": "published"})
         self.assertEqual(there["by"], "harness:ada")
 
         # The same is told once more.
         known = self.bo.showcase._known
         known |= {"seen": 0, "paths": {}}
-        self.shared.deliver(self.bo)
+        self.bo.showcase.missed.look()
+        self.settled(self.bo)
         self.assertEqual((self.names(self.bo, SHOWCASE), list(known["paths"].values())), (["1"], [there["id"]]))
 
         comment = self.call(self.bo, SHOWCASE, "comment", work=there["id"], text="lovely")
         self.assertEqual(self.comments(self.ada, path), [("harness:bo", "lovely")])
-        self.assertEqual(self.content(self.ada, f"{path}/1")["commenter"], on_host("bo"))
+        self.assertEqual(self.content(self.ada, f"{path}/1")["by"], on_host("bo"))
         self.assertTrue(until(lambda: self.content(self.bo, comment)["state"] == "sent"))
         self.call(self.ada, SHOWCASE, "comment", work=path, text="thanks")
         self.assertEqual(self.comments(self.bo, there["id"], 2), [("agent", "lovely"), ("harness:ada", "thanks")])
@@ -163,10 +163,10 @@ class PersonTests(SharedCase):
         self.assertEqual((made["by"], made["kind"], made["content"], made["comments"]), ("owner", "text", "hot", []))
         there, = self.arrives(self.bo)
         for life, path in ((self.ada, made["id"]), (self.bo, there["id"])):
-            self.assertEqual(self.content(life, path)["publisher"], on_host(USER))
+            self.assertEqual(self.content(life, path)["by"], on_host(USER))
         self.assertEqual([one["text"] for one in self.route(action="comment", id=made["id"], text="with milk")["item"]["comments"]], ["with milk"])
         self.assertEqual(self.comments(self.bo, there["id"]), [("owner", "with milk")])
-        self.assertEqual(self.content(self.bo, f"{there['id']}/1")["commenter"], on_host(USER))
+        self.assertEqual(self.content(self.bo, f"{there['id']}/1")["by"], on_host(USER))
         self.route(action="publish", id="1", title="Green tea", content="hotter")
         self.assertTrue(until(lambda: self.bo.showcase.rows()[0]["title"] == "Green tea"))
         self.route(action="remove", id=made["id"])
@@ -230,7 +230,7 @@ class MissedTests(SharedCase):
             self.publish(self.ada, f"new {number}")
         self.route(action="comment", id=old, text="still good")
         self.publish(self.ada, "last")
-        with mock.patch.object(world_showcase, "MISSED", 2):
+        with mock.patch.object(life_component, "AT_MOST", 2):
             bo = self.service.life("bo")
             self.assertTrue(until(lambda: "last" in [one["title"] for one in bo.showcase.rows()]))
         self.assertEqual([one["title"] for one in self.arrives(bo)], ["kept and changed", "old", "last"])
@@ -275,135 +275,61 @@ class MissedTests(SharedCase):
         self.assertTrue(until(lambda: "mine still" in [one["title"] for one in self.bo.showcase.rows()]))
         self.assertEqual(len(self.bo.showcase.rows()), len(before))
 
-    def test_busy_inbox_timeout_heals_paths_catches_up_queued_works_and_applies_in_place_updates(self):
-        in_round1, gate1 = threading.Event(), threading.Event()
-        in_round2, gate2 = threading.Event(), threading.Event()
-        self.addCleanup(gate1.set)
-        self.addCleanup(gate2.set)
+    def busy(self, life):
+        """Have the loop of a life be at something else until the event that this gives is set."""
+        begun, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        life.in_turn(lambda: (begun.set(), go.wait(20)))
+        self.assertTrue(begun.wait(5))
+        return go
 
-        def no_delivery_threads() -> bool:
-            return not any(t.is_alive() and t.name == f"showcase-{self.bo.identity.id}" for t in threading.enumerate())
+    def told(self, life):
+        """The works that were told of in a world, each time one was."""
+        return [record.result["object"] for record in self.records(life, program="receive") if record.path == SHOWCASE and (record.result or {}).get("kind") == "work"]
 
-        with mock.patch.object(world_exchange, "ANSWER", 0.05):
-            self.bo.in_turn(lambda: (in_round1.set(), gate1.wait(10)))
-            self.assertTrue(in_round1.wait(5))
+    def knows_all(self, life):
+        latest = self.shared._shared.after(0)[-1][0]
+        self.assertTrue(until(lambda: life.showcase._known["seen"] == latest))
+        self.settled(life)
 
-            first = self.publish(self.ada, "Voronoi", "v1")
-            second = self.publish(self.ada, "TAS2770", "96kHz")
-            self.assertTrue(until(no_delivery_threads, 3.0))
-            # Neither `paths` nor `seen` was recorded while the delivery timed out waiting on the inbox.
-            self.assertEqual((self.bo.showcase._known["paths"], self.bo.showcase._known["seen"]), ({}, 0))
-
-            # Queue a second consecutive busy turn right behind the scheduled catch-up to verify re-entrancy:
-            # the single-flight marker must clear BEFORE catch_up runs so a second _NotNow re-arms cleanly.
-            self.bo.in_turn(lambda: (in_round2.set(), gate2.wait(10)))
-            gate1.set()
-            self.assertTrue(in_round2.wait(5))
-            self.assertTrue(until(lambda: self.bo in self.shared._catching_up and no_delivery_threads(), 3.0))
-            # Round 1's catch-up healed `first` without firing a duplicate event, then hit a second `_NotNow` on `second`
-            # (leaving `second`'s v1 creation event in `bo.inbox` while `id_second` is still absent from `known["paths"]`).
-            id_first = self.ada.showcase.id_of(first)
-            id_second = self.ada.showcase.id_of(second)
-            self.assertEqual([row["title"] for row in self.bo.showcase.rows()], ["Voronoi"])
-            self.assertEqual(self.bo.showcase._known["paths"], {id_first: f"{SHOWCASE}/1"})
-
-            # Replace BOTH works in place (including `second`, whose `known["paths"][id_second]` is still unrecorded
-            # when its queued v1 event enters `app.db` from `bo.inbox` right after `gate2.set()`).
-            self.tool(self.ada, "publish", id=first, title="Voronoi Lab v2", content="v2")
-            self.tool(self.ada, "publish", id=second, title="TAS2770 Lab v2", content="96kHz-v2")
-            self.assertTrue(until(no_delivery_threads, 3.0))
-
-        gate2.set()
-        self.assertTrue(until(lambda: [row["title"] for row in reversed(self.bo.showcase.rows())] == ["Voronoi Lab v2", "TAS2770 Lab v2"], 10.0))
-
-        self.assertTrue(until(no_delivery_threads))
-        self.assertEqual(self.names(self.bo, SHOWCASE), ["1", "2"])
-        self.assertEqual(self.bo.showcase.item("1")["content"], "v2")
-        self.assertEqual(self.bo.showcase.item("2")["content"], "96kHz-v2")
-        latest_number = self.shared._shared.after(0)[-1][0]
+    def test_what_is_published_while_it_is_busy_comes_once_and_as_it_is_then(self):
+        go = self.busy(self.bo)
+        first, second = self.publish(self.ada, "Voronoi", "v1"), self.publish(self.ada, "TAS2770", "96kHz")
+        self.tool(self.ada, "publish", id=first, title="Voronoi v2", content="v2")
+        self.assertEqual((self.bo.showcase.rows(), self.bo.showcase._known["paths"], self.bo.showcase._known["seen"]), ([], {}, 0))  # and nobody waited for it
+        go.set()
+        self.knows_all(self.bo)
+        self.assertEqual([(one["title"], self.bo.showcase.item(one["id"])["content"]) for one in reversed(self.bo.showcase.rows())], [("Voronoi v2", "v2"), ("TAS2770", "96kHz")])
+        self.assertEqual((self.names(self.bo, SHOWCASE), self.told(self.bo)), (["1", "2"], [f"{SHOWCASE}/1", f"{SHOWCASE}/2"]))
         saved = json.loads((self.bo.identity.world_storage / "showcase.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["paths"], {id_first: f"{SHOWCASE}/1", id_second: f"{SHOWCASE}/2"})
-        self.assertEqual(saved["seen"], latest_number)
+        self.assertEqual(saved["paths"], {self.ada.showcase.id_of(first): f"{SHOWCASE}/1", self.ada.showcase.id_of(second): f"{SHOWCASE}/2"})
 
-        # Recipient comments on the recovered in-place-updated works succeed (`state == "sent"`), and further updates sync.
-        bo_comment = self.call(self.bo, SHOWCASE, "comment", work=f"{SHOWCASE}/2", text="clean edge from receiver")
-        self.assertTrue(until(lambda: self.content(self.bo, bo_comment)["state"] == "sent", 5.0))
-        self.assertEqual(self.comments(self.ada, second), [("harness:bo", "clean edge from receiver")])
-        self.tool(self.ada, "publish", id=first, title="Voronoi Lab v3", content="v3")
-        self.assertTrue(until(lambda: self.bo.showcase.item("1")["title"] == "Voronoi Lab v3", 5.0))
-
-    def test_busy_inbox_timeout_followed_by_removal_leaves_no_ghost_work(self):
-        in_busy, gate = threading.Event(), threading.Event()
-        self.addCleanup(gate.set)
-
-        def no_delivery_threads() -> bool:
-            return not any(t.is_alive() and t.name == f"showcase-{self.bo.identity.id}" for t in threading.enumerate())
-
-        with mock.patch.object(world_exchange, "ANSWER", 0.05):
-            self.bo.in_turn(lambda: (in_busy.set(), gate.wait(10)))
-            self.assertTrue(in_busy.wait(5))
-
-            gone = self.publish(self.ada, "Ephemeral", "temp")
-            self.assertTrue(until(no_delivery_threads, 3.0))
-            self.assertEqual(self.bo.showcase._known["paths"], {})
-
-            self.tool(self.ada, "remove", id=gone)
-            self.assertTrue(until(no_delivery_threads, 3.0))
-
-        gate.set()
-        latest_number = self.shared._shared.after(0)[-1][0]
-        self.assertTrue(until(lambda: self.bo.showcase._known["seen"] == latest_number and no_delivery_threads(), 10.0))
-
+        for _ in range(3):
+            self.bo.showcase.missed.look()
         self.settled(self.bo)
+        self.assertEqual(len(self.told(self.bo)), 2)
+        comment = self.call(self.bo, SHOWCASE, "comment", work=f"{SHOWCASE}/2", text="clean edge")
+        self.assertTrue(until(lambda: self.content(self.bo, comment)["state"] == "sent"))
+        self.assertEqual(self.comments(self.ada, second), [("harness:bo", "clean edge")])
+        self.tool(self.ada, "publish", id=first, title="Voronoi v3", content="v3")
+        self.assertTrue(until(lambda: self.bo.showcase.item("1")["title"] == "Voronoi v3"))
+
+    def test_what_is_removed_while_it_is_busy_never_comes(self):
+        go = self.busy(self.bo)
+        self.tool(self.ada, "remove", id=self.publish(self.ada, "Ephemeral", "temp"))
+        go.set()
+        self.knows_all(self.bo)
         self.assertEqual((self.bo.showcase.rows(), self.names(self.bo, SHOWCASE), self.bo.showcase._known["paths"]), ([], [], {}))
 
-    def test_commenting_before_catch_up_and_no_duplicate_work_event_when_unchanged(self):
-        in_busy, gate = threading.Event(), threading.Event()
-        self.addCleanup(gate.set)
-
-        def no_delivery_threads() -> bool:
-            return not any(t.is_alive() and t.name == f"showcase-{self.bo.identity.id}" for t in threading.enumerate())
-
-        # 1) Pause catch_up to isolate the window after a timed-out work enters `app.db` from `inbox`
-        #    before `known["paths"]` has been backfilled: commenting on that work must still succeed.
-        with mock.patch.object(self.bo.showcase, "catch_up", lambda: None):
-            with mock.patch.object(world_exchange, "ANSWER", 0.05):
-                self.bo.in_turn(lambda: (in_busy.set(), gate.wait(10)))
-                self.assertTrue(in_busy.wait(5))
-                first = self.publish(self.ada, "Unchanged", "body-1")
-                self.assertTrue(until(no_delivery_threads, 3.0))
-                self.assertEqual(self.bo.showcase._known["paths"], {})
-            gate.set()
-            self.assertTrue(until(lambda: len(self.bo.showcase.rows()) == 1, 5.0))
-            self.assertEqual(self.bo.showcase._known["paths"], {})
-
-            comment = self.call(self.bo, SHOWCASE, "comment", work=f"{SHOWCASE}/1", text="first try")
-            self.assertTrue(until(lambda: self.content(self.bo, comment)["state"] != "sending", 5.0))
-            self.assertEqual(self.content(self.bo, comment)["state"], "sent")
-            self.assertEqual(self.comments(self.ada, first), [("harness:bo", "first try")])
-
-        # 2) When catch_up runs after a timed-out work already entered `app.db` with identical content,
-        #    it backfills `paths` and `seen` without firing a second `showcase/work` event into the world.
-        in_busy2, gate2 = threading.Event(), threading.Event()
-        self.addCleanup(gate2.set)
-        with mock.patch.object(world_exchange, "ANSWER", 0.05):
-            self.bo.in_turn(lambda: (in_busy2.set(), gate2.wait(10)))
-            self.assertTrue(in_busy2.wait(5))
-            second = self.publish(self.ada, "Still v1", "same-body")
-            self.assertTrue(until(no_delivery_threads, 3.0))
-        gate2.set()
-
-        latest_number = self.shared._shared.after(0)[-1][0]
-        self.assertTrue(until(lambda: self.bo.showcase._known["seen"] == latest_number and no_delivery_threads(), 10.0))
-        self.settled(self.bo)
-        id_second = self.ada.showcase.id_of(second)
-        self.assertEqual(self.bo.showcase._known["paths"].get(id_second), f"{SHOWCASE}/2")
-        work_receives = [
-            rec for rec in self.records(self.bo)
-            if rec.path == SHOWCASE and rec.program == "receive"
-            and (rec.result or {}).get("kind") == "work" and (rec.result or {}).get("object") == f"{SHOWCASE}/2"
-        ]
-        self.assertEqual(len(work_receives), 1)
+    def test_a_world_that_is_stopped_gets_it_when_it_goes_on(self):
+        self.bo.pause()
+        self.assertTrue(until(lambda: self.bo._world_stopped))
+        self.publish(self.ada, "Rain")
+        self.assertTrue(self.bo.showcase.missed.over(20))
+        self.assertEqual(self.bo.showcase.rows(), [])
+        self.bo.resume()
+        self.knows_all(self.bo)
+        self.assertEqual(([one["title"] for one in self.bo.showcase.rows()], len(self.told(self.bo))), (["Rain"], 1))
 
 
 class BroughtOverTests(SharedCase):

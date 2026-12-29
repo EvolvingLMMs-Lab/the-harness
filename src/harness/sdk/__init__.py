@@ -41,7 +41,8 @@ version. Its names, by what they are for:
     Spaces         served_spaces (what the enabled packages serve as spaces, with their declarations),
                    SpaceEnvironment (a space reached as an environment: connect, local, for_worker),
                    outcome_message (an outcome as the space gave it),
-                   space_media (the files of messages, for the space of an account on a platform)
+                   space_media, space_online (the files of messages, and whether the account is online, for the
+                   space of an account on a platform)
     Connectors     connectors (mcp_servers, mcp_add, mcp_update, mcp_remove, mcp_enable, mcp_tools,
                    mcp_test, mcp_client, mcp_from_json, mcp_name; agents,
                    agent_add, agent_remove, agent_test, registry_refresh: what harness mcp and
@@ -290,6 +291,7 @@ _NAMES = {
     "served_spaces": "harness.space.serve:provided",
     "SpaceEnvironment": "harness.space.environment:SpaceEnvironment",
     "space_media": "harness.space.media",
+    "space_online": "harness.space.online",
     "outcome_message": "harness.space.environment:outcome_message",
     # Evaluation (the eval package): experiments, suites, their command line and pages.
     "ResolvedAgent": "harness.config.agent:ResolvedAgent",

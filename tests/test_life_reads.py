@@ -12,7 +12,7 @@ from test_life_chat import PERSON, TalkCase  # first: it finds the packages
 from test_life_steps import StepsCase, told
 
 from harness_agent.app import exchanged
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world import World
 from world_entries import asked
 

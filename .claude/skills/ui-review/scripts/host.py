@@ -44,7 +44,7 @@ def fill(server):
     lives = server.background["agent"]
     person, now = {"platform": "harness", "account": "@user"}, time.time()
     for name, count in (("long", 600), ("solid", 14), ("markup", 14), ("j", 1)):
-        messages = [{"sender": person if n % 2 else {"object": "/Agent"}, "content": {"text": SAID[n % len(SAID)]}, "time": now - (count - n) * 60,
+        messages = [{"by": person if n % 2 else {"object": "/Agent"}, "content": {"text": SAID[n % len(SAID)]}, "time": now - (count - n) * 60,
                      "state": "received" if n % 2 else "sent"} for n in range(count)]
         for first in range(0, count, 100):
             lives.life(name).world_event(exchanged("chat", "kept", content={"conversations": [{"participant": person, "messages": messages[first:first + 100]}]}), wait=60)
@@ -59,7 +59,7 @@ def fill(server):
         works.append(shared.publish(account, {"title": title, "kind": kind, "body": body, "name": name}))
     for n in range(30):
         shared.comment(("@user", "solid", "markup")[n % 3], works[-1], SAID[n % len(SAID)])
-    shared.deliver(lives.life("long"))
+    lives.life("long").showcase.missed.look()
     tasks = lives.exchange.event
     for n in range(40):
         tasks(("@user", "solid", "j")[n % 3], "long", "tasks", "create", content={"text": SAID[n % len(SAID)]})
@@ -107,7 +107,7 @@ def asked_of(life, context):
     """What the person said last if that woke the model, None if something else did."""
     if not any("What caused this wake: external event chat/message" in entry.get("text", "") for entry in context if entry["from"] == "node"):
         return None
-    return next(blocks[0]["text"] for _, one in life.world_chat.latest(life.world_chat.path("main")) if "object" not in one["sender"] and (blocks := one["content"]["blocks"]))
+    return next(blocks[0]["text"] for _, one in life.world_chat.latest(life.world_chat.path("main")) if "object" not in one["by"] and (blocks := one["content"]["blocks"]))
 
 
 def works(self, context, *, on_begin, call):

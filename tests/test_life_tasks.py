@@ -19,7 +19,8 @@ from harness_agent.app.tasks import defaults
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import life_tasks
 from harness_agent.runtime.life_tasks import TASKS
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import USER
 from world_entries import not_by_the_agent
 
 
@@ -37,7 +38,7 @@ class TasksTests(ExchangeCase):
         self.assertEqual(self.post(component="tasks", kind="create", content={"text": "water the plants"}),
                          {"identity": "ada", "entered": True, "reason": None})
         path = self.last()
-        self.assertEqual((self.content(self.ada, path)["text"], self.content(self.ada, path)["creator"]), ("water the plants", on_host(USER)))
+        self.assertEqual((self.content(self.ada, path)["text"], self.content(self.ada, path)["by"]), ("water the plants", on_host(USER)))
         self.assertEqual({name: self.shown()[0][name] for name in ("id", "text", "state", "by", "claimed_by", "claimable")},
                          {"id": path, "text": "water the plants", "state": "open", "by": "owner", "claimed_by": None, "claimable": True})
         mine = self.call(self.ada, TASKS, "create", text="find a poem")
@@ -60,7 +61,7 @@ class TasksTests(ExchangeCase):
                 self.assertTrue(self.service.exchange.event(account, "ada", "tasks", kind, **value).entered)
             self.settled(self.ada)
             made = self.last()
-            self.assertEqual((self.content(self.ada, made)["creator"], self.content(self.ada, path)["claim"]["participant"]), (on_host(account),) * 2)
+            self.assertEqual((self.content(self.ada, made)["by"], self.content(self.ada, path)["claim"]["participant"]), (on_host(account),) * 2)
             self.assertGreater(last, before)
             looks = {one.number for one in self.records(self.ada, after=last) if one.program == "appear"}  # whether the introduction goes on, which has nothing to do with who that is
             return [(one.path.replace(path, "CLAIMED").replace(made, "MADE"), one.program,
@@ -218,7 +219,9 @@ class PutAsideTests(ExchangeCase):
         self.settled(self.ada)
         call = {"path": TASKS, "program": "create", "number": 1, "time": time.time()}
         completed = dict.fromkeys(("1", "2", "3", "chat", "browser", "tasks", "terminal", "calendar"), call)
-        with mock.patch.object(life_tasks, "read", lambda file, *_, **__: dict(completed) if file.parent.name.startswith(".harness-world-unreadable") else {}):
+        beside = UnopenedWorld.beside
+        with (mock.patch.object(UnopenedWorld, "beside", lambda before, name, default: dict(completed) if name == "tasks-done.json" else beside(before, name, default)),
+              mock.patch.object(life_tasks, "read", lambda *_, **__: {})):
             self.again()
         states = {row["id"]: row["state"] for row in self.shown()}
         self.assertEqual(states, {f"{TASKS}/{number}": "completed" if number < 6 else "claimed" for number in range(1, 7)})

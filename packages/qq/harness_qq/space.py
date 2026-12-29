@@ -34,7 +34,7 @@ from typing import Any
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.transport import connect
 from agent_space.util import now
-from harness.sdk import space_media as media
+from harness.sdk import space_media as media, space_online
 
 RECEIPT_SECONDS = 20.0
 RECENT = 30
@@ -88,7 +88,6 @@ class QQSpace:
         self.token = token
         self.owner_identity = owner_identity
         self.conn = None
-        self.online = False
         self.self_id: str | None = None
         self.nickname = ""
         self.sent_ids: deque[str] = deque(maxlen=500)
@@ -119,6 +118,7 @@ class QQSpace:
             vocabulary=VOCABULARY, store=store, keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": profile},
         )
+        self.online = space_online.Online(self.space, "qq.online", lambda: {"user": self.self_id})
         h = self.space.handlers
         h.observe = self._observe
         h.admit = self._admit
@@ -137,7 +137,7 @@ class QQSpace:
 
     def _observe(self, ctx):
         account = {"id": "account", "type": "qq.account", "user": self.self_id, "nickname": self.nickname,
-                   "online": self.online, "confirmed": now()}
+                   **self.online.shown(), "confirmed": now()}
         recent = [self.messages[m] for m in list(self.order)[-RECENT:] if m in self.messages]
         things = [account, *self._chats(), *recent]
         out: dict[str, Any] = {"structure": {"things": things}, "confirmed": account["confirmed"]}
@@ -250,7 +250,7 @@ class QQSpace:
             for waiter in list(self._waiting.values()):
                 if not waiter.done():
                     waiter.set_exception(ConnectionError("closed"))
-            self._set_online(False)
+            self.online.is_now(False)
 
     async def _login(self):
         try:
@@ -259,12 +259,7 @@ class QQSpace:
             return
         data = info.get("data") or {}
         self.self_id, self.nickname = str(data.get("user_id")), data.get("nickname", "")
-        self._set_online(True)
-
-    def _set_online(self, online: bool) -> None:
-        if online != self.online:
-            self.online = online
-            self.space.emit("qq.online", {"online": online, "user": self.self_id}, things=["account"], source="outside")
+        self.online.is_now(True)
 
     def _on_onebot(self, text: str) -> None:
         try:
@@ -280,7 +275,7 @@ class QQSpace:
         if post == "meta_event":
             status = (msg.get("status") or {})
             if msg.get("meta_event_type") == "heartbeat" and "online" in status:
-                self._set_online(bool(status["online"]))
+                self.online.is_now(bool(status["online"]))
             return
         if post == "message":
             self._on_message(msg)

@@ -24,12 +24,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness.sdk import Problem, Settings, data, instructions, ssh
-from harness_agent.app import APP, ObjectStore, exchanged, natives
-from harness_agent.app.terminal import (CONNECT, CONNECTED, DISCONNECT, FAILED, HELD, INSTRUCTIONS, KEPT, KNOWN, NAME, STARTED, workspace_name)
+from harness_agent.app import APP, exchanged
+from harness_agent.app.terminal import (CONNECT, CONNECTED, DISCONNECT, EXECUTE, FAILED, HELD, INSTRUCTIONS, KEPT, KNOWN, NAME, STARTED, workspace_name)
 from harness_agent.memory.state import Identity, read, save, started_life, work_directory_over
 from harness_agent.places import places
-from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.runtime.world_outside import INTERRUPTED, Held
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import PERSON
+from harness_agent.runtime.world_outside import INTERRUPTED, Held, execute_command
 from harness_agent.world import NoSuchObject, Occurred, WorldError
 
 if TYPE_CHECKING:
@@ -43,22 +45,25 @@ WERE_PLACES = ("folder", "ssh")  # the kinds of the rows of `places.json` that a
 LOOK = 3.0  # seconds a message waits for the instructions; if they come later they are there for the next one. Not measured.
 
 
-class LifeTerminal:
+class LifeTerminal(LifeComponent):
+    KEEPS = "workspaces of the Terminal"
+
     def __init__(self, life: Life) -> None:
-        self._life, self._lock = life, threading.Lock()
+        super().__init__(life)
+        life.register_outside(NAME, EXECUTE, execute_command(life.identity, life._content_there), repeatable=False)
+        self._lock = threading.Lock()
         self._file: Path | None = None  # which places of `places.json` were connected in this world
         self._looks: dict[str, threading.Thread] = {}  # by the path of a workspace
         self._held: dict[str, str | None] = {}  # the instructions that enter when the world goes on
         self._bringing: threading.Thread | None = None
 
-    def open(self, folder: Path) -> None:
-        """A world was opened, in this folder."""
+    def world_opened(self, folder: Path) -> None:
         self._file = folder / "places-connected.json"
         self._held.clear()
 
     def world_goes_on(self) -> None:
         self._held.clear()
-        self.bring_over()
+        super().world_goes_on()
 
     # Reading. Nothing is executed for it.
 
@@ -227,34 +232,22 @@ class LifeTerminal:
                 continue
             save(file, [*read(file, [], recover=True), _key(row)])
 
-    def bring_from(self, aside: Path) -> None:
-        """Create the workspaces of a world that was put aside, as they were, but for those that are here already since this was cut short; the Terminal
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """The workspaces are here as they were there, but for those that are here already since this was cut short; the Terminal
         has its commands again. A command that was being executed then was interrupted. What participants decided is not brought here (`LifeConsent`)."""
-        if (connected := read(aside / self._file.name, None, recover=True)) is not None:
+        if (connected := before.beside(self._file.name, None)) is not None:
             save(self._file, connected)
-        if not (aside / "app.db").is_file():
+        if (terminal := before.component(NAME)) is None:
             return
-        here = {row["workspace"] for row in self.rows()}
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            terminal = store.component(store.top, NAME)
-            if terminal is not None:
-                own = store.content(terminal)
-                self._bring_event(KEPT, {"last": own["last"], "commands": _interrupted(own["commands"])})
-            for _, held in [] if terminal is None else list(store.components(terminal)):
-                own = store.content(held)
-                if f"{TERMINAL}/{workspace_name(own['place'])}" in here:
-                    continue
-                own["here"] = _on_this_computer(own)
-                own["commands"] = _interrupted(own["commands"])
-                self._bring_event(KEPT, {name: own[name] for name in (*HELD, "here")})
-        finally:
-            store.close()
-
-    def _bring_event(self, kind: str, content: dict[str, Any]) -> None:
-        became = self._life._world_event(exchanged(NAME, kind, content=content))
-        if not became.entered:
-            raise WorldError(became.reason)
+        here, own = {row["workspace"] for row in self.rows()}, terminal.content()
+        self._must_occur(NAME, KEPT, content={"last": own["last"], "commands": _interrupted(own["commands"])})
+        for _, held in terminal.components():
+            own = held.content()
+            if f"{TERMINAL}/{workspace_name(own['place'])}" in here:
+                continue
+            own["here"] = _on_this_computer(own)
+            own["commands"] = _interrupted(own["commands"])
+            self._must_occur(NAME, KEPT, content={name: own[name] for name in (*HELD, "here")})
 
 
 def _interrupted(commands: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -278,19 +271,14 @@ def connected_folders(identity: Identity) -> list[Path]:
     life = started_life(identity.directory)
     if life is not None and life.world is not None:
         found = life.world_terminal.rows()
-    elif (file := identity.world_storage / "app.db").is_file():
-        try:
-            store = ObjectStore(file, natives())
-            try:
-                terminal = store.component(store.top, NAME)
-                found = [] if terminal is None else [store.content(held) for _, held in store.components(terminal)]
-            finally:
-                store.close()
-        except (OSError, ValueError, sqlite3.Error) as error:
-            _LOG.warning("what is connected in %s cannot be read: %s", file, error)
-            return []
     else:
-        return []
+        try:
+            with UnopenedWorld(identity.world_storage) as world:
+                terminal = world.component(NAME)
+                found = [] if terminal is None else [held.content() for _, held in terminal.components()]
+        except (OSError, ValueError, sqlite3.Error) as error:
+            _LOG.warning("what is connected in %s cannot be read: %s", identity.world_storage, error)
+            return []
     paths = [Path(place["folder"] if "folder" in place else place["ssh"]["folder"])
              for place in (own["place"] for own in found if own["state"] == CONNECTED and _on_this_computer(own))]
     return [path.resolve() for path in paths if path.is_absolute()]  # else it is of another system on this computer

@@ -137,7 +137,7 @@ class AgentCase(AppCase):
                                 send=lambda number, value: self.sent.append(value), go_on=go_on or self.take)
         if self.w.begun():
             with mock.patch.object(app_upgrade, "COMPONENTS", self.COMPONENTS):
-                upgrade(self.w, consenting=[], is_here=lambda _machine: True, given=beginning, worn=list, look=list)  # as `Life` does with each world
+                upgrade(self.w, consenting=[], is_here=lambda _machine: True, given=beginning, worn=list, look=list, pictures=lambda _post: None)  # as `Life` does with each world
             self.go.resume(self.w)
         else:
             create_initial_objects(self.w, self.COMPONENTS, INITIAL_AGENT)
@@ -566,7 +566,7 @@ class ExampleTests(AgentCase):
         self.add({"kind": "leaf", "condition": judged("signal that arrived"), "action": {"kind": "nothing"}})
         self.message()
         self.assertEqual([words(self.content(f"/App/chat/test:ada/{n}")["content"]) for n in (1, 2)], ["hi", "hello"])
-        self.assertEqual(self.content("/App/chat/test:ada/2")["sender"], {"object": "/Agent"})
+        self.assertEqual(self.content("/App/chat/test:ada/2")["by"], {"object": "/Agent"})
         self.assertEqual((self.stand_in.asked, len(self.sent)), ([], 1))
 
 

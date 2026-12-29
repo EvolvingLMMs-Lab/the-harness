@@ -25,7 +25,8 @@ from harness_agent.world import blocks
 from harness_agent.agent import Reply, context, situation
 from harness_agent.agent.fitting import Takes
 from harness_agent.app import exchanged, natives
-from harness_agent.app.attachments import IN_BLOCKS, stored
+from harness_agent.app import upgrade
+from harness_agent.app.attachments import stored
 from harness_agent.runtime import contents
 from harness_agent.runtime.world_ask import told
 from harness_agent.world import EXTERNAL_EVENT, WorkDirectory, WorldError
@@ -280,16 +281,6 @@ class NearTests(ContentCase):
         [image] = [place for place, one in enumerate(self.received[0]) if one["type"] == "image"]
         self.assertGreater(image, cause)
 
-    def test_earlier_messages_that_become_as_they_are_now_wake_it_once(self):
-        path = self.sends({"type": "text", "text": "one"})
-        files = [{"id": self.store_of_files.keep(name, "", data)["id"], "name": name, "type": mime_type, "size": len(data)} for name, (mime_type, data) in KINDS.items()]
-        with self.w._changing():
-            obj = self.w.resolve(path)
-            self.w._change(obj, self.w.content(obj) | {"content": {"text": "one", "files": files}})
-        ended = len(self.ended)
-        self.enters("chat", IN_BLOCKS, content={"objects": [{"object": path}]})
-        self.assertEqual((len(self.names(path)), len(self.ended) - ended), (len(KINDS), 1))
-
 
 class EverywhereTests(ContentCase):
     """Each kind of content in each place, from where it comes in to what the model is given."""
@@ -351,7 +342,7 @@ class ContextTests(ContentCase):
     def test_without_an_attachment_nothing_is_other_than_before(self):
         given = self.says("the red umbrella")
         self.assertTrue(all(set(entry) - {"kind"} == {"from", "text"} for entry in given))
-        self.assertTrue(cause_in(given).splitlines()[-1].startswith('{"participant": {"platform": "test", "account": "ada"}, "sender": {"platform": "test", "account": "ada"}, '
+        self.assertTrue(cause_in(given).splitlines()[-1].startswith('{"participant": {"platform": "test", "account": "ada"}, "by": {"platform": "test", "account": "ada"}, '
                                                                     '"content": {"blocks": [{"type": "text", "text": "the red umbrella"}]}, '))
         self.assertEqual([part(given, begins) != "" for begins in ("This is a wake", "Programs of objects", "What the program `read` of /App/chat/test:ada gives",
                                                                   "The memory contains", "What caused this wake")], [True] * 5)
@@ -701,29 +692,17 @@ class EarlierTests(ContentCase):
         gone = {"id": "gone", "name": "gone.png", "type": "image/png", "size": 3}
         self.earlier(paths[0], {"text": "", "files": [gone]})
         self.settled()
-        asked = len(self.ended)
-        for component, own in (("chat", paths[:1]), ("group_chat", paths[1:2]), ("moments", paths[2:])):
-            happened = self.w.event_occurred(EXTERNAL_EVENT, exchanged(component, IN_BLOCKS, content={"objects": [{"object": path} for path in own]}))
-            self.assertTrue(happened.entered, happened.reason)
-            [result] = [one.result for one in self.w.executions(happened.executions[0] - 1) if one.path == "/App"]
-            self.assertEqual(result["attachments"], [f"{path}/{name}" for path in own for name in self.names(path) if name.startswith("attachment-")])
+        asked, last = len(self.ended), self.last()
+        with self.w.upgrading() as state:
+            upgrade.upgrade(self.w, state, [], lambda _machine: True, lambda _post: None)
+        self.assertEqual([self.names(path) for path in paths], [["attachment-1"], ["attachment-1", "attachment-2"], ["1", "attachment-1", "attachment-2"], ["attachment-1", "attachment-2"]])
         self.settled()
-        self.assertLessEqual(len(self.ended) - asked, 3)
+        self.assertEqual((len(self.ended), self.last()), (asked, last))  # nothing happened
         for path in paths[1:]:
             content = self.content(path)["content"]
             self.assertEqual((words(content), content["more"], "files" in content, "text" in content), (path, 1, False, False))
             self.assertEqual([blocks.bytes_of(self.do(link["uri"], "read")) for link in blocks.links_in(content)], [PNG, PDF])
         self.assertIn("cannot be got", self.do(f"{paths[0]}/attachment-1", "read")["text"])
-
-    def test_no_participant_brings_it_about(self):
-        self.message("one")
-        self.earlier("/App/chat/test:ada/1", {"text": "one", "files": []})
-        with self.assertLogs("harness_agent.world", "WARNING"):
-            value = exchanged("chat", IN_BLOCKS, participant=ADA, content={"objects": [{"object": "/App/chat/test:ada/1"}]})
-            self.assertFalse(self.w.event_occurred(EXTERNAL_EVENT, value).entered)
-
-
-
 
 if __name__ == "__main__":
     unittest.main()

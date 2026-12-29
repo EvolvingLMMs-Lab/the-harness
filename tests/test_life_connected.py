@@ -24,7 +24,7 @@ from harness_agent.memory.state import read, save
 from harness_agent.places import places
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_connected import LifeConnected
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world import Refused
 
 TOKEN = "t0k-9f2c-fixture"
@@ -235,7 +235,7 @@ class OfferedTests(ConnectingCase):
 
     def test_a_world_gets_what_can_be_installed_once(self):
         [work] = self.works()
-        self.assertEqual((work["title"], work["installs"]["what"], work["installs"]["needs"], work["publisher"]), ("Here", "here", ["Token"], {"platform": "package", "account": "here-package"}))
+        self.assertEqual((work["title"], work["installs"]["what"], work["installs"]["needs"], work["by"]), ("Here", "here", ["Token"], {"platform": "package", "account": "here-package"}))
         self.ada = self.again()
         self.assertEqual(len(self.works()), 1)
         changed = HERE | {"channel": HERE["channel"] | {"about": "Better"}}

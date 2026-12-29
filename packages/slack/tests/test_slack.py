@@ -127,7 +127,7 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         owner = await self.participant()
         refused = await owner.act("slack.send", "group:C1", {"text": "offline"})
         self.assertEqual(refused.end, End.REFUSED)
-        self.channel.online = True
+        self.channel.online.is_now(True)
         for verb, target, fields in (
             ("send", "group:none", {"text": "no chat"}),
             ("send", "dm:none", {"text": "no person"}),
@@ -162,7 +162,7 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.api.call.assert_awaited_with("conversations.history", channel="D2", limit=5)
 
     async def test_who_never_wrote_can_be_written_to_and_files_go_both_ways(self):
-        self.channel.online = True
+        self.channel.online.is_now(True)
         owner = await self.participant()
         picture = base64.b64encode(b"\x89PNG").decode()
         answers = {"conversations.open": {"channel": {"id": "D7"}}, "chat.postMessage": {"channel": "D7", "ts": "5.00"},
@@ -183,7 +183,7 @@ class SlackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((first["blocks"][1]["data"], second["text"]), (picture, "after it"))
 
     async def test_ambiguous_send_is_never_retried(self):
-        self.channel.online = True
+        self.channel.online.is_now(True)
         owner = await self.participant()
         self.api.call.side_effect = [SlackError("lost", uncertain=True), {"ok": True},
                                      {"ok": True, "channel": "C2", "ts": "1.00"}, SlackError("not_in_channel")]

@@ -8,7 +8,7 @@ import unittest
 
 from test_agent_app_consent import ConsentCase  # first: it finds the packages
 
-from harness_agent.app import COMPONENTS, NOT_SENT, SENT, exchanged
+from harness_agent.app import COMPONENTS, NOT_SENT, SENT, exchanged, upgrade
 from harness_agent.app.admission import ADDRESSED, ARRIVED, ASK_FIRST, EVERYONE, LISTED, WORDS
 from harness_agent.app.connected import (ACT, CONNECT, CONNECTED, CONNECTING, DECLARED, DISCONNECT, DISCONNECTED, DONE, JOINED, KEPT, NEWS, NOT_CONNECTED, NOT_JOINED, SETTINGS, STATE)
 from harness_agent.app.consent import ADMISSION, ADMIT, ALLOW, ALLOW_ONCE, CONSENTING, REFUSE, REQUEST, WITHDRAW
@@ -282,7 +282,7 @@ class SayingTests(ConnectedCase):
             with self.subTest(by, path=path):
                 message = self.call("/Agent", by, path, **more)
                 own, [out] = self.content(message), self.out()
-                self.assertEqual((own["state"], own["sender"], words(own["content"])), ("sending", {"object": "/Agent"}, more["content"]))
+                self.assertEqual((own["state"], own["by"], words(own["content"])), ("sending", {"object": "/Agent"}, more["content"]))
                 self.assertEqual((out["component"], out["kind"], out["object"]), ("there", MESSAGE, message))
                 self.assertEqual((out["content"]["to"], out["content"]["message"], out["content"]["reply_to"], out["content"]["last"]),
                                  ("private:lin", said(more["content"]), "m1" if by == "reply" else None, None if by == "reply" else "m1"))
@@ -305,7 +305,7 @@ class SayingTests(ConnectedCase):
         told = self.consent(ALLOW_ONCE, S, self.OWNER, request=number)
         [out] = self.out()
         self.assertEqual((out["content"]["to"], out["object"], told["result"]), ("private:kai", f"{S}/private:kai/1", f"{S}/private:kai/1"))
-        self.assertEqual(self.content(out["object"])["sender"], {"object": "/Agent"})
+        self.assertEqual(self.content(out["object"])["by"], {"object": "/Agent"})
         self.says(KAI, "oh, hello", "k1")  # whoever is written to is let in
         self.assertEqual(self.there(f"{S}/private:kai"), ["hello", "oh, hello"])
         self.call("/Agent", "write_to", S, account="kai", text="and so")
@@ -511,7 +511,7 @@ class InstallingTests(ConnectedCase):
 
 def offered(what, **more):
     installs = {"what": what, "title": what.title(), "declared": DECLARATION, "settings": [{"name": "houses", "label": "Houses", "required": False}], "needs": ["Token"]}
-    return {"title": what.title(), "kind": "connection", "body": f"One account of {what}", "publisher": {"platform": "packages", "account": f"{what}-package"}, "installs": installs} | more
+    return {"title": what.title(), "kind": "connection", "body": f"One account of {what}", "by": {"platform": "packages", "account": f"{what}-package"}, "installs": installs} | more
 
 
 class OfferedTests(ConnectedCase):
@@ -524,7 +524,7 @@ class OfferedTests(ConnectedCase):
     def test_one_that_can_be_installed(self):
         self.assertEqual((self.names("/App/showcase"), self.sent), (["1", "2"], []))
         read = self.call("/Agent", "read", "/App/showcase/1")["work"]
-        self.assertEqual((read["installs"]["what"], read["installs"]["needs"], read["installed"], read["publisher"]), ("there", ["Token"], [], {"platform": "packages", "account": "there-package"}))
+        self.assertEqual((read["installs"]["what"], read["installs"]["needs"], read["installed"], read["by"]), ("there", ["Token"], [], {"platform": "packages", "account": "there-package"}))
         programs = self.w.programs(self.w.resolve("/App/showcase/1"))
         self.assertIn("request_install", programs)
         self.assertNotIn("install", programs)
@@ -607,6 +607,33 @@ class GoingOnTests(ConnectedCase):
         self.adopted()
         self.call("/Agent", "send", f"{S}/hall:7", content="hello")
         self.assertEqual(self.there(f"{S}/hall:7"), ["n1", "n2", "hello"])
+
+
+class EarlierVersionTests(ConnectedCase):
+    def test_what_a_connection_contains_becomes_as_it_is_now(self):
+        """Version 11 called who said something `sender`, and could have what was said as `text`; also of one who waits to be let in."""
+        self.admit(KAI, groups=["hall:7"])
+        self.says(KAI, "hi", "m1")
+        self.says(KAI, "all", "m2", layers=HALL)
+        self.says(LIN, "may I", "m3")
+        now, last = everything(self.w), self.last()
+        said = [f"{S}/private:kai/1", f"{IN_HALL}/1"]
+        [waits] = [path for path, obj in now.items() if isinstance(self.w.content(obj).get("said"), list) and path.startswith(S)]
+        now = {path: self.w.content(obj) for path, obj in now.items()}
+
+        def before(one):
+            return {"sender" if name == "by" else name: value for name, value in one.items()} | {"content": {name: value for name, value in one["content"].items() if name != "blocks"} | {"text": words(one["content"])}}
+
+        with self.w._changing():
+            for path in said:
+                self.w._change(self.w.resolve(path), before(now[path]))
+            self.w._change(self.w.resolve(waits), now[waits] | {"said": [before(one) for one in now[waits]["said"]]})
+        with self.w.upgrading() as state:
+            upgrade.upgrade(self.w, state, [self.OWNER], lambda _machine: True, lambda _post: None)
+        self.assertEqual({path: self.w.content(obj) for path, obj in everything(self.w).items()}, now)
+        self.assertEqual(self.last(), last)
+        self.admit(LIN)
+        self.assertEqual((self.there(CHAT), self.content(f"{CHAT}/1")["by"]), (["may I"], LIN))
 
 
 if __name__ == "__main__":

@@ -190,7 +190,7 @@ class MessageTests(GroupCase):
                          [[], [], [("changed", G), ("created", G + "/1")]])
         self.w.event_occurred(CLOCK_EVENT, 101)
         self.comes(BOB, "hello")
-        self.assertEqual([[self.content(f"{G}/{number}")[name] for name in ("sender", "content", "time", "state")] for number in (1, 2)],
+        self.assertEqual([[self.content(f"{G}/{number}")[name] for name in ("by", "content", "time", "state")] for number in (1, 2)],
                          [[ADA, said("hi"), 100, "received"], [BOB, said("hello"), 101, "received"]])
 
     def test_a_message_in_a_group_that_is_not_known_or_not_joined(self):
@@ -222,7 +222,7 @@ class MessageTests(GroupCase):
         self.assertEqual(self.sent, [exchanged("group_chat", MESSAGE, content={"group": HERE, "message": said(text)}, object=path)
                                      for text, path in zip(("one", "two"), paths)])
         self.assertEqual([self.state(path) for path in paths], ["sending", "sending"])
-        self.assertEqual(self.content(paths[0])["sender"], {"object": "/caller"})
+        self.assertEqual(self.content(paths[0])["by"], {"object": "/caller"})
         self.became(NOT_SENT, paths[1], "too long")
         self.assertEqual([self.state(path) for path in paths], ["sending", "not sent"])
         self.became(SENT, paths[0])
@@ -258,7 +258,7 @@ class MessageTests(GroupCase):
         earlier = [{"participant": who, "id": id, "message": {"text": text}} for who, id, text in ((ADA, "e1", "one"), (BOB, "e2", "two"))]
         self.assertEqual(gave(self, "group_chat", lambda: self.external("group_chat", EARLIER, content={"group": HERE, "messages": earlier})),
                          [{"kind": "earlier messages", "object": G}])
-        self.assertEqual([(own["sender"], own["content"], own["state"]) for own in (self.content(f"{G}/{number}") for number in self.names(G))],
+        self.assertEqual([(own["by"], own["content"], own["state"]) for own in (self.content(f"{G}/{number}") for number in self.names(G))],
                          [(ADA, said("one"), "received"), (BOB, said("two"), "received")])
         self.assertEqual(self.state(), "joined")
         # Each is the same event as when it comes by itself, whichever is first.
@@ -364,7 +364,7 @@ class PermissionTests(GroupCase):
         content = {"text": "forged"}
         for path, program, given in (
                 (GROUPS, "receive", exchanged("group_chat", MESSAGE, participant=ADA, content={"group": HERE, "message": content})),
-                (G, "receive", {"content": content, "sender": ADA}), (G, "send", {"content": content, "sender": ADA}), (G, "join", {}),
+                (G, "receive", {"content": content, "by": ADA}), (G, "send", {"content": content, "by": ADA}), (G, "join", {}),
                 (G, "leave", {}), (G, "settle", {"state": SENT, "reason": None}), (G + "/2", "settle", {"state": SENT, "reason": None})):
             with self.subTest(f"{path} {program}"):
                 still = self.disk()
@@ -408,7 +408,7 @@ class ReadingTests(GroupCase):
         self.assertEqual(self.texts(limit=3, before=2), (["a"], None))
         self.assertEqual(self.texts(limit=2, since=4), (list("fg"), 6))
         self.assertEqual(self.ask("read", group=HERE, limit=1), {"state": "joined", "before": 7, "messages": [
-            {"number": 7, "sender": ADA, "content": said("g"), "time": 7, "state": "received"}]})
+            {"number": 7, "by": ADA, "content": said("g"), "time": 7, "state": "received"}]})
         self.assertEqual(self.ask("read", group={"platform": "app", "group": "none"}), {"state": "not joined", "messages": [], "before": None})
         self.assertEqual(len(self.names(GROUPS)), 2)  # reading created nothing
         for wrong in ({"limit": 0}, {"limit": 101}, {"since": "4"}, {"before": 1.5}, {"after": 3}):
@@ -423,7 +423,7 @@ class ReadingTests(GroupCase):
             self.store.change(group.key, self.w.content(group) | {"messages": 5000})
             for number in range(1, 5001):
                 self.store.create(group.key, str(number), _message(
-                    inside, {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, []))
+                    inside, {"by": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, []))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):

@@ -46,7 +46,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, mine, native, takes
+from harness_agent.app.component import ANYONE, NOBODY, InitialAgent, mine, native, only_these, takes
 from harness_agent.app.exchange import participant_name
 from harness_agent.world.parameters import ANY_TEXT, A_PATH, A_TEXT, SOME_FIELDS, WHOLE, list_of, or_null
 
@@ -247,7 +247,7 @@ def requesting_any(check: Callable[[Any, dict[str, Any], str, dict[str, Any], st
            {"arguments": ("what it takes, by their names", SOME_FIELDS), "object": ("the path of the object whose program it is, if it is one that this object contains", A_PATH),
             "by": ("only of an object that hands a request on: who asked it", SOME_FIELDS)})
     def request(me: Any, arguments: dict[str, Any]) -> int:
-        _known(arguments, request)
+        only_these(arguments, *request.parameters)
         given, own = arguments.get("arguments", {}), me.content()
         path = me.given_path(arguments["object"]) if "object" in arguments else me.path()
         if path is None or path != me.path() and not path.startswith(me.path() + "/") or not isinstance(given, dict):
@@ -256,11 +256,6 @@ def requesting_any(check: Callable[[Any, dict[str, Any], str, dict[str, Any], st
         return ask_for(me, own, program=program, arguments=given, object=path, where=None, by=asker(me, arguments.get("by")))
 
     return request
-
-
-def _known(arguments: dict[str, Any], program: Any) -> None:
-    if unknown := set(arguments) - set(program.parameters):
-        raise ValueError(f"not among {', '.join(program.parameters)}: {', '.join(sorted(unknown))}")
 
 
 def answer(me: Any, arguments: dict[str, Any]) -> dict[str, Any] | None:
@@ -312,8 +307,7 @@ def asking(where: Callable[[dict[str, Any]], Any]) -> Callable[[Any, dict[str, A
 def ask_no_more(me: Any, arguments: dict[str, Any]) -> None:
     """The program `ASK_NO_MORE`: a `request` of the wake that calls, or all of them, that waits still has another `state` now."""
     wake, own, state = by_a_wake(me), me.content(), arguments["state"]
-    if unknown := set(arguments) - set(ask_no_more.parameters):
-        raise ValueError(f"a request waits no more by {', '.join(ask_no_more.parameters)}, not {', '.join(sorted(unknown))}")
+    only_these(arguments, *ask_no_more.parameters)
     for one in own["requests"]:
         if one["state"] == WAITING and one.get("wake") == wake and arguments.get("request") in (None, one["number"]):
             own = _kept(own, one["number"], {"state": state, "answered": me.time()})
@@ -369,6 +363,3 @@ def counts(me: Any, own: dict[str, Any], participant: Any) -> None:
         raise ValueError(f"the consent of {name} does not count for {me.path()!r}")
 
 
-def only_these(given: Any, *known: str) -> None:
-    if not isinstance(given, dict) or not set(given) <= set(known):
-        raise ValueError(f"a consent of this kind has no more than {', '.join(known)}")

@@ -23,7 +23,7 @@ from typing import Any
 
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
 from agent_space.util import now
-from harness.sdk import space_media as media
+from harness.sdk import space_media as media, space_online
 
 from .transport import (
     CARD_HEADER_TEMPLATES,
@@ -299,10 +299,8 @@ class FeishuSpace:
         self.settings, self.owner_identity = settings, owner_identity
         self.api = api if api is not None else FeishuAPI(app_id, app_secret, domain)
         self.events = events if events is not None else WebSocketEvents(app_id, app_secret, domain)
-        self.online = False
         self.self_id: str | None = None
         self.nickname = ""
-        self.error: str | None = None
         self.sent_ids: deque[str] = deque(maxlen=500)
         self.sent_count: dict[str, int] = {}
         self.messages: dict[str, dict] = {}
@@ -310,7 +308,6 @@ class FeishuSpace:
         self._seen_order: deque[str] = deque()
         self._seen: set[str] = set()
         self._chat_names: dict[str, str] = {}
-        self._login_refused = False
         self._coming = media.InOrder()
         self._group_names: dict[str, str] = {}
         self._cards: dict[str, dict[str, Any]] = {}
@@ -337,6 +334,7 @@ class FeishuSpace:
             vocabulary=VOCABULARY, store=store, keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": {"role": "member", "owner": "owner"}},
         )
+        self.online = space_online.Online(self.space, "feishu.online", lambda: {"user": self.self_id})
         h = self.space.handlers
         h.observe, h.admit = self._observe, self._admit
         h.verbs.update({"feishu.reply": self._reply, "feishu.send": self._send,
@@ -371,11 +369,7 @@ class FeishuSpace:
 
     def _observe(self, ctx):
         account = {"id": "account", "type": "feishu.account", "user": self.self_id,
-                   "nickname": self.nickname, "online": self.online, "confirmed": now()}
-        if self.error:
-            account["error"] = self.error
-        if self._login_refused:
-            account["login"] = False
+                   "nickname": self.nickname, **self.online.shown(), "confirmed": now()}
         recent = [self.messages[m] for m in list(self.order)[-RECENT:]
                   if m in self.messages]
         cards = [{k: v for k, v in card.items() if k != "sequence"}
@@ -603,14 +597,6 @@ class FeishuSpace:
         self._group_names.update({g["group"]: g["name"] for g in groups})
         return {"result": {"groups": groups}}
 
-    def _set_online(self, online: bool) -> None:
-        if online:
-            self.error = None
-        if online != self.online:
-            self.online = online
-            self.space.emit("feishu.online", {"online": online, "user": self.self_id, **({"reason": self.error} if self.error else {})},
-                            things=["account"], source="outside")
-
     def _on_event(self, envelope: dict) -> None:
         envelope = _dictionary(envelope)
         header, event = _dictionary(envelope.get("header")), _dictionary(envelope.get("event"))
@@ -708,20 +694,17 @@ class FeishuSpace:
                 info = await self.api.bot_info()
                 self.self_id = info["open_id"]
                 self.nickname = info.get("app_name", "")
-                self._login_refused = False
-                await self.events.run(self._on_event, self._set_online)
+                await self.events.run(self._on_event, self.online.is_now)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self.error = str(error)
-                # The app is not known, or its secret is another: that is no cut.
-                if (getattr(error, "data", None) or {}).get("code") in (10003, 10014, 10015, 99991400) and not self._login_refused:
-                    self._login_refused = True
-                    self.space.emit("feishu.online", {"online": False, "login": False, "reason": self.error}, things=["account"], source="outside")
-                print(f"Feishu/Lark connection failed: {self.error}", file=sys.stderr, flush=True)
-                self.space.emit("feishu.connection_failed", {"error": self.error}, source="outside")
+                reason = str(error) or type(error).__name__
+                # Refused: the app is not known, or its secret is another.
+                self.online.is_now(False, reason, refused=(getattr(error, "data", None) or {}).get("code") in (10003, 10014, 10015, 99991400))
+                print(f"Feishu/Lark connection failed: {reason}", file=sys.stderr, flush=True)
+                self.space.emit("feishu.connection_failed", {"error": reason}, source="outside")
             finally:
-                self._set_online(False)
+                self.online.is_now(False)
             if not self._closing:
                 await asyncio.sleep(wait)
                 wait = min(wait * 2, 30)

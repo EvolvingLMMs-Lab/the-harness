@@ -24,7 +24,7 @@ from harness_agent.app.chat import RECEIVED, SENDING
 from harness_agent.memory.state import Identity, identifier
 from harness_agent.runtime import life as life_module, world_exchange, world_outside
 from harness_agent.runtime.life import Service
-from harness_agent.runtime.world_exchange import PLATFORM, USER
+from harness_agent.runtime.who import PLATFORM, USER
 from harness_agent.world import NoSuchObject
 from world_entries import given
 
@@ -75,7 +75,7 @@ class InTests(ExchangeCase):
         self.assertEqual(self.texts(self.ada, "bo"), [])
         self.assertEqual(self.content(self.ada, conversation(USER))["participant"], on_host(USER))
         message = self.content(self.ada, f"{conversation(USER)}/1")
-        self.assertEqual((message["sender"], message["state"], message["content"]), (on_host(USER), RECEIVED, said("hi", participant=on_host("bo"), sender=on_host("bo"))))
+        self.assertEqual((message["by"], message["state"], message["content"]), (on_host(USER), RECEIVED, said("hi", participant=on_host("bo"), sender=on_host("bo"))))
         self.assertEqual([self.texts(self.bo, account) for account in (USER, "ada")], [[], []])
 
     def test_no_identity_has_the_account_of_the_person(self):
@@ -135,12 +135,12 @@ class OutTests(ExchangeCase):
         go.set()
         self.becomes(self.ada, sent, "sent")
         got = self.content(self.bo, f"{conversation('ada')}/1")
-        self.assertEqual((got["sender"], got["content"], got["state"]), (on_host("ada"), said("hello bo"), RECEIVED))
+        self.assertEqual((got["by"], got["content"], got["state"]), (on_host("ada"), said("hello bo"), RECEIVED))
 
         answer = self.send(self.bo, "ada", "hello ada")
         self.assertEqual(self.settled_message(self.bo, answer)["state"], "sent")
         self.assertEqual(self.texts(self.ada, "bo"), ["hello bo", "hello ada"])
-        self.assertEqual(self.content(self.ada, f"{conversation('bo')}/2")["sender"], on_host("bo"))
+        self.assertEqual(self.content(self.ada, f"{conversation('bo')}/2")["by"], on_host("bo"))
 
         for life, other in ((self.ada, conversation("ada")), (self.bo, conversation("bo"))):
             with self.assertRaises(NoSuchObject):
@@ -191,7 +191,7 @@ class OutTests(ExchangeCase):
         shown = host.api["world"](self.server, {"identity": ["ada"], "path": [conversation(USER)]})
         self.assertEqual(shown["objects"], ["1"])
         shown = host.api["world"](self.server, {"identity": ["ada"], "path": [sent]})
-        self.assertEqual((shown["content"]["content"], shown["content"]["sender"]), (said("look"), {"object": f"/{AGENT}"}))
+        self.assertEqual((shown["content"]["content"], shown["content"]["by"]), (said("look"), {"object": f"/{AGENT}"}))
 
     def test_a_message_that_reaches_nobody(self):
         self.service.close_life("bo")
@@ -234,10 +234,10 @@ class RouteTests(ExchangeCase):
         self.assertEqual(self.names(self.ada, "/App/chat"), [participant_name(on_host(USER)), participant_name(on_host("bo"))])
         self.assertEqual((self.texts(self.ada, USER), self.texts(self.ada, "bo")), (["hi"], []))
         entry = self.content(self.ada, "/App/calendar/1")
-        self.assertEqual((entry["text"], entry["time"], entry["creator"]), ("tea", soon, on_host(USER)))
+        self.assertEqual((entry["text"], entry["time"], entry["by"]), ("tea", soon, on_host(USER)))
         task, = set(self.names(self.ada, "/App/tasks")) - set(before)
         task = self.content(self.ada, f"/App/tasks/{task}")
-        self.assertEqual((task["text"], task["creator"]), ("water the plants", on_host(USER)))
+        self.assertEqual((task["text"], task["by"]), ("water the plants", on_host(USER)))
         self.assertEqual(self.post(component="calendar", kind="change", content={"text": "coffee"}, object="/App/calendar/1"), done)
         self.assertEqual(self.content(self.ada, "/App/calendar/1")["text"], "coffee")
 

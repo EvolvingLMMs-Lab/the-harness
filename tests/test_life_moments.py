@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import json
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,8 +19,8 @@ from harness_agent import host
 from harness_agent.app import AGENT, exchanged
 from harness_agent.memory.state import Identity
 from harness_agent.places.moments import MomentsStore
-from harness_agent.runtime import world_moments
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime import life_component, world_moments
+from harness_agent.runtime.who import USER
 from harness_agent.runtime.world_moments import MOMENTS
 from world_entries import given, not_by_the_agent
 
@@ -48,13 +49,14 @@ class MomentsCase(ExchangeCase):
     def inside(self, life, path):
         """Who made which comment, and who likes a post."""
         read = self.call(life, MOMENTS, "read", post=path)
-        return ([(one["participant"], words(one["content"])) for one in read["comments"]], [one["participant"] for one in read["likes"]])
+        return ([(one["by"], words(one["content"])) for one in read["comments"]], [one["by"] for one in read["likes"]])
 
     def all_taken(self, *lives):
         """These have taken all that came to them: nothing more happens in their worlds."""
         for life in lives:
             last = None
             while last != (last := self.records(life, limit=1, latest_first=True)[0].number):
+                self.assertTrue(life.moments.missed.over(20))
                 self.settled(life)
 
     def sent(self, life, program, **arguments):
@@ -78,7 +80,7 @@ class OutTests(MomentsCase):
         self.assertEqual((post["author_id"], post["author_name"], post["text"]), ("ada", self.ada.identity.name, "sunny"))
         self.assertEqual(self.content(self.ada, path)["id"], post["id"])
         there = self.content(self.bo, self.came(self.bo, post["id"]))
-        self.assertEqual((there["participant"], words(there["content"]), there["state"]), (on_host("ada"), "sunny", "received"))
+        self.assertEqual((there["by"], words(there["content"]), there["state"]), (on_host("ada"), "sunny", "received"))
         self.all_taken(self.ada, self.bo)
         self.assertEqual((self.names(self.ada, MOMENTS), len(self.names(self.bo, MOMENTS))), (["1"], 1))
 
@@ -158,7 +160,7 @@ class InTests(MomentsCase):
         id = self.person("publish", text="tea?")["moment_id"]
         in_ada, in_bo = self.came(self.ada, id), self.came(self.bo, id)
         for life, path in ((self.ada, in_ada), (self.bo, in_bo)):
-            self.assertEqual((self.content(life, path)["participant"], words(self.content(life, path)["content"])), (on_host(USER), "tea?"))
+            self.assertEqual((self.content(life, path)["by"], words(self.content(life, path)["content"])), (on_host(USER), "tea?"))
         self.sent(self.bo, "comment", post=in_bo, content={"text": "yes"})
         self.sent(self.bo, "like", post=in_bo)
         self.assertTrue(until(lambda: len(self.names(self.ada, in_ada)) == 2))
@@ -171,10 +173,14 @@ class InTests(MomentsCase):
     def test_what_others_do_with_a_post_of_an_agent(self):
         mine = self.sent(self.ada, "send", content={"text": "mine"})
         id = self.page()[0]["id"]
+        busy = threading.Event()
+        self.addCleanup(busy.set)
+        self.ada.in_turn(lambda: busy.wait(20))  # it gets to none of these before all of them are done
         self.person("comment", moment_id=id, text="nice")
         for _ in range(2):  # liked, no longer, and again
             self.person("like", moment_id=id)
             self.person("like", moment_id=id, liked=False)
+        busy.set()
         self.sent(self.bo, "comment", post=self.came(self.bo, id), content={"text": "indeed"})
         self.assertTrue(until(lambda: len(self.names(self.ada, mine)) == 3))
         self.all_taken(self.ada)
@@ -237,11 +243,11 @@ class InTests(MomentsCase):
     def test_from_a_post_to_the_chat_with_who_it_is_from(self):
         self.sent(self.bo, "send", content={"text": "moving out"})
         self.came(self.ada, self.page()[0]["id"])
-        participant = self.call(self.ada, MOMENTS, "read")["posts"][0]["participant"]
+        participant = self.call(self.ada, MOMENTS, "read")["posts"][0]["by"]
         message = self.call(self.ada, "/App/chat", "send", participant=participant, content={"text": "need a hand?"})
         self.assertEqual(self.settled_message(self.ada, message)["state"], "sent")
         self.assertEqual(self.texts(self.bo, "ada"), ["need a hand?"])
-        self.assertEqual(self.content(self.bo, f"{conversation('ada')}/1")["sender"], on_host("ada"))
+        self.assertEqual(self.content(self.bo, f"{conversation('ada')}/1")["by"], on_host("ada"))
 
 
 class CatchingUpTests(MomentsCase):
@@ -280,7 +286,7 @@ class CatchingUpTests(MomentsCase):
         for number in range(8):
             self.person("publish", text=str(number))
         self.person("comment", moment_id=old, text="late")
-        with mock.patch.object(world_moments, "CAUGHT_UP", 5):
+        with mock.patch.object(life_component, "AT_MOST", 5):
             bo = self.service.life("bo")
             self.came(bo, self.page()[0]["id"])
             self.all_taken(bo)
@@ -290,7 +296,9 @@ class CatchingUpTests(MomentsCase):
         # A post that was left out comes, with all that is in it, once something is done with it.
         left = next(post["id"] for post in self.page() if post["text"] == "1")
         self.person("like", moment_id=left)
-        self.assertEqual(self.inside(bo, self.came(bo, left)), ([], [on_host(USER)]))
+        came = self.came(bo, left)
+        self.all_taken(bo)
+        self.assertEqual(self.inside(bo, came), ([], [on_host(USER)]))
 
     def test_what_comes_meanwhile_does_not_wait_for_all_of_them(self):
         self.service.close_life("bo")
@@ -321,7 +329,7 @@ class CatchingUpTests(MomentsCase):
         ada = self.service.life("ada")
         path = self.came(ada, self.page()[0]["id"])
         self.all_taken(ada)
-        self.assertEqual(self.content(ada, path)["participant"], on_host("ada"))
+        self.assertEqual(self.content(ada, path)["by"], on_host("ada"))
         self.assertEqual(self.inside(ada, path), ([(on_host("ada"), "my own"), (on_host(USER), "nice")], [on_host("ada")]))
         self.person("comment", moment_id=self.page()[0]["id"], text="more")
         self.assertTrue(until(lambda: len(self.inside(ada, path)[0]) == 3))

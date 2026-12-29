@@ -19,7 +19,7 @@ The group chat sends out `MESSAGE`, with the content `{"group": group, "message"
   message now that it is sent, such as what it is called there. A group that was to be joined is so with `SENT`, and
   one that was to be left is left with it; with `NOT_SENT` it is as it was before.
 - `CHANGED` for a message, as in the chat (`harness_agent.app.chat`).
-- `IN_BLOCKS` and `MOVED`, as in the chat.
+- `MOVED`, as in the chat.
 - `JOINED` and `NOT_JOINED` with `{"group": group}`, and a `reason` if there is one: the agent is in the group now, or no
   longer, whoever brought that about.
 - `KEPT`, which no participant can bring about, has messages of a group of an earlier world, each with its fields as they were and the `event` it
@@ -35,8 +35,8 @@ from typing import Any
 from harness_agent.app import admission, attachments, conversations
 from harness_agent.app.admission import GROUPS
 from harness_agent.app.chat import MOVED, contain_where, elsewhere, still_here
-from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message, contained
-from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
+from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message
+from harness_agent.app.component import ANYONE, Component, contained, having, mine, native, only, takes
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
 from harness_agent.world.parameters import A_TEXT, fields_of
 
@@ -90,7 +90,7 @@ def _message(me: Any, fields: dict[str, Any], given: list[dict[str, Any]]) -> di
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message in a `group`: `content`. Gives the path of the message."""
     return me.call(mine(me, _known(me, arguments["group"])), "send",
-                   {"content": attachments.embedded(me, arguments["content"]), "sender": {"object": me.caller()["path"]}})
+                   {"content": attachments.embedded(me, arguments["content"]), "by": {"object": me.caller()["path"]}})
 
 
 @takes(GROUP, MESSAGES)
@@ -120,8 +120,6 @@ def _leave(me: Any, arguments: dict[str, Any]) -> str:
 def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     """Take what an external event brought. Gives its kind and the message or the group."""
     kind, content, created = value["kind"], value["content"], []
-    if kind == attachments.IN_BLOCKS:
-        return attachments.all_as_now(me, value)
     if kind == MOVED and value["participant"] is None:
         me.call(contained(me, value["object"]), "receive", {"moved": content["to"]})
         return None
@@ -135,12 +133,12 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
         asked = [_arrive(me, content["group"], one) for one in held] if now == admission.ASKS else []
         return next((one for one in asked if one is not None), None)
     if kind == MESSAGE:
-        path = _said(me, content["group"], {"content": content["message"], "sender": value["participant"], "event": event_key(value)})
+        path = _said(me, content["group"], {"content": content["message"], "by": value["participant"], "event": event_key(value)})
         created = attachments.there(me, path)
     elif kind == EARLIER:
         name = _group_of(me, content["group"])
         for one in content["messages"]:
-            created += attachments.there(me, me.call(mine(me, name), "receive", {"content": one["message"], "sender": one["participant"], "event": event_key({"kind": MESSAGE} | one)}))
+            created += attachments.there(me, me.call(mine(me, name), "receive", {"content": one["message"], "by": one["participant"], "event": event_key({"kind": MESSAGE} | one)}))
         path = me.path(mine(me, name))
     elif kind in (SENT, NOT_SENT):
         path = contained(me, value["object"])
@@ -160,11 +158,11 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _said(me: Any, group: Any, held: dict[str, Any]) -> str:
-    return me.call(mine(me, _group_of(me, group)), "receive", {name: held[name] for name in ("content", "sender", "event")})
+    return me.call(mine(me, _group_of(me, group)), "receive", {name: held[name] for name in ("content", "by", "event")})
 
 
 def _arrive(me: Any, group: Any, one: dict[str, Any]) -> dict[str, Any] | None:
-    held = {"sender": one["participant"], "content": one["message"], "event": event_key({"kind": MESSAGE} | one), "group": group}
+    held = {"by": one["participant"], "content": one["message"], "event": event_key({"kind": MESSAGE} | one), "group": group}
     path, new = admission.arrive(me, GROUPS, group_name(group), {"group": group, "title": group["group"], "from": []}, held)
     return {"kind": admission.ARRIVED, "object": path} if new else None
 
@@ -241,11 +239,11 @@ def _receive_message(me: Any, arguments: dict[str, Any]) -> str | None:
     nothing of now."""
     if "moved" in arguments:
         return contain_where(me, arguments["moved"])
-    participant_name(arguments["sender"])  # it is one
+    participant_name(arguments["by"])  # it is one
     own, event = me.content(), arguments["event"]
     if name := created_for(own, event):
         return me.path(mine(me, name))
-    return conversations.create_message(me, _message, arguments["content"], arguments["sender"], RECEIVED, event, _settled(own, JOINED))[0]
+    return conversations.create_message(me, _message, arguments["content"], arguments["by"], RECEIVED, event, _settled(own, JOINED))[0]
 
 
 def _keep(me: Any, arguments: dict[str, Any]) -> list[str]:
@@ -261,7 +259,7 @@ def _send_message(me: Any, arguments: dict[str, Any]) -> str:
     own = me.content()
     if own["state"] != JOINED:
         raise ValueError(f"the group is {own['state']}")
-    path, content = conversations.create_message(me, _message, arguments["content"], arguments["sender"], SENDING)
+    path, content = conversations.create_message(me, _message, arguments["content"], arguments["by"], SENDING)
     content = {name: value for name, value in content.items() if name != ABOUT}
     me.send(exchanged(NAME, MESSAGE, content={"group": own["group"], "message": content}, object=path))
     return path

@@ -101,7 +101,7 @@ class ContextTests(WakeCase):
         self.assertEqual({name: value for name, value in read.items() if name != "result"}, {"from": "call"} | call("/App/chat", "read", participant=ADA))
         self.assertEqual([words(one["content"]) for one in read["result"]["messages"]], ["hi"])
         self.assertEqual((third[:-1], third[-1]["result"]), (second, "/App/chat/test:ada/2"))
-        self.assertEqual((self.texts(), self.content("/App/chat/test:ada/2")["sender"]), (["hi", "hello"], {"object": "/Agent"}))
+        self.assertEqual((self.texts(), self.content("/App/chat/test:ada/2")["by"]), (["hi", "hello"], {"object": "/Agent"}))
         chain = [next(one for one in self.w.executions(object=self.w.resolve("/App/chat"), program="send"))]
         while isinstance(chain[-1].cause, Call):
             chain.append(next(self.w.executions(chain[-1].cause.number - 1)))

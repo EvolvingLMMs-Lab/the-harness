@@ -1,9 +1,7 @@
 """The platform of this host: where what one participant does reaches the App of an agent.
 
 It is outside every world, and all that goes from one participant on it to another goes through here. A participant is
-`{"platform": PLATFORM, "account": account}` (`harness_agent.app.exchange`): each agent has the id of its identity as the
-account, and the person at the desktop app, the terminal chat or the command line has `USER`, which no identity can have as
-its id.
+`{"platform": PLATFORM, "account": account}` (`who`): each agent has the id of its identity as the account, and the person at a frontend has `USER`.
 
 In: `Exchange.event` has what a participant does occur as an external event in the world of an agent. Who the participant
 is follows from the connection it came by, the route of the frontends or the world of an agent, and never from what is said.
@@ -33,6 +31,7 @@ from harness_agent.app.terminal import CONNECT, NAME as TERMINAL
 from harness_agent.memory.state import RETIRED, Identity, agents_root, identities
 from harness_agent.places.showcase import SharedShowcase
 from harness_agent.runtime import contents
+from harness_agent.runtime.who import PLATFORM, USER
 from harness_agent.runtime.world_chat import object_there
 from harness_agent.runtime.world_moments import Moments
 from harness_agent.runtime.world_outside import Held, NotDone, Request
@@ -43,8 +42,6 @@ from harness_agent.world import Occurred
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
-PLATFORM = "harness"
-USER = "@user"
 ANSWER = 60.0  # seconds a world has to take an event
 
 # How something reaches a participant from the life whose world sends it. Raises `NotDone` if it does not.
@@ -70,10 +67,10 @@ class Exchange:
             (CHAT, MESSAGE): lambda life, content: life.world_chat.checked(content)}
         self.moments = Moments(PLATFORM, USER)
         self._performers |= {(MOMENTS, POST): self.moments.post, (MOMENTS, COMMENT): self.moments.comment, (MOMENTS, LIKE): self.moments.like}
-        self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"), partial(self._occur, hold=False))
+        self.showcase = ShowcasePlatform(SharedShowcase(agents_root().parent / "showcase"))
         self._performers |= {(SHOWCASE, WORK): self.showcase.send_work, (SHOWCASE, WORK_COMMENT): self.showcase.send_comment,
                              (SHOWCASE, REMOVE): self.showcase.send_removal}
-        self.tasks = TaskBoards(PLATFORM, lambda *who, **value: self.event(*who, **value), partial(self._occur, hold=False))
+        self.tasks = TaskBoards(lambda *who, **value: self.event(*who, **value))
         self._performers |= {(TASKS, CREATE): self.tasks.send_created, (TASKS, CLAIM): self.tasks.send_claimed}
 
     def connect(self, life: Life) -> None:
@@ -111,13 +108,8 @@ class Exchange:
         for what, check in self._checks.items():
             if what == (component, kind):
                 content = check(life, content)
-        return self._occur(life, account, component, kind, hold=hold, content=content, object=object, id=id) or Occurred(
-            False, f"{agent!r} did not answer in {ANSWER:g} seconds; it can still arrive")
-
-    @staticmethod
-    def _occur(life: Life, account: str, component: str, kind: str, *, hold: bool = True, **value: Any) -> Occurred | None:
-        """None: the world did not answer."""
-        return life.world_event(exchanged(component, kind, participant={"platform": PLATFORM, "account": account}, **value), wait=ANSWER, hold=hold)
+        value = exchanged(component, kind, participant={"platform": PLATFORM, "account": account}, content=content, object=object, id=id)
+        return life.world_event(value, wait=ANSWER, hold=hold) or Occurred(False, f"{agent!r} did not answer in {ANSWER:g} seconds; it can still arrive")
 
     # Performers.
 
