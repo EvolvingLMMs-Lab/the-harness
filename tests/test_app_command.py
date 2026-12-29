@@ -5,6 +5,7 @@ faked, and the one test that writes the registry writes a key of its own."""
 import contextlib
 import io
 import json
+import ntpath
 import os
 from pathlib import Path
 import sys
@@ -121,7 +122,7 @@ class UserPathTests(unittest.TestCase):
         for patch in (mock.patch.object(shell, "_read_path", side_effect=lambda machine=False: tuple(self.kept)),
                       mock.patch.object(shell, "_write_path", side_effect=lambda value, kind: self.kept.__setitem__(slice(None), [value, kind])),
                       mock.patch.object(shell, "_broadcast", side_effect=lambda: self.told.append(True)),
-                      mock.patch.object(shell.os.path, "normcase", side_effect=str.lower)):
+                      mock.patch.object(shell, "os", helpers.SystemNamed("nt", path=ntpath))):
             patch.start()
             self.addCleanup(patch.stop)
 

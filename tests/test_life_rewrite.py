@@ -130,6 +130,30 @@ class PersonTests(RewriteCase):
                 self.call(self.ada, "/tool", "go", path=node, program=program, given=given)
         self.assertEqual(self.content(self.ada, node), before)
 
+    def test_a_node_is_moved_by_who_does_not_know_all_the_others(self):
+        """What was added since they read the tree stays, also if both wait for a stopped world."""
+        first, second = self.added(), self.added()
+        names = lambda: [f"{SELECTOR}/{name}" for name in self.nodes()[SELECTOR]["children"]]
+        seen = names()
+        self.ada.pause()
+        self.assertTrue(until(lambda: self.ada._world_stopped))
+        self.refused(self.asked("add", **NODE), "this enters when it goes on")
+        self.refused(self.asked("change", node=second, before=first), "this enters when it goes on")
+        self.assertEqual(names(), seen)
+        self.ada.resume()
+        self.assertTrue(until(lambda: names().index(second) < names().index(first)))
+        self.settled(self.ada)
+        given = [one["nodes"][0] for one in self.ask("behavior_tree_changes")["changes"] if one["program"] == "add"]
+        self.assertEqual((len(given), given[1:]), (3, [second, first]))
+        self.assertIn(given[0], names())  # and what grew meanwhile is there too
+        self.assertEqual([one for one in names() if one in seen], [each for one in seen if one != second for each in ([second, first] if one == first else [one])])
+        self.assertEqual({name: self.told()[name] for name in ("object", "program", "node")}, {"object": second, "program": "change", "node": second})
+        change = next(one for one in self.ask("behavior_tree_changes")["changes"] if one["program"] == "change")
+        self.assertEqual((change["program"], change["nodes"], change["given"]), ("change", [second], {"node": second, "before": first, "participant": PERSON}))
+        self.refused(self.asked("change", node=second, before=None), "there would be no node that handles what no other does")
+        self.assertTrue(self.asked("remove", node=first)["entered"])
+        self.refused(self.asked("change", node=second, before=first), "beside")  # it is gone since they read the tree
+
     def test_with_a_stopped_world_it_waits(self):
         self.ada.pause()
         self.assertTrue(until(lambda: self.ada._world_stopped))

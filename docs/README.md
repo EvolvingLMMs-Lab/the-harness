@@ -67,7 +67,7 @@ Run from this directory:
 deno install --frozen
 deno task dev            # http://localhost:4321/docs/
 deno task check
-deno task test:bundle    # size-budget regression tests
+deno task test           # tests of the tools (tools/*.test.ts)
 deno task build          # main's documentation at dist/docs, the homepage and dist/vercel.json
 deno task site           # the same with every release's documentation (below)
 deno task check:bundle

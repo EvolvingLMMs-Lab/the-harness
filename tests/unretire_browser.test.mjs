@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { inChromium, skip } from './chromium_page.mjs'
+import { inChromium, skip } from './chromium.mjs'
 
 const fixture = `<!doctype html><html lang="zh" data-theme="light"><meta charset="utf-8">
 <link rel="stylesheet" href="/archive/archive.css">

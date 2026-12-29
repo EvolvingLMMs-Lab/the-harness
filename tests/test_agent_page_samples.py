@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,9 +33,10 @@ TREE, SELECTOR = "/Agent/behavior_tree", "/Agent/behavior_tree/1"
 
 
 def shape(value):
-    """The names of the fields and the kinds of the values, wherever they are."""
+    """The names of the fields and the kinds of the values, wherever they are. A field that is called by the path of an object has any number for the object's: which
+    one it has goes by which of several wakes was over first."""
     if isinstance(value, dict):
-        return {(name, *inner) for name, one in value.items() if name not in ("arguments", "input", "came") for inner in shape(one)} or {("{}",)}
+        return {(re.sub(r"/\d+", "/N", name) if name.startswith("/") else name, *inner) for name, one in value.items() if name not in ("arguments", "input", "came") for inner in shape(one)} or {("{}",)}
     if isinstance(value, list):
         return {("[]", *inner) for one in value for inner in shape(one)}
     return {("number" if type(value) in (int, float) else type(value).__name__,)}
@@ -66,7 +68,9 @@ class SampleTests(AgentCase):
         if WRITE:
             samples[name] = given
             SAMPLES.write_text(json.dumps(samples, ensure_ascii=False, indent=1, sort_keys=False) + "\n", encoding="utf-8", newline="\n")
-        self.assertEqual({page: shape(one) for page, one in given.items()}, {page: shape(one) for page, one in samples[name].items()})
+        self.assertEqual(set(given), set(samples[name]))
+        for page, one in given.items():
+            self.assertEqual((shape(one) - shape(samples[name][page]), shape(samples[name][page]) - shape(one)), (set(), set()), f"{page}: what is new, and what is gone")
 
     def when(self, **does):
         """What the model does in a wake that is caused by something whose name has one of these words: these calls, one execution after another."""

@@ -1070,10 +1070,10 @@ class CallTests(ExternalCase):
 
 class EndTests(ExternalCase):
     def test_who_causes_the_wake_does_not_wait_for_the_process(self):
-        self.plays(start=3, ada={})
+        self.plays(start=8, ada={})
         started = time.monotonic()
         self.assertEqual(self.message().result["triggered"][0]["result"], "success")
-        self.assertLess(time.monotonic() - started, 2.5)
+        self.assertLess(time.monotonic() - started, 7)
         self.assertEqual((len(self.go.wakes), self.came("received")), (1, []))
         self.settled()
         self.assertEqual(self.ended[-1].ended, "done")

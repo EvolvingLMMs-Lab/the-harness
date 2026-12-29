@@ -302,9 +302,9 @@ class MessageTests(GroupCase):
             self.ask("leave", group=group)
             self.became(SENT, path)
 
-        groups = [{"platform": "home", "group": "first"}, {"platform": "discord", "group": "second"}]
+        groups = [{"platform": "matrix", "group": "first"}, {"platform": "discord", "group": "second"}]
         self.alike(*((lambda group=group: run(group), group.values()) for group in groups))
-        self.assertEqual(self.names(GROUPS), ["home:first", "discord:second"])
+        self.assertEqual(self.names(GROUPS), ["matrix:first", "discord:second"])
 
     def test_every_participant_is_handled_alike(self):
         # Two groups, so that both are the first to send a message in theirs.

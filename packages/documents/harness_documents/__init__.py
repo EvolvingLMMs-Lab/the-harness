@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
@@ -30,10 +31,18 @@ DPI = 144  # of the image of a page
 MOST_IMAGE = 8_000_000  # characters of base64 of one image: as much as the bridge to the external agents passes on. A larger one becomes a JPEG
 KEPT = 8  # files of which what was read is kept
 
+
+
+def _pdfium(system: str, release: str) -> str:
+    """Of macOS 11 and 12 (Darwin 20 and 21) the last version that has a wheel for them. Not tried there. It is decided here and not by a marker of the requirement:
+    pip compares `platform_release` as a version, and "2025Server", which Windows Server says, is none, so nothing could be installed there."""
+    old = system == "darwin" and int(release.partition(".")[0]) < 22
+    return "pypdfium2==5.9.0" if old else "pypdfium2==5.16.0"
+
+
 LIBRARIES = ["mammoth==1.13.1", "python-pptx==1.0.2", "openpyxl==3.1.5", "defusedxml==0.7.1", "python-calamine==0.11.0", "beautifulsoup4==4.15.0", "lxml==6.2.1",
              "markdownify==1.2.4", "chardet==7.8.0", "striprtf==0.0.35",
-             # Of macOS 11 and 12 (Darwin 20 and 21) the last version that has a wheel for them. Not tried there.
-             "pypdfium2==5.16.0; sys_platform != 'darwin' or platform_release >= '22'", "pypdfium2==5.9.0; sys_platform == 'darwin' and platform_release < '22'"]
+             _pdfium(sys.platform, platform.release())]
 # What these need themselves, pinned.
 PINS = ["cobble==0.1.4", "et_xmlfile==2.0.0", "pillow==13.0.0", "soupsieve==4.1.6", "typing_extensions==4.16.0", "xlsxwriter==3.3.7", "six==1.17.0"]
 IMPORTS = ["mammoth", "pptx", "openpyxl", "python_calamine", "bs4", "lxml", "markdownify", "chardet", "striprtf", "pypdfium2"]

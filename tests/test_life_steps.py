@@ -83,6 +83,8 @@ class DoneTests(StepsCase):
                   [asked(TERMINAL, "execute", command=python("print('fine')")), asked(TERMINAL, "execute", command=python("print('wrong'); raise SystemExit(3)"))],
                   [asked("/Agent/memory", "create", text="noted"), sends("On it")], then=[sends("Done")])
         self.say("go")
+        # The wake that starts the commands ends before they do.
+        self.assertTrue(until(lambda: self.works() and self.one()["state"] == "done" and len(self.one()["steps"]) > 9))
         self.settled(self.ada)
         work = self.one()
         steps = work["steps"]

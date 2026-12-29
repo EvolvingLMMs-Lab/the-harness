@@ -704,7 +704,8 @@ class WorkspaceEnvironment(BenchWorker):
                 res["evidence"] = ref
             return res
         process = self.processes[process_id]
-        return {**process.result(), "ready": process.done.is_set()}
+        ready = process.done.is_set()  # before the rest: it may end meanwhile, and what is ready has its last status
+        return {**process.result(), "ready": ready}
 
     def _call_cancel(self, episode_id, process_id, reason="cancelled"):
         self._check_episode(episode_id)
