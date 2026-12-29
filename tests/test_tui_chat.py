@@ -451,10 +451,10 @@ class WorkingTests(Driven):
         await self.until(lambda: chat.conversation.stopping)
         self.assertIn("Stopping", self.text(chat._working()))
         host.stopping = False  # that is over, and a new message led to another
-        await self.until(lambda: "esc to interrupt" in self.text(chat._working()))
+        await self.until(lambda: "esc to stop" in self.text(chat._working()))
         host.answers_stop.set()
         await self.read_again(host)
-        self.assertIn("esc to interrupt", self.text(chat._working()))
+        self.assertIn("esc to stop", self.text(chat._working()))
         await self.press(ESC)
         await self.until(lambda: len(host.posted("stop")) == 2 and host.stopping)
         host.busy = host.stopping = False
@@ -468,7 +468,7 @@ class WorkingTests(Driven):
         with mock.patch.object(host, "post", side_effect=lambda path, body, timeout=None: {"chat": "main", "stopped": True, "stopping": True}):
             await self.press(ESC)  # another goes on by the time that the conversation is read
             await self.until(lambda: not chat.interrupted)
-        self.assertIn("esc to interrupt", self.text(chat._working()))
+        self.assertIn("esc to stop", self.text(chat._working()))
 
     async def test_a_stop_that_fails_can_be_asked_for_again(self):
         host = Host()
