@@ -79,8 +79,8 @@ class ParticipantTests(ContextCase):
                 found = self.w.given_by(path, "read")
                 self.assertIn(found.get("participant"), (of, {"object": "/Agent"}), path)
         # The names there were before stay, and what an object lists is as it was.
-        self.assertEqual(self.w.given_by(sent, "read")["sender"], {"object": "/Agent"})
-        self.assertEqual(self.w.given_by(work, "read")["work"]["publisher"], BOB)
+        self.assertEqual(self.w.given_by(sent, "read")["by"], {"object": "/Agent"})
+        self.assertEqual(self.w.given_by(work, "read")["work"]["by"], BOB)
         self.assertNotIn("participant", self.w.given_by("/App/chat/test:ada", "read")["messages"][0])
         self.assertEqual(self.w.programs(self.w.resolve(sent), parameters=True)["read"], {})
 

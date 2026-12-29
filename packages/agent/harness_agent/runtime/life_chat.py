@@ -3,11 +3,11 @@
 In: what the person sends is a message in the world, whoever it is and however it comes (`said`). Nothing else is done
 with it here: the Agent is ticked by the event.
 
-The frontends read the conversations in the world, those of the chat, of the group chat and of all that is connected, and nothing is executed for it. A conversation is known to them by a short id, `MAIN` for the
+The frontends read the conversations in the world, those of the chat, of the group chat and of all that is connected, and nothing is executed for it and nothing waited for (`Life.seeing_world`). A conversation is known to them by a short id, `MAIN` for the
 one with the person at a frontend. A message is a record as they draw it: `event` is "reply" if the Agent sent it and "user" if anybody
 else did, `seq` which one it is in the order they were said (`app.conversations.place_of`), `id` its path and `state` what
-became of it. What is kept outside the world is only up to where the person has read each conversation, what the person calls a branch and whether it is listed, and by what a frontend called what it
-sent.
+became of it. What is kept outside the world is only up to where the person has read each conversation, what the person calls a branch and whether it is listed. What
+the person sent has as `client_id` the id that the frontend gave it.
 
 The person can branch from a message of these conversations (`app.chat`). A branch has the messages of the conversations it is from, up to there, and then its own: `seq` counts all of them, and only its own are unread or
 found in it. Before something is said in it there is none in the world. A frontend has it by `BRANCH` and the path of the message, reads there what was said until then, and what it says there begins the branch.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -32,19 +33,19 @@ from harness.sdk import Problem
 from harness_agent.world import blocks
 from harness_agent.agent.nodes import TICK
 from harness_agent.agent.wake import FAILED, NOT_BEGUN, STOPPED, Wake
-from harness_agent.app import AGENT, APP, NOT_SENT, ObjectStore, exchanged, natives, participant_name
+from harness_agent.app import AGENT, APP, NOT_SENT, exchanged, participant_name
 from harness_agent.app.chat import BRANCHED_FROM, NAME as CHAT, NAMED, NOW_IN, goes_with, said_in
 from harness_agent.app.conversations import ABOUT as OBJECT, KEPT, MESSAGE, READABLE, SENDING, number_at, place_of
-from harness_agent.app.attachments import STORED, stored
-from harness_agent.app.exchange import event_key
+from harness_agent.app.attachments import STORED, as_now, stored
+from harness_agent.app.exchange import created_for, event_key
 from harness_agent.app.group_chat import NAME as GROUP_CHAT
-from harness_agent.app.participants import MADE_BY
 from harness_agent.memory.state import display_name, read, save
 from harness_agent.places.chats import MAIN
 from harness_agent.places.commons import reply_excerpt
 from harness_agent.runtime import contents, earlier_files
-from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
-from harness_agent.runtime.world_exchange import PLATFORM
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import Kept, UnopenedWorld
+from harness_agent.runtime.who import AGENT_ITSELF, COMMONS, PERSON, PLATFORM
 from harness_agent.runtime.world_outside import INTERRUPTED, Held
 from harness_agent.world import NoSuchObject, Occurred, WorldError
 from harness_agent.world.objects import TOGETHER
@@ -53,10 +54,8 @@ from harness_agent.world.programs import VALUE_SIZE, size_of
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life
 
-AT_ONCE = 100  # messages of a group of a world that was put aside, in one event
 SHOWN = "chat-shown.json"  # in the world: what the person made of its branches in the lists
 BROUGHT = "chat-brought.json"  # in the world: that what was said in files of an earlier version is in it
-CALLED = 512  # messages of the frontends of which it is known what they called them
 SEARCHED = 2000  # messages of a conversation at most that are looked through, for words or for one that its platform names
 WITH_THE_PERSON = f"/{APP}/{CHAT}/{participant_name(PERSON)}"
 BRANCH = "branch:"  # with the path of a message after it: the branch from there, before anything is said in it
@@ -87,7 +86,7 @@ def parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]
         head = max(signal, size_of(one | {"messages": []}))
         messages = None
         for message in one["messages"] or [None]:
-            more = 0 if message is None else max(signal * (1 + (OBJECT in message["content"]) + len(message["content"].get("files") or blocks.others_in(message["content"]))),
+            more = 0 if message is None else max(signal * (1 + (OBJECT in message["content"]) + len(blocks.others_in(message["content"]))),
                                                     size_of(message))  # a link is one more object, and so is each attachment
             if part and size + more + (head if messages is None else 0) > most:
                 yield part
@@ -101,11 +100,10 @@ def parts(conversations: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]
         yield part
 
 
-def _began_from(store: ObjectStore, branch: str) -> tuple[str, int]:
+def _began_from(branch: Kept) -> tuple[str, int]:
     """The name of the conversation that a branch in a world that was put aside is from, and the number of the message."""
-    message = store.content(store.component(branch, BRANCHED_FROM))["link"].partition("/")[2]
-    conversation, number = store.entry(message)
-    return store.entry(conversation)[1], int(number)
+    conversation, number = branch.store.entry(branch.component(BRANCHED_FROM).content()["link"].partition("/")[2])
+    return branch.store.entry(conversation)[1], int(number)
 
 
 def _says(own: dict[str, Any]) -> str:
@@ -115,10 +113,29 @@ def _says(own: dict[str, Any]) -> str:
     return next((line[:TITLE] for one in said if isinstance(one, str) and (line := _on_one_line(one.strip().partition("\n")[0]))), "")
 
 
-class LifeChat:
+def as_it_was(message: Kept, event: str | None) -> dict[str, Any]:
+    """A message of a world that was put aside, as an event brings it: `event` is what it was created for there. One that was being sent was not sent."""
+    own = message.content()
+    own |= {"content": contents.without_paths(own["content"], {name: it for name, one in message.components() if "file" in (it := one.content())})}
+    said = {name: own[name] for name in (*READABLE, "id") if name in own} | ({} if event is None else {"event": event})
+    return said | {"state": NOT_SENT, "reason": INTERRUPTED} if own["state"] == SENDING else said
+
+
+def conversations_in(component: Kept | None) -> Iterator[tuple[str, Kept, dict[str, Any], dict[int, dict[str, Any]]]]:
+    """Of each conversation or group in the chat or the group chat of a world that was put aside: its name, itself, its content, and its messages by their numbers."""
+    for name, held in [] if component is None else component.components():
+        own = held.content()
+        if "messages" not in own:  # a request to be let in
+            continue
+        events = {number: event for event, number in own.get("events", ())}
+        yield name, held, own, {int(number): as_it_was(message, events.get(number)) for number, message in held.numbered()}
+
+
+class LifeChat(LifeComponent):
+    KEEPS = "messages"
+
     def __init__(self, life: Life) -> None:
-        self._life = life
-        self._called: dict[str, str] = {}  # by the path of a message: what the frontend that sent it calls it
+        super().__init__(life)
         self._file: Path | None = None
         self._named: dict[str, str] | None = None  # the account and its name as this world was told last, or had them
         self._read: dict[str, int] = {}  # by the path of a conversation: the number of the last message the person has seen
@@ -126,13 +143,13 @@ class LifeChat:
         # By the path of a conversation: up to which message it is known what they contain links to, how many of these were said before the world
         # had it, and the numbers of those that contain one, by the path it leads to.
         self._linked: dict[str, tuple[int, int, dict[str, list[int]]]] = {}
+        self._linking = threading.Lock()  # while that is looked at
 
-    def open(self, folder: Path) -> None:
-        """The world was opened, in this folder. Its paths are those that `_read` names. What is there when this is kept for the first time
-        has been read."""
+    def world_opened(self, folder: Path) -> None:
+        """Its paths are those that `_read` names. What is there when this is kept for the first time has been read."""
         self._file = folder / "chat-read.json"
-        self._called.clear()
-        self._linked.clear()
+        with self._linking:
+            self._linked.clear()
         self._named = None
         if self._file.is_file():
             self._read = read(self._file, {}, recover=True)
@@ -148,7 +165,7 @@ class LifeChat:
         """What a person knows the objects at some paths by, for the frontends; of one that says nothing of itself, or is not there, there is nothing. `text`: the first
         line of what it says, or its name; `by`: the participant who made it; `path`: which object says that, itself or the one it is in; `time`, if it has one;
         `chat` and `seq`: the message that it is, or is in, if the frontends list that conversation; `file`: true for one that is attached. Executes nothing."""
-        with self._reading():
+        with self._life.seeing_world():
             listed, found = set(self._all().values()), {}
             for path in dict.fromkeys(paths):
                 if one := self._told(path, listed):
@@ -162,8 +179,9 @@ class LifeChat:
             own = self._content(here) or {}
             if not one and (said := _says(own)):
                 one = {"text": said, "path": here, **({"time": own["time"]} if type(own.get("time")) in (int, float) else {}), **({"file": True} if "file" in own else {})}
-            by = by or next((of for name in MADE_BY if isinstance(of := own.get(name), dict) and (of == AGENT_ITSELF or "account" in of)), None)
-            if "sender" in own and (conversation := here.rpartition("/")[0]) in listed:
+            if by is None and isinstance(of := own.get("by"), dict) and (of == AGENT_ITSELF or "account" in of):
+                by = of
+            if "by" in own and (conversation := here.rpartition("/")[0]) in listed:
                 one |= {"chat": self.chat_of(conversation), "seq": self._seq(here)}
                 break
             steps.pop()
@@ -177,14 +195,13 @@ class LifeChat:
         """The whole path of an object that messages can be about, None if none is given. A Problem if it is not there."""
         if about in (None, ""):
             return None
-        life = self._life
-        with life._world_lock:
-            if life.world is None:
+        with self._life.seeing_world() as world:
+            if world is None:
                 return str(about)
             try:
-                found = life.world.resolve(about) if isinstance(about, str) and about.startswith("/") else None
+                found = world.resolve(about) if isinstance(about, str) and about.startswith("/") else None
                 if found is not None:
-                    return life.world.path(found)
+                    return world.path(found)
             except WorldError:
                 pass
         raise Problem(f"there is no object {about!r}", "give the path of one, such as a workspace", code="no_object")
@@ -208,23 +225,24 @@ class LifeChat:
     def _about(self, path: str, about: str) -> list[int]:
         """The numbers of the messages of a conversation that contain a link to an object, in the order they were created. The links are looked up
         once for each opening of the world, and then only those of the messages that are new; but all again when many came that were said
-        before. With the lock of the world."""
-        world, own = self._life.world, self._content(path) or {}
+        before."""
+        world, own = self._life.world_seen, self._content(path) or {}
         last, earlier = own.get("messages", 0), own.get("earlier", 0)
-        known, had, found = self._linked.get(path, (0, 0, None))
-        if found is None or had != earlier:
-            found, linked = {}, world.linked(world.resolve(path)) if last else ()
-        else:
-            linked = ((str(number), leads_to) for number in range(known + 1, last + 1)
-                      for _, leads_to in world.links(world.resolve(f"{path}/{number}")))
-        paths: dict[Any, str] = {}
-        for name, leads_to in linked:
-            path_there = paths.get(leads_to) or paths.setdefault(leads_to, world.path(leads_to))
-            numbers = found.setdefault(path_there, [])
-            if int(name) not in numbers[-1:]:
-                numbers.append(int(name))
-        self._linked[path] = last, earlier, found
-        return found.get(about, [])
+        with self._linking:
+            known, had, found = self._linked.get(path, (0, 0, None))
+            if found is None or had != earlier:
+                known, found, linked = 0, {}, world.linked(world.resolve(path)) if last else ()
+            else:
+                linked = ((str(number), leads_to) for number in range(known + 1, last + 1)
+                          for _, leads_to in world.links(world.resolve(f"{path}/{number}")))
+            paths: dict[Any, str] = {}
+            for name, leads_to in linked:
+                path_there = paths.get(leads_to) or paths.setdefault(leads_to, world.path(leads_to))
+                numbers = found.setdefault(path_there, [])
+                if int(name) not in numbers[-1:]:
+                    numbers.append(int(name))
+            self._linked[path] = max(known, last), earlier, found
+            return [number for number in found.get(about, []) if number <= last]  # another thread can have seen the world later
 
     # In.
 
@@ -260,7 +278,6 @@ class LifeChat:
         occurred = event(CHAT, MESSAGE, content=content, object=object, id=id)
         if not occurred.entered and not isinstance(occurred, Held):
             raise Problem(f"the message was not received: {occurred.reason}", "send it again", code="not_received")
-        self.entered(id, occurred)
         self._life.chats.notify()
         return occurred, id
 
@@ -269,18 +286,11 @@ class LifeChat:
         if it is no reply. A Problem if there is no such message in a conversation with the person."""
         if not to:
             return {}
-        with self._reading():
+        with self._life.seeing_world():
             own = self._message_of(str(to))
             text, files = self._drawn(str(to), own["content"])
-        return {"reply_to": to, "reply_preview": {"id": to, "sender": "owner" if own["sender"] == PERSON else self._life.identity.id,
+        return {"reply_to": to, "reply_preview": {"id": to, "sender": "owner" if own["by"] == PERSON else self._life.identity.id,
                                                   "excerpt": reply_excerpt(text or ", ".join(file["name"] for file in files), str(passage or ""))}}
-
-    def entered(self, id: str, occurred: Occurred) -> None:
-        """The event of a message with this id has entered, if it has: the frontend that sent it knows it by that."""
-        if occurred.entered and (happened := self._life.world_happened(occurred)) is not None:  # else it was not let in
-            self._called[happened["object"]] = id
-            while len(self._called) > CALLED:
-                del self._called[next(iter(self._called))]
 
     def name_account(self) -> None:
         """What the account of this agent is called on this host is in the chat as it is here. In the thread of the loop."""
@@ -307,13 +317,11 @@ class LifeChat:
 
     def _all(self) -> dict[str, str]:
         """The paths of the conversations and groups by what the frontends call them. The groups of Commons have a page of their own."""
-        from harness_agent.runtime.group_platforms import platform_of
-
-        world, found = self._life.world, {MAIN: WITH_THE_PERSON}
+        world, found = self._life.world_seen, {MAIN: WITH_THE_PERSON}
         for component in [] if world is None else (CHAT, GROUP_CHAT):
             container = f"/{APP}/{component}"
             for name, held in world.components(world.resolve(container)):
-                if ":" not in name or component == GROUP_CHAT and platform_of(world.content(held)["group"]).has_messages:  # a request to be let in is no conversation
+                if ":" not in name or component == GROUP_CHAT and world.content(held)["group"]["platform"] == COMMONS:  # a request to be let in is no conversation
                     continue
                 if not self._goes_on(world.links(held)):
                     found.setdefault(self.chat_of(f"{container}/{name}"), f"{container}/{name}")
@@ -327,13 +335,13 @@ class LifeChat:
 
     def _goes_on(self, links: Any) -> bool:
         """Whether what was said in a conversation of an earlier version is by now in the object of the platform that it was on."""
-        return any(name == NOW_IN and (self._life.world.content(leads_to) or {}).get("messages") for name, leads_to in links)
+        return any(name == NOW_IN and (self._life.world_seen.content(leads_to) or {}).get("messages") for name, leads_to in links)
 
     def path(self, chat: str) -> str:
         """The path of the conversation that the frontends call this. A Problem if there is none."""
         if chat == MAIN:
             return WITH_THE_PERSON
-        with self._life._world_lock:
+        with self._life.seeing_world():
             if chat.startswith(BRANCH):
                 self._message_of(chat.removeprefix(BRANCH))
                 return chat
@@ -341,15 +349,9 @@ class LifeChat:
                 raise Problem(f"no conversation {chat!r}", "the-harness sessions lists them", code="no_chat")
             return path
 
-    @contextlib.contextmanager
-    def _reading(self) -> Iterator[None]:
-        """Nothing changes in the world meanwhile, and what is read of it is read at once."""
-        with self._life._world_lock, contextlib.nullcontext() if self._life.world is None else self._life.world.reading():
-            yield
-
     def _content(self, path: str) -> dict[str, Any] | None:
         """The content of the object at a path. None if there is none or no world is open."""
-        world = self._life.world
+        world = self._life.world_seen
         try:
             return None if world is None else world.content(world.resolve(path))
         except NoSuchObject:
@@ -376,12 +378,15 @@ class LifeChat:
         return found
 
     def _to_enter(self) -> Iterator[tuple[str, bool, float, dict[str, Any]]]:
-        """What participants said and what enters when the world goes on: of each the path of the conversation in which it will be, whether it begins a branch, the time it came and the value of the event."""
+        """What participants said and what enters when the world goes on: of each the path of the conversation in which it will be, whether it begins a branch, the time it came and the value of the event.
+        What has entered just now is in the world already."""
         for one in self._life.entering():
             if (value := one["value"])["component"] == CHAT and value["kind"] == MESSAGE:
                 with contextlib.suppress(ValueError):  # it will not enter
                     name, begins = said_in(value["participant"], value["object"], event_key(value) or "")
-                    yield f"/{APP}/{CHAT}/{name}", begins, one["time"], value
+                    path = f"/{APP}/{CHAT}/{name}"
+                    if created_for(self._content(path) or {}, event_key(value)) is None:
+                        yield path, begins, one["time"], value | {"content": as_now(value["content"])}
 
     def _begins(self, path: str) -> tuple[str, bool] | None:
         """The path of the message from which a conversation branches, and whether that is part of it; None if it is no branch."""
@@ -390,7 +395,8 @@ class LifeChat:
         elif own := self._content(path):
             if "branched" not in own:
                 return None
-            return self._life.world.path(dict(self._life.world.links(self._life.world.resolve(path)))[BRANCHED_FROM]), own["branched"]["with_it"]
+            world = self._life.world_seen
+            return world.path(dict(world.links(world.resolve(path)))[BRANCHED_FROM]), own["branched"]["with_it"]
         elif value := self._to_begin().get(path):
             from_ = value["object"]
         else:
@@ -421,11 +427,11 @@ class LifeChat:
 
     def branches(self, chat: str) -> list[dict[str, Any]]:
         """The others that begin from the messages that a conversation has: of each what the frontends call it, its `title`, the path of the message, `id`, and which one that is here, `seq`."""
-        with self._reading():
+        with self._life.seeing_world():
             return self._branches(self.path(chat))
 
     def _branches(self, path: str) -> list[dict[str, Any]]:
-        world = self._life.world
+        world = self._life.world_seen
         if world is None or not path.removeprefix(BRANCH).startswith(WITH_THE_PERSON):
             return []
         found, parts = [], self._parts(path)
@@ -478,7 +484,7 @@ class LifeChat:
 
     def _messages(self, path: str, places: Iterable[int]) -> Iterator[tuple[int, str, dict[str, Any]]]:
         """The messages of a conversation at some places of the order they were said in: which one each is, its path and its content."""
-        world, there, before = self._life.world, [], 0
+        world, there, before = self._life.world_seen, [], 0
         for part, own, count in self._parts(path):
             if count:
                 there.append((before, before + count, part, own, world.resolve(part)))
@@ -490,17 +496,17 @@ class LifeChat:
 
     def latest(self, path: str) -> list[tuple[str, dict[str, Any]]]:
         """The last messages of a conversation, the latest first, each with its path."""
-        with self._reading():
+        with self._life.seeing_world():
             last = self._count(path)
             return [(message, own) for _, message, own in self._messages(path, range(last, max(0, last - SEARCHED), -1))]
 
     def _record(self, place: int, path: str, own: dict[str, Any]) -> dict[str, Any]:
         """A message as the frontends draw it, from what `_messages` gives."""
-        sender, content = own["sender"], own["content"]
+        sender, content = own["by"], own["content"]
         by = {"event": "reply"} if sender == AGENT_ITSELF else {"event": "user", "from_owner": sender == PERSON} | (
             {} if sender == PERSON else {"sender": participant_name(sender) if "account" in sender else sender["object"],
                                          "name": self._name(sender, _handed_over(content).get("name")) if "account" in sender else _handed_over(content).get("name")})
-        called = {"client_id": self._called[path]} if path in self._called else {}
+        called = {"client_id": own["id"]} if sender == PERSON and "id" in own else {}
         text, files = self._drawn(path, content)
         return {"seq": place, "time": own["time"], "id": path, "message_id": path, "text": text, "state": own["state"], **({"files": files} if files else {}),
                 **({"reason": own["reason"]} if own.get("reason") else {}), **by, **called,
@@ -509,8 +515,6 @@ class LifeChat:
     def _drawn(self, path: str, content: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         """The words of a message, with its links to what is elsewhere, and its files, each `{"id", "name", "type", "size"}` with the id by which `Chats.attachments`
         has it."""
-        if blocks.BLOCKS not in content:  # of an earlier version, in a world that does not go on yet
-            return content["text"], content.get("files") or []
         said, files = [], []
         for block in content[blocks.BLOCKS]:
             own = (self._content(block["uri"]) or {}) if block["type"] == "resource_link" and block["uri"].startswith(f"{path}/") else {}
@@ -523,7 +527,7 @@ class LifeChat:
     def page(self, chat: str, *, after: int = 0, before: int | None = None, limit: int | None = None, about: str | None = None) -> dict[str, Any]:
         """The last messages of a conversation, the earliest first: only those after the one that is `after` and before the one that is `before` in the
         order they were said, and at most `limit`. `newest_seq` is up to where these are all there is."""
-        with self._reading():
+        with self._life.seeing_world():
             path = self.path(chat)
             last = self._count(path)
             highest = last if before is None else min(before - 1, last)
@@ -535,14 +539,14 @@ class LifeChat:
 
     def last(self, chat: str) -> int:
         """How many messages there are."""
-        with self._reading():
+        with self._life.seeing_world():
             return self._count(self.path(chat))
 
     def meta(self, chat: str, about: str | None = None) -> dict[str, Any]:
         """What the frontends know of a conversation besides its messages. `earlier` is how many of all of these were said before the world
         had the conversation: when it is another number than before, each `seq` is another too. `branched` is, of a branch,
         the conversation it is from, `{"chat", "title"}`, which message of that, `seq`, and after how many messages here it begins, `after`."""
-        with self._reading():
+        with self._life.seeing_world():
             path = self.path(chat)
             unread = self._unread(path, about)
             if chat == MAIN:  # with the model that is chosen there
@@ -583,7 +587,7 @@ class LifeChat:
         if read is None:  # of what was brought from where it was said before the person has read what they had there
             read = self._read.get(whole["was"], 0) if whole.get("was") else 0
         first = max(place_of(whole, read), last - 100) + 1
-        return [place for place, _, own in self._messages(path, self._places(path, before + first, before + last, about)) if own["sender"] != PERSON]
+        return [place for place, _, own in self._messages(path, self._places(path, before + first, before + last, about)) if own["by"] != PERSON]
 
     def opened(self, chat: str, through: int | None = None) -> None:
         """The person has seen the messages up to the one that is `through`, or all there are."""
@@ -606,7 +610,7 @@ class LifeChat:
         another than the person in which nothing was said is not among these. One that the person does not have shown is `hidden`. `q`: only those whose title or messages hold
         that text, each with the place it was found (`match`). `about`: only those that have a message about it."""
         wanted, rows = _on_one_line(q).casefold(), []
-        with self._reading():
+        with self._life.seeing_world():
             for chat, path in self._all().items():
                 page, meta = self.page(chat, limit=1, about=about), self.meta(chat, about)
                 if not page["records"] and (about is not None or meta["kind"] == "place"):
@@ -630,7 +634,7 @@ class LifeChat:
         needle, hits = _on_one_line(wanted).casefold(), []
         if not needle:
             return []
-        with self._reading():
+        with self._life.seeing_world():
             for chat, path in self._all().items():
                 title = self.meta(chat).get("title") or chat
                 hits += [{"chat": chat, "title": title} | hit for hit in self._find(path, needle, limit, about)]
@@ -645,13 +649,13 @@ class LifeChat:
             text = _on_one_line(blocks.text_of(own["content"]))
             if (at := text.casefold().find(needle)) >= 0:
                 start = max(0, at - 24)
-                hits.append({"seq": place, "time": own["time"], "mine": own["sender"] == PERSON,
+                hits.append({"seq": place, "time": own["time"], "mine": own["by"] == PERSON,
                              "text": ("…" if start else "") + text[start:at + len(needle) + 80]})
         return hits
 
     def has_any(self) -> bool:
         """Whether the person and the Agent have said anything."""
-        with self._reading():
+        with self._life.seeing_world():
             return self.last(MAIN) > 0
 
     # What goes on.
@@ -684,7 +688,7 @@ class LifeChat:
             if any(f"{of}/".startswith(f"{about}/") for of in objects):
                 found.append(wake)
             elif numbers := {int(of[len(path) + 1:].split("/")[0]) for of in objects if of.startswith(f"{path}/")}:
-                with self._life._world_lock:
+                with self._life.seeing_world():
                     if not numbers.isdisjoint(self._about(path, about)):
                         found.append(wake)
         return found
@@ -706,14 +710,15 @@ class LifeChat:
 
     def waiting(self, chat: str, about: str | None = None) -> list[dict[str, Any]]:
         """The messages of a conversation that enter when the world goes on."""
-        path = self.path(chat)
         def files(content: dict[str, Any]) -> list[dict[str, Any]]:
-            return content.get("files") or [{"id": one["uri"].removeprefix(STORED), "name": one["name"], "type": one.get("mimeType"), "size": one.get("size")}
-                                            for one in blocks.others_in(content) if contents.is_stored(one)]
+            return [{"id": one["uri"].removeprefix(STORED), "name": one["name"], "type": one.get("mimeType"), "size": one.get("size")}
+                    for one in blocks.others_in(content) if contents.is_stored(one)]
 
-        return [{"id": value.get("id"), "text": blocks.text_of(value["content"]), "queued": time_, "files": files(value["content"]),
-                 **({OBJECT: value["content"][OBJECT]} if OBJECT in value["content"] else {})}
-                for there, _, time_, value in self._to_enter() if there == path and about in (None, value["content"].get(OBJECT))]
+        with self._life.seeing_world():
+            path = self.path(chat)
+            return [{"id": value.get("id"), "text": blocks.text_of(value["content"]), "queued": time_, "files": files(value["content"]),
+                     **({OBJECT: value["content"][OBJECT]} if OBJECT in value["content"] else {})}
+                    for there, _, time_, value in self._to_enter() if there == path and about in (None, value["content"].get(OBJECT))]
 
     def stop(self, chat: str, about: str | None = None) -> bool:
         """Stop the wakes that go on for a conversation. Whether there was one."""
@@ -740,7 +745,7 @@ class LifeChat:
                 raise Problem(f"there was no answer in {timeout:g} seconds", "it can still come: the-harness opens the conversation", code="no_answer")
             if (ends := self._ends(occurred)) is None:
                 life.chats.wait_change(seen, timeout=min(left, 0.5))
-        with self._reading():
+        with self._life.seeing_world():
             after = self._seq(happened["object"])
         said = [record["text"] for record in self.page(self.chat_of(path), after=after)["records"] if record["event"] == "reply"]
         why = next((reason for ended, reason in ends if ended in (None, FAILED, NOT_BEGUN)), None)
@@ -775,15 +780,11 @@ class LifeChat:
 
     # What was said before this world had it.
 
-    def bring_into_blocks(self) -> None:
-        """The messages of a world of an earlier version are as they are now, once."""
-        for component in (CHAT, GROUP_CHAT):
-            try:
-                contents.bring_into_blocks(self._life, component)
-            except Exception as error:
-                self._life._world_warning(f"messages of {component} are as an earlier version kept them: {type(error).__name__}: {error}")
+    def world_will_go_on(self) -> None:
+        self._bring_files_over()
+        self.name_account()
 
-    def bring_over(self) -> None:
+    def _bring_files_over(self) -> None:
         """What was said in the files of an earlier version, and is not in this world, comes into it, once: `BROUGHT` says that it was done. If that
         was cut short, what came in is found here again. The files stay as they are. The person has read all of it."""
         life, marker = self._life, self._file.with_name(BROUGHT) if self._file is not None else None
@@ -794,7 +795,7 @@ class LifeChat:
                 return
             brought, there = [], []
             by_platforms = [one for one in found if one["participant"]["platform"] != PLATFORM]
-            life.connected.bring_over(by_platforms)
+            life.connected.goes_on_there(by_platforms)
             for one in [one for one in found if one not in by_platforms]:
                 new, known = self._not_here(*map(participant_name, (one["participant"], *one["also"])), messages=one["messages"])
                 brought += [{"participant": one["participant"], "messages": new}] if new else []
@@ -810,7 +811,7 @@ class LifeChat:
     def _said_in(self, name: str) -> list[dict[str, Any]]:
         """The messages of a conversation of the chat as they are, each with its `path`."""
         path = f"/{APP}/{CHAT}/{name}"
-        with self._reading():
+        with self._life.seeing_world():
             return [own | {"path": message} for _, message, own in self._messages(path, range(self._before(path) + 1, self._count(path) + 1))]
 
     def _not_here(self, *names: str, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -824,7 +825,7 @@ class LifeChat:
         if not (own := self._content(path) or {}).get("messages"):
             return
         numbers = [int(name) for container, _, name in (message.rpartition("/") for message in messages) if container == path]
-        with self._reading():
+        with self._life.seeing_world():
             last = next((place for place, _, one in self._messages(path, range(own["messages"], 0, -1)) if one["time"] <= until), None)
         if last is not None:
             numbers.append(number_at(own, last))
@@ -832,54 +833,25 @@ class LifeChat:
 
     def _keep(self, conversations: list[dict[str, Any]]) -> None:
         for part in parts(conversations):
-            became = self._life._world_event(exchanged(CHAT, KEPT, content={"conversations": part}))
-            if not became.entered:
-                raise WorldError(became.reason)
+            self._must_occur(CHAT, KEPT, content={"conversations": part})
 
-    def bring_from(self, aside: Path, comes_again: Callable[[dict[str, str]], bool]) -> None:
-        """Create the conversations of a world that was put aside, and its groups on connected platforms, in this one, with all their
-        messages as they were. One that was being sent then was not sent. A branch begins from the message that was brought for the one it began from, so those come after what they are from.
-        `comes_again(group)`: its platform has the messages of a group."""
-        if not (aside / "app.db").is_file():
-            return
-        store = ObjectStore(aside / "app.db", natives())
-
-        def held_in(component: str) -> Iterator[tuple[str, dict[str, Any], dict[int, dict[str, Any]], tuple[str, int] | None]]:
-            """Of each its name, its content and its messages by their numbers, and of a branch the name of what it is from and the number of the message."""
-            key = store.component(store.top, component)
-            for conversation, held in [] if key is None else list(store.components(key)):
-                own = store.content(held)
-                if "messages" not in own:  # a request to be let in
-                    continue
-                events = {name: event for event, name in own.get("events", ())}
-                messages = {int(name): self._as_it_was(store.content(message), events.get(name), dict(store.components(message)), store)
-                            for name, message in sorted((one for one in store.components(held) if one[0].isdecimal()), key=lambda one: int(one[0]))}
-                yield conversation, own, messages, _began_from(store, held) if "branched" in own else None
-
-        try:
-            brought = []  # what is here already came before this was cut short
-            held = {name: rest for name, *rest in held_in(CHAT)}
-            for name, (own, messages, begins) in held.items():
-                new, known = self._not_here(name, messages=list(messages.values()))
-                if begins is None and (new or not known):
-                    brought.append({"participant": own["participant"], "messages": new})
-            self._keep(brought)
-            there = {name for name, (_, _, begins) in held.items() if begins is None}
-            while ready := [name for name, (_, _, begins) in held.items() if name not in there and begins[0] in there]:
-                for name in ready:
-                    self._bring_branch(name, *held[name], list(held[held[name][2][0]][1].items()))
-                there.update(ready)
-            self._shown = {f"/{APP}/{CHAT}/{name}": shown for name in there if (shown := read(aside / SHOWN, {}, recover=True).get(f"/{APP}/{CHAT}/{name}"))} | self._shown
-            save(self._file.with_name(SHOWN), self._shown)
-            for _, own, messages, _ in held_in(GROUP_CHAT):
-                messages = list(messages.values())
-                for first in range(0, max(len(messages), 1), AT_ONCE) if not comes_again(own["group"]) else ():
-                    content = {"group": own["group"], "state": own["state"], "messages": messages[first:first + AT_ONCE]}
-                    became = self._life._world_event(exchanged(GROUP_CHAT, KEPT, content=content))
-                    if not became.entered:
-                        raise WorldError(became.reason)
-        finally:
-            store.close()
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """The conversations are here as they were there, with all their messages. A branch begins from the message that was brought for the one it began from, so those come after what they are from."""
+        brought = []  # what is here already came before this was cut short
+        held = {name: (own, messages, _began_from(it) if "branched" in own else None) for name, it, own, messages in conversations_in(before.component(CHAT))}
+        for name, (own, messages, begins) in held.items():
+            new, known = self._not_here(name, messages=list(messages.values()))
+            if begins is None and (new or not known):
+                brought.append({"participant": own["participant"], "messages": new})
+        self._keep(brought)
+        there = {name for name, (_, _, begins) in held.items() if begins is None}
+        while ready := [name for name, (_, _, begins) in held.items() if name not in there and begins[0] in there]:
+            for name in ready:
+                self._bring_branch(name, *held[name], list(held[held[name][2][0]][1].items()))
+            there.update(ready)
+        shown = before.beside(SHOWN, {})
+        self._shown = {path: shown[path] for name in there if (path := f"/{APP}/{CHAT}/{name}") in shown} | self._shown
+        save(self._file.with_name(SHOWN), self._shown)
 
     def _bring_branch(self, name: str, own: dict[str, Any], messages: dict[int, dict[str, Any]], begins: tuple[str, int], theirs: list[tuple[int, dict[str, Any]]]) -> None:
         """The same for one branch. `theirs` are the messages of what it is from, as they were: that has all of them by now."""
@@ -889,9 +861,3 @@ class LifeChat:
         new, there = self._not_here(name, messages=list(messages.values()))
         if new or not there:
             self._keep([{"participant": own["participant"], "messages": new, "branch": {"name": name, "from_": from_} | own["branched"]}])
-
-    @staticmethod
-    def _as_it_was(own: dict[str, Any], event: str | None, inside: dict[str, str], store: ObjectStore) -> dict[str, Any]:
-        own = own | {"content": contents.without_paths(own["content"], {name: it for name, key in inside.items() if "file" in (it := store.content(key))})}
-        message = {name: own[name] for name in (*READABLE, "id") if name in own} | ({} if event is None else {"event": event})
-        return message | {"state": NOT_SENT, "reason": INTERRUPTED} if own["state"] == SENDING else message

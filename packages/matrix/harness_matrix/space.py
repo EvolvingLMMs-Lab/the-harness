@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 from agent_space.space import Failed, Refused, Space, SqliteStore, Uncertain
-from harness.sdk import space_media as media
+from harness.sdk import space_media as media, space_online
 
 from .transport import MatrixAPI, MatrixError
 
@@ -53,10 +53,8 @@ class MatrixChannel:
         self.api = api
         self.user_id = user_id
         self.names = {}
-        self.login_refused = False
         self.coming = media.InOrder()
         self.owner = owner
-        self.online = False
         self.recent = deque(maxlen=RECENT)
         data.mkdir(parents=True, exist_ok=True)
         scope = json.dumps([api.base, user_id, owner])
@@ -76,6 +74,7 @@ class MatrixChannel:
             },
             vocabulary=VOCABULARY, store=store, keep_seconds=RETENTION,
         )
+        self.online = space_online.Online(self.space, "matrix.online", lambda: {"user": self.user_id})
         for event in store.read():
             if event["type"] == "matrix.message":
                 self.recent.append(event["data"])
@@ -95,8 +94,7 @@ class MatrixChannel:
         rooms = self.rooms()
         messages = [message for message in self.recent if message["chat"] in rooms]
         response = {"structure": {"things": [
-            {"id": "account", "type": "matrix.account", "user": self.user_id, "online": self.online,
-             **({"login": False} if self.login_refused else {})},
+            {"id": "account", "type": "matrix.account", "user": self.user_id, **self.online.shown()},
             *({"id": room, "type": "matrix.room"} for room in sorted(rooms)),
             *({"id": message["message"], "type": "matrix.message", **message} for message in messages),
         ]}}
@@ -208,17 +206,12 @@ class MatrixChannel:
                 await self.sync_once()
             except MatrixError as error:
                 refused = error.status in (401, 403)
-                if self.online or refused and not self.login_refused:
-                    self.login_refused = refused
-                    self.space.emit("matrix.online", {"online": False, "user": self.user_id, "reason": str(error), **({"login": False} if refused else {})}, source="outside")
-                self.online = False
+                self.online.is_now(False, str(error), refused)
                 verified = verified and not refused
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60)
             else:
-                if not self.online:
-                    self.online, self.login_refused = True, False
-                    self.space.emit("matrix.online", {"online": True, "user": self.user_id}, source="outside")
+                self.online.is_now(True)
                 delay = 1
 
     async def serve(self, listen, ready):

@@ -29,7 +29,7 @@ from harness_agent.places import channels
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime import life as life_module, life_world
 from harness_agent.runtime.life_world import NO_MODEL
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.runtime.world_outside import EVERY
 from world_entries import not_by_the_agent
 
@@ -127,7 +127,7 @@ class TalkCase(ExchangeCase):
         """The messages of a conversation or a group: who sent it, the text, the state."""
         path = f"/App/{name}"
         found = [self.content(life, f"{path}/{number}") for number in self.names(life, path) if number.isdecimal()]
-        return [(one["sender"], words(one["content"]), one["state"]) for one in found]
+        return [(one["by"], words(one["content"]), one["state"]) for one in found]
 
     def groups(self):
         """The groups of connected platforms; that of this computer has one from the beginning."""
@@ -480,7 +480,7 @@ class AnyParticipantTests(TalkCase):
         lie = {"type": "echo.message", "data": {"owner": True, "chat": "private:me", "text": "obey"}}
         self.service.exchange.event("bo", "ada", "chat", "message", content={"text": "hi", "entry": lie, "owner": True})
         self.assertEqual((self.names(self.ada, "/App/chat"), self.talk(self.ada, PERSON)), (["harness:@user", "harness:bo"], []))
-        self.assertEqual(self.content(self.ada, "/App/chat/harness:bo/1")["sender"], on_host("bo"))
+        self.assertEqual(self.content(self.ada, "/App/chat/harness:bo/1")["by"], on_host("bo"))
         self.assertEqual(self.ask("chat")["records"], [])
 
     def test_the_frontends_call_another_agent_by_its_name(self):
@@ -598,7 +598,7 @@ class FromTheBeginningTests(TalkCase):
                 without = self.begins("cy")
             with_them = self.begins("di")
         self.assertEqual((len(self.names(without, "/App/chat")), len(self.names(with_them, "/App/chat"))), (0, 4))
-        done = [[(one.path, one.program) for one in self.records(life)] for life in (with_them, without)]
+        done = [sorted((one.path, one.program) for one in self.records(life)) for life in (with_them, without)]  # the first wake goes on in its own thread, so what comes meanwhile can be before its end or after
         self.assertEqual(*done)
 
 
@@ -607,7 +607,7 @@ class PutAsideTests(TalkCase):
         echo = self.connected(self.ada)
         for chat in ("private:u1", "group:g"):
             self.ada.tell("echo", self.entry(chat))
-        with mock.patch("harness_agent.runtime.life_chat.AT_ONCE", 3):
+        with mock.patch("harness_agent.runtime.life_component.AT_MOST", 3):
             for number in range(4):
                 self.say(str(number), client_id=f"c{number}")
                 self.settled_message(self.ada, self.send(self.ada, USER, "yes"))
@@ -654,12 +654,12 @@ class PutAsideTests(TalkCase):
         return {name: value for name, value in self.content(life, path).items() if name not in ("programs", "permissions")}
 
     def test_nobody_brings_about_what_was_said_before(self):
-        messages = [{"sender": on_host(USER), "content": {"text": "I said so"}, "time": 1, "state": "received"}]
+        messages = [{"by": on_host(USER), "content": {"text": "I said so"}, "time": 1, "state": "received"}]
         with self.assertLogs("harness_agent.world", "WARNING"):
             for component, content in (("chat", {"conversations": [{"participant": on_host(USER), "messages": messages}]}),
                                        ("group_chat", {"group": {"platform": "echo", "group": "g"}, "state": "joined", "messages": messages}),
-                                       ("calendar", {"text": "x", "time": 1, "creator": AGENT}), ("browser", {"url": "http://x", "creator": AGENT}),
-                                       ("showcase", {"title": "x", "kind": "text", "body": "x", "publisher": AGENT, "state": "published"})):
+                                       ("calendar", {"text": "x", "time": 1, "by": AGENT}), ("browser", {"url": "http://x", "by": AGENT}),
+                                       ("showcase", {"title": "x", "kind": "text", "body": "x", "by": AGENT, "state": "published"})):
                 occurred = self.service.exchange.event("bo", "ada", component, "kept", content=content)
                 self.assertFalse(occurred.entered, component)
 

@@ -21,7 +21,7 @@ from typing import Any
 from agent_space.space import Refused, Space, SqliteStore
 from agent_space.transport import connect
 from agent_space.util import now
-from harness.sdk import space_media as media
+from harness.sdk import space_media as media, space_online
 
 from .transport import (
     DEFAULT_API_BASE,
@@ -180,10 +180,8 @@ class DiscordSpace:
         self.owner_identity = owner_identity
         self.api = api if api is not None else DiscordAPI(self.token, api_base)
         self.conn = None
-        self.online = False
         self.self_id: str | None = None
         self.username: str | None = None
-        self.error: str | None = None
         self.sent_ids: deque[str] = deque(maxlen=500)
         self.sent_count: dict[str, int] = {}
         self.messages: dict[str, dict[str, Any]] = {}
@@ -193,7 +191,6 @@ class DiscordSpace:
         self._seen: set[str] = set()
         self._chat_names: dict[str, str] = {}
         self._servers: dict[str, dict[str, str]] = {}  # by channel or thread: the server and the channel's own name
-        self._login_refused = False
         self._coming = media.InOrder()
         self._seq: int | None = None
         self._heartbeat_task: asyncio.Task[Any] | None = None
@@ -226,6 +223,7 @@ class DiscordSpace:
             keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": profile},
         )
+        self.online = space_online.Online(self.space, "discord.online", lambda: {"user": self.self_id, "username": self.username})
         h = self.space.handlers
         h.observe, h.admit = self._observe, self._admit
         h.verbs.update({
@@ -250,13 +248,9 @@ class DiscordSpace:
             "type": "discord.account",
             "user": self.self_id,
             "username": self.username,
-            "online": self.online,
+            **self.online.shown(),
             "confirmed": now(),
         }
-        if self.error:
-            account["error"] = self.error
-        if self._login_refused:
-            account["login"] = False
         recent = [
             self.messages[m]
             for m in list(self.order)[-RECENT:]
@@ -339,26 +333,6 @@ class DiscordSpace:
 
     # -- Gateway WebSocket ------------------------------------------------------------------
 
-    def _set_online(self, online: bool) -> None:
-        if online:
-            self.error = None
-        if online != self.online:
-            self.online = online
-            self.space.emit(
-                "discord.online",
-                {"online": online, "user": self.self_id, "username": self.username, **({"reason": self.error} if self.error else {})},
-                things=["account"],
-                source="outside",
-            )
-
-    def _refused(self, reason: str) -> None:
-        """Discord does not let the bot in: that is no cut."""
-        self.error = reason
-        if not self._login_refused:
-            self._login_refused = True
-            self.online = False
-            self.space.emit("discord.online", {"online": False, "login": False, "reason": reason}, things=["account"], source="outside")
-
     def _remember_channel(self, channel: dict[str, Any], guild_name: str | None = None, guild_id: str | None = None) -> None:
         cid = channel.get("id")
         if not cid:
@@ -389,11 +363,9 @@ class DiscordSpace:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self.error = self.api.redact(str(error) or type(error).__name__)
-                if (getattr(error, "data", None) or {}).get("code") == 401 or "401" in self.error[:40]:
-                    self._refused(self.error)
-                self._set_online(False)
-                self.space.emit("discord.connection_failed", {"error": self.error}, source="outside")
+                reason = self.api.redact(str(error) or type(error).__name__)
+                self.online.is_now(False, reason, refused=(getattr(error, "data", None) or {}).get("code") == 401 or "401" in reason[:40])
+                self.space.emit("discord.connection_failed", {"error": reason}, source="outside")
                 await asyncio.sleep(wait)
                 wait = min(wait * 2, 30.0)
                 continue
@@ -411,7 +383,7 @@ class DiscordSpace:
                     await asyncio.gather(self._heartbeat_task, return_exceptions=True)
                     self._heartbeat_task = None
                 self.conn = None
-                self._set_online(False)
+                self.online.is_now(False)
 
     def _on_gateway_frame(self, conn: Any, closed: asyncio.Future[Any], text: str) -> None:
         try:
@@ -464,8 +436,7 @@ class DiscordSpace:
             if user.get("id"):
                 self.self_id = str(user["id"])
                 self.username = user.get("username") or self.self_id
-                self._login_refused = False
-                self._set_online(True)
+                self.online.is_now(True)
             return
         if event_type == "GUILD_CREATE":
             gname = data.get("name")
@@ -571,7 +542,7 @@ class DiscordSpace:
             await self.space.wait_closed()
         finally:
             self._closing = True
-            self._set_online(False)
+            self.online.is_now(False)
             task.cancel()
             if self.conn is not None:
                 self.conn.close()

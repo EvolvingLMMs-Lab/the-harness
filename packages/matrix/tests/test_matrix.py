@@ -102,7 +102,7 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
         stream = self.channel()
         self.addAsyncCleanup(stream.space.close)
         stream.joined.add(ROOM)
-        stream.online = True
+        stream.online.is_now(True)
         stream.receive(ROOM, message("$quoted"), set())
         listener = await stream.space.listen("ws://127.0.0.1:0")
         async with await Participant.connect(listener.address, key=generate_key()) as outsider:
@@ -128,7 +128,7 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
         stream = self.channel()
         self.addAsyncCleanup(stream.space.close)
         stream.joined.add(ROOM)
-        stream.online = True
+        stream.online.is_now(True)
         self.api.upload, self.api.send, self.api.download = AsyncMock(return_value="mxc://example.org/a"), AsyncMock(side_effect=["$1", "$2"]), AsyncMock(return_value=b"%PDF-1")
         ctx = SimpleNamespace(object=ROOM, id=1, presence=SimpleNamespace(participant="p"), emit=lambda *_a, **_k: None, args={"text": "look", "blocks": [
             {"type": "text", "text": "look"}, {"type": "image", "mimeType": "image/png", "data": base64.b64encode(b"x").decode(), "_meta": {"harness": {"name": "a.png"}}}]})

@@ -22,6 +22,7 @@ from harness_agent.app.chat import CHAT, MESSAGE, NAMED
 from harness_agent.app.consent import ALLOW
 from harness_agent.app.terminal import ENDED, FAILED
 from harness_agent.app.tasks import TASKS, defaults, programs
+from harness_agent.runtime import life_tasks
 from harness_agent.world import CLOCK_EVENT, WorldError
 from test_agent_app import OWNER, AppCase
 from test_agent_app_chat import comes_twice, gave
@@ -37,11 +38,11 @@ TEXTS = {name: [text, *(text for text, _ in days)] for name, (_, text, _, days) 
 
 
 def component(name):
-    """A component with nothing but the programs the tasks look for."""
+    """A component with nothing but the programs the tasks look for. Each creates an object, as those of the App do for what is asked of them."""
     _, _, first, days = defaults.COMPONENTS[name]
     names = sorted({*first, *(program for _, own in days for program in own or ()), "other"})
     return Component(name, lambda app: having(**{program: (native(f"{name}.any"), ANYONE) for program in names}), "other",
-                     {f"{name}.any": lambda me, arguments: None})
+                     {f"{name}.any": lambda me, arguments: me.create(str(len(me.components()) + 1), {})})
 
 
 OTHERS = tuple(component(name) for name in defaults.COMPONENTS if name not in ("chat", "tasks"))
@@ -90,17 +91,25 @@ class TasksCase(AppCase):
     def state(self, path):
         return self.all_of(path)["state"]
 
+    def introduced(self):
+        """The paths of the tasks of the introduction that are there, in the order of their components."""
+        return [path for path in map("/App/tasks/{}".format, self.names("/App/tasks")) if self.content(path)["group"]]
+
     def introduction(self):
-        return [self.state(number) for number in range(1, 9)]
+        return [self.state(path) for path in self.introduced()]
 
     def listed(self, who="/Agent", **asked):
         found = self.ask("read", who, **asked)
         return [task["text"] for task in found["tasks"]], found["after"]
 
+    def days(self):
+        """The paths of the tasks of the day so far."""
+        there = {path: self.content(path) for path in map("/App/tasks/{}".format, self.names("/App/tasks"))}
+        return [path for path, task in there.items() if task["by"] == {"object": "/App"} and not task["group"]]
+
     def of_the_day(self):
-        """The components the tasks of the day were about so far."""
-        return [self.content(f"/App/tasks/{number}")["target"].rpartition("/")[2] for number in self.names("/App/tasks")[8:]
-                if self.content(f"/App/tasks/{number}")["creator"] == {"object": "/App"}]
+        """The components that these were about."""
+        return [self.content(path)["target"].rpartition("/")[2] for path in self.days()]
 
     def fails(self, reason, *asked, **given):
         still = self.disk()
@@ -117,18 +126,18 @@ class IntroductionTests(TasksCase):
                 self.clock(1, 10)
             self.assertEqual([name for name in self.w.programs(self.w.resolve("/App/tasks")) if name in ("create", "claim", "read")],
                              ["create", "claim", "read"])
-            self.assertEqual(self.introduction(), ["claimed"] * 3 + ["not appeared"] * 5)
+            self.assertEqual((self.names("/App/tasks"), self.introduction()), (["1", "2", "3"], ["claimed"] * 3))
             self.assertEqual(self.listed(), ([TEXTS[name][0] for name in ("chat", "browser", "tasks")], None))
         self.assertEqual(self.listed("/other"), ([], None))
         found = self.all_of("/App/tasks/2")
-        self.assertEqual((found["creator"], found["assigned_to"], found["claim"]["participant"]), ({"object": "/App"}, ME, ME))
-        self.assertEqual(self.all_of(4)["appears"], datetime(2026, 3, 3, 4).timestamp())
-        self.assertEqual(self.all_of(7)["appears"], datetime(2026, 3, 5, 4).timestamp())
+        self.assertEqual((found["by"], found["assigned_to"], found["claim"]["participant"]), ({"object": "/App"}, ME, ME))
 
     def test_each_task_has_a_link_to_its_component(self):
-        self.w.begin()
-        for number, name in enumerate(defaults.COMPONENTS, 1):
-            self.assertEqual(self.w._followed(self.w.resolve(f"/App/tasks/{number}/target")), self.w.resolve(f"/App/{name}"))
+        self.begin()
+        self.clock(4, 4)
+        self.assertEqual([self.content(path)["text"] for path in self.introduced()], [texts[0] for texts in TEXTS.values()])
+        for path, name in zip(self.introduced(), defaults.COMPONENTS, strict=True):
+            self.assertEqual(self.w._followed(self.w.resolve(f"{path}/target")), self.w.resolve(f"/App/{name}"))
 
     def test_a_call_completes_a_task_and_nothing_else_does(self):
         self.begin()
@@ -148,46 +157,81 @@ class IntroductionTests(TasksCase):
         self.use("terminal")
         self.use("chat")
         self.use("browser")
-        self.assertEqual(self.state(4), "not appeared")
+        self.assertEqual(self.names("/App/tasks"), ["1", "2", "3"])
         self.use("tasks")
-        self.assertEqual(self.introduction(), ["completed"] * 4 + ["claimed"] * 2 + ["not appeared"] * 2)
+        self.assertEqual(self.introduction(), ["completed"] * 4 + ["claimed"] * 2)  # what was done before it appeared counts
         self.assertEqual(self.listed()[0], [TEXTS["calendar"][0], TEXTS["showcase"][0], "mine"])
         self.use("calendar")
         self.use("showcase")
         self.assertEqual(self.introduction(), ["completed"] * 6 + ["claimed"] * 2)
 
+    def created_by(self, since):
+        """Which program created each task after an execution, and what called it."""
+        return {change.path: (one.program, one.caller) for one in self.w.executions(since) if one.path == "/App/tasks"
+                for change in one.changed if change.how == "created" and change.path.startswith("/App/tasks/")}
+
+    def test_a_task_is_created_when_it_appears(self):
+        """By the App itself, for an event, and not by the call that led to it: so its signal is that of something new."""
+        self.begin()
+        self.use("chat")
+        self.use("browser")
+        self.assertEqual(self.names("/App/tasks"), ["1", "2", "3"])
+        before = self.last()
+        mine = self.use("tasks")
+        [_, *made] = found = self.created_by(before)
+        self.assertEqual((found[mine][0], [found[path] for path in made]), ("create", [("appear", None)] * 3))
+        self.assertEqual(made, self.introduced()[3:])
+
+    def test_a_group_appears_when_a_claim_completes_the_one_before(self):
+        """That creates nothing, and nothing comes from outside: the tasks wait for the moment after it."""
+        self.begin()
+        path = self.ask("create", "/other", text="chess")
+        self.use("chat")
+        self.use("browser")
+        self.ask("claim", task=path)
+        self.assertEqual((len(self.introduced()), self.w.earliest_awaited_time()), (3, self.now))
+        self.later(0)
+        self.assertEqual(self.introduction(), ["completed"] * 3 + ["claimed"] * 3)
+
+    def test_all_that_was_done_before_counts(self):
+        self.begin()
+        for name in ("moments", "group_chat", "terminal", "calendar", "showcase", "chat", "browser"):
+            self.use(name)
+        self.assertEqual(len(self.introduced()), 3)
+        self.use("tasks")
+        self.assertEqual((self.introduction(), "Space" in self.names()), (["completed"] * 8, True))
+
     def test_a_group_appears_on_its_day_at_the_latest(self):
         self.begin()
         for day, hour, there in ((2, 3.9, 3), (2, 4, 6), (4, 3.9, 6), (4, 4, 8)):
+            before = self.last()
             self.clock(day, hour)
-            self.assertEqual(self.introduction(), ["claimed"] * there + ["not appeared"] * (8 - there))
+            self.assertEqual(self.introduction(), ["claimed"] * there)
+            self.assertEqual(set(self.created_by(before).values()), {("day", None)} if hour == 4 else set())
+        self.assertEqual([self.all_of(self.introduced()[at])["appears"] for at in (0, 3, 6)], [None, datetime(2026, 3, 3, 4).timestamp(), datetime(2026, 3, 5, 4).timestamp()])
         self.clock(400)
         self.assertEqual(self.introduction(), ["claimed"] * 8)
 
     def test_an_introduction_task_is_not_claimed_or_delivered(self):
         self.begin()
         self.fails("claimed", "claim", task="/App/tasks/1")
-        self.fails("not appeared", "claim", task="/App/tasks/8")
+        self.fails("no task", "claim", task="/App/tasks/4")
         self.fails("not completed by acceptance", "create", delivers="/App/tasks/1")
 
     def test_something_is_there_once_all_is_completed(self):
-        for read in (True, False):
-            with self.subTest(read=read):
-                self.begin()
-                for group in (1, 2, 3):
-                    self.assertEqual(self.names(), ["App", "Agent", "other"])
-                    self.use_group(group)
-                if read:
-                    self.listed()
-                    self.assertEqual(self.names(), ["App", "Agent", "other", "Space"])
-                self.clock(2, 4)
-                self.listed()
-                self.clock(3, 4)
-                self.assertEqual((self.names(), self.content("/Space")),
-                                 (["App", "Agent", "other", "Space"], defaults.GIFT[1] | {"permissions": {"*": {"*": True}}}))
-                self.assertEqual(self.introduction(), ["completed"] * 8)
-            self.doCleanups()
-            self.setUp()
+        self.begin()
+        for group in (1, 2, 3):
+            self.assertEqual(self.names(), ["App", "Agent", "other"])
+            self.use_group(group)
+        self.assertEqual(self.names(), ["App", "Agent", "other", "Space"])  # nobody has read the tasks
+        self.assertEqual({wait["program"] for wait in self.content("/App/tasks")["waits"]}, {"day"})  # nothing is left to look for
+        self.assertEqual(self.listed()[0], ["mine"])
+        self.clock(2, 4)
+        self.listed()
+        self.clock(3, 4)
+        self.assertEqual((self.names(), self.content("/Space")),
+                         (["App", "Agent", "other", "Space"], defaults.GIFT[1] | {"permissions": {"*": {"*": True}}}))
+        self.assertEqual(self.introduction(), ["completed"] * 8)
 
     def test_objects_are_created_read_and_removed_there(self):
         self.begin()
@@ -230,7 +274,7 @@ class IntroductionTests(TasksCase):
         create_initial_objects(self.w, self.COMPONENTS)
         mover = self.add("mover", programs_of)
         self.w.begin()
-        self.assertEqual(len(self.names("/App/tasks")), 8)
+        self.assertEqual(self.names("/App/tasks"), ["1", "2", "3"])
         self.assertEqual(execute(self.w, mover, "go", {"number": "1"}), "/App/chat")
         with self.assertRaisesRegex(WorldError, "contains no 'target'"):
             execute(self.w, self.add_later("second", programs_of), "go", {"number": "2"})
@@ -270,7 +314,7 @@ class WhatCameAboutTests(TasksCase):
         self.clock(4, 4)  # all have appeared
         for name in ("chat", "browser", "moments", "terminal", "showcase"):
             with self.subTest(name):
-                task = list(defaults.COMPONENTS).index(name) + 1
+                task = self.introduced()[list(defaults.COMPONENTS).index(name)]
                 failed, made = self.sends(name), self.sends(name)
                 self.assertEqual(self.state(task), "claimed")  # nothing is known yet
                 self.became(name, failed, False)
@@ -302,7 +346,7 @@ class WhatCameAboutTests(TasksCase):
         self.begin()
         self.clock(4, 4)
         self.ask("request", path="/App/terminal", command="date")
-        self.assertEqual(self.state(4), "completed")
+        self.assertEqual(self.state(self.introduced()[3]), "completed")
 
 
 class TaskOfTheDayTests(TasksCase):
@@ -321,7 +365,7 @@ class TaskOfTheDayTests(TasksCase):
         self.assertEqual(self.of_the_day(), [])
         first = self.morning(2)
         self.assertEqual(first, ["chat"])  # each was used on one day; it is the one not used for longest
-        number = self.names("/App/tasks")[-1]
+        number = self.days()[-1]
         self.assertEqual(self.listed()[0][0], TEXTS["chat"][1])
         self.assertEqual(self.state(number), "claimed")
         self.clock(3, 3.9)
@@ -341,8 +385,8 @@ class TaskOfTheDayTests(TasksCase):
             if name != "tasks":
                 self.use(name)
         self.assertEqual(self.morning(2), ["tasks"])
-        number = self.names("/App/tasks")[-1]
-        self.assertEqual(self.content(f"/App/tasks/{number}")["text"], TEXTS["tasks"][1])
+        number = self.days()[-1]
+        self.assertEqual(self.content(number)["text"], TEXTS["tasks"][1])
         self.assertEqual(self.all_of(number, "/other")["state"], "claimed")
         self.listed()
         self.assertEqual(self.all_of(number, "/other")["state"], "completed")
@@ -367,7 +411,7 @@ class TaskOfTheDayTests(TasksCase):
         found = self.of_the_day()
         self.assertEqual(sorted(found), sorted([*defaults.COMPONENTS] * 2))
         self.assertTrue(all(one != other for one, other in zip(found, found[1:])))
-        self.assertEqual({self.content(f"/App/tasks/{number}")["text"] for number in self.names("/App/tasks")[8:]},
+        self.assertEqual({self.content(path)["text"] for path in self.days()},
                          {text for texts in TEXTS.values() for text in texts[1:]})
         self.clock(500)
         self.assertEqual(len(self.of_the_day()), 16)
@@ -403,7 +447,7 @@ class TaskOfTheDayTests(TasksCase):
         with mock.patch.object(defaults, "MORNING", 6), mock.patch.object(defaults, "TASKS_OF_THE_DAY", 3):
             self.begin()
             self.clock(2, 5)
-            self.assertEqual(self.state(4), "not appeared")
+            self.assertEqual(len(self.introduced()), 3)
             for day in range(2, 20):
                 self.clock(day, 6)
             self.assertEqual(len(self.of_the_day()), 3)
@@ -429,10 +473,10 @@ class CommissionTests(TasksCase):
 
     def test_a_task_of_the_agent_itself(self):
         path = self.ask("create", text="chess")
-        self.assertEqual(path, "/App/tasks/9")
+        self.assertEqual(path, "/App/tasks/4")
         found = self.all_of(path)
-        self.assertEqual({name: found[name] for name in ("state", "text", "creator", "assigned_to", "appears", "open_until")},
-                         {"state": "open", "text": "chess", "creator": ME, "assigned_to": None, "appears": self.now, "open_until": self.now + 7 * DAY})
+        self.assertEqual({name: found[name] for name in ("state", "text", "by", "assigned_to", "appears", "open_until")},
+                         {"state": "open", "text": "chess", "by": ME, "assigned_to": None, "appears": self.now, "open_until": self.now + 7 * DAY})
         self.ask("claim", task=path)
         self.assertEqual((self.state(path), self.all_of(path)["claim"]), ("claimed", {"participant": ME, "time": self.now, "until": self.now + 3 * DAY}))
         accepted = self.ask("create", delivers=path, target="/other")
@@ -441,7 +485,7 @@ class CommissionTests(TasksCase):
 
     def test_a_task_of_somebody_outside(self):
         path = self.comes(ADA, text="draw a cat")
-        self.assertEqual(self.ask("read")["tasks"][-1], {"task": path, "text": "draw a cat", "creator": ADA, "state": "open"})
+        self.assertEqual(self.ask("read")["tasks"][-1], {"task": path, "text": "draw a cat", "by": ADA, "state": "open"})
         self.ask("claim", task=path)
         self.fails("'claimed'", "claim", "/other", task=path)
         self.refused({"component": "tasks", "kind": "claim", "participant": BOB, "content": None, "object": path})
@@ -450,21 +494,78 @@ class CommissionTests(TasksCase):
         self.assertEqual((self.all_of(mine)["claim"]["participant"], self.state(mine)), (BOB, "claimed"))
 
     def test_a_task_that_comes_in_twice_is_created_once(self):
-        self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/9")
-        self.assertEqual(len(self.names("/App/tasks")), 9)
+        self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/4")
+        self.assertEqual(len(self.names("/App/tasks")), 4)
         self.comes(ADA, text="a")
         self.comes(ADA, text="a")
         self.assertEqual(self.listed("/other")[0], ["a"] * 3)
-        self.ask("claim", "/other", task="/App/tasks/9")
-        delivered = self.ask("create", "/other", delivers="/App/tasks/9")
-        self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/9")
+        self.ask("claim", "/other", task="/App/tasks/4")
+        delivered = self.ask("create", "/other", delivers="/App/tasks/4")
+        self.assertEqual(comes_twice(self, "tasks", "create", participant=ADA, content={"text": "a"}), "/App/tasks/4")
         self.comes(ADA, "claim", delivered)
-        self.assertEqual(self.state("/App/tasks/9"), "completed")
+        self.assertEqual(self.state("/App/tasks/4"), "completed")
 
     def test_the_tasks_say_what_happened(self):
-        self.assertEqual(gave(self, "tasks", lambda: self.comes(ADA, text="a")), [{"kind": "create", "object": "/App/tasks/9"}])
-        self.assertEqual(gave(self, "tasks", lambda: self.comes(BOB, "claim", "/App/tasks/9")), [{"kind": "claim", "object": "/App/tasks/9"}])
-        self.assertEqual(gave(self, "tasks", lambda: self.comes(BOB, delivers="/App/tasks/9")), [{"kind": "create", "object": "/App/tasks/10"}])
+        self.assertEqual(gave(self, "tasks", lambda: self.comes(ADA, text="a")), [{"kind": "create", "object": "/App/tasks/4"}])
+        self.assertEqual(gave(self, "tasks", lambda: self.comes(BOB, "claim", "/App/tasks/4")), [{"kind": "claim", "object": "/App/tasks/4"}])
+        self.assertEqual(gave(self, "tasks", lambda: self.comes(BOB, delivers="/App/tasks/4")), [{"kind": "create", "object": "/App/tasks/5"}])
+
+    def test_a_task_that_is_to_appear_later_is_created_then(self):
+        def comes():
+            [said] = gave(self, "tasks", lambda: self.external("tasks", "create", participant=ADA, object=None, content=asked()))
+            self.assertEqual((said["kind"], said["object"]), ("create", "/App/tasks"))  # it is no object yet, and this is where it can be read
+            self.assertEqual(self.ask("read", **said["read"])["text"], "a")
+            return said["read"]["task"]
+
+        def asked():
+            return {"text": "a", "appears": self.now + HOUR, "target": "/App/chat", "assigned_to": OTHER}
+
+        for name, creates in (("the agent", lambda: self.ask("create", **asked())), ("somebody outside", comes)):
+            with self.subTest(name):
+                before = self.last()
+                path = creates()
+                number = path.rpartition("/")[2]
+                self.assertNotIn(number, self.names("/App/tasks"))
+                found = self.all_of(path)
+                self.assertEqual({name: found[name] for name in ("task", "text", "state", "appears", "target", "done")},
+                                 {"task": path, "text": "a", "state": "not appeared", "appears": self.now + HOUR, "target": "/App/chat", "done": None})
+                self.fails("not appeared", "claim", "/other", task=path)
+                self.fails("not claimed by", "create", "/other", delivers=path)
+                self.later(HOUR - 1)
+                self.assertNotIn(number, self.names("/App/tasks"))
+                self.assertNotIn(path, [task["task"] for task in self.ask("read", "/other")["tasks"]])
+                self.later(1)
+                self.assertEqual((self.created_by(before), self.state(path)), ({path: ("due", None)}, "open"))
+                self.assertEqual(self.w._followed(self.w.resolve(f"{path}/target")), self.w.resolve("/App/chat"))
+                self.assertIn(path, [task["task"] for task in self.ask("read", "/other")["tasks"]])
+                self.ask("claim", "/other", task=path)
+                self.ask("create", "/other", delivers=path)
+
+    def test_a_path_from_where_the_reader_is_names_what_is_to_appear(self):
+        path = self.ask("create", text="a", appears=self.now + HOUR)
+        with self.w._changing():
+            self.w._change(self.w.resolve("/other"), {"programs": {"call": CALL, "go": source("for step in ('App', 'tasks'):\n    me.move(step)")}})
+        execute(self.w, self.w.resolve("/other"), "go", {})
+        self.assertEqual(self.ask("read", "/other", task=path.rpartition("/")[2])["state"], "not appeared")
+        self.fails("no task", "read", "/other", task="99")
+
+    def test_what_a_later_task_is_about_can_be_gone_by_then(self):
+        with self.w._changing():
+            self.w._create(None, "thing", {})
+        path = self.ask("create", text="a", appears=self.now + HOUR, target="/thing")
+        with self.w._changing():
+            self.w._remove(self.w.resolve("/thing"))
+        self.later(HOUR)
+        self.assertEqual((self.state(path), self.names(path)), ("open", []))
+
+    def test_others_are_told_of_a_task_when_it_appears(self):
+        me = life_tasks._Reader(self.w)
+        path = self.ask("create", text="for bob", assigned_to=BOB, appears=self.now + HOUR)
+        self.assertEqual((list(programs.told_to(me, BOB)), programs.told_of(me, path.rpartition("/")[2])), ([], None))
+        self.later(HOUR)
+        self.assertEqual([one["task"] for one in programs.told_to(me, BOB)], [path])
+
+    created_by = IntroductionTests.created_by
 
     def test_a_task_assigned_to_one(self):
         path = self.comes(ADA, text="for bob", assigned_to=BOB)
@@ -479,7 +580,8 @@ class CommissionTests(TasksCase):
     def test_times_that_are_over(self):
         path = self.comes(ADA, text="a")
         long = self.comes(ADA, text="b", open_until=self.now + 20 * DAY, deliver_within=HOUR)
-        late = self.comes(ADA, text="c", appears=self.now + DAY)
+        self.external("tasks", "create", participant=ADA, object=None, content={"text": "c", "appears": self.now + DAY})
+        late = "/App/tasks/6"
         self.assertEqual([self.state(one) for one in (path, long, late)], ["open", "open", "not appeared"])
         self.assertEqual(self.listed("/other")[0], ["a", "b"])
         self.fails("not appeared", "claim", task=late)
@@ -515,15 +617,15 @@ class CommissionTests(TasksCase):
                 self.fails("no task", "read", task=path)
 
     def test_who_it_is_cannot_be_said(self):
-        for name in ("participant", "creator", "claim"):
+        for name in ("participant", "by", "claim"):
             self.fails(name, "create", text="a", **{name: ADA})
             self.refused({"component": "tasks", "kind": "create", "participant": BOB, "content": {"text": "a", name: ADA}, "object": None})
         path = self.ask("create", text="a")
         self.fails("participant", "claim", task=path, participant=ADA)
         self.fails("does not let", "receive", component="tasks", kind="create", participant=ADA, content={"text": "a"}, object=None)
-        for program, given in (("note", {"creator": ADA}), ("tell", {}), ("point", {})):
+        for program, given in (("note", {"by": ADA}), ("tell", {}), ("point", {})):
             self.fails("does not let", program, path=path, **given)
-        self.assertEqual(self.all_of(path)["creator"], ME)
+        self.assertEqual(self.all_of(path)["by"], ME)
         for wrong in (None, {"platform": "mail"}, ME):
             self.refused({"component": "tasks", "kind": "create", "participant": wrong, "content": {"text": "a"}, "object": None})
 
@@ -591,8 +693,8 @@ class AcceptanceTests(TasksCase):
     def test_it_is_accepted(self):
         path, acceptance = self.delivered()
         found = self.all_of(acceptance, "/other")
-        self.assertEqual({name: found[name] for name in ("state", "text", "creator", "assigned_to", "delivers", "target", "open_until")},
-                         {"state": "open", "text": "done\n领取即认可。", "creator": ME, "assigned_to": OTHER, "delivers": path, "target": "/App/chat",
+        self.assertEqual({name: found[name] for name in ("state", "text", "by", "assigned_to", "delivers", "target", "open_until")},
+                         {"state": "open", "text": "done\n领取即认可。", "by": ME, "assigned_to": OTHER, "delivers": path, "target": "/App/chat",
                           "open_until": self.now + 3 * DAY})
         self.assertEqual(self.names(acceptance), ["delivers", "target"])
         self.assertEqual(self.listed("/other")[0], ["done\n领取即认可。", "a pen"])
@@ -676,15 +778,15 @@ class ReadingTests(TasksCase):
         super().setUp()
         self.begin()
         for name in ("chat", "browser", "tasks"):
-            self.use(name)  # it creates "mine", number 9
+            self.use(name)  # it creates "mine", number 4
 
     def test_the_order_and_a_part_at_a_time(self):
         for text, given in (("open", {}), ("assigned", {"assigned_to": ME}), ("taken", {}), ("open too", {}), ("for ada", {"assigned_to": ADA})):
             self.ask("create", "/other", text=text, **given)
-        self.ask("claim", task="/App/tasks/12")
+        self.ask("claim", task="/App/tasks/10")
         everything = [TEXTS[name][0] for name in ("terminal", "calendar", "showcase")] + ["assigned", "taken", "mine", "open", "open too"]
         self.assertEqual(self.listed(), (everything, None))
-        self.assertEqual(self.ask("read", limit=5)["tasks"][-1], {"task": "/App/tasks/12", "text": "taken", "creator": OTHER, "state": "claimed"})
+        self.assertEqual(self.ask("read", limit=5)["tasks"][-1], {"task": "/App/tasks/10", "text": "taken", "by": OTHER, "state": "claimed"})
         for limit in range(1, 9):
             found, after = [], None
             while True:
@@ -713,7 +815,7 @@ class ReadingTests(TasksCase):
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every task")):
             self.assertEqual(self.listed(limit=3, after="created 9"), (["10", "11", "12"], "open 12"))
             self.assertEqual(self.listed(limit=2, after="open 4998"), (["4999", "5000"], None))
-            self.assertEqual(self.listed("/other", limit=2, after="created 4998"), (["5000", "mine"], "open 9"))
+            self.assertEqual(self.listed("/other", limit=2, after="created 4998"), (["5000", "mine"], "open 4"))
             self.ask("claim", task="/App/tasks/4000")
             self.ask("create", text="new")
         self.assertLess(len(read), 30)
@@ -729,13 +831,13 @@ class WorldTests(TasksCase):
         self.ask("claim", task=path)
         self.ask("create", delivers=path)
         contents, awaited = [self.content(f"/App/tasks/{name}") for name in self.names("/App/tasks")], self.content("/App/tasks")["waits"]
-        self.assertEqual({wait["program"] for wait in awaited}, {"day", "due"})
+        self.assertEqual({wait["program"] for wait in awaited}, {"day", "due", "appear"})
         self.open()
         self.w.begin()
         self.assertEqual([self.content(f"/App/tasks/{name}") for name in self.names("/App/tasks")], contents)
         self.assertEqual(self.content("/App/tasks")["waits"], awaited)
         self.clock(4, 10)
-        self.assertEqual((self.state(8), "pen" in self.names()), ("claimed", True))
+        self.assertEqual((self.introduction()[-1], "pen" in self.names()), ("claimed", True))
         self.open()
         self.clock(5, 4)
         self.assertEqual(len(self.of_the_day()), 1)
@@ -747,7 +849,61 @@ class WorldTests(TasksCase):
         self.w.begin()
         self.w.earliest_awaited_time()
         everything = [self.content(f"/App/tasks/{name}") for name in self.names("/App/tasks")]
-        self.assertEqual((len(everything), self.disk()), (9, still))
+        self.assertEqual((len(everything), self.disk()), (4, still))
+
+    def test_a_world_of_an_earlier_version(self):
+        """There every task was an object from the beginning. What had appeared stays, and what had not appears when it is time, by the same event as in a new world."""
+        self.begin()
+        self.use("chat")
+        self.use("showcase")
+        self.later(HOUR)
+        path = self.ask("create", "/other", text="a pen", target="/App/chat")
+        tasks, later = self.w.resolve("/App/tasks"), {}
+        with self.w._changing():
+            own = self.w.content(tasks)
+            calls = [[] for _ in defaults.GROUPS_APPEAR_ON]
+            for name, (group, text, first, _) in defaults.COMPONENTS.items():
+                call = {"object": f"/App/{name}", "programs": list(first)}
+                calls[group - 1].append(call)
+                if group > 1:
+                    own["tasks"] += 1
+                    later[str(own["tasks"])] = programs._fields(text, {"object": "/App"}, target=f"/App/{name}", assigned_to=ME, done_when=call, group=group,
+                                                                claim={"participant": ME, "time": None, "after": 0, "until": None})
+            own["tasks"] += 1
+            late = str(own["tasks"])
+            later[late] = programs._fields("late", OTHER, target="/App/chat", appears=self.now + HOUR, open_until=self.now + DAY, deliver_within=DAY)
+            for number, task in later.items():
+                self.store.create(tasks.key, number, programs._task(task, tasks.id))
+                programs._place(own, number, task)
+            del own["coming"]
+            self.w._change(tasks, own | {"introduction": calls})
+            for wait in own["waits"]:
+                if wait["program"] == "appear":
+                    self.w._cancel_wait(tasks, wait)
+        with self.w.upgrading() as state:
+            state.change(tasks, self.w.content(tasks) | {"coming": {}})
+            state.begins(tasks, TASKS.renewed)
+        self.w.begin()
+        self.assertEqual((self.names("/App/tasks"), self.introduction(), self.state(late)), (["1", "2", "3", path.rpartition("/")[2]], ["completed", "claimed", "claimed"], "not appeared"))
+        self.assertEqual(self.listed()[0], [TEXTS["browser"][0], TEXTS["tasks"][0], "a pen"])
+        self.use("browser")
+        self.use("tasks")
+        self.assertEqual(self.introduction(), ["completed"] * 3 + ["claimed"] * 2 + ["completed"])
+        self.assertFalse(set(later) & {path.rpartition("/")[2] for path in self.introduced()})
+        self.later(HOUR)
+        self.assertEqual((self.state(late), self.w._followed(self.w.resolve(f"/App/tasks/{late}/target"))), ("open", self.w.resolve("/App/chat")))
+        self.clock(4, 4)
+        self.assertEqual(len(self.introduced()), 8)
+
+    def test_a_world_that_did_not_begin(self):
+        """An Agent without a model has one. There is no introduction until it begins, also if an earlier version stored it."""
+        tasks = self.w.resolve("/App/tasks")
+        for stored in (self.content("/App/tasks")["introduction"], []):
+            with self.w._changing():
+                self.w._change(tasks, self.w.content(tasks) | {"introduction": stored})
+            self.assertEqual((programs.introduction(life_tasks._Reader(self.w)), self.names("/App/tasks")), ({}, []))
+        self.begin()
+        self.assertEqual((len(programs.introduction(life_tasks._Reader(self.w))), self.names("/App/tasks")), (8, ["1", "2", "3"]))
 
     def test_the_source(self):
         """Nothing goes on by itself, no participant is special, and no other component knows of the tasks."""

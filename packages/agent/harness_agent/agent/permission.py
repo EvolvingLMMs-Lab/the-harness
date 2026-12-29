@@ -12,8 +12,9 @@ from typing import Any
 
 from harness_agent.agent.callers import agent_of
 from harness_agent.app.component import takes
-from harness_agent.app.exchange import is_participant, participant_name
+from harness_agent.app.exchange import A_PARTICIPANT, is_participant, participant_name
 from harness_agent.world.backends import ANY, Native
+from harness_agent.world.parameters import YES_OR_NO, named, or_null
 
 PERMIT = "permit"
 PARTICIPANTS = "participants"  # `{program: {name of a participant, or "*" for all others: true or false}}`
@@ -38,7 +39,7 @@ def for_whom(program: str) -> Callable[[Native], Native]:
                     raise ValueError(f"{me.path()!r} does not let {participant_name(by)} have it do {program!r}")
             return function(me, {name: value for name, value in arguments.items() if name != PARTICIPANT})
 
-        asked.parameters = function.parameters | {PARTICIPANT: {"required": False, "about": "of a call that is made for a participant: who that is"}}
+        asked.parameters = function.parameters | {PARTICIPANT: {"required": False, "about": "of a call that is made for a participant: who that is", "schema": or_null(A_PARTICIPANT)}}
         return asked
 
     return said
@@ -49,9 +50,9 @@ def permitting(for_participants: Collection[str], programs: Collection[str] | No
     said_of = "a program of yours" if programs is None else " or ".join(map(repr, programs))
 
     @takes(optional={
-        "permissions": f'`{{{said_of}: {{path of an object, or "*" for all others: true or false}}}}`: whether that object may call it',
-        PARTICIPANTS: f'`{{{" or ".join(map(repr, for_participants))}: {{"platform:account" of a participant, or "*" for all others: true or false}}}}`: whether an object that may call it may do so for '
-                      "that participant. One of whom nothing is said is let"})
+        "permissions": (f'`{{{said_of}: {{path of an object, or "*" for all others: true or false}}}}`: whether that object may call it', named(named(YES_OR_NO))),
+        PARTICIPANTS: (f'`{{{" or ".join(map(repr, for_participants))}: {{"platform:account" of a participant, or "*" for all others: true or false}}}}`: whether an object that may call it may do so for '
+                      "that participant. One of whom nothing is said is let", named(named(YES_OR_NO)))})
     def permit(me: Any, arguments: dict[str, Any]) -> None:
         """Say who else may call the programs here. All that you do not name stays as it is. You yourself may always call them, and nobody else may call this one.
 

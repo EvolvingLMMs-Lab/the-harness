@@ -3,8 +3,10 @@ a node wakes it, and the frontends read the world. The model is a `StandIn`; the
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 import traceback
@@ -25,7 +27,7 @@ from harness_agent.memory.state import Identity
 from harness_agent.places.chats import MAIN
 from harness_agent.runtime import world_ask
 from harness_agent.runtime.life_world import NO_MODEL
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world import Model
 from harness_agent.world.programs import shortened
 from test_world_agent_wake import calls_in, cause_in
@@ -98,7 +100,9 @@ class AgentCase(TalkCase):
         return {str(file.relative_to(folder)): file.read_bytes() for file in folder.rglob("*") if file.is_file()}
 
     def file(self, life, name):
-        return hashlib.sha256((life.identity.world_storage / name).read_bytes()).hexdigest()
+        """All that a database has, wherever SQLite has it at the time: in the file or in its log."""
+        with contextlib.closing(sqlite3.connect((life.identity.world_storage / name).as_uri() + "?mode=ro", uri=True)) as db:
+            return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
 
     def everything(self, life):
         return {name: self.file(life, name) for name in ("world.db", "app.db", "agent.db")}
@@ -400,7 +404,7 @@ class DueTests(LifeWorldCase):
                     self.assertTrue(until(lambda: self.content(life, entry)["due"] == now[0]))
                     self.settled(life)
                     self.assertEqual(self.names(life, entry), ["due"])
-                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"participant": self.content(life, entry)["creator"], "entry": entry, "due": now[0]})
+                    self.assertEqual(self.call(life, f"{entry}/due", "read"), {"participant": self.content(life, entry)["by"], "entry": entry, "due": now[0]})
                     causes = [event["value"]["object"]["path"] for tick in self.records(life, program="tick")[ticks:]
                               for event in tick.arguments["events"] if event["event"] == "signal"]
                     self.assertEqual(causes.count(f"{entry}/due"), 1)

@@ -89,6 +89,7 @@ from harness.sdk import Credentials, Problem, data
 
 from harness_agent.app.admission import ALL, ASK_FIRST, EVERYONE, GROUPS, LISTED, PEOPLE
 from harness_agent.memory.state import read, save
+from harness_agent.world.parameters import in_words
 
 PRIVATE = "private:"  # what the name of a private chat begins with, if the channel does not say
 THING = "chat"  # the kind of thing there is if the channel says of none
@@ -217,6 +218,12 @@ def checked(kind: str, package: str, space: dict) -> dict:
     return found
 
 
+def silent(kind, thing) -> dict:
+    """The same for what no package declares, and what its own place alone tells of: it names no event, nobody says anything there, and there are things of one kind."""
+    return {"kind": kind, "package": None, "name": words(kind), "about": words(None), "serve": [], "fields": [], "login": {"text": words(None), "verb": None, "online": None}, "admission": {},
+            "groups": None, "messages": None, "notifications": None, "things": {thing: {"in": None, "acts": None, "programs": [], "admits": False}}, "programs": {}}
+
+
 def spoken_in(declaration) -> str:
     """The kind of thing that something is said in if nothing says which."""
     kinds = [name for name in declaration["things"] if name != MESSAGE]
@@ -253,16 +260,15 @@ def taken(schema) -> dict:
     """What a program takes, as programs say it, from a JSON schema of named values."""
     schema = schema if isinstance(schema, dict) else {}
     properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
-    return {name: {"required": name in (schema.get("required") or ()), "about": _about(one if isinstance(one, dict) else {})} for name, one in properties.items()}
+    said = {name: one if isinstance(one, dict) else {} for name, one in properties.items()}
+    return {name: {"required": name in (schema.get("required") or ()), "about": _about(one), "schema": {word: value for word, value in one.items() if word != "description"}}
+            for name, one in said.items()}
 
 
 def _about(one) -> str:
     said = " ".join(str(one.get("description") or "").split())
-    limits = {"enum": "one of {}", "minimum": "at least {}", "maximum": "at most {}", "maxLength": "of at most {} characters"}
-    kind = one.get("type") if isinstance(one.get("type"), str) else None
-    parts = [{"string": "text", "integer": "a whole number", "number": "a number", "boolean": "true or false", "array": "a list", "object": "named fields"}.get(kind)] + [
-        how.format(", ".join(map(str, one[name])) if isinstance(one[name], list) else one[name]) for name, how in limits.items() if name in one]
-    if kind in ("array", "object") and (one.get("items") or one.get("properties")):
+    parts = [in_words(one)]
+    if one.get("type") in ("array", "object") and (one.get("items") or one.get("properties")):
         import json
 
         parts.append("as in " + json.dumps(one.get("items") or one["properties"], ensure_ascii=False)[:500])
@@ -584,7 +590,7 @@ def test(life, account) -> dict:
 def rows(life, account=None) -> list:
     """The identity's connections, as their objects have them (`LifeConnected.rows`), with what a frontend shows for the login of one that is not connected. One asked for by name also has the groups there
     are, `known_groups`. `asks` are the fields that are asked for when it is connected again: its secrets, and what has no value yet; not what says only how it is at first."""
-    listed, servers = [], None
+    listed = []
     for item in life.connected.rows():
         if account and item["account"] != account:
             continue
@@ -595,10 +601,7 @@ def rows(life, account=None) -> list:
             continue
         login = declaration.get("login") or {"text": words(None), "verb": None}
         item["values"] = {name: value for name, value in item["values"].items() if name not in {field["id"] for field in declaration.get("fields") or () if field.get("at_first")}}
-        if item["kind"].startswith(life.connected.SERVER):
-            servers = life.connected.server_kinds() if servers is None else servers
-        fields = declaration.get("fields") or next((one["fields"] for one in servers or () if one["kind"] == item["kind"]), ())
-        item["asks"] = [field["id"] for field in fields if not field.get("at_first") and (field["kind"] == "secret" or field["id"] not in item["values"])]
+        item["asks"] = [field["id"] for field in declaration.get("fields") or () if not field.get("at_first") and (field["kind"] == "secret" or field["id"] not in item["values"])]
         item["login"] = {"text": {key: render(text, item["values"]) for key, text in login["text"].items()}}
         if not account or not item["online"]:
             continue
@@ -627,7 +630,7 @@ def channels(server, body):
     from harness_agent.app.connected import DISCONNECT
     from harness_agent.app.installing import REMOVE
     from harness_agent.host import _life, _one, _service
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
 
     life = _life(server, body)
     action, account, result = _one(body.get("action")), _one(body.get("account")), None
@@ -636,7 +639,7 @@ def channels(server, body):
         return _service(server).exchange.event(USER, life.identity.id, component, kind, **fields)
 
     if action == "add":
-        result = life.connected.add_server(event, body) if str(body.get("kind") or "").startswith(life.connected.SERVER) else add(life, event, body)
+        result = life.connected.add(event, body)
         account = result["account"]
     elif action == "set":
         result = change(life, event, account, body.get("values"))

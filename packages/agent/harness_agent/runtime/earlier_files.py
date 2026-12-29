@@ -28,13 +28,14 @@ from pathlib import Path
 from typing import Any
 
 from harness_agent.app import NOT_SENT, SENT, participant_name
+from harness_agent.app.attachments import as_now
 from harness_agent.app.chat import MESSAGE, RECEIVED
 from harness_agent.app.exchange import event_key
 from harness_agent.world.blocks import text_of
 from harness_agent.memory.state import persona_text, read
 from harness_agent.places.chats import MAIN
-from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON
-from harness_agent.runtime.world_exchange import PLATFORM
+from harness_agent.runtime.who import AGENT_ITSELF, PERSON
+from harness_agent.runtime.who import PLATFORM
 
 # CHOICE, REPLACEABLE: seconds between two notes of one message, of which one was made when it was said and the other when it was handed on.
 # Two that are farther apart are two messages with the same text.
@@ -108,11 +109,11 @@ def conversations(directory: Path) -> list[dict[str, Any]]:
             private.append((file.parent.name, {"platform": place, "account": thing.removeprefix("private:")}))
     with _database(sessions / "chats.db") as database:
         main, also = _with_the_owner(_rows(sessions, MAIN, database))
-        found, replies, sent = [{"participant": PERSON, "messages": main, "also": also}], [one for one in main if one["sender"] == AGENT_ITSELF], []
+        found, replies, sent = [{"participant": PERSON, "messages": main, "also": also}], [one for one in main if one["by"] == AGENT_ITSELF], []
         for chat, who in private:
             messages, handed_on = _with_an_account(who, _rows(sessions, chat, database))
             found.append({"participant": who, "messages": messages, "also": []})
-            replies += [one for one in messages if one["sender"] == AGENT_ITSELF]
+            replies += [one for one in messages if one["by"] == AGENT_ITSELF]
             sent.append((messages, handed_on))
     for messages, handed_on in sent:  # a platform also says what it sent, and mostly that is a reply there is already
         messages += [one for one, known in zip(handed_on, matched(handed_on, replies)) if known is None]
@@ -138,7 +139,7 @@ def matched(said: list[dict[str, Any]], noted: list[dict[str, Any]]) -> list[int
 
 
 def _what(message: dict[str, Any]) -> tuple[bool, str]:
-    return message["sender"] == AGENT_ITSELF, text_of(message["content"])
+    return message["by"] == AGENT_ITSELF, text_of(message["content"])
 
 
 @contextmanager
@@ -203,7 +204,7 @@ def _with_the_owner(rows: Iterator[dict[str, Any]]) -> tuple[list[dict[str, Any]
             files = [{name: one.get(name) for name in ("id", "name", "type", "size")} for one in row.get("files") or () if isinstance(one, dict)]
             if row.get("text") or files:
                 content = {"text": str(row.get("text") or "")} | {name: row[name] for name in _BESIDES if row.get(name) is not None}
-                found.append({"sender": PERSON, "content": content | ({"files": files} if files else {}), "time": row["time"], "state": RECEIVED})
+                found.append({"by": PERSON, "content": as_now(content | {"files": files}), "time": row["time"], "state": RECEIVED})
     return found, list(also.values())
 
 
@@ -219,11 +220,11 @@ def _with_an_account(who: dict[str, str], rows: Iterator[dict[str, Any]]) -> tup
                 handed_on += [_reply(row, text)] if text else []
             elif str(row.get("kind")).endswith(".message") and not row.get("own") and isinstance(id := data.get("message"), str) and id:
                 entry = {"type": row.get("kind"), "source": row.get("source"), "data": data | ({"text": None} if text else {})}
-                found.append({"sender": who, "content": {"text": text, "entry": entry}, "time": row["time"], "state": RECEIVED,
+                found.append({"by": who, "content": as_now({"text": text, "entry": entry}), "time": row["time"], "state": RECEIVED,
                               "event": event_key({"kind": MESSAGE, "participant": who, "id": id})})
         elif kind == "action":  # after a reply: it is handed to the platform
             text = (row.get("args") or {}).get("text") if isinstance(row.get("args"), dict) else None
-            asked = next((one for one in reversed(found) if one["sender"] == AGENT_ITSELF and one["content"]["text"] == text), None) if text else None
+            asked = next((one for one in reversed(found) if one["by"] == AGENT_ITSELF and text_of(one["content"]) == text), None) if text else None
             verb = row.get("verb")
         elif kind == "outcome" and asked is not None and row.get("verb") == verb:
             if row.get("end") not in (None, "done"):
@@ -233,4 +234,4 @@ def _with_an_account(who: dict[str, str], rows: Iterator[dict[str, Any]]) -> tup
 
 
 def _reply(row: dict[str, Any], text: Any) -> dict[str, Any]:
-    return {"sender": AGENT_ITSELF, "content": {"text": str(text)}, "time": row["time"], "state": SENT}
+    return {"by": AGENT_ITSELF, "content": as_now({"text": str(text)}), "time": row["time"], "state": SENT}

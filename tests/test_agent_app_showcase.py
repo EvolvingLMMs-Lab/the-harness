@@ -17,7 +17,7 @@ from harness_agent.app import NOT_SENT, SENT, STORAGE, ObjectStore, exchanged, n
 from harness_agent.app.exchange import event_key, remembering
 from harness_agent.app.showcase import COMMENT, REMOVE, WORK, _comment, _work
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorkDirectory, WorldError
-from test_agent_app import AppCase
+from test_agent_app import ALONE, AppCase
 from test_agent_app_chat import comes_twice, gave
 from test_world_objects import execute
 from test_world_programs import CALL, source
@@ -28,6 +28,8 @@ POEM = {"title": "Rain", "kind": "text/plain", "body": "It rains."}
 
 
 class ShowcaseCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         self.dir = None
         super().setUp()
@@ -91,7 +93,7 @@ class PublishingTests(ShowcaseCase):
         self.assertEqual((first, second), (f"{SHOWCASE}/1", f"{SHOWCASE}/2"))
         self.assertEqual(seen, ["publishing", "publishing"])
         self.assertEqual(self.sent[0], {"component": "showcase", "kind": "work", "participant": None, "content": POEM, "object": first})
-        self.assertEqual(self.fields(first), POEM | {"publisher": {"object": "/caller"}, "time": 100, "state": "publishing", "comments": 0})
+        self.assertEqual(self.fields(first), POEM | {"by": {"object": "/caller"}, "time": 100, "state": "publishing", "comments": 0})
         before = self.last()
         self.external("showcase", SENT, object=first)
         self.assertEqual(self.steps(before), [("/App", "receive"), (SHOWCASE, "receive"), (first, "settle")])
@@ -123,7 +125,7 @@ class PublishingTests(ShowcaseCase):
     def test_a_work_that_is_not_right_is_not_published(self):
         self.begin()
         for given in ({}, {"title": "a", "kind": "b"}, POEM | {"title": ""}, POEM | {"kind": None}, POEM | {"body": 1},
-                      POEM | {"object": "/caller"}, POEM | {"publisher": ADA}, POEM | {"participant": ADA}, POEM | {"state": "published"},
+                      POEM | {"object": "/caller"}, POEM | {"by": ADA}, POEM | {"participant": ADA}, POEM | {"state": "published"},
                       *({"title": "a", "kind": "b", "object": path} for path in ("/none", "none", "/", ".", "", None, "../../none"))):
             still = self.disk()
             with self.subTest(given), self.assertRaises(WorldError):
@@ -138,8 +140,8 @@ class ReceivingTests(ShowcaseCase):
         self.comes()
         self.comment_comes("lovely")
         path = f"{SHOWCASE}/1"
-        self.assertEqual(self.fields(path), POEM | {"publisher": ADA, "time": 100, "state": "published", "comments": 1})
-        self.assertEqual(self.fields(f"{path}/1"), {"text": "lovely", "commenter": BOB, "time": 100, "state": "received"})
+        self.assertEqual(self.fields(path), POEM | {"by": ADA, "time": 100, "state": "published", "comments": 1})
+        self.assertEqual(self.fields(f"{path}/1"), {"text": "lovely", "by": BOB, "time": 100, "state": "received"})
         records = list(self.w.executions(before))
         self.assertEqual([(record.path, record.program) for record in records],
                          [("/App", "receive"), (SHOWCASE, "receive"), ("/App", "receive"), (SHOWCASE, "receive"), (path, "receive")])
@@ -191,7 +193,7 @@ class ReceivingTests(ShowcaseCase):
                       exchanged("showcase", WORK, participant=ADA), exchanged("showcase", WORK, participant=ADA, content="Rain"),
                       exchanged("showcase", WORK, participant=ADA, content={"title": "a", "kind": "b"}),
                       exchanged("showcase", WORK, participant=ADA, content={"title": "a", "kind": "b", "object": "/caller"}),
-                      exchanged("showcase", WORK, participant=ADA, content=POEM | {"publisher": BOB}),
+                      exchanged("showcase", WORK, participant=ADA, content=POEM | {"by": BOB}),
                       exchanged("showcase", WORK, participant={"platform": "hub"}, content=POEM),
                       exchanged("showcase", COMMENT, content=text, object=work), exchanged("showcase", COMMENT, participant=ADA, content=text),
                       exchanged("showcase", COMMENT, participant=ADA, content={"text": ""}, object=work),
@@ -218,7 +220,7 @@ class CommentingTests(ShowcaseCase):
         first, second = (self.ask("comment", work=f"{SHOWCASE}/1", text=text) for text in ("nice", "more"))
         self.assertEqual((first, second, seen), (f"{SHOWCASE}/1/1", f"{SHOWCASE}/1/2", ["sending"] * 2))
         self.assertEqual(self.sent[0], {"component": "showcase", "kind": "comment", "participant": None, "content": {"text": "nice"}, "object": first})
-        self.assertEqual(self.content(first)["commenter"], {"object": "/caller"})
+        self.assertEqual(self.content(first)["by"], {"object": "/caller"})
         self.external("showcase", SENT, object=first)
         self.external("showcase", NOT_SENT, object=second, content={"reason": "closed"})
         self.assertEqual((self.state(first), self.state(second), self.content(second)["reason"]), ("sent", "not sent", "closed"))
@@ -231,7 +233,7 @@ class CommentingTests(ShowcaseCase):
         work = f"{SHOWCASE}/1"
         for given in ({"work": f"{SHOWCASE}/2", "text": "hi"}, {"work": "/caller", "text": "hi"}, {"work": SHOWCASE, "text": "hi"},
                       {"work": f"{work}/1", "text": "hi"}, {"text": "hi"}, {"work": work}, {"work": work, "text": " "},
-                      {"work": work, "text": "hi", "commenter": ADA}):
+                      {"work": work, "text": "hi", "by": ADA}):
             still = self.disk()
             with self.subTest(given), self.assertRaises(WorldError):
                 self.ask("comment", **given)
@@ -246,7 +248,7 @@ class ReplacingTests(ShowcaseCase):
         self.external("showcase", NOT_SENT, object=path, content={"reason": "closed"})
         self.assertEqual(self.ask("publish", work=path, title="Dot", kind="image", body=b"\x00\xff"), path)
         self.assertEqual(self.sent[-1], exchanged("showcase", WORK, object=path, content={"title": "Dot", "kind": "image", "body": b"\x00\xff"}))
-        self.assertEqual(self.fields(path), {"title": "Dot", "kind": "image", "bytes": "AP8=", "publisher": {"object": "/caller"}, "time": 100,
+        self.assertEqual(self.fields(path), {"title": "Dot", "kind": "image", "bytes": "AP8=", "by": {"object": "/caller"}, "time": 100,
                                              "changed": 100, "state": "publishing", "comments": 0})
         self.assertEqual((self.names(path), self.ask("read", work=path)["work"]["body"]), ([], b"\x00\xff"))
         for program, more in (("publish", POEM), ("remove", {})):  # it is not known yet what became of it
@@ -315,7 +317,7 @@ class ReplacingTests(ShowcaseCase):
         updated = POEM | {"title": "Downpour", "body": "Hard rain."}
         self.w.event_occurred(EXTERNAL_EVENT, exchanged("showcase", WORK, participant=ADA, content=updated, id="w-1"))
         self.assertEqual(self.names(SHOWCASE), ["1"])
-        self.assertEqual(self.fields(path), updated | {"publisher": ADA, "time": 100, "changed": 120, "state": "published", "comments": 1})
+        self.assertEqual(self.fields(path), updated | {"by": ADA, "time": 100, "changed": 120, "state": "published", "comments": 1})
         self.assertEqual(self.texts(), (["lovely"], None))
 
         # Another external account cannot overwrite it, even if `events` mapped an event key to that work name.
@@ -345,7 +347,7 @@ class PermissionTests(ShowcaseCase):
         value = exchanged("showcase", WORK, participant=ADA, content=POEM)
         for path, program, given in (
                 (SHOWCASE, "receive", value), ("/App", "receive", {"event": EXTERNAL_EVENT, "value": value}), (work, "point", {"id": "1"}),
-                (work, "comment", {"text": "x", "commenter": ADA}), (work, "receive", {"text": "x", "commenter": ADA}),
+                (work, "comment", {"text": "x", "by": ADA}), (work, "receive", {"text": "x", "by": ADA}),
                 (work, "settle", {"kind": "sent", "reason": None}), (comment, "settle", {"kind": "sent", "reason": None})):
             still = self.disk()
             with self.subTest(f"{path} {program}"), self.assertRaisesRegex(WorldError, "does not let"):
@@ -383,10 +385,10 @@ class ReadingTests(ShowcaseCase):
         self.assertEqual((self.texts(limit=3), self.texts(limit=3, before=3)), ((["x", "y", "z"], 3), (["v", "w"], None)))
         self.assertEqual(self.texts(work=f"{SHOWCASE}/2"), ([], None))
         self.assertEqual(self.ask("read", limit=1, before=2)["works"], [
-            {"work": f"{SHOWCASE}/1", "title": "a", "kind": "text/plain", "publisher": ADA, "time": 100, "state": "published", "comments": 5}])
+            {"work": f"{SHOWCASE}/1", "title": "a", "kind": "text/plain", "by": ADA, "time": 100, "state": "published", "comments": 5}])
         self.assertEqual(self.ask("read", work=f"{SHOWCASE}/1", limit=1), {
-            "work": {"work": f"{SHOWCASE}/1", "title": "a", "kind": "text/plain", "body": "It rains.", "publisher": ADA, "time": 100, "state": "published"},
-            "comments": [{"comment": f"{SHOWCASE}/1/5", "text": "z", "commenter": BOB, "time": 100, "state": "received"}], "before": 5})
+            "work": {"work": f"{SHOWCASE}/1", "title": "a", "kind": "text/plain", "body": "It rains.", "by": ADA, "time": 100, "state": "published"},
+            "comments": [{"comment": f"{SHOWCASE}/1/5", "text": "z", "by": BOB, "time": 100, "state": "received"}], "before": 5})
         for wrong in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"before": "3"}, {"since": 3}, {"work": f"{SHOWCASE}/9"}, {"work": None}):
             with self.subTest(wrong), self.assertRaises(WorldError):
                 self.ask("read", **wrong)
@@ -399,9 +401,9 @@ class ReadingTests(ShowcaseCase):
             self.store.change(at.key, self.w.content(at) | {"works": 5000})
             self.store.change(first.key, self.w.content(first) | {"comments": 5000})
             for n in range(1, 5001):
-                self.store.create(first.key, str(n), _comment({"text": str(n), "commenter": BOB, "time": 100, "state": "received"}, at.id))
+                self.store.create(first.key, str(n), _comment({"text": str(n), "by": BOB, "time": 100, "state": "received"}, at.id))
                 if n > 1:
-                    self.store.create(at.key, str(n), _work(POEM | {"title": str(n), "publisher": ADA, "time": 100, "state": "published"}, at.id))
+                    self.store.create(at.key, str(n), _work(POEM | {"title": str(n), "by": ADA, "time": 100, "state": "published"}, at.id))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every object")):

@@ -20,7 +20,7 @@ from harness_agent.app import exchanged
 from harness_agent.identity import look, take
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity
-from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.who import PERSON
 from harness_agent.world import WorldError
 from harness_avatar import MountSpec, SkinMountState, create_iris_skin, mint_asset, mount_asset
 from test_life_chat import PERSON_THERE, TalkCase

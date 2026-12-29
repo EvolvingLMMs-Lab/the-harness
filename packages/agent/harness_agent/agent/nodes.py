@@ -35,6 +35,7 @@ from typing import Any
 from harness_agent.agent import situation, thresholds
 from harness_agent.app.component import ANYONE, having, native, only
 from harness_agent.world import signals
+from harness_agent.world.parameters import check
 
 LEAF = "leaf"
 SELECTOR = "Selector"
@@ -179,11 +180,13 @@ def any_of(items: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 # A node that is to be added or changed.
 
+Takes = Callable[[str, str], dict[str, Any] | None]  # what a program takes, by the path of the object and its name (`harness_agent.world.parameters`); None if that is not known
 
-def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Callable[[], float], depth: int = 1, was: dict[str, Any] | None = None,
+
+def checked(given: Any, path: Callable[[str], str | None], agent: str, takes: Takes, draw: Callable[[], float], depth: int = 1, was: dict[str, Any] | None = None,
             child: Callable[[Any, int], dict[str, Any]] | None = None) -> dict[str, Any]:
     """The fields of a node as they are kept, with whole nodes as its `children`. `path` gives the path from the top level of what a
-    path in what is given names, None if there is nothing, `agent` is the path of the Agent, and `draw` gives another number of the world each time. Of a node that is
+    path in what is given names, None if there is nothing, `agent` is the path of the Agent, `takes` gives what a program takes, and `draw` gives another number of the world each time. Of a node that is
     there already `was` has the fields, and what is not given stays as it was. `child` gives a node that this one contains, if that can be one that is
     there already."""
     if depth > DEPTH:
@@ -199,7 +202,7 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Cal
         raise ValueError("a condition is a list of judgments, and that of a leaf has one at least")
     node = {"kind": kind, "condition": _condition(condition, path, draw, before) if "condition" in given else before}
     if kind == LEAF:
-        return node | {"action": _action(given["action"], path, agent) if "action" in given or "action" not in was else was["action"]}
+        return node | {"action": _action(given["action"], path, agent, takes) if "action" in given or "action" not in was else was["action"]}
     if kind == PARALLEL and SUCCEEDS in (given | was):
         node[SUCCEEDS] = given.get(SUCCEEDS, was.get(SUCCEEDS))
         if node[SUCCEEDS] not in (ONE, "all"):
@@ -207,7 +210,7 @@ def checked(given: Any, path: Callable[[str], str | None], agent: str, draw: Cal
     children = given.get("children", was.get("children"))
     if not isinstance(children, list) or not children:
         raise ValueError(f"a {kind} has the nodes it contains, one at least")
-    return node | {"children": [child(one, depth + 1) if child else checked(one, path, agent, draw, depth + 1) for one in children]}
+    return node | {"children": [child(one, depth + 1) if child else checked(one, path, agent, takes, draw, depth + 1) for one in children]}
 
 
 def _condition(given: list[Any], path: Callable[[str], str | None], draw: Callable[[], float], before: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -278,23 +281,27 @@ def there_or_gone(path: Callable[[str], str | None], given: Any) -> str:
     return found or given
 
 
-def _action(given: Any, path: Callable[[str], str | None], agent: str) -> dict[str, Any]:
+def _action(given: Any, path: Callable[[str], str | None], agent: str, takes: Takes) -> dict[str, Any]:
     kind = given.get("kind") if isinstance(given, dict) else None
     if kind == CALL:
-        return {"kind": CALL} | _call({name: value for name, value in given.items() if name != "kind"}, path, agent)
+        return {"kind": CALL} | _call({name: value for name, value in given.items() if name != "kind"}, path, agent, takes)
     if kind == WAKE_MODEL:
         _only(given, {"kind", "before"}, "an action that wakes the model")
         before = given.get("before", [])
         if not isinstance(before, list):
             raise ValueError("what is called before the model is woken is a list of calls")
-        return {"kind": WAKE_MODEL, "before": [_call(one, path, agent) for one in before]}
+        return {"kind": WAKE_MODEL, "before": [_call(one, path, agent, takes) for one in before]}
     if kind == NOTHING:
         _only(given, {"kind"}, "an action that does nothing")
         return {"kind": NOTHING}
     raise ValueError(f"the kind of an action is {CALL}, {WAKE_MODEL} or {NOTHING}, not {kind!r}")
 
 
-def _call(given: Any, path: Callable[[str], str | None], agent: str) -> dict[str, Any]:
+def _call(given: Any, path: Callable[[str], str | None], agent: str, takes: Takes) -> dict[str, Any]:
+    """A call as it is kept. Its arguments are refused if they are not such as the program says that it takes: it is made later, and then nobody is there to be told.
+
+    That is as the program is now. Nothing is known of the arguments if there is no such object or program yet, or it does not say it; nor if the path of the object goes from where the Agent is
+    then."""
     _only(given, {"path", "program", "arguments"}, "a call")
     arguments = given.get("arguments", {})
     if not isinstance(given.get("path"), str) or not given["path"] or not isinstance(given.get("program"), str) \
@@ -302,7 +309,15 @@ def _call(given: Any, path: Callable[[str], str | None], agent: str) -> dict[str
         raise ValueError("a call has a `path`, the name of a `program`, and `arguments` by their names")
     if given["program"] in STEPS and given["path"].startswith("/") and path(given["path"]) == agent:
         raise ValueError(f"{given['program']!r} of the Agent is no action")
-    return {"path": given["path"], "program": given["program"], "arguments": arguments}
+    call = {"path": given["path"], "program": given["program"], "arguments": arguments}
+    if call["path"].startswith("/") and (said := takes(call["path"], call["program"])) is not None:
+        try:
+            check(call["program"], said, arguments)
+        except ValueError as err:
+            raise ValueError(f"the call of {call['path']}: {err}") from None
+        for one in calls_of(call) if (call["path"], call["program"]) == (AGENT, IN_ORDER) else ():
+            _call(one, path, agent, takes)
+    return call
 
 
 def _only(given: Any, names: set[str], what: str) -> None:

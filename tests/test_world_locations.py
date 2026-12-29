@@ -285,7 +285,7 @@ class WalkTests(LocationCase):
                        {"name": "about", "content": {"link": self.w.resolve("/a/photos").id}})
 
     def disk(self):
-        return {file: file.read_bytes() for file in sorted((self.base / "walk").rglob("*"))}
+        return {file: file.read_bytes() for file in sorted((self.base / "walk").rglob("*")) if not file.name.endswith("-shm")}  # where SQLite notes who reads
 
     def test_a_walk_down_and_across(self):
         still = {path: self.at(path) for path in everything(self.w) if path.startswith("/a/chats/")}

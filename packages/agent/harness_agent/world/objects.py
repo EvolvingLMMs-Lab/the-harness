@@ -76,18 +76,21 @@ from typing import Any
 
 from harness_agent.world import signals, upgrade
 from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
-from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
-                                          WorldError, WorldStore, is_text, said_to_take)
+from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, Held, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
+                                          WorldError, WorldStore, is_text)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time, next_time
+from harness_agent.world.parameters import said_to_take
 from harness_agent.world.kept import KeptFields, steps
 from harness_agent.world.model import Model
-from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
+from harness_agent.world.programs import (KEPT_BYTES, KEPT_FILES, PARAMETERS, Changed, Execution, ExecutionTree, FileChange, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_text, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
 
 _LOG = logging.getLogger(__name__)
 ARRIVALS = 256  # programs executed for signals before the code outside goes on; the others are left for the next event
+READERS = 1  # connections that stay open for `World.committed` while nobody reads. CHOICE, REPLACEABLE: more save only the time to open them for who reads at the same time
+CLOSING = 10.0  # seconds that closing waits for whoever reads
 TOGETHER = 20_000  # signals given to one execution: what one value can hold (`programs.VALUE_SIZE`). For more there is another execution
 
 
@@ -189,30 +192,20 @@ class World:
             _check_name(name)
         if len({id(backend) for backend in self._outside.values()}) != len(self._top_level) + len(inside):
             raise Refused("one backend, and one name of a backend, stands for one place")
-        self._places: dict[WorldObject, str] | None = None  # which backend gives the components, once that is settled
-        self._clock = clock
-        self.model = model
+        self._clock, self.model = clock, model
         self._send, self._sending, self._sending_lock = send, False, threading.RLock()
         self._go_on, self._handing_over, self._handing_over_lock = go_on, set(), threading.RLock()
         # By the number of an execution that goes on and waits for the end of what it calls: what is said of that, `(number, ended, result)`, with a `Failed` as the result if it
         # ended in failure.
         self._awaited: dict[int, queue.SimpleQueue[tuple[int, bool, Any]]] = {}
-        self._changes: Changes | None = None  # of the change under way
-        self._starting: WorldObject | None = None  # the object whose startup that is
-        self._arriving, self._arriving_lock = False, threading.RLock()
-        # By the id of an object that others created: its strength and when it appeared, computed and not yet kept in the world's own storage.
-        self._computed: dict[str, tuple[float, float | None]] = {}
-        # Of each wait for the clock with an interval, by the id of the object: up to which time the world has looked. It is kept with the next execution for it that is recorded.
-        self._reached: dict[tuple[str, str], float] = {}
-        self._read_once: tuple[int, dict[str, Any]] = (-1, {})  # with how many changes the world had had
-        self._held: set[int] = set()  # the numbers of arrivals that are given to a program with an external event (`_Held`)
-        self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
+        self._know_nothing()
+        self._committing = threading.RLock()  # held while a change is committed in one storage after another
+        self._readers: list[_Reader] = []  # that nobody reads with now
+        self._read_with, self._readers_changed, self._closed = 0, threading.Condition(), False  # how many others there are
         folder.mkdir(parents=True, exist_ok=True)
         self._undo = folder / "undo"
         self._own = WorldStore(folder / "world.db")
-        for name, backend in self._outside.items():
-            if backend.shared:
-                backend.keep_in(KeptFields(self._own, name))
+        self._keep_in_own()
         try:
             for obj, name in self._given().items():
                 if name not in inside:
@@ -225,7 +218,33 @@ class World:
             self.close()
             raise
 
+    def _keep_in_own(self) -> None:
+        for name, backend in self._outside.items():
+            if backend.shared:
+                backend.keep_in(KeptFields(self._own, name))
+
+    def _know_nothing(self) -> None:
+        """What was read of the world, and what is under way in it, before there is any."""
+        self._places: dict[WorldObject, str] | None = None  # which backend gives the components, once that is settled
+        self._changes: Changes | None = None  # of the change under way
+        self._starting: WorldObject | None = None  # the object whose startup that is
+        self._arriving, self._arriving_lock = False, threading.RLock()
+        # By the id of an object that others created: its strength and when it appeared, computed and not yet kept in the world's own storage.
+        self._computed: dict[str, tuple[float, float | None]] = {}
+        # Of each wait for the clock with an interval, by the id of the object: up to which time the world has looked. It is kept with the next execution for it that is recorded.
+        self._reached: dict[tuple[str, str], float] = {}
+        self._read_once: tuple[int, dict[str, Any]] = (-1, {})  # with how many changes the world had had
+        self._held: set[int] = set()  # the numbers of arrivals that are given to a program with an external event (`_Held`)
+        self._ways: tuple[int, LinkWays] | None = None  # with how many changes the world had had
+
     def close(self) -> None:
+        """Whoever is in `committed` is waited for, but not for ever."""
+        with self._readers_changed:
+            self._closed = True
+            if not self._readers_changed.wait_for(lambda: not self._read_with, CLOSING):
+                _LOG.warning("the world is closed while somebody reads it")
+            while self._readers:
+                self._readers.pop().close()
         if self._computed:
             try:
                 with self._own.transaction():
@@ -694,8 +713,9 @@ class World:
     @contextmanager
     def upgrading(self) -> Iterator[Upgrading]:
         """Only for a world that an earlier version stored: its objects become as the present version creates them. What is done with the `Upgrading` is
-        done without an execution, and is one change: all of it is there when the block ends, or none if the block raises."""
-        with self._changing():
+        done without an execution, and is one change: all of it is there when the block ends, or none if the block raises. What is created stands for what was there
+        already, so nothing arrives by it."""
+        with self._changing(arrives=False):
             with closing(Upgrading(self)) as state:
                 yield state
 
@@ -715,21 +735,23 @@ class World:
             storage.release(at)
 
     @contextmanager
-    def _changing(self, held: _Held | None = None) -> Iterator[None]:
-        """One change of the world as a whole, over all its storage: committed at the end, or undone."""
-        with self._own.transaction():
+    def _changing(self, held: _Held | None = None, *, arrives: bool = True) -> Iterator[None]:
+        """One change of the world as a whole, over all its storage: committed at the end, or undone. `arrives` says whether what it creates arrives at whoever waits for signals."""
+        with self._own.transaction(), ExitStack() as committing:
             self._changes, self._starting, computed = Changes(), None, dict(self._computed)
             try:
                 self._begin_change()
                 yield
                 self._determine_strengths()
-                self._keep_arrivals(held)
+                if arrives:
+                    self._keep_arrivals(held)
                 self._keep_computed()
                 (ways, new), number = self._kept_link_ways(), self._own.changes()
                 if ways is not None:
                     ways.include(new)
                 for backend in self._outside.values():
                     backend.prepare()
+                committing.enter_context(self._committing)
                 self._own.commit()  # decides: before it everything is undone, after it nothing is
                 if ways is not None:
                     self._ways = number + 1, ways
@@ -902,6 +924,25 @@ class World:
             self._changes.move(obj, here, there)
             self._note_pointed(content.get("location"))
         return True
+
+    def _in_files(self, obj: WorldObject) -> dict[str, Held]:
+        """What the files hold that an object is or contains, by their paths: of as many as are kept of one change, and one more if there are more."""
+        found, left, ahead = {}, KEPT_BYTES, [(self.path(obj), obj)]
+        while ahead and len(found) <= KEPT_FILES:
+            path, one = ahead.pop()
+            backend = self._backend(one.backend)
+            if not backend.shared:
+                continue
+            if (held := backend.held(one.key, left)) is None:
+                ahead += reversed([(f"{path}/{name}", inside) for name, inside in self.components(one)])
+                continue
+            found[path] = held
+            left -= len(held.data or b"")
+        return found
+
+    def _keep_file_changes(self, number: int, part: int, changes: list[FileChange]) -> None:
+        self._own.keep_file_changes(number, part, [
+            (one.path, one.before, one.after) for one in changes if one.before != one.after or one.before is not None and one.before.data is None])
 
     def _remove(self, obj: WorldObject) -> None:
         self._entry(obj)
@@ -1209,6 +1250,32 @@ class World:
                 held.enter_context(storage.reading())
             yield
 
+    @contextmanager
+    def committed(self) -> Iterator[World | None]:
+        """For the code outside that only reads and does not wait: the world as it was when the last change took effect, all of it from that moment as long as
+        this lasts. A change that is under way is not seen, and goes on meanwhile. Only the files and directories are as they are now. The objects are
+        the same here and there. None if the world is closed; `close` waits for whoever is in this, so nothing is to be waited for in it that can wait for that."""
+        with self._readers_changed:
+            if not self._closed:
+                self._read_with += 1
+            closed, reader = self._closed, self._readers.pop() if self._readers else None
+        if closed:
+            yield None
+            return
+        try:
+            if reader is None:
+                reader = _Reader(self)
+            with reader.at_once(self._committing):
+                yield reader
+        finally:
+            with self._readers_changed:
+                self._read_with -= 1
+                if reader is not None and (self._closed or len(self._readers) >= READERS):
+                    reader.close()
+                elif reader is not None:
+                    self._readers.append(reader)
+                self._readers_changed.notify_all()
+
     def container(self, obj: WorldObject) -> WorldObject | None:
         """The object that contains this one."""
         return self._entry(obj)[0]
@@ -1351,7 +1418,7 @@ class World:
 
     def programs(self, obj: WorldObject, *, parameters: bool = False) -> list[str] | dict[str, dict[str, Any] | None]:
         """The names of the programs of an object, and nothing else of its content. With `parameters`, for each name what
-        the program takes: `{"required": bool, "about": text}` by the name of the argument, or None if nothing says it."""
+        the program takes (`harness_agent.world.parameters`), or None if nothing says it."""
         found = {name: program for name, program in self._stretches(obj).items() if not _why_not_a_program(program)}
         if not parameters:
             return list(found)
@@ -1378,6 +1445,15 @@ class World:
             return record
 
         return map(whole, found)
+
+    def file_changes(self, number: int, part: int = 0) -> tuple[list[FileChange], bool]:
+        """What the execution with a number changed in files, in that order (`FileChange`), and whether there was more than is kept."""
+        found = [FileChange(*one) for one in self._own.file_changes(number, part)]
+        return found[:KEPT_FILES], len(found) > KEPT_FILES
+
+    def changed_files(self, number: int) -> bool:
+        """Whether `file_changes` has anything of an execution. What the files held is not read for it."""
+        return self._own.last_part_of(number) >= 0
 
     def times_executed(self, object: WorldObject, program: str) -> int:
         """How often a program of an object was executed. No record is read for it."""
@@ -1661,6 +1737,47 @@ class World:
             steps.append(name)
         steps.reverse()
         return steps
+
+
+class _Reader(World):
+    """What `World.committed` gives: the same world, read by connections of its own."""
+
+    def __init__(self, world: World) -> None:
+        self._id, self._clock, self.model = world._id, world._clock, world.model
+        self._own, self._outside = world._own.reader(), {}
+        try:
+            for name, backend in world._outside.items():
+                self._outside[name] = backend.reader()
+        except BaseException:
+            self.close()
+            raise
+        self._top_level = {name: self._outside[name] for name in world._top_level}
+        self._know_nothing()
+        self._keep_in_own()
+
+    def close(self) -> None:
+        for storage in (self._own, *self._outside.values()):
+            if isinstance(storage, WorldStore):
+                storage.close()
+
+    @contextmanager
+    def at_once(self, committing: threading.RLock) -> Iterator[None]:
+        """Every read inside sees one state of the world, which is that between two changes in all storages, as none is being committed (`committing`) when it is taken."""
+        with ExitStack() as held:
+            with committing:
+                held.enter_context(self.reading())
+                for storage in (self._own, *self._outside.values()):
+                    if isinstance(storage, WorldStore):
+                        storage.changes()  # SQLite takes the state with the first read
+            try:
+                yield
+            finally:  # `read_once` knows itself when it is of another state
+                kept = self._read_once
+                self._know_nothing()
+                self._read_once = kept
+                for storage in (self._own, *self._outside.values()):
+                    if isinstance(storage, WorldStore):
+                        storage.forget_texts()
 
 
 def _why_not_a_program(found: Any) -> str:

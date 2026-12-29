@@ -11,7 +11,7 @@ arrives where it is received; one that is there from the time before is removed 
 
 External events for the calendar: `CREATE`, `CHANGE` and `REMOVE`, a participant did that with an entry. The content is
 what the program of that name is given, except for the entry, which `object` names. The object of each is the entry. `KEPT`, which no
-participant can bring about, has an entry of an earlier world: the content is that of `CREATE`, with its `creator`. The calendar sends nothing
+participant can bring about, has an entry of an earlier world: the content is that of `CREATE`, with its `by`. The calendar sends nothing
 out.
 """
 
@@ -21,9 +21,10 @@ import heapq
 from datetime import datetime, timedelta
 from typing import Any
 
-from harness_agent.app.component import ANYONE, NOBODY, Component, having, mine, native, only, takes
-from harness_agent.app.exchange import created_for, event_key, participant_name, remembering
+from harness_agent.app.component import ANYONE, NOBODY, Component, asked, component_name, having, limit_in, mine, native, only, only_these, takes, text_in
+from harness_agent.app.exchange import event_key, once, participant_name
 from harness_agent.world.events import CLOCK_EVENT, check_time
+from harness_agent.world.parameters import A_NUMBER, A_PATH, A_TEXT, A_TIME, SOME_SECONDS, list_of, one_of, or_null, up_to
 
 NAME = "calendar"
 CREATE = "create"
@@ -45,11 +46,12 @@ READ_AT_MOST = 100
 KIND_AT_MOST = 40  # characters
 
 # What the programs take that several have.
-ENTRY = {"entry": "the path of an entry"}
-TEXT = {"text": "text"}
-TIME = {"time": "seconds since the epoch, or a local time such as 2026-12-25T09:00"}
-MORE = {"repeat": '"daily", "weekly" or null', "lasts": "how many seconds, or null",
-        "kind": 'a word, such as "task" or "reminder", or null'}
+ENTRY = {"entry": ("the path of an entry", A_PATH)}
+_A_TIME = A_TIME | {"type": ["number", "string"]}
+TEXT = {"text": ("text", A_TEXT)}
+TIME = {"time": ("seconds since the epoch, or a local time such as 2026-12-25T09:00", _A_TIME)}
+MORE = {"repeat": ('"daily", "weekly" or null', one_of(*REPEATS, None)), "lasts": ("how many seconds, or null", or_null(SOME_SECONDS)),
+        "kind": ('a word, such as "task" or "reminder", or null', or_null(A_TEXT | {"maxLength": KIND_AT_MOST}))}
 ALWAYS = ("text", "time", "repeat")  # the fields that an entry has whether or not they were given
 
 
@@ -109,7 +111,7 @@ def _around(first: float, repeat: str | None, now: float) -> tuple[float | None,
 @takes(TEXT | TIME, MORE)
 def _create(me: Any, arguments: dict[str, Any]) -> str:
     """Create an entry: `text`, `time`, and what of `MORE` it is to have. Gives the path of the entry."""
-    given, creator = _asked(me, arguments)
+    given, by = asked(me, arguments)
     _check(given)
     if not {"text", "time"} <= set(given):
         raise ValueError("an entry has a text and a time")
@@ -117,7 +119,7 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
     number = own["last"] + 1
     name = str(number)
     me.change(own | {"last": number, "entries": own["entries"] | {name: _times(given["time"], repeat)}})
-    me.create(name, _entry(given | {"repeat": repeat, "creator": creator, "created": me.time()}, me.id()))
+    me.create(name, _entry(given | {"repeat": repeat, "by": by, "created": me.time()}, me.id()))
     me.call(mine(me, name), "plan")
     return mine(me, name)
 
@@ -125,8 +127,8 @@ def _create(me: Any, arguments: dict[str, Any]) -> str:
 @takes(ENTRY, TEXT | TIME | MORE)
 def _change(me: Any, arguments: dict[str, Any]) -> None:
     """Change an `entry`, given by its path; what is left out stays. With another time the entry is planned again."""
-    given, _ = _asked(me, arguments)
-    name = _name(me, given.pop("entry"))
+    given, _ = asked(me, arguments)
+    name = component_name(me, given.pop("entry"))
     _check(given)
     if not given:
         raise ValueError("nothing is given that the entry is to have")
@@ -140,9 +142,9 @@ def _change(me: Any, arguments: dict[str, Any]) -> None:
 @takes(ENTRY)
 def _remove(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """Remove an `entry`, given by its path. What it waited for is gone with it. Gives its fields as they were."""
-    given, _ = _asked(me, arguments)
-    name = _name(me, given.pop("entry"))
-    _check(given, ())
+    given, _ = asked(me, arguments)
+    name = component_name(me, given.pop("entry"))
+    only_these(given)
     own, removed = me.content(), me.call(mine(me, name), "read")
     me.change(own | {"entries": {other: times for other, times in own["entries"].items() if other != name}})
     me.remove(name)
@@ -150,19 +152,17 @@ def _remove(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 @takes(optional={
-    "from": "only at this time or later",
-    "until": "only before this time",
-    "after": "what the result before this one gave as `after`",
-    "limit": f"how many at most, up to {READ_AT_MOST}; {READ} if not given"})
+    "from": ("only at this time or later", or_null(_A_TIME)),
+    "until": ("only before this time", or_null(_A_TIME)),
+    "after": ("what the result before this one gave as `after`", or_null(list_of(A_NUMBER))),
+    "limit": (f"how many at most, up to {READ_AT_MOST}; {READ} if not given", up_to(READ_AT_MOST))})
 def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The entries with a time in a range, the earliest first: not before `from`, and before `until`; at most `limit`,
     and only those that follow `after`. Each is there once, with its path as `entry` and its first time in the range as
     `at`. `after` in the result is what to give, with the same range, for those that follow, None if there are no more."""
-    _check(arguments, ("from", "until", "after", "limit"), "entries are not read by")
+    only_these(arguments, "from", "until", "after", "limit")
+    limit = limit_in(arguments, READ, READ_AT_MOST)
     start, until, after = _seconds(arguments.get("from")), _seconds(arguments.get("until")), arguments.get("after")
-    limit = arguments.get("limit", READ)
-    if type(limit) is not int or not 1 <= limit <= READ_AT_MOST:
-        raise ValueError(f"the limit is a number from 1 to {READ_AT_MOST}")
     for time in (start, until):
         if time is not None:
             check_time(time)
@@ -191,45 +191,18 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any]:
     kind, participant = value["kind"], value["participant"]
     if kind == KEPT and participant is None:
         kept = dict(value["content"])
-        return {"kind": kind, "object": me.call(me.path(), CREATE, kept | {"participant": kept.pop("creator")})}
+        return {"kind": kind, "object": me.call(me.path(), CREATE, kept | {"participant": kept.pop("by")})}
     if kind not in (CREATE, CHANGE, REMOVE):
         raise ValueError(f"nothing of the kind {kind!r} happens to the calendar")
     participant_name(participant)  # it is one
     given = {} if value["content"] is None else value["content"]
     given |= {"participant": participant}
     if kind == CREATE:
-        path = _create_once(me, given, event_key(value))
+        path = once(me, event_key(value), lambda: me.call(me.path(), CREATE, given))
     else:
-        path = mine(me, _name(me, value["object"]))
+        path = mine(me, component_name(me, value["object"]))
         me.call(me.path(), kind, given | {"entry": path})
     return {"kind": kind, "object": path}
-
-
-def _create_once(me: Any, given: dict[str, Any], event: str | None) -> str | None:
-    """The path of the entry for an event. If the entry was removed since, that stays so, and there is none."""
-    if name := created_for(me.content(), event):
-        return me.path(mine(me, name))
-    path = me.call(me.path(), CREATE, given)
-    if event is not None:
-        me.change(remembering(me.content(), event, _name(me, path)))
-    return path
-
-
-def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    """What a program of the calendar is given, and who asked for it: the object that calls, or the participant when
-    it is the calendar that calls, with an external event. From no other caller a participant is taken."""
-    given, caller = dict(arguments), me.caller()
-    if caller["id"] == me.id():
-        return given, given.pop("participant")
-    return given, {"object": caller["path"]}
-
-
-def _name(me: Any, entry: Any) -> str:
-    """The name of the entry at a path."""
-    path = me.given_path(entry)
-    if path is None or not path.startswith(me.path() + "/"):
-        raise ValueError(f"the calendar contains no {entry!r}")
-    return path.rpartition("/")[2]
 
 
 def _seconds(time: Any) -> Any:
@@ -237,11 +210,11 @@ def _seconds(time: Any) -> Any:
     return datetime.fromisoformat(time).timestamp() if isinstance(time, str) else time
 
 
-def _check(given: dict[str, Any], known: tuple[str, ...] = tuple(TEXT | TIME | MORE), saying: str = "not a part of it:") -> None:
-    if unknown := set(given) - set(known):
-        raise ValueError(f"{saying} {', '.join(sorted(unknown))}")
-    if "text" in given and (not isinstance(given["text"], str) or not given["text"].strip()):
-        raise ValueError("the text of an entry is text and not empty")
+def _check(given: dict[str, Any]) -> None:
+    """Refuse what no entry can have."""
+    only_these(given, *TEXT, *TIME, *MORE)
+    if "text" in given:
+        text_in(given, "text")
     if "time" in given:
         given["time"] = _seconds(given["time"])
         check_time(given["time"])
@@ -270,7 +243,7 @@ def _times(time: float, repeat: str | None) -> list[Any]:
 def _read_entry(me: Any, _arguments: dict[str, Any]) -> dict[str, Any]:
     """The fields of the entry, of `MORE` those that it has. `due` is the last time it came due at, `next` the one it waits for; None if there is none."""
     own = me.content()
-    fields = (*ALWAYS, *MORE, "creator", "created", "state", "due")
+    fields = (*ALWAYS, *MORE, "by", "created", "state", "due")
     return {name: own[name] for name in fields if name in own} | {"next": _awaited(own)}
 
 

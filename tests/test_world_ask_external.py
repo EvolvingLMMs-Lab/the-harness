@@ -612,6 +612,17 @@ class OwnToolTests(ExternalCase):
         self.assertEqual((wake.changed, self.result(wake)["changed_by"], self.commands()), ([], [], []))
         self.assertEqual(self.grown(wake), ("leaf", "nothing"))
 
+    def test_what_it_says_that_it_changed_is_kept(self):
+        """The content of the type `diff` of a tool call, as the protocol has it: a new file had no text before."""
+        file = self.work / "a.txt"
+        diffs = [{"type": "diff", "path": str(file), "oldText": None, "newText": "a"}, {"type": "diff", "path": str(file), "newText": 1}, {"type": "content", "content": {"type": "text", "text": "written"}}]
+        self.steps({"write": [str(file), "a"]}, used("edit", "Write", file, content=diffs), used("edit", "Edit", file, id="t2", status="failed", content=diffs), then="silent")
+        wake = self.wake()
+        written, failed = self.own(wake)
+        self.assertEqual((written["file_changes"], written["result"], "file_changes" in failed), (1, "written", False))
+        [change], more = self.w.file_changes(wake.execution.number, 1)
+        self.assertEqual((change.path, change.before, change.after.data, more), (str(file), None, b"a", False))
+
     def test_it_does_nothing_at_all(self):
         self.steps(then="silent")
         self.assertEqual(self.grown(self.wake()), ("leaf", "nothing"))  # for this message

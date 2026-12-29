@@ -10,6 +10,8 @@ from unittest import mock
 from harness_agent.agent import accessories, growth, initial, nodes, situation
 from harness_agent.agent.context import EXECUTED, TICKS
 from harness_agent.app import exchanged
+from harness_agent.app.attachments import stored as of_the_store
+from harness_agent.app.tasks import programs
 from harness_agent.memory.state import Identity
 from harness_agent.runtime import life_world
 from harness_agent.world import CLOCK_EVENT, World, signals
@@ -119,6 +121,61 @@ class AsNewTests(UpgradeCase):
                 self.assertEqual([(one["event"], one["program"], one.get("every")) for one in now["/Agent"]["waits"]], [(one["event"], one["program"], one.get("every")) for one in fresh["/Agent"]["waits"]])
                 self.assertEqual(now["/Agent"][initial.BROUGHT], initial.VERSION)
 
+    def test_who_made_something_and_what_it_says(self):
+        """What the components contain, as versions 11 to 14 had it: it said who made something by another name in each, and what was said as `text` and `files`."""
+        life = self.life("ada")
+        self.settled(life)
+        file = life.chats.keep("a.gif", "image/gif", b"GIF89a")
+
+        def enters(component, kind, content, **more):
+            occurred = life.world_event(exchanged(component, kind, participant=on_host(USER), content=content, **more), wait=20)
+            self.assertTrue(occurred.entered, occurred.reason)
+
+        post, said = "/App/moments/mail:p", {"blocks": [{"type": "text", "text": "look"}, of_the_store(file["id"], file["name"], "image/gif", 6)]}
+        enters("chat", "message", said)
+        enters("group_chat", "message", {"group": {"platform": "commons", "group": "lounge"}, "message": said})
+        life.world_event(exchanged("moments", "post", participant={"platform": "mail", "account": "bo"}, content={"id": "p", "post": said}), wait=20)
+        enters("moments", "comment", said, object=post)
+        enters("moments", "like", None, object=post)
+        enters("showcase", "work", {"title": "Rain", "kind": "text", "body": "it rains"})
+        enters("showcase", "comment", {"text": "wet"}, object="/App/showcase/1")
+        enters("calendar", "create", {"text": "tea", "time": 9e9})
+        enters("tasks", "create", {"text": "later", "appears": 9e9})
+        enters("browser", "subscribe", {"url": "http://a.test/feed"})
+        (folder := self.root / "papers").mkdir()
+        enters("terminal", "connect", {"place": {"folder": str(folder)}, "title": "papers", "system": "Windows", "shell": "powershell", "here": True, "instructions": None})
+        self.settled(life)
+        now = self.everything(life)
+        [liked] = [path for path, own in now.items() if own.get("kind") == "like"]
+        [workspace] = [path for path in now if path.startswith("/App/terminal/")]
+        with_files = {"/App/chat/harness:@user/1": "sender", "/App/group_chat/commons:lounge/1": "sender", post: "participant", f"{post}/1": "participant"}
+        was = with_files | {liked: "participant", "/App/showcase/1": "publisher", "/App/showcase/1/1": "commenter", "/App/calendar/1": "creator", "/App/browser/http:%2F%2Fa.test%2Ffeed": "creator", workspace: "creator"}
+        named = {"id": file["id"], "name": file["name"], "type": "image/gif", "size": 6}
+        with life._world_lock, life.world._changing():
+            world = life.world
+            for path, name in was.items():
+                obj = world.resolve(path)
+                own = {name if field == "by" else field: value for field, value in world.content(obj).items()}
+                if path in with_files:
+                    own["content"] = {field: value for field, value in own["content"].items() if field != "blocks"} | {"text": "look", "files": [named]}
+                    world._remove(world.resolve(f"{path}/attachment-1"))
+                world._change(obj, own)
+            own = world.content(tasks := world.resolve("/App/tasks"))
+            [(number, later)] = own["coming"].items()  # one that has not appeared is no object
+            world._change(tasks, own | {"coming": {number: later | {"task": {"creator" if name == "by" else name: value for name, value in later["task"].items()}}}})
+            world._change(agent := world.resolve("/Agent"), world.content(agent) | {initial.BROUGHT: 11})
+        last = life._last_execution()
+        life.close()
+        life = self.opened(None, "ada")
+        then = self.everything(life)
+        self.assertEqual({path: then[path].get("by") for path in was}, {path: now[path]["by"] for path in was})
+        self.assertEqual({path for path in then.keys() | now.keys() if path.startswith("/App") and then.get(path) != now.get(path)}, set())
+        life.close()
+        life = self.life("ada")
+        self.settled(life)
+        done = [(one.path, one.program) for one in self.records(life, after=last)]  # what the tasks do after each version is no signal, so the model is not woken
+        self.assertEqual((done, life.given_ask.asked), ([("/App/tasks", "renewed")], []))
+
     def test_what_was_written_of_what_came_is_as_it_is_written_now(self):
         for version in STORED[1:]:
             with self.subTest(version):
@@ -164,6 +221,8 @@ class KeptTests(UpgradeCase):
                 notes = [own["text"] for path, own in self.everything(life).items() if path.startswith("/Agent/memory/") and "text" in own]
                 self.assertIn("noted by the model", notes)
                 self.assertEqual(self.content(life, PAPERS)["place"], {"folder": "C:\\old\\papers"})
+                first = self.content(life, "/App/chat/harness:@user/1")
+                self.assertEqual((first["by"], first["content"]), (on_host(USER), {"blocks": [{"type": "text", "text": "hello"}]}))
                 life.close()
                 life = self.of(version, lay=False)
                 self.assertEqual([row["text"] for row in life.world_chat.page("main")["records"]], ["hello", "hello back", "note", "tool", "nothing", "nothing"])
@@ -171,6 +230,34 @@ class KeptTests(UpgradeCase):
                 self.assertTrue(life.world_event(exchanged("chat", "message", participant=on_host(USER), content={"text": "and now"}), wait=20).entered)
                 self.settled(life)
                 self.assertTrue(any("and now" in text for text in life.given_ask.texts()))
+
+    def test_a_task_that_has_not_appeared_is_no_object_any_more(self):
+        """There each task of the introduction was an object from the beginning. What had appeared stays, and the others are created when they appear, and wake the model by their signals."""
+        def there():
+            return {path: self.content(life, path)["group"] for path in map("/App/tasks/{}".format, self.names(life, "/App/tasks"))}
+
+        for version in STORED:
+            with self.subTest(version):
+                life = self.opened(version, id := f"of-{version}")
+                began, last = self.content(life, "/App/tasks")["began"], max((one.time for one in life.world.executions(limit=1, latest_first=True)), default=None)
+                before = there()
+                life.close()
+                now = max(began or 0, last or 0) + 1
+                life = self.made(Identity(id), clock=lambda: now)
+                life.start()
+                self.settled(life)
+                stays = there()
+                self.assertEqual(stays, {path: group for path, group in before.items() if group in (None, 1)})
+                life.given_ask.asked.clear()
+                began = self.content(life, "/App/tasks")["began"]
+                for group, day in ((2, 1), (3, 3)):
+                    now = programs._morning(began, day)
+                    self.settled(life)
+                    new = [path for path, its in there().items() if its == group]
+                    self.assertEqual(len(new), 3 if group == 2 else 2)
+                    self.assertFalse(set(new) & set(before))
+                    self.assertTrue(any(new[0] in text for text in life.given_ask.texts()))
+                self.assertLessEqual(set(stays), set(there()))
 
     def test_what_it_wears(self):
         for version in STORED:

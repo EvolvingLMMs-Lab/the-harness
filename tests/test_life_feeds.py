@@ -5,7 +5,6 @@ import contextlib
 import io
 import json
 import threading
-import time
 import unittest
 from unittest import mock
 
@@ -19,7 +18,7 @@ from harness_agent.app.browser import subscription_name
 from harness_agent.memory.state import Identity
 from harness_agent.runtime.life import Life
 from harness_agent.runtime.life_feeds import BROWSER
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 
 AGENT = {"object": "/Agent"}
 NEWS, SITE = "https://news.example/feed.xml", "https://site.example/"
@@ -97,7 +96,7 @@ class SubscribingTests(FeedsCase):
             "id": PATH, "url": NEWS, "title": "News", "source_type": "rss", "added_by": "Owner", "scope": "personal",
             "interval_seconds": 900.0, "last_checked": 0, "last_error": None, "item_count": 1})
         own = self.content(life, PATH)
-        self.assertEqual((own["creator"], own["url"], [item["id"] for item in own["items"]]), (on_host(USER), NEWS, ["a"]))
+        self.assertEqual((own["by"], own["url"], [item["id"] for item in own["items"]]), (on_host(USER), NEWS, ["a"]))
         again = self.subscribe(life, NEWS, title="mine", interval_seconds=60)
         self.assertEqual((again["already"], again["subscribed"]["title"], again["subscribed"]["interval_seconds"]), (True, "mine", 60))
         item, = life.feeds.read_items(PATH)
@@ -145,7 +144,7 @@ class SubscribingTests(FeedsCase):
         item = {"feed_url": NEWS, "feed_title": "News", "id": "x", "title": "Item x", "link": "https://news.example/x", "summary": "", "published": ""}
         life._on_shared_feed_items([item])
         self.assertTrue(until(lambda: self.names(life, BROWSER) and told(life) == ["x"]))
-        self.assertEqual(self.content(life, PATH)["creator"], {"platform": "commons", "account": "subscriptions"})
+        self.assertEqual(self.content(life, PATH)["by"], {"platform": "commons", "account": "subscriptions"})
         life._on_shared_feed_items([item])
         self.later_not(life)
         self.assertEqual((told(life), life.feeds.list(), self.web.asked), (["x"], [], []))  # the Commons looks at it, and lists it
@@ -154,7 +153,7 @@ class SubscribingTests(FeedsCase):
         self.assertTrue(until(lambda: life.entering()))
         life.resume()
         self.assertEqual(told(life), ["x", "y"])
-        life.feeds.shared_are(set())
+        life.feeds._shared_are(set())
         self.assertEqual(self.names(life, BROWSER), [])
 
     def later_not(self, life):
@@ -255,7 +254,7 @@ class RouteTests(ExchangeCase):
             self.settled(self.ada)
             last = self.ada._last_execution()
             does("subscribe", url=NEWS)
-            creator = self.content(self.ada, PATH)["creator"]
+            creator = self.content(self.ada, PATH)["by"]
             does("unsubscribe", id=PATH)
             return creator, [(one.path, one.program, [(change.how, change.path) for change in one.changed]) for one in self.records(self.ada, after=last)
                              if one.path == BROWSER and one.program not in ("receive", "read")]  # a wake has what it holds read
@@ -278,7 +277,6 @@ class RouteTests(ExchangeCase):
         self.ask(action="subscribe", url=NEWS)
         self.settled(self.ada)
         still, last = self.disk(self.ada), self.ada._last_execution()
-        self.ada.feeds.world_changed()  # read anew
         shown = self.ask()
         self.assertEqual(([row["id"] for row in shown["feeds"]], [item["id"] for item in shown["items"]], shown["counts"]), ([PATH], ["a"], {PATH: 1}))
         self.assertEqual(shown["feeds"][0]["latest"]["title"], "Item a")
@@ -303,7 +301,7 @@ class BroughtOverTests(FeedsCase):
 
     def check(self, life):
         """What the two had is there, and none of it is new."""
-        self.assertEqual([(row["url"], row["title"], row["creator"], [item["id"] for item in row["items"]]) for row in life.feeds.rows()],
+        self.assertEqual([(row["url"], row["title"], row["by"], [item["id"] for item in row["items"]]) for row in life.feeds.rows()],
                          [(NEWS, "News", AGENT, ["b", "a"]), (SITE, "Mine", on_host(USER), ["page-1"])])
         self.assertEqual([row["seen"] for row in life.feeds.rows()], [["old", "a", "b"], ["page-1"]])
         self.assertEqual([(row["interval_seconds"], row["last_checked"]) for row in life.feeds.list()], [(1800.0, START - 60), (900.0, START - 60)])

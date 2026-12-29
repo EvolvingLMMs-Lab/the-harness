@@ -10,7 +10,6 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
-from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):
@@ -52,9 +51,9 @@ class ProgramCase(WorldCase):
             return [state.create(None, name, content) for name, content in objects.items()]
 
     def disk(self):
-        """Every byte of the world: its own folder and the directory attached to it."""
+        """Every byte of the world: its own folder and the directory attached to it, but not where SQLite notes who reads."""
         return {str(file): hashlib.sha256(file.read_bytes()).hexdigest() if file.is_file() else None
-                for at in ("world", "work") for file in sorted((self.base / at).rglob("*"))}
+                for at in ("world", "work") for file in sorted((self.base / at).rglob("*")) if not file.name.endswith("-shm")}
 
     def records(self):
         return list(self.w.executions())
@@ -374,7 +373,13 @@ class AllOrNothingTests(ProgramCase):
             if a['fail']:
                 1 / 0
         """)))
-        self.refused(Failed, a, "fill", {"fail": True})
+        def files():  # SQLite's log has what did not fit into the memory, and nobody finds it there
+            return {file: found for file, found in self.disk().items() if not file.endswith("-wal")}
+
+        still = files(), len(self.records())
+        with self.assertRaises(Failed):
+            execute(self.w, a, "fill", {"fail": True})
+        self.assertEqual((files(), len(self.records()), list(self.w.components(a))), (*still, []))
         execute(self.w, a, "fill", {"fail": False})
         self.assertEqual(len(list(self.w.components(a))), 400)
 
@@ -441,15 +446,15 @@ class FileTests(ProgramCase):
                 self.assertEqual((self.dir / "notes.txt").read_bytes(), b"changed")
                 with World(self.base / "world", clock=self.world_clock, top_level={"work": WorkDirectory(self.dir)}) as world:
                     if moment == "inside":
-                        # SQLite leaves its unused journal of the dead process until the next change.
-                        now = {file: found for file, found in self.disk().items() if not file.endswith("-journal")}
+                        # The world is open, and SQLite has its log beside it as long as it is.
+                        now = {file: found for file, found in self.disk().items() if not file.endswith("-wal")}
                         self.assertEqual(now, before)
                         self.assertEqual(list(world.executions()), [])
                     else:
                         self.assertEqual(len(list(world.executions())), 4)
                         self.assertEqual((self.dir / "src").read_bytes(), b"a file now")
                         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["notes.txt", "src"])
-                        self.assertEqual([p.name for p in (self.base / "world").iterdir()], ["world.db"])
+                        self.assertEqual([p.name for p in (self.base / "world").iterdir() if not p.name.endswith(("-wal", "-shm"))], ["world.db"])
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ from typing import Any
 
 from agent_space.space import Refused, Space, SqliteStore
 from agent_space.util import now
-from harness.sdk import space_media as media
+from harness.sdk import space_media as media, space_online
 
 from .transport import DEFAULT_API_BASE, TelegramAPI, normalize_api_base
 
@@ -225,11 +225,9 @@ class TelegramSpace:
         self.owner_identity = owner_identity
         self.api = api if api is not None else TelegramAPI(token, api_base)
         self.poll_timeout = poll_timeout
-        self.online = False
         self.self_id: str | None = None
         self.username: str | None = None
         self.nickname = ""
-        self.error: str | None = None
         self.sent_ids: deque[str] = deque(maxlen=500)
         self.sent_count: dict[str, int] = {}
         self.messages: dict[str, dict[str, Any]] = {}
@@ -237,7 +235,6 @@ class TelegramSpace:
         self._seen_order: deque[str] = deque()
         self._seen: set[str] = set()
         self._chat_names: dict[str, str] = {}
-        self._login_refused = False
         self._coming = media.InOrder()
         self._closing = False
 
@@ -268,6 +265,7 @@ class TelegramSpace:
             keep_seconds=90 * 86400 if store else None,
             hello={"inspector.profile": profile},
         )
+        self.online = space_online.Online(self.space, "telegram.online", lambda: {"user": self.self_id, "username": self.username})
         h = self.space.handlers
         h.observe, h.admit = self._observe, self._admit
         h.verbs.update({
@@ -294,13 +292,9 @@ class TelegramSpace:
             "user": self.self_id,
             "username": self.username,
             "nickname": self.nickname,
-            "online": self.online,
+            **self.online.shown(),
             "confirmed": now(),
         }
-        if self.error:
-            account["error"] = self.error
-        if self._login_refused:
-            account["login"] = False
         recent = [
             self.messages[m]
             for m in list(self.order)[-RECENT:]
@@ -354,19 +348,6 @@ class TelegramSpace:
         return {"result": {"groups": [{"group": group, "name": name} for group, name in sorted(self.settings.known_groups.items())]}}
 
     # -- Telegram long-polling & inbound routing --------------------------------------------
-
-    def _set_online(self, online: bool) -> None:
-        if online:
-            self.error = None
-        if online != self.online:
-            self.online = online
-            self.space.emit(
-                "telegram.online",
-                {"online": online, "user": self.self_id, "username": self.username,
-                 **({"reason": self.error} if self.error else {}), **({"login": False} if self._login_refused else {})},
-                things=["account"],
-                source="outside",
-            )
 
     def _remember_group(self, chat: dict[str, Any]) -> None:
         gid = str(chat["id"])
@@ -551,21 +532,16 @@ class TelegramSpace:
                     self.self_id = str(me["id"])
                     self.username = me.get("username") or None
                     self.nickname = me.get("first_name") or self.username or ""
-                self._login_refused = False
-                self._set_online(True)
+                self.online.is_now(True)
                 await self.poll_once()
                 wait = 0.5
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self.error = self.api.redact(str(error) or type(error).__name__)
-                refused = (getattr(error, "data", None) or {}).get("error_code") in (401, 404)  # a token that is not valid, or that was revoked
-                if refused and not self._login_refused:
-                    self._login_refused = True
-                    if not self.online:  # else it is told as it goes offline
-                        self.space.emit("telegram.online", {"online": False, "login": False, "reason": self.error}, things=["account"], source="outside")
-                self._set_online(False)
-                self.space.emit("telegram.connection_failed", {"error": self.error}, source="outside")
+                reason = self.api.redact(str(error) or type(error).__name__)
+                # 401 and 404: a token that is not valid, or that was revoked.
+                self.online.is_now(False, reason, refused=(getattr(error, "data", None) or {}).get("error_code") in (401, 404))
+                self.space.emit("telegram.connection_failed", {"error": reason}, source="outside")
                 if not self._closing:
                     await asyncio.sleep(wait)
                     wait = min(wait * 2, 30.0)
@@ -580,7 +556,7 @@ class TelegramSpace:
             await self.space.wait_closed()
         finally:
             self._closing = True
-            self._set_online(False)
+            self.online.is_now(False)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             self._coming.stop()

@@ -200,7 +200,7 @@ class DefaultTests(ConsentCase):
     """Nobody has decided anything yet."""
 
     def test_the_agent_has_a_command_executed_without_a_request(self):
-        kept = {"place": {"folder": "/kept"}, "title": "x", "creator": ADA, "time": 1, "state": "connected", "since": 1, "system": "Linux", "shell": "/bin/sh",
+        kept = {"place": {"folder": "/kept"}, "title": "x", "by": ADA, "time": 1, "state": "connected", "since": 1, "system": "Linux", "shell": "/bin/sh",
                 "instructions": None, "instructions_time": 1, "last": 0, "commands": []}
         self.external("terminal", KEPT, content=kept)  # as of a world that was put aside
         for path in (T, P, f"{T}/{workspace_name(kept['place'])}"):

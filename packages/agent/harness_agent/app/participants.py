@@ -1,15 +1,14 @@
 """Which participant an object of the App is of, the same way for all of them.
 
-It is the participant who made it, whatever the object calls that in its content (`MADE_BY`). If it was made by an object of the world, as what the
-Agent sends is, or says nothing of that, it is the participant of the object that contains it, and so on outwards: of a message that was sent to
+What was made by somebody has in its content `by`: the participant, or the object of the world. It is of the participant who made it. If it was made by an
+object, as what the Agent sends is, or by nobody, it is of the one its content names as `participant`, as a conversation does; or else it is the participant of the object that contains it, and so on outwards: of a message that was sent to
 somebody it is the one the conversation is with. If none of them has one there is none.
 
 Who brought something in from outside, as a workspace, did not make what goes on there. Such an object is of nobody by what its content says of who
 that was; a component names the `read` of the objects it has of this kind (`Component.brought_in`). That it was brought in is an event, of who did that.
 
 `natives` of the App puts these around the programs that the components bring, so no component does anything for it:
-- `read` of every object also gives it, as `participant`. The names that the components have for it stay as they are, and if one of them is
-  `participant` itself that is what is given. What contains the object and has it read to list it gets no more than before.
+- `read` of every object also gives it, as `participant`; if the object itself gives one, that is it. What contains the object and has it read to list it gets no more than before.
 - What a component gives for an external event also has it: the participant the event is from, or if it is from none, that of the object.
 """
 
@@ -23,7 +22,6 @@ from harness_agent.app.component import mine
 from harness_agent.app.exchange import is_participant
 from harness_agent.world.backends import Native
 
-MADE_BY = ("participant", "sender", "publisher", "commenter", "creator")
 ONLY = "only_participant"  # with this alone as argument `read` gives the participant and reads nothing else
 
 
@@ -47,7 +45,7 @@ def reading(function: Native, brought_in: bool = False) -> Native:
 
     def own(me: Any) -> dict[str, str] | None:
         content = {} if brought_in else me.content()
-        return next((content[name] for name in MADE_BY if is_participant(content.get(name))), None) or participant_of(me, mine(me, ".."))
+        return next((content[name] for name in ("by", "participant") if is_participant(content.get(name))), None) or participant_of(me, mine(me, ".."))
 
     return read
 

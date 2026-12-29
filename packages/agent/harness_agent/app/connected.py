@@ -42,12 +42,13 @@ from typing import Any
 from harness_agent.world import blocks
 from harness_agent.app import admission, attachments, conversations
 from harness_agent.app.admission import EVERYONE, GROUPS, LISTED, PEOPLE
-from harness_agent.app.component import ANYONE, NOBODY, given_object, having, mine, native, only, takes
+from harness_agent.app.component import ANYONE, NOBODY, contained, given_object, having, mine, native, only, only_these, takes
 from harness_agent.app.consent import (AGENT, ANY_OBJECT, CONSENT, CONSENTING, CONSENTS, DECIDED, NO_OBJECT, PERMIT, REQUEST, THE_AGENT, Permissions, answer, as_permission, ask_for,
                                        closed, counts, permitting, receive_consent, requesting_any)
-from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message, contained
+from harness_agent.app.conversations import ABOUT, CHANGED, CONTENT, KEPT, MESSAGE, MESSAGES, RECEIVED, SENDING, change_message
 from harness_agent.app.exchange import NOT_SENT, SENT, created_for, event_key, exchanged, participant_name
 from harness_agent.world.backends import Native
+from harness_agent.world.parameters import ANY_TEXT, A_PATH, A_TEXT, SOME_FIELDS, WHOLE, YES_OR_NO, check_names, or_null
 
 NAME = "connected"  # what the programs are registered under
 
@@ -179,7 +180,7 @@ def _things(me: Any) -> list[str]:
 # Acts: what a program asked for outside, in the content of its object.
 
 
-def _asked(me: Any, own: dict[str, Any], one: dict[str, Any]) -> tuple[dict[str, Any], int]:
+def _with_act(me: Any, own: dict[str, Any], one: dict[str, Any]) -> tuple[dict[str, Any], int]:
     """The content of an object with one more, and the number of that."""
     number, acts = own.get("last_act", 0) + 1, own.get("acts", [])
     over = [one["number"] for one in acts if one["state"] != ASKED][:max(0, len(acts) + 1 - ACTS)]
@@ -203,7 +204,7 @@ def _act(me: Any, arguments: dict[str, Any]) -> int:
     """A declared program. Gives the number by which `read` of the same object tells what came of it."""
     program, own = me.execution()["program"], me.content()
     verb, takes_ = own["verbs"][program], own["parameters"].get(program, {})
-    _check(program, takes_, arguments)
+    check_names(program, takes_, arguments)
     top = "/".join(me.path().split("/")[:3])
     if me.path() == top:
         if own["state"] != CONNECTED:
@@ -213,7 +214,7 @@ def _act(me: Any, arguments: dict[str, Any]) -> int:
                              me.caller()["id"] == me.id() or me.lets(me.path(), "begin"))
     else:
         me.call(top, _INSIDE, {"what": ACT})
-    own, number = _asked(me, own, {"program": program, "arguments": arguments, "by": me.caller()})
+    own, number = _with_act(me, own, {"program": program, "arguments": arguments, "by": me.caller()})
     me.change(own)
     me.send(exchanged(top.rpartition("/")[2], ACT, object=me.path(), content={"number": number, "verb": verb["verb"], "object": _called(own), "arguments": arguments}))
     return number
@@ -225,13 +226,6 @@ def _somebody(me: Any, own: dict[str, Any], account: Any) -> dict[str, str]:
         raise ValueError(f"no account is called {account!r}")
     any_case = (own["declared"].get("messages") or {}).get("any_case")
     return {"platform": me.path().rpartition("/")[2], "account": account.strip().lower() if any_case else account.strip()}
-
-
-def _check(program: str, said: dict[str, Any], arguments: dict[str, Any]) -> None:
-    if unknown := set(arguments) - set(said):
-        raise ValueError(f"{program!r} takes {', '.join(said) or 'nothing'}, not {', '.join(sorted(unknown))}")
-    if missing := [name for name, one in said.items() if one["required"] and name not in arguments]:
-        raise ValueError(f"{program!r} needs {', '.join(missing)}")
 
 
 def _called(own: dict[str, Any]) -> str | None:
@@ -314,7 +308,7 @@ def _receive_in_thing(me: Any, arguments: dict[str, Any]) -> Any:
             me.change(me.content() | {"wrote": True})
         if name := created_for(me.content(), held["event"]):
             return me.path(mine(me, name))
-        return conversations.create_message(me, _made(given), held["content"], held["sender"], RECEIVED, held["event"])[0]
+        return conversations.create_message(me, _made(given), held["content"], held["by"], RECEIVED, held["event"])[0]
     if "kept" in arguments:
         created = conversations.keep(me, _made(given), arguments["kept"])
         me.change(me.content() | arguments.get("fields", {}))
@@ -371,10 +365,10 @@ def _as_received(message: dict[str, Any]) -> dict[str, Any]:
     fields = {name: value for name, value in message.items() if name in conversations.READABLE}
     if fields["state"] != RECEIVED or not isinstance(id := message_called(fields["content"]), str):
         return fields
-    return fields | {"event": event_key({"kind": MESSAGE, "participant": fields["sender"], "id": id})}
+    return fields | {"event": event_key({"kind": MESSAGE, "participant": fields["by"], "id": id})}
 
 
-READ_HERE = MESSAGES | {"news": "the number of one of its news, to read all of it", "act": "the number that a program of this object gave, to read what came of it"}
+READ_HERE = MESSAGES | {"news": ("the number of one of its news, to read all of it", WHOLE), "act": ("the number that a program of this object gave, to read what came of it", WHOLE)}
 
 
 def _one_of(me: Any, own: dict[str, Any], arguments: dict[str, Any], *fields: str) -> Any:
@@ -418,7 +412,7 @@ def _read_thing(me: Any, arguments: dict[str, Any]) -> Any:
     return found | said | _last(own) | _contains(me)
 
 
-REPLY_TO = {"reply_to": "the path of a message in this object that it answers"}
+REPLY_TO = {"reply_to": ("the path of a message in this object that it answers", A_PATH)}
 
 
 def _trusted(me: Any) -> bool:
@@ -430,12 +424,11 @@ def _trusted(me: Any) -> bool:
 @takes(CONTENT, REPLY_TO)
 def _send_in_thing(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message here. Gives its path."""
-    known, top = {"content", "reply_to"}, "/".join(me.path().split("/")[:3])
+    top = "/".join(me.path().split("/")[:3])
     if _trusted(me):
         by, begins, content = arguments["by"], arguments["begins"], arguments["content"]
     else:
-        if unknown := set(arguments) - known:
-            raise ValueError(f"not among {', '.join(sorted(known))}: {', '.join(sorted(unknown))}")
+        only_these(arguments, "content", "reply_to")
         if not me.lets(top, "send"):
             raise ValueError(f"{top!r} does not let {me.caller()['path']!r} call 'send'")
         by, begins, content = me.caller(), me.lets(top, "begin"), attachments.embedded(me, arguments["content"])
@@ -532,8 +525,8 @@ def _spoken_to(me: Any, own: dict[str, Any], what: str, name: str, wrote: bool, 
     return admission.with_admitted(own, what, name, {"time": me.time(), "by": {"object": me.path()}})
 
 
-@takes({"what": "only the objects that this one contains call this", "whose": "as they do", "wrote": "as they do", "begins": "as they do", "message": "as they do", "text": "as they do",
-        "by": "as they do"})
+@takes({"what": ("only the objects that this one contains call this", A_TEXT), "whose": ("as they do", SOME_FIELDS), "wrote": ("as they do", YES_OR_NO), "begins": ("as they do", YES_OR_NO),
+        "message": ("as they do", A_PATH), "text": ("as they do", ANY_TEXT), "by": ("as they do", SOME_FIELDS)})
 def _inside(me: Any, arguments: dict[str, Any]) -> Any:
     """What the objects in a connection need of it: whether something goes out now (`ACT`), whether something can be said (`MESSAGE`), and that a message waits (`WAITING`)."""
     if not me.caller()["path"].startswith(f"{me.path()}/"):
@@ -555,8 +548,8 @@ def _inside(me: Any, arguments: dict[str, Any]) -> Any:
 
 
 # Two fields, as there are accounts with a `/` in what they are called.
-TO = {"to": "the path of what is in this object and is spoken in; this or `account`",
-      "account": "what the platform calls the account of somebody; this or `to`"}
+TO = {"to": ("the path of what is in this object and is spoken in; this or `account`", A_PATH),
+      "account": ("what the platform calls the account of somebody; this or `to`", A_TEXT)}
 
 
 def _where_to(me: Any, own: dict[str, Any], arguments: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
@@ -573,14 +566,14 @@ def _where_to(me: Any, own: dict[str, Any], arguments: dict[str, Any]) -> tuple[
 @takes(CONTENT, TO)
 def _send(me: Any, arguments: dict[str, Any]) -> str:
     """Send one message to somebody who wrote here before or is admitted, or in a group. Gives the path of the message."""
-    _check("send", _send.parameters, arguments)
+    check_names("send", _send.parameters, arguments)
     return _sent(me, arguments, False)
 
 
 @takes(CONTENT, TO)
 def _begin(me: Any, arguments: dict[str, Any]) -> str:
     """The same, also for somebody who never wrote."""
-    _check("begin", _begin.parameters, arguments)
+    check_names("begin", _begin.parameters, arguments)
     return _sent(me, arguments, True)
 
 
@@ -607,7 +600,7 @@ def _check_request(me: Any, own: dict[str, Any], program: Any, arguments: dict[s
     if key not in RULES.open(own) or key == "read":
         raise ValueError(f"{path!r} has no program {program!r} that is requested")
     said = me.programs(path, parameters=True).get(program)
-    _check(program, said or {}, arguments)
+    check_names(program, said or {}, arguments)
     return key
 
 
@@ -680,11 +673,11 @@ def _come(me: Any, own: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]
     """A participant said something there. In a private conversation it is asked whether that one is admitted, and else whether the group is."""
     if own["state"] == DISCONNECTED:
         raise ValueError(_not_there(me, own))
-    content, sender = value["content"], value["participant"]
-    name = participant_name(sender)
+    content, by = value["content"], value["participant"]
+    name = participant_name(by)
     person, layers = content.get("person"), content["in"]
     what, whose = (PEOPLE, participant_name(person)) if person is not None else (GROUPS, content["group"])
-    held = {"sender": sender, "content": attachments.as_given(me, content["message"]), "event": event_key(value), "in": layers} | {part: content[part] for part in ("person", "group") if content.get(part)}
+    held = {"by": by, "content": attachments.as_given(me, content["message"]), "event": event_key(value), "in": layers} | {part: content[part] for part in ("person", "group") if content.get(part)}
     hears = (own["declared"].get("messages") or {}).get("hears", admission.ALL)
     if (now := admission.judged(own, what, whose, content.get("addressed", True) is not False, hears)) == admission.IN:
         path = _said(me, held)
@@ -695,7 +688,7 @@ def _come(me: Any, own: dict[str, Any], value: dict[str, Any]) -> dict[str, Any]
         me.call(mine(me, first), "receive", {"in": outer[1:], "given": given, "more": _more(content)})
     if now == admission.OUT:
         return None
-    who = {"participant": sender, "title": content.get("title") or name} if what == PEOPLE else {"group": whose, "title": content.get("title") or whose, "from": []}
+    who = {"participant": by, "title": content.get("title") or name} if what == PEOPLE else {"group": whose, "title": content.get("title") or whose, "from": []}
     path, new = admission.arrive(me, what, whose, who, held)
     return {"kind": admission.ARRIVED, "object": path} if new else None
 
@@ -705,7 +698,7 @@ def _said(me: Any, held: dict[str, Any]) -> str:
     layers, given, more = held["in"], _given(me, me.content()), _more(held)
     first = _ensured(me, layers[0], given, more if len(layers) == 1 else None)
     return me.call(mine(me, first), "receive", {"in": layers[1:], "given": given, "more": more, "name": layers[-1].get("name"),
-                                      "said": {name: held[name] for name in ("sender", "content", "event")}})
+                                      "said": {name: held[name] for name in ("by", "content", "event")}})
 
 
 def _becomes(me: Any, held: dict[str, Any]) -> str:
@@ -773,15 +766,14 @@ def _settings(me: Any, own: dict[str, Any], value: dict[str, Any]) -> dict[str, 
     return {"kind": SETTINGS, "object": me.path()}
 
 
-@takes(optional={"request": "the number of a request, to read what became of it", "act": READ_HERE["act"], "news": READ_HERE["news"],
-                 "before": "of what it contains: only what came before this one, as it was given"})
+@takes(optional={"request": ("the number of a request, to read what became of it", WHOLE), "act": READ_HERE["act"], "news": READ_HERE["news"],
+                 "before": ("of what it contains: only what came before this one, as it was given", or_null(A_TEXT))})
 def _read(me: Any, arguments: dict[str, Any]) -> Any:
     """What the connection is, how it stands, who comes in, what it contains, what its programs and those of the things there do, and the last of what was asked for."""
     own = me.content()
     if (one := _one_of(me, own, arguments, "news", "act", "request")) is not None:
         return one
-    if unknown := set(arguments) - {"before"}:
-        raise ValueError(f"not among request, act, news, before: {', '.join(sorted(unknown))}")
+    only_these(arguments, "before")
     declared = own["declared"]
     found = {name: own[name] for name in FIELDS if own.get(name) not in (None, {})}
     if declared.get("description"):

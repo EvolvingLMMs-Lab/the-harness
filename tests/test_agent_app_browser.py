@@ -19,7 +19,7 @@ from harness_agent.app import browser as module
 from harness_agent.app.browser import (BROWSER, ITEMS, KEPT, NEW_ITEM, NOT_OPENED, OPEN, OPENED, READ_AT_MOST, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, _page,
                                        subscription_name)
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, WorldError
-from test_agent_app import AppCase
+from test_agent_app import ALONE, AppCase
 from test_world_objects import execute
 from test_world_programs import CALL, source
 
@@ -29,6 +29,8 @@ RESULTS = [{"title": f"r{number}", "url": f"https://example.com/{number}", "text
 
 
 class BrowserCase(AppCase):
+    COMPONENTS = ALONE
+
     def setUp(self):
         super().setUp()
         self.agent = self.add("caller", {"programs": {"call": CALL}})  # what the Agent will be able to do, by an object of the test
@@ -232,7 +234,7 @@ class SubscriptionTests(BrowserCase):
         self.assertEqual((self.content(path)["items"], self.result(before)), ([first], None))
         self.comes(path, "https://example.com/2", "two")
         second = {"title": "two", "url": "https://example.com/2", "time": 200}
-        self.assertEqual(self.ask("read", path), {"url": FEED, "title": None, "type": None, "creator": {"object": "/caller"}, "items": [{"number": 1} | first, {"number": 2} | second], "before": None})
+        self.assertEqual(self.ask("read", path), {"url": FEED, "title": None, "type": None, "by": {"object": "/caller"}, "items": [{"number": 1} | first, {"number": 2} | second], "before": None})
         self.assertEqual(self.ask("read", page=path, limit=1)["items"], [{"number": 2} | second])
         self.assertEqual(self.ask("read", page=path, limit=1)["before"], 2)
         self.assertEqual(self.sent, [])
@@ -242,10 +244,10 @@ class SubscriptionTests(BrowserCase):
         ada = {"platform": "mail", "account": "ada"}
         path, before = f"/App/browser/{subscription_name(FEED)}", self.last()
         self.external("browser", SUBSCRIBE, participant=ada, content={"url": FEED, "title": "news", "participant": {"object": "/Agent"}}, id="1")
-        self.assertEqual((self.result(before), self.content(path)["creator"]), ({"kind": SUBSCRIBE, "object": path, "participant": ada}, ada))
+        self.assertEqual((self.result(before), self.content(path)["by"]), ({"kind": SUBSCRIBE, "object": path, "participant": ada}, ada))
         self.assertIn(("/App/browser", "subscribe"), self.steps(before))
         self.assertEqual(self.ask("subscribe", url=FEED, title="other"), path)
-        self.assertEqual((self.content(path)["title"], self.content(path)["creator"]), ("other", ada))
+        self.assertEqual((self.content(path)["title"], self.content(path)["by"]), ("other", ada))
         self.fails("subscribe", url=SITE, participant=ada)
         before = self.last()
         self.external("browser", UNSUBSCRIBE, participant=ada, content={"url": FEED})
@@ -336,7 +338,7 @@ class PermissionTests(BrowserCase):
         found = {name for node in ast.walk(tree) for name in (
             [alias.name for alias in node.names] if isinstance(node, ast.Import) else
             [node.module] if isinstance(node, ast.ImportFrom) else [])}
-        self.assertEqual(found, {"__future__", "re", "typing", "harness_agent.app.component", "harness_agent.app.exchange"})
+        self.assertEqual(found, {"__future__", "collections.abc", "re", "typing", "harness_agent.app.component", "harness_agent.app.exchange", "harness_agent.world.parameters"})
         self.assertEqual({function for name, function in BROWSER.natives.items() if getattr(function, "__module__", "") != module.__name__}, set())
         self.assertFalse(hasattr(module, "natives_with"))
 

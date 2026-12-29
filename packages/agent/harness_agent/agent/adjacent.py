@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from harness_agent.app.component import takes
+from harness_agent.world.parameters import A_PATH, COUNTED, up_to
 
 LISTED = 50  # objects at once, if the caller does not say
 LISTED_AT_MOST = 200
@@ -34,9 +35,9 @@ def there(me: Any, location: str, offset: int = 0, limit: int = LISTED) -> tuple
     return [name for name in names[offset:offset + limit] if me.path(f"{location.rstrip('/')}/{name}") is not None], len(names)
 
 
-@takes(optional={"path": "of another location, to list what is there",
-                 "offset": "how many objects to leave out, counted from the first",
-                 "limit": f"how many at most, up to {LISTED_AT_MOST}; {LISTED} if not given"})
+@takes(optional={"path": ("of another location, to list what is there", A_PATH),
+                 "offset": ("how many objects to leave out, counted from the first", COUNTED),
+                 "limit": (f"how many at most, up to {LISTED_AT_MOST}; {LISTED} if not given", up_to(LISTED_AT_MOST))})
 def adjacent_objects(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """The objects at the current location by their names, with their programs (`programs_of`). `next` is the offset for those that follow, None if
     none do."""

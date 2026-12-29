@@ -70,7 +70,7 @@ def recover(server, body):
 
 def _event(server, found, *component):
     """Has something occur in the App of the agent as what the person at the frontend did."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
 
     return partial(_service(server).exchange.event, USER, found.identity.id, *component)
 
@@ -435,7 +435,8 @@ def chats(server, body):
             found.world_chat.show(str(_one(body.get("chat"))), hidden=body.get("hidden") is not False)
         else:
             raise Problem(f"no chat action {action!r}", "the action is model, rename or hide", code="no_action")
-    return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
+    with found.seeing_world():
+        return {"identity": found.identity.id, "chats": found.world_chat.listing(_one(body.get("q")), _about(found, body))}
 
 
 def _about(found, body) -> str | None:
@@ -479,11 +480,12 @@ def chat(server, body):
         raise ValueError("limit must be non-negative")
     if limit == 0 or body.get("all") is True or _flag(body.get("all")):
         limit = None
-    about = _about(found, body)
-    page = found.world_chat.page(name, after=after, before=before, limit=limit, about=about)
-    return {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
-            "has_more": page["has_more"], **{key: page[key] for key in ("oldest_seq", "newest_seq") if page[key] is not None},
-            **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name, about)}
+    with found.seeing_world():
+        about = _about(found, body)
+        page = found.world_chat.page(name, after=after, before=before, limit=limit, about=about)
+        return {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about), "records": _decorate_chat_records_shared_flag(page["records"]),
+                "has_more": page["has_more"], **{key: page[key] for key in ("oldest_seq", "newest_seq") if page[key] is not None},
+                **({"complete": True} if after <= 0 and before is None and not page["has_more"] else {}), **_going_on(found, name, about)}
 
 
 def stream(server, body):
@@ -517,13 +519,14 @@ def stream(server, body):
                         handler.wfile.flush()
                         continue
                 earliest = min([cursor, *(number - 1 for number in unsettled)])
-                page = found.world_chat.page(name, after=earliest, limit=500 if earliest <= 0 else None, about=about)
+                with found.seeing_world():
+                    page = found.world_chat.page(name, after=earliest, limit=500 if earliest <= 0 else None, about=about)
+                    now = {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about),
+                           **_going_on(found, name, about)}
                 records = [row for row in page["records"] if row["seq"] > cursor or unsettled.get(row["seq"], row["state"]) != row["state"]]
                 cursor = max(cursor, page["newest_seq"] or 0)
                 unsettled |= {row["seq"]: row["state"] for row in records}
                 unsettled = {number: known for number, known in unsettled.items() if known == "sending"}
-                now = {"chat": name, **({} if about is None else {"about": about}), "meta": _meta(found, name, about),
-                       **_going_on(found, name, about)}
                 if not records and now == sent:
                     continue
                 sent = now
@@ -544,7 +547,7 @@ def steps(server, body):
     `harness.words`, if it is one that the world says in its own words, time?, seconds?, lines?: of what it gave, files?: [{path,
     name, change?: "created" | "changed" | "removed"}]} with {path, program, arguments} of a program that was called, or {own_tool: its kind, title, input?} of
     a tool of the model itself; `command` and exit_code? of a command; `asked`, "<object>#<number>", of one that was requested; `said`, the path of a message,
-    if that is what it sent here.
+    if that is what it sent here; `file_changes`, {execution, part?}, if the route `file_changes` has with these what the files held before and after.
     `used` is what the model used for the work, all its wakes together and up to now while it goes on: {input_tokens: all that went in, cached_tokens: of these those read
     from the cache of the provider, cache_write_tokens: those written to it, output_tokens, context_tokens: how many the context of the last wake had at last,
     context_window: how many it can have, context_share: which part of that it is, 0 to 1}. What is not known is not there; an external agent says its tokens only at the end.
@@ -561,6 +564,20 @@ def steps(server, body):
     except ValueError:
         raise Problem("since, record, before, limit and work are numbers", "refresh the page", code="not_read") from None
     return {"chat": name} | found.steps.works(name, _about(found, body), whole=_flag(body.get("whole")), **asked)
+
+
+def file_changes(server, body):
+    """GET {execution: its number, part?}: {execution, part, files, more?}: what an execution changed in files, in that order (`harness_agent.world.FileChange`). A step has both numbers in
+    `file_changes`. A file is {path, name} as in `steps`, with {change: "created" | "changed" | "removed"}, and `before` and `after`: null if there was no file, else
+    {size: in bytes, text?, data?: in base64, if it is no text}; only the size if it was too much to keep. `more` is true if there were more files than are kept. With a `part` it is what a tool of the model itself
+    did, as it says it: `excerpt` is true in place of `change`, as `before` and `after` can be only the piece that is different, and one file can be there several times. `files` is empty for an execution that
+    changed none, and for one of an earlier version."""
+    found, (execution, part) = _life(server, body), (_one(body.get(name)) or "0" for name in ("execution", "part"))
+    try:
+        execution, part = int(execution), int(part)
+    except ValueError:
+        raise Problem("execution and part are numbers", "refresh the page", code="not_read") from None
+    return {"execution": execution, "part": part} | found.steps.file_changes(execution, part)
 
 
 def stop(server, body):
@@ -1252,7 +1269,8 @@ def showcase(server, body):
     tags; id: of one they published, which it takes the place of}, comments on one {id, text}, or removes one they published {id}.
     It is in the showcase of every agent here."""
     from harness_agent.places.showcase import work_of
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
+    from harness_agent.runtime.world_exchange import ANSWER
 
     found = _life(server, body)
     action = str(_one(body.get("action")) or "").strip().lower()
@@ -1274,7 +1292,7 @@ def showcase(server, body):
         id = None
         if work or action != "publish":
             path = mine.item(work)["id"]
-            if (id := mine.shared_id(path)) is None:
+            if (id := mine.id_of(path)) is None:
                 raise ValueError(f"{path} is not published")
         if action == "publish":
             id = shared.publish(USER, work_of(body, found.identity.world_directory), id)
@@ -1284,7 +1302,7 @@ def showcase(server, body):
             shared.remove(USER, id)
     except (ValueError, OSError) as err:
         raise Problem(str(err), "the showcase is as it was", code="bad_showcase") from None
-    shared.deliver(found)  # the others are told meanwhile
+    mine.missed.over(ANSWER)  # it is told like all the others, and shown when it has it
     if action == "remove":
         return {"ok": True, "removed": path}
     if (path := mine.path(id)) is None:
@@ -1318,22 +1336,23 @@ def behavior_tree(server, body):
     A node also has `learned`, whether the tree did not begin with it as it is, `triggers`, how often it was triggered, and `running` if what its last trigger led to goes on."""
     from harness_agent.agent.behavior_tree import BY_PERMISSION, FIRST_NODES, REWRITES
     from harness_agent.agent.nodes import REWRITTEN, TRIGGER
-    from harness_agent.runtime.life_calendar import PERSON
+    from harness_agent.runtime.who import PERSON
 
-    identity, nodes = _read_there(server, body, TREE, "read")
     found = _life(server, body)
-    there = found._content_there
-    latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
-    running = {one["node"] for one in latest["records"] if one.get("result") is None}
-    for node in nodes:
-        if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
-            node[REWRITTEN] = rewritten["records"]
-        node["learned"] = bool(rewritten) or node["node"].removeprefix(TREE) not in FIRST_NODES
-        node["triggers"] = found.times_executed(node["node"], TRIGGER)
-        if node["node"] in running:
-            node["running"] = True
-    return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0),
-            "allowed": found.lets_by_the_app(TREE, BY_PERMISSION, PERSON)}
+    with found.seeing_world():  # all of it is of one moment
+        identity, nodes = _read_there(server, body, TREE, "read")
+        there = found._content_there
+        latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
+        running = {one["node"] for one in latest["records"] if one.get("result") is None}
+        for node in nodes:
+            if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
+                node[REWRITTEN] = rewritten["records"]
+            node["learned"] = bool(rewritten) or node["node"].removeprefix(TREE) not in FIRST_NODES
+            node["triggers"] = found.times_executed(node["node"], TRIGGER)
+            if node["node"] in running:
+                node["running"] = True
+        return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0),
+                "allowed": found.lets_by_the_app(TREE, BY_PERMISSION, PERSON)}
 
 
 def behavior_tree_changes(server, body):
@@ -1347,11 +1366,12 @@ def behavior_tree_changes(server, body):
     from harness_agent.agent.behavior_tree import FIRST_NODES
 
     found = _life(server, body)
-    changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
-    for one in changes:
-        if one["program"] == "plant":
-            _, now = _read_there(server, body, TREE, "read")
-            one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
+    with found.seeing_world():
+        changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
+        for one in changes:
+            if one["program"] == "plant":
+                _, now = _read_there(server, body, TREE, "read")
+                one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
     return {"identity": found.identity.id, "changes": changes, "before": before}
 
 
@@ -1373,19 +1393,21 @@ def memory(server, body):
     GET {identity, record: the path of one that the model made}: {identity, record, made_in, objects}: the record of the trigger that led to it, None if that is not known."""
     if path := _one(body.get("record")):
         found = _life(server, body)
-        made_in = found.memory_made_in(path)
-        led = None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]
-        return {"identity": found.identity.id, "record": path, "made_in": led, "objects": _named_in(found, [led] if led else [])}
+        with found.seeing_world():
+            made_in = found.memory_made_in(path)
+            led = None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]
+            return {"identity": found.identity.id, "record": path, "made_in": led, "objects": _named_in(found, [led] if led else [])}
     asked = {name: value for name in ("text", "node", "kind") if (value := _one(body.get(name)))}
     try:
         asked |= {name: int(value) for name in ("before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
     found = _life(server, body)
-    if found.world is not None and found._content_there("/Agent/memory") is None:
-        return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
-    identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
-    return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
+    with found.seeing_world():
+        if found.world is not None and found._content_there("/Agent/memory") is None:
+            return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
+        identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
+        return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
 
 
 def _named_in(found, records) -> dict:
@@ -1423,9 +1445,10 @@ def workspaces(server, body):
         asked = {name: int(value) for name in ("number", "before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("number, before and limit are numbers", "refresh the page", code="not_read") from None
-    if path != TERMINAL or "number" not in asked:
-        path = mine.row(path)["workspace"]
-    identity, read = _read_there(server, body, path, "read", **asked)
+    with found.seeing_world():
+        if path != TERMINAL or "number" not in asked:
+            path = mine.row(path)["workspace"]
+        identity, read = _read_there(server, body, path, "read", **asked)
     return {"identity": identity, "command": read} if "number" in asked else {"identity": identity, "workspace": {"workspace": path} | read}
 
 
@@ -1470,7 +1493,7 @@ def exchange(server, body):
     """POST {identity, component, kind, content?, object?, id?}: the person at the frontend does something in the App of the
     agent, such as component "chat", kind "message", content {"text"}. `object` is the path of the object it is about; what
     has the same `id` as before is not done again. Gives whether it `entered` the world of the agent, and if not the `reason`."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
 
     agent = _identity(body).id
     occurred = _service(server).exchange.event(USER, agent, body.get("component"), body.get("kind"), content=body.get("content"),
@@ -1492,7 +1515,7 @@ def consent(server, body):
     "consenting", {add?: [participant], remove?: [participant]};
     and who may come in on /App/chat, /App/group_chat and a connection: "admit", {request: its name} or {people: [participant], groups: [group]}, with admitted: false to refuse;
     "admission", {people, groups: "ask first" | "only those listed" | "everyone", hears: {group: "all" | "addressed"}, each: whether every message that is sent is asked about}. Gives {identity, entered, waits: whether it enters when the world goes on, reason} and what GET gives."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
     from harness_agent.runtime.world_outside import Held
 
     found = _life(server, body)
@@ -1579,7 +1602,7 @@ def feeds(server, body):
                 space.emit_feed_deltas(deltas)
             return {"ok": True, "scope": "shared", "new_items": deltas, "count": len(deltas)}
         found = _life(server, body)
-        from harness_agent.runtime.life_calendar import PERSON
+        from harness_agent.runtime.who import PERSON
         from harness_agent.world import WorldError
 
         does = found.feeds.by_events(_event(server, found, "browser"))
@@ -1753,7 +1776,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
-       "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "doing": doing, "owner": owner, "find": find,
+       "stream": stream, "steps": steps, "file_changes": file_changes, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "doing": doing, "owner": owner, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,

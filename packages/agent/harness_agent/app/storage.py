@@ -15,7 +15,6 @@ from harness_agent.world.backends import Native, WorldError, WorldStore, native_
 
 _LOG = logging.getLogger(__name__)
 
-
 class ObjectStore(WorldStore):
     """The same storage as the world's own, in another file, as a backend to attach.
 
@@ -35,10 +34,9 @@ class ObjectStore(WorldStore):
     FORMAT = 8
     UPGRADED = (7,)
 
-    def __init__(self, file: Path | str, natives: Mapping[str, Native] | None = None) -> None:
+    def __init__(self, file: Path | str, natives: Mapping[str, Native] | None = None, *, only_reads: bool = False) -> None:
         Path(file).parent.mkdir(parents=True, exist_ok=True)
-        super().__init__(file)
-        self._file = str(file)
+        super().__init__(file, only_reads=only_reads)
         self._natives = dict(natives or {})
         self._number: int | None = None  # of the change under way
         self._notes: Path | None = None  # what it did so far, a line for each step
@@ -53,6 +51,9 @@ class ObjectStore(WorldStore):
     def function(self, found: Any) -> Any:
         """The function that a program is, or the program as it is written."""
         return found if (name := native_name(found)) is None else self._natives.get(name, found)
+
+    def reader(self) -> ObjectStore:
+        return ObjectStore(self._file, self._natives, only_reads=True)
 
     # A change of the world. The lock keeps other threads from reading what is not decided yet.
 
