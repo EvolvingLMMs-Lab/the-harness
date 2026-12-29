@@ -797,6 +797,9 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
     try:
         model = ChatModel(role)
         reply = model.complete(TRY_SYSTEM, TRY_MESSAGE)
+        if not _answered(reply):
+            raise Problem(f"{name} answered with an empty reply", "check the model name, or pick another model",
+                          code="empty_reply")
     except Problem:
         raise
     except Exception as error:  # noqa: BLE001 - whatever the transport raised is explained
@@ -814,6 +817,14 @@ def tryout(directory: Path, choice: dict, key: str | None = None, log=None) -> d
             else:
                 os.environ[provider.key_env] = previous
     return {"seconds": round(time.monotonic() - started, 1), "reply": (reply.text or "").strip()[:80]}
+
+
+def _answered(reply) -> bool:
+    """Whether the reply of a try has anything in it: text, reasoning, a call, or something of
+    another kind. One cut off at the few tokens a try allows counts too (a model that reasons
+    may spend them all before its first word)."""
+    return bool((reply.text or "").strip() or reply.reasoning or reply.reasoning_details or reply.tool_calls
+                or reply.other or (reply.usage or {}).get("finish_reason") == "length")
 
 
 def prepare_agent(provider: str, log) -> None:

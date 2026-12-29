@@ -331,6 +331,36 @@ class TryAndKeepTests(Fresh):
         self.assertEqual((again["id"], again["name"], again["efforts"], again.get("options")),
                          (first["id"], "My Opus", ["low", "max"], None))
 
+    def test_a_reply_with_nothing_in_it_is_no_answer_and_nothing_is_kept(self):
+        from harness.host.tasks import TaskHost
+
+        os.environ["OPENROUTER_API_KEY"] = "from-the-shell"
+        app = TaskHost(self.directory)
+        self.addCleanup(app.close)
+        with self.answering("ok"):
+            self.assertTrue(app.set_model({"provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash"})["ok"])
+        body = {"provider": "openrouter", "model": "another/model"}
+        for text in ("", "  \n"):
+            with self.answering(text), self.assertRaises(Problem) as raised:
+                onboarding.tryout(self.directory, body)
+            self.assertEqual(raised.exception.code, "empty_reply")
+            self.assertTrue(raised.exception.fix)
+            with self.answering(text):
+                answer = app.set_model(body)
+            self.assertEqual((answer["ok"], answer["code"]), (False, "empty_reply"))
+        self.assertEqual(providers.load(self.directory)["model"], "deepseek/deepseek-v4.1-flash")
+        self.assertEqual([row["model"] for row in model_list.models(self.directory)], ["deepseek/deepseek-v4.1-flash"])
+
+        # A model that reasons, calls a tool, or was cut off at the few tokens of the try has answered.
+        def replies(reply):
+            return mock.patch.multiple("harness.runtime.decision.model.ChatModel", close=lambda self: None,
+                                       complete=lambda self, system, messages, on_text=None, *, cancellation=None: reply)
+
+        for reply in (ChatReply(text="", reasoning="The user wants ok."), ChatReply(text="", usage={"finish_reason": "length"}),
+                      ChatReply(text="", tool_calls=[{"id": "1", "function": {"name": "say", "arguments": "{}"}}])):
+            with replies(reply):
+                self.assertEqual(onboarding.tryout(self.directory, body)["reply"], "")
+
 
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):
