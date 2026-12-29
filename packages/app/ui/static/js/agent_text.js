@@ -285,5 +285,5 @@ export function countsText(work) {
 // A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did.
 export function workText(work) {
     const took = work.ended == null ? '' : word('took', 'took', { time: tookText(work.ended - work.time) })
-    return { text: [took, countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: whyText(work) }
+    return { text: [took, countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: work.why === work.state ? '' : whyText(work) }
 }

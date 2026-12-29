@@ -199,10 +199,6 @@ export const WORDS = {
         "no object": ["不存在", "Does not exist"],
         "no program": ["没有这个程序", "No such program"],
         "arguments": ["参数不对", "Wrong arguments"],
-        "not text": ["不是文本", "Not text"],
-        "not allowed": ["没有权限", "Not allowed"],
-        "taken": ["名称已被占用", "Name already taken"],
-        "not now": ["当前状态不允许", "Not possible now"],
     },
     "took": {
         "took": ["用时 {time}", "Worked for {time}"],

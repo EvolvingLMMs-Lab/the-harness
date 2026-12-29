@@ -104,7 +104,6 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "in progress": ("进行中", "In progress"), "due": ("需要唤醒", "Due"), "not due": ("无需唤醒", "Not due"), "model": ("模型", "Model"),
         # Why a program did not do what it was called for (`why` of /api/agent/steps).
         "no file": ("文件不存在", "File does not exist"), "no object": ("不存在", "Does not exist"), "no program": ("没有这个程序", "No such program"), "arguments": ("参数不对", "Wrong arguments"),
-        "not text": ("不是文本", "Not text"), "not allowed": ("没有权限", "Not allowed"), "taken": ("名称已被占用", "Name already taken"), "not now": ("当前状态不允许", "Not possible now"),
     },
     # What an agent did for a conversation (/api/agent/steps): how long it took, what each step is and what came of it, and how many there were of each kind.
     "took": {

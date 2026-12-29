@@ -76,7 +76,7 @@ from typing import Any
 
 from harness_agent.world import signals
 from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
-from harness_agent.world.backends import (NOT_GIVEN, Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
+from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time, next_time
@@ -1422,7 +1422,7 @@ class World:
                 continue
             found = self._component(here, step)
             if found is None:
-                raise NoSuchObject(f"no object {path!r}: {self.path(here)!r} contains no {step!r}")
+                raise NoSuchObject(NO_OBJECT.format(path=path, there=self.path(here), name=step))
             here = found
         return here
 
@@ -1449,7 +1449,7 @@ class World:
         """A program of an object: its source, or a function that comes with its storage."""
         found = self._stretches(obj)
         if not isinstance(name, str) or name not in found:
-            raise NoSuchProgram(f"{self.path(obj)!r} has no program {name!r}")
+            raise NoSuchProgram(NO_PROGRAM.format(path=self.path(obj), name=name))
         if reason := _why_not_a_program(found[name]):
             raise NoSuchProgram(f"{name!r} of {self.path(obj)!r} is not a program: {reason}")
         return found[name]
