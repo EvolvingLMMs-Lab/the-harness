@@ -14,6 +14,6 @@ export const messagesText = (count) => word('channel', count === 1 ? 'message' :
 export function chatBarState({ paused, state = paused ? 'paused' : '', problem, stopping, busy, presence }) {
     const off = lifeState(state, problem, busy || stopping)
     const kind = stopping ? 'stopping' : busy ? 'busy' : !off && presence ? 'presence' : ''
-    const activity = { stopping: tt('● 正在停止…', '● stopping…'), busy: tt('● 运行中', '● running'), presence, '': '' }[kind]
+    const activity = { stopping: tt('● 正在停止…', '● stopping…'), busy: `● ${word('step', 'working')}`, presence, '': '' }[kind]
     return { text: [off && (state === 'paused' ? '‖ ' : '● ') + off, activity].filter(Boolean).join(' · '), kind }
 }

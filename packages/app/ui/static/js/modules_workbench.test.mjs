@@ -20,7 +20,6 @@ test('metadata, local tags and capability names are searchable with dynamic cate
     assert.deepEqual(filterPackages(rows, { query: 'MNT 定', tag: '优先' }), [])
     assert.deepEqual(filterPackages(rows, { query: 'MNT user_def', tag: '优先' }), rows)
     assert.deepEqual(filterPackages(rows, { tag: 'user_defined' }), rows)
-    assert.deepEqual(filterPackages(rows, { kind: 'module' }), [])
     assert.deepEqual(filterPackages([], { query: '' }), [])
 })
 

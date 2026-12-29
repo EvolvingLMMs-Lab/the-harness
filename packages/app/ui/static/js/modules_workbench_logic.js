@@ -19,7 +19,6 @@ export function packageRows(installed = [], available = [], userTags = new Map()
             running: enabled && !problem,
             changed: local && (!!p.changed || !!p.link || !registry(p.source) || enabled !== (p.default_enabled ?? true)),
             updateable: mutable && !p.link && registry(p.source),
-            module: p.kind === 'module' || p.type === 'module',
         }
     })
 }
@@ -34,11 +33,10 @@ function fuzzy(haystack, query) {
     return true
 }
 
-export function filterPackages(rows, { local = true, tag, query = '', changed = false, kind = '' } = {}) {
+export function filterPackages(rows, { local = true, tag, query = '', changed = false } = {}) {
     const terms = query.toLowerCase().trim().split(/\s+/)
     return rows.filter(p => {
         if (local !== p.local || (tag && !p.tags.includes(tag)) || (changed && !p.changed)) return false
-        if (kind && p.module !== (kind === 'module')) return false
         const text = [p.name, p.summary, ...p.tags, ...p.capabilities.flatMap(([, names]) => names)].join(' ').toLowerCase()
         return terms.every(term => fuzzy(text, term))
     })

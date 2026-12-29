@@ -225,13 +225,14 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         if (!t) { rows.replaceChildren(); return }
         find('.tk-head strong').textContent = find('.tk-head strong').title = t.name
         const others = t.group ? [] : mainOf(t)?.branches || [], choose = find('.tk-branch')
-        choose.hidden = !others.length && t.chat === 'main'
+        choose.hidden = t.group
+        choose.disabled = !others.length && t.chat === 'main'
         const chosen = titleOf(branchOf(t)), news = [mainOf(t), ...others].some(b => b && b.chat !== t.chat && b.unread)
-        const markup = `<span>${esc(chosen)}</span>${icon('down',12)}${news ? '<i></i>' : ''}`
+        const markup = `<span>${esc(chosen)}</span>${choose.disabled ? '' : icon('down',12)}${news ? '<i></i>' : ''}`
         if (choose._tkMarkup !== markup) { choose.innerHTML = choose._tkMarkup = markup; choose.title = chosen }
         find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
-            t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live ? tt('正在输入…','Typing…') :
-                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? word('life', 'out of quota') : lifeState(t.state, t.problem) || t.status || ''
+            t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live || t.busy ? word('step', 'working') :
+                spent.has(t.id) ? word('life', 'out of quota') : lifeState(t.state, t.problem) || t.status || ''
         find('.tk-head small').title = t.group ? '' : problemLines(t.problem).join('\n')
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)

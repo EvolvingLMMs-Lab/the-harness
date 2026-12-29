@@ -125,7 +125,7 @@ What an agent does and remembers is changed by telling it, not on these pages ([
 | Rules | Your own `AGENTS.md`, and the `AGENTS.md` and `CLAUDE.md` of the connected folders |
 | Skills | The skills that tasks use |
 | MCP | The MCP servers |
-| Packages | Installed packages, and the registry to search and install from |
+| Modules | Installed packages, and the registry to search and install from |
 | Data & About | The version, **Check for updates**, and which `the-harness` a terminal runs |
 
 A *task* is a conversation of `the-harness run`, a coding session or a subtask ([Sessions](/docs/use/sessions/)), not the conversation with an agent.

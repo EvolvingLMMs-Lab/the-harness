@@ -29,13 +29,13 @@ export function frameHtml() {
     if (mac) {
         return `<header class="pg-titlebar is-mac" data-tauri-drag-region="deep">`
             + `<span class="tb-mac-inset" aria-hidden="true"></span>`
-            + `<span class="tb-brand" data-tauri-drag-region>The Harness</span>`
+            + `<span class="tb-brand" data-tauri-drag-region>Ghost Bot</span>`
             + `<span class="tb-drag" data-tauri-drag-region></span>`
             + `</header>`
     }
     return `<header class="pg-titlebar" data-tauri-drag-region="deep">`
         + `<div class="tb-left">`
-        + `<span class="tb-brand" data-tauri-drag-region>The Harness</span>`
+        + `<span class="tb-brand" data-tauri-drag-region>Ghost Bot</span>`
         + `<button type="button" class="tb-menu" data-tb-menu="file">${tt('文件', 'File')}</button>`
         + `<button type="button" class="tb-menu" data-tb-menu="view">${tt('视图', 'View')}</button>`
         + `<button type="button" class="tb-menu" data-tb-menu="window">${tt('窗口', 'Window')}</button>`

@@ -82,7 +82,7 @@ export const GLOBAL_SECTIONS = [
     ['rules', '规则', 'Rules'],
     ['skills', '技能', 'Skills'],
     ['mcp', 'MCP 服务', 'MCP'],
-    ['packages', '扩展包', 'Packages'],
+    ['packages', '模块', 'Modules'],
     ['about', '数据与关于', 'Data & About'],
 ]
 export const IDENTITY_SECTIONS = [

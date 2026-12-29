@@ -21,7 +21,7 @@ const tagKey = 'harness.desktop.moduleTags', planKey = 'harness.desktop.modulePr
 
 export function mountModules(app, host) {
     const tags = readPref(tagKey), plans = readPref(planKey)
-    const state = { local: true, changed: false, query: '', tag: '', kind: '' }
+    const state = { local: true, changed: false, query: '', tag: '' }
     const label = tt('搜索', 'Search')
     const installedLabel = tt('已安装', 'Installed'), availableLabel = tt('可获取', 'Available')
     const addLabel = tt('添加', 'Add'), tagLabel = tt('标签', 'Tags')
@@ -39,7 +39,6 @@ export function mountModules(app, host) {
         <div class="mw-mode">${button('local', installedLabel)}${button('available', availableLabel)}</div>
         <label class="mw-query">${icon('search', 14)}<input type="search" aria-label="${label}" placeholder="${label}"></label>
         <div class="mw-tools">
-        ${button('filter', icon('filter', 14), 'aria-label="' + tt('筛选类型', 'Filter type') + '"')}
         ${button('tag', tagLabel)}
         ${button('changed', tt('已改动', 'Changed'))}
         ${button('plan', scheme + icon('down', 12))}
@@ -67,19 +66,17 @@ export function mountModules(app, host) {
     const localRows = () => rows.filter(p => p.local)
     const locked = () => busy || !!updates.updating()
     const current = () => rows.find(p => p.name === selected)
-    const kindOf = p => p.module ? tt('模块', 'Modules') : tt('扩展包', 'Packages')
     function group(p) {
         if (p.local && p.problem) return tt('未加载', 'Not loaded')
         if (p.local && !p.enabled) return tt('已停用', 'Disabled')
-        if (!p.local) return kindOf(p)
-        return kindOf(p) + tt(' · 运行中', ' · Active')
+        return p.local ? tt('已启用', 'Enabled') : availableLabel
     }
     function paint() {
         rows = packageRows(installed, registry, tags, issues)
         const shown = filterPackages(rows, state)
         if (!shown.some(p => p.name === selected)) selected = shown[0]?.name || ''
         for (const [key, pressed] of Object.entries({ local: state.local, available: !state.local,
-            tag: !!state.tag, filter: !!state.kind, changed: state.changed })) {
+            tag: !!state.tag, changed: state.changed })) {
             op(key).setAttribute('aria-pressed', String(pressed))
         }
         op('tag').innerHTML = '<span>' + esc(state.tag || tagLabel) + '</span>' + icon('down', 12)
@@ -99,17 +96,17 @@ export function mountModules(app, host) {
         }
         index.innerHTML = [...groups].map(([label, list]) => '<h3>' + esc(label) + '</h3>' +
             list.map(p => `<button type="button" data-name="${esc(p.name)}" aria-current="${p.name === selected}" class="${p.changed ? 'is-changed' : ''}">
-              ${icon(p.module ? 'sliders' : 'plugins', 17)}<span><b>${esc(p.name)}</b><small>${esc(p.problem || p.summary || p.version)}</small></span>
+              ${icon('plugins', 17)}<span><b>${esc(p.name)}</b><small>${esc(p.problem || p.summary || p.version)}</small></span>
               <i class="${p.problem ? 'problem' : p.running ? (p.core ? 'core' : 'active') : ''}"></i></button>`).join('')).join('')
         const owned = localRows()
         const counts = owned.filter(p => p.running).length + ' / ' + owned.length
-        find('footer').innerHTML = `<span>${esc(state.local ? tt('运行中 ', 'Active ') + counts : availableLabel + ' ' + shown.length)}</span>`
+        find('footer').innerHTML = `<span>${esc(state.local ? tt('已启用 ', 'Enabled ') + counts : availableLabel + ' ' + shown.length)}</span>`
             + (state.local && owned.some(p => p.updateable) ? button('update-all', tt('全部更新', 'Update all'), locked() ? 'disabled' : '') : '')
         showDetails(current())
     }
     function showDetails(p) {
         if (!p) {
-            const filtering = !!(state.query || state.tag || state.kind || state.changed)
+            const filtering = !!(state.query || state.tag || state.changed)
             const text = loading || error ? '' : filtering ? tt('没有找到', 'Nothing found') : tt('空', 'Empty')
             detail.innerHTML = `<div class="mw-empty">${text}${filtering ? button('clear', reset) : ''}</div>`
             return
@@ -119,7 +116,7 @@ export function mountModules(app, host) {
         const primary = p.core ? tt('核心常驻', 'Core') : !p.local ? button('install', tt('安装', 'Install'), lock) :
             p.mutable ? button('toggle', '<i></i>', `role="switch" aria-checked="${p.enabled}" aria-label="${p.enabled ? disable : enable} ${esc(p.name)}" ${lock}`) : ''
         const deps = Array.isArray(data.requires) ? data.requires : Object.keys(data.depends || {})
-        detail.innerHTML = `<header><div class="mw-glyph">${icon(p.module ? 'sliders' : 'plugins', 24)}</div>
+        detail.innerHTML = `<header><div class="mw-glyph">${icon('plugins', 24)}</div>
             <div><h2>${esc(p.name)}</h2><small>${esc([p.version, p.shown?.source || p.source].filter(Boolean).join(' · '))}</small></div>
             ${primary}${p.mutable ? button('more', icon('more'), 'aria-label="' + tt('更多操作', 'More actions') + '" ' + lock) : ''}
           </header>
@@ -155,7 +152,7 @@ export function mountModules(app, host) {
         paint()
     }
     function clear() {
-        state.query = state.kind = state.tag = query.value = ''
+        state.query = state.tag = query.value = ''
         state.changed = false
     }
     function selectLocal(local) {
@@ -190,7 +187,7 @@ export function mountModules(app, host) {
         if (!source) return
         change(async () => {
             const result = await installSource(source, post, (found, problems) => confirm({
-                title: tt('安装来自别处的扩展包？', 'Install a package from elsewhere?'),
+                title: tt('安装来自别处的模块？', 'Install a module from elsewhere?'),
                 text: [source, ...found.map(p => (p.shown?.lines || [p.name]).join(' · ')),
                     ...problems.map(p => p.problem || p.error || String(p)),
                     tt('它包含未经审查的代码，安装后会在此设备上运行。', 'Unreviewed code will run on this device.'),
@@ -273,9 +270,6 @@ export function mountModules(app, host) {
             case 'local': return selectLocal(true)
             case 'available': return selectLocal(false)
             case 'changed': state.changed = !state.changed; return paint()
-            case 'filter': return menu(hit, [
-                ['', all], ['module', kindOf({ module: true })], ['package', kindOf({})],
-            ].map(([kind, label]) => ({ label, checked: state.kind === kind, run: () => { state.kind = kind; paint() } })))
             case 'tag': {
                 const pool = rows.filter(r => r.local === state.local)
                 return menu(hit, ['', ...new Set(pool.flatMap(r => r.tags))].map(tag => ({

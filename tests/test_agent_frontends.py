@@ -276,7 +276,7 @@ class ChannelTests(Base):
             found = self.host.get("/api/agent/channels?identity=default")
             self.assertEqual((found["kinds"], found["channels"]), ([], []))
             self.assertIn("the-harness install", found["from"]["en"])
-            self.assertIn("扩展包", found["from"]["zh"])
+            self.assertIn("模块", found["from"]["zh"])
             self.assertEqual(Agent.channel_kinds(), [])
             status, out, _ = run(channels_main)
             self.assertIn("no channel is installed", out)

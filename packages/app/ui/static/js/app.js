@@ -764,7 +764,7 @@ app.showStatus = () => {
     const m = composer.modelOf(app), workspace = app.workspace(), home = app.life.workspace
     const rows = [
         [tt('伙伴', 'Agent'), app.identity.name || app.identity.id],
-        [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
+        [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? word('step', 'working') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
         workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [word('workspace', 'work directory'), home ? home.path : '—'],
     ]
@@ -1448,8 +1448,8 @@ async function main() {
     frame()
     mountUnifiedShell(app, firstPage)
     plugins.initEarly(app)
-    // the app's name on this channel (The Harness Dev on the dev channel), where the page shows it
-    get('/api/app').then((s) => { if (s && s.product) { document.title = s.product; const mode = $('.pg-mode'); if (mode) mode.textContent = s.product } })
+    // The page has the name of the product, with the channel of the installed app after it (The Harness Dev: Ghost Bot Dev).
+    get('/api/app').then((s) => { if (s && s.product) document.title = s.product.replace('The Harness', 'Ghost Bot') })
     await loadIdentity(idRows)
     await plugins.sync(app)
     let born = null

@@ -6,7 +6,7 @@ const { setLanguage, when } = await import('./i18n.js')
 const { chatBarState } = await import('./chat-state.js')
 test('a paused identity keeps the current chat activity and suppresses idle presence', () => {
     setLanguage('en')
-    for (const [flag, cls, label] of [['stopping', 'stopping', 'stopping'], ['busy', 'busy', 'running']]) {
+    for (const [flag, cls, label] of [['stopping', 'stopping', 'stopping'], ['busy', 'busy', 'Working']]) {
         const state = chatBarState({ paused: true, [flag]: true, presence: 'at work' })
         assert.match(state.text, /^‖ Paused/)
         assert.ok(state.text.includes(label))
@@ -22,7 +22,7 @@ test('why the agent takes nothing or the model does not execute has a name', () 
         assert.deepEqual(chatBarState({ state, presence: 'at work' }), { text: name, kind: '' })
     }
     assert.equal(chatBarState({ state: 'running', problem: { error: 'no connection' } }).text, '● Model error')
-    assert.equal(chatBarState({ state: 'running', problem: { error: 'no connection' }, busy: true }).text, '● running')
+    assert.equal(chatBarState({ state: 'running', problem: { error: 'no connection' }, busy: true }).text, '● Working')
     const until = Date.now() / 1000 + 60
     assert.equal(chatBarState({ state: 'plan limit', problem: { error: 'limit', until } }).text, `● Plan limit reached · resets ${when(until)}`)
 })

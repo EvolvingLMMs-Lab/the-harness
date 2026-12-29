@@ -17,7 +17,7 @@ enable = ["agents", "checklist"]
 disable = ["verify"]
 ```
 
-在 app 中，**Settings → Packages** 为新的对话打开或关闭某个包的 skill。
+在 app 中，**设置 › 模块** 为新的对话打开或关闭某个包的 skill。
 
 agent 在它的程序中调用 skill。大多数函数以**有界执行**的方式运行：它们在有限的时间内动作，受已设置的 guard 和反应规则约束，并以一个事件结束（`COMPLETED`，或使它们停下的原因），程序可以处理这个事件，也可以把它交给模型。
 

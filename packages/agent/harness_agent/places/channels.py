@@ -98,10 +98,10 @@ KINDS_OF_FIELD = ("choice", "text", "bool", "secret")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 # Where channels come from, told wherever none is installed.
-FROM = {"en": "Channels come from packages. None is installed: install one that provides a channel "
-              "(the-harness list --available lists the registry's packages; the-harness install NAME installs one).",
-        "zh": "渠道由扩展包提供。现在一个都没有安装：安装一个提供渠道的扩展包"
-              "（the-harness list --available 列出可安装的包，the-harness install 名字 安装）。"}
+FROM = {"en": "Channels come from modules. None is installed: install one that provides a channel "
+              "(the-harness list --available lists those there are; the-harness install NAME installs one).",
+        "zh": "渠道由模块提供。现在一个都没有安装：安装一个提供渠道的模块"
+              "（the-harness list --available 列出可安装的模块，the-harness install 名字 安装）。"}
 
 
 def words(value, fallback="") -> dict:

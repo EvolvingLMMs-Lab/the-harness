@@ -196,7 +196,7 @@
   {"given": ["/App/chat", "send"], "en": "Send message", "zh": "发消息"},
   {"given": ["/App/group_chat", "send"], "en": "Send to group", "zh": "发群消息"},
   {"given": ["/App/moments", "send"], "en": "Post moment", "zh": "发动态"},
-  {"given": ["/App/moments", "comment"], "en": "Comment on moment", "zh": "评论动态"},
+  {"given": ["/App/moments", "comment"], "en": "Reply to moment", "zh": "回复动态"},
   {"given": ["/App/calendar", "change"], "en": "Change event", "zh": "修改日程"},
   {"given": ["/App/tasks", "claim"], "en": "Claim task", "zh": "领取任务"},
   {"given": ["/App/terminal", "execute"], "en": "Run command", "zh": "执行命令"},

@@ -81,7 +81,7 @@
   const KINDS = {
     packages: {
       title: () => tt('第一次启动没能完成', 'The first start could not finish'),
-      lead: (f) => tt(`应用自带的这些扩展包没装上，所以界面还打不开：${f.reason}`,
+      lead: (f) => tt(`应用自带的这些模块没装上，所以界面还打不开：${f.reason}`,
         `These packages the app brought did not install, so it cannot open yet: ${f.reason}`),
       fix: () => tt('点“重试”再装一次。还不行的话，把日志发给我们。', 'Try again installs them once more. If that fails too, send us the log.'),
     },

@@ -1,7 +1,7 @@
 // The left column of the workspace: the conversation with the agent and its branches, the workspaces, and the
 // conversations and groups on connected platforms, which are read here. After Hermes Desktop's session
 // list ("Sessions & profiles", the left sidebar): the search looks in titles and in what was said (the host does it).
-import { esc, tt, when } from './i18n.js'
+import { esc, tt, when, word } from './i18n.js'
 import { agent, failed } from './api.js'
 import { $, $$, ask, ic, on, menu, overlayHost, rowMenus, said, toast, loading, empty, problem, copy } from './ui.js'
 import { icon } from './icons.js'
@@ -125,7 +125,7 @@ function filterMenu(app, anchor) {
         { head: tt('筛选', 'Filter') },
         { label: tt('全部对话', 'All'), checked: v.filter === 'all', run: pick({ filter: 'all' }) },
         { label: tt('仅未读', 'Unread'), checked: v.filter === 'unread', run: pick({ filter: 'unread' }) },
-        { label: tt('进行中', 'Running'), checked: v.filter === 'busy', run: pick({ filter: 'busy' }) },
+        { label: word('step', 'working'), checked: v.filter === 'busy', run: pick({ filter: 'busy' }) },
         ...(hasCustomView() ? ['-', { label: tt('重置筛选与排序', 'Reset filters'), icon: 'retry', run: () => { prefs.set('side.view', { ...DEFAULT_VIEW }); draw(app) } }] : []),
         '-',
         { label: unread.length ? tt(`全部标为已读 (${unread.length})`, `Mark All as Read (${unread.length})`) : tt('全部标为已读', 'Mark All as Read'), icon: 'check', disabled: !unread.length, run: () => markAllRead(app, unread) },
@@ -144,7 +144,7 @@ function rowHtml(app, c, busy) {
     const isBusy = !!(c.busy || busy.has(c.chat))
     const isUnread = !!(c.unread && !shown)
     const rightMeta = (c.kind === 'main' && askMark(app, 'main')) || (isBusy
-        ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>`
+        ? `<span class="chat-meta is-busy" aria-label="${word('step', 'working')}">⠿</span>`
         : isUnread
             ? `<span class="chat-meta"><span class="dot" role="img" aria-label="${tt('未读', 'Unread')}"></span></span>`
             : `<span class="chat-meta">${esc(when(c.updated, { age: true, brief: true }))}</span>`)
@@ -414,7 +414,7 @@ function workspaceItems(app, path) {
 
 function workspaceHtml(app, w, draggable) {
     const shown = w.workspace === activeChatOf(app), off = stateText(w)
-    const meta = askMark(app, w.workspace) || (w.running ? `<span class="chat-meta is-busy" aria-label="${tt('运行中', 'Running')}">⠿</span>` : off ? `<span class="chat-meta">${esc(off)}</span>` : '')
+    const meta = askMark(app, w.workspace) || (w.running ? `<span class="chat-meta is-busy" aria-label="${word('step', 'working')}">⠿</span>` : off ? `<span class="chat-meta">${esc(off)}</span>` : '')
     return `<div class="pg-ws${draggable ? ' can-drag' : ''}${off ? ' off' : ''}" data-workspace="${esc(w.workspace)}">`
         + `<div class="ws-head${shown ? ' on' : ''}" title="${esc(`${w.title}\n${whereOf(w)}`)}">`
         + `<button type="button" class="ws-tog" data-act="chat-open" data-arg="${esc(w.workspace)}"${shown ? ' aria-current="page"' : ''}>${icon(isRemote(w) ? 'server' : 'folder', 13)}<span>${esc(w.title)}</span>${meta}</button>`
@@ -446,7 +446,7 @@ export function draw(app) {
         const branches = app.chats.filter((c) => c.kind === 'branch' && (!c.hidden || c.chat === activeChat) && matches(c)).sort(byChoice)
         const shown = others.filter(matches).sort(byChoice)
         const bits = [
-            { unread: tt('仅未读', 'Unread'), busy: tt('进行中', 'Running') }[v.filter],
+            { unread: tt('仅未读', 'Unread'), busy: word('step', 'working') }[v.filter],
             { created: tt('按创建', 'Created'), title: tt('按名称', 'A–Z') }[v.sortChats],
         ].filter(Boolean)
         html = app.chats.filter((c) => c.kind === 'main').map((c) => rowHtml(app, c, busy)).join('')

@@ -476,7 +476,7 @@ async function uploadFileToChat(identity, chat, item) {
             ? tt('当前后台版本不支持上传附件。', 'This host version does not support attachments.')
             : (r.error || tt('上传失败', 'Upload failed')),
         fix: r.status === 404
-            ? tt('请更新 The Harness 后重试，文件未发送。', 'Update The Harness and try again; the file was not sent.')
+            ? tt('请更新 Ghost Bot 后重试，文件未发送。', 'Update Ghost Bot and try again; the file was not sent.')
             : (r.fix || ''),
     }
 }

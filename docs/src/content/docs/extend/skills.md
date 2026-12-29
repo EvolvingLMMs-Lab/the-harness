@@ -22,7 +22,7 @@ enable = ["agents", "checklist"]
 disable = ["verify"]
 ```
 
-In the app, **Settings → Packages** turns a package's skills on and off for new
+In the app, **Settings › Modules** turns a package's skills on and off for new
 conversations.
 
 The agent calls skills from its programs. Most functions run as **bounded executions**:

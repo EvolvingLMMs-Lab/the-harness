@@ -237,7 +237,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
         + (opened ? `<div class="mom-news-list">${opened.map(row => `<button type="button" data-goto="${esc(row.post.id)}"><span class="mom-avatar" data-author="${esc(row.author_id)}">${avatar(row.author_id, 28)}</span>
             <span><b>${esc(name(row))}</b> ${esc(row.kind === 'like' ? tt('赞了', 'liked') + ' ' + (row.post.text || tt('[图片]', '[Photo]')) : row.text)}</span>${row.time ? `<time>${esc(when(row.time, { age: true, brief: true }))}</time>` : ''}</button>`).join('')}</div>` : '')
     async function deleteOwn(post, comment) {
-        if (!await confirm({ title: comment ? tt('删除这条评论？', 'Delete this comment?') : tt('删除这条动态？', 'Delete this moment?'),
+        if (!await confirm({ title: comment ? tt('删除这条回复？', 'Delete this reply?') : tt('删除这条动态？', 'Delete this moment?'),
             text: tt('不能恢复。', 'It cannot be restored.'), yes: tt('删除', 'Delete'), danger: true })) return
         write(comment ? 'delete_comment' : 'delete', { moment_id: post.id, ...(comment ? { comment_id: comment.id } : {}) })
     }
@@ -274,7 +274,7 @@ export function mountMoments(app, host, { onUnread, openDirect } = {}) {
             return `<div class="mom-line"><button type="button" data-response="${esc(c.id)}"><b>${esc(name(c))}</b>`
                 + (replyTo ? ` ${esc(tt('回复', 'to'))} <b>${esc(replyTo)}</b>` : '')
                 + `${tt('：', ': ')}${esc(c.text)}</button>`
-                + (isOwner(author(c)) ? `<button type="button" data-delete="${esc(c.id)}" aria-label="${esc(tt('删除评论', 'Delete comment'))}">${icon('trash', 13)}</button>` : '') + '</div>'
+                + (isOwner(author(c)) ? `<button type="button" data-delete="${esc(c.id)}" aria-label="${esc(tt('删除回复', 'Delete reply'))}">${icon('trash', 13)}</button>` : '') + '</div>'
         }).join('')
         const card = sharedCard('moment', p)
         const source = sourceLabel(p.source_ref)

@@ -461,3 +461,15 @@ test('unavailable global fallback is not an effective model, even if catalogued'
     assert.equal(resolveDefaultEntry(list, { llm: { ...fallback, ready: true } }), fallback)
     assert.equal(resolveDefaultEntry(list, { llm: { ...fallback, ready: undefined } }), fallback)
 })
+
+test('one thing has one name: the product, a module, and a partner at work', () => {
+    const files = [...fs.readdirSync(path.join(uiRoot, 'js')).map((f) => `js/${f}`), ...fs.readdirSync(path.join(uiRoot, 'js/pages')).map((f) => `js/pages/${f}`)]
+        .filter((f) => f.endsWith('.js'))
+    for (const file of files) {
+        const code = read(file).split('\n').filter((line) => !/^\s*(\/\/|\*)/.test(line)).join('\n')
+        assert.doesNotMatch(code, /扩展包/, file)
+        // Its version is that of The Harness, and the host gives the name of the installed app with its channel.
+        if (file !== 'js/pages/about.js') assert.doesNotMatch(code.replace("replace('The Harness', 'Ghost Bot')", ''), /The Harness/, file)
+    }
+    for (const file of ['js/sidebar.js', 'js/talk.js', 'js/chat-state.js']) assert.doesNotMatch(read(file), /运行中|进行中|正在输入|专注中/, file)
+})

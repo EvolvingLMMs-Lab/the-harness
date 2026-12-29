@@ -1,4 +1,4 @@
-// Settings › Packages, after Hermes Desktop's Capabilities and its skills catalog: what is
+// Settings › Modules, after Hermes Desktop's Capabilities and its skills catalog: what is
 // installed, each with a switch, an update and a removal; below it the registry to search,
 // with one click to install. Installing shows that it is at work and says what came of it; a
 // package from outside the registry is installed only after the page showed what it brings.
@@ -21,7 +21,7 @@ const updatesHtml = () => updates.updateHtml(updates.last(), act(tt('重试', 'R
 export async function draw(ctx) {
     c = ctx
     const [st, host] = await Promise.all([ctx.get('/api/app/packages'), ctx.get('/api/host')])
-    if (!st) return problem(failed.get('/api/app/packages'), { title: tt('读不到扩展包', 'Failed to load packages'), retry: 'settings' })
+    if (!st) return problem(failed.get('/api/app/packages'), { title: tt('读不到模块', 'Failed to load modules'), retry: 'settings' })
     const rows = st.packages || []
     installed = new Set(rows.map((p) => p.name))
     updateable = packageRows(rows).filter((p) => p.updateable).map((p) => p.name)
@@ -39,7 +39,7 @@ export async function draw(ctx) {
         }).join('') + (updateable.length ? `<div class="btns"><button type="button" class="b" data-act="package-update" data-arg=""${updates.updating() ? ' disabled' : ''}>${icon('retry', 14)}${tt('全部更新', 'Update all')}</button></div>` : '')
             : empty(tt('空', 'Empty')))
         + `<div class="lg">${tt('目录', 'Registry')}</div>`
-        + `<div class="finder"><input type="search" id="pkg-q" value="${esc(query)}" placeholder="${tt('搜索', 'Search')}" aria-label="${tt('搜索扩展包', 'Search packages')}"></div><div id="pkg-results" aria-live="polite">${loading(tt('正在加载目录…', 'Loading registry…'))}</div>`
+        + `<div class="finder"><input type="search" id="pkg-q" value="${esc(query)}" placeholder="${tt('搜索', 'Search')}" aria-label="${tt('搜索模块', 'Search modules')}"></div><div id="pkg-results" aria-live="polite">${loading(tt('正在加载目录…', 'Loading registry…'))}</div>`
         + `<div class="lg">${tt('从别处安装', 'Install from elsewhere')}</div>`
         + `<div class="finder"><input type="text" id="pkg-source" spellcheck="false" placeholder="${tt('文件夹、压缩包地址或 github:OWNER/REPO', 'Folder, archive address or github:OWNER/REPO')}" aria-label="${tt('来源', 'Source')}"><button type="button" class="b" data-act="package-install-source">${tt('安装…', 'Install…')}</button></div><div id="pkg-status" role="status"></div>`
 }
@@ -50,7 +50,7 @@ async function search() {
     const got = await get('/api/app/packages/search', { q: query })
     if (asked !== query || !box.isConnected) return
     if (!got) { box.innerHTML = problem(failed.get('/api/app/packages/search'), { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
-    if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者换一个扩展包来源。', 'Check the network, or give another registry above.') }, { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
+    if (got.error) { box.innerHTML = problem({ error: got.error, fix: tt('检查网络，或者换一个模块来源。', 'Check the network, or give another registry above.') }, { title: tt('读不到目录', 'Failed to load the registry'), retry: 'package-search' }); return }
     const rows = got.results || []
     box.innerHTML = rows.length ? rows.map((p) => row({ title: `${esc(p.name)} <span class="ver">${esc(p.version || '')}</span>`, sub: esc(p.summary || ''),
         marks: installed.has(p.name) ? mark(tt('已安装', 'installed'), 'eff') : '',
@@ -81,7 +81,7 @@ async function install(source) {
     if (r.ok && r.data && r.data.needs_trust) {
         const found = r.data.found || []
         say('')
-        const go = await confirm({ title: tt('安装来自别处的扩展包？', 'Install a package from elsewhere?'),
+        const go = await confirm({ title: tt('安装来自别处的模块？', 'Install a module from elsewhere?'),
             text: found.map((f) => ((f.shown || {}).lines || [`${f.name} ${f.version || ''}`]).join(' · ')).join('\n') + '\n\n' + tt('它带的代码没有人审过，装上后会在这台电脑上运行。', 'Nobody reviewed the code it brings, and once installed it runs on this computer.'),
             yes: tt('信任并安装', 'Trust and install'), danger: true })
         if (!go) return
@@ -110,7 +110,7 @@ export function actions() {
     on('package-update', (n) => updates.updateAll(n.dataset.arg ? [n.dataset.arg] : updateable))
     on('package-update-again', () => updates.updateAll(updates.last().failed.map((one) => one.name)))
     on('package-remove', async (n) => {
-        if (!(await confirm({ title: tt(`移除扩展包 ${n.dataset.arg}？`, `Remove the package ${n.dataset.arg}?`), text: tt('它的工作区、技能和渠道将不能再用，数据保留。', 'Its workspaces, skills and channels will be unavailable. Data is kept.'), yes: tt('移除', 'Remove'), danger: true }))) return
+        if (!(await confirm({ title: tt(`移除模块 ${n.dataset.arg}？`, `Remove the module ${n.dataset.arg}?`), text: tt('它的工作区、技能和渠道将不能再用，数据保留。', 'Its workspaces, skills and channels will be unavailable. Data is kept.'), yes: tt('移除', 'Remove'), danger: true }))) return
         const r = await post('/api/app/packages/remove', { name: n.dataset.arg })
         if (!r.ok) return said(r)
         if (c && c.app && c.app.reloadSettings) await c.app.reloadSettings()

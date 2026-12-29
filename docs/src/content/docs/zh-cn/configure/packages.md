@@ -25,7 +25,7 @@ the-harness remove workspace
 
 安装一个包时，也会安装它运行所需的东西：它的服务和 benchmark 的环境、它们的源码和模型权重。`the-harness install --update`
 把包更新到其范围内的最新版本，`the-harness list --available QUERY` 按名字、摘要或提供的内容查找包，`the-harness list NAME` 显示一个包提供什么。每条命令都接受 `--json`。
-app 的 **Settings → Packages** 页面和终端对话里的 `/packages` 可以做同样的事。已安装的包自己的命令会在安装后出现在 `the-harness --help` 里。
+app 的 **设置 › 模块** 页面和终端对话里的 `/packages` 可以做同样的事。已安装的包自己的命令会在安装后出现在 `the-harness --help` 里。
 
 ## 首次使用时安装
 

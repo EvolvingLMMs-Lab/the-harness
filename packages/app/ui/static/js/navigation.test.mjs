@@ -184,7 +184,7 @@ test('the global search has every page under where it is, and not the page that 
     })
     const byTitle = new Map(cmds.map((c) => [c.title, c]))
     assert.equal(byTitle.size, cmds.length)
-    assert.deepEqual(cmds.map((c) => c.title).filter((title) => title.startsWith('Settings › ')), ['General', 'Models & External Agents', 'Command-line Tasks', 'Rules', 'Skills', 'MCP', 'Packages', 'Data & About'].map((title) => `Settings › ${title}`))
+    assert.deepEqual(cmds.map((c) => c.title).filter((title) => title.startsWith('Settings › ')), ['General', 'Models & External Agents', 'Command-line Tasks', 'Rules', 'Skills', 'MCP', 'Modules', 'Data & About'].map((title) => `Settings › ${title}`))
     for (const page of ['Look', 'Profile', 'Behavior tree', 'Blackboard', 'Memory', 'Tools & Permissions', 'Modules', 'Channels', 'Budget', 'Usage']) assert.ok(byTitle.has(`Customize › ${page}`), page)
     assert.ok(!cmds.some((c) => /commons/i.test(`${c.title} ${c.also}`)))
     assert.equal(byTitle.get('Settings › General').keys, '⌘,')

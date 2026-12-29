@@ -37,7 +37,7 @@ function problem(status, data, fallback) {
         // the page asks for something this host does not have: the two were not updated together
         return { status, code: 'no-route', log: '', detail: said.error,
             error: tt('当前后台版本不支持此功能。', 'This host version does not support this feature.'),
-            fix: tt('前端版本高于后台服务，请更新 The Harness 并重启服务。', 'The UI is newer than the host. Update The Harness and restart the service.') }
+            fix: tt('前端版本高于后台服务，请更新 Ghost Bot 并重启服务。', 'The UI is newer than the host. Update Ghost Bot and restart the service.') }
     }
     const fix = said.fix || (status === 401 ? tt('用 the-harness app 打印的地址重新打开（地址里带着会话密钥）。', 'Open the address the-harness app prints again (it carries the session key).') : '')
     return { status, ...problemSaid({ ...said, error: said.error || fallback, fix }), log: said.log || '', code: said.code || '' }
