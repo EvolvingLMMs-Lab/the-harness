@@ -175,7 +175,7 @@ Each of these opens over the whole terminal, shows the same data as the app's pa
 
 | View | What it does |
 |---|---|
-| `/calendar` | The agent's calendar: what is planned and by whom, what was done and how it ended, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it; `z` undoes; `/` searches titles and notes. An entry put at a time already past is marked `◌ missed`: it was never due. |
+| `/calendar` | The agent's calendar: what is planned and by whom, what was done and how it ended, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it, and one that repeats as a whole, after a question; `z` undoes; `/` searches titles and notes. An entry put at a time already past is marked `◌ missed`: it was never due. |
 | `/tree` | The nodes of the behavior tree, each with its condition and what it does; Enter shows one in full. Read only. |
 | `/blackboard` | The items the behavior tree judges by, each with its value and object; those the last tick was for are marked. `r` reads them again. Read only. |
 | `/memory` | The records of the memory, the latest first; Enter shows one, `/` searches their text. Read only. |

@@ -214,6 +214,9 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
         "no repeat": ("不重复", "Does not repeat"), "daily": ("每天", "Every day"), "weekly": ("每周", "Every week"),
         "paused": ("已暂停", "Paused"), "asleep": ("已休眠", "Asleep"),
+        # What is asked before an entry that repeats is deleted: it goes with all of its times.
+        "delete repeated": ("删除全部重复的“{name}”？", "Delete all occurrences of “{name}”?"), "delete all": ("全部删除", "Delete all"),
+        "not one deleted": ("不能只删这一次。", "It cannot be deleted for one occurrence only."),
     },
     # How what was on the calendar ended.
     "outcome": {

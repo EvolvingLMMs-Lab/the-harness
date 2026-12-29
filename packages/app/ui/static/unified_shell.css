@@ -512,7 +512,6 @@
     .app[data-unified-page] :is(.us-stage-card,.pc-content,.pg-canvas,.pg-panel-stage) { margin:4px; }
     .app[data-unified-page] .pc-head { gap:2px; padding:0 4px; }
     .app[data-unified-page] .pc-head h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-    .app[data-unified-page] .pc-find:not(:focus) { width:24px; min-width:0; }
 }
 
 /* Keep every canvas action reachable when the workspace sash narrows the stage. */

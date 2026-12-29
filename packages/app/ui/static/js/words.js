@@ -428,6 +428,9 @@ export const WORDS = {
         "weekly": ["每周", "Every week"],
         "paused": ["已暂停", "Paused"],
         "asleep": ["已休眠", "Asleep"],
+        "delete repeated": ["删除全部重复的“{name}”？", "Delete all occurrences of “{name}”?"],
+        "delete all": ["全部删除", "Delete all"],
+        "not one deleted": ["不能只删这一次。", "It cannot be deleted for one occurrence only."],
     },
     "outcome": {
         "done": ["完成", "done"],

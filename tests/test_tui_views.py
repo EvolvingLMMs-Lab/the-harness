@@ -145,6 +145,21 @@ class CalendarViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("weekly report" in note and "/calendar" in note for note in notes))
         self.assertIn({"q": "report"}, client.asked)   # / asks the host for the entries with the text
 
+    async def test_removing_an_entry_that_repeats_asks_once_and_names_the_whole_series(self):
+        now = time.time()
+        entry = {"id": "c1", "title": "weekly report", "start": now + 600, "end": now + 2400, "kind": "task", "planned": True, "by": "owner", "has_end": True, "repeat": "weekly"}
+        client = Client({"calendar": {"entries": [entry], "paused": False}, "usage": {"today": {}}})
+        questions, answers = [], iter([False, True])
+
+        async def confirm(title, text="", yes="Yes", no="No", **options):
+            questions.append((title, text, yes, no))
+            return next(answers)
+
+        with mock.patch.object(views, "browse", side_effect=answered(("x", 1), ("x", 1))), mock.patch.object(views, "confirm", side_effect=confirm):
+            await calendar.calendar_view(client, lambda text: None)
+        self.assertEqual(questions, [("Delete all occurrences of “weekly report”?", "It cannot be deleted for one occurrence only.", "Delete all", "Cancel")] * 2)
+        self.assertEqual([body for _, body in client.posted], [{"action": "remove", "id": "c1"}])   # the first answer was no
+
 
 class UsageTests(unittest.TestCase):
     TODAY = {"date": "2026-11-26", "cost_usd": 0.5, "own_usd": 0.1, "unpriced_calls": 3}

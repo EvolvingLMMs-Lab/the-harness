@@ -27,7 +27,7 @@ import { icon } from './icons.js'
 import { prefs } from './prefs.js'
 import { pageHeader } from './page-header.js'
 import { meant } from './keys.js'
-import { laneCapacity, layoutTimed, sideBySide } from './calendar-layout.js'
+import { laneCapacity, layoutTimed, minutesAt, sideBySide, stretchAt, timeAt } from './calendar-layout.js'
 import { movedSeries, upcoming } from './calendar-repeat.js'
 import { calendarSources, readCalendars } from './calendar-sources.js'
 
@@ -188,8 +188,7 @@ export function frameHtml() {
   <div class="pc-content">
     <div class="pc-head">
       <button type="button" class="pc-today" data-act="cal-today" data-tip="${tt('回到今天', 'Go to today')}" data-keys="T">${tt('今天', 'Today')}</button>${ic('left', tt('上一段', 'Previous'), { act: 'cal-step', keys: 'K', cls: 'prev', attrs: 'data-arg="-1"' })}${ic('right', tt('下一段', 'Next'), { act: 'cal-step', keys: 'J', cls: 'next', attrs: 'data-arg="1"' })}<h2></h2>
-      <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">
-
+      <input type="search" class="pc-find" placeholder="${tt('搜索日历', 'Search calendar')}" aria-label="${tt('搜索日历', 'Search calendar')}" data-tip="${tt('搜索', 'Search')}" data-keys="/">${ic('search', tt('搜索日历', 'Search calendar'), { act: 'cal-search', keys: '/', cls: 'pc-find-open' })}
       <span class="pc-views seg" role="radiogroup" aria-label="${tt('视图', 'View')}">${VIEWS.map(([k, z, e, key]) => `<button type="button" role="radio" aria-checked="${k === view}" data-act="cal-view" data-arg="${k}" data-tip="${tt(z + '视图', e + ' view')}" data-keys="${key.toUpperCase()}">${tt(z, e)}</button>`).join('')}</span>
       ${selectTriggerHtml({ cls: 'pc-views-sel', value: view, label: (() => { const cur = VIEWS.find(([k]) => k === view) || VIEWS[0]; return tt(cur[1], cur[2]) })(), attrs: `aria-label="${esc(tt('切换视图', 'Switch view'))}"` })}</div>
     <div class="pc-body">${loading()}</div>
@@ -218,6 +217,9 @@ function wireFrame(host) {
     }
     const find = host.querySelector('.pc-find')
     let asking = null
+    // Where there is no room for the field a button is there for it; the field is there while it is typed in or something is searched for.
+    find.onfocus = () => find.parentNode.classList.add('finding')
+    find.onblur = () => { if (!find.value && document.activeElement !== find) find.parentNode.classList.remove('finding') } // not when the window alone loses the keyboard
     find.oninput = () => { query = find.value.trim(); clearTimeout(asking); asking = setTimeout(search, 200) }
     const body = host.querySelector('.pc-body')
     wirePointer(body)
@@ -282,7 +284,13 @@ function undoLast() {
 const now = () => Date.now() / 1000
 const SAVED = () => tt('已保存', 'Saved'), UNDONE = () => tt('已撤销', 'Undone')
 const removed = (identity) => (made) => change(identity, { action: 'remove', id: made.id }, UNDONE())
-const remove = (e) => change(e.source, { action: 'remove', id: e.id }, tt('已删除', 'Deleted'), () => change(e.source, { action: 'restore', id: e.id }, tt('已恢复', 'Restored')))
+// An entry that repeats is one entry: all of its times go with it, so that is asked first.
+async function remove(e) {
+    closePop(true)
+    if (e.repeat && !await confirm({ title: word('calendar', 'delete repeated', { name: e.title }), text: word('calendar', 'not one deleted'), yes: word('calendar', 'delete all'), danger: true })) return
+    chosen = null
+    return change(e.source, { action: 'remove', id: e.id }, tt('已删除', 'Deleted'), () => change(e.source, { action: 'restore', id: e.id }, tt('已恢复', 'Restored')))
+}
 const add = (identity, fields) => change(identity, { action: 'add', ...fields }, SAVED(), removed(identity))
 // The time an entry is given so that this occurrence of it is at `start`, and the end that makes it last that long.
 const timeFor = (e, start) => (e.repeat ? movedSeries(e, start, now()) : start)
@@ -336,8 +344,7 @@ function draw() {
 }
 
 function schedule(body) {
-    const seen = new Set() // what repeats is there once
-    const planned = visible().filter((e) => scheduled(e) && !seen.has(`${e.source}|${e.id}`) && seen.add(`${e.source}|${e.id}`))
+    const planned = visible().filter(scheduled)
     if (!planned.length) {
         body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('空', 'Empty')}</b><button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建日程', 'New event')}</button></div></div>`
         return
@@ -373,6 +380,7 @@ const label = (e) => `${nameOf(e)}, ${span(e)}, ${who(e)}${e.refused ? ', ' + tt
 const nodeOf = (e) => $(`.pc-body [data-key="${CSS.escape(keyOf(e))}"]`)
 const entryOf = (node) => (query ? found.entries : entries).find((e) => keyOf(e) === node.dataset.key)
 const attrs = (e) => `data-key="${esc(keyOf(e))}" aria-label="${esc(label(e))}" data-tip="${esc(nameOf(e))}"`
+const pixels = (day, time) => minutesAt(day, time) / 60 * HOUR
 const roomOf = (col) => `${laneCapacity(col.clientWidth, view)}/${sideBySide(col.clientWidth)}`
 
 function grid(body) {
@@ -381,7 +389,7 @@ function grid(body) {
     // the row on top: what lasts a whole day or longer, each across the days it covers
     const top = []
     for (const e of list.filter((x) => whole(x) && cls(x) !== 'sleep')) {
-        const a = Math.max(0, Math.floor((e.start - from) / DAY)), b = Math.min(ds.length, Math.ceil((e.end - from) / DAY))
+        const a = Math.max(0, Math.floor(minutesAt(from, e.start) / 1440)), b = Math.min(ds.length, Math.ceil(minutesAt(from, e.end) / 1440))
         if (b <= 0 || a >= ds.length) continue
         let lane = 0
         while (top.some((t) => t.lane === lane && t.a < b && a < t.b)) lane++
@@ -404,7 +412,7 @@ function grid(body) {
     cols.forEach((col, i) => {
         const start = secs(ds[i]), end = secs(plus(ds[i], 1))
         const here = list.filter((e) => (!whole(e) || cls(e) === 'sleep') && e.start < end && Math.max(e.end, e.start + 1) > start)
-        const px = (time) => (time - start) / 3600 * HOUR
+        const px = (time) => pixels(start, time)
         const sleepLabel = (e) => {
             if (e.kind === 'paused') {
                 return e.live ? tt('暂停中', 'Paused') : tt('已暂停', 'Paused')
@@ -465,7 +473,7 @@ function nowLine() {
     const ds = days(), now = new Date(), k = ds.findIndex((d) => d.getTime() === startOfDay(now).getTime())
     line.hidden = k < 0
     if (k < 0) return
-    line.style.top = (now.getHours() + now.getMinutes() / 60) * HOUR + 'px'
+    line.style.top = pixels(secs(ds[k]), secs(now)) + 'px'
     line.style.left = `calc(var(--gut) + ${k} * (100% - var(--gut)) / ${ds.length})`
     line.style.width = `calc((100% - var(--gut)) / ${ds.length})`
 }
@@ -609,7 +617,7 @@ function card(e, target, container = null) {
     if (container) positionPop(box, target.getBoundingClientRect()); else place(box, target.getBoundingClientRect())
     const open = box.querySelector('[data-chat]'); if (open) open.onclick = () => { closePop(); app.shell.openWork(e.source, e.chat) }
     const change = box.querySelector('[data-edit]'); if (change) change.onclick = () => { closePop(); edit(e) }
-    const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => { closePop(); chosen = null; remove(e) }
+    const del = box.querySelector('[data-delete]'); if (del) del.onclick = () => remove(e)
     box.querySelector('[data-close]').onclick = () => closePop(true)
     box.tabIndex = -1; box.focus() // the card has the keyboard: E, Delete and Esc act on it, Tab reaches its buttons
 }
@@ -748,7 +756,7 @@ function wirePointer(body) {
         $$('.ghost', body).forEach((g) => g.remove())
         const g = el('div', 'pc-ev ghost', `<b>${esc(text)}</b><small>${hm(date(from))}–${hm(date(to))}</small>`)
         const day = +col.dataset.day / 1000
-        g.style.top = ((from - day) / 3600) * HOUR + 'px'; g.style.height = Math.max(14, ((to - from) / 3600) * HOUR - 2) + 'px'
+        g.style.top = pixels(day, from) + 'px'; g.style.height = Math.max(14, pixels(day, to) - pixels(day, from) - 2) + 'px'
         col.append(g)
         return g
     }
@@ -757,8 +765,8 @@ function wirePointer(body) {
         const cell = ev.target.closest('.pc-month .cell, .pc-allday .cell')
         if (cell) { const day = +cell.dataset.day / 1000; return { start: day, end: secs(plus(date(day), 1)), cell } }
         if (!ev.target.closest('.pc-col')) return null
-        const { col, day, minutes } = at(ev.clientX, ev.clientY), start = day + Math.floor(minutes / 30) * 30 * 60
-        return { start, end: start + 3600, col }
+        const { col, day, minutes } = at(ev.clientX, ev.clientY), from = Math.floor(minutes / 30) * 30
+        return { ...stretchAt(day, from, from + 60), col }
     }
     const createAt = ({ start, end, cell, col }) => {
         if (cell) return quick(start, end, cell.getBoundingClientRect(), cell.querySelector('.num'))
@@ -788,7 +796,7 @@ function wirePointer(body) {
         try { body.setPointerCapture(ev.pointerId) } catch { /* no such pointer: nothing to hold */ }
         const d = dragging = { x: ev.clientX, y: ev.clientY, moved: false, e, node, cell, slot: node ? null : slot(ev),
             mode: e ? (ev.target.closest('.rs') ? 'size' : 'move') : cell ? 'cell' : 'new', from: inGrid ? at(ev.clientX, ev.clientY) : null, pointer: ev.pointerId }
-        if (d.mode === 'move' && d.from) d.grab = d.from.day + d.from.minutes * 60 - Math.max(e.start, d.from.day)
+        if (d.mode === 'move' && d.from) d.grab = d.from.minutes - Math.max(0, minutesAt(d.from.day, e.start))
         ev.preventDefault() // no text selection while dragging; the focus is given below
         if (node) node.focus({ preventScroll: true })
     })
@@ -811,16 +819,13 @@ function wirePointer(body) {
         const p = at(ev.clientX, ev.clientY)
         if (d.mode === 'new') {
             const a = snap(Math.min(d.from.minutes, p.minutes)), b = Math.max(a + SNAP, snap(Math.max(d.from.minutes, p.minutes)))
-            d.start = d.from.day + a * 60; d.end = d.from.day + b * 60
+            Object.assign(d, stretchAt(d.from.day, a, b))
             ghost(d.from.col, d.start, d.end, tt('（无标题）', '(No title)'))
         } else if (d.mode === 'move') {
-            const length = d.e.end - d.e.start
-            d.start = p.day + snap((p.minutes * 60 - d.grab) / 60) * 60
-            d.start = Math.max(p.day, Math.min(p.day + DAY - SNAP * 60, d.start)); d.end = d.start + length
-            ghost(p.col, d.start, Math.min(d.end, p.day + DAY), nameOf(d.e))
+            d.start = timeAt(p.day, Math.max(0, Math.min(1440 - SNAP, snap(p.minutes - d.grab))), d.e.start); d.end = d.start + d.e.end - d.e.start
+            ghost(p.col, d.start, Math.min(d.end, timeAt(p.day, 1440)), nameOf(d.e))
         } else if (d.mode === 'size') {
-            const day = Math.floor((d.e.start - d.from.day) / DAY) * DAY + d.from.day
-            d.start = d.e.start; d.end = Math.max(d.e.start + SNAP * 60, day + snap(p.minutes) * 60)
+            d.start = d.e.start; d.end = Math.max(d.e.start + SNAP * 60, timeAt(d.from.day, snap(p.minutes), d.e.end))
             ghost(d.from.col, Math.max(d.start, d.from.day), d.end, nameOf(d.e))
         }
     })
@@ -866,7 +871,7 @@ function wirePointer(body) {
 function entryMenu(ev, e, open) {
     ev.preventDefault()
     menu(null, [{ label: tt('打开', 'Open'), icon: 'calendar', run: open },
-        ...(scheduled(e) ? [{ label: tt('编辑', 'Edit'), icon: 'edit', run: () => { closePop(); edit(e) } }, '-', { label: tt('删除', 'Delete'), icon: 'trash', danger: true, run: () => { closePop(); remove(e) } }] : [])],
+        ...(scheduled(e) ? [{ label: tt('编辑', 'Edit'), icon: 'edit', run: () => { closePop(); edit(e) } }, '-', { label: tt('删除', 'Delete'), icon: 'trash', danger: true, run: () => remove(e) }] : [])],
     { point: { x: ev.clientX, y: ev.clientY }, label: nameOf(e) })
 }
 function groupMenu(ev, node) {
@@ -908,7 +913,7 @@ function create() {
     // from the button or the keyboard: the next whole hour of the day in view (today, when it is in view)
     const [from, to] = range(), now = new Date()
     const day = now >= from && now < to ? startOfDay(now) : startOfDay(view === 'day' ? anchor : from)
-    const start = secs(day) + Math.min(23, (day.getTime() === startOfDay(now).getTime() ? now.getHours() + 1 : 9)) * 3600
+    const start = timeAt(secs(day), Math.min(23, (day.getTime() === startOfDay(now).getTime() ? now.getHours() + 1 : 9)) * 60)
     form({ start, end: start + 3600 })
 }
 async function goTo() {
@@ -920,12 +925,23 @@ async function goTo() {
     return load()
 }
 
+function openFind() {
+    const find = $('.pc-find')
+    find.parentNode.classList.add('finding')
+    find.focus(); find.select()
+}
+function closeFind() {
+    const find = $('.pc-find')
+    find.value = ''; query = ''; found = null
+    find.blur()
+    find.parentNode.classList.remove('finding')
+}
 // Esc: the small box first, then the search.
 export function escape() {
     if (pop?._return) { pop._return(); return true }
     if (closePop(true)) return true
     const find = $('.pc-find')
-    if (find && (query || document.activeElement === find)) { find.value = ''; query = ''; found = null; find.blur(); draw(); return true }
+    if (find && (query || document.activeElement === find)) { closeFind(); $('.pc-find-open').focus(); draw(); return true }
     return false
 }
 // What each of the calendar's shortcuts (keys.js, where: 'calendar') does.
@@ -934,7 +950,7 @@ export const KEYS = {
     'cal-today': () => { anchor = startOfDay(new Date()); return load() },
     'cal-next': () => step(1), 'cal-previous': () => step(-1), 'cal-go': goTo, 'cal-create': create, 'cal-undo': undoLast,
     'cal-refresh': () => { found = null; return query && !broken ? search() : load() },
-    'cal-search': () => { const f = $('.pc-find'); f.focus(); f.select() },
+    'cal-search': openFind,
     'cal-open': () => { const node = chosen && nodeOf(chosen); if (node) card(chosen, node) },
     'cal-edit': () => {
         if (!chosen) return
@@ -945,8 +961,7 @@ export const KEYS = {
     'cal-delete': () => {
         if (!chosen) return
         if (!scheduled(chosen)) return toast(tt('历史执行记录不可删除。', 'Completed history entries cannot be deleted.'))
-        const e = chosen; chosen = null; closePop()
-        return remove(e)
+        return remove(chosen)
     },
 }
 
@@ -954,7 +969,7 @@ let closedBy = null // the press that closed a small box: it does not also make 
 // The day of an entry, with its card open. `e`: one of the calendar shown, or one that the host found (whose is `identity`).
 export async function locate(e) {
     if (e.identity) e = { ...e, source: e.identity }
-    $('.pc-find').value = ''; query = ''
+    closeFind()
     if (source && source !== e.source) selectSource(e.source)
     await show('day', e.start * 1000)
     const selected = entries.find((x) => sameEntry(x, e))
@@ -976,6 +991,7 @@ export function actions(given, { blocked }) {
     on('cal-month-open', (n) => show('month', +n.dataset.arg))
     on('cal-goto', (n) => { anchor = startOfDay(new Date(+n.dataset.arg)); return load() })
     on('cal-refresh', KEYS['cal-refresh'])
+    on('cal-search', openFind)
     on('cal-hit', async (n) => {
         const e = found?.entries && entryOf(n)
         if (e) return locate(e)
