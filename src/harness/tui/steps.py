@@ -54,7 +54,7 @@ class Steps:
             return
         first = next((one for one in self.works.values() if not _settled(one)), None)
         if first is None:
-            asked = {"record": max(max(number, *(int(one["step"].partition(".")[0]) for one in work["steps"][-1:])) for number, work in self.works.items()) + 1}
+            asked = {"record": 1 + max(last for number, work in self.works.items() for last in (number, *(int(one["step"].partition(".")[0]) for one in work["steps"][-1:])))}
         else:
             changes = next((at for at, one in enumerate(first["steps"]) if not _over(one)), len(first["steps"]))
             asked = {"record": first["work"], **({"work": first["work"], "after": first["steps"][changes - 1]["step"]} if changes else {})}
