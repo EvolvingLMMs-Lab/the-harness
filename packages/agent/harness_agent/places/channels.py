@@ -354,6 +354,8 @@ def _values(declaration, given, *, complete=True) -> tuple:
     values, secrets = {}, {}
     for name, field in fields.items():
         value = given.get(name)
+        if isinstance(value, str) and field["kind"] not in ("choice", "bool"):
+            value = value.strip()  # before it is asked whether there is one: nothing but spaces is no value
         if value in (None, ""):
             if not complete and name not in given:
                 continue
@@ -483,7 +485,7 @@ def change(life, event, account, given) -> dict:
     if decided := [field["label"]["en"] for field in declaration["fields"] if field["at_first"] and field["id"] in (given or {})]:
         raise Problem(f"{decided[0]} says only how it is when the account is connected", "who comes in is decided in Settings › Channels, or /channels in the terminal chat", code="field_at_first")
     values, secrets = _values(declaration, given, complete=False)
-    cleared = {name for name, value in (given or {}).items() if value in (None, "") and any(
+    cleared = {name for name, value in (given or {}).items() if (value.strip() if isinstance(value, str) else value) in (None, "") and any(
         field["id"] == name and not field["required"] and field["kind"] != "secret" and field["default"] in (None, "") for field in declaration["fields"])}
     merged = {**{name: value for name, value in (row.get("values") or {}).items() if name not in cleared}, **values}
     kept = _keep_secrets(declaration, account, secrets, row.get("secrets"))

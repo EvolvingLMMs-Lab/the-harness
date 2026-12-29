@@ -323,6 +323,28 @@ class DeclarationTests(TestCase):
                 channels._values(found, wrong)
             self.assertEqual(refused.exception.code, code)
 
+    def test_a_value_of_nothing_but_spaces_is_no_value(self):
+        """It is as if the field was left empty: a secret that is needed is asked for, and one that an account has stays as it is."""
+        from harness_agent.places import channels
+
+        found = channels.checked("example", "example-chat", self.SPACE)
+        with self.assertRaises(Exception) as refused:
+            channels._values(found, {"token": "   "})
+        self.assertEqual(refused.exception.code, "field_required")
+        self.assertEqual(channels._values(found, {"token": "t", "server": "  "}), channels._values(found, {"token": "t", "server": ""}))
+        self.assertEqual(channels._values(found, {"token": "   "}, complete=False), ({}, {}))
+        self.assertEqual(channels._values(found, {"token": " t0k "}, complete=False), ({}, {"token": "t0k"}))
+
+        row = {"id": "example", "channel": "example", "values": {"dm": "pairing", "server": "wss://chat.example"}, "secrets": {"EXAMPLE_TOKEN": "HARNESS_CHANNEL_EXAMPLE_TOKEN"}}
+        life = SimpleNamespace(identity=None, connected=SimpleNamespace(start_again=mock.Mock()))
+        with mock.patch.object(channels, "_row", return_value=row), mock.patch.object(channels, "_declaration", return_value=found), \
+                mock.patch.object(channels, "Credentials") as credentials, mock.patch("harness_agent.places.places.put") as put:
+            self.assertEqual(channels.change(life, None, "example", {"token": "   "}), {"account": "example", "values": row["values"]})
+            self.assertEqual((credentials.mock_calls, put.mock_calls, life.connected.start_again.mock_calls), ([], [], []))  # the token it has is kept, and nothing starts again
+            channels.change(life, None, "example", {"token": " new "})
+            credentials.return_value.keep.assert_called_once_with("HARNESS_CHANNEL_EXAMPLE_TOKEN", "new")
+            life.connected.start_again.assert_called_once_with("example")
+
     def test_a_declaration_that_does_not_read_says_what_is_wrong(self):
         from harness_agent.places import channels
 
