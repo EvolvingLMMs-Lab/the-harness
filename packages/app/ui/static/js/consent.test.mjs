@@ -243,7 +243,8 @@ test('the pulse has what moved read again, and counts what waits for those that 
     await new Promise((done) => setTimeout(done, 5))
     consent.pulse({ bo: ['x', 1], cy: ['y', 0] })
     assert.deepEqual(asked, ['bo', 'cy', 'cy'])
-    assert.equal(unreadTotal([{ unread: 2, muted: true, asks: 1 }, { unread: 3, hidden: true }]), 1)
+    // What waits is counted at the inbox of the rail, and Messages counts what is unread.
+    assert.equal(unreadTotal([{ unread: 2, muted: true, asks: 1 }, { unread: 3, asks: 1 }]), 3)
 })
 
 test('what is requested stands by time among the messages of a conversation', () => {

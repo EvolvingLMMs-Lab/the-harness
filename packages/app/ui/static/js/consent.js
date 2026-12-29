@@ -154,6 +154,9 @@ function answered(id, one, name) {
     })
 }
 
+// What waits for the person, each as its card: {request, html}.
+export const cards = (id, name) => waiting(id).map((request) => ({ request, html: card(id, request, name) }))
+
 // The rows of an identity's requests, of one object or of all: {time, html, object, command: the number of what was executed}, those that wait at the end.
 export function rows(id, name, object = null) {
     const { requests, answered: over } = of(id), here = (one) => !object || one.object === object

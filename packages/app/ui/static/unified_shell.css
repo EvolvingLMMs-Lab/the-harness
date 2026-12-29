@@ -1,5 +1,5 @@
 :root {
-    --rail-w: 72px;
+    --rail-w: 60px;
 }
 
 @media (max-width: 1020px) {
@@ -126,7 +126,7 @@
     transition: background var(--t-fast), color var(--t-fast), box-shadow var(--t-fast);
 }
 .rail-btn.rail-page-btn {
-    width: 66px;
+    width: 48px;
     height: 46px;
     gap: 3px;
     padding: 4px 0;
@@ -472,6 +472,16 @@
 .rail-me-av { color:var(--ar-fg); font:600 var(--fs-14) var(--ar-body); }
 .rail-me[data-status="focus"] .rail-me-dot { background:var(--ar-accent); }
 .rail-me[data-status="away"] .rail-me-dot { background:var(--ar-dim); }
+.rail-requests {
+    position: absolute; left: calc(var(--rail-w) + 4px); bottom: 14px; z-index: var(--z-palette); outline: 0;
+    width: min(400px, calc(100vw - var(--rail-w) - 20px)); max-height: 76vh; overflow: auto; padding: 14px 16px;
+    color: var(--ar-fg); font: var(--fs-13)/1.55 var(--ar-body);
+}
+.rail-requests > strong { font: 600 var(--fs-14)/1.4 var(--ar-body); }
+.rail-requests section { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.rail-requests h6 { display: flex; align-items: center; gap: 8px; margin: 0; font: 600 var(--fs-13)/1.4 var(--ar-body); }
+.rail-requests h6 span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-requests .pe.card.ask { margin: 10px 0 6px; }
 .us-agent-opt:focus-visible { outline:2px solid var(--ar-accent); outline-offset:-2px; }
 
 @media (max-width:699px) {

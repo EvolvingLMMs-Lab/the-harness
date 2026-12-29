@@ -99,7 +99,7 @@ export function mountUnifiedShell(app, first = 'messages') {
         if (current() === 'customize' && !opened && ['tree', 'memory'].includes(tab)) drawTab()
     }
     const openWork = (id, chat = 'main') => switchTo(id, 'work', chat)
-    const rail = mountRail(app, body, go)
+    const rail = mountRail(app, body, go, openWork)
     const talk = mountTalk(app, messages, {
         onUnread: n => rail.badge('messages', n), openWork, openProfile: id => app.openSettingsFor('profile', id),
     })
@@ -129,7 +129,8 @@ export function mountUnifiedShell(app, first = 'messages') {
         show, go, drawTab, stage, get tab() { return tab }, get page() { return current() }, refreshTab: () => opened?.refresh?.(),
         openDirect: id => { app.openSocial('messages'); talk.openDirect(id) },
         reveal: hit => { app.openSocial('messages'); return talk.reveal(hit) },
-        openWork, screenshot: talk.screenshot, asks: talk.asks,
+        openWork, screenshot: talk.screenshot, inbox: () => rail.inbox.toggle(),
+        asks(id) { rail.inbox.sync(); talk.asks(id) },
         openEvent: async e => { await switchTo(e.identity, 'calendar'); return app.openCalendar({ event: e }) },
         // Two answers of the host's pulse. No `before`: the first one, or (`all`) the first after a gap.
         changed(now, before, all = false) {
@@ -143,6 +144,7 @@ export function mountUnifiedShell(app, first = 'messages') {
             if (!before || now.moments !== before.moments || now.life[0] !== before.life[0]) feed.refresh()
         },
         dispose() {
+            rail.inbox.close()
             feed.dispose()
             talk.pause()
             closeAgentPicker()
