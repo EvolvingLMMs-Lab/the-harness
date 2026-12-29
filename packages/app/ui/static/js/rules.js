@@ -9,9 +9,13 @@
 // The levels are the choices of the setting of the same section that the example's level is
 // one of. A rule is added or removed at once: the whole list is saved, and what the host
 // refuses stays as it was, with its reason.
-import { esc, tt } from './i18n.js'
+import { esc, tt, word } from './i18n.js'
+import { WORDS } from './words.js'
 import { $$, dialog, closeDialog, press, empty, selectTriggerHtml, wireSelect } from './ui.js'
 import { choicesOf, settingTitle, readable } from './names.js'
+
+// What a field of a rule is called, or a choice of it; one of a package is called by its own name.
+const named = (key) => (Object.hasOwn(WORDS.rules, key) ? word('rules', key) : readable(key))
 
 export const count = (n) => tt(`${n} 条规则`, `${n} rule${n === 1 ? '' : 's'}`)
 
@@ -34,7 +38,7 @@ export function rulesDialog(ctx, name, changed) {
     const field = (key, kind, only = '') => {
         let ctl
         if (Array.isArray(kind)) {
-            const opts = [{ value: '', label: anyLabel }, ...kind.map((v) => ({ value: String(v), label: readable(v) }))]
+            const opts = [{ value: '', label: anyLabel }, ...kind.map((v) => ({ value: String(v), label: named(v) }))]
             ctl = selectTriggerHtml({
                 cls: 'field',
                 value: '',
@@ -45,7 +49,7 @@ export function rulesDialog(ctx, name, changed) {
         } else {
             ctl = `<input class="field" data-f="${esc(key)}" data-kind="${esc(kind)}" ${kind === 'int' || kind === 'float' ? 'type="number" step="any"' : 'spellcheck="false"'} placeholder="${esc(example[key] ?? '')}">`
         }
-        return `<label${only ? ` data-when="${esc(only)}" hidden` : ''}><span>${esc(readable(key))}</span>${ctl}</label>`
+        return `<label${only ? ` data-when="${esc(only)}" hidden` : ''}><span>${esc(named(key))}</span>${ctl}</label>`
     }
     const initLevel = levels ? (levels.find((c) => c.value === example.level) || levels[0]) : null
     const levelControl = levels
@@ -58,14 +62,14 @@ export function rulesDialog(ctx, name, changed) {
         : `<input class="field" data-level spellcheck="false" placeholder="${esc(example.level ?? '')}">`
     const d = dialog(`<h5>${esc(settingTitle(name, spec))}</h5><div class="rl" data-list></div>
 <div class="lg">${tt('添加规则', 'Add rule')}</div>
-<label><span>${tt('档位', 'Level')}</span>${levelControl}</label>
+<label><span>${named('level')}</span>${levelControl}</label>
 ${Object.entries(fields).map(([key, kind]) => field(key, kind)).join('')}${Object.entries(when).map(([lv, more]) => Object.entries(more).map(([key, kind]) => field(key, kind, lv)).join('')).join('')}
 <div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" data-no>${tt('关闭', 'Close')}</button><button type="button" class="btn" data-default>${tt('添加', 'Add')}</button></div>`)
     d.classList.add('wide')
     const res = d.querySelector('.res'), pick = d.querySelector('[data-level]')
     const list = () => {
-        d.querySelector('[data-list]').innerHTML = rules.length ? rules.map((r, i) => `<div class="li"><div class="lm"><b>${esc(level(r.level))}</b><small>${esc(Object.entries(r).filter(([k]) => k !== 'level').map(([k, v]) => `${readable(k).toLowerCase()}: ${v}`).join(' · '))}</small></div>`
-            + `<div class="la"><button type="button" class="b" data-remove="${i}">${tt('移除', 'Remove')}</button></div></div>`).join('') : empty(tt('暂无规则', 'No rules yet'))
+        d.querySelector('[data-list]').innerHTML = rules.length ? rules.map((r, i) => `<div class="li"><div class="lm"><b>${esc(level(r.level))}</b><small>${esc(Object.entries(r).filter(([k]) => k !== 'level').map(([k, v]) => `${named(k)}: ${named(v)}`).join(' · '))}</small></div>`
+            + `<div class="la"><button type="button" class="b" data-remove="${i}">${tt('移除', 'Remove')}</button></div></div>`).join('') : empty(tt('空', 'Empty'))
         $$('[data-remove]', d).forEach((b) => press(b, () => save(rules.filter((_, i) => i !== +b.dataset.remove))))
     }
     const fit = () => $$('[data-when]', d).forEach((n) => { n.hidden = n.dataset.when !== pick.value })

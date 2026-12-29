@@ -11,7 +11,7 @@ Three things are kept apart everywhere: the **source** (whose account it runs un
 **model** (one of those the source offers) and the **reasoning effort** (one of the levels
 that model has). Choosing a source keeps one of its models, by the model's own name: an
 agent's is the one the agent itself is set to. Every other model of the source is one
-choice away (**More models of …** in the app's model picker and in Settings › Models & Agents,
+choice away (**More models of …** in the app's model picker and in Settings › Models & External Agents,
 `/model` in the terminal chat), and an agent's models are the ones it declares through ACP.
 The effort's choices are those of the model in use, so they change with the model; a model
 that has none shows none. An agent declares its models' levels; a gateway's catalog
@@ -60,7 +60,7 @@ reasoning_effort = "low"           # optional: low, medium, high
 OPENROUTER_API_KEY = "sk-or-..."
 ```
 
-Use **Settings › Models & Agents** in the app to select a default and check its key. If you edit `[model]` directly, its provider, model and endpoint must match an enabled entry in `models.json`. A mismatch reports both file paths instead of silently choosing another model; update the entry too, or use `--model` to select an enabled route explicitly. An absent `[model]` uses the first enabled entry. An explicitly empty list disables all models; add an entry with `/models` to enable one. A key in your environment
+Use **Settings › Models & External Agents** in the app to select a default and check its key. If you edit `[model]` directly, its provider, model and endpoint must match an enabled entry in `models.json`. A mismatch reports both file paths instead of silently choosing another model; update the entry too, or use `--model` to select an enabled route explicitly. An absent `[model]` uses the first enabled entry. An explicitly empty list disables all models; add an entry with `/models` to enable one. A key in your environment
 wins over `[keys]`. `[model]` also takes `max_output_tokens` and `checker` (another model of
 the same provider that checks the result)
 ([settings reference](/docs/reference/settings/)).
@@ -183,7 +183,7 @@ belong to The Harness's own agent. A task that asks for them (`--library`, `--le
 needs a model with an API key or a local one.
 
 Claude Code, Codex, Gemini CLI and Grok are always listed by the first run, `the-harness model`
-and **Settings › Models & Agents**, each with its state, and **More agents…** in the same list offers
+and **Settings › Models & External Agents**, each with its state, and **More agents…** in the same list offers
 every other agent of the ACP Registry. Choosing an agent installs what connects it (the
 `external-agents` package, which the desktop app brings with it, and the agent's adapter
 from the ACP Registry). Gemini CLI, Grok and the agents of the registry need no command

@@ -241,24 +241,41 @@ async def failed(title: str, error) -> None:
     await read(title, "\n".join(problem_lines(error if isinstance(error, BaseException) else Problem(str(error)))))
 
 
-async def confirm(title: str, text: str = "", yes: str = "Yes", no: str = "No") -> bool:
+async def confirm(title: str, text: str = "", yes: str = "Yes", no: str = "No", hint: str = "↑↓ move · Enter choose · Esc cancel") -> bool:
     """A question answered yes or no (no is the one chosen when it opens; Esc is no)."""
-    return await choose(title, [no, yes], text=text, hint="↑↓ move · Enter choose · Esc cancel") == 1
+    return await choose(title, [no, yes], text=text, hint=hint) == 1
 
 
 async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc cancel", secret: bool = False,
-              *, placeholder: str = "", lines: bool = False) -> str | None:
+              *, placeholder: str = "", lines: bool = False, check=None) -> str | None:
     """One line typed full screen (a setting's value): the text, None when cancelled.
-    `secret`: what is typed is not shown. `lines`: it has more than one, and Ctrl+J begins another."""
+    `secret`: what is typed is not shown. `lines`: it has more than one, and Ctrl+J begins another.
+    `check`: awaited with a text before it is taken; what it says is wrong is shown, and typing goes on."""
     field = Buffer(multiline=lines)
+    wrong = {"said": "", "checking": False}
     field.text = default
     field.cursor_position = len(default)  # typing goes on from the end of what is there
 
     def close(event):
         event.app.exit(result=None)
 
-    bound = _bound("Select", {"select:accept": lambda event: event.app.exit(result=field.text),
-                              "select:cancel": close}, close)
+    async def checked(event):
+        text = field.text
+        wrong["said"] = await check(text)
+        wrong["checking"] = False
+        if not wrong["said"] and field.text == text:
+            event.app.exit(result=text)
+        event.app.invalidate()
+
+    def accept(event):
+        if check is None or not field.text.strip():
+            event.app.exit(result=field.text)
+        elif not wrong["checking"]:
+            wrong["checking"] = True
+            event.app.create_background_task(checked(event))
+
+    field.on_text_changed += lambda _: wrong.update(said="")
+    bound = _bound("Select", {"select:accept": accept, "select:cancel": close}, close)
     if lines:
         bound.add("c-j")(lambda event: field.insert_text("\n"))
     processors = [PasswordProcessor()] if secret else []
@@ -266,7 +283,8 @@ async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc canc
         processors.append(AfterInput(lambda: "" if field.text else placeholder, style="class:dim"))
     body = Window(BufferControl(field, input_processors=processors), height=None if lines else 1, wrap_lines=lines,
                   get_line_prefix=lambda number, wrapped: "› " if not number and not wrapped else "  ")
-    app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", title)]), height=1), body,
+    said = ConditionalContainer(Window(FormattedTextControl(lambda: [("class:error", f"✗ {wrong['said']}")]), wrap_lines=True, dont_extend_height=True), Condition(lambda: bool(wrong["said"])))
+    app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", title)]), height=1), body, said,
                                      Window(FormattedTextControl([("class:dim", hint)]), height=1)]),
                              focused_element=body), key_bindings=bound, style=STYLE, full_screen=True)
     return await app.run_async()

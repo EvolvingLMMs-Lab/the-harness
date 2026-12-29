@@ -1,4 +1,4 @@
-import { tt, esc } from './i18n.js'
+import { tt } from './i18n.js'
 import { prefs } from './prefs.js'
 import { keysOf, run } from './keys.js'
 import { menu, rowMenus, said } from './ui.js'

@@ -2,10 +2,10 @@
 // "Keyboard & navigation": the palette jumps to actions and places from the keyboard (any
 // page or settings section, a chat by its title, the model, the theme); the panel lists the
 // shortcuts, from the same table the key handler acts on (keys.js).
-import { esc, tt, sectionName, GLOBAL_SECTIONS } from './i18n.js'
+import { esc, tt } from './i18n.js'
 import { $, $$, el, dialog, dialogOpen, closeDialog, opening, closed } from './ui.js'
 import { icon } from './icons.js'
-import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
+import { SHORTCUTS, GROUPS, label, nameOf } from './keys.js'
 import { pages } from './shell_logic.js'
 
 // Rows drawn at once; typing narrows a longer list.

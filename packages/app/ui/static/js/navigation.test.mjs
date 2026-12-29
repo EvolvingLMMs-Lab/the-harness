@@ -145,17 +145,22 @@ test('Calendar has one sidebar toggle in the shared title bar above the whole st
 
 test('Profile shows an id only where it differs from the name, and the working copies only when there are any', async (t) => {
     const profile = await import('./pages/profile.js')
-    let worktrees = []
+    let worktrees = [], persona = null, advanced = []
     t.mock.method(globalThis, 'fetch', async (url) => ({ ok: true, json: async () => (String(url).startsWith('/api/agent/worktrees') ? { worktrees } : {}) }))
     const draw = (name) => profile.draw({
-        id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 } } : {}), setting: () => '', group: () => '', spec: () => ({}), value: () => '',
+        id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 }, persona, folder: '/homes/a', fingerprint: 'ab12' } : {}), advanced, setting: () => '', group: () => '', spec: () => ({}), value: () => '',
     })
     const html = await draw('default')
     assert.match(html, /Own folder[\s\S]*\/homes\/a &amp; b\/world · 1\.5 MB/)
     assert.doesNotMatch(html, /data-ws-pick|data-ws-path/) // it cannot be changed
-    assert.match(html, /data-face aria-label="Appearance"/)
-    assert.doesNotMatch(html, /Worktrees|SOUL|Persona files/)
+    assert.match(html, /data-face aria-label="Look"/)
+    assert.doesNotMatch(html, /Worktrees|SOUL|Persona/)
     assert.match(html, /<small hidden>default<\/small>/)
+    assert.match(advanced.join(''), /Folder[\s\S]*Key fingerprint/)
+    persona = 'Dry & <b>short</b>.'
+    assert.match(await draw('default'), /Persona[\s\S]*<p class="pf-persona">Dry &amp; &lt;b&gt;short&lt;\/b&gt;\.<\/p>/)
+    persona = 'line\n'.repeat(40)
+    assert.match(await draw('default'), /<details class="fold pf-persona"/)
     worktrees = [{ name: 'chat-1', path: 'C:\\homes\\a & b\\worktrees\\chat-1' }]
     const more = await draw('Nova')
     assert.match(more, /<small>default<\/small>/)
@@ -163,14 +168,10 @@ test('Profile shows an id only where it differs from the name, and the working c
     assert.match(more, /data-act="open-local-path" data-arg="C:\\homes\\a &amp; b\\worktrees\\chat-1"/)
 })
 
-test('App README lists the current settings page titles and Commons tabs', async () => {
+test('App README lists the current settings page titles', async () => {
     const { SECTIONS } = await import('./i18n.js')
-    const readme = read('../../README.md')
-    for (const [page, entries] of [['Settings', SECTIONS], ['Commons', commons.TABS]]) {
-        const row = readme.split('\n').find((line) => line.startsWith(`| ${page} |`))
-        assert.ok(row, page)
-        for (const [, , title] of entries) assert.ok(row.includes('`' + title + '`'), title)
-    }
+    const row = read('../../README.md').split('\n').find((line) => line.startsWith('| Settings |'))
+    for (const [, , title] of SECTIONS) assert.ok(row.includes('`' + title + '`'), title)
 })
 
 test('the global search has every page under where it is, and not the page that nothing else opens', () => {
@@ -184,8 +185,8 @@ test('the global search has every page under where it is, and not the page that 
     })
     const byTitle = new Map(cmds.map((c) => [c.title, c]))
     assert.equal(byTitle.size, cmds.length)
-    assert.deepEqual(cmds.map((c) => c.title).filter((title) => title.startsWith('Settings › ')), ['General', 'Models & Agents', 'Safety & Defaults', 'Rules', 'Skills', 'MCP', 'Packages', 'Data & About'].map((title) => `Settings › ${title}`))
-    for (const page of ['Look', 'Profile', 'Behavior tree', 'Blackboard', 'Memory', 'Modules', 'Channels', 'Budget', 'Usage']) assert.ok(byTitle.has(`Customize › ${page}`), page)
+    assert.deepEqual(cmds.map((c) => c.title).filter((title) => title.startsWith('Settings › ')), ['General', 'Models & External Agents', 'Safety & Defaults', 'Rules', 'Skills', 'MCP', 'Packages', 'Data & About'].map((title) => `Settings › ${title}`))
+    for (const page of ['Look', 'Profile', 'Behavior tree', 'Blackboard', 'Memory', 'Tools & Permissions', 'Modules', 'Channels', 'Budget', 'Usage']) assert.ok(byTitle.has(`Customize › ${page}`), page)
     assert.ok(!cmds.some((c) => /commons/i.test(`${c.title} ${c.also}`)))
     assert.equal(byTitle.get('Settings › General').keys, '⌘,')
     for (const title of ['Customize › Behavior tree', 'Customize › Blackboard', 'Customize › Budget', 'Settings › Rules', 'Calendar']) byTitle.get(title).run()
@@ -193,6 +194,7 @@ test('the global search has every page under where it is, and not the page that 
 
     // Live palette filtering across English & Chinese keywords
     for (const [query, expectedTitle] of [
+        ['tools', 'Customize › Tools & Permissions'],
         ['budget', 'Customize › Budget'],
         ['规则', 'Settings › Rules'],
         ['行为树', 'Customize › Behavior tree'],

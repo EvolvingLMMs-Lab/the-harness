@@ -1058,9 +1058,9 @@ class Commands:
 
         async def flow():
             found = await views._load("Looking at what is on this computer", lambda: host.get("/api/app/found"))
-            rows, choices, opens = source_rows(found)
+            rows, choices = source_rows(found)
             picked = await views.choose("Add a model from this computer", [row.replace("\t", "  ·  ") for row in rows],
-                                        current=opens, hint="↑↓ move · Enter try it · Esc back")
+                                        hint="↑↓ move · Enter try it · Esc back")
             if picked is None:
                 return
             choice = choices[picked]

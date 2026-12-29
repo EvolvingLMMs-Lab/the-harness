@@ -12,10 +12,11 @@ export const PAGE_ALIASES = {
     integrations: 'mcp',
     personalization: 'profile',
     data: 'profile',
+    access: 'tools',
 }
 
 export const GLOBAL_PAGES = ['general', 'model', 'safety', 'rules', 'skills', 'mcp', 'packages', 'about']
-export const IDENTITY_PAGES = ['profile', 'channels', 'budget', 'usage']
+export const IDENTITY_PAGES = ['profile', 'channels', 'tools', 'budget', 'usage']
 export const ALL_PAGE_IDS = [...GLOBAL_PAGES, ...IDENTITY_PAGES]
 
 export function resolveSection(id) {
@@ -86,14 +87,14 @@ export function modelVariantTags(modelId, lang = 'en') {
     return tags.join(' · ')
 }
 
-// Search all shown settings across schema (returns grouped matches with canonical page id).
-export function searchSettings(schema, ownSchema, query, lang = 'en') {
+// The settings of this computer that are shown and answer what was typed, each with its page. Those of a partner are on its own pages.
+export function searchSettings(schema, query, lang = 'en') {
     const q = String(query || '').trim().toLowerCase()
     if (!q) return []
     const seen = new Set()
     const out = []
     const inspect = (name, spec) => {
-        if (!spec || spec.shown === false || seen.has(name)) return
+        if (!spec || spec.shown === false || spec.scope === 'identity' || seen.has(name)) return
         if (Array.isArray(spec.surfaces) && spec.surfaces.length && !spec.surfaces.includes('app')) return
         seen.add(name)
         const titleObj = spec.title || {}
@@ -107,8 +108,7 @@ export function searchSettings(schema, ownSchema, query, lang = 'en') {
         out.push({
             name,
             title,
-            page: resolveSection(spec.page || (spec.scope === 'identity' ? 'profile' : 'general')),
-            scope: spec.scope === 'identity' ? 'identity' : 'global',
+            page: resolveSection(spec.page || 'general'),
             advanced: !!spec.advanced,
             score,
         })
@@ -117,7 +117,6 @@ export function searchSettings(schema, ownSchema, query, lang = 'en') {
         if (!keys || typeof keys !== 'object') continue
         for (const [k, spec] of Object.entries(keys)) inspect(`${sec}.${k}`, spec)
     }
-    for (const [name, spec] of Object.entries(ownSchema || {})) inspect(name, spec)
     return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
 }
 

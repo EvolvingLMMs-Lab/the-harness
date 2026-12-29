@@ -87,27 +87,26 @@ test('modelVariantTags disambiguates bracketed model variants in en and zh', () 
 test('searchSettings searches bilingual titles, keys, and options while skipping hidden keys', () => {
     const schema = {
         general: {
-            theme: { title: { en: 'Appearance', zh: '外观' }, about: { en: 'light or dark', zh: '亮暗' }, page: 'general', scope: 'global', shown: true },
+            theme: { title: { en: 'Appearance', zh: '外观' }, about: { en: 'light or dark', zh: '主题' }, labels: { dark: { en: 'Dark', zh: '深色' } }, page: 'general', scope: 'global', shown: true },
         },
+        agent: { workspace_quota_mb: { title: { en: 'Space limit', zh: '空间上限' }, page: 'budget', scope: 'identity', shown: true } },
         model: {
             think_while_acting: { title: { en: 'Deprecated', zh: '废弃' }, page: 'model', scope: 'global', shown: false },
         },
     }
-    const own = {
-        'agent.workspace_quota_mb': { title: { en: 'Space limit', zh: '空间上限' }, page: 'budget', scope: 'identity', shown: true },
-    }
-    const zhHits = searchSettings(schema, own, '上限', 'zh')
-    assert.equal(zhHits.length, 1)
-    assert.equal(zhHits[0].name, 'agent.workspace_quota_mb')
-    assert.equal(zhHits[0].page, 'budget')
-    assert.equal(searchSettings(schema, own, 'deprecated', 'en').length, 0)
+    const zhHits = searchSettings(schema, '主题', 'zh')
+    assert.deepEqual(zhHits.map((one) => [one.name, one.page]), [['general.theme', 'general']])
+    assert.deepEqual(searchSettings(schema, '深色', 'zh').map((one) => one.name), ['general.theme'])
+    // A partner's own setting is on its page of Customize, and not among those of this computer.
+    assert.deepEqual(searchSettings(schema, '上限', 'zh'), [])
+    assert.equal(searchSettings(schema, 'deprecated', 'en').length, 0)
 })
 
 test('settings search includes hints, placeholders and the full reference', () => {
     const spec = { title: { en: 'Web search' }, about: { en: 'TAVILY_API_KEY' }, hint: { en: 'Choose a provider', zh: '选择提供商' }, placeholder: { en: 'Provider name', zh: '服务商名称' } }
     const schema = { search: { provider: spec } }
     for (const [query, lang] of [['TAVILY_API_KEY', 'en'], ['Choose a', 'en'], ['选择提供商', 'zh'], ['服务商名称', 'zh']]) {
-        assert.equal(searchSettings(schema, {}, query, lang)[0]?.name, 'search.provider')
+        assert.equal(searchSettings(schema, query, lang)[0]?.name, 'search.provider')
     }
 })
 

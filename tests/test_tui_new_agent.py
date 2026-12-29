@@ -15,6 +15,50 @@ from harness_agent import host
 
 
 class FormTests(Alone):
+    def test_what_cannot_be_is_said_at_the_prompt_and_the_card_is_that_of_the_app(self):
+        host.identity_change(None, {"action": "new", "name": "小薇"})
+        shown, said = [], []
+
+        async def browse(title, rows, **given):
+            shown.append((title, rows))
+            return ("enter", 0) if len(shown) == 1 else None
+
+        async def ask(label, *_, check, **__):
+            said.extend([await check("小薇"), await check("小赛")])
+
+        with mock.patch.object(views, "browse", browse), mock.patch.object(views, "ask", ask):
+            self.assertIsNone(asyncio.run(new_agent(Host(None), "zh")))
+        self.assertEqual(said, ["已经有一个伙伴叫“小薇”，换一个名字", ""])
+        self.assertEqual((shown[0][0], [row.split("  ")[0] for row in shown[0][1]]), ("新建伙伴", ["名字", "形象", "模型", "人设", "帮我写…", "工作区", "更多", "创建"]))
+
+    def test_an_agent_of_another_product_that_is_found_here_is_brought_over(self):
+        asked, elsewhere = [], Host(None)
+        elsewhere.get = lambda path: {"found": [{"kind": "openclaw", "folder": "there"}]} if path == "/api/app/elsewhere" else Host.get(elsewhere, path)
+        elsewhere.post = lambda path, body, *_: asked.append((path, body)) or {"identity": "clawd", "name": "Clawd"}
+
+        async def browse(title, rows, **_):
+            return "enter", rows.index("导入本机的 OpenClaw")
+
+        with mock.patch.object(views, "browse", browse):
+            self.assertEqual(asyncio.run(new_agent(elsewhere, "zh")), {"id": "clawd", "name": "Clawd"})
+        self.assertEqual(asked, [("/api/agent/take", {"action": "import", "kind": "openclaw"})])
+
+    def test_a_refusal_is_said_over_the_card_which_keeps_what_was_chosen(self):
+        steps, tops = iter(["Name", "More", "Own folder", "Create", None]), []
+        folder = self.root / "full"
+        folder.mkdir()
+        (folder / "mine.txt").write_text("mine", encoding="utf-8")
+
+        async def browse(title, rows, *, top="", **_):
+            tops.append("".join(part for _, part in top))
+            wanted = next(steps)
+            return wanted and ("enter", next(at for at, one in enumerate(rows) if one.startswith(wanted)))
+
+        with mock.patch.object(views, "browse", browse), mock.patch.object(views, "ask", mock.AsyncMock(side_effect=["Nova", str(folder)])), mock.patch.object(views, "confirm", mock.AsyncMock(return_value=True)) as confirm:
+            self.assertIsNone(asyncio.run(new_agent(Host(None), "en")))
+        self.assertEqual(tops, ["", "", "", "", "✗ This folder cannot be its own folder. Choose an empty one"])
+        self.assertEqual(confirm.await_args.args, ("Discard what you entered?",))
+
     def test_it_makes_the_same_agent_as_the_others(self):
         rows = [one["label"]["en"] for one in host.presets(None, {})["fields"]]
         steps = iter(["More", *(row for row in rows if row in ("Name", "Look", "24-hour limit (US$)", "ID")), "Create"])

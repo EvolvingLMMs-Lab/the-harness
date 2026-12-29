@@ -336,17 +336,20 @@ def about(server, body):
     downloads = Path.home() / "Downloads"
     fingerprint = None
     workspace = None
+    persona = None
     try:
         from harness_agent.memory.state import Identity
 
         ident = Identity(row["id"], create=False)
         fingerprint = ident.to_dict(verbose=True).get("fingerprint")
         workspace = ident.workspace_snapshot()
+        persona = ident.beginning()
     except Exception:
         fingerprint = None
         workspace = None
     return {"version": version, "identity": row["id"], "name": row.get("name"), "fingerprint": fingerprint,
             "folder": f"agents/{row['id']}/", "workspace": workspace,
+            "persona": persona,  # the text its memory began with; null if it was given none
             "home_dir": str(Path.home()),
             "save_to": str(downloads if downloads.is_dir() else Path.home()),
             # The `harness` a new terminal runs ({path, mine, version, fix, ...}); null until it was found.

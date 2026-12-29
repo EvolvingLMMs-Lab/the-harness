@@ -1681,12 +1681,12 @@ class TaskHandler(Handler):
         self._json({"agents": connectors.agents(registry=registry, wait=False)})
 
     def post_app_acp(self, body):
-        """{action: add | remove | test | refresh | sign_in, id | name, argv, env, method}: the
+        """{action: add | remove | test | refresh | sign_in | sign_in_stop, id | name, argv, env, method}: the
         agents after it and `result`. add: `name` of the ACP Registry, or `name` with `argv`
         for a command of the user's own; test: one word from it; refresh: read the ACP
         Registry again; sign_in: the ways the agent offers to sign in through it, or with
         `method` that one now (the agent opens a page; the answer comes when its user is
-        through)."""
+        through, or sign_in_stop ends it)."""
         from . import connectors
 
         action = body.get("action")
@@ -1703,9 +1703,11 @@ class TaskHandler(Handler):
             result = connectors.agent_update(name, force=bool(body.get("force")))
         elif action == "sign_in":
             result = connectors.agent_sign_in(name, body.get("method") or None)
+        elif action == "sign_in_stop":
+            result = connectors.agent_sign_in_stop(name)
         else:
-            raise Problem(f"no action {action!r} for agents", "the actions are add, remove, test, refresh, update and "
-                          "sign_in", code="no_action")
+            raise Problem(f"no action {action!r} for agents", "the actions are add, remove, test, refresh, update, "
+                          "sign_in and sign_in_stop", code="no_action")
         self._json({"agents": connectors.agents(registry=bool(body.get("registry") or action in ("refresh", "update")),
                                                 wait=False), "result": result})
 
@@ -2100,8 +2102,8 @@ class TaskHandler(Handler):
         self._json(self.server.app.packages_state())
 
     def post_app_packages_update(self, body):
-        self.server.app.packages.update(body.get("names") or [], log=lambda message: None)
-        self._json(self.server.app.packages_state())
+        done = self.server.app.packages.update(body.get("names") or [], log=lambda message: None)
+        self._json({**self.server.app.packages_state(), "updated": [one["name"] for one in done["installed"]], "problems": done["problems"]})
 
     def post_app_packages_enable(self, body):
         self.server.app.packages.enable(str(body.get("name")), bool(body.get("on")))

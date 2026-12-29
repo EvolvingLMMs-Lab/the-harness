@@ -14,7 +14,7 @@ export const CUSTOMIZE_TABS = [
     null,
     ['tree', 'branch', '行为树', 'Behavior tree'], ['memory', 'archive', '记忆', 'Memory'],
     null,
-    ['modules', 'plugins', '模块', 'Modules'], ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
+    ['tools', 'shield'], ['modules', 'plugins', '模块', 'Modules'], ['channels', 'chat'], ['budget', 'clock'], ['usage', 'chart'],
 ]
 const PARTNER_PAGES = CUSTOMIZE_TABS.filter(t => t && !t[2]).map(t => t[0])
 export const isPartnerPage = id => PARTNER_PAGES.includes(id)

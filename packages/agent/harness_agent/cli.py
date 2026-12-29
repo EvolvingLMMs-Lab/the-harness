@@ -41,6 +41,7 @@ from harness.sdk import Credentials, Settings
 from harness.sdk import Problem, SpendingLimit, agent_text, problems, spending, word
 from harness_agent.memory import state
 from harness_agent.memory.state import Identity, IdentityError
+from harness_agent.sdk import Ghost
 
 COMMANDS = ("say", "new", "use", "list", "about", "rename", "delete", "tree", "blackboard", "memory", "chats", "branch", "requests", "stop", "pause", "resume", "workspaces")
 # Taking it with you (take.py).
@@ -269,7 +270,7 @@ def _run(args):
         _print(args, row, "\n".join(f"{key}: {value}" for key, value in row.items()))
         return 0
     if command == "rename":
-        identity.rename(args.name)
+        Ghost(identity.id).rename(args.name)
         _print(args, identity.to_dict(), f"{identity.id} is now called {identity.name}")
         return 0
     return _dialogue(args, identity)

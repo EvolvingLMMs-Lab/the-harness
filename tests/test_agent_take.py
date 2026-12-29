@@ -138,12 +138,13 @@ class Take(TestCase):
             file = package / "identity" / "yu" / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(OLD, encoding="utf-8")
-        for source, id in ((result["sent"], "buddy"), (str(package), "pal")):
+        # The one it comes from is here too, so each has the next name.
+        for source, id, name in ((result["sent"], "buddy", "小鱼 2"), (str(package), "pal", "小鱼 3")):
             with self.subTest(id):
                 take.adopt(source, id=id, log=lambda text: None)
                 new = Identity(id, create=False)
                 self.assertNotEqual(new.fingerprint, identity.fingerprint)
-                self.assertEqual((new.name, new.avatar_info()["has_avatar"]), ("小鱼", True))
+                self.assertEqual((new.name, new.avatar_info()["has_avatar"]), (name, True))
                 self.assertTrue(new.beginning().startswith("Calm and brief. Works in ~"))
                 self.assertEqual(json.loads((new.directory / "adopted.json").read_text(encoding="utf-8"))["from"], source)
                 self.assertNotIn(OLD.encode(), everything(new.directory))
