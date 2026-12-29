@@ -2,7 +2,7 @@
 title: "Episode 运行时"
 ---
 
-## `harness.runtime.messages`
+## `harness.runtime.decision.messages`
 
 模型的消息：对话（runtime/conversation.py）就本体以及它运行的每个程序告诉模型的内容。每种本体类型的文本（EMBODIMENT_TEXT），消息里的状态和相机图像，程序的反馈（状态、输出、事件、skill 的回合报告、状态和步数），另一个单元的结束，以及一次请求保留的历史（prune_images、window）。
 
@@ -70,15 +70,7 @@ def prune_images(messages: list[dict], keep: int) -> None
 
 只在最后 `keep` 条用户消息中保留图像。
 
-### `window`
-
-```python
-def window(messages: list[dict], turns: int | None) -> list[dict]
-```
-
-第一条消息（指令和初始画面）加上最后 `turns` 轮 assistant/user 交换。程序状态保存在 kernel 中，因此较早的轮次可以从提示词中移除而不丢失变量。
-
-## `harness.runtime.kernel`
+## `harness.runtime.execution.kernel`
 
 在独立进程中持久运行的 Python kernel，用于执行模型编写的程序。
 
@@ -266,7 +258,7 @@ def main(argv=None)
 
 kernel 进程：使用 JSON `--options` 从 `--bootstrap` 创建 session，然后执行 stdin 读取的单元，直到收到关闭请求或输入结束。
 
-## `harness.runtime.episode`
+## `harness.runtime.execution.session`
 
 episode 核心：每个本体的 kernel session 所采用的 session 骨架。
 
@@ -454,7 +446,7 @@ def create_session(options)
 
 kernel 引导：创建 options["embodiment"] 的 session（默认 robot）。
 
-## `harness.runtime.input`
+## `harness.runtime.safety.input`
 
 需要用户先批准的 worker 步骤：worker 在用户真实的鼠标和键盘上执行步骤的 session（电脑的，或本机上游戏的）可能遇到物理输入策略，该策略会把某一步留待用户批准。worker 会带着请求拒绝这一步；session 通过主机把请求交给用户（一条 physical_request 记录；对话在每个前端询问并把答复送回，runtime/control.py），把答复交给 worker，并在用户允许后再次发送这一步。每一步如何送达、发送了什么，作为 input 记录交给主机，由 trace 保存。
 
@@ -484,7 +476,7 @@ def input_sent(command) -> dict
 
 一步发出的内容，用于它的 `input` 通知：命令除类型外的字段（游戏状态输入按住的键和按钮、指针移动），输入的文字只记长度。
 
-## `harness.runtime.shield`
+## `harness.runtime.safety.shield`
 
 每条命令生效前执行的固定、非学习式检查。
 
@@ -576,7 +568,7 @@ def reject(reason: dict) -> ShieldResult
 
 对 `reason` 的拒绝（没有命令通过）。
 
-## `harness.runtime.control`
+## `harness.runtime.execution.control`
 
 除启动程序外，宿主对 kernel 各单元的请求。
 

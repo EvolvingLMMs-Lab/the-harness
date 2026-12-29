@@ -2,7 +2,7 @@
 title: "对话"
 ---
 
-## `harness.runtime.chat`
+## `harness.runtime.decision.model`
 
 高层使用的多轮文本补全。
 
@@ -132,7 +132,7 @@ def complete(system: str, messages: list[dict]) -> ChatReply
 
 下一条脚本回复（耗尽后返回 `<finish>` 块），用量为零。
 
-## `harness.runtime.conversation`
+## `harness.runtime.task.run`
 
 将一个 episode 表示为用户、主模型和 episode 之间的对话。
 
@@ -144,29 +144,13 @@ def complete(system: str, messages: list[dict]) -> ChatReply
 
 agent 可以启动子 agent（runtime/agents.py）：各自是独立的对话，有自己的 `parent` 和 `depth`，花费随时沿树计入上层预算（charge_up）。子 agent 的每一轮是启动它的模型的一个单元：它的回答（或这一轮的上限）结束这一轮，结果交回父 agent；之后它带着自己的历史空闲着，send_agent() 让它继续。对话进入某个 session 之后（`identity`），它的 trace 里每条记录都注明归属：{"who": {session, agent, parent}}。
 
-评测 episode 以无用户交互的对话运行：Conversation.run 从重置运行至结束，行为不变。
+评测 episode 以无用户交互的对话运行：TaskRun.run 从重置运行至结束，行为不变。
 
 一轮是模型从开始它的东西（指令、消息、单元的结束、事件）到它的回答之间的工作：不含块的纯文本回复就是回答（&lt;finish&gt; 和程序里的 finish() 与它相同）。上限（模型调用次数和时间属于这一轮，费用属于对话）、错误、取消和环境结束也会结束一轮。每一轮以一条 turn_result 记录结束，之后对话处于 IDLE，保留消息、kernel 的命名空间、规则、facts 和环境；回答之后仍在运行的单元继续运行，到达模型的东西开始下一轮。只有用户或 host 关闭对话（或 kernel 死掉）才结束对话；没有用户的调用方（评测）在第一轮之后结束它。
 
 一次运行从一个模型开始。模型写的每个程序都作为 kernel 里的一个独立单元运行（runtime/execution/kernel.py）：模型的这一轮立刻回来，程序在很短的宽限时间内结束时带着它的结果，否则带着它的句柄，结果在该单元结束时到达模型。自己到达模型的东西（消息、事件、单元的结束、宿主的告知）都是同一个队列里带优先级的通知（runtime/decision/notices.py）：`now` 把在它之前做出的回复放到一边（model_preempted），`next` 随下一次调用送达，`later` 在模型下一次等待之后送达。每次调用由同一处告知模型（_deliver）：它上一条回复的结果、通知、现在的情况。模型可以回复 &lt;wait&gt;（可带秒数）：等待期间不发起调用，它启动的某个单元结束、有消息或事件到达、或时间到时等待结束。回答结束这一轮；这次运行和它的单元继续。每次模型调用是一次思考（Thought）：启动它的是 TRIGGERS 的一行，它的回复能做什么是 OUTPUTS 的一行。
 
 runtime.thinking 限定主模型的每次调用（THINKING）：推理强度和回复的 token 至多为某一级别的上限；在 "none" 和 "low" 级别还会告诉模型简短思考。
-
-### `confirmation_policy`
-
-```python
-def confirmation_policy(given: str | None=None) -> str
-```
-
-App、终端对话和 RPC 共用同一套程序确认策略。前端可以用 `given` 为当前对话指定策略，否则使用设置里的 `approvals.ask`。
-
-### `rebuild_messages`
-
-```python
-def rebuild_messages(records) -> list[dict]
-```
-
-按 trace 重建截至最后回复的主模型历史：每次请求新增的内容（从上次回复之后起，替换它所替换的最后几条消息），减去随后丢弃的格式错误轮次，再加最后回复（程序运行时发出的调用如果回复没有用上，则不算）。图像裁剪和历史窗口按请求应用（runtime/messages.py 的 prune_images、window），因此同样裁剪后的重建列表与对话本身一致。
 
 ### `Closed`
 
@@ -176,19 +160,11 @@ class Closed(Exception)
 
 用户在等待期间关闭了对话。
 
-### `think`
+### `TaskRun`
 
 ```python
-def think(chat, system: str, messages: list, *, role='reflection', trigger='reflect', trace=None)
-```
-
-离线提案与会话内反思使用相同的调度入口。
-
-### `Conversation`
-
-```python
-class Conversation
-    __init__(config, seed: int, directory, *, chat=None, verifier=None, environment=None, interactive: bool=False, confirmation: str='never', instruction: str | None=None, agents=None, parent=None, memory=None)
+class TaskRun
+    __init__(config, seed: int, directory, *, chat=None, verifier=None, environment=None, interactive: bool=False, confirmation: str='never', instruction: str | None=None, agents=None, parent=None, memory=None, restore: dict | None=None)
 ```
 
 以 `seed` 运行 `config.task` 的一个 episode，trace 和文件位于 `directory`。`chat`、`verifier` 和 `environment` 替代配置的模型和 worker。`interactive` 表示用户参与（见模块 docstring）；`confirmation` 为 CONFIRMATION_POLICIES 之一；`instruction` 用用户指令替换任务指令（评测结果仍按原任务评分）。`agents`（runtime/agents.py）负责启动它的程序要求的子 agent；`parent`：启动它的那个 agent。
@@ -257,22 +233,6 @@ def close() -> None
 
 结束 episode：等待时立即结束，否则在下一步边界结束。
 
-#### `request_worker_approval`
-
-```python
-def request_worker_approval(due)
-```
-
-保留原动作并向 worker 验证待审批请求。
-
-#### `finish_worker_approval`
-
-```python
-def finish_worker_approval(pending, *, episode_id, step)
-```
-
-在原动作的投递边界领取一次决定和回执。
-
 #### `cancel_worker_approval`
 
 ```python
@@ -288,14 +248,6 @@ def start() -> threading.Thread
 ```
 
 在独立线程上运行 episode 并返回该线程。
-
-#### `heard`
-
-```python
-def heard(text: str, source: str | None=None) -> None
-```
-
-这个模型的某个单元向它提问（子 agent 的问题）：这是给模型的事件，会唤醒它。（单元的结束以其结果的形式到达它。）
 
 #### `queue_library_revision`
 

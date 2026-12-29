@@ -76,14 +76,6 @@ def package_api(path: str)
 
 包的主机模块为 /api/&lt;package&gt;/&lt;name&gt; 提供的处理函数（它的 `api`，harness/extensions.py），没有则为 None。
 
-### `bench_kind`
-
-```python
-def bench_kind(bench: str, worker: dict | None=None) -> str | None
-```
-
-实验的 worker 提供的工作区类型（None：没有工作区池能启动的那种）。
-
 ### `lanes_of`
 
 ```python

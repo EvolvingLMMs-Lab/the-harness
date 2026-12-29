@@ -131,7 +131,7 @@ class Refused(Exception)
 
 session 无法拆成各通道周期的命令（不属于任何通道的输入、不认识的命令）：它的 `reason`，与安全层的写法相同。
 
-## `harness.runtime.entries`
+## `harness.runtime.execution.entries`
 
 一个 kernel session 的单元，以及有界的 ClosedLoop 执行。
 

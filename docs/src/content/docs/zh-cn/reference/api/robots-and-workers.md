@@ -265,11 +265,3 @@ def load_embodiment(name) -> dict
 ```
 
 本体的配置树（名称或路径，见 embodiment_path）；须包含对应类型（KINDS）的键：机器人需要 name、control_hz、groups、arm_bases 和 cameras。
-
-### `profile`
-
-```python
-def profile(embodiment: dict) -> dict
-```
-
-机器人本体对应的 worker profile（模拟器 worker 实时报告的内容），用于无模拟器的连接。

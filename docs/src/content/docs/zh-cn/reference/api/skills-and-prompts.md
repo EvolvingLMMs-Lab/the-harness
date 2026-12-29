@@ -2,7 +2,7 @@
 title: "Skill 与提示词"
 ---
 
-## `harness.runtime.skills`
+## `harness.runtime.execution.skills`
 
 Skill：模型所写程序调用的 API。
 
@@ -139,7 +139,7 @@ def exported_names(root: Path=SKILLS_ROOT) -> dict[str, tuple[str, ...]]
 
 每个导出名称及导出它的 skill（仅互相冲突的 skill 可导出同名项）。
 
-## `harness.runtime.prompts`
+## `harness.runtime.decision.prompts`
 
 根据运行启用的 skill，从 prompt pack 组装系统提示词。
 
