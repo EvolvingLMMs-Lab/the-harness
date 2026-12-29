@@ -8,6 +8,7 @@ What was read of a file is kept, for the last few, so that the same content is n
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -108,7 +109,13 @@ def extract(source: bytes | Path, mime_type: str, *, name: str, uri: str, most_t
 def _utf8(data: bytes, mime_type: str = "") -> str | None:
     """The text of bytes that are UTF-8, or else in the encoding that the type of the file says (`charset=`). None if they are in neither."""
     said = re.search(r";\s*charset\s*=\s*\"?([\w.:+-]+)", mime_type, re.I)
-    for encoding in ("utf-8-sig", *([said[1]] if said else [])):
+    order = ["utf-8-sig", *([said[1]] if said else [])]
+    try:
+        if said and codecs.lookup(said[1]).name.startswith(("utf-16", "utf-32")):
+            order.reverse()  # text in these is UTF-8 too where it is ASCII, read with a NUL after each letter
+    except LookupError:
+        pass
+    for encoding in order:
         try:
             return data.decode(encoding)
         except (UnicodeDecodeError, LookupError):

@@ -130,6 +130,10 @@ class EntranceTests(unittest.TestCase):
         found = extract("tea é".encode(), 'text/plain; charset="iso-8859-1"', name="a.txt", uri="/a.txt", most_text=100)
         self.assertEqual(said(found), "tea é")  # what is UTF-8 is read as that, whatever is said of it
         self.asked.assert_not_called()
+        for charset in ("utf-16le", "UTF-16", "utf-32-le"):  # where ASCII in these is UTF-8 too, what is said holds
+            encoding = {"UTF-16": "utf-16"}.get(charset, charset)
+            found = extract("Invoice 17".encode(encoding), f"text/plain; charset={charset}", name="a.txt", uri="/a.txt", most_text=100)
+            self.assertEqual(said(found), "Invoice 17", charset)
         extract(b"\xa3", "text/plain; charset=no-such", name="a.txt", uri="/a.txt", most_text=100)
         self.asked.assert_called_once()  # an encoding that is not known is inferred, as before
 
