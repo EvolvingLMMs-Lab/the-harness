@@ -6,3 +6,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 # Tests never ask PyPI for a newer release (harness/update.py).
 os.environ.setdefault("HARNESS_UPDATE_CHECK", "0")
+
+
+class SystemNamed:
+    """`os` as a system called `name` has it, to stand in one module's place for `os`:
+    `mock.patch.object(module, "os", SystemNamed("nt"))`. The real `os.name` stays as it is,
+    since pathlib makes its paths by it and cannot make those of another system.
+    `other`: what else is different there, such as `path=ntpath`."""
+
+    def __init__(self, name, **other):
+        self.__dict__.update(other, name=name)
+
+    def __getattr__(self, name):
+        return getattr(os, name)

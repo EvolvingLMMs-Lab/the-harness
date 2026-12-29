@@ -1580,6 +1580,10 @@ class RunOnUnits(unittest.TestCase):
                 if "You are a sub-agent" not in system:
                     return super().complete(system, messages)
                 replies = sum(message["role"] == "assistant" for message in messages)
+                # It answers once the first model waits for it: an answer that came sooner
+                # would be told before the wait, and nothing would end that.
+                if replies:
+                    episode.until(lambda: len(episode.records("wait")) >= replies)
                 return ChatReply(text=(program("type_text(5)"), "<finish>hello from the sub-agent</finish>",
                                        f"hello again after {replies} replies")[min(replies, 2)], usage=dict(USAGE))
 

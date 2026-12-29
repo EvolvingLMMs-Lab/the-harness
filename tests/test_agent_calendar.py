@@ -34,7 +34,7 @@ class CalendarTests(TestCase):
                     rows = [{"id": title, "title": title, "at": at.timestamp(), "until": None, "kind": "task", "repeat": None, "by": "owner",
                              "chat": "main", "note": "", "done": None}
                             for title, at in (("Sunday", following - timedelta(minutes=30)), ("Monday", following))]
-                    life = SimpleNamespace(activity=SimpleNamespace(shown=lambda *a: []), clock=monday.timestamp, paused_own=False,
+                    life = SimpleNamespace(activity=SimpleNamespace(shown=lambda *a: []), clock=monday.timestamp, paused=False,
                                            _world_onward=None)
                     calendar = LifeCalendar(life)
                     calendar._rows = rows

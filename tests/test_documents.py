@@ -128,6 +128,13 @@ class EntranceTests(unittest.TestCase):
                                       ("application/vnd.ms-excel", "a.xls", "sheets"), ("text/html; charset=utf-8", "a", "html"), ("video/mp4", "a.mp4", None)):
             self.assertEqual(kind_of(mime_type, name), kind, (mime_type, name))
 
+    def test_the_libraries_can_be_installed_whatever_the_system_says_its_version_is(self):
+        for system, release, version in (("win32", "2025Server", "5.16.0"), ("linux", "6.8.0-1030-azure", "5.16.0"), ("darwin", "22.1.0", "5.16.0"),
+                                         ("darwin", "21.6.0", "5.9.0")):
+            self.assertEqual(harness_documents._pdfium(system, release), f"pypdfium2=={version}")
+        for library in harness_documents.LIBRARIES + harness_documents.PINS:  # pip has nothing to decide
+            self.assertRegex(library, r"^[\w-]+==[\d.]+$")
+
     def test_a_process_gets_no_key(self):
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "secret", "HARNESS_HOME": "x"}):
             self.assertFalse({"OPENAI_API_KEY", "HARNESS_HOME", "PATH"} & set(harness_documents._environment()))
