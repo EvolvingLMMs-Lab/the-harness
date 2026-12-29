@@ -206,12 +206,18 @@ test('calendar filters overlapping schedules by identity without switching, and 
     assert.equal(await inChromium(page), 'PASS')
 })
 
-// An entry of every day since ten days ago, half an hour long: each of its times is that one entry, and the host gives those of the stretch it is asked for.
-const repeatedFixture = (steps) => `<!doctype html><html lang="en"><meta charset="utf-8">
+// An entry of every day since ten days ago, half an hour long: each of its times is that one entry, and the host gives those of the stretch it is asked for. `now`: the local time it is in the page when it opens.
+const repeatedFixture = (steps, now = '') => `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/unified_shell.css">
 <div class="app" data-view="calendar" data-unified-page="calendar"><div class="pc"></div><div class="pg-layer"></div></div>
 <output id="result">RUNNING</output>
+<script>
+if ('${now}') {
+    const Real = Date, ahead = new Real('${now}') - Real.now()
+    window.Date = class extends Real { constructor(...given) { if (given.length) super(...given); else super(Date.now()) } static now() { return Real.now() + ahead } }
+}
+</script>
 <script type="module">
 import * as calendar from '/js/calendar.js'
 import { setLanguage } from '/js/i18n.js'
@@ -356,7 +362,7 @@ test('where there is no room for the search field, a button opens it', { skip },
 })
 
 // New York, wherever this runs: at 02:00 on 14 March 2027 it is 03:00, and at 02:00 on 7 November 2027 it is 01:00 again.
-test('on the days the clocks change, a day is drawn, and changed, by its clock', { skip }, async (t) => {
+for (const now of ['2027-03-14T04:20', '2027-11-07T15:20']) test('on the days the clocks change, a day is drawn, and changed, by its clock: now ' + now, { skip }, async (t) => {
     const before = process.env.TZ
     process.env.TZ = 'America/New_York'
     t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before })
@@ -379,6 +385,14 @@ test('on the days the clocks change, a day is drawn, and changed, by its clock',
             point('pointerup', target, x, at + hours * 44)
             return ghost
         }
+        const nowThere = () => { // where the line of the current time is, and when a new event is
+            const now = new Date(), line = $('.pc-now'), today = +$('.pc-col').dataset.day === new Date(now).setHours(0, 0, 0, 0)
+            check(line.hidden === !today && (!today || Math.abs(parseFloat(line.style.top) / 44 - now.getHours() - now.getMinutes() / 60) < 0.05), 'the current time is at ' + line.style.top)
+            $('[data-act="cal-create"]').click()
+            const start = $('.dlg [data-s]').value.slice(11)
+            $('.dlg [data-no]').click()
+            check(start === (today ? String(now.getHours() + 1).padStart(2, '0') : '09') + ':00', 'a new event is at ' + start)
+        }
         const day = async (id) => { writes.length = 0; await calendar.locate({ ...entries.find((e) => e.id === id), identity: 'a' }); calendar.escape() }
         const slot = async (hour) => {
             const col = $('.pc-col'), box = col.getBoundingClientRect()
@@ -389,6 +403,7 @@ test('on the days the clocks change, a day is drawn, and changed, by its clock',
         }
 
         await day('march')
+        nowThere()
         check(rows('march') === '9,1', '09:00 on 14 March is at ' + rows('march'))
         check(rows('over march') === '1,3', '01:00 to 04:00 is drawn as ' + rows('over march'))
         check(await slot(13) === '13:00 – 14:00', 'the slot at 13:00')
@@ -406,6 +421,7 @@ test('on the days the clocks change, a day is drawn, and changed, by its clock',
         check(node('march').style.top === node('day before').style.top, 'in the week 09:00 is on one line')
 
         await day('november')
+        nowThere()
         check(rows('november') === '9,1', '09:00 on 7 November is at ' + rows('november'))
         check(rows('over november') === '0.5,2', '00:30 to 02:30 is drawn as ' + rows('over november'))
         check(rows('twice') === '1.5,1.5', 'the second 01:30 is at ' + rows('twice'))
@@ -414,18 +430,29 @@ test('on the days the clocks change, a day is drawn, and changed, by its clock',
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
         check($('.pc-pop.card p').textContent.includes('00:30 – 02:30'), 'its card')
         calendar.escape()
-        ghost = from(node('twice').querySelector('b'), 0.1, 5)
+        // under the edge where the hours scroll: two hours down, and back to where it was taken
+        const hours = $('.pc-scroll'), under = $('.pc-top').getBoundingClientRect().bottom
+        hours.scrollTop += node('twice').getBoundingClientRect().top - under
+        const { left, top } = node('twice').getBoundingClientRect(), scrolled = hours.scrollTop
+        check(Math.abs(top - under) < 2, 'it is under the edge: ' + (top - under))
+        point('pointerdown', node('twice'), left + 5, top + 5)
+        for (const down of [88, 4, 0]) point('pointermove', node('twice'), left + 5, top + 5 + down)
+        ghost = $('.pc-ev.ghost')?.querySelector('small').textContent
+        point('pointerup', node('twice'), left + 5, top + 5)
         await settle()
-        check(ghost && !writes.length, 'put where it was, the second 01:30 is still that')
+        check(ghost === '01:30–03:00' && !writes.length && hours.scrollTop === scrolled, 'put where it was, the second 01:30 is still that: ' + ghost + ' ' + JSON.stringify(writes))
+        // past the edge the hours do scroll
+        point('pointerdown', node('twice'), left + 5, top + 5); point('pointermove', node('twice'), left + 5, top - 15)
+        check(hours.scrollTop < scrolled, 'above the edge the hours scroll')
+        point('pointercancel', node('twice'), left + 5, top - 15)
 
         await day('late')
         $('[data-act="cal-step"][data-arg="1"]').click()
         await settle()
-        $('.pc-scroll').scrollTop = 0 // near the edge the hours scroll under the pointer
         ghost = from(node('late').querySelector('.rs'), 1, -1)
         await settle()
         check(writes[0]?.until === time('2027-11-09T01:30'), 'the end of what began the day before is on the day it is dragged on: ' + ghost)
-    `)
+    `, now)
     assert.equal(await inChromium(page), 'PASS')
 })
 

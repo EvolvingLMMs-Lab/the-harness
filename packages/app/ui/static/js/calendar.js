@@ -813,9 +813,9 @@ function wirePointer(body) {
             return
         }
         if (!d.from) return
-        // near the upper or lower edge of the hours, they scroll under the pointer
-        const sc = body.querySelector('.pc-scroll'), box = sc.getBoundingClientRect(), under = sc.querySelector('.pc-top').getBoundingClientRect().bottom
-        if (ev.clientY > box.bottom - 24) sc.scrollTop += 14; else if (ev.clientY < under + 24) sc.scrollTop -= 14
+        // near the upper or lower edge of the hours, they scroll under the pointer; pressed there already, once it has gone on towards the edge
+        const sc = body.querySelector('.pc-scroll'), box = sc.getBoundingClientRect(), under = sc.querySelector('.pc-top').getBoundingClientRect().bottom, step = SNAP / 60 * HOUR
+        if (ev.clientY > Math.max(box.bottom - 24, d.y + step)) sc.scrollTop += 14; else if (ev.clientY < Math.min(under + 24, d.y - step)) sc.scrollTop -= 14
         const p = at(ev.clientX, ev.clientY)
         if (d.mode === 'new') {
             const a = snap(Math.min(d.from.minutes, p.minutes)), b = Math.max(a + SNAP, snap(Math.max(d.from.minutes, p.minutes)))
