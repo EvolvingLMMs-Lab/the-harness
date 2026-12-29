@@ -6,7 +6,7 @@ import { esc, problemLines, tt, when, word } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { previewQuery, sourceLabel } from './shared_preview_logic.js'
-import { ask, confirm, menu, menuOpen, dialogOpen, copy, rowMenus, toast } from './ui.js'
+import { ask, confirm, menu, menuOpen, dialogOpen, copy, keepEnd, rowMenus, toast } from './ui.js'
 import { sashHtml } from './sash.js'
 import { renderAvatarHtml } from './avatars.js'
 import { prefs } from './prefs.js'
@@ -536,6 +536,7 @@ export function mountTalk(app, host, { openWork, partner, onUnread }) {
         return news ? openChat(t, news.chat) : select(rowOf(current) === t && !t.unread ? current : t)
     }
     search.oninput = drawList
+    keepEnd(feed, () => end.hidden)
     feed.onscroll = () => {
         if (visible() && current?.unread && nearEnd(feed)) { mark(current); drawList() }
         updateEnd()

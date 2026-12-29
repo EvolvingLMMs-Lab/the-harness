@@ -286,3 +286,44 @@ test('the global search begins with the pages of the rail, in its order and with
         check([...document.querySelectorAll('.pal-list .po .pt')].filter((one) => one.textContent === 'Calendar').length === 1, 'each once')
     `)), 'PASS')
 })
+
+test('a notice that stays covers nothing: every page is that much lower, and a conversation at its end stays at its end', { skip }, async () => {
+    assert.equal(await inChromium(shell(`
+        const { toast } = await import('/js/ui.js')
+        const records = Array.from({ length: 40 }, (_, n) => ({ seq: n + 1, event: 'reply', time: n + 1, text: 'hello, line ' + (n + 1) }))
+        answers['/api/agent/chat'] = () => ({ chat: 'main', meta: {}, records, has_more: false })
+        await choose('mika')
+        await settle(500)
+        const feed = $('.pg-feed'), left = () => Math.round(feed.scrollHeight - feed.scrollTop - feed.clientHeight), bottom = (selector) => $(selector).getBoundingClientRect().bottom
+        feed.scrollTop = feed.scrollHeight
+        await settle()
+        check(feed.scrollHeight > feed.clientHeight && left() <= 1, 'the conversation is at its end: ' + left())
+        const before = feed.clientHeight
+        const notice = toast('Something to decide', { persistent: true, action: { label: 'Do it', run() {} }, secondaryAction: { label: 'Dismiss' } })
+        await settle()
+        notice.element.style.animation = 'none' // no frame is drawn here, so its entrance does not end
+        const own = notice.element.getBoundingClientRect(), top = own.top
+        check(own.height > 0 && own.bottom <= innerHeight, 'it is seen: ' + JSON.stringify(own) + ' ' + innerHeight)
+        for (const part of ['.pg-feed', '.pg-composer-dock', '.pg-side']) check(bottom(part) <= top, part + ' ends above it: ' + bottom(part) + ' ' + top)
+        check(feed.clientHeight < before && left() <= 1, 'the end is still in view: ' + left())
+        const last = [...feed.querySelectorAll('[data-seq]')].at(-1).getBoundingClientRect()
+        check(last.bottom <= top && last.bottom <= $('.pg-composer-dock').getBoundingClientRect().top, 'and so is the last reply')
+        feed.scrollTop = 100
+        await settle()
+        for (const [page, selector] of [['calendar', '.pc'], ['commons', '.pg-commons']]) {
+            if (!$('[data-rail-page="' + page + '"]')) continue
+            $('[data-rail-page="' + page + '"]').click()
+            await settle(400)
+            check(shown(selector) && bottom(selector) <= top, page + ' ends above it')
+        }
+        $('[data-rail-page="work"]').click()
+        await settle(300)
+        toast('Saved')
+        check(!$('.toasts').contains(notice.element) && $('.toasts .toast').innerText === 'Saved', 'what goes by itself is over the page')
+        const place = feed.scrollTop
+        notice.element.querySelector('.ta-sec').click()
+        await settle()
+        check(!shown('.notices') && feed.clientHeight === before, 'nothing is left of it')
+        check(feed.scrollTop === place && left() > 100, 'one who reads further up stays there: ' + feed.scrollTop)
+    `)), 'PASS')
+})

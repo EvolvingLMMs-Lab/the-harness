@@ -735,11 +735,17 @@ export function wireSelect(btn, {
 }
 
 // ── feedback ──
-function toasts() {
-    const host = overlayHost() || document.body
-    let box = typeof host.querySelector === 'function' ? host.querySelector(':scope > .toasts') : null
-    if (!box) { box = el('div', 'toasts'); box.setAttribute('aria-live', 'polite'); host.append(box) }
+// What goes by itself is over the page for a moment. What stays until it is closed has a row of its own at the end of the
+// window, and every page is that much lower: it covers nothing.
+function toasts(stays) {
+    const host = (stays ? $('.app') : overlayHost()) || document.body, cls = stays ? 'notices' : 'toasts'
+    let box = typeof host.querySelector === 'function' ? host.querySelector(`:scope > .${cls}`) : null
+    if (!box) { box = el('div', cls); box.setAttribute('aria-live', 'polite'); host.append(box) }
     return box
+}
+// A conversation that is at its end stays there when it is given more or less room. `atEnd()`: whether it was, before.
+export function keepEnd(feed, atEnd) {
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (atEnd()) feed.scrollTop = feed.scrollHeight }).observe(feed)
 }
 // `action`: {label, keys, run, keepOpen?, disabled?}: one thing to do about what was just said
 // ("Saved" with Undo). Such a toast stays longer, and a newer one with an action takes the place
@@ -824,14 +830,16 @@ export function toast(text, opts = {}) {
                 ? state.timeout
                 : state.error ? 7000 : hasActs ? 8000 : 3200
             timer = setTimeout(close, ms)
+            t.style.animationDuration = `${ms}ms`
         }
     }
 
     render()
-    // over the field in which something is written, not on it
-    const field = $$('.pg-compose, .tk-compose').find((one) => one.getClientRects?.().length), box = toasts()
-    if (field) box.style.bottom = `${innerHeight - field.getBoundingClientRect().top + 12}px`
-    else box.style.bottom = ''
+    const box = toasts(state.persistent)
+    if (!state.persistent) { // over the field in which something is written, not on it
+        const field = $$('.pg-compose, .tk-compose').find((one) => one.getClientRects?.().length)
+        box.style.bottom = field ? `${innerHeight - field.getBoundingClientRect().top + 12}px` : ''
+    }
     box.append(t)
 
     return {

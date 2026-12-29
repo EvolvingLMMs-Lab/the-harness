@@ -6,7 +6,7 @@
 //   - find in it (Ctrl+F): a bar that searches the transcript as it is drawn, Enter and
 //     Shift+Enter step through the matches, Esc closes it.
 import { esc, tt } from './i18n.js'
-import { $, ic, loading, problem } from './ui.js'
+import { $, ic, keepEnd, loading, problem } from './ui.js'
 import { icon } from './icons.js'
 import { perChat } from './prefs.js'
 import { renderFeed, isMessageRecord } from './chat.js'
@@ -172,6 +172,7 @@ export function mount(app) {
         clearTimeout(saving)
         saving = setTimeout(() => { if (feed.dataset.chat === key(app)) positions.set(app, follow ? null : Math.round(distance(feed))) }, 200)
     }, { passive: true })
+    keepEnd(feed, () => follow)
     const field = $('.pg-findbar input')
     field.addEventListener('input', () => { at = -1; refind() })
     field.addEventListener('keydown', (e) => {

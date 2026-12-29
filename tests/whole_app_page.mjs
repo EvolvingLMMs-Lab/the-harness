@@ -27,6 +27,18 @@ const answers = {
     '/api/agent/steps': () => ({ works: [], before: null }),
     '/api/agent/chat': (q) => { host.chats.push(q.get('identity')); return { chat: 'main', meta: {}, records: [{ seq: 1, event: 'reply', time: 1, text: 'hello from ' + q.get('identity') }], has_more: false, oldest_seq: 1, busy: false, stopping: false, waiting: [] } },
 }
+// This browser draws no frame, with which it would tell of sizes: they are looked at by the clock.
+window.ResizeObserver = class {
+    constructor(told) { this.told = told; this.sizes = new Map(); this.clock = setInterval(() => this.look(), 40) }
+    observe(node) { this.sizes.set(node, '') }
+    unobserve(node) { this.sizes.delete(node) }
+    disconnect() { this.sizes.clear(); clearInterval(this.clock) }
+    look() {
+        const changed = [...this.sizes].filter(([node, was]) => was !== node.clientWidth + 'x' + node.clientHeight).map(([target]) => ({ target, contentRect: target.getBoundingClientRect() }))
+        for (const { target } of changed) this.sizes.set(target, target.clientWidth + 'x' + target.clientHeight)
+        if (changed.length) this.told(changed, this)
+    }
+}
 window.EventSource = class { addEventListener() {} close() {} }
 window.fetch = async (path, init = {}) => {
     const at = new URL(path, location.href)

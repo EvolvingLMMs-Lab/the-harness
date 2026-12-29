@@ -278,7 +278,7 @@ function undoLast() {
     if (!undo) return toast(tt('没有可撤销的', 'Nothing to undo'))
     const back = undo
     undo = null
-    $$('.toast.has-act').forEach((old) => old.remove())
+    $$('.toast.has-act:not(.persistent)').forEach((old) => old.remove())
     return back()
 }
 const now = () => Date.now() / 1000
