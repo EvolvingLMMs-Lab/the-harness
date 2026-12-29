@@ -6,6 +6,7 @@ globalThis.navigator ??= { language: 'en' }
 globalThis.document ??= { documentElement: { lang: 'en' } }
 
 const { setLanguage } = await import('./i18n.js')
+setLanguage('en')
 
 const {
     DISMISSED_KEY,
@@ -15,7 +16,9 @@ const {
     _resetForTests,
     recordPromptSent,
     showStarPrompt,
-    starRepositoryOrOpen,
+    STARRED_KEY,
+    star,
+    waitForIdle,
 } = await import('./star_prompt.js')
 
 function makeStore(initial = {}) {
@@ -73,150 +76,95 @@ function makeManualClock() {
     }
 }
 
-test('does not prompt during first 5 sent messages, triggers on 6th after idle', async () => {
-    _resetForTests()
-    const store = makeStore()
-    const toasts = makeFakeToast()
-    const clock = makeManualClock()
-    const deps = {
-        prefs: store,
-        get: async () => ({ available: true, starred: false }),
-        post: async () => ({ ok: true, data: { starred: true } }),
+// A window that is left alone, with what was asked of the host and which pages were opened.
+function at(store, over = {}) {
+    const toasts = makeFakeToast(), asked = [], opened = []
+    return {
+        toasts, asked, opened, prefs: store,
+        post: async (path, body) => { asked.push([path, body]); return { ok: true, data: { starred: true } } },
         toast: toasts.fn,
-        openExternal: () => {},
+        openExternal: (url) => opened.push(url),
         hasModalOpen: () => false,
         hasFocus: () => true,
         inEmbeddedFrame: () => false,
         target: null,
-        setTimeoutFn: clock.setTimeoutFn,
-        clearTimeoutFn: clock.clearTimeoutFn,
-        idleMs: 10,
+        idleMs: 0,
+        ...over,
     }
+}
 
-    for (let i = 0; i < PROMPTS_BEFORE_ASKING; i++) {
-        const shown = await recordPromptSent(deps)
-        assert.equal(shown, false)
-        assert.equal(toasts.calls.length, 0)
-    }
+test('it is shown after the sixth message, once the window is left alone, and nothing is asked before the button is pressed', async () => {
+    _resetForTests()
+    const store = makeStore(), clock = makeManualClock()
+    const deps = at(store, { ...clock, idleMs: 10 })
+    for (let i = 0; i < PROMPTS_BEFORE_ASKING; i++) assert.equal(await recordPromptSent(deps), false)
     assert.equal(store.get(SENT_KEY, 0), PROMPTS_BEFORE_ASKING)
 
     const p = recordPromptSent(deps)
     await new Promise((r) => setTimeout(r, 0))
     assert.equal(clock.count(), 1)
-    assert.equal(toasts.calls.length, 0)
+    assert.equal(deps.toasts.calls.length, 0)
     clock.flushNext()
-    const shown = await p
-    assert.equal(shown, true)
-    assert.equal(toasts.calls.length, 1)
-    assert.equal(toasts.calls[0].state.persistent, true)
-    assert.equal(toasts.calls[0].state.iconName, 'star')
+    assert.equal(await p, true)
+    const { state } = deps.toasts.calls[0]
+    assert.equal(state.persistent, true)
+    assert.equal(state.iconName, 'star')
+    assert.match(state.fix, /gh.*page opens/)
+    assert.deepEqual([deps.asked, deps.opened], [[], []])
 })
 
-test('silently marks dismissed when local gh account already starred the repo', async () => {
-    _resetForTests()
-    const store = makeStore({ [SENT_KEY]: PROMPTS_BEFORE_ASKING })
-    const toasts = makeFakeToast()
-    const shown = await recordPromptSent({
-        prefs: store,
-        get: async () => ({ available: true, starred: true }),
-        toast: toasts.fn,
-        hasModalOpen: () => false,
-        hasFocus: () => true,
-        inEmbeddedFrame: () => false,
-        target: null,
-        idleMs: 0,
-    })
-    assert.equal(shown, false)
-    assert.equal(toasts.calls.length, 0)
-    assert.equal(store.get(DISMISSED_KEY, false), true)
+test('the timers of the browser are called as it wants them, by a key and by a click', async (t) => {
+    // As in a browser: a timer that is called as a method of something else than the window is refused.
+    const { setTimeout: set, clearTimeout: clear } = globalThis
+    globalThis.setTimeout = function (...given) { if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation'); return set(...given) }
+    globalThis.clearTimeout = function (...given) { if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation'); return clear(...given) }
+    t.after(() => Object.assign(globalThis, { setTimeout: set, clearTimeout: clear }))
+    const heard = new Map(), target = { addEventListener: (type, run) => heard.set(type, run), removeEventListener: (type) => heard.delete(type) }
+    const idle = waitForIdle({ target, idleMs: 5, hasModalOpen: () => false, hasFocus: () => true, inEmbeddedFrame: () => false })
+    for (const type of ['keydown', 'pointerdown', 'wheel']) heard.get(type)()
+    await idle
+    assert.equal(heard.size, 0)
 })
 
-test('still prompts when gh is unavailable and falls back to external browser on click', async () => {
-    _resetForTests()
-    const store = makeStore({ [SENT_KEY]: PROMPTS_BEFORE_ASKING })
-    const toasts = makeFakeToast()
-    const opened = []
-    const shown = await recordPromptSent({
-        prefs: store,
-        get: async () => ({ available: false, starred: false }),
-        toast: toasts.fn,
-        openExternal: (url) => opened.push(url),
-        hasModalOpen: () => false,
-        hasFocus: () => true,
-        inEmbeddedFrame: () => false,
-        target: null,
-        idleMs: 0,
-    })
-    assert.equal(shown, true)
-    assert.equal(toasts.calls.length, 1)
-
-    await toasts.calls[0].state.action.run()
-    assert.deepEqual(opened, [GITHUB_REPO_URL])
-    assert.equal(store.get(DISMISSED_KEY, false), true)
-    assert.equal(toasts.calls[0].state.closed, true)
-})
-
-test('in-place star updates toast to thanks state and persists dismissal', async () => {
-    _resetForTests()
-    const store = makeStore()
-    const toasts = makeFakeToast()
-    const opened = []
-    const handle = showStarPrompt({
-        available: true,
-        prefs: store,
-        post: async () => ({ ok: true, data: { starred: true } }),
-        toast: toasts.fn,
-        openExternal: (url) => opened.push(url),
-    })
-
+test('where the star cannot be given its page is opened, and the card goes', async () => {
+    const store = makeStore(), deps = at(store, { post: async () => ({ ok: true, data: { starred: false } }) })
+    const handle = showStarPrompt(deps)
     await handle.state.action.run()
-    await new Promise((r) => setTimeout(r, 0))
-    assert.equal(opened.length, 0)
-    assert.equal(store.get(DISMISSED_KEY, false), true)
-    assert.equal(handle.state.tone, 'success')
-    assert.equal(handle.state.persistent, false)
-    assert.equal(handle.state.timeout, 5000)
-    assert.equal(handle.state.action, null)
-})
-
-test('dismiss button marks dismissed and prevents future prompts', async () => {
-    _resetForTests()
-    const store = makeStore()
-    const toasts = makeFakeToast()
-    const handle = showStarPrompt({
-        available: false,
-        prefs: store,
-        toast: toasts.fn,
-        openExternal: () => {},
-    })
-    handle.state.secondaryAction.run()
+    assert.deepEqual(deps.opened, [GITHUB_REPO_URL])
     assert.equal(handle.state.closed, true)
-    assert.equal(store.get(DISMISSED_KEY, false), true)
-
-    _resetForTests()
-    const shownAgain = await recordPromptSent({
-        prefs: store,
-        get: async () => ({ available: false, starred: false }),
-        toast: toasts.fn,
-        hasModalOpen: () => false,
-        hasFocus: () => true,
-        inEmbeddedFrame: () => false,
-        target: null,
-        idleMs: 0,
-    })
-    assert.equal(shownAgain, false)
+    assert.deepEqual([store.get(DISMISSED_KEY, false), store.get(STARRED_KEY, false)], [true, false])
 })
 
-test('starRepositoryOrOpen opens external URL when POST fails', async () => {
-    const store = makeStore()
-    const opened = []
-    const res = await starRepositoryOrOpen({
-        prefs: store,
-        post: async () => ({ ok: true, data: { starred: false } }),
-        openExternal: (url) => opened.push(url),
-    })
-    assert.equal(res.starred, false)
-    assert.equal(res.openedExternal, true)
-    assert.deepEqual(opened, [GITHUB_REPO_URL])
-    assert.equal(store.get(DISMISSED_KEY, false), true)
+test('a star that was given is said, and remembered', async () => {
+    const store = makeStore(), deps = at(store), handle = showStarPrompt(deps)
+    await handle.state.action.run()
+    assert.deepEqual(deps.asked, [['/api/app/github_star', { action: 'star' }]])
+    assert.deepEqual(deps.opened, [])
+    assert.deepEqual([store.get(DISMISSED_KEY, false), store.get(STARRED_KEY, false)], [true, true])
+    assert.deepEqual([handle.state.tone, handle.state.persistent, handle.state.timeout, handle.state.action], ['success', false, 5000, null])
+})
+
+test('once it was closed it is not shown again', async () => {
+    _resetForTests()
+    const store = makeStore({ [SENT_KEY]: PROMPTS_BEFORE_ASKING }), deps = at(store)
+    assert.equal(await recordPromptSent(deps), true)
+    deps.toasts.calls[0].close()
+    _resetForTests()
+    assert.equal(await recordPromptSent(deps), false)
+    assert.deepEqual([deps.toasts.calls.length, deps.asked, deps.opened], [1, [], []])
+})
+
+test('it is never shown where nothing can be remembered', async () => {
+    _resetForTests()
+    const deps = at({ get: (_key, fallback) => fallback, set: () => {} })
+    for (let i = 0; i < 2 * PROMPTS_BEFORE_ASKING; i++) assert.equal(await recordPromptSent(deps), false)
+    assert.equal(deps.toasts.calls.length, 0)
+})
+
+test('the button in Settings does the same', async () => {
+    const store = makeStore(), refused = at(store, { post: async () => ({ ok: false, error: 'no' }) }), given = at(store)
+    assert.equal(await star(refused), false)
+    assert.deepEqual(refused.opened, [GITHUB_REPO_URL])
+    assert.equal(await star(given), true)
+    assert.deepEqual(given.opened, [])
 })

@@ -1,13 +1,8 @@
-// Non-intrusive, one-time GitHub star prompt modeled after T3 Code's GitHubStarPrompt:
-//   - Counts successfully sent prompts under `star.sent` (separate key from `star.dismissed`
-//     so concurrent tabs can never overwrite a dismissal).
-//   - After more than 5 sent prompts, asks at most once per session.
-//   - Silently checks `/api/app/github_star` first; if the local `gh` account already starred
-//     the repo, marks dismissed without interrupting.
-//   - Waits until the window is focused, idle for 30s, and no modal overlay is open.
-//   - Primary button stars in-place via `/api/app/github_star` when `gh` is available, or
-//     falls back to opening the repository in the system browser.
-import { get, post } from './api.js'
+// The one time that the window asks for a star on GitHub: after more than 5 messages were sent, once the window
+// has been left alone for 30 seconds with nothing open over it. Nothing is asked of GitHub before the button is
+// pressed. The button stars the repository with the account that `gh` is signed in to on this computer, and
+// opens its page in the browser where that cannot be done; the card says both. Settings > About has the same button.
+import { post } from './api.js'
 import { tt } from './i18n.js'
 import { prefs } from './prefs.js'
 import { toast, hasOpenOverlay, MODAL_OVERLAY_SELECTOR } from './ui.js'
@@ -15,7 +10,8 @@ import { toast, hasOpenOverlay, MODAL_OVERLAY_SELECTOR } from './ui.js'
 export const GITHUB_REPO = 'EvolvingLMMs-Lab/the-harness'
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`
 export const SENT_KEY = 'star.sent'
-export const DISMISSED_KEY = 'star.dismissed'
+export const DISMISSED_KEY = 'star.dismissed' // kept apart from the count, so that another window cannot write over it
+export const STARRED_KEY = 'star.starred'
 export const PROMPTS_BEFORE_ASKING = 5
 export const IDLE_MS = 30_000
 const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'wheel', 'focus']
@@ -29,195 +25,96 @@ export function _resetForTests() {
 function defaultDeps(overrides = {}) {
     return {
         prefs,
-        get,
         post,
         toast,
-        openExternal: (url) => {
-            if (typeof window !== 'undefined' && typeof window.open === 'function') {
-                window.open(url, '_blank', 'noopener')
-            }
-        },
+        openExternal: (url) => window.open(url, '_blank', 'noopener'),
         hasModalOpen: () => hasOpenOverlay(MODAL_OVERLAY_SELECTOR),
-        hasFocus: () => (typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : true),
-        inEmbeddedFrame: () => {
-            if (typeof document === 'undefined') return false
-            const active = document.activeElement
-            return !!(active && typeof active.matches === 'function' && active.matches('iframe, webview'))
-        },
+        hasFocus: () => document.hasFocus(),
+        inEmbeddedFrame: () => !!document.activeElement?.matches?.('iframe, webview'),
         idleMs: IDLE_MS,
-        promptsBeforeAsking: PROMPTS_BEFORE_ASKING,
-        setTimeoutFn: setTimeout,
-        clearTimeoutFn: clearTimeout,
+        // A browser refuses its timers when they are called as methods of another object.
+        setTimeoutFn: (run, ms) => setTimeout(run, ms),
+        clearTimeoutFn: (timer) => clearTimeout(timer),
         target: typeof window !== 'undefined' ? window : null,
         ...overrides,
     }
 }
 
-function isDismissed(d) {
-    try {
-        return !!d.prefs.get(DISMISSED_KEY, false)
-    } catch {
+// What pressing the button does, said where it is pressed.
+export const starDoes = () => tt('用这台电脑上 gh 登录的 GitHub 账号；没有登录就打开网页', 'With the GitHub account that gh is signed in to; without one, the page opens')
+export const isStarred = () => !!prefs.get(STARRED_KEY, false)
+
+// Stars the repository, or opens its page. True once it is starred.
+export async function star(overrides = {}) {
+    const d = defaultDeps(overrides)
+    d.prefs.set(DISMISSED_KEY, true)
+    const r = await d.post('/api/app/github_star', { action: 'star' })
+    if (r.ok && r.data?.starred) {
+        d.prefs.set(STARRED_KEY, true)
         return true
     }
-}
-
-export function markDismissed(overrides = {}) {
-    const d = defaultDeps(overrides)
-    try {
-        d.prefs.set(DISMISSED_KEY, true)
-    } catch { /* ignore storage errors */ }
-}
-
-export async function fetchStarStatus(overrides = {}) {
-    const d = defaultDeps(overrides)
-    try {
-        const res = await d.get('/api/app/github_star')
-        if (res && typeof res === 'object') {
-            return {
-                available: !!res.available,
-                starred: !!res.starred,
-                repo: res.repo || GITHUB_REPO,
-                url: res.url || GITHUB_REPO_URL,
-            }
-        }
-    } catch { /* degrade cleanly */ }
-    return { available: false, starred: false, repo: GITHUB_REPO, url: GITHUB_REPO_URL }
-}
-
-export async function starRepositoryOrOpen(overrides = {}) {
-    const d = defaultDeps(overrides)
-    try {
-        const res = await d.post('/api/app/github_star', { action: 'star' })
-        if (res && res.ok && res.data && res.data.starred) {
-            markDismissed(d)
-            return { starred: true, openedExternal: false, url: res.data.url || GITHUB_REPO_URL }
-        }
-    } catch { /* fall back to browser */ }
-    markDismissed(d)
     d.openExternal(GITHUB_REPO_URL)
-    return { starred: false, openedExternal: true, url: GITHUB_REPO_URL }
+    return false
 }
 
 export function waitForIdle(overrides = {}) {
     const d = defaultDeps(overrides)
     return new Promise((resolve) => {
         let timer = null
-        let done = false
         const cleanup = () => {
-            if (d.target && typeof d.target.removeEventListener === 'function') {
-                for (const type of ACTIVITY_EVENTS) d.target.removeEventListener(type, restart, true)
-            }
+            for (const type of ACTIVITY_EVENTS) d.target?.removeEventListener(type, restart, true)
         }
         const finish = () => {
-            if (done) return
             if (!d.hasFocus() || d.inEmbeddedFrame() || d.hasModalOpen()) {
                 timer = d.setTimeoutFn(finish, d.idleMs)
                 return
             }
-            done = true
             cleanup()
             resolve()
         }
         const restart = () => {
-            if (done) return
             d.clearTimeoutFn(timer)
             timer = d.setTimeoutFn(finish, d.idleMs)
         }
-        if (d.target && typeof d.target.addEventListener === 'function') {
-            for (const type of ACTIVITY_EVENTS) {
-                d.target.addEventListener(type, restart, { capture: true, passive: true })
-            }
-        }
+        for (const type of ACTIVITY_EVENTS) d.target?.addEventListener(type, restart, { capture: true, passive: true })
         restart()
     })
 }
 
-export function showStarPrompt({ available = false, ...overrides } = {}) {
+export function showStarPrompt(overrides = {}) {
     const d = defaultDeps(overrides)
-    let handle = null
-
-    const dismissAndClose = () => {
-        markDismissed(d)
-        if (handle) handle.close()
-    }
-
-    const onStarClick = async () => {
-        if (!available) {
-            markDismissed(d)
-            d.openExternal(GITHUB_REPO_URL)
-            if (handle) handle.close()
-            return
-        }
-        if (handle) {
-            handle.update({
-                action: { label: tt('正在 Star…', 'Starring…'), disabled: true, keepOpen: true },
-                secondaryAction: null,
-            })
-        }
-        try {
-            const res = await d.post('/api/app/github_star', { action: 'star' })
-            if (res && res.ok && res.data && res.data.starred) {
-                markDismissed(d)
-                if (handle) {
-                    handle.update({
-                        text: tt('感谢支持', 'Thanks for the star'),
-                        iconName: 'check',
-                        tone: 'success',
-                        action: null,
-                        secondaryAction: null,
-                        persistent: false,
-                        timeout: 5000,
-                    })
-                }
-                return
-            }
-        } catch { /* fall back to browser */ }
-        markDismissed(d)
-        d.openExternal(GITHUB_REPO_URL)
-        if (handle) handle.close()
-    }
-
-    handle = d.toast(tt('觉得 The Harness 好用？在 GitHub 点个 Star', 'Enjoying The Harness? Star us on GitHub'), {
+    const handle = d.toast(tt('给 Ghost Bot 点个 Star？', 'Star Ghost Bot on GitHub?'), {
         id: 'github-star-prompt',
+        fix: starDoes(),
         persistent: true,
         iconName: 'star',
         tone: 'star',
-        onClose: () => markDismissed(d),
+        onClose: () => d.prefs.set(DISMISSED_KEY, true),
         action: {
-            label: tt('点个 Star', 'Star on GitHub'),
+            label: tt('点 Star', 'Star'),
             keepOpen: true,
-            run: () => void onStarClick(),
+            run: async () => {
+                handle.update({ action: { label: tt('正在点 Star…', 'Starring…'), disabled: true, keepOpen: true }, secondaryAction: null })
+                if (!await star(d)) return handle.close()
+                handle.update({ text: tt('已点 Star', 'Starred'), fix: '', iconName: 'check', tone: 'success', action: null, persistent: false, timeout: 5000 })
+            },
         },
-        secondaryAction: {
-            label: tt('关闭', 'Dismiss'),
-            run: dismissAndClose,
-        },
+        secondaryAction: { label: tt('关闭', 'Dismiss') },
     })
     return handle
 }
 
 export async function recordPromptSent(overrides = {}) {
     const d = defaultDeps(overrides)
-    if (shownThisSession) return false
-    if (isDismissed(d)) return false
-    let sent = 0
-    try {
-        sent = Number(d.prefs.get(SENT_KEY, 0) || 0) + 1
-        d.prefs.set(SENT_KEY, sent)
-    } catch {
-        // Storage unavailable: cannot persist dismissal, so never ask.
-        return false
-    }
-    if (sent <= d.promptsBeforeAsking) return false
+    if (shownThisSession || d.prefs.get(DISMISSED_KEY, false)) return false
+    const sent = Number(d.prefs.get(SENT_KEY, 0) || 0) + 1
+    d.prefs.set(SENT_KEY, sent)
+    // Where nothing is kept, that it was dismissed would not be either: it is never asked there.
+    if (sent <= PROMPTS_BEFORE_ASKING || d.prefs.get(SENT_KEY, 0) !== sent) return false
 
     shownThisSession = true
-    const status = await fetchStarStatus(d)
-    if (status.available && status.starred) {
-        markDismissed(d)
-        return false
-    }
     await waitForIdle(d)
-    if (isDismissed(d)) return false
-    showStarPrompt({ ...d, available: status.available })
+    if (d.prefs.get(DISMISSED_KEY, false)) return false
+    showStarPrompt(d)
     return true
 }
