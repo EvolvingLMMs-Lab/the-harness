@@ -12,6 +12,7 @@ from unittest import mock
 
 from harness.core.worker import create_server
 from harness.runtime.execution.kernel import Kernel, DEFAULT_BOOTSTRAP
+from harness_workspace import worker
 from harness_workspace.worker import WorkspaceEnvironment
 from harness.host.tasks import TaskHost, TaskServer
 from harness.runtime.decision.model import ScriptedChat
@@ -82,6 +83,24 @@ class WorkspaceTests(unittest.TestCase):
         result = self.wait(background["process_id"])
         self.assertEqual(result["status"], "session_closed")
         self.assertIsNotNone(result["exit_code"])
+
+    def test_one_that_ends_while_it_is_asked_about_is_not_told_as_running_and_over(self):
+        started = self.operate(type="run", command=[sys.executable, "-c", "import time; time.sleep(60)"], timeout=60)
+        process, read = self.worker.processes[started["process_id"]], worker.window
+
+        def ends(*given, **named):
+            worker.window = read  # its end is noted with a result too
+            process.stop("timeout")
+            self.assertTrue(process.done.wait(15))
+            return read(*given, **named)
+
+        def ask():
+            told = self.worker._call_process(self.observation.episode_id, process.id)
+            return told["status"], told["ready"]
+
+        with mock.patch.object(worker, "window", ends):
+            self.assertEqual(ask(), ("running", False))
+        self.assertEqual(ask(), ("timeout", True))
 
     def test_stale_cursor_cannot_repeat_a_command(self):
         self.operate(type="write", path="a", text="one")
