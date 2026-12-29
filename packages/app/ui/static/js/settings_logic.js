@@ -141,6 +141,15 @@ export function filterUsageRows(rows, { query = '', sortBy = 'calls', hideDelete
     return { rows: shown, total, more: Math.max(0, total - shown.length) }
 }
 
+// The rows of one way to split a stretch of /api/agent/usage, with what is in none of them in a last one of the kind "other": every way
+// adds up to the same. The terminal has the same (spending.with_rest).
+export function withRest(rows, usage) {
+    const named = (rows || []).filter((row) => row.kind !== 'other'), rest = { kind: 'other' }
+    const all = { calls: usage.calls?.total, unknown_calls: usage.calls?.unknown, cost_usd: usage.cost_usd, plan_usd: usage.plan_usd, seconds: usage.seconds }
+    for (const [key, total] of Object.entries(all)) rest[key] = Math.max(0, Number(((Number(total) || 0) - named.reduce((sum, row) => sum + (Number(row[key]) || 0), 0)).toFixed(6)))
+    return rest.calls ? [...named, rest] : named
+}
+
 // The quota of an agent's model as every page shows it ({limit, left, next} of /api/agent/usage,
 // `next` in seconds): the limit, and what is left with the time when the model can execute again.
 export const quotaText = (quota) => ({

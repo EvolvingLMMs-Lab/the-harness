@@ -207,6 +207,10 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
         "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
     },
+    # What was paid for besides a conversation.
+    "spent on": {
+        "learning": ("学习", "Learning"), "task": ("任务", "Task"), "skill": ("技能", "Skill"), "title": ("标题生成", "Titles"), "other": ("其他", "Other"),
+    },
     # What stays on this computer when an agent is shared, by what the preview says of it.
     "kept here": {
         "private key": ("私钥", "Private key"), "channel credentials (channels/, places.json)": ("渠道的凭据", "Channel credentials"), "model keys": ("模型的密钥", "Model keys"),
@@ -214,7 +218,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     },
     "participant": {"you": ("你", "You"), "agent": ("助手", "Assistant"), "app": ("App", "App")},
     "quota": {
-        "limit": ("24 小时上限", "24-hour limit"), "none": ("不限", "No limit"), "left": ("剩余", "Left"), "fill": ("补满", "Fill up"),
+        "limit": ("24 小时上限", "24-hour limit"), "none": ("不限", "No limit"), "left": ("现在可用", "Available now"), "fill": ("补满", "Fill up"),
         "range": ("请输入 {least}–{most}，留空为不限", "Enter {least}–{most}, or leave empty for no limit"),
     },
 }

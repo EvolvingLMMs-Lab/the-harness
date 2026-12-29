@@ -134,7 +134,7 @@ class TuiUsageParityTests(unittest.TestCase):
         }
         lines = tui_usage.rows(answer, "近 7 天", lang="zh", tab="by_chat", hide_deleted=True, limit=10)
         text = "\n".join(lines)
-        self.assertEqual([line.split() for line in lines[:2]], [["24", "小时上限", "$10"], ["剩余", "62%"]])
+        self.assertEqual([line.split() for line in lines[:2]], [["24", "小时上限", "$10"], ["现在可用", "62%"]])
         self.assertIn("按对话 (12)", text)
         self.assertIn("还有 2 项", text)
         self.assertNotIn("Chat 1（已删）", text)

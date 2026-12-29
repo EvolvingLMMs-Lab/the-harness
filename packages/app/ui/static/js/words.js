@@ -424,6 +424,13 @@ export const WORDS = {
         "goal": ["目标", "Goal"],
         "plan": ["打算", "Plan"],
     },
+    "spent on": {
+        "learning": ["学习", "Learning"],
+        "task": ["任务", "Task"],
+        "skill": ["技能", "Skill"],
+        "title": ["标题生成", "Titles"],
+        "other": ["其他", "Other"],
+    },
     "kept here": {
         "private key": ["私钥", "Private key"],
         "channel credentials (channels/, places.json)": ["渠道的凭据", "Channel credentials"],
@@ -439,7 +446,7 @@ export const WORDS = {
     "quota": {
         "limit": ["24 小时上限", "24-hour limit"],
         "none": ["不限", "No limit"],
-        "left": ["剩余", "Left"],
+        "left": ["现在可用", "Available now"],
         "fill": ["补满", "Fill up"],
         "range": ["请输入 {least}–{most}，留空为不限", "Enter {least}–{most}, or leave empty for no limit"],
     },

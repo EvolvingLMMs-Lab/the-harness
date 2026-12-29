@@ -76,10 +76,10 @@ class CostHiddenTests(unittest.TestCase):
                     asyncio.run(tasks.pop())
                 return notes[-1]
 
-            self.assertEqual(usage("limit 3"), "24-hour limit $3 · Left 100%")
+            self.assertEqual(usage("limit 3"), "24-hour limit $3 · Available now 100%")
             use(model, 0.5)
-            self.assertEqual(usage("fill"), "24-hour limit $3 · Left 100%")
-            self.assertEqual(usage("limit none"), "24-hour limit No limit · Left 100%")
+            self.assertEqual(usage("fill"), "24-hour limit $3 · Available now 100%")
+            self.assertEqual(usage("limit none"), "24-hour limit No limit · Available now 100%")
             for wrong in ("limit 0.5", "limit 1001", "limit x", "limit nan"):
                 self.assertIn("Enter 1–1000, or leave empty for no limit", usage(wrong))
             self.assertEqual(posted, [("usage", {"limit": 3.0}), ("usage", {"fill": True}), ("usage", {"limit": None})])

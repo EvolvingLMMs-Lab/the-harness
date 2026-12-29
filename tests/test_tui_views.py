@@ -151,7 +151,7 @@ class UsageTests(unittest.TestCase):
 
     def test_a_stretch_without_a_call_says_so(self):
         text = "\n".join(usage.rows({"today": self.TODAY, "quota": self.QUOTA, "days": [], "start": "2026-11-20", "end": "2026-11-26"}, "Last 7 days"))
-        self.assertRegex(text, r"24-hour limit +\$2\nLeft +0% · \d\d:\d\d\nToday \$0\.50 · on its own \$0\.10")
+        self.assertRegex(text, r"24-hour limit +\$2\nAvailable now +0% · \d\d:\d\d\nToday \$0\.50 · on its own \$0\.10")
         self.assertIn("No model calls in this stretch yet.", text)
         self.assertNotIn("By day", text)
 
@@ -168,6 +168,8 @@ class UsageTests(unittest.TestCase):
         self.assertIn("$0.03 · 4 calls (2 priced · 1 plan · 1 unpriced)", text)
         self.assertIn("plan list price: $0.40", text)   # a call, never invented dollars
         self.assertRegex(text, r"2026-11-26 +█+ +\$0\.02 +3 calls")
+        # Every way to split it adds up to the 4 calls: what is in no conversation, or for nothing that has a name, is "Other".
+        self.assertRegex(text, r"By chat \(3\)[\s\S]*\n  Other +\S+ +\$0\.01 +1 call\b[\s\S]*By task \(2\)[\s\S]*\n  Other +\S+ +\$0\.02 +3 calls")
         self.assertRegex(text, r"Old chat \(deleted\)")
         self.assertRegex(text, r"learning: review")
         self.assertRegex(text, r"an agent's plan +plan +1 call")

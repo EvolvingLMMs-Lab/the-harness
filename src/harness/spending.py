@@ -270,6 +270,15 @@ def line(spent: dict) -> str:
     return text
 
 
+def with_rest(rows: list, span: dict) -> list:
+    """The rows of one way to split a stretch (/api/agent/usage: by_chat, by_task), with what is in none of them in a last
+    one of the kind "other": every way adds up to the same. The app has the same (settings_logic.js, withRest)."""
+    named, calls = [row for row in rows or () if row.get("kind") != "other"], span.get("calls") or {}
+    totals = {"calls": calls.get("total"), "unknown_calls": calls.get("unknown"), **{key: span.get(key) for key in ("cost_usd", "plan_usd", "seconds")}}
+    rest = {key: max(0, round((total or 0) - sum(row.get(key) or 0 for row in named), 6)) for key, total in totals.items()}
+    return [*named, {"kind": "other", **rest}] if rest["calls"] else named
+
+
 def quota_rows(quota: dict, zh: bool = False) -> list[tuple[str, str]]:
     """The quota of an agent's model (the agent package's world.Model.change) as every frontend shows it: the
     name and value of its 24 hour limit, and what is left with the time when the model can execute again."""

@@ -59,7 +59,7 @@ test('the quota has one field, a button that fills it up, and what is left', asy
     globalThis.fetch = async (url) => Response.json(String(url).includes('usage') ? { quota } : { paused: false })
     let html = await draw(ctx)
     assert.match(html, /data-quota-limit value="10"/)
-    assert.match(html, /Left<\/b>[\s\S]*?>62%</)
+    assert.match(html, /Available now<\/b>[\s\S]*?>62%</)
     assert.doesNotMatch(html, /Provider|Daily|Reserve/)
     Object.assign(quota, { limit: null, left: 100 })
     html = await draw(ctx)

@@ -90,7 +90,7 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
     for name, title, key in sections:
         if tab != "all" and tab != name:
             continue
-        found = list(answer.get(name) or ())
+        found = list(answer.get(name) or ()) if name == "by_model" else spending.with_rest(answer.get(name), answer)
         if name == "by_chat" and hide_deleted:
             found = [r for r in found if r.get("there") is not False]
         if not found:
@@ -106,10 +106,10 @@ def rows(answer: dict, label: str, *, lang: str = "en", tab: str = "all",
             header += " · " + ("已隐藏已删" if zh else "deleted hidden")
         out += ["", header]
         for row in shown_rows:
-            label_ = str(row.get(key) or row.get("id") or row.get("chat") or "")
+            label_ = str(row.get(key) or row.get("id") or row.get("chat") or "") or (word("spent on", "other", lang) if row.get("kind") == "other" else "")
             if name == "by_chat" and row.get("there") is False:
                 label_ += "（已删）" if zh else " (deleted)"
-            if name == "by_task" and row.get("kind") not in (None, "task"):
+            if name == "by_task" and row.get("kind") not in (None, "task", "other"):
                 label_ = f"{row['kind']}: {label_}" if label_ else str(row["kind"])
             cost_val = float(row.get("cost_usd") or 0)
             basis = row.get("basis")
