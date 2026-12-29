@@ -117,6 +117,22 @@ class ConnectorsAndStatusTests(unittest.TestCase):
         chat.do_config("general.notifications=On")
         self.assertEqual(saved, [{"general": {"notifications": False}}, {"general": {"notifications": True}}])
 
+    def test_config_keeps_a_value_with_spaces_whole(self):
+        chat = _bare_chat()
+        saved = []
+        chat._agent_mode = lambda: False
+        chat._update_settings = saved.append
+        chat._read_settings = lambda: None
+        chat.do_config("instructions.files=AGENTS.md, CLAUDE.md")
+        self.assertEqual(saved, [{"instructions": {"files": "AGENTS.md, CLAUDE.md"}}])
+        self.assertEqual([note[0] for note in chat.notes], ["set instructions.files = AGENTS.md, CLAUDE.md"])
+        self.assertEqual(chat.problems, [])
+        # Several settings in one line are still told apart by their names.
+        del saved[:]
+        chat.do_config("instructions.files=AGENTS.md, CLAUDE.md general.notifications=off  instructions.root_markers=.git, .hg")
+        self.assertEqual(saved, [{"instructions": {"files": "AGENTS.md, CLAUDE.md"}}, {"general": {"notifications": False}},
+                                 {"instructions": {"root_markers": ".git, .hg"}}])
+
 
 if __name__ == "__main__":
     unittest.main()

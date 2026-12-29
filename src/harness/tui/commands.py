@@ -98,7 +98,8 @@ class Commands:
             return
         from ..settings import SCHEMA
 
-        pairs = [pair.partition("=") for pair in words.split()] if "=" in words else [words.partition(" ")]
+        # A pair begins at a word that is name=: a value may have spaces of its own ("AGENTS.md, CLAUDE.md").
+        pairs = [pair.partition("=") for pair in re.split(r"\s+(?=[\w.-]+=)", words)] if "=" in words else [words.partition(" ")]
         client = life.Client(self.host, self.identity["id"]) if self._agent_mode() and self.host is not None else None
         for name, _, value in pairs:
             section, _, key = name.partition(".")
