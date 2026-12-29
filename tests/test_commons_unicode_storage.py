@@ -29,6 +29,23 @@ class CommonsUnicodeStorageTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in read], texts)
         self.assertEqual([m["seq"] for m in read], list(range(1, len(texts) + 1)))
 
+    def test_a_file_whose_name_the_folder_takes_is_written(self) -> None:
+        # The longest leaf the folder takes within the 240 characters of a path: a temporary file named after it would not fit.
+        files = self.root / "files"
+        files.mkdir(parents=True, exist_ok=True)
+        leaf = "a.txt"
+        for size in range(1, 237):
+            try:
+                (files / ("字" * size + ".txt")).write_text("probe")
+            except OSError:
+                break
+            (files / ("字" * size + ".txt")).unlink()
+            leaf = "字" * size + ".txt"
+        row = self.space.write_file(leaf, "test", sender_id="owner", sender_name="Owner")
+        self.assertEqual(row["path"], leaf)
+        self.assertEqual(self.space.read_file(leaf)["content"], "test")
+        self.assertEqual(os.listdir(files), [leaf])
+
 
 if __name__ == "__main__":
     unittest.main()

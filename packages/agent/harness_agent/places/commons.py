@@ -2571,7 +2571,8 @@ class CommonsSpace:
             if self._dir_bytes() - prev_size + len(encoded) > SHARED_DIR_MAX_BYTES:
                 raise ValueError(f"Commons shared directory exceeds {SHARED_DIR_MAX_BYTES // (1024 * 1024)} MB quota")
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+            # Not named after the file: a name as long as the folder takes would be too long with more to it.
+            tmp = target.with_name(f".commons-{os.getpid()}.{secrets.token_hex(4)}.tmp")
             try:
                 tmp.write_bytes(encoded)
                 tmp.replace(target)
