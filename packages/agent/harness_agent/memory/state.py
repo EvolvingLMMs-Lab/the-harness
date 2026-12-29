@@ -354,8 +354,8 @@ class Identity:
                 self._create(work_directory)
             try:
                 self.config = read(path, {})
-            except ValueError as error:
-                raise IdentityError(f"{path} cannot be read: {error}") from None
+            except (ValueError, OSError) as error:  # damaged, or a file its user may not read
+                raise IdentityError(f"{path} cannot be read: {getattr(error, 'strerror', None) or error}") from None
             if not isinstance(self.config, dict):
                 raise IdentityError(f"{path} cannot be read: it holds no JSON object")
             if self.config.get("schema") != 1 or self.config.get("id") != self.id:

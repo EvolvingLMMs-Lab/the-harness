@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from unittest import TestCase, mock
+from unittest import TestCase, mock, skipIf
 import zlib
 
 import helpers  # noqa: F401  (source paths)
@@ -125,6 +125,20 @@ class IdentityTests(TestCase):
                                  ("alice", "Alice", str(self.root / "alice"), str(refused.exception)))
                 self.assertEqual((bob["id"], bob["name"], "error" in bob), ("bob", "Bob", False))
         self.assertEqual(path.read_text(encoding="utf-8"), "{}")  # it is left as it is, for whoever repairs it
+
+    @skipIf(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, "needs a file its user may not read")
+    def test_an_identity_json_the_user_may_not_read_is_named_and_hides_no_other_identity(self):
+        state.create("alice", display="Alice", root=self.root)
+        state.create("bob", display="Bob", root=self.root)
+        path = self.root / "alice" / "identity.json"
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        with self.assertRaises(IdentityError) as refused:
+            Identity("alice", root=self.root, create=False)
+        self.assertIn(str(path), str(refused.exception))
+        alice, bob = (state.row(name, root=self.root) for name in state.identities(self.root))
+        self.assertEqual((alice["id"], alice["name"], alice["error"]), ("alice", "Alice", str(refused.exception)))
+        self.assertEqual((bob["id"], bob["name"], "error" in bob), ("bob", "Bob", False))
 
 
 HOLD = """
