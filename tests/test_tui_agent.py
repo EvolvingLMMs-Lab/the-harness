@@ -65,6 +65,10 @@ class MainConversationTests(TalkCase):
     def said(following):
         return [(row["event"], row["text"]) for row in following.records if row.get("event") in ("user", "reply")]
 
+    def places(self):
+        """The conversations on what is connected."""
+        return [row["chat"] for row in self.ask("chats")["chats"] if row["kind"] == "place"]
+
     def test_what_is_said_and_sent(self):
         person = {"platform": "harness", "account": "@user"}
         self.ada.given_ask.answer = lambda context, *_: Reply([asked("/App/chat", "send", participant=person, content={"text": "Hello, owner."})]
@@ -162,8 +166,8 @@ class MainConversationTests(TalkCase):
         self.assertEqual((put[-1], found.conversation.chat), ("look", life_view.BRANCH + self.ask("chat")["records"][0]["id"]))
         self.connected(self.ada)
         self.ada.tell("echo", self.entry("private:u1"))
-        self.assertTrue(until(lambda: len(self.ask("chats")["chats"]) == 2))
-        found.conversation = life_view.AgentChat(found.host, found.identity, next(row["chat"] for row in self.ask("chats")["chats"] if row["kind"] == "place"))
+        self.assertTrue(until(self.places))
+        found.conversation = life_view.AgentChat(found.host, found.identity, self.places()[0])
         run()
         self.assertEqual((tasks, found.notes[-1]), ([], "This conversation is read only: /sessions opens the main one"))
 
@@ -196,11 +200,9 @@ class MainConversationTests(TalkCase):
         self.connected(self.ada)
         conversation, following = self.follow()
         self.ada.tell("echo", self.entry("private:u1"))
-        listed = life_view.Client(Routes(self.server), "ada")
-        self.assertTrue(until(lambda: len(listed.get("chats")["chats"]) == 2))
+        self.assertTrue(until(self.places))
         self.assertTrue(until(lambda: any(row.get("event") == "notice" and "Lin" in row["text"] for row in following.records)))
-        other = listed.get("chats")["chats"][1]
-        there, _ = self.follow(other["chat"])
+        there, _ = self.follow(self.places()[0])
         self.assertTrue(there.read_only)
         self.assertEqual(life_view.lines(there.transcript_records()[0]), [("◆ Lin: hello", "yellow")])
 
