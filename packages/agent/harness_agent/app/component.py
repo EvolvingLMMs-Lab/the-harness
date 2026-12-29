@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -38,6 +38,82 @@ def given_name(me: Any, given: Any) -> str | None:
     if not isinstance(given, str) or not given:
         return None
     return me.given_path(given) if "/" in given else me.path(mine(me, given))
+
+
+def contained(me: Any, path: Any) -> str:
+    """The path from the top level of an object in this one, which the arguments name by its path."""
+    found = me.given_path(path) if isinstance(path, str) else None
+    if found is None or not found.startswith(me.path() + "/"):
+        raise ValueError(f"{me.path()!r} contains no {path!r}")
+    return found
+
+
+def component_name(me: Any, path: Any) -> str:
+    """The name that an object, which the arguments name by its path, has directly in this one."""
+    name = contained(me, path)[len(me.path()) + 1:]
+    if "/" in name:
+        raise ValueError(f"{path!r} is in something that {me.path()!r} contains")
+    return name
+
+
+def asked(me: Any, arguments: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """What a program is given, and who asked for it: the object that calls, or the participant when the object `me` itself calls, with an
+    external event. From no other caller a participant is taken."""
+    given, caller = dict(arguments), me.caller()
+    if caller["id"] == me.id():
+        return given, given.pop("participant")
+    return given, {"object": caller["path"]}
+
+
+# What the arguments hold.
+
+
+def only_these(given: Any, *known: str) -> None:
+    """Refuse what is no named fields, or has others than these."""
+    if not isinstance(given, dict):
+        raise ValueError(f"named fields are given, not {given!r}")
+    if unknown := set(given) - set(known):
+        raise ValueError(f"what can be given is {', '.join(known) or 'nothing'}, not {', '.join(sorted(unknown))}")
+
+
+def text_in(given: Mapping[str, Any], name: str, empty: bool = False) -> str:
+    """The text that is given under this name."""
+    if not isinstance(value := given.get(name), str) or not (empty or value.strip()):
+        raise ValueError(f"the {name} is text{'' if empty else ' and not empty'}")
+    return value
+
+
+def whole_number(given: Mapping[str, Any], name: str, otherwise: Any = None) -> Any:
+    """The number that is given under this name, or `otherwise` if none is."""
+    if (value := given.get(name)) is None:
+        return otherwise
+    if type(value) is not int:
+        raise ValueError(f"{name} is a number, not {value!r}")
+    return value
+
+
+def limit_in(given: Mapping[str, Any], otherwise: int, at_most: int) -> int:
+    """How many of something are asked for."""
+    if not 1 <= (limit := whole_number(given, "limit", otherwise)) <= at_most:
+        raise ValueError(f"the limit is a number from 1 to {at_most}")
+    return limit
+
+
+def last_of(things: Iterable[tuple[Any, dict[str, Any]]], limit: int, since: Any = None) -> tuple[list[dict[str, Any]], Any]:
+    """The last of the things in an object, the earliest of them first: at most `limit`, and only those after the time `since`; and what to give as `before` for those
+    that precede, None if there are no more. `things` gives them from the last one back, each after what `before` names it by, and is asked for no more than are needed."""
+    if since is not None and type(since) not in (int, float):
+        raise ValueError("since is a time")
+    found: list[dict[str, Any]] = []
+    first = None
+    for name, thing in things:  # the time of the world goes on, so what precedes is not later
+        if since is not None and (thing["time"] is None or thing["time"] <= since):
+            break
+        if len(found) == limit:
+            return found[::-1], first
+        found.append(thing)
+        first = name
+    return found[::-1], None
 
 
 def native(name: str) -> dict[str, str]:

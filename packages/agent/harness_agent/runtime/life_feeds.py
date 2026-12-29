@@ -14,7 +14,6 @@ subscriptions like all others, created by whoever has the account `SHARED_BY` th
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import threading
 import traceback
@@ -23,14 +22,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_agent.app import APP, ObjectStore, exchanged, natives
-from harness_agent.app.browser import KEPT, NAME, NEW_ITEM, SOURCE, SUBSCRIBE, UNSUBSCRIBE, subscription_name
+from harness_agent.app import APP, exchanged
+from harness_agent.app.browser import KEPT, NAME, NEW_ITEM, OPEN, SEARCH, SOURCE, SUBSCRIBE, UNSUBSCRIBE, subscription_name
 from harness_agent.app.consent import CONSENTING
 from harness_agent.memory.state import read, save
 from harness_agent.places import feeds
-from harness_agent.runtime.life_calendar import AGENT_ITSELF, PERSON, _creator_name
+from harness_agent.runtime.life_component import LifeComponent
+from harness_agent.runtime.unopened_world import UnopenedWorld
+from harness_agent.runtime.who import AGENT_ITSELF, PERSON, called
 from harness_agent.runtime.world_exchange import ANSWER
-from harness_agent.runtime.world_outside import Held
+from harness_agent.runtime.world_outside import Held, open_page, search_web
 from harness_agent.world import Occurred, WorldError
 
 if TYPE_CHECKING:
@@ -46,9 +47,13 @@ TITLE = 120  # characters
 Does = Callable[[str, dict[str, Any]], str]
 
 
-class LifeFeeds:
+class LifeFeeds(LifeComponent):
+    KEEPS = "subscriptions of the browser"
+
     def __init__(self, life: Life, fetcher: Callable[[str], tuple[bytes, str]] | None = None) -> None:
-        self._life = life
+        super().__init__(life)
+        life.register_outside(NAME, OPEN, open_page(life.identity))
+        life.register_outside(NAME, SEARCH, search_web(life.identity))
         self._fetcher = fetcher or feeds.FeedWatch._default_fetch
         self._file: Path | None = None
         self._lock = threading.RLock()  # for what follows; nothing is done in the world while it is held
@@ -56,11 +61,15 @@ class LifeFeeds:
         self._under_way: set[str] = set()  # the paths of those that are being added, which look at the source themselves
         self._looking = False
 
-    def open(self, folder: Path) -> None:
-        """A world was opened, in this folder. Its paths are those that `_looks` names."""
-        with self._lock:
+    def world_opened(self, folder: Path) -> None:
+        with self._lock:  # its paths are those that `_looks` names
             self._file = folder / "subscriptions-looked-at.json"
             self._looks = read(self._file, {}, recover=True)
+
+    def world_goes_on(self) -> None:
+        super().world_goes_on()
+        if (commons := self._life.commons_space) is not None:
+            self._shared_are({feed["url"] for feed in commons.feeds.list()})
 
     # Reading. Nothing is executed for it.
 
@@ -72,15 +81,15 @@ class LifeFeeds:
                 for path in (f"{BROWSER}/{subscription_name(url)}" for url in world.content(world.resolve(BROWSER))["subscriptions"])])
 
     def _row(self, path: str, own: dict[str, Any]) -> dict[str, Any]:
-        gone, creator = own.get("gone", 0), own.get("creator", AGENT_ITSELF)
-        by = _creator_name(creator)
+        gone, by = own.get("gone", 0), own.get("by", AGENT_ITSELF)
+        name = called(by)
         items = [{"number": gone + place, "id": item.get("id", item["url"]), "title": item["title"], "link": item["url"],
                   "summary": item.get("summary", ""), "published": item.get("published", ""), "seen_at": item["time"]}
                  for place, item in enumerate(own["items"], 1)]
         items.reverse()
         return {"id": path, "url": own["url"], "title": own.get("title") or urllib.parse.urlparse(own["url"]).netloc or own["url"],
-                "source_type": own.get("type"), "added_by": {"owner": "Owner", "agent": self._life.identity.name}.get(by, by),
-                "created": own.get("created"), "creator": creator,
+                "source_type": own.get("type"), "added_by": {"owner": "Owner", "agent": self._life.identity.name}.get(name, name),
+                "created": own.get("created"), "by": by,
                 "seen": own["seen"] if "seen" in own else [item["id"] for item in items],
                 "all_items": items, "items": items[:1] if own.get("type") == "html" else items}  # of a page only what it is now
 
@@ -107,7 +116,7 @@ class LifeFeeds:
 
     def _own_rows(self) -> list[dict[str, Any]]:
         """Those that the Commons does not share."""
-        return [row for row in self.rows() if row["creator"] != SHARED_BY]
+        return [row for row in self.rows() if row["by"] != SHARED_BY]
 
     def read_items(self, feed: str | None = None, *, limit: int = 20) -> list[dict[str, Any]]:
         """The latest items of all subscriptions, or of one."""
@@ -193,26 +202,26 @@ class LifeFeeds:
             if not occurred.entered and not isinstance(occurred, Held):
                 self._life._world_warning(f"an item of {url} is not in the world: {occurred.reason}")
 
-    def shared_are(self, urls: set[str]) -> None:
+    def _shared_are(self, urls: set[str]) -> None:
         """The Commons shares the subscriptions to these: what it shared before is removed. In the thread of the loop."""
         for row in self.rows():
-            if row["creator"] == SHARED_BY and row["url"] not in urls:
+            if row["by"] == SHARED_BY and row["url"] not in urls:
                 self._life._world_event(exchanged(NAME, UNSUBSCRIBE, participant=SHARED_BY, content={"url": row["url"]}), hold=False)
 
-    def _trusted(self, creator: dict[str, str]) -> bool:
+    def _trusted(self, by: dict[str, str]) -> bool:
         """Whether a URL that this one chose may be one on this computer or in its network. The Agent itself may choose such a one, and of the participants those whose
         consent counts for the browser, as its content says. CHOICE, REPLACEABLE."""
-        if creator == AGENT_ITSELF:
+        if by == AGENT_ITSELF:
             return True
         with self._life._world_lock:
             world = self._life.world
-            return world is not None and creator in world.content(world.resolve(BROWSER)).get(CONSENTING, ())
+            return world is not None and by in world.content(world.resolve(BROWSER)).get(CONSENTING, ())
 
     def _look(self, row: dict[str, Any]) -> list[dict[str, Any]]:
         """Fetch a source and have what is new occur in the world. If it cannot be fetched nothing occurs there."""
         now = self._life.clock()
         try:
-            got = feeds.fetch_source(row["url"], self._fetcher, trusted=self._trusted(row["creator"]))
+            got = feeds.fetch_source(row["url"], self._fetcher, trusted=self._trusted(row["by"]))
         except Exception as error:
             self._note(row, checked=now, error=str(error)[:240])
             return []
@@ -306,76 +315,41 @@ class LifeFeeds:
     # What was kept elsewhere.
 
     def bring_over(self) -> None:
-        """Create the subscriptions that earlier versions kept in `feeds.json`, once. The file stays, under another name, and
-        `feeds-moved.json` says that it was done and which subscription each of them is now."""
-        folder = self._life.identity.directory
-        file, marker = folder / "feeds.json", folder / "feeds-moved.json"
-        state = read(marker, {"done": False, "feeds": {}}, recover=True)
-        if state["done"] or not file.is_file() or self._life.world is None:
-            return
-        try:
-            old = read(file, {"feeds": []})["feeds"]
-        except (ValueError, LookupError, TypeError) as error:
-            self._life._world_warning(f"feeds.json cannot be read, and its subscriptions are not in the browser: {error}")
-            return
-        for row in old:
-            try:
-                if row["id"] in state["feeds"]:
-                    continue
-                items = [{"id": item.get("id"), "title": item["title"], "url": item.get("link") or row["url"], "summary": item.get("summary"),
-                          "published": item.get("published"), "time": item.get("seen_at") or self._life.clock()}
-                         for item in reversed(feeds._row_items(row))]
-                # Whoever added it was written as a name, that of the agent if nothing else was said.
-                path = self._bring(row["url"], creator=PERSON if row.get("added_by") == "Owner" else AGENT_ITSELF, title=row.get("title"),
-                                   type=feeds._infer_source_type(row), items=items, seen=row.get("seen_ids") or [],
-                                   look={"interval": float(row.get("interval_seconds") or feeds.DEFAULT_INTERVAL_SECONDS),
-                                         "checked": row.get("last_checked"), "error": row.get("last_error"),
-                                         "discovered_from": row.get("discovered_from")})
-            except (WorldError, KeyError, TypeError, ValueError, AttributeError) as error:
-                self._life._world_warning(f"a subscription of feeds.json is not in the browser: {error}")
-                continue
-            state["feeds"][row["id"]] = path
-            save(marker, state)
-        save(marker, state | {"done": True})
-        os.replace(file, folder / "feeds.json.moved")
+        self._bring_files(self._life.identity.directory / "feeds.json", marker="feeds-moved.json", called="feeds", rows=lambda kept: kept["feeds"], bring=self._bring_earlier)
 
-    def bring_from(self, aside: Path) -> None:
-        """Create the subscriptions of a world that was put aside in this one, with the items they have, as far as they can be read.
-        Its pages are not brought: what is on the web can be opened again."""
-        if not (aside / "app.db").is_file():
+    def _bring_earlier(self, row: dict[str, Any]) -> str:
+        items = [{"id": item.get("id"), "title": item["title"], "url": item.get("link") or row["url"], "summary": item.get("summary"),
+                  "published": item.get("published"), "time": item.get("seen_at") or self._life.clock()}
+                 for item in reversed(feeds._row_items(row))]
+        # Whoever added it was written as a name, that of the agent if nothing else was said.
+        return self._bring(row["url"], by=PERSON if row.get("added_by") == "Owner" else AGENT_ITSELF, title=row.get("title"), type=feeds._infer_source_type(row),
+                           items=items, seen=row.get("seen_ids") or [],
+                           look={"interval": float(row.get("interval_seconds") or feeds.DEFAULT_INTERVAL_SECONDS), "checked": row.get("last_checked"),
+                                 "error": row.get("last_error"), "discovered_from": row.get("discovered_from")})
+
+    def bring_from(self, before: UnopenedWorld) -> None:
+        """The subscriptions, with the items they have. The pages are not brought: what is on the web can be opened again."""
+        if (browser := before.component(NAME)) is None:
             return
-        store = ObjectStore(aside / "app.db", natives())
-        try:
-            browser = store.component(store.top, NAME)
-            found = [] if browser is None else [
-                (name, store.content(store.component(browser, name))) for name in map(subscription_name, store.content(browser)["subscriptions"])]
-        finally:
-            store.close()
-        looks = read(aside / "subscriptions-looked-at.json", {}, recover=True)
-        for name, own in found:
-            look = looks.get(f"{BROWSER}/{name}", {})
-            self._bring(own["url"], creator=own.get("creator", AGENT_ITSELF), title=own.get("title"), type=own.get("type"), items=own["items"],
+        looks = before.beside("subscriptions-looked-at.json", {})
+        for name in map(subscription_name, browser.content()["subscriptions"]):
+            own, look = browser.component(name).content(), looks.get(f"{BROWSER}/{name}", {})
+            self._bring(own["url"], by=own.get("by", AGENT_ITSELF), title=own.get("title"), type=own.get("type"), items=own["items"],
                         seen=own.get("seen", []), look=look if look.get("created") == own.get("created") else {})
 
-    def _bring(self, url: str, *, creator: dict[str, str], title: str | None, type: str | None, items: list[dict[str, Any]],
+    def _bring(self, url: str, *, by: dict[str, str], title: str | None, type: str | None, items: list[dict[str, Any]],
                seen: list[str], look: dict[str, Any]) -> str:
         """Create a subscription that there was, by who had created it. Nothing of what it had is new."""
-        life, given = self._life, {"url": url} | ({"title": title} if title else {})
-        with life._world_lock:
-            if "object" in creator:
-                path = self._brought(exchanged(NAME, KEPT, content=given | {"creator": creator}))
+        given = {"url": url} | ({"title": title} if title else {})
+        with self._life._world_lock:
+            if "object" in by:
+                path = self._must_occur(NAME, KEPT, content=given | {"by": by})["object"]
             else:
-                path = self._brought(exchanged(NAME, SUBSCRIBE, participant=creator, content=given))
+                path = self._must_occur(NAME, SUBSCRIBE, participant=by, content=given)["object"]
             if type or items or seen:
-                self._brought(exchanged(NAME, SOURCE, object=path, content={"title": None, "type": type, "items": items, "seen": seen}))
+                self._must_occur(NAME, SOURCE, object=path, content={"title": None, "type": type, "items": items, "seen": seen})
             self._note(self._find(path), **{name: value for name, value in look.items() if name != "created" and value is not None})
             return path
-
-    def _brought(self, value: dict[str, Any]) -> str:
-        occurred = self._life._world_event(value)
-        if not occurred.entered:
-            raise WorldError(occurred.reason)
-        return self._life.world_happened(occurred)["object"]
 
 
 def _item(item: dict[str, Any]) -> dict[str, Any]:

@@ -70,7 +70,7 @@ def recover(server, body):
 
 def _event(server, found, *component):
     """Has something occur in the App of the agent as what the person at the frontend did."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
 
     return partial(_service(server).exchange.event, USER, found.identity.id, *component)
 
@@ -1269,7 +1269,8 @@ def showcase(server, body):
     tags; id: of one they published, which it takes the place of}, comments on one {id, text}, or removes one they published {id}.
     It is in the showcase of every agent here."""
     from harness_agent.places.showcase import work_of
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
+    from harness_agent.runtime.world_exchange import ANSWER
 
     found = _life(server, body)
     action = str(_one(body.get("action")) or "").strip().lower()
@@ -1291,7 +1292,7 @@ def showcase(server, body):
         id = None
         if work or action != "publish":
             path = mine.item(work)["id"]
-            if (id := mine.shared_id(path)) is None:
+            if (id := mine.id_of(path)) is None:
                 raise ValueError(f"{path} is not published")
         if action == "publish":
             id = shared.publish(USER, work_of(body, found.identity.world_directory), id)
@@ -1301,7 +1302,7 @@ def showcase(server, body):
             shared.remove(USER, id)
     except (ValueError, OSError) as err:
         raise Problem(str(err), "the showcase is as it was", code="bad_showcase") from None
-    shared.deliver(found)  # the others are told meanwhile
+    mine.missed.over(ANSWER)  # it is told like all the others, and shown when it has it
     if action == "remove":
         return {"ok": True, "removed": path}
     if (path := mine.path(id)) is None:
@@ -1335,7 +1336,7 @@ def behavior_tree(server, body):
     A node also has `learned`, whether the tree did not begin with it as it is, `triggers`, how often it was triggered, and `running` if what its last trigger led to goes on."""
     from harness_agent.agent.behavior_tree import BY_PERMISSION, FIRST_NODES, REWRITES
     from harness_agent.agent.nodes import REWRITTEN, TRIGGER
-    from harness_agent.runtime.life_calendar import PERSON
+    from harness_agent.runtime.who import PERSON
 
     found = _life(server, body)
     with found.seeing_world():  # all of it is of one moment
@@ -1492,7 +1493,7 @@ def exchange(server, body):
     """POST {identity, component, kind, content?, object?, id?}: the person at the frontend does something in the App of the
     agent, such as component "chat", kind "message", content {"text"}. `object` is the path of the object it is about; what
     has the same `id` as before is not done again. Gives whether it `entered` the world of the agent, and if not the `reason`."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
 
     agent = _identity(body).id
     occurred = _service(server).exchange.event(USER, agent, body.get("component"), body.get("kind"), content=body.get("content"),
@@ -1514,7 +1515,7 @@ def consent(server, body):
     "consenting", {add?: [participant], remove?: [participant]};
     and who may come in on /App/chat, /App/group_chat and a connection: "admit", {request: its name} or {people: [participant], groups: [group]}, with admitted: false to refuse;
     "admission", {people, groups: "ask first" | "only those listed" | "everyone", hears: {group: "all" | "addressed"}, each: whether every message that is sent is asked about}. Gives {identity, entered, waits: whether it enters when the world goes on, reason} and what GET gives."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
     from harness_agent.runtime.world_outside import Held
 
     found = _life(server, body)
@@ -1601,7 +1602,7 @@ def feeds(server, body):
                 space.emit_feed_deltas(deltas)
             return {"ok": True, "scope": "shared", "new_items": deltas, "count": len(deltas)}
         found = _life(server, body)
-        from harness_agent.runtime.life_calendar import PERSON
+        from harness_agent.runtime.who import PERSON
         from harness_agent.world import WorldError
 
         does = found.feeds.by_events(_event(server, found, "browser"))

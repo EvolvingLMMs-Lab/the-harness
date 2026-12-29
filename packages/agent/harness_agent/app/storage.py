@@ -15,7 +15,6 @@ from harness_agent.world.backends import Native, WorldError, WorldStore, native_
 
 _LOG = logging.getLogger(__name__)
 
-
 class ObjectStore(WorldStore):
     """The same storage as the world's own, in another file, as a backend to attach.
 

@@ -16,7 +16,7 @@ from harness_agent.app.consent import WITHDRAW
 from harness_agent.app.terminal import NOTE
 from harness_agent.memory.state import Identity
 from harness_agent.runtime.own_tools import OwnTools
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world.backends import WorkDirectory
 from earlier_worlds import STORED, lay
 from test_life_chat import PERSON, PERSON_THERE, on_host

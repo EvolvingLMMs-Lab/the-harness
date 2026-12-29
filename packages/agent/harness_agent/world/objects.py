@@ -713,8 +713,9 @@ class World:
     @contextmanager
     def upgrading(self) -> Iterator[Upgrading]:
         """Only for a world that an earlier version stored: its objects become as the present version creates them. What is done with the `Upgrading` is
-        done without an execution, and is one change: all of it is there when the block ends, or none if the block raises."""
-        with self._changing():
+        done without an execution, and is one change: all of it is there when the block ends, or none if the block raises. What is created stands for what was there
+        already, so nothing arrives by it."""
+        with self._changing(arrives=False):
             with closing(Upgrading(self)) as state:
                 yield state
 
@@ -734,15 +735,16 @@ class World:
             storage.release(at)
 
     @contextmanager
-    def _changing(self, held: _Held | None = None) -> Iterator[None]:
-        """One change of the world as a whole, over all its storage: committed at the end, or undone."""
+    def _changing(self, held: _Held | None = None, *, arrives: bool = True) -> Iterator[None]:
+        """One change of the world as a whole, over all its storage: committed at the end, or undone. `arrives` says whether what it creates arrives at whoever waits for signals."""
         with self._own.transaction(), ExitStack() as committing:
             self._changes, self._starting, computed = Changes(), None, dict(self._computed)
             try:
                 self._begin_change()
                 yield
                 self._determine_strengths()
-                self._keep_arrivals(held)
+                if arrives:
+                    self._keep_arrivals(held)
                 self._keep_computed()
                 (ways, new), number = self._kept_link_ways(), self._own.changes()
                 if ways is not None:

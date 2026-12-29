@@ -8,7 +8,7 @@ import unittest
 from test_life_agent import AgentCase  # first: it finds the packages
 
 from harness_agent.app import exchanged
-from harness_agent.runtime.life_calendar import PERSON
+from harness_agent.runtime.who import PERSON
 from harness_agent.world import WorldError
 from test_life_world import until
 
@@ -89,7 +89,7 @@ class PersonTests(RewriteCase):
                            ("does not let", lambda: self.asked("permit", permissions={"add": {"*": True}})),
                            ("does not let", lambda: self.asked("grow", nodes=[])),
                            ("for whom it is done is not among them", lambda: self.asked("remove", node=node, participant=EVE)),
-                           ("no more than", lambda: self.ask("exchange", component="App", kind="behavior_tree", content={"program": "remove", "arguments": {"node": node}, "by": EVE}))):
+                           ("not by", lambda: self.ask("exchange", component="App", kind="behavior_tree", content={"program": "remove", "arguments": {"node": node}, "by": EVE}))):
             with self.subTest(why):
                 self.refused(asked(), why)
         self.assertEqual((self.content(self.ada, TREE), {path: one["action"] if "action" in one else one["children"] for path, one in self.nodes().items()}), before)

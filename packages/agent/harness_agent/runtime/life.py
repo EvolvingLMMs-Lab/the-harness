@@ -35,15 +35,17 @@ from harness_agent.places.commons import CommonsSpace
 from harness_agent.places.feeds import DEFAULT_INTERVAL_SECONDS
 from harness_agent.runtime.life_calendar import LifeCalendar
 from harness_agent.runtime.life_chat import LifeChat
+from harness_agent.runtime.life_component import LifeComponent
 from harness_agent.runtime.life_connected import LifeConnected
 from harness_agent.runtime.life_consent import LifeConsent
 from harness_agent.runtime.life_feeds import LifeFeeds
-from harness_agent.runtime.life_group_chat import COMMONS, LifeGroupChat
+from harness_agent.runtime.life_group_chat import LifeGroupChat
 from harness_agent.runtime.life_showcase import LifeShowcase
 from harness_agent.runtime.life_steps import LifeSteps
 from harness_agent.runtime.life_tasks import LifeTasks
 from harness_agent.runtime.life_terminal import LifeTerminal
 from harness_agent.runtime.life_world import NO_MODEL, _LifeWorldMixin
+from harness_agent.runtime.who import COMMONS
 from harness_agent.runtime.world_exchange import Exchange
 from harness_agent.world.model import open_model
 
@@ -177,21 +179,22 @@ class Life(_LifeWorldMixin):
         self._loop_thread_ident: int | None = None
         self._loop_rearm_pending = threading.Event()
         self.activity = Activity(self)
+        self._init_world()
         self.calendar = LifeCalendar(self)
-        self.world_chat = LifeChat(self)
-        self.steps = LifeSteps(self)
-        self.group_chat = LifeGroupChat(self)
         self.feeds = LifeFeeds(self, feed_fetcher)
         self.showcase = LifeShowcase(self)
-        self.world_tasks = LifeTasks(self)
         self.world_terminal = LifeTerminal(self)
         self.consent = LifeConsent(self)
-        self._init_world()
         self.connected = LifeConnected(self)
-        self.when_world_goes_on(self.group_chat.catch_up)
-        self.when_world_goes_on(self._bring_over)
-        self.when_world_goes_on(self._look_at_shared_feeds)
-        self.when_world_goes_on(self.world_terminal.world_goes_on)
+        self.world_chat = LifeChat(self)
+        self.group_chat = LifeGroupChat(self)
+        self.world_tasks = LifeTasks(self)
+        self.moments = LifeComponent(self)
+        self.steps = LifeSteps(self)
+        # Whoever does something with the world goes through these, in this order (`life_component`). The messages and what was decided can be about a workspace; what was
+        # done in the App for a task completes none that comes after it.
+        self.components: tuple[LifeComponent, ...] = (self.calendar, self.feeds, self.showcase, self.world_terminal, self.consent, self.connected, self.world_chat, self.group_chat,
+                                                      self.world_tasks, self.moments, self.steps)
         if commons_space is not None:
             commons_space.register_feed_listener(identity.id, self._on_shared_feed_items)
 
@@ -204,13 +207,6 @@ class Life(_LifeWorldMixin):
                 self._open_place(channels_module.current(self, row))
         self._loop_thread = threading.Thread(target=self._loop, name=f"life-{self.identity.id}", daemon=True)
         self._loop_thread.start()
-
-    def _bring_over(self) -> None:
-        """What earlier versions kept in files of the identity comes into the world, once."""
-        self.calendar.bring_over()
-        self.feeds.bring_over()
-        self.showcase.bring_over()
-        self.showcase.catch_up()
 
     def close(self) -> None:
         self.closing.set()
@@ -481,10 +477,6 @@ class Life(_LifeWorldMixin):
     def _on_shared_feed_items(self, items: list[dict[str, Any]]) -> None:
         if items and not self.closing.is_set():
             self.inbox.put(("feed_items", items))
-
-    def _look_at_shared_feeds(self) -> None:
-        if self.commons_space is not None:
-            self.feeds.shared_are({feed["url"] for feed in self.commons_space.feeds.list()})
 
 
 class Service:

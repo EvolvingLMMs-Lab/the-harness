@@ -14,7 +14,7 @@ or for a search `{"results": [{"title": text, "url": text, "text": text}, ...]}`
 another type than before, with the content `{"title": text or None, "type": text or None, "items": [item, ...]}`: the items are those it had
 already, the earliest first, and none of them is new; `NEW_ITEM`, it has another item, which is the content; and `SUBSCRIBE` and
 `UNSUBSCRIBE`, a participant did that, with the content that the program of that name is given. `KEPT`, which no participant can bring about,
-has a subscription of an earlier world: the content is that of `SUBSCRIBE`, with its `creator`.
+has a subscription of an earlier world: the content is that of `SUBSCRIBE`, with its `by`.
 
 An item is `{"title": text, "url": text}`, with `"id"` if the source has a name for it, and `"summary"` and `"published"` if there are
 any. Two items are the same if they have the same `id`, or the same `url` when they have none: a page that is subscribed to
@@ -25,10 +25,11 @@ items that came before these.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
-from harness_agent.app.component import ANYONE, Component, having, mine, native, only, takes
-from harness_agent.app.exchange import created_for, event_key, exchanged, participant_name, remembering
+from harness_agent.app.component import ANYONE, Component, asked, contained, having, last_of, limit_in, mine, native, only, only_these, takes, text_in, whole_number
+from harness_agent.app.exchange import event_key, exchanged, once, participant_name
 from harness_agent.world.parameters import A_PATH, A_TEXT, COUNTED, WHOLE, or_null, up_to
 
 NAME = "browser"
@@ -94,13 +95,13 @@ def _subscription(fields: dict[str, Any], browser: str) -> dict[str, Any]:
 @takes(URL)
 def _open(me: Any, arguments: dict[str, Any]) -> str:
     """Open a `url`. Gives the path of the page, which has nothing on it yet."""
-    return _open_page(me, OPEN, {"url": _text(arguments, "url")}, {"title": None, "text": "", "state": OPENING})
+    return _open_page(me, OPEN, {"url": text_in(arguments, "url")}, {"title": None, "text": "", "state": OPENING})
 
 
 @takes({"query": ("text", A_TEXT)})
 def _search(me: Any, arguments: dict[str, Any]) -> str:
     """Search for a `query`. Gives the path of the page the results will be on."""
-    return _open_page(me, SEARCH, {"query": _text(arguments, "query")}, {"results": [], "state": SEARCHING})
+    return _open_page(me, SEARCH, {"query": text_in(arguments, "query")}, {"results": [], "state": SEARCHING})
 
 
 def _open_page(me: Any, kind: str, asked: dict[str, str], nothing: dict[str, Any]) -> str:
@@ -125,27 +126,27 @@ def _read(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     lower number than `before`. `before` in the result is what to give for those that precede, None if there are no
     more."""
     if "page" in arguments:
-        asked = dict(arguments)
-        return me.call(_contained(me, asked.pop("page")), "read", asked)
+        more = dict(arguments)
+        return me.call(contained(me, more.pop("page")), "read", more)
     own = me.content()
-    numbers, before = _last(own["pages"], arguments)
-    return {"pages": [{"page": mine(me, str(number))} | me.call(mine(me, str(number)), "describe") for number in numbers], "before": before,
+    pages, before = _last(own["pages"], arguments, lambda number: {"page": mine(me, str(number))} | me.call(mine(me, str(number)), "describe"))
+    return {"pages": pages, "before": before,
             "subscriptions": [{"subscription": mine(me, subscription_name(url)), "url": url} for url in own["subscriptions"]]}
 
 
 @takes(URL, {"title": ("what to call it; if not given, what the source calls itself", or_null(A_TEXT))})
 def _subscribe(me: Any, arguments: dict[str, Any]) -> str:
     """Subscribe to a `url`. Gives the path of the subscription, of the one there is if there is one."""
-    given, creator = _asked(me, arguments)
-    _known(given, "url", "title")
+    given, by = asked(me, arguments)
+    only_these(given, "url", "title")
     url, title = given["url"], given.get("title")
     if title is not None:
-        _text(given, "title")
+        text_in(given, "title")
     name = subscription_name(url)
     if me.path(mine(me, name)) is None:
         own = me.content()
         me.change(own | {"subscriptions": [*own["subscriptions"], url]})
-        me.create(name, _subscription({"url": url, "title": title, "creator": creator, "created": me.time()}, me.id()))
+        me.create(name, _subscription({"url": url, "title": title, "by": by, "created": me.time()}, me.id()))
     elif title is not None:
         me.call(mine(me, name), "receive", {"kind": SUBSCRIBE, "content": {"title": title}})
     return mine(me, name)
@@ -154,8 +155,8 @@ def _subscribe(me: Any, arguments: dict[str, Any]) -> str:
 @takes(URL)
 def _unsubscribe(me: Any, arguments: dict[str, Any]) -> None:
     """Remove the subscription to a `url`, with its items."""
-    given, _ = _asked(me, arguments)
-    _known(given, "url")
+    given, _ = asked(me, arguments)
+    only_these(given, "url")
     url = given["url"]
     me.remove(subscription_name(url))
     own = me.content()
@@ -168,12 +169,12 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
     kind = value["kind"]
     if kind == KEPT and value["participant"] is None:
         kept = dict(value["content"])
-        return {"kind": kind, "object": me.call(me.path(), SUBSCRIBE, kept | {"participant": kept.pop("creator")})}
+        return {"kind": kind, "object": me.call(me.path(), SUBSCRIBE, kept | {"participant": kept.pop("by")})}
     if kind in (SUBSCRIBE, UNSUBSCRIBE):
         return {"kind": kind, "object": _participant_did(me, value)}
     if kind not in (OPENED, NOT_OPENED, SOURCE, NEW_ITEM):
         raise ValueError(f"nothing of the kind {kind!r} happens to the browser")
-    path = _contained(me, value["object"])
+    path = contained(me, value["object"])
     if kind in (OPENED, NOT_OPENED):
         me.call(path, "settle", {"state": kind, "content": value["content"]})
         return {"kind": kind, "object": path}
@@ -186,35 +187,14 @@ def _receive(me: Any, value: dict[str, Any]) -> dict[str, Any] | None:
 def _participant_did(me: Any, value: dict[str, Any]) -> str | None:
     """Do what a participant did by the program that every object calls. Gives the path of the subscription, of one that was
     removed the path it had, and None if this event created one that is gone."""
-    kind, event = value["kind"], event_key(value)
+    kind = value["kind"]
     participant_name(value["participant"])  # it is one
     given = (value["content"] or {}) | {"participant": value["participant"]}
     if kind == UNSUBSCRIBE:
         path = me.path(mine(me, subscription_name(given.get("url"))))
         me.call(me.path(), kind, given)
         return path
-    if name := created_for(me.content(), event):
-        return me.path(mine(me, name))
-    path = me.call(me.path(), kind, given)
-    if event is not None:
-        me.change(remembering(me.content(), event, path.rpartition("/")[2]))
-    return path
-
-
-def _asked(me: Any, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    """What a program is given, and who asked for it: the object that calls, or the participant when it is the browser
-    that calls, with an external event. From no other caller a participant is taken."""
-    given, caller = dict(arguments), me.caller()
-    if caller["id"] == me.id():
-        return given, given.pop("participant")
-    return given, {"object": caller["path"]}
-
-
-def _contained(me: Any, given: Any) -> str:
-    path = me.given_path(given)
-    if path is None or not path.startswith(me.path() + "/"):
-        raise ValueError(f"the browser contains no {given!r}")
-    return path
+    return once(me, event_key(value), lambda: me.call(me.path(), kind, given))
 
 
 # Programs of a page.
@@ -233,9 +213,10 @@ def _read_page(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     """What `_describe_page` gives and a part of the `text`, or of the `results` of a search: at most `limit` characters
     or results from the one with the number `start` on, the first being 0. `length` is how many there are, and `next`
     the `start` of what follows, None if nothing does."""
-    start, limit = _numbers(arguments, start=0, limit=READ)
-    if start < 0 or not 1 <= limit <= READ_AT_MOST:
-        raise ValueError(f"the start is 0 or more, and the limit a number from 1 to {READ_AT_MOST}")
+    only_these(arguments, *PART)
+    start, limit = whole_number(arguments, "start", 0), limit_in(arguments, READ, READ_AT_MOST)
+    if start < 0:
+        raise ValueError("the start is 0 or more")
     own = me.content()
     what = "results" if "results" in own else "text"
     end = start + limit
@@ -249,7 +230,7 @@ def _settle(me: Any, arguments: dict[str, Any]) -> None:
     if own["state"] not in (OPENING, SEARCHING):
         raise ValueError(f"the page is not being opened: it is {own['state']}")
     if arguments["state"] == NOT_OPENED:
-        got = {"reason": _text(content, "reason")}
+        got = {"reason": text_in(content, "reason")}
     elif own["state"] == SEARCHING:
         got = {"results": [_result(one) for one in content["results"]]}
     else:
@@ -275,9 +256,8 @@ def _read_subscription(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     them first, each with its `number` and the `time` it came; `limit` and `before` are as for the pages in `_read`."""
     own = me.content()
     gone = own.get("gone", 0)
-    numbers, before = _last(gone + len(own["items"]), arguments, gone)
-    return {name: own.get(name) for name in ("url", "title", "type", "creator")} | {
-        "items": [{"number": number} | own["items"][number - gone - 1] for number in numbers], "before": before}
+    items, before = _last(gone + len(own["items"]), arguments, lambda number: {"number": number} | own["items"][number - gone - 1], gone)
+    return {name: own.get(name) for name in ("url", "title", "type", "by")} | {"items": items, "before": before}
 
 
 def _receive_from_source(me: Any, arguments: dict[str, Any]) -> int | None:
@@ -291,7 +271,7 @@ def _receive_from_source(me: Any, arguments: dict[str, Any]) -> int | None:
         if number is None:
             return None
     else:
-        own |= {"type": content["type"] and _text(content, "type"), "title": own.get("title") or content["title"] and _text(content, "title")}
+        own |= {"type": content["type"] and text_in(content, "type"), "title": own.get("title") or content["title"] and text_in(content, "title")}
         for given in content["items"]:
             time = given.get("time", me.time())
             if type(time) not in (int, float):
@@ -317,7 +297,7 @@ def _item(given: dict[str, Any]) -> dict[str, str]:
     more = {name: given[name] for name in ("id", "summary", "published") if given.get(name)}
     if not all(isinstance(value, str) for value in more.values()):
         raise ValueError("the id, the summary and the published of an item are text")
-    return {"title": _text(given, "title"), "url": _text(given, "url")} | more
+    return {"title": text_in(given, "title"), "url": text_in(given, "url")} | more
 
 
 def _noted(own: dict[str, Any], item: dict[str, str], time: float) -> tuple[dict[str, Any], int | None]:
@@ -330,39 +310,11 @@ def _noted(own: dict[str, Any], item: dict[str, str], time: float) -> tuple[dict
     return own | {"items": items[left_out:], "gone": gone + left_out, "seen": [*seen, _known_by(item)][-ITEMS:]}, gone + len(items)
 
 
-# What was asked.
-
-
-def _text(arguments: dict[str, Any], name: str) -> str:
-    if not isinstance(arguments[name], str) or not arguments[name]:
-        raise ValueError(f"the {name} is text and not empty")
-    return arguments[name]
-
-
-def _known(given: dict[str, Any], *known: str) -> None:
-    if unknown := set(given) - set(known):
-        raise ValueError(f"not among {', '.join(known)}: {', '.join(sorted(unknown))}")
-
-
-def _numbers(arguments: dict[str, Any], **otherwise: int | None) -> list[Any]:
-    """What is given under these names, or else these values."""
-    _known(arguments, *otherwise)
-    given = otherwise | {name: value for name, value in arguments.items() if value is not None}
-    for name, value in given.items():
-        if value is not None and type(value) is not int:
-            raise ValueError(f"the {name} is a number")
-    return [given[name] for name in otherwise]
-
-
-def _last(count: int, arguments: dict[str, Any], gone: int = 0) -> tuple[range, int | None]:
-    """The numbers of the last of so many things, counted from 1, of which the first `gone` are not there any more, and what to
-    give as `before` for those that precede."""
-    before, limit = _numbers(arguments, before=None, limit=LISTED)
-    if not 1 <= limit <= LISTED_AT_MOST:
-        raise ValueError(f"the limit is a number from 1 to {LISTED_AT_MOST}")
-    end = count + 1 if before is None else max(gone + 1, min(before, count + 1))
-    first = max(gone + 1, end - limit)
-    return range(first, end), first if first > gone + 1 else None
+def _last(count: int, arguments: dict[str, Any], one: Callable[[int], dict[str, Any]], gone: int = 0) -> tuple[list[dict[str, Any]], int | None]:
+    """The last of so many things that are numbered from 1, of which the first `gone` are not there any more."""
+    only_these(arguments, *LAST)
+    before = min(whole_number(arguments, "before", count + 1), count + 1)
+    return last_of(((number, one(number)) for number in range(before - 1, gone, -1)), limit_in(arguments, LISTED, LISTED_AT_MOST))
 
 
 BROWSER = Component(NAME, _browser, "receive", {

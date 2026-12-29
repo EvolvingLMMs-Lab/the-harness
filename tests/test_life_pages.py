@@ -20,7 +20,7 @@ from harness_agent.agent import Reply
 from harness_agent.agent.behavior_tree import STEPS
 from harness_agent.agent.memory import LOOKED_AT
 from harness_agent.memory.state import Identity
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world import Model, WorldError
 from harness_agent.world.programs import ExecutionTree, Own, shortened
 from test_world_agent_wake import cause_in

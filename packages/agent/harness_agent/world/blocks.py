@@ -252,10 +252,8 @@ def with_text(content: dict[str, Any], said: str) -> dict[str, Any]:
 
 
 def text_of(content: Any) -> str:
-    """All that is said in a content in words. One of an earlier version has only a `text`."""
-    if not isinstance(content, dict):
-        return ""
-    return "\n".join(block["text"] for block in content[BLOCKS] if block["type"] == "text") if BLOCKS in content else str(content.get("text") or "")
+    """All that is said in a content in words."""
+    return "\n".join(block["text"] for block in content[BLOCKS] if block["type"] == "text") if isinstance(content, dict) else ""
 
 
 def others_in(content: Any) -> list[dict[str, Any]]:

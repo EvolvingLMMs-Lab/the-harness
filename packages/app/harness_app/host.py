@@ -1043,7 +1043,7 @@ def _index_expects(root: Path, rel: str, size: int) -> bool:
 def _revert_in_world(server, identity: str, root: Path, rel: str) -> None:
     """Take back what was changed in a file of the work directory since the last commit. The file is an object of the agent's world, and so is the
     index of a repository there: here it is only read what they are to hold, and the App has their own programs do it. CHOICE, REPLACEABLE: that a person can do this at all."""
-    from harness_agent.runtime.world_exchange import USER
+    from harness_agent.runtime.who import USER
 
     root, changed = root.resolve(), _git_gave(root, "status", "--porcelain", "-z", "-uall").decode("utf-8", "surrogateescape").split("\0")
     codes, paths = set(), [rel]

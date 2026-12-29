@@ -259,9 +259,9 @@ class WorkspaceTests(TerminalCase):
         self.assertEqual(self.told(self.connect), [{"kind": CONNECT, "object": P, "participant": ADA, "component": "terminal"}])
         self.connect(FAR, BOB, system="Linux", shell="/bin/sh", title="100% @ far", instructions="Be brief.")
         self.assertEqual(self.names(T), [P.rpartition("/")[2], F.rpartition("/")[2]])
-        known = {"place": PAPERS, "title": "Papers", "creator": ADA, "time": 100, "state": "connected", "since": 100, "system": "Windows",
+        known = {"place": PAPERS, "title": "Papers", "by": ADA, "time": 100, "state": "connected", "since": 100, "system": "Windows",
                  "shell": "powershell"}
-        far = known | {"place": FAR, "title": "100% @ far", "creator": BOB, "system": "Linux", "shell": "/bin/sh"}
+        far = known | {"place": FAR, "title": "100% @ far", "by": BOB, "system": "Linux", "shell": "/bin/sh"}
         self.assertEqual(self.ask("read")["workspaces"], [{"workspace": P} | known, {"workspace": F} | far])
         self.assertEqual(self.ask("read", P), known | {"commands": [], "before": None})
         self.assertEqual(self.ask("read", F), far | {"instructions": "Be brief.", "instructions_time": 100, "commands": [], "before": None})
@@ -285,7 +285,7 @@ class WorkspaceTests(TerminalCase):
         self.assertEqual(self.told(lambda: self.connect(participant=BOB, title="Mine", instructions="New.")),
                          [{"kind": CONNECT, "object": P, "participant": BOB, "component": "terminal"}])
         again = self.ask("read", P)
-        self.assertEqual([again[name] for name in ("state", "title", "creator", "instructions")], ["connected", "Mine", ADA, "New."])
+        self.assertEqual([again[name] for name in ("state", "title", "by", "instructions")], ["connected", "Mine", ADA, "New."])
         self.assertEqual((self.ask("read", P, number=1)["output"], self.names(T)), ("late", [P.rpartition("/")[2]]))
         self.assertEqual(self.ask("execute", P, command="ls"), 2)
 

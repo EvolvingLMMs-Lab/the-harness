@@ -186,7 +186,7 @@ class SlackTests(Strangers, PlatformCase):
     def made_space(self):
         self.api = SimpleNamespace(call=mock.AsyncMock(side_effect=lambda method, **fields: {"ok": True, "channel": fields.get("channel"), "ts": "900.00"}))
         space = SlackChannel(self.api, "T1", "U1", self.owner, self.folder)
-        space.online = True
+        space.online.is_now(True)
         return space
 
     def stranger(self, text):
@@ -360,7 +360,7 @@ class MatrixTests(Strangers, PlatformCase):
         self.api = SimpleNamespace(base="https://example.org", send=mock.AsyncMock(return_value="$out"))
         space = MatrixChannel(self.api, "@bot:example.org", self.owner, self.folder)
         space.joined.add("!tea:example.org")
-        space.online = True
+        space.online.is_now(True)
         return space
 
     def stranger(self, text):
@@ -413,7 +413,7 @@ class EmailTests(Strangers, PlatformCase):
         name = f"folder:{folder['id']}" if ":" not in folder["id"] else folder["id"]
         self.assertTrue(until(lambda: self.there(self.WHERE) and self.there(name)))
         self.assertEqual(["only for you" in self.there(self.WHERE)[0], "for both" in self.there(name)[0]], [True, True])
-        self.assertEqual(self.own(f"/{name}/1")["sender"], self.own(f"/{self.WHERE}/1")["sender"])  # the same participant in both
+        self.assertEqual(self.own(f"/{name}/1")["by"], self.own(f"/{self.WHERE}/1")["by"])  # the same participant in both
 
         self.assertEqual(self.sends(f"/{self.WHERE}", "send", content={"text": "Thanks"})["state"], "sent")
         letter, = self.smtp.send_message.call_args.args

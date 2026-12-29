@@ -10,7 +10,8 @@ from harness_agent.agent import Reply
 from harness_agent.agent.nodes import WAKE
 from harness_agent.app import exchanged
 from harness_agent.app.consent import ALLOW
-from harness_agent.runtime.life_calendar import CALENDAR, PERSON
+from harness_agent.runtime.life_calendar import CALENDAR
+from harness_agent.runtime.who import PERSON
 from harness_agent.world import Call, Refused
 from harness_agent.world.programs import From, allows
 

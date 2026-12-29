@@ -97,7 +97,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         conversation.send("one")
         self.assertTrue(until(lambda: self.said(following) == [("user", "one")]))
-        then = [{"sender": host_, "content": {"text": text}, "time": 1.0, "state": "received"} for text in ("long ago", "too")]
+        then = [{"by": host_, "content": {"text": text}, "time": 1.0, "state": "received"} for text in ("long ago", "too")]
         self.ada.in_turn(lambda: self.ada.world_chat._keep([{"participant": host_, "messages": then}]))
         self.assertTrue(until(lambda: self.ada.world_chat.last("main") == 3))
         conversation.send("two")

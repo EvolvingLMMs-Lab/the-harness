@@ -272,7 +272,7 @@ class AppTests(AppCase):
             ("/App", "remove", {"connection": f"{S}-2"}),
         ]
         chat = {"in": [{"kind": "chat", "id": "private:ada", "name": "Ada"}], "person": ADA | {"platform": "there"}}
-        one = {"title": "There", "kind": "connection", "body": "b", "publisher": {"platform": "a", "account": "b"},
+        one = {"title": "There", "kind": "connection", "body": "b", "by": {"platform": "a", "account": "b"},
                "installs": {"what": "there", "title": "There", "declared": there, "settings": [], "needs": []}}
         happens = {name: {"component": "there", "participant": None, "object": None} | one for name, one in {
             "offered": {"component": "showcase", "kind": "offered", "content": {"works": [one]}}, "there": {"kind": "state", "content": {"state": "connected", "account": "me"}},

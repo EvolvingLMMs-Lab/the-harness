@@ -81,7 +81,7 @@ class _Messages:
             if (number := number_at(own, place)) == before:
                 return
             path = f"{conversation}/{number}"
-            yield path, "object" in self._content(path)["sender"], self.id(path)
+            yield path, "object" in self._content(path)["by"], self.id(path)
 
     def find(self, id: str) -> str | None:
         """The path of the message with an `id`."""

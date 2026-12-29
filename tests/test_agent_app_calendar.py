@@ -81,7 +81,7 @@ class ComingDueTests(CalendarCase):
         self.begin()
         path = self.create()
         self.assertEqual((path, self.names(CALENDAR)), (f"{CALENDAR}/1", ["1"]))
-        self.assertEqual(self.entry(), {"text": "tea", "time": NINE, "repeat": None, "creator": {"object": "/caller"},
+        self.assertEqual(self.entry(), {"text": "tea", "time": NINE, "repeat": None, "by": {"object": "/caller"},
                                         "created": NINE - 100, "state": "planned", "due": None, "next": NINE})
         self.assertEqual(self.w.earliest_awaited_time(), NINE)
         self.assertEqual(self.clock(NINE - 1), [])
@@ -240,13 +240,13 @@ class ParticipantTests(CalendarCase):
         self.comes(CREATE, {"text": "lunch", "time": day(1), "repeat": "daily"})
         path = f"{CALENDAR}/2"
         self.assertEqual(self.steps(before), [("/App", "receive"), (CALENDAR, "receive"), (CALENDAR, "create"), (path, "plan")])
-        self.assertEqual(self.entry(path), {"participant": ADA, "text": "lunch", "time": day(1), "repeat": "daily", "creator": ADA, "created": NINE - 100,
+        self.assertEqual(self.entry(path), {"participant": ADA, "text": "lunch", "time": day(1), "repeat": "daily", "by": ADA, "created": NINE - 100,
                                             "state": "planned", "due": None, "next": day(1)})
         self.assertEqual(self.w.earliest_awaited_time(), NINE)
         self.comes(CHANGE, {"time": NINE - 10}, path)
-        self.assertEqual((self.clock(NINE - 10), self.entry(path)["creator"]), ([path], ADA))
+        self.assertEqual((self.clock(NINE - 10), self.entry(path)["by"]), ([path], ADA))
         self.comes(CHANGE, {"text": "supper"}, f"{CALENDAR}/1")  # which an object of the world created
-        self.assertEqual((self.entry()["text"], self.entry()["creator"]), ("supper", {"object": "/caller"}))
+        self.assertEqual((self.entry()["text"], self.entry()["by"]), ("supper", {"object": "/caller"}))
         self.comes(REMOVE, None, path)
         self.assertEqual((self.names(CALENDAR), self.w.earliest_awaited_time(), self.sent), (["1"], NINE, []))
 
@@ -257,7 +257,7 @@ class ParticipantTests(CalendarCase):
             before, path = self.last(), f"{CALENDAR}/{len(runs) + 1}"
             self.comes(CREATE, {"text": "tea", "time": NINE}, participant=participant)
             self.comes(CHANGE, {"text": "coffee"}, path, participant)
-            self.assertEqual(self.entry(path)["creator"], participant)
+            self.assertEqual(self.entry(path)["by"], participant)
             told = str([(record.number - before, type(record.cause).__name__, record.path, record.program, record.arguments, record.result,
                          [(change.how, change.path) for change in record.changed]) for record in self.w.executions(before)])
             runs.append(told.replace(participant["account"], "WHO").replace(path, "ENTRY"))
@@ -287,15 +287,15 @@ class ParticipantTests(CalendarCase):
 
     def test_a_creator_cannot_be_forged(self):
         self.begin()
-        for name in ("creator", "participant"):
+        for name in ("by", "participant"):
             with self.subTest(name):
                 still = self.disk()
                 with self.assertRaisesRegex(WorldError, name):
                     self.create(**{name: ADA})
                 self.assertEqual(self.disk(), still)
-        self.refused(exchanged("calendar", CREATE, participant=ADA, content={"text": "tea", "time": NINE, "creator": {"object": "/Agent"}}))
+        self.refused(exchanged("calendar", CREATE, participant=ADA, content={"text": "tea", "time": NINE, "by": {"object": "/Agent"}}))
         self.comes(CREATE, {"text": "tea", "time": NINE, "participant": {"platform": "mail", "account": "bob"}})
-        self.assertEqual(self.entry()["creator"], ADA)
+        self.assertEqual(self.entry()["by"], ADA)
 
     def test_what_the_calendar_does_not_know_is_refused(self):
         self.begin()
@@ -379,7 +379,7 @@ class ReadingTests(CalendarCase):
             self.store.change(at.key, self.w.content(at) | {"last": 5000, "entries": {str(n): [n * 10, None] for n in range(1, 5001)}})
             for n in range(2, 5001):
                 self.store.create(self.w._container_key(at)[1], str(n), calendar._entry(
-                    {"text": str(n), "time": n * 10, "repeat": None, "creator": ADA, "created": 0}, at.id))
+                    {"text": str(n), "time": n * 10, "repeat": None, "by": ADA, "created": 0}, at.id))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every entry")):

@@ -30,7 +30,7 @@ from harness_agent.memory import state
 from harness_agent.memory.state import Identity
 from harness_agent.places import places
 from harness_agent.runtime import world_outside
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world import NoSuchObject
 from test_world_agent_wake import cause_in
 from test_world_objects import a_file
@@ -100,7 +100,7 @@ class ConnectingTests(WorkspaceCase):
         folder = self.folder()
         before = self.names(self.ada)
         row = self.connect(folder)
-        self.assertEqual((row["place"], row["title"], row["state"], row["creator"], row["running"], row["last_command"]),
+        self.assertEqual((row["place"], row["title"], row["state"], row["by"], row["running"], row["last_command"]),
                          ({"folder": str(folder)}, "papers", "connected", on_host(USER), 0, None))
         path = row["workspace"]
         self.assertEqual(self.connect(folder / ".." / "papers"), row)
@@ -488,7 +488,7 @@ class BroughtTests(WorkspaceCase):
             life = self.service.life("cy")
             self.assertTrue(until(lambda: len(life.world_terminal.rows()) >= count and not life.world_terminal._bringing.is_alive(), 60))
             self.settled(life)
-            return life, [(row["title"], row["state"], row["creator"]) for row in life.world_terminal.rows()]
+            return life, [(row["title"], row["state"], row["by"]) for row in life.world_terminal.rows()]
 
         with contextlib.redirect_stdout(io.StringIO()) as said:
             life, found = titles(2)

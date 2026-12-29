@@ -133,7 +133,7 @@ class ReceivingTests(ChatCase):
         self.comes(ADA, "hi")
         self.assertEqual((self.names("/App/chat"), self.names("/App/chat/mail:ada")), (["mail:ada"], ["1"]))
         found = self.content("/App/chat/mail:ada/1")
-        self.assertEqual([found[name] for name in ("content", "sender", "time", "state")], [said("hi"), ADA, 100, "received"])
+        self.assertEqual([found[name] for name in ("content", "by", "time", "state")], [said("hi"), ADA, 100, "received"])
         app, chat, conversation = self.w.executions(before)
         self.assertEqual([(record.path, record.program) for record in (app, chat, conversation)],
                          [("/App", "receive"), ("/App/chat", "receive"), ("/App/chat/mail:ada", "receive")])
@@ -180,9 +180,9 @@ class ReceivingTests(ChatCase):
     def test_what_was_said_in_an_earlier_world(self):
         self.begin()
         self.comes(ADA, "now")
-        kept = [{"sender": ADA, "content": {"text": "then"}, "time": 7, "state": "received",
+        kept = [{"by": ADA, "content": {"text": "then"}, "time": 7, "state": "received",
                  "event": exchange.event_key({"kind": MESSAGE, "participant": ADA, "id": "e1"})},
-                {"sender": {"object": "/caller"}, "content": {"text": "too"}, "time": 8, "state": "not sent", "reason": "offline"}]
+                {"by": {"object": "/caller"}, "content": {"text": "too"}, "time": 8, "state": "not sent", "reason": "offline"}]
         happened = gave(self, "chat", lambda: self.external("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": kept[::-1]}]}))
         self.assertEqual(happened, [{"kind": "kept", "object": "/App/chat"}])
         self.assertEqual((self.texts()[0], self.states(), self.sent), (["then", "too", "now"], ["received", "received", "not sent"], []))
@@ -278,7 +278,7 @@ class SendingTests(ChatCase):
                                      for text, path in zip(("one", "two", "three"), paths)])
         self.assertEqual([states for states, _ in seen], [["sending"] * count for count in (1, 2, 3)])
         self.assertEqual([number - before for _, number in seen], [3, 6, 9])  # each after its own execution, recorded
-        self.assertEqual(self.content(paths[0])["sender"], {"object": "/caller"})
+        self.assertEqual(self.content(paths[0])["by"], {"object": "/caller"})
 
         before = self.last()
         self.external("chat", SENT, object=paths[0])
@@ -327,7 +327,7 @@ class PermissionTests(ChatCase):
         for path, program, given in (
                 ("/App", "receive", {"event": EXTERNAL_EVENT, "value": value}), ("/App", "start", {}), (chat, "receive", value),
                 (conversation, "receive", {"content": {"text": "forged"}}),
-                (conversation, "say", {"content": {"text": "forged"}, "sender": ADA}), (chat, "inside", {"participant": ADA}),
+                (conversation, "say", {"content": {"text": "forged"}, "by": ADA}), (chat, "inside", {"participant": ADA}),
                 (message, "settle", {"state": "sent", "reason": None})):
             still = self.disk()
             with self.subTest(f"{path} {program}"), self.assertRaisesRegex(WorldError, "does not let|only what '/App/chat' contains"):
@@ -442,7 +442,7 @@ class BranchTests(ChatCase):
     def test_messages_that_were_said_before_the_app_had_them(self):
         """Their numbers are higher than those of what was said after them."""
         branch = self.branch(f"{self.MAIN}/2", "a").rpartition("/")[0]
-        messages = [{"sender": ADA, "content": {"text": text}, "time": number, "state": "received"} for number, text in enumerate("xyz", 1)]
+        messages = [{"by": ADA, "content": {"text": text}, "time": number, "state": "received"} for number, text in enumerate("xyz", 1)]
         self.external("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": messages}]})
         self.assertEqual(self.there(branch), (list("xyz12a"), None))
         texts, before = self.there(branch, limit=4)
@@ -471,7 +471,7 @@ class BranchTests(ChatCase):
         with self.assertRaisesRegex(WorldError, "no place here for the files"):  # what a link leads to is sent as it is then, and here there is no store
             self.ask("send", branch, content=[{"type": "resource_link", "uri": f"{self.MAIN}/1", "name": "one"}])
         path = self.ask("send", branch, content="yes")
-        self.assertEqual((path, self.content(path)["sender"]), (f"{branch}/2", {"object": "/caller"}))
+        self.assertEqual((path, self.content(path)["by"]), (f"{branch}/2", {"object": "/caller"}))
         self.assertEqual(self.content(path)["content"]["blocks"][0], {"type": "text", "text": "yes"})
         self.assertEqual([(one["participant"], one["object"]) for one in self.sent], [(ADA, path)])
         self.assertEqual(self.say(ADA, "there"), f"{self.MAIN}/7")  # who is told no conversation sends in that one
@@ -528,7 +528,7 @@ class AboutTests(ChatCase):
 
     def test_messages_of_an_earlier_world(self):
         self.begin()
-        messages = [{"sender": ADA, "content": {"text": str(about), "about": about}, "time": 1, "state": "received"} for about in (ABOUT, "/gone")]
+        messages = [{"by": ADA, "content": {"text": str(about), "about": about}, "time": 1, "state": "received"} for about in (ABOUT, "/gone")]
         self.external("chat", KEPT, content={"conversations": [{"participant": ADA, "messages": messages}]})
         self.assertEqual(self.links(), {"1": {"about": self.w.resolve(ABOUT)}, "2": {}})
         self.assertEqual(self.content("/App/chat/mail:ada/2/about")["link"], "/gone")
@@ -554,7 +554,7 @@ class ReadingTests(ChatCase):
         self.assertEqual(self.texts(limit=2, since=4, before=6), (["e"], None))
         self.assertEqual(self.texts(limit=3, since=4), (list("efg"), None))
         message = self.ask("read", participant=ADA, limit=1)["messages"][0]
-        self.assertEqual(message, {"number": 7, "sender": ADA, "content": said("g"), "time": 7, "state": "received"})
+        self.assertEqual(message, {"number": 7, "by": ADA, "content": said("g"), "time": 7, "state": "received"})
         self.assertEqual(self.ask("read", "/App/chat/mail:ada", limit=1)["messages"], [message])
         for wrong in ({"limit": 0}, {"limit": 101}, {"limit": True}, {"since": "4"}, {"before": 1.5}, {"after": 3}):
             with self.subTest(wrong), self.assertRaises(WorldError):
@@ -569,7 +569,7 @@ class ReadingTests(ChatCase):
             self.store.change(conversation.key, self.w.content(conversation) | {"messages": 5000})
             for number in range(2, 5001):
                 self.store.create(conversation.key, str(number), _message(
-                    inside, {"sender": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, []))
+                    inside, {"by": ADA, "content": said(str(number)), "time": 100 + number, "state": "received"}, []))
         read, content, before = [], self.store.content, self.last()
         with mock.patch.object(self.store, "content", lambda key: read.append(key) or content(key)), \
                 mock.patch.object(self.store, "components", side_effect=AssertionError("read every message")):

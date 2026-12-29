@@ -68,6 +68,11 @@ def put(identity, row) -> None:
     store(identity, [row if one["id"] == row["id"] else one for one in rows] + ([] if any(one["id"] == row["id"] for one in rows) else [row]))
 
 
+def found(identity, place):
+    """What is known of a place, or None."""
+    return next((row for row in load(identity) if row["id"] == place), None)
+
+
 def remove(identity, place) -> None:
     store(identity, [row for row in load(identity) if row["id"] != place])
 

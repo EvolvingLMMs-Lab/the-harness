@@ -16,11 +16,10 @@ from test_life_world import until
 import harness_documents
 from harness_agent import host
 from harness_agent.world import blocks
-from harness_agent.agent import Reply
-from harness_agent.app.attachments import IN_BLOCKS
+from harness_agent.agent import Reply, initial
 from harness_agent.places.chats import Chats
 from harness_agent.runtime import contents
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 from harness_agent.world.backends import READ_AS_TEXT
 from harness_documents import Extracted
 from said import words
@@ -148,7 +147,8 @@ class EarlierTests(ContentCase):
                 for name, _ in list(world.components(obj)):
                     world._remove(world.resolve(f"{path}/{name}"))
                 world._change(obj, own | {"content": {"text": words(own["content"]), "media": [{"kind": "image", "mime": "image/gif"}]}})
-        (life.world_folder / contents.BROUGHT).unlink()
+            agent = world.resolve("/Agent")
+            world._change(agent, world.content(agent) | {initial.BROUGHT: initial.VERSION - 1})
 
     def test_two_thousand_attachments_of_earlier_messages(self):
         life, store, count = self.ada, Chats(self.ada.identity), 500
@@ -158,24 +158,22 @@ class EarlierTests(ContentCase):
         for row in rows:
             (folder / row["file"]).write_bytes(GIF)
         (folder / "index.json").write_text(json.dumps(rows), encoding="utf-8")
-        said = [{"sender": on_host(USER), "content": {"text": str(number)}, "time": number + 1, "state": "received"} for number in range(count)]
+        said = [{"by": on_host(USER), "content": {"text": str(number)}, "time": number + 1, "state": "received"} for number in range(count)]
         life.world_chat._keep([{"participant": on_host(USER), "messages": said}])
         self.settled(life)
         named = [{name: row[name] for name in ("id", "name", "type", "size")} for row in rows]
         messages = [(str(number), named[number * 4:number * 4 + 4]) for number in range(count)]
         self.as_earlier(life, messages)
-        self.assertEqual(self.ask("chat", limit=1)["records"][0]["files"], messages[-1][1])  # a frontend draws them meanwhile
+        last = life._last_execution()
         self.service.close_life("ada")
-        asked = []
         started = time.monotonic()
         life = self.ada = self.service.life("ada")
-        self.assertTrue(until(lambda: life.world is not None and (life.world_folder / contents.BROUGHT).is_file(), 120))
+        self.assertTrue(until(lambda: life.world is not None and not life._world_stopped, 120))
         took = time.monotonic() - started
         self.settled(life)
-        events = [one for one in self.records(life, program="receive") if one.path == "/App" and one.arguments["value"]["kind"] == IN_BLOCKS]
-        asked = life.given_ask.asked
-        print(f"\n{count} messages with 2000 attachments: {len(events)} events, {took:.1f} s until the world went on, {len(asked)} wakes")
-        self.assertLessEqual(len(asked), len(events))
+        print(f"\n{count} messages with 2000 attachments: {took:.1f} s until the world went on")
+        done = [(one.path, one.program) for one in self.records(life, after=last)]  # what the tasks do after each version is no signal, so the model is not woken
+        self.assertEqual((done, life.given_ask.asked), ([("/App/tasks", "renewed")], []))
         page = self.ask("chat", all=1)["records"]
         self.assertEqual([(one["text"], one["files"]) for one in page], messages)
         links = [link["uri"] for number in range(1, count + 1) for link in blocks.links_in(self.content(life, f"{WITH}/{number}")["content"])]
@@ -183,11 +181,6 @@ class EarlierTests(ContentCase):
         for link in links[::97]:
             self.assertEqual(self.holds(life, link), GIF)
         self.assertTrue(all(self.content(life, link)["file"] for link in links))
-        self.service.close_life("ada")
-        before = len(events)
-        life = self.ada = self.service.life("ada")
-        self.settled(life)
-        self.assertEqual(len([one for one in self.records(life, program="receive") if one.path == "/App" and one.arguments["value"]["kind"] == IN_BLOCKS]), before)
 
     def test_the_picture_of_an_earlier_post(self):
         body = {"_write": True, "op": "publish", "text": "look", "media": [{"kind": "image", "uri": "data:image/gif;base64," + base64.b64encode(GIF).decode()}]}

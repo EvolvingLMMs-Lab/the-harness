@@ -3,6 +3,7 @@ to one component, a component that is only registered, and the storage behind th
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import sqlite3
@@ -20,6 +21,8 @@ for _sub in ("src", "packages/agent", "tests"):
 
 from harness_agent.app import (AGENT, AGENT_STORAGE, ANYONE, APP, COMPONENTS, NOBODY, SENT, STORAGE, Component, InitialAgent, ObjectStore,
                                create_initial_objects, exchanged, having, native, natives, only, participant_name)
+from harness_agent.app import component
+from harness_agent.app.component import last_of, limit_in, only_these, text_in, whole_number
 from harness_agent.app.participants import ONLY
 from harness_agent.app.tasks import TASKS
 from harness_agent.memory.state import Identity
@@ -212,6 +215,51 @@ def agent_start(me, arguments):
 
 def agent_take(me, arguments):
     me.change(me.content() | {"seen": me.content()["seen"] + [arguments["value"]]})
+
+
+class ComponentHelpersTests(unittest.TestCase):
+    """What the components have in common is there once (harness_agent.app.component)."""
+
+    def test_the_last_of_what_an_object_holds(self):
+        things = [(str(number), {"time": number}) for number in range(5, 0, -1)]
+        asked = []
+
+        def given():
+            for one in things:
+                asked.append(one[0])
+                yield one
+
+        times = lambda found: ([one["time"] for one in found[0]], found[1])
+        self.assertEqual((times(last_of(given(), 2)), asked), (([4, 5], "4"), ["5", "4", "3"]))  # no more is read than is needed
+        self.assertEqual(times(last_of(things[2:], 3)), ([1, 2, 3], None))
+        self.assertEqual(times(last_of(things, 5, since=3)), ([4, 5], None))
+        self.assertEqual(times(last_of(things, 1, since=3)), ([5], "5"))
+        self.assertEqual(last_of([], 5), ([], None))
+        with self.assertRaisesRegex(ValueError, "since is a time"):
+            last_of(things, 5, since="yesterday")
+
+    def test_what_the_arguments_hold(self):
+        only_these({"a": 1}, "a", "b")
+        self.assertEqual((text_in({"a": " x"}, "a"), text_in({"a": ""}, "a", empty=True)), (" x", ""))
+        self.assertEqual((whole_number({}, "n", 3), whole_number({"n": 4}, "n"), limit_in({}, 5, 9)), (3, 4, 5))
+        for refused, why in ((lambda: only_these({"a": 1, "c": 2}, "a", "b"), "what can be given is a, b, not c"), (lambda: only_these([], "a"), "named fields"),
+                             (lambda: text_in({"a": " "}, "a"), "not empty"), (lambda: text_in({}, "a"), "is text"), (lambda: whole_number({"n": True}, "n"), "is a number"),
+                             (lambda: limit_in({"limit": 10}, 5, 9), "from 1 to 9"), (lambda: limit_in({"limit": 0}, 5, 9), "from 1 to 9")):
+            with self.assertRaisesRegex(ValueError, why):
+                refused()
+
+    def test_no_component_has_one_of_its_own(self):
+        app = Path(component.__file__).parent
+        functions = {file.relative_to(app).as_posix(): [node for node in ast.parse(file.read_text(encoding="utf-8")).body if isinstance(node, ast.FunctionDef)]
+                     for file in app.rglob("*.py")}
+        shared = {one.name for one in functions.pop("component.py")}
+        self.assertGreaterEqual(shared, {"last_of", "asked", "contained", "component_name", "only_these", "text_in", "whole_number", "limit_in"})
+        for file, found in functions.items():
+            self.assertFalse({one.name.lstrip("_") for one in found} & shared, file)
+            for one in found:  # who pages or takes a caller for a participant does it by these
+                text = ast.unparse(one)
+                self.assertNotIn("since is a time", text, f"{file}: {one.name}")
+                self.assertFalse("me.caller()" in text and ".pop('participant')" in text, f"{file}: {one.name}")
 
 
 class AgentTests(AppCase):

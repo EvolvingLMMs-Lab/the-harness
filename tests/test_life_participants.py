@@ -25,9 +25,9 @@ from harness_agent.memory.state import Identity
 from harness_agent.places import commons
 from harness_agent.places.commons import CommonsAccessError
 from harness_agent.runtime import life_feeds
-from harness_agent.runtime.life_calendar import AGENT_ITSELF
+from harness_agent.runtime.who import AGENT_ITSELF
 from harness_agent.runtime.life_tasks import TASKS
-from harness_agent.runtime.world_exchange import USER
+from harness_agent.runtime.who import USER
 
 ME = {"object": "/Agent"}
 
@@ -78,7 +78,7 @@ class TaskTests(BoardCase):
             self.quiet()
             found = [(one.path.replace(path, "MADE"), one.program, [(change.how, change.path.replace(path, "MADE")) for change in one.changed])
                      for one in not_by_the_agent(self.records(self.ada, after=last)) if one.path.startswith("/App")]
-            return found, self.content(self.ada, path)["creator"]
+            return found, self.content(self.ada, path)["by"]
 
         by_bo, creator = executed(lambda: self.create(self.bo, text="draw a cat", board=on_host("ada")))
         self.assertEqual(creator, on_host("bo"))
@@ -100,10 +100,10 @@ class TaskTests(BoardCase):
         self.assertEqual((self.content(self.ada, there)["assigned_to"], self.names(self.ada, there)), (ME, ["target"]))
         told = self.is_now(self.bo, mine, "open")
         self.assertEqual(self.of_text(self.bo, "draw a cat"), [mine])  # and it is no other one
-        self.assertEqual({name: told[name] for name in ("creator", "assigned_to", "target")}, {"creator": ME, "assigned_to": on_host("ada"), "target": None})
+        self.assertEqual({name: told[name] for name in ("by", "assigned_to", "target")}, {"by": ME, "assigned_to": on_host("ada"), "target": None})
         self.assertEqual({name: told["board"][name] for name in ("participant", "task", "target")}, {"participant": on_host("ada"), "task": there, "target": "/App/chat"})
         self.assertEqual(self.names(self.bo, mine), [])  # a path of that world is no link here
-        self.assertIn({"task": mine, "text": "draw a cat", "creator": ME, "state": "open", "board": on_host("ada")}, self.call(self.bo, TASKS, "read")["tasks"])
+        self.assertIn({"task": mine, "text": "draw a cat", "by": ME, "state": "open", "board": on_host("ada")}, self.call(self.bo, TASKS, "read")["tasks"])
 
     def test_what_the_board_refuses_was_not_done(self):
         for given, reason in (({"board": on_host("nobody")}, "'nobody'"), ({"board": on_host(USER)}, "'@user'"), ({"board": {"platform": "mail", "account": "eve"}}, "'mail'"),
@@ -122,16 +122,16 @@ class TaskTests(BoardCase):
                 text = f"a pen {number}"
                 create(text)
                 there, here = self.arrives(self.ada, text), self.arrives(self.bo, text)
-                creator = self.content(self.ada, there)["creator"]
-                self.assertEqual(self.content(self.bo, here)["creator"], on_host("ada") if number == 0 else on_host(USER))
+                creator = self.content(self.ada, there)["by"]
+                self.assertEqual(self.content(self.bo, here)["by"], on_host("ada") if number == 0 else on_host(USER))
                 self.assertEqual(self.call(self.bo, TASKS, "claim", task=here), here)
                 claimed = self.is_now(self.bo, here, "claimed")
                 self.assertEqual((claimed["claim"]["participant"], self.content(self.ada, there)["claim"]["participant"]), (ME, on_host("bo")))
 
                 delivery = self.create(self.bo, delivers=here, text=f"done {number}")
                 acceptance = self.arrives(self.ada, f"done {number}")
-                self.assertEqual({name: self.content(self.ada, acceptance)[name] for name in ("creator", "assigned_to", "delivers")},
-                                 {"creator": on_host("bo"), "assigned_to": creator, "delivers": there})
+                self.assertEqual({name: self.content(self.ada, acceptance)[name] for name in ("by", "assigned_to", "delivers")},
+                                 {"by": on_host("bo"), "assigned_to": creator, "delivers": there})
                 self.assertTrue(until(lambda: (self.read(self.bo, here)["delivery"] or {}).get("task") == delivery))
                 if number == 0:
                     self.call(self.ada, TASKS, "claim", task=acceptance)
@@ -150,8 +150,8 @@ class TaskTests(BoardCase):
         self.is_now(self.bo, mine, "claimed")
         self.create(self.ada, delivers=there, text="done")
         acceptance = self.arrives(self.bo, "done")
-        self.assertEqual({name: self.content(self.bo, acceptance)[name] for name in ("creator", "assigned_to", "delivers")},
-                         {"creator": on_host("ada"), "assigned_to": ME, "delivers": mine})
+        self.assertEqual({name: self.content(self.bo, acceptance)[name] for name in ("by", "assigned_to", "delivers")},
+                         {"by": on_host("ada"), "assigned_to": ME, "delivers": mine})
         self.create(self.bo, text="no ink", target=acceptance, assigned_to=on_host("ada"))
         answer = self.arrives(self.ada, "no ink")
         self.assertEqual((self.content(self.ada, there)["delivery"]["returned"], self.content(self.ada, answer)["assigned_to"]), (answer, ME))
