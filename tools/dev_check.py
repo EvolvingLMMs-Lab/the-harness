@@ -102,6 +102,7 @@ AGENT_CONTRACT_TESTS: tuple[str, ...] = (
     "test_ghost_commands",
     "test_life_agent",
     "test_life_pages",
+    "test_life_rewrite",
     "test_life_chat",
     "test_life_steps",
     "test_life_world",

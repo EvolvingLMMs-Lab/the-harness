@@ -21,18 +21,18 @@ from harness_agent.agent import accessories, adjacent, behavior_tree, blackboard
 from harness_agent.agent.callers import only_in
 from harness_agent.agent.context import CONTEXTS, EXECUTED, OWN_TOOLS, QUEUED, TICKS
 from harness_agent.agent.nodes import CONCLUDE, DETERMINE, IN_ORDER, MEASURE, SPLIT, TICK, TRIGGER, WAKE
+from harness_agent.agent.permission import PERMIT, permitting
 from harness_agent.agent.tick import GOING_ON, RUNNING, Waited, Written, awaited, begins, in_progress, signals_asked_for, written_tree
 from harness_agent.app.component import NOBODY, InitialAgent, having, mine, native, only, takes
 from harness_agent.app.installing import APP
 from harness_agent.app.participants import participant_of
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Event, WorldObject
-from harness_agent.world.backends import ANY, held_by
+from harness_agent.world.backends import held_by
 from harness_agent.world.events import waiting_for
 from harness_agent.world.programs import shortened, sizes_for_bytes
 
 START = "start"
 CREATE = "create"
-PERMIT = "permit"
 # What whoever has a world begin gives the Agent, until `start` has made objects of them fields of the content: a
 # text that a node of its own writes to the context of each wake, what the Agent had recorded before it had this memory, `[{"text", "time"}, ...]`,
 # and what it wears, `[{"name", "content"}, ...]`.
@@ -42,7 +42,7 @@ ACCESSORIES = "accessories"
 # In the content of the Agent: the version of what this package creates in a world, the App and the Agent with all that they contain. With each change of that this is one more, and `upgrade` says
 # how what there was becomes what is created now.
 BROUGHT = "brought"
-VERSION = 12
+VERSION = 13
 
 # CHOICE, REPLACEABLE: seconds from one clock event the Agent waits for to the next. One in which nothing is to be done takes some milliseconds and writes nothing.
 CLOCK_INTERVAL = 1.0
@@ -246,41 +246,10 @@ def _wake(me: Any, arguments: dict[str, Any]) -> None:
 
 
 def _at_first(program: str, app: str) -> dict[str, bool]:
-    """Who may call a program of the Agent besides itself until the Agent says otherwise (`_permit`).
+    """Who may call a program of the Agent besides itself until the Agent says otherwise (`permission`).
 
     CHOICE, REPLACEABLE: that of all others only the App may call those for what it wears, so that a participant can put something on it."""
     return only(app) if program in accessories.PROGRAMS else NOBODY
-
-
-@takes(optional={
-    "permissions": '`{name of a program of yours: {path of an object, or "*" for all others: true or false}}`: whether that object may call it',
-    "participants": f'`{{{" or ".join(map(repr, accessories.PROGRAMS))}: {{"platform:account" of a participant, or "*" for all others: true or false}}}}`: whether an object that may call it may do so for '
-                    "that participant. One of whom nothing is said is let"})
-def _permit(me: Any, arguments: dict[str, Any]) -> None:
-    """Say who else may call your programs. All that you do not name stays as it is. You yourself may always call them, and nobody else may call this one.
-
-    CHOICE, REPLACEABLE: its name, and that an object is named by its path."""
-    if not arguments or (unknown := set(arguments) - set(_permit.parameters)):
-        raise ValueError(f"what is said is {' or '.join(_permit.parameters)}" + (f", not {', '.join(sorted(unknown))}" if arguments else ""))
-    own = me.content()
-    permissions, participants = own["permissions"], own.get(accessories.PARTICIPANTS, {})
-    for program, who in _said(arguments, "permissions", set(own["programs"]) - {PERMIT}).items():
-        found = {ANY: ANY} | {path: me.id(at) for path in who if path != ANY and (at := me.given_path(path)) not in (None, "/")}
-        if wrong := next((path for path in who if found.get(path) in (None, me.id())), None):
-            raise ValueError(f"there is no other object {wrong!r}")
-        permissions = permissions | {program: permissions[program] | {found[path]: may for path, may in who.items()}}
-    for program, who in _said(arguments, "participants", set(accessories.PROGRAMS)).items():
-        participants = participants | {program: participants.get(program, {}) | who}
-    me.change(own | {"permissions": permissions} | ({accessories.PARTICIPANTS: participants} if participants else {}))
-
-
-def _said(arguments: dict[str, Any], name: str, programs: set[str]) -> dict[str, dict[str, bool]]:
-    said = arguments.get(name, {})
-    if not isinstance(said, dict) or not all(isinstance(who, dict) and all(type(may) is bool for may in who.values()) for who in said.values()):
-        raise ValueError(f"`{name}` are given as `{{program: {{who: true or false}}}}`")
-    if wrong := sorted(set(said) - programs):
-        raise ValueError(f"that is not to be said of {', '.join(map(repr, wrong))}")
-    return said
 
 
 @takes({"name": "of the object, which is at the top level then"},
@@ -317,7 +286,7 @@ def _move(me: Any, arguments: dict[str, Any]) -> str:
 
 
 _PROGRAMS = {START: _start, TICK: _tick, MEASURE: _measure, TRIGGER: _trigger, WAKE: _wake, CONCLUDE: _conclude, DETERMINE: _determine, SPLIT: _split,
-             CREATE: _create, IN_ORDER: _call_in_order, "move": _move, "adjacent_objects": adjacent.adjacent_objects, PERMIT: _permit} | accessories.FUNCTIONS | context.PROGRAMS
+             CREATE: _create, IN_ORDER: _call_in_order, "move": _move, "adjacent_objects": adjacent.adjacent_objects, PERMIT: permitting(accessories.PROGRAMS)} | accessories.FUNCTIONS | context.PROGRAMS
 
 
 def content(app: str) -> dict[str, Any]:

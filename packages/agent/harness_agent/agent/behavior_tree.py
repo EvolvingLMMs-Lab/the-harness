@@ -6,10 +6,12 @@ Then the behavior tree itself is the root, a Parallel of this node and the Selec
 the behavior tree itself. So the Selector that a tree begins with has the same path in every world, also in one that began before there was this node, and its nodes stay the
 same objects, which the records name.
 
-The tree has programs to `add`, `change` and `remove` a node, for the model and for the actions of nodes, and one to `read` the nodes. By `permit` the Agent lets
-another object call the first three. Whoever calls them, the tree is rewritten: all of a node can change, the number of a threshold too, in one call that takes effect as a whole or not at
-all. Any node can be changed or removed. What has to be so is only how the tree is then (`_rewritten`): there is a node that handles what no other does, whatever comes, and no Selector,
-Sequence or Parallel is without nodes. The tree changes its nodes by programs that they have for that (`insert`, `change`, `remove`), and nobody else can call these.
+The tree has programs to `add`, `change` and `remove` a node, for the model, for the actions of nodes and for every other object, and one to `read` the nodes. A participant has it rewritten
+by an external event for the App, `BEHAVIOR_TREE` (`harness_agent.app.installing`), which calls one of the three and says for whom. Which objects may call them, and for which participants,
+is for the Agent to say by `permit` (`permission`); at first all may, as whatever is created can be called by all if nothing else is said of it. Whoever calls them, the tree is rewritten:
+all of a node can change, the number of a threshold too, in one call that takes effect as a whole or not at all. Any node can be changed or removed. What has to be so is only how the tree is
+then (`_rewritten`): there is a node that handles what no other does, whatever comes, and no Selector, Sequence or Parallel is without nodes. The tree changes its nodes by programs that they
+have for that (`insert`, `change`, `remove`), and nobody else can call these.
 CHOICE, REPLACEABLE: a node that comes to be in another Selector, Sequence or Parallel is a new one, with the condition, the thresholds and the action that it had; one that only gets
 another place among the same, or becomes what contains it as it was, stays the same.
 
@@ -25,9 +27,10 @@ from itertools import count
 from typing import Any
 
 from harness_agent.agent import nodes, situation, thresholds
-from harness_agent.agent.callers import only_in
+from harness_agent.agent.callers import agent_of, only_in
+from harness_agent.agent.permission import PERMIT, for_whom, permitting
 from harness_agent.agent.tick import Node, Tree, reaches
-from harness_agent.app.component import NOBODY, having, mine, native, only, takes
+from harness_agent.app.component import ANYONE, having, mine, native, only, takes
 from harness_agent.world import signals
 
 NAME = "behavior_tree"
@@ -54,7 +57,8 @@ _NODE = {
 
 def content(agent: str) -> dict[str, Any]:
     """The content of the tree, from the id of the Agent."""
-    return having(**{name: (native(f"Agent.behavior_tree.{name}"), only(agent)) for name in (*BY_PERMISSION, "read", "permit", "grow", "plant")})
+    who = dict.fromkeys(BY_PERMISSION, ANYONE | {agent: True}) | dict.fromkeys(("read", PERMIT, "grow", "plant"), only(agent))
+    return having(**{name: (native(f"Agent.behavior_tree.{name}"), may) for name, may in who.items()})
 
 
 def initial(drawn: Callable[[str], float]) -> dict[str, Any]:
@@ -117,6 +121,7 @@ def _plant(me: Any, arguments: dict[str, Any]) -> None:
 GROWS = "At the end of a wake a node grows for what caused it, unless a node handles that then; so if the one that does is removed in the wake, there is another at its end"
 
 
+@for_whom("add")
 @takes({"kind": '"leaf", "Selector", "Sequence" or "Parallel"'}, _NODE)
 def _add(me: Any, arguments: dict[str, Any]) -> str:
     """Add a node, with those it contains. Gives its path."""
@@ -141,6 +146,7 @@ def _add(me: Any, arguments: dict[str, Any]) -> str:
     return path
 
 
+@for_whom("change")
 @takes({"node": f"the path of the node to change; what is not given of it stays as it is. {GROWS}"},
        {name: _NODE[name] for name in ("condition", "action", "succeeds")} | {
            "kind": '"leaf", "Selector", "Sequence" or "Parallel"; a leaf becomes one of the others if this and `children` are given, and stays the same node',
@@ -166,6 +172,7 @@ def _change(me: Any, arguments: dict[str, Any]) -> list[str]:
     return created
 
 
+@for_whom("remove")
 @takes({"node": f"the path of the node to remove, with all it contains. {GROWS}"})
 def _remove(me: Any, arguments: dict[str, Any]) -> None:
     """Remove a node. Its records stay."""
@@ -177,21 +184,6 @@ def _remove(me: Any, arguments: dict[str, Any]) -> None:
         raise ValueError(NO_REST)
     _remove_in(me, *_apart(path))
     _rewritten(me, before, time)
-
-
-@takes({"object": "the path of the object", "allowed": "true or false"}, {"programs": f"a list of some of {', '.join(BY_PERMISSION)}; all of them if not given"})
-def _permit(me: Any, arguments: dict[str, Any]) -> None:
-    """Let another object rewrite this tree, or no longer.
-
-    CHOICE, REPLACEABLE: at first only the Agent may, and it can permit any other."""
-    programs, path = arguments.get("programs", list(BY_PERMISSION)), me.given_path(arguments["object"])
-    id = None if path is None else me.id(path)
-    if not isinstance(programs, list) or not set(programs) <= set(BY_PERMISSION):
-        raise ValueError(f"what is permitted here is {', '.join(BY_PERMISSION)}")
-    if id is None or type(arguments["allowed"]) is not bool:
-        raise ValueError(f"there is no object {arguments['object']!r}" if id is None else "`allowed` is true or false")
-    own = me.content()
-    me.change(own | {"permissions": own["permissions"] | {name: NOBODY | own["permissions"][name] | {id: arguments["allowed"]} for name in programs}})
 
 
 NO_SUCH_NODE = "the behavior tree contains no such node"
@@ -431,11 +423,6 @@ def _read_node(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     return nodes.fields(own | {"condition": nodes.up_to(own, arguments.get("time", me.time()))})
 
 
-def _agent(me: Any) -> str:
-    """The id of the Agent that contains this node. It is an object of the top level."""
-    return me.id("/" + me.path().split("/")[1])
-
-
 def _change_thresholds(me: Any, change: Callable[[int, dict[str, Any]], Any]) -> list[dict[str, Any]]:
     """Have each threshold of this node be what `change` gives for the place of its judgment and the judgment, after they are computed up to now. Reading, computing and
     writing are one step. Gives the condition as it was."""
@@ -449,14 +436,14 @@ def _change_thresholds(me: Any, change: Callable[[int, dict[str, Any]], Any]) ->
 def _trigger(me: Any, _arguments: dict[str, Any]) -> list[dict[str, Any]]:
     """This node is triggered. Gives its condition as it was then. By the argument, the path of the `record`, the records of this node are
     found (`memory`)."""
-    only_in(me, _agent(me), nodes.TRIGGER)
+    only_in(me, agent_of(me), nodes.TRIGGER)
     return _change_thresholds(me, lambda _place, judgment: thresholds.triggered(judgment["threshold"], *nodes.kind_of(judgment)))
 
 
 def _settle(me: Any, arguments: dict[str, Any]) -> None:
     """A wake that this node began has ended, and the model was `due` to be woken or was not. `condition` is that of this node when it was triggered. If it was
     determined anew or rewritten since, what a judgment was then is known only if the one at its place judges the same."""
-    only_in(me, _agent(me), nodes.CONCLUDE)
+    only_in(me, agent_of(me), nodes.CONCLUDE)
     then, last = arguments["condition"], me.content().get(nodes.HANDLES_REST, False)
 
     def changed(place: int, judgment: dict[str, Any]) -> Any:
@@ -468,14 +455,14 @@ def _settle(me: Any, arguments: dict[str, Any]) -> None:
 
 def _determine(me: Any, arguments: dict[str, Any]) -> None:
     """The `condition` of this node is determined anew, as it no longer held for what is recorded, or for the situation of a wake that ends."""
-    only_in(me, _agent(me), nodes.DETERMINE, nodes.CONCLUDE)
+    only_in(me, agent_of(me), nodes.DETERMINE, nodes.CONCLUDE)
     own = me.content()
     me.change(own | {"condition": arguments["condition"], "computed_until": max(me.time(), own["computed_until"])})
 
 
 def _split(me: Any, _arguments: dict[str, Any]) -> None:
     """This node becomes a Selector in its place and with its path. It is without nodes until the parts that it is split into are added (`grow`)."""
-    only_in(me, _agent(me), nodes.SPLIT)
+    only_in(me, agent_of(me), nodes.SPLIT)
     own = {name: value for name, value in me.content().items() if name not in ("action", nodes.SUCCEEDS)}
     me.change(own | {"kind": nodes.SELECTOR, "condition": [], "children": [], "computed_until": max(me.time(), own["computed_until"])})
 
@@ -484,7 +471,7 @@ NATIVES = {
     "Agent.behavior_tree.add": _add,
     "Agent.behavior_tree.change": _change,
     "Agent.behavior_tree.remove": _remove,
-    "Agent.behavior_tree.permit": _permit,
+    "Agent.behavior_tree.permit": permitting(BY_PERMISSION, BY_PERMISSION),
     "Agent.behavior_tree.read": _read,
     "Agent.behavior_tree.grow": _grow,
     "Agent.behavior_tree.plant": _plant,
