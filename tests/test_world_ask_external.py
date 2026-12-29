@@ -336,7 +336,7 @@ class ExternalCase(WakeCase):
     def assertNothingLeft(self):
         """No session, no process, and nothing in the world that waits."""
         self.assertEqual((self.model._shared.running, self.contexts(), self.w.unfinished()), ([], {}, []))
-        self.assertEqual({name: self.content("/Agent")[name] for name in ("answered", "queued", "own_tools")}, {"answered": [], "queued": [], "own_tools": {}})
+        self.assertEqual({name: self.content("/Agent")[name] for name in ("executed", "queued", "own_tools")}, {"executed": [], "queued": [], "own_tools": {}})
         self.assertEqual((self.at_once._going, len(self.at_once._ahead)), (0, 0))
         for row in (*self.came("start"), *({"pid": one["child"]} for one in self.came("spawned"))):
             self.assertFalse(alive(row["pid"]))

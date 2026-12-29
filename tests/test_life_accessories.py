@@ -13,7 +13,7 @@ import zlib
 from contextlib import redirect_stdout
 
 import test_life_agent  # noqa: F401  (the paths of the packages)
-from earlier_agent import before_consent, only_accessories
+from earlier_worlds import FIRST, WITH_ACCESSORIES, lay
 from harness.sdk import Problem
 from harness_agent.agent import accessories, initial
 from harness_agent.app import exchanged
@@ -430,15 +430,8 @@ class PersonTests(AccessoryCase):
 class EarlierTests(AccessoryCase):
     """A world that began before there were objects for what the Agent wears."""
 
-    def earlier(self, id, before=lambda identity: None, **given):
-        with before_consent():
-            identity = state.create(id, **given)
-            before(identity)
-            life = self.service.life(id)
-            self.settled(life)
-            self.assertEqual(self.names(life, "/Agent"), MADE_OF)
-            self.service.close_life(id)
-        return identity
+    def earlier(self, id, **given):
+        lay(state.create(id, **given), FIRST)
 
     def test_it_gets_them_once(self):
         self.earlier("cy", avatar_bytes=picture(["sun", "hat"], {"sunCore": "#123456"}))
@@ -480,15 +473,9 @@ class EarlierTests(AccessoryCase):
     def test_one_that_had_objects_for_its_accessories_gets_its_look_once(self):
         for id, given, expected in (("cy", {"avatar_bytes": picture(["round", "beret"], wear="robe")}, {"hair": "bob", "clothes": "robe"}), ("dee", {}, None), ("eve", {"avatar_bytes": PLAIN}, None)):
             with self.subTest(id):
-                with only_accessories():
-                    life = self.new(id, **given)
-                    had = [name for name in self.names(life, "/Agent") if name not in MADE_OF]
-                    self.assertFalse(set(LOOK) & set(had))
-                    if had:
-                        self.call(life, "/Agent", "take_off", name=had[0])  # it did not like that one
-                    self.assertNotIn("permit", self.content(life, "/Agent")["programs"])
-                    self.service.close_life(id)
-                kept = had[1:] if had else []
+                identity, kept = state.create(id, **given), ["hat"]
+                lay(identity, WITH_ACCESSORIES)
+                state.save(identity.directory / state.ACCESSORIES, [{"name": "hat", "title": "Hat", "decor": "hat"}])  # what the frontends of that version were told
                 before = {one["name"]: one for one in self.shown(id)}  # before its world is opened the picture is as it was, and not without a look
                 self.assertLessEqual(set(LOOK), set(before))
                 life = self.service.life(id)

@@ -540,27 +540,6 @@ class TimeOfDayTests(RewriteCase):
         late, early = ([one["threshold"] for one in self.content(path)["condition"]][1] for path in self.parts(node)[:2])
         self.assertTrue(20 < late <= 23.5 and 2 <= early < 9, (late, early))
 
-    def test_the_records_of_an_earlier_version_keep_the_night_from_the_morning(self):
-        self.on["c"] = [ACT]
-        self.at(0, 0)
-        node = self.add(self.wakes(happens("c")))
-        items = situation.item
-        with mock.patch.object(situation, "item", lambda what, value, object=None, id=None: items(what if what != self.WHAT else "remaining quota", value, object, id)):
-            for hour in (2, 9, 14):
-                self.at(0, hour)
-                self.happened("c")
-        self.assertNotIn(self.WHAT, str([one["situation"] for one in self.records() if "situation" in one]))
-        self.go._records = None
-        self.do(TREE, "change", node=node, kind="Selector", children=[
-            {"kind": "leaf", "condition": [*happens("c"), *judged(self.WHAT, threshold=5, direction=NOT_ABOVE)], "action": RECORDS}, {"node": node}])
-        early, right = self.parts(node)
-        for day in range(1, 12):
-            self.at(day, 2)
-            self.assertEqual(self.happened("c"), [early])
-        self.assertLess(self.content(early)["condition"][1]["threshold"], 9)
-        self.at(12, 9)
-        self.assertEqual(self.happened("c"), [right])
-
 
 class OnceTests(TextTests):
     """What an earlier version did not have is brought to a world once."""

@@ -7,7 +7,7 @@ from harness_agent.world.backends import (Backend, Failed, NoSuchObject, NoSuchP
                                           WorldError, WorldStore)
 from harness_agent.world.events import CLOCK_EVENT, EVENTS, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup
 from harness_agent.world.model import Model, ModelExecution, Remaining, open_model
-from harness_agent.world.objects import InitialState, World, WorldObject, open_world
+from harness_agent.world.objects import InitialState, Upgrading, World, WorldObject, open_world
 from harness_agent.world.programs import Changed, Execution, UnfinishedExecution
 
 __all__ = [
@@ -33,6 +33,7 @@ __all__ = [
     "Remaining",
     "Startup",
     "UnfinishedExecution",
+    "Upgrading",
     "WorkDirectory",
     "World",
     "WorldError",
