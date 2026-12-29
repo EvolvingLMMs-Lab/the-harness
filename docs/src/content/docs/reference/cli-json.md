@@ -314,8 +314,6 @@ shape follows the command and may change between releases.
 | `the-harness library ls --json` | one row per library, with the package it was installed from |
 | `the-harness share LIBRARY DESTINATION --json` | what was sent: `name`, `version`, `library_version`, `destination`, `entries`, `warnings`, `install` (the line that installs it), `sent`; `needs_consent` when it was not sent |
 | `the-harness library show LIBRARY --json`, `the-harness library show RUN --json` | the entries in the one memory format (`scope`, `kind`, `name`, `text`, `where`, `evidence`, `source`, `seen`, `version`, `cells`): a library's, or a run's memory followed by its library's |
-| `the-harness config --json` | the resolved agent: `agent`, `agent_version`, `identity`, `main`, `runtime`, `placement`, `lock`; for an experiment also its tasks, seeds, layouts and strictness |
-| `the-harness library show LIBRARY --json` | `{"directory", "version", "entries"}` |
 | `the-harness config --json` | the resolved agent: `agent`, `version`, `identity`, `main`, `runtime`, `placement`, `lock`; for an experiment also its tasks, seeds, layouts and strictness |
 | `the-harness services --json` | one row per service: `service`, `kind`, `protocol`, `port`, `vram_gb`, `summary` |
 | `the-harness up --json`, `the-harness status --json` | one row per service of the deploy: where it runs and whether it answers |

@@ -308,8 +308,6 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `the-harness library ls --json` | 每个库一行，带着它安装自哪个包 |
 | `the-harness share LIBRARY DESTINATION --json` | 发出了什么：`name`、`version`、`library_version`、`destination`、`entries`、`warnings`、`install`（安装它的那一行）、`sent`；没有发出时带 `needs_consent` |
 | `the-harness library show LIBRARY --json`、`the-harness library show RUN --json` | 统一记忆格式的条目（`scope`、`kind`、`name`、`text`、`where`、`evidence`、`source`、`seen`、`version`、`cells`）：一个库的，或一次运行的记忆后接它的库的 |
-| `the-harness config --json` | 解析后的 agent：`agent`、`agent_version`、`identity`、`main`、`runtime`、`placement`、`lock`；对实验还有它的任务、seed、layout 和 strict 设置 |
-| `the-harness library show LIBRARY --json` | `{"directory", "version", "entries"}` |
 | `the-harness config --json` | 解析后的 agent：`agent`、`version`、`identity`、`main`、`runtime`、`placement`、`lock`；对实验还有它的任务、seed、layout 和 strict 设置 |
 | `the-harness services --json` | 每个服务一行：`service`、`kind`、`protocol`、`port`、`vram_gb`、`summary` |
 | `the-harness up --json`、`the-harness status --json` | deploy 的每个服务一行：它在哪里运行，是否有响应 |
