@@ -271,6 +271,9 @@ async def calendar_view(client, note) -> None:
         elif key in ("x", "delete"):
             if not entry.get("planned") or str(entry.get("id", "")).startswith("log-"):
                 await views.read("Not removed", "Only what is planned can be removed; what happened stays.")
+            elif entry.get("repeat") and not await views.confirm(word("calendar", "delete repeated", name=" ".join(str(entry.get("title") or "").split())),
+                                                                 word("calendar", "not one deleted"), yes=word("calendar", "delete all"), no="Cancel"):
+                continue
             elif await post({"action": "remove", "id": entry["id"]}):
                 undo.append(("restore", entry["id"], None))
                 note(f"removed {entry.get('title')} from the calendar · z in /calendar puts it back")

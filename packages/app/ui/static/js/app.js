@@ -805,8 +805,7 @@ app.openSshAuthTerminal = (spec) => panel.openSshAuthTerminal(app, spec)
 // In what is on the screen: the conversation of the messages page, the calendar, else the chat of the workspace.
 async function find() {
     if (!app.section && app.view === 'messages') return app.shell.find()
-    const calendarSearch = !app.section && app.view === 'calendar' && $('.pc-find')
-    if (calendarSearch) { calendarSearch.focus(); calendarSearch.select(); return }
+    if (!app.section && app.view === 'calendar' && $('.pc-find')) return calendar.KEYS['cal-search']()
     if (app.view !== 'chat' || app.section) await openChat(app.chat)
     thread.openFind()
 }

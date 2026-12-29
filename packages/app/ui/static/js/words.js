@@ -423,6 +423,9 @@ export const WORDS = {
         "reminder": ["提醒", "Reminder"],
         "goal": ["目标", "Goal"],
         "plan": ["打算", "Plan"],
+        "delete repeated": ["删除全部重复的“{name}”？", "Delete all occurrences of “{name}”?"],
+        "delete all": ["全部删除", "Delete all"],
+        "not one deleted": ["不能只删这一次。", "It cannot be deleted for one occurrence only."],
     },
     "kept here": {
         "private key": ["私钥", "Private key"],
