@@ -808,7 +808,6 @@ function resetIdentitySessionState(nextIdentity = null) {
     for (const c of Object.keys(app.handoff || {})) clearHandoff(c)
     if (nextIdentity) app.identity = nextIdentity
     Object.assign(app, { ...byChat(), workspaceStats: {}, chats: [], workspaces: [], chat: 'main', usage: {} })
-    for (const path of Object.keys(commandsAt)) delete commandsAt[path]
     navHistory.length = 0; navIndex = -1
     return identityEpoch
 }

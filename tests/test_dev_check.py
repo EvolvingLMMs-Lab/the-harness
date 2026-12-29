@@ -33,6 +33,14 @@ class DevCheckContractTests(unittest.TestCase):
                 path = ROOT / "tests" / f"{mod}.py"
                 self.assertTrue(path.is_file(), f"{group_name} references missing test file: {path}")
 
+    def test_browser_tests_exist_and_are_not_skipped_without_a_browser(self):
+        for path in dev_check.BROWSER_TESTS:
+            self.assertTrue((ROOT / path).is_file(), f"BROWSER_TESTS references missing test file: {path}")
+        with patch.dict("os.environ"), patch("sys.stderr", io.StringIO()), patch.object(dev_check, "_run") as run:
+            dev_check.os.environ.pop("HARNESS_TEST_CHROME", None)
+            self.assertNotEqual(dev_check.run_group("browser"), 0)
+        run.assert_not_called()
+
     def test_build_pythonpath_uses_explicit_separator_and_deduplicates(self):
         root = Path("/repo")
         win_path = dev_check.build_pythonpath(root, existing="C:\\custom;/repo/src", sep=";")
@@ -48,7 +56,7 @@ class DevCheckContractTests(unittest.TestCase):
             rc = dev_check.main(["--list", "--json"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
-        for key in ("default_groups", "all_groups", "clean_packages", "core_tests", "agent_contract_tests", "windows_core_tests", "js_tests"):
+        for key in ("default_groups", "all_groups", "clean_packages", "core_tests", "agent_contract_tests", "windows_core_tests", "js_tests", "browser_tests"):
             self.assertIn(key, payload)
         self.assertIn("test_dev_check", payload["core_tests"])
         self.assertGreater(len(payload["js_tests"]), 0)
@@ -62,6 +70,7 @@ class DevCheckContractTests(unittest.TestCase):
         self.assertIn("python tools/dev_check.py --only agent", ci_text)
         self.assertIn("python tools/dev_check.py --only packages", ci_text)
         self.assertIn("windows-core", ci_text)
+        self.assertIn("python tools/dev_check.py --only browser", ci_text)
 
 
 if __name__ == "__main__":
