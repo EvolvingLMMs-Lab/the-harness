@@ -26,8 +26,6 @@ import re
 import sys
 import time
 
-from ..texts import t
-
 MODIFIERS = {"ctrl": "ctrl", "control": "ctrl", "shift": "shift", "alt": "alt", "opt": "alt", "option": "alt",
              "meta": "alt", "cmd": "cmd", "command": "cmd", "super": "cmd", "win": "cmd"}
 NAMED = {"escape": "escape", "esc": "escape", "enter": "enter", "return": "enter", "tab": "tab", "space": "space",
@@ -38,7 +36,9 @@ ORDER = ("ctrl", "alt", "shift", "cmd")
 # Ctrl with one of these is a control character every terminal sends.
 CONTROL = "@[\\]^_"
 # Keys Claude Code never lets a file rebind (keybindings page, "Reserved shortcuts").
-RESERVED = ("ctrl+c", "ctrl+d", "ctrl+m", "ctrl+[", "ctrl+i", "ctrl+h")
+RESERVED = {"ctrl+c": "it always interrupts", "ctrl+d": "it always leaves", "ctrl+m": "a terminal sends it as Enter",
+            "ctrl+[": "a terminal sends it as Escape", "ctrl+i": "a terminal sends it as Tab",
+            "ctrl+h": "a terminal sends it as Backspace"}
 
 
 class KeystrokeError(ValueError):
@@ -49,18 +49,18 @@ def split(stroke: str) -> tuple[frozenset, str]:
     """(modifiers, key) of one keystroke; KeystrokeError says what is wrong with it."""
     text = str(stroke).strip().lower()
     if not text:
-        raise KeystrokeError(t("keystroke", "empty"))
+        raise KeystrokeError("an empty keystroke")
     if text == "+":
         return frozenset(), "+"
     parts = text[:-2].split("+") + ["+"] if text.endswith("++") else text.split("+")
     *modifiers, key = parts
     if key == "":
-        raise KeystrokeError(t("keystroke", "no key", stroke=repr(stroke)))
+        raise KeystrokeError(f"{stroke!r} names no key after its modifier (a space next to + makes it a chord)")
     unknown = [word for word in modifiers if word not in MODIFIERS]
     if unknown:
-        raise KeystrokeError(t("keystroke", "no modifier", word=repr(unknown[0]), stroke=repr(stroke)))
+        raise KeystrokeError(f"{unknown[0]!r} in {stroke!r} is not a modifier (ctrl, shift, alt/meta, cmd)")
     if key not in NAMED and len(key) != 1:
-        raise KeystrokeError(t("keystroke", "not key", key=repr(key), stroke=repr(stroke)))
+        raise KeystrokeError(f"{key!r} in {stroke!r} is not a key")
     return frozenset(MODIFIERS[word] for word in modifiers), NAMED.get(key, key)
 
 
@@ -74,7 +74,7 @@ def chord(text: str) -> tuple:
     """The keystrokes of a binding ("ctrl+x ctrl+e"), each in its one spelling."""
     strokes = tuple(normal(part) for part in str(text).split())
     if not strokes:
-        raise KeystrokeError(t("keystroke", "empty"))
+        raise KeystrokeError("an empty keystroke")
     return strokes
 
 
@@ -116,7 +116,7 @@ def keys(stroke: str) -> tuple:
         if ctrl:
             return (carrier(name),)
         if shift:
-            raise KeystrokeError(t("keystroke", "shifted", stroke=repr(stroke)))
+            raise KeystrokeError(f"{stroke!r}: write the character Shift types on your layout instead")
         return (key,)
     if key == "escape":
         return ("escape",)

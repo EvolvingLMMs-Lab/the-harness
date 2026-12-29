@@ -556,14 +556,14 @@ function derive(seed,tag){
 
 
 function portraitSvg(base,g,variant,n,dark=false){
-  const {assets,tilt,gap,width:originalWidth,height:originalHeight,bg,head,darkBg,eyeless}=variant
+  const {assets,tilt,gap,width:originalWidth,height:originalHeight,bg,head,darkBg}=variant
   const height=originalHeight
   // Compensate for the local head transform. Lenses use the same eye frame.
   const aspect=head?head[3]/head[2]:1
   const width=originalWidth*.18+height*aspect/(n<48?2.38:2.75)*.82
   const eye=jewelPair(base,n,variant?.robot)
   const layers=assets.flatMap(asset=>mountSvg(asset).map((l,rank)=>({...l,rank,id:asset.id})))
-  if(!eyeless)layers.push({z:55,id:'',rank:0,art:eye(-gap/2,0,width,height)+eye(gap/2,0,width,height)})
+  layers.push({z:55,id:'',rank:0,art:eye(-gap/2,0,width,height)+eye(gap/2,0,width,height)})
   layers.sort((a,b)=>a.z-b.z||(a.id<b.id?-1:a.id>b.id?1:0)||a.rank-b.rank)
   const flat=layers.map(l=>!l.eye_targets?l.art:l.eye_targets.map(side=>{
     const t='translate('+(side?gap/2:-gap/2)+' 0) scale('+width/2+')'
@@ -588,7 +588,7 @@ function portraitSvg(base,g,variant,n,dark=false){
 const birth="c52df2368f4cbea6909d0e9e29459345506726e06633b3eefc7236ea6c742364"
 let texture
  function identity(seed=birth){
-   if(typeof seed!=='string'||!/^[a-f0-9]{64}$/.test(seed))throw Error('形象种子格式无效')
+   if(typeof seed!=='string'||!/^[a-f0-9]{64}$/.test(seed))throw Error('身份种子格式无效')
    const g=gene(seed)
    texture??={width:1024,height:1024,data:makeAtlas()}
    const m=material(texture,g,256)
@@ -2566,18 +2566,17 @@ function assemble(f){
   add(a,k)
  })
  const getOriginal=(key,k)=>originals[baseCodes.indexOf(key)].filter(t=>t[1]===k).forEach(([ref])=>authored(ref,k))
- // A look can be without any of its parts: then that is not drawn, and the neck and ears go with the face.
- if(f.face&&p){
+ if(p){
   getOriginal(preset(i),'skin')
   getOriginal(preset(i),'neck')
   if(!assets.some(a=>names.get(a.id)==='neck'))genGroup(/^b_neck/,'neck')
   if(f.face==='base')getOriginal(preset(i),'face')
- }else if(f.face){
+ }else{
   genGroup(/^b_(ear|cheek)/,'skin')
   genGroup(/^b_neck/,'neck')
   if(f.face==='base')genGroup(/^b_face/,'face')
  }
- if(f.face&&f.face!=='base'){
+ if(f.face!=='base'){
   const [width,jaw,roundness]={soft:[100,65,.93],oval:[96,76,.45],slim:[91,80,.18],heart:[100,71,.04],box:[103,76,.96]}[f.face]
   head6({...r._g,...rng,width,jaw,roundness,skin,add:(id,label,z,shapes)=>{
    if(id==='b_face')add({id,instance_seed:derive(r.seed,'face/'+id),layers:[{z:p?40:z,shapes}]},'face')
@@ -2619,9 +2618,9 @@ function assemble(f){
   else {hairLayer(f.hair,false);hairLayer(f.bangs,true)}
  }
  if(baseCodes.includes(f.wear))getOriginal(f.wear,'wear')
- else if(f.wear)genGroup(/^c_(?!bow$)/,'wear')
+ else genGroup(/^c_(?!bow$)/,'wear')
  // Open shoulders need a continuous skin surface behind the fabric.
- if(f.face&&(f.wear==='p4'||!f.wear)&&i!==4){
+ if(f.wear==='p4'&&i!==4){
   const under=structuredClone(_assetMap.get('grok2_cape_neck'))
   under.id='body_shoulder'
   under.instance_seed=derive(r.seed,'skin/shoulder')
@@ -2629,7 +2628,7 @@ function assemble(f){
   if(f.variation===1)levelTorso(under,4)
   add(under,'neck')
  }
- if(f.eyes&&f.eyes!=='base')getOriginal(f.eyes,'eyes')
+ if(f.eyes!=='base')getOriginal(f.eyes,'eyes')
  const extras=new Set(f.decor)
  for(const [ref,k] of originals.flat())if(decorKeys.has(k)&&extras.has(k))authored(ref,k)
  for(const [id,,,patch] of generated)if(extras.has(id)){
@@ -2756,7 +2755,7 @@ function weight(s){
 function channels(f,v){
  if(v.channels)return v.channels
  const groups=new Map()
- const fac=v.assets.find(a=>v.names.get(a.id)==='face')?.layers[0].shapes[0].fill
+ const fac=v.assets.find(a=>v.names.get(a.id)==='face').layers[0].shapes[0].fill
  function add(k,s){
   if(!groups.has(k))groups.set(k,[])
   groups.get(k).push(s)
@@ -2788,7 +2787,7 @@ function channels(f,v){
    for(const s of list)costs.set(s.fill,(costs.get(s.fill)||0)+weight(s))
    const colors=Array.from(costs).sort((a,b)=>b[1]-a[1]).map(e=>e[0])
    let base=colors[0]
-   if(k==='face.skin')base=fac||base
+   if(k==='face.skin')base=fac
    if(k.startsWith('eyes.'))base=colors.sort((a,b)=>perceived(b)-perceived(a))[0]
    if(k==='hair.main'&&v.dye){
     const [,,,main,shine,lit,sun,streak]=v.dye
@@ -2860,15 +2859,13 @@ function avatarUrl(f,size=128,dark=false){
    for(const layer of lens.layers)for(const s of layer.shapes)s.fill=shiftShade(s.fill,'#31b9eb',c)
    next.push(lens)
   }
-  const view={...v.pose,assets:next,eyeless:!f.eyes}
+  const view={...v.pose,assets:next}
   const paint=eyes6(f.birthSeed||v.seed)
   const svg=paint(view,size,!!dark)
   return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)
  },240)
 }
-// Whether something can be drawn as this, also if no page offers it for the look.
-const knows=(tab,id)=>choices[tab].some(t=>t.id===id)
-const renderer = Object.freeze({template,knows,family,make:makeFace,url:avatarUrl,tabs,options,colors:listPaint,pick:pickFace,tint:tintFace,random:randomFace})
+const renderer = Object.freeze({template,family,make:makeFace,url:avatarUrl,tabs,options,colors:listPaint,pick:pickFace,tint:tintFace,random:randomFace})
 
 // The hair dyes remap the original flat swatches together. A single ink ramp
 // spans fringe, braids and back hair so the shading joins at the temples.

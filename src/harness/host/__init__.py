@@ -40,7 +40,6 @@ from ..interpreter import python_launch
 from ..paths import PACKAGE, data, python_path
 from .. import channel
 from ..problems import Problem, from_log, read_tail
-from ..texts import t
 from .client import RemoteConversation, RemoteError, _call, _fetch, _get
 
 IDLE_ENV = "HARNESS_HOST_IDLE"
@@ -93,8 +92,7 @@ def check_data(base: Path | None = None) -> None:
         raise Problem(f"the data folder {path.parent} was last used by a newer The Harness "
                       f"({stamp.get('version') or 'unknown version'}); this one is {__version__} and cannot read it",
                       "use the newer one (its the-harness command, or the desktop app), or update this one: the-harness update",
-                      code="data_newer", zh=f"数据文件夹 {path.parent} 由更新的版本（{stamp.get('version') or '未知'}）用过，这个版本（{__version__}）读不了",
-                      fix_zh="用更新的那个版本，或运行 the-harness update")
+                      code="data_newer")
 
 
 def mark_data(base: Path | None = None) -> None:
@@ -227,11 +225,6 @@ class Host:
                 if host is not None:
                     return host
             return _spawn(port, log)
-
-    def find_again(self) -> None:
-        """Go on at the address where the host of this user runs now: one that began anew has another."""
-        if (found := _reachable(read_address())) is not None:
-            self.url, self.token, self.pid, self.state = found.url, found.token, found.pid, found.state
 
     def page(self) -> str:
         """The app's address, with the session key."""
@@ -405,17 +398,15 @@ def _same_code(host: Host, log, *, app_owner: str | None = None) -> Host | None:
         if app_owner and info.get("running") is False:
             owner = responsible_process_path(info.get("pid"))
             if owner and owner != app_owner:
-                log(f"harness: {t('host log', 'other owner', owner=owner)}")
+                log(f"harness: replacing the idle session host whose macOS permissions belong to {owner}")
                 return _replace(host, reuse_if_busy=True)
         return _same_packages(host, log)
     if info.get("running"):
         raise Problem(f"the session host runs different code ({info.get('version')} from {info.get('source')}) "
                       "and still has open sessions, so nothing new was started",
                       "end its sessions (the-harness sessions ls, then the-harness sessions stop SESSION) and try again: "
-                      "an idle host is replaced by itself", code="host_other_code",
-                      zh=f"后台服务是另一个版本（{info.get('version')}），还有对话在运行，所以没有启动新的",
-                      fix_zh="结束那些对话（the-harness sessions ls，再 the-harness sessions stop SESSION），再试一次")
-    log(f"harness: {t('host log', 'other code', version=info.get('version'), source=info.get('source'))}")
+                      "an idle host is replaced by itself", code="host_other_code")
+    log(f"harness: replacing the session host of other code ({info.get('version')} from {info.get('source')})")
     return _replace(host)
 
 
@@ -432,9 +423,9 @@ def _same_packages(host: Host, log) -> Host | None:
     if same:
         return host
     if host.state.get("running"):
-        log(f"harness: {t('host log', 'packages later')}")
+        log("harness: the session host keeps the packages it started with until its sessions end")
         return host
-    log(f"harness: {t('host log', 'packages')}")
+    log("harness: restarting the session host for the packages installed, removed or updated since it started")
     return _replace(host)
 
 
@@ -452,8 +443,7 @@ def _replace(host: Host, *, reuse_if_busy: bool = False) -> Host | None:
         pass
     if not wait_until(lambda: _reachable(read_address()) is None, 15, 0.2):
         raise Problem("the previous session host did not stop, so no new one was started",
-                      "try again once it has exited (the-harness host stop ends it)", code="host_not_replaced",
-                      zh="原来的后台服务没有停下，所以没有启动新的", fix_zh="运行 the-harness host stop，再试一次")
+                      "try again once it has exited (the-harness host stop ends it)", code="host_not_replaced")
     return None
 
 
@@ -468,7 +458,7 @@ def _start_lock(seconds: float = 90.0):
     except TimeoutError:
         raise Problem(f"another program has been starting the session host for {seconds:.0f} s",
                       "wait a moment and try again; the-harness host shows whether it runs", code="host_starting",
-                      log=data() / "logs" / "host.log", zh=f"另一个程序正在启动后台服务，已经 {seconds:.0f} 秒", fix_zh="等一会儿再试") from None
+                      log=data() / "logs" / "host.log") from None
     try:
         yield
     finally:
@@ -486,7 +476,7 @@ def _spawn(port: int | None, log) -> Host:
         command += ["--port", str(port)]
     command, env = python_launch(command, {
         **os.environ, "PYTHONPATH": python_path(), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"})
-    log(f"harness: {t('host log', 'starting')} (log: {logs / 'host.log'})")
+    log(f"harness: starting the session host (log: {logs / 'host.log'})")
     began = time.time()
     try:
         written = (logs / "host.log").stat().st_size
@@ -507,7 +497,7 @@ def _spawn(port: int | None, log) -> Host:
         return host
     raise Problem(f"the session host did not answer within {START_SECONDS:.0f} s",
                   "it may still be preparing what it needs: try again in a moment (the-harness host shows whether it runs)",
-                  code="host_timeout", log=logs / "host.log", zh=f"后台服务 {START_SECONDS:.0f} 秒内没有应答", fix_zh="它可能还在准备，等一会儿再试")
+                  code="host_timeout", log=logs / "host.log")
 
 
 def _start_failure(began: float, log: Path, written: int, code) -> Problem:
@@ -521,7 +511,7 @@ def _start_failure(began: float, log: Path, written: int, code) -> Problem:
         problem = Problem.of(recorded)
         problem.log = str(log)
         return problem
-    return from_log(read_tail(log, written), log, what=f"the session host exited ({code}) while starting", what_zh=f"后台服务启动时退出了（{code}）")
+    return from_log(read_tail(log, written), log, what=f"the session host exited ({code}) while starting")
 
 
 def resolve_run(name, sessions: bool = True) -> Path:

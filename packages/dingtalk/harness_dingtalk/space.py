@@ -1,12 +1,9 @@
-"""A reply-only DingTalk channel backed by Agent Space Protocol.
-
-Every text message that reaches the bot is handed on, whoever sent it. Whose messages come in is decided by the agent's App."""
+"""A reply-only DingTalk channel backed by Agent Space Protocol."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import time
@@ -15,13 +12,17 @@ from pathlib import Path
 
 from agent_space.space import Failed, Refused, Space, Uncertain
 from agent_space.util import now
-from harness.sdk import space_online
 
 from .transport import DeliveryUnknown, Rejected, Stream, valid_reply_url
 
 RECENT = 100
 SEEN = 2048
 TEXT_LIMIT = 4000
+
+CONFIG = {
+    "allowed_senders": "Comma-separated private sender IDs; empty denies all and * enables all.",
+    "allowed_groups": "Comma-separated group conversation IDs; empty denies all and * enables all.",
+}
 
 VOCABULARY = {
     "namespaces": {"dingtalk": {"version": "0.1.0", "line": "A DingTalk Stream Mode account"}},
@@ -65,11 +66,30 @@ def _one_line(value):
     return " ".join(value.splitlines())
 
 
+def _read_policy(path):
+    data = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+    if not isinstance(data, dict):
+        raise ValueError("configuration must be a JSON object")
+    result = {}
+    for key in CONFIG:
+        value = data.get(key)
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a comma-separated string")
+        ids = frozenset(item.strip() for item in value.split(",") if item.strip())
+        if not all(_ident(item) for item in ids) or "*" in ids and len(ids) != 1:
+            raise ValueError(f"{key} needs valid IDs or a single *")
+        result[key] = ids
+    return result
+
+
 class DingTalkSpace:
-    def __init__(self, stream, *, account=None, clock=time.time):
+    def __init__(self, stream, *, allowed_senders=(), allowed_groups=(), clock=time.time):
         self.stream = stream
         self._clock = clock
-        self.account = account
+        self._senders, self._groups = frozenset(allowed_senders), frozenset(allowed_groups)
+        self.online = False
         self._messages = OrderedDict()
         self._replies = {}
         self._seen = OrderedDict()
@@ -87,15 +107,13 @@ class DingTalkSpace:
             },
             vocabulary=VOCABULARY,
         )
-        self.online = space_online.Online(self.space, "dingtalk.online", lambda: {"account": self.account} if self.account else {})
         handlers = self.space.handlers
         handlers.observe = self._observe
         handlers.verbs["dingtalk.reply"] = self._reply
 
     def _observe(self, ctx):
         confirmed = now()
-        account = {"id": "account", "type": "dingtalk.account", **self.online.shown(), "confirmed": confirmed,
-                   **({"account": self.account} if self.account else {})}
+        account = {"id": "account", "type": "dingtalk.account", "online": self.online, "confirmed": confirmed}
         messages = list(self._messages.values())
         chats = {
             m["chat"]: {
@@ -110,9 +128,13 @@ class DingTalkSpace:
             value["forms"] = {"text": {"media": "text/plain", "data": "\n".join(lines)}}
         return value
 
-    def _connection_failed(self, refused=False):
+    def _set_online(self, online):
+        if self.online != online:
+            self.online = online
+            self.space.emit("dingtalk.online", {"online": online}, things=["account"], source="outside")
+
+    def _connection_failed(self):
         self.space.emit("dingtalk.connection_failed", {}, things=["account"], source="outside")
-        self.online.is_now(False, "DingTalk refuses the app" if refused else "the connection to DingTalk failed", refused)
 
     def receive(self, delivery, data):
         if data.get("msgtype") != "text":
@@ -125,9 +147,9 @@ class DingTalkSpace:
         if not isinstance(text, str) or not text.strip():
             return
         kind = data.get("conversationType")
-        if kind == "1":
+        if kind == "1" and ("*" in self._senders or user in self._senders):
             chat = f"private:{group}"
-        elif kind == "2" and data.get("isInAtList") is True:
+        elif kind == "2" and data.get("isInAtList") is True and ("*" in self._groups or group in self._groups):
             chat = f"group:{group}"
         else:
             return
@@ -142,8 +164,7 @@ class DingTalkSpace:
         nick = data.get("senderNick")
         name = nick.strip()[:200] if isinstance(nick, str) and nick.strip() else user
         named = kind == "2"
-        title = data.get("conversationTitle")
-        content = {"chat": chat, **({"group_name": title.strip()[:200]} if named and isinstance(title, str) and title.strip() else {}), "message_id": mid, "from": f"dingtalk:{user}", "name": name,
+        content = {"chat": chat, "message_id": mid, "from": f"dingtalk:{user}", "name": name,
                    "text": text.strip()[:TEXT_LIMIT], "named": named, "addressed": True, "time": now()}
         self._messages[key] = {"id": key, "type": "dingtalk.message", **content}
         # Reply credentials are never part of messages, events, receipts, or disk state.
@@ -153,7 +174,7 @@ class DingTalkSpace:
         if len(self._messages) > RECENT:
             oldest, _ = self._messages.popitem(last=False)
             self._replies.pop(oldest, None)
-        self.space.emit("dingtalk.message", {**content, "message": key},
+        self.space.emit("dingtalk.message", {**content, "message": key, "owner": False},
                         things=[key, chat], source="outside")
 
     async def _reply(self, ctx):
@@ -175,7 +196,7 @@ class DingTalkSpace:
 
     async def serve(self, listen, ready):
         listener = await self.space.listen(listen)
-        connection = asyncio.create_task(self.stream.run(self.receive, self.online.is_now, self._connection_failed))
+        connection = asyncio.create_task(self.stream.run(self.receive, self._set_online, self._connection_failed))
         close = asyncio.create_task(self.space.wait_closed())
         try:
             ready(listener.address)
@@ -190,14 +211,17 @@ class DingTalkSpace:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m harness.space.serve dingtalk")
-    parser.add_argument("--config", type=Path, help="Non-secret settings of the account (JSON)")
+    parser.add_argument("--config", type=Path, help="Non-secret channel policy JSON")
     parser.add_argument("--listen", default="ws://127.0.0.1:0")
     args = parser.parse_args(argv)
+    try:
+        policy = _read_policy(args.config)
+    except (OSError, ValueError):
+        parser.error("Cannot read the non-secret DingTalk channel policy.")
     client_id, secret = os.getenv("DINGTALK_CLIENT_ID"), os.getenv("DINGTALK_CLIENT_SECRET")
     if not client_id or not secret:
         parser.error("DINGTALK_CLIENT_ID and DINGTALK_CLIENT_SECRET are required")
-    # Which app it is, without saying the ID: the same account again is known by it.
-    channel = DingTalkSpace(Stream(client_id, secret), account=hashlib.sha256(client_id.encode()).hexdigest()[:16])
+    channel = DingTalkSpace(Stream(client_id, secret), **policy)
 
     def ready(address):
         if address != "stdio":

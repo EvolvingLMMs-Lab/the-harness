@@ -36,17 +36,10 @@ import sys
 import tempfile
 import threading
 import time
-from types import SimpleNamespace
 
-from harness.sdk import ProcessTree, SpendingLimit, Trace, approval, events, script_python
+from harness.sdk import ProcessTree, Trace, approval, events, hidden_window_kwargs, script_python
 
 WAITING = "WAITING_FOR_CONFIRMATION"
-
-
-# What the harness has inherited and a CLI does not get: the keys, with which its user would be charged by the call and not by the plan
-# it is signed in to, and the names of the program that started the harness.
-INHERITED = frozenset({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
-                       "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_CLIENT_APP", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"})
 
 
 def _reserved(part: str) -> bool:
@@ -77,8 +70,7 @@ class ExternalAgent:
     followups = False
 
     def __init__(self, task: str, directory, *, budget: dict, model: str | None = None, charge=None,
-                 interactive: bool = False, confirmation: str = "never", multi_turn: bool = False,
-                 world_model=None):
+                 interactive: bool = False, confirmation: str = "never", multi_turn: bool = False):
         if multi_turn and not self.followups:
             raise ValueError("this delegate does not support follow-ups")
         self.multi_turn = multi_turn
@@ -88,9 +80,6 @@ class ExternalAgent:
         self.workspace = self.directory / "workspace"
         self.workspace.mkdir(exist_ok=False)
         self._charge = charge
-        # What lets a model execute in the parent's world (harness_agent.world.Model): each turn is one execution
-        # there, `_used` what the CLI says it used, by model response where it says it so.
-        self.world_model, self._execution, self._used, self._turn_began = world_model, None, {}, 0.0
         self.interactive, self.confirmation = interactive, confirmation
         self.status, self.summary, self.result, self.question = "IDLE", None, None, None
         self.agents_usage = {"started": 0, "model_calls": 0, "cost_usd": 0.0}
@@ -123,35 +112,12 @@ class ExternalAgent:
                 raise ValueError(f"{self.kind} is not ready for a follow-up from its parent")
             if self.summary["model_calls"] >= self.budget.get("calls", float("inf")) or self._over_budget():
                 raise ValueError("the delegate has no budget left")
-            self._begin()
             self.result = None
             self.trace.emit("user_message", text=text, sender=sender)
             self._set_status("RUNNING")
             self.next_turn(text)
 
-    def _begin(self) -> None:
-        """Before each turn: SpendingLimit when no model may execute in the world now."""
-        self._used, self._turn_began = {}, time.monotonic()
-        if self.world_model is not None:
-            self._execution = self.world_model.begin(SimpleNamespace(agent=self.kind, model=self.model), on_stop=self.close)
-            if self._execution is None:
-                raise SpendingLimit()
-
-    def _report(self, *, finished: bool = False) -> None:
-        """Say what the turn used so far; when the quota runs out the world calls close()."""
-        execution = self._execution
-        if execution is None:
-            return
-        if finished:
-            self._execution = None
-        usage: dict = {"seconds": time.monotonic() - self._turn_began}
-        for part in list(self._used.values()):
-            for key, value in part.items():
-                usage[key] = usage.get(key, 0) + value
-        self.world_model.report(execution, usage, finished=finished)
-
     def turn_done(self):
-        self._report(finished=True)
         if self.multi_turn and not self._closing and not self._over_budget():
             with self._turn_lock:
                 self.trace.emit("agent_message", text=self.result or "")
@@ -219,9 +185,9 @@ class ExternalAgent:
         """Take one JSON line of the CLI: trace records, usage (self.summary), the result."""
         raise NotImplementedError
 
-    def environment(self) -> dict:
-        """The CLI's environment: that of this process without what is `INHERITED`."""
-        return {key: value for key, value in os.environ.items() if key.upper() not in INHERITED}
+    def environment(self) -> dict | None:
+        """The CLI's environment (None: this process's)."""
+        return None
 
     def opened(self) -> None:
         """The CLI has started."""
@@ -326,16 +292,14 @@ class ExternalAgent:
             if self._closing:
                 return self._end("closed")
         try:
-            self._begin()
-        except SpendingLimit as error:
-            return self._end("error", str(error))
-        try:
-            proc, tree = ProcessTree.start(self.argv(executable), cwd=self.workspace, env=self.environment(),
-                                           stdin=subprocess.PIPE if self.talks or self.multi_turn else subprocess.DEVNULL,
-                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                           encoding="utf-8", errors="replace")
+            proc = subprocess.Popen(self.argv(executable), cwd=self.workspace, env=self.environment(),
+                                    stdin=subprocess.PIPE if self.talks or self.multi_turn else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    encoding="utf-8", errors="replace", **hidden_window_kwargs(),
+                                    **({} if os.name == "nt" else {"start_new_session": True}))
         except OSError as error:
             return self._end("error", f"{self.program} could not start: {error}")
+        tree = ProcessTree(proc)
         with self._lock:
             self._process = proc
             if self._closing:
@@ -368,7 +332,6 @@ class ExternalAgent:
                     self.read(json.loads(line))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-                self._report()
                 self.charge_up()
                 if self._over_budget():
                     self.close()
@@ -415,7 +378,6 @@ class ExternalAgent:
 
     def _end(self, status: str, error: str | None = None) -> None:
         self._ended = True
-        self._report(finished=True)
         with self._asking:
             self._asking.notify_all()
         self.finished()
@@ -503,7 +465,7 @@ class ClaudeCode(ExternalAgent):
         self._gate.daemon_threads = True
         threading.Thread(target=self._gate.serve_forever, name=f"{self.kind}-gate", daemon=True).start()
         found = str(Path(__file__).resolve().parents[1])
-        environment = {key: value for key, value in super().environment().items()
+        environment = {key: value for key, value in os.environ.items()
                        if key not in ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE")}
         return {**environment, "HARNESS_GATE_URL": f"http://127.0.0.1:{self._gate.server_address[1]}/",
                 "HARNESS_GATE_TOKEN": token,
@@ -560,10 +522,6 @@ class ClaudeCode(ExternalAgent):
             message = event.get("message") or {}
             self.summary["model_calls"] += 1
             usage = message.get("usage") or {}
-            read, written = (int(usage.get(key) or 0) for key in ("cache_read_input_tokens", "cache_creation_input_tokens"))
-            self._used[message.get("id") or self.summary["model_calls"]] = {
-                "input_tokens": int(usage.get("input_tokens") or 0) + read + written, "cached_tokens": read,
-                "cache_write_tokens": written, "output_tokens": int(usage.get("output_tokens") or 0)}
             self.summary["output_tokens"] += int(usage.get("output_tokens") or 0)
             for block in message.get("content") or []:
                 if block.get("type") == "text" and block.get("text"):
@@ -576,8 +534,6 @@ class ClaudeCode(ExternalAgent):
                     self._tool_done(str(block.get("tool_use_id")), bool(block.get("is_error")))
         elif kind == "result":
             cost = float(event.get("total_cost_usd") or 0.0)
-            if cost:
-                self._used = {"": {"cost_usd": cost}}
             self.summary["cost_usd"] = self.summary["cost_usd"] + cost if self.multi_turn else cost
             self.summary["model_calls"] = max(self.summary["model_calls"], int(event.get("num_turns") or 0))
             if event.get("is_error"):
@@ -689,12 +645,8 @@ class Codex(ExternalAgent):
         elif method == "thread/tokenUsage/updated":
             # One model response each.
             self.summary["model_calls"] += 1
-            usage = params.get("tokenUsage") or {}
-            self.summary["output_tokens"] = int((usage.get("total") or {}).get("outputTokens") or 0)
-            last = usage.get("last") or {}
-            self._used[self.summary["model_calls"]] = {
-                "input_tokens": int(last.get("inputTokens") or 0), "cached_tokens": int(last.get("cachedInputTokens") or 0),
-                "output_tokens": int(last.get("outputTokens") or 0)}
+            self.summary["output_tokens"] = int(((params.get("tokenUsage") or {}).get("total") or {}).get(
+                "outputTokens") or 0)
         elif method == "turn/completed":
             turn = params.get("turn") or {}
             if self.multi_turn and (not self.turn_id or turn.get("id") != self.turn_id

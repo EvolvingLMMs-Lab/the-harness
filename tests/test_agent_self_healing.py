@@ -11,13 +11,14 @@ from unittest import mock
 
 import helpers  # noqa: F401  (source paths)
 
+from harness import extensions
 from harness.host.server import HostServer
 from harness.host.tasks import TaskHost
 from harness.sdk import Problem
 from harness_agent import host as agent_host
 from harness_agent.memory import state
 from harness_agent.runtime.life import Service
-from harness_agent.runtime.recover import heal_identity, log_tail
+from harness_agent.runtime.recover import heal_identity, log_tail, recover_host
 
 
 class _FakeLife:
@@ -66,7 +67,7 @@ class AgentSelfHealingTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_heal_identity_quarantines_corrupt_json_and_touches_nothing_else(self):
+    def test_heal_identity_quarantines_corrupt_json_and_stale_git_lock_without_touching_persona(self):
         ident = state.Identity("default")
         (ident.directory / "SOUL.md").write_text("# Soul\nkeep me\n", encoding="utf-8")
         (ident.directory / "life-state.json").write_text("{corrupt json", encoding="utf-8")
@@ -78,12 +79,12 @@ class AgentSelfHealingTests(unittest.TestCase):
         actions = heal_identity(ident.directory)
 
         self.assertTrue(any("life-state.json" in a for a in actions), actions)
-        self.assertEqual(len(actions), 1)
+        self.assertTrue(any("index.lock" in a for a in actions), actions)
         self.assertFalse((ident.directory / "life-state.json").exists())
         backups = list(ident.directory.glob("life-state.json.corrupt.*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "{corrupt json")
-        self.assertEqual(index_lock.read_text(encoding="utf-8"), "stale")  # of an earlier version
+        self.assertFalse(index_lock.exists())
         self.assertEqual((ident.directory / "SOUL.md").read_text(encoding="utf-8"), "# Soul\nkeep me\n")
 
     def test_service_start_isolates_broken_identity_and_starts_healthy_ones(self):
@@ -176,6 +177,63 @@ class AgentSelfHealingTests(unittest.TestCase):
         self.assertIn("agent", server.background)
         self.assertNotIn("agent", server.problems())
         self.assertEqual(started["count"], 1)
+
+    def test_recover_host_deterministic_heals_and_restarts_without_agent(self):
+        ident = state.Identity("default")
+        (ident.directory / "life-state.json").write_text("{broken", encoding="utf-8")
+
+        def restart_cb(pkg):
+            svc = Service(server)
+            svc.make = lambda it: _FakeLife(it)
+            svc.start()
+            server.background["agent"] = svc
+            server._problems.pop("agent", None)
+            return {"ok": True, "recovered": ["agent"], "background": ["agent"], "problems": {}}
+
+        server = _DummyServer(problems={"agent": "failed"}, restart_cb=restart_cb)
+        called_agent = []
+        result = recover_host(server, identity="default", diagnose=True, diagnose_fn=lambda *a, **k: called_agent.append(True))
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["recovered"])
+        self.assertEqual(result["mode"], "deterministic")
+        self.assertEqual(called_agent, [])
+        self.assertTrue(any("life-state.json" in h for h in result["healed"]))
+
+    def test_recover_host_falls_back_to_agent_diagnosis_and_verifies_fix(self):
+        state.Identity("default")
+        logs = self.data_dir / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "host.log").write_text("line1\nRuntimeError: broken custom config\n", encoding="utf-8")
+
+        fixed = {"done": False}
+
+        def restart_cb(pkg):
+            if fixed["done"]:
+                svc = Service(server)
+                svc.make = lambda it: _FakeLife(it)
+                svc.start()
+                server.background["agent"] = svc
+                server._problems.pop("agent", None)
+                return {"ok": True, "recovered": ["agent"], "background": ["agent"], "problems": {}}
+            return {"ok": False, "recovered": [], "background": [], "problems": server.problems()}
+
+        server = _DummyServer(problems={"agent": "its background service did not start (RuntimeError: broken custom config)"}, restart_cb=restart_cb)
+
+        seen_tail = []
+
+        def fake_diagnose(srv, *, identity_id, problems, identity_errors, healed, tail):
+            seen_tail.append(tail)
+            fixed["done"] = True
+            return "Fixed broken custom config and verified."
+
+        result = recover_host(server, identity="default", diagnose=True, diagnose_fn=fake_diagnose)
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["recovered"])
+        self.assertEqual(result["mode"], "agent")
+        self.assertIn("Fixed broken custom config", result["diagnosis"])
+        self.assertIn("RuntimeError: broken custom config", seen_tail[0])
 
     def test_log_tail_reads_last_lines(self):
         logs = self.data_dir / "logs"

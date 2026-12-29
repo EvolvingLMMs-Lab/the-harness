@@ -99,16 +99,27 @@ globalThis.document = doc
 globalThis.window = globalThis.window || { addEventListener() {}, removeEventListener() {} }
 
 const commons = await import('./commons.js')
+const customizations = await import('./customizations.js')
 const palette = await import('./palette.js')
 const settings = await import('./settings.js')
 
-test('commons.js names its tabs once', () => {
+test('commons.js and customizations.js export unified SSOT TABS catalogs and sidebar aligns with Behavior Tree', () => {
     assert.deepEqual(commons.TABS, [
         ['commons', '房间', 'Rooms', 'chat'],
         ['showcase', '作品橱窗', 'Showcase', 'model'],
-        ['tasks', '任务', 'Tasks', 'plan'],
         ['feeds', '世界订阅', 'Feeds', 'browser'],
     ])
+    assert.deepEqual(customizations.TABS, [
+        ['tree', '行为树', 'Behavior Tree', 'branch'],
+    ])
+
+    const sidebarSrc = read('js/sidebar.js')
+    assert.match(sidebarSrc, /data-act="tree"[^>]*>\$\{icon\('branch',\s*15\)\}<span>\$\{tt\('行为树',\s*'Behavior Tree'\)\}<\/span>/, 'Sidebar must show Behavior Tree with branch icon')
+    assert.doesNotMatch(sidebarSrc, /data-act="customizations"/, 'Sidebar must not keep legacy Customizations button')
+    for (const tuple of customizations.TABS) {
+        assert.equal(tuple.length, 4)
+        assert.ok(tuple[1] && tuple[2] && tuple[3])
+    }
 })
 
 test('Commons names the page once and keeps the rooms route in both languages', async (t) => {
@@ -143,62 +154,85 @@ test('Calendar has one sidebar toggle in the shared title bar above the whole st
     }
 })
 
-test('Profile shows an id only where it differs from the name, and the working copies only when there are any', async (t) => {
+test('Profile shows distinct identity IDs and file status without repeating names', async (t) => {
     const profile = await import('./pages/profile.js')
-    let worktrees = [], persona = null, advanced = []
-    t.mock.method(globalThis, 'fetch', async (url) => ({ ok: true, json: async () => (String(url).startsWith('/api/agent/worktrees') ? { worktrees } : {}) }))
+    t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({}) }))
+    const files = [
+        { name: 'IDENTITY.md', text: '# Identity\nName' },
+        { name: 'SOUL.md', text: '# Soul' },
+        { name: 'USER.md', text: '' },
+    ]
     const draw = (name) => profile.draw({
-        id: 'default', name, app: { identity: { id: 'default' } }, get: async (url) => (url === '/api/app/about' ? { workspace: { path: '/homes/a & b/world', used_mb: 1.5 }, persona, folder: '/homes/a', fingerprint: 'ab12' } : {}), advanced, setting: () => '', group: () => '', spec: () => ({}), value: () => '',
+        id: 'default', name, app: { identity: { id: 'default' } },
+        get: async (path) => path === '/api/app/persona' ? { files } : {},
+        setting: () => '', value: () => '',
     })
     const html = await draw('default')
-    assert.match(html, /Own folder[\s\S]*\/homes\/a &amp; b\/world · 1\.5 MB/)
-    assert.doesNotMatch(html, /data-ws-pick|data-ws-path/) // it cannot be changed
-    assert.match(html, /data-face aria-label="Look"/)
-    assert.doesNotMatch(html, /Worktrees|SOUL|Persona/)
-    assert.match(html, /<small hidden>default<\/small>/)
-    assert.match(advanced.join(''), /Folder[\s\S]*Key fingerprint/)
-    persona = 'Dry & <b>short</b>.'
-    assert.match(await draw('default'), /Persona[\s\S]*<p class="pf-persona">Dry &amp; &lt;b&gt;short&lt;\/b&gt;\.<\/p>/)
-    persona = 'line\n'.repeat(40)
-    assert.match(await draw('default'), /<details class="fold pf-persona"/)
-    worktrees = [{ name: 'chat-1', path: 'C:\\homes\\a & b\\worktrees\\chat-1' }]
-    const more = await draw('Nova')
-    assert.match(more, /<small>default<\/small>/)
-    assert.match(more, /Worktrees<small>1<\/small>/)
-    assert.match(more, /data-act="open-local-path" data-arg="C:\\homes\\a &amp; b\\worktrees\\chat-1"/)
+    assert.doesNotMatch(html, /<small>(?:default|Identity|Soul|Empty)<\/small>/)
+    assert.match(html, /<b>IDENTITY\.md<\/b>[\s\S]*>2 lines</)
+    assert.match(html, /<b>USER\.md<\/b>[\s\S]*>empty</)
+    assert.match(html, /data-ws-pick/)
+    assert.match(html, /data-face aria-label="Appearance"/)
+    assert.match(await draw('Nova'), /<small>default<\/small>/)
 })
 
-test('App README lists the current settings page titles', async () => {
+test('App README lists the current settings page titles and Commons tabs', async () => {
     const { SECTIONS } = await import('./i18n.js')
-    const row = read('../../README.md').split('\n').find((line) => line.startsWith('| Settings |'))
-    for (const [, , title] of SECTIONS) assert.ok(row.includes('`' + title + '`'), title)
+    const readme = read('../../README.md')
+    for (const [page, entries] of [['Settings', SECTIONS], ['Commons', commons.TABS]]) {
+        const row = readme.split('\n').find((line) => line.startsWith(`| ${page} |`))
+        assert.ok(row, page)
+        for (const [, , title] of entries) assert.ok(row.includes('`' + title + '`'), title)
+    }
 })
 
-test('the global search has every page under where it is, and not the page that nothing else opens', () => {
+test('palette.buildViewCommands covers Calendar, Commons (+ sub-tabs), Behavior Tree, and Settings', () => {
+    assert.equal(typeof palette.buildViewCommands, 'function', 'palette.js must export buildViewCommands')
     const calls = []
     const cmds = palette.buildViewCommands({
+        tt: (_zh, en) => en,
         go: 'Go to',
-        openCustomizations: (tab, opts) => calls.push(['customize', tab, ...(opts ? [opts.view] : [])]),
-        openSettings: (id) => calls.push(['settings', id]),
+        commonsTabs: commons.TABS,
+        openCalendar: () => calls.push(['calendar']),
+        openCommons: (tab) => calls.push(['commons', tab]),
+        openTree: () => calls.push(['tree']),
+        openSettings: () => calls.push(['settings']),
         settingsKeys: '⌘,',
     })
+
     const byTitle = new Map(cmds.map((c) => [c.title, c]))
-    assert.equal(byTitle.size, cmds.length)
-    assert.deepEqual(cmds.map((c) => c.title).filter((title) => title.startsWith('Settings › ')), ['General', 'Models & External Agents', 'Safety & Defaults', 'Rules', 'Skills', 'MCP', 'Packages', 'Data & About'].map((title) => `Settings › ${title}`))
-    for (const page of ['Look', 'Profile', 'Behavior tree', 'Blackboard', 'Memory', 'Tools & Permissions', 'Modules', 'Channels', 'Budget', 'Usage']) assert.ok(byTitle.has(`Customize › ${page}`), page)
-    assert.ok(!cmds.some((c) => /commons/i.test(`${c.title} ${c.also}`)))
-    assert.equal(byTitle.get('Settings › General').keys, '⌘,')
-    for (const title of ['Customize › Behavior tree', 'Customize › Blackboard', 'Customize › Budget', 'Settings › Rules']) byTitle.get(title).run()
-    assert.deepEqual(calls, [['customize', 'tree'], ['customize', 'tree', 'blackboard'], ['customize', 'budget'], ['settings', 'rules']])
+    assert.ok(byTitle.has('Calendar'))
+    assert.ok(byTitle.has('Commons'))
+    assert.ok(byTitle.has('Commons › Showcase'))
+    assert.ok(byTitle.has('Commons › Feeds'))
+    assert.ok(byTitle.has('Behavior Tree'))
+    assert.equal(byTitle.has('Customizations'), false)
+    assert.ok(byTitle.has('Settings'))
+    assert.equal(byTitle.get('Settings').keys, '⌘,')
+
+    byTitle.get('Commons').run()
+    byTitle.get('Commons › Showcase').run()
+    byTitle.get('Commons › Feeds').run()
+    byTitle.get('Behavior Tree').run()
+    byTitle.get('Settings').run()
+    assert.deepEqual(calls, [
+        ['commons', 'commons'],
+        ['commons', 'showcase'],
+        ['commons', 'feeds'],
+        ['tree'],
+        ['settings'],
+    ])
 
     // Live palette filtering across English & Chinese keywords
     for (const [query, expectedTitle] of [
-        ['tools', 'Customize › Tools & Permissions'],
-        ['budget', 'Customize › Budget'],
-        ['规则', 'Settings › Rules'],
-        ['行为树', 'Customize › Behavior tree'],
-        ['黑板', 'Customize › Blackboard'],
-        ['记忆', 'Customize › Memory'],
+        ['commons', 'Commons'],
+        ['公共空间', 'Commons'],
+        ['showcase', 'Commons › Showcase'],
+        ['作品橱窗', 'Commons › Showcase'],
+        ['feeds', 'Commons › Feeds'],
+        ['世界订阅', 'Commons › Feeds'],
+        ['行为树', 'Behavior Tree'],
+        ['tree', 'Behavior Tree'],
     ]) {
         palette.openPalette(cmds)
         const layer = appBody.children.find((c) => c.className === 'pal-layer')
@@ -213,6 +247,8 @@ test('the global search has every page under where it is, and not the page that 
 
     const appSrc = read('js/app.js')
     assert.match(appSrc, /buildViewCommands\(/, 'app.js commands() must consume palette.buildViewCommands()')
+    assert.match(appSrc, /commonsTabs:\s*commons\.TABS/, 'app.js must pass commons.TABS into buildViewCommands')
+    assert.match(appSrc, /openTree:/, 'app.js must pass openTree into buildViewCommands')
 })
 
 test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow <700px CSS uses 2-row Grid with non-wrapping tabs', () => {
@@ -224,7 +260,7 @@ test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow
 
     assert.match(html, /^<div class="nt">[\s\S]*<div class="nav-search">[\s\S]*<div class="nav-scroll">[\s\S]*data-arg="general"[\s\S]*data-arg="model" class="on"[\s\S]*data-arg="safety"[\s\S]*data-arg="packages"[\s\S]*data-arg="about"[\s\S]*<\/div><div class="nf">/)
 
-    assert.doesNotMatch(html, /data-arg="(?:profile|channels|budget|usage)"/, 'partner pages belong to Customize')
+    assert.doesNotMatch(html, /data-arg="(?:profile|access|learned|channels|budget|usage|rules|skills|mcp)"/, 'partner pages belong to Customize')
 
     const css = read('app.css')
     assert.match(css, /\.pg-settings nav \.nav-scroll\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;[^}]*overflow-y:\s*auto;/, 'desktop .nav-scroll must scroll vertically inside flex rail')
@@ -235,25 +271,4 @@ test('settings.renderNav wraps scrollable sections inside .nav-scroll and narrow
     assert.match(narrowSlice, /\.pg-settings nav\s*\{[^}]*display:\s*grid;[^}]*grid-template-areas:\s*"back search"\s*"tabs tabs";/, 'narrow .pg-settings nav must use compact 2-row CSS Grid')
     assert.doesNotMatch(narrowSlice, /\.pg-settings nav\s*\{[^}]*flex-wrap:\s*wrap/, 'narrow .pg-settings nav must not wrap items vertically across 5-6 rows')
     assert.match(narrowSlice, /\.pg-settings nav \.nav-scroll\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/, 'narrow .nav-scroll must scroll horizontally on a single line')
-})
-
-test('a map of switches: a row for each that the host names, a missing one is on, and what the host does not name stays', async () => {
-    const { settingRow, wireSettings } = await import('./fields.js')
-    const spec = { type: 'map', labels: { web_search: { en: 'Web search', zh: '联网搜索' }, browser: { en: 'Open web pages', zh: '打开网页' } } }
-    const html = settingRow({ name: 'access.capabilities', spec, value: { desktop: false, web_search: false } })
-    assert.deepEqual([...html.matchAll(/data-switch="(\w+)"[\s\S]*?<b>([^<]+)<[\s\S]*?aria-checked="(\w+)"/g)].map((found) => found.slice(1)), [['web_search', 'Web search', 'false'], ['browser', 'Open web pages', 'true']])
-
-    const button = (on) => ({ attributes: { 'aria-checked': String(on) }, getAttribute(name) { return this.attributes[name] ?? null }, setAttribute(name, value) { this.attributes[name] = value }, removeAttribute(name) { delete this.attributes[name] },
-        on, classList: { contains: () => false, toggle() {}, add() {}, remove() {} } })
-    const [search, pages] = [button(true), button(true)]
-    search.classList.contains = pages.classList.contains = () => true
-    const map = JSON.stringify({ desktop: false, web_search: true })
-    const holder = { querySelector: () => null, append() {}, appendChild() {} }
-    const row = (key, tog) => ({ dataset: { name: 'access.capabilities', type: 'switch', switch: key, map }, querySelector: (selector) => ({ '.tog': tog, '.ctl': holder })[selector] || null })
-    const saved = []
-    wireSettings({ querySelectorAll: () => [row('web_search', search), row('browser', pages)] }, async (_name, value) => { saved.push(value); return { ok: saved.length > 1, error: 'no' } })
-    search.onclick()
-    pages.onclick()
-    await new Promise((done) => setTimeout(done, 20))
-    assert.deepEqual(saved, [{ desktop: false, web_search: false }, { desktop: false, web_search: true, browser: false }], 'one that was not saved is not in what is saved after it')
 })

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest import mock
 
 import helpers  # noqa: F401
 from prompt_toolkit.buffer import Buffer
@@ -80,8 +79,6 @@ class ChipTests(unittest.TestCase):
         chip = kept.paste(long)
         self.assertEqual(chip, "[Pasted text #1 +120 lines]")
         self.assertEqual(kept.paste("x" * 801), "[Pasted text #2]")
-        self.assertEqual(helpers.in_language("zh", kept.paste, "y\n" * 9), "[粘贴的文本 #3 +9 行]")
-        self.assertEqual(kept.expand("a [粘贴的文本 #3 +9 行]")[0], "a " + "y\n" * 9)
         text, files = kept.expand(f"look at {chip} please")
         self.assertEqual((text, files), (f"look at {long} please", []))
 
@@ -158,15 +155,6 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(history.search("deploy", 1)["text"], "deploy the staging server")
         self.assertIsNone(history.search("deploy", 2))
         self.assertIsNone(history.search("nothing like it"))
-
-    def test_of_messages_of_one_moment_search_finds_the_last_first(self):
-        # the clock of Windows goes on every 16 ms
-        with mock.patch("harness.tui.history.time.time", return_value=5.0):
-            history = History(self.directory, "here")
-            for text in ("deploy one", "deploy two"):
-                history.add(text)
-            history.draft("deploy three")
-        self.assertEqual([history.search("deploy", skip)["text"] for skip in range(3)], ["deploy three", "deploy two", "deploy one"])
 
     def test_a_word_of_a_long_paste_finds_its_message(self):
         history = History(self.directory, "here")

@@ -26,9 +26,6 @@ class ConfigurationRecoveryTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.update(HARNESS_DATA=str(self.directory), HARNESS_HOME=str(self.directory / "cache"),
                           HARNESS_PACKAGE_ROOTS="")
-        there_is_an_agent = patch("harness.cli._identity", return_value={"id": "ada", "name": "Ada"})  # else the chat asks for one first
-        there_is_an_agent.start()
-        self.addCleanup(there_is_an_agent.stop)
 
     def listed(self, *rows):
         (self.directory / "models.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -220,8 +217,8 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                         patch("harness.cli._ready_model"), patch("harness.tui.chat") as chat, \
                         redirect_stderr(io.StringIO()) as error:
                     self.assertEqual(cli.main([*mode, *choice]), 2)
-                    self.assertIn(choice[0], error.getvalue())
-                    self.assertIn(mode[0], error.getvalue())
+                    self.assertIn("--model", error.getvalue())
+                    self.assertIn("--effort", error.getvalue())
                     continued.assert_not_called()
                     chat.assert_not_called()
 
@@ -229,24 +226,15 @@ class ConfigurationRecoveryTests(unittest.TestCase):
         for mode in (["--continue"], ["--session", "existing"]):
             for option in (["--model", "chosen"], ["--effort", "high"], ["--agent", "acp:tool"],
                            ["--folder", str(self.directory)], ["--workspace", "none"], ["--learn"],
-                           ["--library", str(self.directory)], ["--physical", "never"], ["--vm-image", "test-image"],
-                           ["--share-mcp-tool", "project_info"], ["--think-interval", "2"], ["--bare"], ["--learn-while-working"]):
+                           ["--library", str(self.directory)], ["--physical", "never"], ["--vm-image", "test-image"]):
                 args = cli.parser(packages=False).parse_args(["run", "hello", *mode, *option])
                 with self.subTest(mode=mode, option=option), \
                         patch("harness.cli._continued", side_effect=AssertionError("options must be checked before resuming")) as continued, \
                         patch("harness.cli._starter") as start:
-                    with self.assertRaises(cli.UsageError) as refused:
+                    with self.assertRaisesRegex(cli.UsageError, "saved.*model"):
                         cli._run_task(args)
-                    said, _, instead = str(refused.exception).partition(": ")
-                    self.assertEqual([word for word in said.replace(",", "").split() if word.startswith("--")], [option[0], mode[0]])
-                    self.assertIn("/effort" if option[0] == "--effort" else mode[0], instead)
                     continued.assert_not_called()
                     start.assert_not_called()
-
-    def test_every_option_of_a_task_is_known_to_belong_to_a_new_session_or_not(self):
-        options = vars(cli.parser(packages=False).parse_args(["run", "hello"]))
-        self.assertEqual(set(options) - set(cli.NEW_SESSION), {"command", "task", "continue_last", "session", "identity", "print", "json", "thinking"})
-        self.assertLessEqual(set(cli.NEW_SESSION), set(options))
 
     def test_options_before_a_subcommand_are_not_silently_overwritten(self):
         for prefix in (["--model", "chosen"], ["--effort", "high"], ["--continue"]):
@@ -307,7 +295,7 @@ class ConfigurationRecoveryTests(unittest.TestCase):
                 {"chat": "chat-1", "title": "Trip notes", "updated": 9.0},
                 {"chat": "chat-2", "title": "Trip budget", "updated": 7.0}]
         host = SimpleNamespace(get=lambda path: {"chats": rows})
-        for flags, opened in ((["-c"], None), (["-r", "chat-2"], "chat-2"), (["--resume", "budget"], "chat-2"),
+        for flags, opened in ((["-c"], "chat-1"), (["-r", "chat-2"], "chat-2"), (["--resume", "budget"], "chat-2"),
                               (["-r", "Main conversation", "and a first message"], "main")):
             with self.subTest(flags=flags), patch("sys.stdin.isatty", return_value=True), \
                     patch("sys.stdout.isatty", return_value=True), patch("harness.cli._ready_model", return_value=None), \

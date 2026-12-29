@@ -19,11 +19,14 @@ export function calendarSources(identities) {
     })
 }
 
-// Calendar ids are local to an identity: an entry is told apart by its `source` and its id. `label` names whose it is.
+// Keep the log- prefix used to match a search hit to the same event in a different range.
+// Calendar IDs are local to an identity, so only the copies for display have scoped IDs.
 export async function readCalendars(sources, read) {
     const calendars = await Promise.all(sources.map(({ id }) => read(id)))
     const unavailable = sources.filter((_, i) => !Array.isArray(calendars[i]?.entries)).map(s => s.label)
     if (unavailable.length) return { unavailable }
-    const entries = sources.flatMap(({ id, label }, i) => calendars[i].entries.map(e => ({ ...e, source: id, label })))
+    const entries = sources.flatMap(({ id, label }, i) => calendars[i].entries.map(e => ({
+        ...e, id: `${e.id}/${id}`, title: `${label} · ${e.title}`, source: id,
+    })))
     return { entries: entries.sort((a, b) => a.start - b.start) }
 }

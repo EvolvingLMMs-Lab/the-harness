@@ -1,17 +1,20 @@
 """External top-level sessions. The delegate registry stays in agents.py."""
 
 import json
-import os
 import re
-import signal
-import subprocess
-from contextlib import suppress
+import os
 from pathlib import Path
+import shutil
 
 from harness.sdk import home, user_env
 
 from .acp import AcpSession, Peer
-from .adapters import adapter_of
+from .acp_runtime import apply_claude_model_env
+from .codex_config import (
+    apply_codex_binary_path,
+    apply_codex_instructions_budget,
+    codex_binary_fingerprint,
+)
 from . import registry
 from .project import Project
 from .terminal import TerminalSession
@@ -97,12 +100,6 @@ def environment(settings, *, noninteractive: bool = True):
     return {**base, **fixed}
 
 
-def launch(name, settings, model=None):
-    """The command and the environment with which the ACP agent `name` is started, whatever it is started for."""
-    argv = command(settings)
-    return argv, adapter_of(name).environment(argv, environment(settings), model)
-
-
 def _cli_settings(identifier: str) -> dict | None:
     """Settings for a built-in AgentCli that speaks ACP natively (e.g. `agy acp`)."""
     from harness.sdk import providers
@@ -172,7 +169,7 @@ def adapter_fingerprint(name: str) -> tuple:
     """Cheap O(1) fingerprint of an ACP adapter's installed manifest and active CLI binary.
 
     Used by `onboarding.offered()` to detect adapter upgrades or newer local CLIs (such as
-    updating one that is installed for the user) and recycle warm probe sessions without restarting the app.
+    updating global `codex`) and recycle warm probe sessions without restarting the app.
     """
     short = str(name).removeprefix("acp:")
     installed_path = registry.root() / "installed" / f"{short}.json"
@@ -192,7 +189,7 @@ def adapter_fingerprint(name: str) -> tuple:
         inst_mtime,
         settings.get("version"),
         tuple(str(part) for part in argv),
-        adapter_of(name).fingerprint(argv, reg_env),
+        codex_binary_fingerprint(name, argv, reg_env),
     )
 
 
@@ -277,8 +274,11 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
         raise ValueError("use an ACP adapter to recover a native session")
     if terminal and (model or effort):
         raise ValueError("choose the model or effort in the terminal agent itself")
-    argv, env = ((command(settings), environment(settings, noninteractive=False)) if terminal else
-                 adapter_of(name).with_instructions(*launch(name, settings, model)))
+    argv, env = command(settings), environment(settings, noninteractive=not terminal)
+    if not terminal:
+        argv, env = apply_codex_instructions_budget(name, argv, env)
+        env = apply_codex_binary_path(name, argv, env)
+        env = apply_claude_model_env(name, env, model)
     project = Project(cwd, isolation, directory.name)
     session = (TerminalSession(directory, name, project.cwd, argv, env) if terminal else
                AcpSession(directory, name, project.cwd, argv, model, effort, env, restore=restore))
@@ -289,26 +289,73 @@ def session_adapter(name, directory, *, cwd, isolation, model, effort, restore=N
     return session
 
 
-def background(_server):
-    """What executions of a process before this one have left in folders of their own is removed when the host starts."""
-    from .content import Leftovers
+def conversation_runner(config, directory, *, cwd, restore=None, authority="owner", mode=None):
+    """Native thin-client ACP conversation runner for interactive/resident chats whose
+    model role uses `backend = "acp"`. Leaves the ACP agent unmodified (native auth,
+    system prompt, and built-in tools) while exposing caller `host_tools` via stdio MCP."""
+    main = getattr(config, "main", None) if not isinstance(config, dict) else config
+    if not isinstance(main, dict) or main.get("backend") != "acp":
+        return None
+    name = main.get("agent")
+    if not isinstance(name, str) or not name.startswith("acp:"):
+        raise ValueError('an acp model role names its agent: agent = "acp:<id>"')
+    settings = _acp_settings(name)
+    if not isinstance(settings, dict):
+        raise ValueError(f"connect {name!r} first (the-harness agents add {name.removeprefix('acp:')}) "
+                         f"or configure it in {config_path()}")
+    from .conversation import AcpConversationRun
 
-    return Leftovers()
+    is_restricted = bool(authority == "other" or (getattr(config, "runtime", None) or {}).get("shared_room"))
+    effective_mode = None if is_restricted else ("plan" if mode == "plan" else (main.get("mode") or None))
+    launch_argv = command(settings)
+    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
+    return AcpConversationRun(
+        config,
+        directory,
+        launch_argv,
+        cwd=cwd,
+        environment=launch_env,
+        auth_method=settings.get("auth_method"),
+        restore=restore,
+        authority=authority,
+        mode=effective_mode,
+    )
 
 
-def complete_with_tool(chat, tools, **given) -> str:
-    """One prompt to the ACP agent that `chat` names (an AgentChoice), in a session of its own that has `tools`
-    ({name: function}) besides those of the agent. See conversation.complete_acp_with_tool, which takes the rest."""
-    from .conversation import complete_acp_with_tool
+def blank_complete(
+    config,
+    *,
+    system_prompt: str = "",
+    prompt: str = "",
+    timeout: float = 45.0,
+    peer_pool=None,
+) -> str | None:
+    """Zero-context, zero-tool single-turn completion on an ACP agent for blank-model maintenance."""
+    main = getattr(config, "main", None) if not isinstance(config, dict) else config
+    if not isinstance(main, dict) or main.get("backend") != "acp":
+        return None
+    name = main.get("agent")
+    if not isinstance(name, str) or not name.startswith("acp:"):
+        return None
+    settings = _acp_settings(name)
+    if not isinstance(settings, dict):
+        return None
+    from .conversation import blank_complete_acp
 
-    def start():
-        settings = _acp_settings(chat.agent)
-        if not isinstance(settings, dict):
-            raise ValueError(f"connect {chat.agent!r} first (the-harness agents add {str(chat.agent).removeprefix('acp:')}) "
-                             f"or configure it in {config_path()}")
-        return *launch(chat.agent, settings, chat.model), settings.get("auth_method")
-
-    return complete_acp_with_tool(chat, tools, start, **given)
+    launch_argv = command(settings)
+    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
+    return blank_complete_acp(
+        name,
+        launch_argv,
+        system_prompt=system_prompt,
+        prompt=prompt,
+        model=main.get("model"),
+        effort=main.get("reasoning_effort"),
+        environment=launch_env,
+        auth_method=settings.get("auth_method"),
+        timeout=timeout,
+        peer_pool=peer_pool,
+    )
 
 
 def agent_ready(name, log=None):
@@ -335,10 +382,6 @@ def agent_ready(name, log=None):
     registry.install(identifier)
 
 
-# {agent: what ends its sign-in} of those that wait for their user.
-_SIGNING = {}
-
-
 def agent_sign_in(name, method=None, timeout=900.0):
     """Signing in to the ACP agent `name` ("acp:<id>", ready here) through the agent itself,
     as Zed offers an agent's authentication methods: no command line of the agent has to be
@@ -348,7 +391,6 @@ def agent_sign_in(name, method=None, timeout=900.0):
     description}] (one that takes an API key or a gateway is set in the agent's own
     settings). With `method`: that one, now; the agent opens what it needs (a page in the
     browser) and this returns once its user is through: {"signed_in": True, "method"}.
-    There is one at a time of an agent: another one, and agent_sign_in_stop, end it.
     A ValueError says why it could not be done."""
     import tempfile
 
@@ -357,88 +399,35 @@ def agent_sign_in(name, method=None, timeout=900.0):
     settings = _acp_settings(name)
     if not isinstance(settings, dict):
         raise ValueError(f"{name} is not connected here (the-harness agents add)")
-    if method is not None:
-        agent_sign_in_stop(name)
     # (the agent may still hold its folder for a moment after it is closed: Windows refuses to remove it then)
     with tempfile.TemporaryDirectory(prefix="harness-acp-sign-in-", ignore_cleanup_errors=True) as folder:
-        launch_argv, launch_env = launch(name, settings)
+        launch_argv = command(settings)
+        launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
         peer = Peer(launch_argv, folder, lambda message: None, lambda problem: None, launch_env)
         peer.start()
         try:
-            answer = peer.request("initialize", {"protocolVersion": 1, "clientCapabilities": {"auth": {"terminal": True}},
+            answer = peer.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
                                                  "clientInfo": {"name": "the-harness", "version": "1"}}).result(30)
-            offered = _ways_in(answer.get("authMethods") or [])
+            # the ways that need nothing typed here: one that takes a key or a gateway (it says so in
+            # its _meta, or in its own words) is set in the agent's own settings
+            offered = [row for row in answer.get("authMethods") or [] if isinstance(row, dict) and row.get("id")
+                       and not any(key in (row.get("_meta") or {}) for key in ("api-key", "gateway"))
+                       and not re.search(r"api key|gateway", f"{row.get('name')} {row.get('description')}", re.I)]
             if method is None:
                 return [{"id": row["id"], "name": str(row.get("name") or row["id"]),
                          "description": str(row.get("description") or "")} for row in offered]
-            way = next((row for row in offered if row["id"] == method), None)
-            if way is None:
+            if method not in {row["id"] for row in offered}:
                 raise ValueError(f"{name} offers no way to sign in called {method!r}: " +
                                  (", ".join(row["id"] for row in offered) or "it offers none through here"))
-            if way.get("type") == "terminal":
-                peer.close()
-                _sign_in_by_command(name, [*launch_argv, *way.get("args", ())], launch_env | (way.get("env") or {}), folder, timeout)
-                return {"signed_in": True, "method": method}
-            _SIGNING[name] = peer.close
             try:
                 peer.request("authenticate", {"methodId": method}).result(timeout)
             except TimeoutError:
                 raise ValueError("the sign-in was not finished in time: start it again and go through the page it opens") from None
             except RuntimeError as error:
                 raise ValueError(f"the agent did not sign in: {error}") from None
-            finally:
-                if _SIGNING.get(name) == peer.close:
-                    del _SIGNING[name]
             return {"signed_in": True, "method": method}
         finally:
             peer.close()
-
-
-def agent_sign_in_stop(name) -> None:
-    """End the sign-in to `name` that waits for its user, if there is one."""
-    if stop := _SIGNING.pop(name, None):
-        stop()
-
-
-def _ways_in(methods) -> list[dict]:
-    """The ways that need nothing typed here: one that takes a key or a gateway (it says so in its _meta, or in its own
-    words) is set in the agent's own settings. One of the type "terminal", a command of the agent, is one only of an
-    agent that has no other: the command opens the page by itself then, and beside another it is for a computer without
-    a browser, whose user copies a code."""
-    ways = [row for row in methods if isinstance(row, dict) and row.get("id")
-            and not any(key in (row.get("_meta") or {}) for key in ("api-key", "gateway"))
-            and not re.search(r"api key|gateway", f"{row.get('name')} {row.get('description')}", re.I)]
-    return [row for row in ways if row.get("type") != "terminal"] or ways
-
-
-def _sign_in_by_command(name, argv, env, folder, timeout) -> None:
-    """The way "terminal" of the protocol: the agent's own command with the arguments of the way, which ends with 0 once
-    its user is through. It is in no job of Windows: the browser that it may be the first to open is not to end with it."""
-    from harness.sdk import hidden_window_kwargs
-
-    alone = hidden_window_kwargs() if os.name == "nt" else {"start_new_session": True}
-    process = subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **alone)
-
-    def stop():
-        if process.poll() is not None:
-            return
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, **hidden_window_kwargs())
-        else:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-
-    _SIGNING[name] = stop
-    try:
-        said, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise ValueError("the sign-in was not finished in time: start it again and go through the page it opens") from None
-    finally:
-        stop()
-        if _SIGNING.get(name) is stop:
-            del _SIGNING[name]
-    if process.returncode:
-        raise ValueError("the agent did not sign in: " + " ".join(said.decode("utf-8", "replace").split())[-300:])
 
 
 def import_session(directory, provider, filename, follow):
@@ -467,7 +456,8 @@ def discover_sessions(name, folder, cursor=None):
     cwd = Path(folder).expanduser().resolve(strict=True)
     if not cwd.is_dir():
         raise ValueError("select a project directory")
-    launch_argv, launch_env = launch(name, settings)
+    launch_argv = command(settings)
+    launch_env = apply_codex_binary_path(name, launch_argv, environment(settings))
     peer = Peer(launch_argv, cwd, lambda message: None, lambda problem: None, launch_env)
     peer.start()
     try:

@@ -1,4 +1,4 @@
-"""What `adapters.CodexAdapter` needs of Codex: which copy of its CLI is started, and its configuration.
+"""Shared Codex ACP configuration bridging helpers.
 
 Maps Harness's `instructions.max_bytes` setting onto Codex's `project_doc_max_bytes`
 without downgrading higher user-configured values in `~/.codex/config.toml` or an
@@ -11,15 +11,20 @@ import os
 import re
 import subprocess
 import tomllib
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
 
 _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 _LOCAL_CODEX_VERSION_CACHE: dict[tuple[str, int, int], tuple[str | None, tuple | None]] = {}
 
 
-def parse_version(text: str | None) -> tuple[int, int, int, int, str] | None:
+def is_codex_agent(agent: str | None) -> bool:
+    """True when the ACP adapter identifier targets Codex."""
+    return "codex" in str(agent or "").lower()
+
+
+def _parse_semver(text: str | None) -> tuple[int, int, int, int, str] | None:
     """Parse a semantic version string into a comparable tuple where releases sort above
     prereleases of the same major.minor.patch (e.g. `0.177.1 > 0.177.1-alpha.1 > 0.177.0`)."""
     match = _SEMVER_RE.search(str(text or ""))
@@ -38,30 +43,35 @@ def _read_codex_pkg_version(pkg_json: Path) -> tuple[str | None, tuple | None]:
         if not isinstance(data, dict) or data.get("name") != "@openai/codex":
             return None, None
         ver = str(data.get("version") or "").strip()
-        parsed = parse_version(ver)
+        parsed = _parse_semver(ver)
         return (ver, parsed) if parsed is not None else (None, None)
     except (OSError, ValueError):
         return None, None
 
 
-def _is_codex_acp_launch(argv: Sequence[str]) -> bool:
-    return any("codex-acp" in str(part or "").lower() for part in argv)
+def _is_codex_acp_launch(argv: list[str] | tuple[str, ...] | None) -> bool:
+    return any("codex-acp" in str(part or "").lower() for part in (argv or ()))
 
 
-def _bundled_codex_version(argv: Sequence[str]) -> tuple[str | None, tuple | None]:
+def _bundled_codex_version(argv: list[str] | tuple[str, ...] | None) -> tuple[str | None, tuple | None]:
     """Read the version of `@openai/codex` bundled beside a `codex-acp` Node entrypoint."""
-    for part in argv:
+    for part in argv or ():
         text = str(part or "")
         if "codex-acp" not in text.lower():
             continue
         cur = Path(text).parent
         for _ in range(6):
-            inside = cur if cur.name == "node_modules" else cur / "node_modules"
-            ver, parsed = _read_codex_pkg_version(inside / "@openai" / "codex" / "package.json")
+            cand = cur / "node_modules" / "@openai" / "codex" / "package.json"
+            ver, parsed = _read_codex_pkg_version(cand)
             if parsed is not None:
                 return ver, parsed
+            if cur.name == "node_modules":
+                ver, parsed = _read_codex_pkg_version(cur / "@openai" / "codex" / "package.json")
+                if parsed is not None:
+                    return ver, parsed
+                break
             parent = cur.parent
-            if inside is cur or parent == cur:
+            if parent == cur:
                 break
             cur = parent
     return None, None
@@ -111,7 +121,7 @@ def _local_codex_version(codex_exe: str) -> tuple[str | None, tuple | None]:
         match = _SEMVER_RE.search(out)
         if ran.returncode == 0 and match:
             ver = match.group(0)
-            result = (ver, parse_version(ver))
+            result = (ver, _parse_semver(ver))
             _LOCAL_CODEX_VERSION_CACHE[cache_key] = result
             return result
     except (OSError, subprocess.SubprocessError):
@@ -119,7 +129,11 @@ def _local_codex_version(codex_exe: str) -> tuple[str | None, tuple | None]:
     return None, None
 
 
-def binary_path(argv: Sequence[str], env: dict[str, str]) -> str | None:
+def resolve_codex_binary_path(
+    agent: str | None,
+    argv: list[str] | tuple[str, ...] | None,
+    env: dict[str, str] | None = None,
+) -> str | None:
     """Resolve `CODEX_PATH` for `codex-acp` launches so a newer locally installed `codex`
     CLI is used instead of an outdated `@openai/codex` bundled inside `codex-acp`.
 
@@ -129,9 +143,14 @@ def binary_path(argv: Sequence[str], env: dict[str, str]) -> str | None:
     3. Local `codex` CLI on PATH when strictly newer than `codex-acp`'s bundled `@openai/codex`
        (or when no bundled version metadata is present).
     """
-    explicit = str(env.get("CODEX_PATH") or "").strip() or str(os.environ.get("CODEX_PATH") or "").strip()
-    if explicit:
-        return explicit
+    if not is_codex_agent(agent):
+        return None
+    explicit_env = str((env or {}).get("CODEX_PATH") or "").strip()
+    if explicit_env:
+        return explicit_env
+    explicit_os = str(os.environ.get("CODEX_PATH") or "").strip()
+    if explicit_os:
+        return explicit_os
     if not _is_codex_acp_launch(argv):
         return None
     from harness.sdk import providers
@@ -148,9 +167,31 @@ def binary_path(argv: Sequence[str], env: dict[str, str]) -> str | None:
     return None
 
 
-def binary_fingerprint(argv: Sequence[str], env: dict[str, str]) -> tuple:
+def apply_codex_binary_path(
+    agent: str | None,
+    argv: list[str] | tuple[str, ...] | None,
+    env: dict[str, str] | None,
+) -> dict[str, str] | None:
+    """Inject resolved `CODEX_PATH` into `env` for `codex-acp` launches when applicable."""
+    out_env = dict(env) if env is not None else None
+    resolved = resolve_codex_binary_path(agent, argv, out_env)
+    if not resolved:
+        return out_env
+    if out_env is None:
+        out_env = dict(os.environ)
+    out_env["CODEX_PATH"] = resolved
+    return out_env
+
+
+def codex_binary_fingerprint(
+    agent: str | None,
+    argv: list[str] | tuple[str, ...] | None,
+    env: dict[str, str] | None = None,
+) -> tuple | None:
     """Lightweight fingerprint of the active Codex CLI binary/version for cache invalidation."""
-    resolved = binary_path(argv, env)
+    if not is_codex_agent(agent):
+        return None
+    resolved = resolve_codex_binary_path(agent, argv, env)
     bundled_ver, _ = _bundled_codex_version(argv)
     local_ver = _local_codex_version(resolved)[0] if resolved else None
     return (resolved or "", local_ver or "", bundled_ver or "")
@@ -169,16 +210,17 @@ def _parse_int(value: Any) -> int | None:
     return None
 
 
-def _home(env: dict[str, str]) -> Path:
+def resolve_codex_home(env: dict[str, str] | None = None) -> Path:
     """Resolve Codex's home directory from `CODEX_HOME`, `HOME`/`USERPROFILE`, or `Path.home()`."""
-    raw_home = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
+    source = env or {}
+    raw_home = source.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
     if raw_home:
         return Path(raw_home).expanduser()
-    home_dir = env.get("HOME") or env.get("USERPROFILE") or str(Path.home())
+    home_dir = source.get("HOME") or source.get("USERPROFILE") or str(Path.home())
     return Path(home_dir) / ".codex"
 
 
-def _config_toml(codex_home: Path) -> dict[str, Any]:
+def read_codex_config_toml(codex_home: Path) -> dict[str, Any]:
     """Read `<codex_home>/config.toml` as a dict, returning `{}` if absent or invalid."""
     cfg_path = codex_home / "config.toml"
     if not cfg_path.is_file():
@@ -190,9 +232,9 @@ def _config_toml(codex_home: Path) -> dict[str, Any]:
         return {}
 
 
-def config_of(env: dict[str, str]) -> dict[str, Any]:
+def parse_codex_config_env(env: dict[str, str] | None) -> dict[str, Any]:
     """Parse an existing `CODEX_CONFIG` JSON object from `env`, returning `{}` if absent/invalid."""
-    raw = env.get("CODEX_CONFIG")
+    raw = (env or {}).get("CODEX_CONFIG")
     if not isinstance(raw, str) or not raw.strip():
         return {}
     try:
@@ -202,22 +244,64 @@ def config_of(env: dict[str, str]) -> dict[str, Any]:
         return {}
 
 
-def _instructions_max_bytes() -> int | None:
-    """Harness's `instructions.max_bytes` (default `65536`). `None` when instructions loading
-    is disabled (`load == "off"`) or `max_bytes <= 0`."""
+def resolve_harness_instructions_max_bytes(config: Any = None) -> int | None:
+    """Resolve Harness's effective `instructions.max_bytes` target.
+
+    Prefers explicit `config.runtime["instructions"]` when provided, falling back to
+    `Settings(data()).get()["instructions"]` (default `65536`). Returns `None` when
+    instructions loading is disabled (`load == "off"`) or `max_bytes <= 0`.
+    """
     from harness.sdk import Settings, data, settings_schema
 
-    merged: dict[str, Any] = {"load": "all", "max_bytes": int(settings_schema["instructions"]["max_bytes"][0])}
+    default_max = int(settings_schema["instructions"]["max_bytes"][0])
+    merged: dict[str, Any] = {"load": "all", "max_bytes": default_max}
     try:
         inst_settings = Settings(data()).get().get("instructions")
         if isinstance(inst_settings, dict):
             merged.update({k: v for k, v in inst_settings.items() if v is not None})
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    if str(merged["load"] or "all").strip().lower() == "off":
+
+    runtime_cfg = getattr(config, "runtime", None) if not isinstance(config, dict) else config
+    if isinstance(runtime_cfg, dict):
+        override = runtime_cfg.get("instructions")
+        if isinstance(override, dict):
+            merged.update({k: v for k, v in override.items() if v is not None})
+
+    if str(merged.get("load") or "all").strip().lower() == "off":
         return None
-    val = _parse_int(merged["max_bytes"])
-    return val if val is not None and val > 0 else None
+    val = _parse_int(merged.get("max_bytes"))
+    if val is None or val <= 0:
+        return None
+    return val
+
+
+def effective_codex_project_doc_max_bytes(
+    target_max_bytes: int | None,
+    *,
+    env: dict[str, str] | None = None,
+    toml_data: dict[str, Any] | None = None,
+) -> int | None:
+    """Return `target_max_bytes` when Codex should be raised to it, or `None` to leave untouched.
+
+    Never downgrades a user-configured `project_doc_max_bytes >= target_max_bytes` from
+    either `<CODEX_HOME>/config.toml` or `env["CODEX_CONFIG"]`.
+    """
+    if target_max_bytes is None or target_max_bytes <= 0:
+        return None
+
+    env_cfg = parse_codex_config_env(env)
+    env_val = _parse_int(env_cfg.get("project_doc_max_bytes"))
+    if env_val is not None and env_val >= target_max_bytes:
+        return None
+
+    if toml_data is None:
+        toml_data = read_codex_config_toml(resolve_codex_home(env))
+    toml_val = _parse_int(toml_data.get("project_doc_max_bytes"))
+    if toml_val is not None and toml_val >= target_max_bytes:
+        return None
+
+    return int(target_max_bytes)
 
 
 def _has_cli_project_doc_override(argv: list[str]) -> bool:
@@ -231,16 +315,36 @@ def _has_cli_project_doc_override(argv: list[str]) -> bool:
     return False
 
 
-def with_project_doc_budget(argv: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+def apply_codex_instructions_budget(
+    agent: str | None,
+    argv: list[str],
+    env: dict[str, str] | None,
+    *,
+    config: Any = None,
+    target_max_bytes: int | None = None,
+) -> tuple[list[str], dict[str, str] | None]:
     """Bridge Harness `instructions.max_bytes` into Codex ACP launch `(argv, env)`.
 
-    Launches where the user already configured an equal/larger `project_doc_max_bytes`, in
-    `<CODEX_HOME>/config.toml` or `env["CODEX_CONFIG"]`, are returned unchanged.
+    Non-Codex agents or launches where the user already configured an equal/larger budget
+    are returned unchanged.
     """
-    target, own = _instructions_max_bytes(), config_of(env)
-    if target is None or any((_parse_int(one.get("project_doc_max_bytes")) or 0) >= target for one in (own, _config_toml(_home(env)))):
-        return argv, env
-    env = env | {"CODEX_CONFIG": json.dumps(own | {"project_doc_max_bytes": target}, ensure_ascii=False)}
-    if Path(argv[0]).stem.lower().startswith("codex") and not _has_cli_project_doc_override(argv):
-        argv = [*argv, "-c", f"project_doc_max_bytes={target}"]
-    return argv, env
+    out_argv = list(argv)
+    out_env = dict(env) if env is not None else None
+    if not is_codex_agent(agent):
+        return out_argv, out_env
+
+    target = resolve_harness_instructions_max_bytes(config) if target_max_bytes is None else target_max_bytes
+    override = effective_codex_project_doc_max_bytes(target, env=out_env)
+    if override is None:
+        return out_argv, out_env
+
+    if out_env is None:
+        out_env = dict(os.environ)
+    merged_cfg = parse_codex_config_env(out_env)
+    merged_cfg["project_doc_max_bytes"] = override
+    out_env["CODEX_CONFIG"] = json.dumps(merged_cfg, ensure_ascii=False)
+
+    exe_stem = Path(out_argv[0]).stem.lower() if out_argv else ""
+    if exe_stem.startswith("codex") and not _has_cli_project_doc_override(out_argv):
+        out_argv = [*out_argv, "-c", f"project_doc_max_bytes={override}"]
+    return out_argv, out_env

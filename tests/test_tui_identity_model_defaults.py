@@ -8,7 +8,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from helpers import in_language
+import helpers  # noqa: F401
 from harness import settings as core_settings
 from harness.tui import settings as tui_settings
 
@@ -16,14 +16,14 @@ from harness.tui import settings as tui_settings
 class TuiEffortAndModelOptionsTests(unittest.TestCase):
     def test_tui_shown_and_interactive_pickers_for_effort_and_model_options(self):
         desc = core_settings.described()
-        self.assertEqual(tui_settings.shown(desc["model"]["model_options"], {}), "Default")
-        self.assertEqual(in_language("zh", tui_settings.shown, desc["model"]["model_options"], {}), "默认")
+        self.assertEqual(tui_settings.shown(desc["model"]["model_options"], {}, "en"), "Default")
+        self.assertEqual(tui_settings.shown(desc["model"]["model_options"], {}, "zh"), "默认")
         self.assertEqual(
-            tui_settings.shown(desc["model"]["model_options"], {"context": "500k", "fast": "true"}),
+            tui_settings.shown(desc["model"]["model_options"], {"context": "500k", "fast": "true"}, "en"),
             "context=500k, fast=true",
         )
-        self.assertEqual(tui_settings.shown(desc["agent"]["reasoning_effort"], ""), "Follow global default")
-        self.assertEqual(in_language("zh", tui_settings.shown, desc["agent"]["reasoning_effort"], ""), "跟随全局默认")
+        self.assertEqual(tui_settings.shown(desc["agent"]["reasoning_effort"], "", "en"), "Follow global default")
+        self.assertEqual(tui_settings.shown(desc["agent"]["reasoning_effort"], "", "zh"), "跟随全局默认")
 
         grok = {
             "id": "m-grok",
@@ -67,7 +67,7 @@ class TuiEffortAndModelOptionsTests(unittest.TestCase):
         with mock.patch.object(tui_settings.views, "choose", side_effect=pick_last):
             chosen = asyncio.run(
                 tui_settings._pick_effort(
-                    host, Path("."), id_eff_row, own={"agent.model": ""}, values={"model": {"reasoning_effort": "high"}}
+                    host, Path("."), id_eff_row, own={"agent.model": ""}, values={"model": {"reasoning_effort": "high"}}, lang="en"
                 )
             )
         self.assertEqual(chosen, "xhigh")
@@ -82,7 +82,7 @@ class TuiEffortAndModelOptionsTests(unittest.TestCase):
         with mock.patch.object(tui_settings.views, "failed", side_effect=rec_fail):
             none_val = asyncio.run(
                 tui_settings._pick_effort(
-                    host, Path("."), id_eff_row, own={"agent.model": "m-plain"}, values={"model": {}}
+                    host, Path("."), id_eff_row, own={"agent.model": "m-plain"}, values={"model": {}}, lang="en"
                 )
             )
         self.assertIsNone(none_val)
@@ -103,7 +103,7 @@ class TuiEffortAndModelOptionsTests(unittest.TestCase):
         }
         with mock.patch.object(tui_settings.views, "choose", side_effect=fake_choose):
             updated = asyncio.run(
-                tui_settings._edit_model_options(host, Path("."), opt_row, own={"agent.model": ""})
+                tui_settings._edit_model_options(host, Path("."), opt_row, own={"agent.model": ""}, lang="en")
             )
         self.assertEqual(updated, {"context": "500k"})
 

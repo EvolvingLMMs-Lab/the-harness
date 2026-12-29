@@ -2,26 +2,22 @@
 import { esc, tt } from './i18n.js'
 import { dialog, closeDialog, empty } from './ui.js'
 import { icon } from './icons.js'
-import { plain, workspaceOf } from './talk_logic.js'
+import { plain } from './talk_logic.js'
 import { isImageAttachment } from './attachments.js'
-import { previewQuery } from './shared_preview_logic.js'
-import { nameOf as workspaceName } from './workspaces.js'
 
 const PAGE = 60
-export const KINDS = [
-    ['all', '全部', 'All', () => true, 'search'],
-    ['image', '图片', 'Images', m => m.files.some(isImageAttachment), 'image'],
-    ['file', '文件', 'Files', m => m.files.some(f => !isImageAttachment(f)) || !!previewQuery('message', m), 'file'],
-    ['link', '链接', 'Links', m => /https?:\/\//i.test(m.text), 'link'],
-    ['about', '工作区', 'Workspace', m => !!workspaceOf(m), 'folder'],
+const KINDS = [
+    ['all', '全部', 'All', () => true],
+    ['image', '图片', 'Images', m => m.files.some(isImageAttachment)],
+    ['file', '文件', 'Files', m => m.files.some(f => !isImageAttachment(f))],
+    ['link', '链接', 'Links', m => /https?:\/\//i.test(m.text)],
+    ['task', '工作区', 'Workspace', m => !!m.task],
 ]
-// The kinds of which there are some.
-export const kindsIn = messages => KINDS.filter(k => messages.some(k[3]))
 
 // The newest first: messages of that kind that hold the words, in what is said or what is attached.
 export function found(messages, kind, words) {
     const fits = KINDS.find(k => k[0] === kind)[3], q = words.trim().toLowerCase()
-    return messages.filter(m => fits(m) && [plain(m.text), workspaceOf(m) && workspaceName(m.about), ...m.files.map(f => f.name)]
+    return messages.filter(m => fits(m) && [plain(m.text), m.task?.title, ...m.files.map(f => f.name)]
         .some(s => String(s || '').toLowerCase().includes(q))).reverse()
 }
 
@@ -33,12 +29,13 @@ function marked(text, words) {
 }
 
 // `load`: all its messages, or null; `row(m)`: {face, name, time, text}; `picture(file)`: its address.
-export function historyDialog({ kind = 'all', load, row, picture, onPick }) {
+export function historyDialog({ group, kind = 'all', load, row, picture, onPick }) {
     const title = tt('搜索消息','Search messages'), close = tt('关闭','Close'), search = tt('搜索','Search')
+    const kinds = KINDS.filter(k => !group || ['all','link'].includes(k[0]))
     let messages = null, shown = PAGE
     const d = dialog(`<header class="dlg-head"><h5>${title}</h5><button type="button" class="pg-ic" data-dismiss aria-label="${close}">${icon('close')}</button></header>
         <label class="ra-search">${icon('search',14)}<input type="search" autocomplete="off" placeholder="${search}" aria-label="${search}"></label>
-        <div class="th-kinds" role="tablist">${KINDS.map(k => `<button type="button" role="tab" data-kind="${k[0]}" aria-selected="${k[0] === kind}"${k[0] === 'all' || k[0] === kind ? '' : ' hidden'}>${tt(k[1],k[2])}</button>`).join('')}</div>
+        <div class="th-kinds" role="tablist">${kinds.map(k => `<button type="button" role="tab" data-kind="${k[0]}" aria-selected="${k[0] === kind}">${tt(k[1],k[2])}</button>`).join('')}</div>
         <div class="th-list" tabindex="-1"><div class="ra-none">${tt('加载中…','Loading…')}</div></div>`)
     d.classList.add('has-head','th-dialog')
     const list = d.querySelector('.th-list'), find = d.querySelector('input')
@@ -79,8 +76,6 @@ export function historyDialog({ kind = 'all', load, row, picture, onPick }) {
         if (!d.isConnected) return
         if (!rows) { list.innerHTML = empty(tt('加载失败','Unable to load')); return }
         messages = rows
-        const there = kindsIn(rows)
-        for (const b of d.querySelectorAll('[data-kind]')) b.hidden = !there.some(k => k[0] === b.dataset.kind) && b.dataset.kind !== 'all'
         draw()
     })
 }

@@ -121,12 +121,11 @@ class History:
     # Ctrl+R.
 
     def search(self, query: str, skip: int = 0):
-        """The (skip+1)th newest different message with `query` in it, from every directory. Of
-        those of one moment, as the clock of Windows tells it, the one kept last is the newest."""
+        """The (skip+1)th newest different message with `query` in it, from every directory."""
         if not query:
             return None
         wanted, seen = query.lower(), set()
-        for entry in sorted(reversed(self.entries + self.drafts), key=lambda entry: entry.get("time") or 0, reverse=True):
+        for entry in sorted(self.entries + self.drafts, key=lambda entry: entry.get("time") or 0, reverse=True):
             text = entry["text"]
             in_paste = any(wanted in str(value).lower() for value in (entry.get("pastes") or {}).values())
             if (wanted in text.lower() or in_paste) and text not in seen:

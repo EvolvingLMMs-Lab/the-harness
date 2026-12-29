@@ -116,35 +116,22 @@
     font-weight: 400;
 }
 .mom-compose { --mom-size: 36px; padding: 14px 0; }
-.mom-box,
+.mom-canvas .mom-prompt,
+.mom-editor,
 .mom-content {
     flex: 1 1 0;
     min-width: 0;
     overflow-wrap: anywhere;
 }
-/* The line to write in and the whole box are in one place: it grows from the one into the other, and back. */
-.mom-box { position: relative; min-height: 36px; }
 .mom-canvas .mom-prompt {
-    position: absolute;
-    inset: 0 0 auto;
+    align-self: center;
     height: 36px;
-    transition: opacity var(--t-fast) var(--ease), visibility 0s;
     color: var(--ar-dim);
     font-size: var(--fs-14);
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
 }
-.mom-editor {
-    display: grid;
-    grid-template-rows: 0fr;
-    visibility: hidden;
-    opacity: 0;
-    transition: grid-template-rows var(--t-panel) var(--ease), opacity var(--t-panel) var(--ease), visibility 0s var(--t-panel);
-}
-.mom-editor > div { min-height: 0; overflow: hidden; margin: -4px; padding: 4px; }
-.mom-compose.open .mom-editor { grid-template-rows: 1fr; visibility: visible; opacity: 1; transition-delay: 0s; }
-.mom-compose.open .mom-prompt { visibility: hidden; opacity: 0; }
 .mom-compose > [data-photo] { margin-top: 4px; }
 .mom-editor textarea,
 .mom-reply input {
@@ -173,9 +160,7 @@
 .mom-canvas .mom-notice button,
 .mom-canvas .mom-reply button { color: var(--ar-accent); margin-left: 12px; flex: none; }
 .mom-content > header {
-    display: flex;
-    align-items: baseline;
-    gap: 5px;
+    display: block;
     color: var(--ar-dim);
     font-size: var(--fs-12);
     line-height: 20px;
@@ -184,12 +169,8 @@
     color: var(--ar-fg);
     font-size: var(--fs-14);
     font-weight: 600;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
-.mom-content > header span { flex: none; white-space: nowrap; }
 .mom-text { white-space: pre-wrap; font-size: var(--fs-14); line-height: 1.6; margin-top: 4px; user-select: text; }
 .mom-canvas .mom-image { display: block; margin-top: 10px; cursor: zoom-in; max-width: 100%; }
 .mom-image img { display: block; max-width: 100%; max-height: 420px; border-radius: var(--r-md); }
@@ -210,9 +191,9 @@
 .mom-actions { display: flex; gap: 18px; margin-top: 8px; color: var(--ar-dim); font-size: var(--fs-12); }
 .mom-canvas .mom-actions button { display: inline-flex; gap: 5px; align-items: center; min-height: 24px; min-width: 24px; }
 .mom-canvas .mom-actions [data-direct] { margin-left: auto; color: var(--ar-muted); }
-.mom-canvas .mom-actions [aria-pressed=true] { color: var(--ar-outcome-failed); }
+.mom-canvas .mom-actions [aria-pressed=true] { color: #e95771; }
 .mom-actions [aria-pressed=true] svg { fill: currentColor; }
-.mom-canvas :is(.mom-actions, .mom-author-bar, .mom-content > header, .mom-unread-strip) button:not([aria-pressed=true]):hover,
+.mom-canvas :is(.mom-actions, .mom-author-bar, .mom-content > header, .mom-unread-strip) button:hover,
 .mom-canvas .mom-prompt:hover { color: var(--ar-accent); }
 .mom-reply-well { background: var(--mom-inset); border-radius: var(--r-sm); margin-top: 8px; padding: 6px 12px; }
 .mom-canvas .mom-reply-well button {

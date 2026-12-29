@@ -28,7 +28,7 @@ programs reach only the installation, the source and the services, and nothing i
 
 from fnmatch import fnmatchcase
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import sys
 import threading
 
@@ -60,10 +60,9 @@ def _strip_win_extended(path: str) -> str:
 
 def credentials(path: str) -> bool:
     """Whether `path` is a file that holds credentials, by the names such files have, or
-    the harness's own config.toml (its [keys]). Both separators part it on every system:
-    PowerShell takes a backslash on Linux and macOS too."""
+    the harness's own config.toml (its [keys])."""
     clean = _strip_win_extended(str(path))
-    parts = PureWindowsPath(clean).parts
+    parts = Path(clean).parts
     name = parts[-1].lower() if parts else ""
     return (name in _CREDENTIAL_FILES or name.startswith(".env.")
             or any(part.lower() in _CREDENTIAL_FOLDERS for part in parts)

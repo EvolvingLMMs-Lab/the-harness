@@ -1,11 +1,10 @@
 ---
 title: "Write a chat channel"
-description: "Declare a chat service as a channel: its fields, its login, who comes in, and what there is and can be done there."
+description: "Declare a chat service as a channel: its fields, its login, its groups, its owner and the verbs the agent uses."
 ---
 
-A **channel** is a chat service an agent identity is reachable in: each
-account that is connected is an object of the App in its world, `/App/<account>`, which contains the
-conversations there, has what can be done there as its programs, and decides who comes in. The Harness
+A **channel** is a chat service an agent identity is reachable in: your private chat with it
+there joins the main conversation, a group it was let into is a chat of its own. The Harness
 knows no chat service by name. A channel comes from a package, and everything the app, the
 terminal chat and the command line ask and show when an account is connected comes from what
 that package declares.
@@ -41,20 +40,22 @@ identity it belongs to, and `{<id>}` the value of one of its fields. The entry a
 A text is given in English and Chinese (`{ en = "...", zh = "..." }`); one string stands for
 both.
 
-## Connecting an account
+## The four steps
 
-The identity is chosen first by the frontend; the rest is declared.
+Connecting an account always goes in this order. The identity is chosen first by the
+frontend; the rest is declared.
 
-### Fields: `fields`
+### 1. Identity and policies: `fields`
 
 ```toml
 [[channel.fields]]
 id = "dm"
 kind = "choice"                        # choice, text, bool or secret
 label = { en = "Private messages from strangers", zh = "陌生人私聊" }
+help = { en = "You and paired people can always talk to it", zh = "你和已配对的人始终可以和它私聊" }
 default = "pairing"
 choices = [
-    { value = "pairing", en = "Ask first", zh = "先问" },
+    { value = "pairing", en = "Give a pairing code", zh = "给一个配对码" },
     { value = "open", en = "Anyone", zh = "任何人" },
 ]
 
@@ -76,112 +77,81 @@ A frontend draws one control for each field. The values go into the account's fi
 with the credentials instead, never in that file, and reaches the entry in the environment
 variable it names.
 
-### Login: `login`
+### 2. Login: `login`
 
 ```toml
 [channel.login]
 text = { en = "Scan the code with Example Chat on your phone.", zh = "用手机上的示例聊天扫码。" }
 verb = "chat.login"       # optional: what the login shows now
-online = "chat.online"    # the event (data: online, user, reason, login)
+online = "chat.online"    # the event that says it logged in or out (data.online)
 ```
 
 While the account waits, a frontend shows `text` (with `{<id>}` of a field filled in). When
 `verb` is declared, it is asked as the owner and its result is shown too: `qr` (an image as
-a `data:` URL), `url` (a link to open), `text` (a line).
+a `data:` URL), `url` (a link to open), `text` (a line). The account counts as logged in
+once the `online` event said so, or once its list of groups answers.
 
-The `online` event says with `online: true` that the account is there, and with `user` what it is called;
-the same account that was disconnected goes on in its object by that name. `online: false` with
-`login: false` and a `reason` says that the login is refused, and the object says so too. Without
-`login` it is only cut off for a while, and nothing in the world changes. A space in Python tells
-it in this way with `harness.sdk.space_online`.
-
-### Groups: `groups`
+### 3. Groups: `groups`
 
 ```toml
 [channel.groups]
-list = "chat.groups"          # -> {groups: [{group, name}]}: for a frontend, to choose from
-member = "chat.membership"    # optional: the event that the account is in a group now or no longer (data: chat, member)
+list = "chat.groups"          # -> {groups: [{group, name, entered}]}
+enter = "chat.enter_group"    # args {group, mode}
+leave = "chat.leave_group"    # args {group}
+modes = [
+    { value = "mention", en = "When it is named", zh = "被点名时" },
+    { value = "all", en = "Every message", zh = "每条消息" },
+]
 ```
 
-## Who comes in: `admission`
+The account enters no group by default; the owner ticks the ones it may enter. A channel
+without groups leaves this table out, and the step is not shown.
 
-The space hands on every message it gets, whoever sent it, and sends wherever it is asked to. It holds
-nobody back. Whether a message comes in is decided by the object of the account: a person or a group is
-admitted, waits for a participant to decide, or is refused. What somebody said who waits is kept and is
-no message until then, and the agent does not get it.
+### 4. The owner: `owner`
 
 ```toml
-[channel.admission]           # which fields say how it is at first
-way = "dm"                    # "pairing": others are asked about; "allowlist": nobody else; "open": everyone
-people = "senders"            # a field with accounts, separated by commas; "*" is everyone
-groups = "rooms"              # the same for groups
-hears = "addressed"           # optional: of a group only what is `addressed` is heard at first
+[channel.owner]
+code = "chat.owner_code"      # -> {code, expires}
+bound = "chat.owner_bound"    # the event once the code arrived (data.user)
+text = { en = "From your own account, send this code to it.", zh = "用你自己的账号把这个码发给它。" }
 ```
 
-Without this table a stranger's first message is asked about.
+The one-time code is shown with `text`, here and in the main conversation. Once the `bound`
+event comes, that account is the owner: its private chat is the main conversation, and
+approval requests reach it there.
 
-## Messages and notifications
+## Messages and pairing
 
 ```toml
 [channel.messages]
-event = "chat.message"   # data: chat, from, name, text or blocks, message, addressed, group_name
-reply = "chat.reply"     # object: the message; args {text, blocks}
-send = "chat.send"       # object: the chat; args {text, blocks}
-private = "private:"     # optional: what `chat` begins with for a private chat, the user follows
-media = true             # optional: the verbs take `blocks`, whatever is no text
-changed = "chat.changed" # optional: a message became another (data: chat, message, change, ...)
+event = "chat.message"   # data: chat, text, message, name, owner, addressed, group_name
+reply = "chat.reply"     # object: the message; args {text}
+send = "chat.send"       # object: the chat; args {text}
 
-[channel.notifications]  # optional: what the service tells besides messages
-event = "chat.notification"
-said = ["comment"]       # the kinds, in `what` of the data, that are what somebody said
+[channel.pairing]
+requested = "chat.pairing_requested"   # data: user, name, code, expires
+approve = "chat.pair"                  # args {code} -> {user}
+revoke = "chat.unpair"                 # args {user}
 ```
 
-In a message event, `chat` is `private:<user>` for a private chat, or begins with what `private`
-declares, and is anything else for a group; `from` is the account of who said it; `addressed` that it names the
-account or is meant for it; `message` is what `reply` takes as its object. `blocks` is the message as content blocks of the
-[Agent Client Protocol](https://agentclientprotocol.com/protocol/content), pictures and files with their content; `harness.sdk.space_media` reads and writes them.
-A channel that takes only text leaves `media` out, and a message with something else is then not sent, with the reason.
+In a message event, `chat` is `private:<user>` for a private chat and anything else for a
+group; `owner` says the sender is the bound owner; `addressed` that it names the account or
+is meant for it; `message` is what `reply` takes as its object. A pairing request appears in
+the main conversation.
 
-The event `changed` says of a `message` in a `chat` what became of it, in `change`: `edited` with the new
-`text`, `withdrawn`, or `reaction` with the `reaction` as text, and `removed: true` when it is taken
-back. `from` is who did it, and is left out when the service does not say. Put `message` in the result of
-`send` and `reply` too, and a reaction to what the agent sent finds it.
-
-A notification whose `what` is among `said` is a message, with the same data. Every other is one of the news
-of what it is about: its `text`, `title`, `url` and `body` are kept.
-
-## What there is: `things` and `programs`
-
-```toml
-[channel.things.server]          # a kind of thing, by your own word
-
-[channel.things.chat]
-in = "server"                    # the kind it is in
-acts = "chat.chat"               # the type of the vocabulary whose verbs are its programs
-admits = true                    # who is admitted is a thing of this kind
-
-[channel.things.message]
-acts = "chat.message"
-
-[channel.programs."chat.open"]   # more of a verb
-gives = "chat"                   # its result is one more thing, of this kind
-to = "address"                   # this argument names an account that something is said to
-```
-
-Every verb of the vocabulary, but those named above, is a program of the thing it is for, and the agent
-calls it by its path. What comes says where it is with `in` in its data, from the outermost thing to the innermost:
-`[{"kind": "server", "id": "s1", "name": "Tea"}, {"kind": "chat", "id": "group:7", "name": "#green"}]`. Without `in`, it is in the
-one `chat`. Only what something came of is an object. Without any `things`, there is one kind, `chat`.
+The space keeps what it learns in the account's file under these names, which is where the
+list of accounts reads them: `owner`, `paired` (a list), `pending` (`{code: {user, name,
+expires}}`), `groups` (`{group: mode}`).
 
 ## Try it
 
 ```bash
 the-harness install ./example-chat          # the package's folder
-the-harness channels kinds                  # the kind and its fields
+the-harness channels kinds                  # the kind, its fields and its steps
 the-harness channels add chat --dm pairing  # asks for the rest in a terminal
-the-harness channels                        # the accounts, and who waits to come in
+the-harness channels                        # the accounts and pairing requests
 ```
 
 The same steps are `GET` and `POST /api/agent/channels` for a page, and
-`Agent.channel_kinds()`, `channel_add()`, `channels()` in
+`Agent.channel_kinds()`, `channel_add()`, `channel_groups()`, `channel_owner_code()` in
 Python ([Python API](/docs/extend/python-api/)).

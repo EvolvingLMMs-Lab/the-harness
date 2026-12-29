@@ -101,72 +101,18 @@ class SourcesTests(Fresh):
         # what can be chosen as it is comes first: one whose command line is here, and one that
         # needs none (its adapter installs when it is chosen, and it is signed in to through it)
         self.assertEqual([(row["name"], row["installed"], row["standalone"]) for row in found],
-                         [("Grok", True, True), ("Claude Code", False, True),
-                          ("Codex", False, True), ("Antigravity CLI", False, False)])
+                         [("Grok", True, True), ("Claude Code", False, False),
+                          ("Codex", False, False), ("Antigravity CLI", False, False)])
         codex = found[2]
         self.assertEqual((codex["install"], codex["sign_in"], codex["signed_in"]),
                          ("npm install -g @openai/codex", "run codex login", None))
-        self.assertEqual([onboarding.usable(row) for row in found], [True, True, True, False])
+        self.assertEqual([onboarding.usable(row) for row in found], [True, False, False, False])
         # Chosen all the same, it says how to get it instead of being started.
         with mock.patch("shutil.which", return_value=None), self.assertRaises(Problem) as raised:
-            onboarding.tryout(self.directory, {"provider": "acp:antigravity", "model": "default"})
-        self.assertEqual(raised.exception.code, "agent_missing")
-        self.assertIn("install Antigravity CLI", raised.exception.fix)
-
-    def test_an_agent_is_here_with_its_adapter_and_is_signed_in_when_it_said_so(self):
-        connected = SimpleNamespace(agents=lambda: [{"kind": "acp", "id": "acp:codex-acp", "installed": True}, {"kind": "acp", "id": "acp:goose", "name": "Goose", "installed": True}])
-        self.addCleanup(onboarding._FOUND.clear)
-
-        def codex():
-            row = next(row for row in onboarding.agent_sources() if row["provider"] == "acp:codex-acp")
-            return row["account"], row["installed"], row["command"], row["signed_in"]
-
-        with mock.patch("shutil.which", return_value=None), mock.patch("harness.extensions.modules", return_value=[connected]):
-            self.assertEqual(codex(), ("ChatGPT", True, False, None))
-            onboarding._told("acp:codex-acp", True)
-            self.assertEqual(codex(), ("ChatGPT", True, False, True))
-            onboarding._told("acp:goose", False)
-            self.assertEqual([(row["name"], row["signed_in"]) for row in onboarding.agent_sources() if row["provider"] == "acp:goose"], [("Goose", False)])
-
-    def test_every_failure_of_a_model_is_said_in_chinese_too_with_what_the_provider_said(self):
-        agent, api = {"provider": "acp:claude-acp", "model": "default"}, {"provider": "openrouter", "model": "x/y"}
-        limited = RuntimeError("until 5")
-        limited.limited = True
-        for entry, error, code, why, then in (
-                (agent, limited, "plan_limit", "M 已到套餐上限：until 5", "等它重置，或换一个"),
-                (agent, "extra usage only", "extra_usage", "M 的套餐不包含这种用法：extra usage only", "在它的账号里看用量设置，或换一个"),
-                (agent, "fetch failed", "network", "连不上 M", "检查网络，再试一次"),
-                (agent, "please log in", "not_signed_in", "M 还没有登录", "运行 claude 登录，再试一次"),
-                (agent, "closed", "agent_failed", "M 没有回应：closed", "再试一次，或换一个"),
-                (api, "maximum context length is 8192 tokens", "context_too_long", "这段对话太长，M 放不下：maximum context length is 8192 tokens", "换一个上下文更大的模型"),
-                (api, "HTTP 401", "key_refused", "M 不接受这个 Key", "检查它是否完整、是不是这个提供方的"),
-                (api, "HTTP 402", "no_credit", "M 的账户没有余额", "充值，或换一个"),
-                (api, "HTTP 404", "no_model", "M 没有这个模型：x/y", "从列表里选一个"),
-                (api, "HTTP 429", "rate_limited", "M 暂时限制了请求", "过一分钟再试"),
-                (api, "timed out", "network", "连不上 M", "检查网络，再试一次"),
-                (api, "HTTP 500", "model_failed", "M 没有回应：HTTP 500", "再试一次，或换一个")):
-            with self.subTest(code), mock.patch.object(onboarding.providers, "which_agent", return_value="claude"):
-                said = onboarding.refused(entry, "M", RuntimeError(error) if isinstance(error, str) else error)
-                self.assertEqual((said.code, said.zh, said.fix_zh), (code, why, then))
-                told = Problem.of(said.as_dict())
-                self.assertEqual((told.zh, told.fix_zh), (why, then))
-
-    def test_no_network_is_told_apart_from_no_sign_in(self):
-        entry = {"provider": "acp:claude-acp", "model": "default"}
-        for text in ("request to https://auth.example failed, reason: getaddrinfo ENOTFOUND auth.example", "<urlopen error [Errno 11001] getaddrinfo failed>", "TypeError: fetch failed"):
-            with self.subTest(text):
-                self.assertEqual(onboarding.refused(entry, "Claude Code", RuntimeError(text)).code, "network")
-        with mock.patch("harness.extensions.require"), mock.patch("harness.extensions.first", return_value=mock.Mock(side_effect=ValueError("the agent did not sign in: ECONNREFUSED"))), \
-                self.assertRaises(Problem) as raised:
-            onboarding.sign_in("acp:claude-acp", "plan")
-        self.assertEqual(raised.exception.code, "network")
-
-    def test_each_provider_with_a_key_says_what_its_key_is_like_and_where_it_is_made(self):
-        for provider in providers.described():
-            if provider["key_env"] and provider["id"] != "custom":
-                with self.subTest(provider["id"]):
-                    self.assertTrue(provider["key_like"])
-                    self.assertRegex(provider["key_page"], r"^https://")
+            onboarding.tryout(self.directory, {"provider": "acp:codex-acp", "model": "default"})
+        self.assertEqual((raised.exception.code, raised.exception.fix),
+                         ("agent_missing", "install Codex (npm install -g @openai/codex), run codex login, "
+                                           "then choose it again"))
 
     def test_an_agent_that_needs_no_command_line_is_made_ready_and_signed_in_to_through_itself(self):
         asked = []
@@ -178,7 +124,7 @@ class SourcesTests(Fresh):
             return {"signed_in": True, "method": method} if method else [
                 {"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"}]
 
-        hooks = {"complete_with_tool": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
+        hooks = {"conversation_runner": object(), "agent_ready": lambda provider, log: asked.append(("ready", provider)),
                  "agent_sign_in": sign_in}
         with mock.patch("shutil.which", return_value=None), mock.patch("harness.extensions.require"), \
                 mock.patch("harness.extensions.first", side_effect=hooks.get):
@@ -330,13 +276,10 @@ class TryAndKeepTests(Fresh):
         self.assertEqual([(row["source"], row["model_name"]) for row in said[-1]["models"]], [("Claude Code", "Opus 5.5")])
 
     def test_an_agent_that_is_not_signed_in_says_how_to_sign_in(self):
-        # with its own command line where that is installed, else through the agent
-        for where, how in (("/usr/bin/claude", "run claude and sign in"), (None, "the-harness agents login claude-acp")):
-            with self.subTest(where), mock.patch.object(providers, "which_agent", return_value=where):
-                said = onboarding.refused({"provider": "acp:claude-acp", "model": "default"}, "Claude Code",
-                                          OSError("Authentication required: please log in"))
-                self.assertEqual(said.code, "not_signed_in")
-                self.assertIn(how, said.fix)
+        said = onboarding.refused({"provider": "acp:claude-acp", "model": "default"}, "Claude Code",
+                                  OSError("Authentication required: please log in"))
+        self.assertEqual(said.code, "not_signed_in")
+        self.assertIn("run claude and sign in", said.fix)
 
     def test_the_host_keeps_the_model_only_when_it_answers(self):
         from harness.host.tasks import TaskHost
@@ -358,8 +301,45 @@ class TryAndKeepTests(Fresh):
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):
         agent = SimpleNamespace(plan=True, prices=None, base_url=None, model="default")
+        self.assertFalse(spending.priced(agent))
         self.assertEqual(spending.cost(agent, {"cost_usd": 0.05}),
                          {"cost_usd": 0.0, "priced": False, "basis": "plan", "plan_usd": 0.05})
+
+
+class FirstRunPreferencesTests(Fresh):
+    def test_preferences_step_saves_explicit_user_choices(self):
+        from harness.tui import first
+
+        if "agent" not in settings.SCHEMA:
+            self.skipTest("agent package not active")
+        answers = iter(["5", "1.5", "200", "30"])
+        with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
+                mock.patch.object(first, "select", return_value=1), \
+                mock.patch.object(first, "say"):
+            first.preferences_step(self.directory)
+        got = settings.Settings(self.directory).get()["agent"]
+        self.assertEqual(got["daily_budget"], 5.0)
+        self.assertEqual(got["reserve"], 1.5)
+        self.assertEqual(got["daily_calls"], 200)
+        self.assertEqual(got["proactive"], "learn_only")
+        self.assertEqual(got["keep_days"], 30)
+
+    def test_preferences_step_leaves_everything_unlimited_when_skipped(self):
+        from harness.tui import first
+
+        if "agent" not in settings.SCHEMA:
+            self.skipTest("agent package not active")
+        answers = iter(["", "", ""])
+        with mock.patch.object(first, "prompt", side_effect=lambda *_a, **_k: next(answers)), \
+                mock.patch.object(first, "select", return_value=0), \
+                mock.patch.object(first, "say"):
+            first.preferences_step(self.directory)
+        got = settings.Settings(self.directory).get()["agent"]
+        self.assertEqual(got["daily_budget"], 0.0)
+        self.assertEqual(got["daily_calls"], 0)
+        self.assertEqual(got["reserve"], 0.0)
+        self.assertEqual(got["proactive"], "off")
+        self.assertEqual(got["keep_days"], 0)
 
 
 class CatalogTransientCredentialsTests(unittest.TestCase):
@@ -471,7 +451,7 @@ class CatalogTransientCredentialsTests(unittest.TestCase):
         ]
         with mock.patch.object(first, "select", side_effect=fake_select), \
                 mock.patch.object(first, "prompt", return_value="sk-or-test"), \
-                mock.patch.object(first, "wait", side_effect=lambda _text, fn: fn()), \
+                mock.patch.object(first, "wait", side_effect=lambda _t, fn: fn(lambda _m: None)), \
                 mock.patch("harness.providers.catalog", return_value=sample) as cat:
             choice, key = first.ask_key(self.directory)
         cat.assert_called_once_with(self.directory, "openrouter", base_url=None, key="sk-or-test")

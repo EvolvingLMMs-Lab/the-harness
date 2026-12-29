@@ -23,7 +23,6 @@ import time
 
 from ..core import episodes, format as formats
 from ..runtime.status import ENDED as ENDED, LIVE as LIVE, live as live
-from ..texts import TEXTS, t
 
 
 MAIN = "main"
@@ -36,7 +35,7 @@ def session_metadata(conversation) -> dict:
 
 
 def word(status) -> str:  # a status in every frontend's words: "waiting for confirmation"
-    return t("session", status) if status in TEXTS["session"] else str(status or "").lower().replace("_", " ")
+    return str(status or "").lower().replace("_", " ")
 
 
 def title(text, limit: int = 80) -> str:

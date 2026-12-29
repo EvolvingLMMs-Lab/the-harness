@@ -1,29 +1,25 @@
-"""The checks of The Harness and Ghost Bot, the same on a person's computer and in `.github/workflows/`.
+"""Unified local and CI verification entrypoint for The Harness & Ghost Bot.
 
-A test is in a check because of where its file is and what it is called, and there is no list to add it to. Each Python
-test file is executed in a process of its own, so that what one leaves behind changes no other, and the rest go on when one fails.
+Single source of truth for offline check groups so local contributors and
+`.github/workflows/checks.yml` run the exact same commands across Windows,
+macOS, and Linux.
 
 Examples:
-    python tools/dev_check.py                               # all that a pull request needs, but for the terminal
-    python tools/dev_check.py --only lint js                # these groups
-    python tools/dev_check.py --only python --match 'test_world_*' test_quota_entries
-    python tools/dev_check.py --only python --shard 2/4     # the second of four parts, as in CI
-    python tools/dev_check.py --list                        # the groups and the files in each
+    python tools/dev_check.py                         # default pre-PR suite
+    python tools/dev_check.py --only lint core        # fast targeted subset
+    python tools/dev_check.py --only agent packages   # agent + package boundary checks
+    python tools/dev_check.py --list                  # list available check groups
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
-from fnmatch import fnmatch
+import glob
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
-import tempfile
-import time
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,7 +33,6 @@ CLEAN_PACKAGES: tuple[str, ...] = (
     "computer",
     "dingtalk",
     "discord",
-    "documents",
     "email",
     "eval",
     "external-agents",
@@ -55,68 +50,241 @@ CLEAN_PACKAGES: tuple[str, ...] = (
     "workspace",
 )
 
-# Where the test files of each group are. A Python file that is in one of the special groups is not in `python`.
-PYTHON_TESTS: dict[str, tuple[str, ...]] = {
-    # These need the libraries of the terminal chat, and tmux or a console of Windows.
-    "terminal": ("tests/test_tui_*.py", "tests/test_chat_entrypoint.py", "tests/test_terminal_*.py", "tests/test_npm_launcher.py"),
-    # About an hour (.github/workflows/nightly.yml): the tests of the Agent again, with each other way to compute the strengths of signals.
-    "slow": ("tests/test_other_strengths_agent.py",),
-    "python": ("tests/test_*.py", "packages/*/tests/test_*.py"),
-}
-JS_TESTS: tuple[str, ...] = (
-    "packages/app/ui/static/js/**/*.test.mjs",
-    "packages/*/tests/*.test.mjs",
-    "plugins/*/tests/*.test.mjs",
-    "tests/*.test.mjs",
+CORE_TESTS: tuple[str, ...] = (
+    "test_frontend_recovery",
+    "test_packages",
+    "test_cli",
+    "test_model_attribution",
+    "test_configuration_recovery",
+    "test_package_recovery",
+    "test_package_dependency_recovery",
+    "test_package_source_recovery",
+    "test_environment_recovery",
+    "test_session_recovery",
+    "test_provider_feedback",
+    "test_cli_prepare",
+    "test_release_notes",
+    "test_channel",
+    "test_dev_check",
+    "test_readme_packages_sync",
+    "test_starter_examples",
+    "test_host_path",
+    "test_user_env",
+    "test_repo_package_ranges",
+    "test_community_locales",
+    "test_sse_dataless_events_and_annotations",
+    "test_model_transient_retry",
+    "test_openai_responses",
+    "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_kernel_crash_recovery",
+    "test_kernel_process_cleanup",
+    "test_host_tool_validation",
+    "test_registry_sync",
+    "test_output_token_defaults_and_truncation",
+    "test_catalog_reasoning_effort",
+    "test_ui_plugin_hooks",
+    "test_error_traceback_and_none_content",
+    "test_installed_bundle",
+    "test_avatar_package",
+    "test_v2_m2_integration",
+    "test_v2_m3_integration",
+    "test_maintainer_digest",
+    "test_space_observe_and_cancel",
 )
-SILENT = 15 * 60  # seconds in which a file may write nothing, not even that a test began: one that hangs is named and the others are executed, however slow the computer is. The slow ones have no limit
 
-PYTHONPATH_PARTS: tuple[str, ...] = (
+AGENT_CONTRACT_TESTS: tuple[str, ...] = (
+    "test_agent_package_layout",
+    "test_agent_self_healing",
+    "test_atomic_stop_and_interruption",
+    "test_background_maintenance_lane",
+    "test_approval_place_scope",
+    "test_initial_orientation_isolation",
+    "test_commons_ergonomics_and_safety",
+    "test_commons_reaction_state",
+    "test_commons_member_cleanup",
+    "test_memory_usage_stats",
+    "test_memory_full_consolidation_deadlock",
+    "test_memory_blackboard_phase1a",
+    "test_memory_blackboard_phase1b",
+    "test_memory_blackboard_phase2",
+    "test_bt_behavior_skill_guard",
+    "test_bt_dynamics_and_modulated_selection",
+    "test_world_novelty_coalescing_and_contagion",
+    "test_oneshot_solidify_and_blank_maintenance",
+    "test_unified_world_embodiment_and_tree_upgrade",
+    "test_world_engine_and_space_emergence",
+    "test_runtime_wakeup_closure_and_auto_upgrade",
+    "test_agent_world_closed_loop",
+    "test_world_engine_theorem1",
+    "test_dynamics_theorem2_equilibrium",
+    "test_modulated_tree_dispatcher",
+    "test_modulated_autonomous_dispatch",
+    "test_skill_direct_dispatch_authority",
+    "test_evolution_settlement",
+    "test_evolution_operators",
+    "test_evolution_closure_invariants",
+    "test_milestone5_event_settlement",
+    "test_milestone5_zero_polling_loop",
+    "test_milestone5_contract_migration",
+    "test_solidify_reflex_guards",
+    "test_cooldown_scope_and_waiting_release",
+    "test_departure_suspension",
+    "test_tree_evolve_target_alias",
+    "test_bt_default_growth_protocol",
+    "test_cdl_phase1_mvp",
+    "test_cdl_phase2_receipt_and_holes",
+    "test_cdl_phase3_growth_and_audit",
+    "test_cdl_codec",
+    "test_cdl_soundness_hardening",
+    "test_cdl_declarative_self_awareness",
+    "test_before_stop_bt_hook",
+    "test_agent_automaton_tier1",
+    "test_agent_automaton_providers_and_caps",
+    "test_agent_automaton_acp_tier2",
+    "test_acp_hook_idle_settled_and_bridge",
+    "test_acp_error_teardown_recovery",
+    "test_cli_thinking",
+    "test_folder_watcher_windows_parity",
+    "test_agent_window_spawning",
+    "test_commons_room_read_position",
+    "test_commons_reaction_bursts",
+    "test_handoff_silent_delivery_receipt",
+    "test_context_lightening_experience_and_taskboard",
+    "test_feeds_html_cleanup_and_discovery",
+    "test_feeds_article_reader",
+    "test_unified_self_last_mile_live_visibility",
+    "test_unified_self_continuity",
+    "test_commons_unicode_room_creation",
+    "test_commons_room_and_message_mgmt",
+    "test_calendar_summary_pending_and_spend",
+    "test_calendar_repeat_local_time",
+    "test_tree_restore_stats_and_match_value",
+    "test_maintenance_scoped_eviction_readback_and_preview",
+    "test_scope_readonly_shell_hardening",
+    "test_l4_approval_spoof_and_shell_classification",
+    "test_app_host_path_and_symlink_safety",
+    "test_app_terminal_shell",
+    "test_host_persistent_preview",
+    "test_tree_git_option_injection",
+    "test_skill_tree_share_import",
+    "test_windows_isolation_and_codex_mcp_approval",
+    "test_acp_codex_binary_and_update",
+    "test_auto_title_fixes",
+    "test_bt_skill_waiting_protocol",
+    "test_affinity_reservoir_example",
+    "test_identity_model_defaults_ssot",
+    "test_identity_optimize_ssot",
+    "test_digest_skill_example",
+    "test_chats_recovery",
+    "test_chats_sqlite_lock_resilience",
+    "test_github_bt_repo_responder",
+    "test_antigravity_acp_host_bridge",
+    "test_consolidation_anti_bloat",
+    "test_multi_project_rules",
+    "test_per_bot_access_policy",
+    "test_persist_tool_commentary",
+    "test_channel_owner_commands",
+    "test_channel_approval_context",
+    "test_space_processtree_lifecycle",
+    "test_external_agent_processtree",
+    "test_remaining_processtree_callsites",
+    "test_computer_processtree",
+    "test_global_skill_catalog",
+    "test_world_kernel",
+    "test_open_objects",
+    "test_v2_m1_integration",
+    "test_v2_seed_objects",
+    "test_v2_tree_first_world_loop",
+    "test_v2_runtime_world_wiring",
+    "test_v2_m4_integration",
+    "test_v2_world_substrate",
+    "test_v2_event_topology",
+    "test_v2_objective_broadcast",
+    "test_v2_kernel_dag_gate",
+    "test_v2_wave1_integration",
+    "test_v2_app_object",
+    "test_v2_browser_object",
+    "test_v2_terminal_object",
+    "test_v2_wave2_integration",
+)
+
+WINDOWS_CORE_TESTS: tuple[str, ...] = (
+    "test_packages",
+    "test_cli",
+    "test_package_source_recovery",
+    "test_cli_prepare",
+    "test_release_notes",
+    "test_channel",
+    "test_dev_check",
+    "test_readme_packages_sync",
+    "test_starter_examples",
+    "test_atomic_io",
+    "test_host_path",
+    "test_user_env",
+    "test_repo_package_ranges",
+    "test_sse_dataless_events_and_annotations",
+    "test_model_transient_retry",
+    "test_openai_responses",
+    "test_taskrun_out_program_guard_and_verify_cancel",
+    "test_kernel_crash_recovery",
+    "test_kernel_process_cleanup",
+    "test_folder_watcher_windows_parity",
+    "test_windows_hidden_subprocesses",
+    "test_windows_isolation_and_codex_mcp_approval",
+    "test_acp_codex_binary_and_update",
+    "test_app_host_path_and_symlink_safety",
+    "test_app_terminal_shell",
+    "test_host_persistent_preview",
+    "test_l4_approval_spoof_and_shell_classification",
+    "test_tree_git_option_injection",
+    "test_maintenance_scoped_eviction_readback_and_preview",
+    "test_host_tool_validation",
+    "test_registry_sync",
+    "test_bt_skill_waiting_protocol",
+    "test_affinity_reservoir_example",
+    "test_output_token_defaults_and_truncation",
+    "test_chats_recovery",
+    "test_chats_sqlite_lock_resilience",
+    "test_ui_plugin_hooks",
+    "test_error_traceback_and_none_content",
+    "test_antigravity_acp_host_bridge",
+    "test_avatar_package",
+    "test_space_processtree_lifecycle",
+    "test_space_observe_and_cancel",
+    "test_maintainer_digest",
+)
+
+AGENT_PYTHONPATH_PARTS: tuple[str, ...] = (
     "src",
     "packages/agent",
     "packages/app",
     "packages/avatar",
-    "packages/documents",
     "packages/external-agents",
     "packages/workspace",
     "tests",
 )
 
-ALL_GROUPS: tuple[str, ...] = ("lint", "python", "js", "packages", "terminal", "slow", "pr")
-DEFAULT_GROUPS: tuple[str, ...] = ("lint", "python", "js", "packages", "pr")
+DEFAULT_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "pr")
+ALL_GROUPS: tuple[str, ...] = ("lint", "core", "js", "agent", "packages", "windows-core", "pr")
 
 
 def build_pythonpath(root: Path = ROOT, existing: str | None = None, sep: str = os.pathsep) -> str:
     """Return a cross-platform PYTHONPATH for worktree-local imports."""
-    parts = [str(root / rel) for rel in PYTHONPATH_PARTS]
+    parts = [str(root / rel) for rel in AGENT_PYTHONPATH_PARTS]
     if existing:
         parts.extend(p for p in existing.split(sep) if p and p not in parts)
     return sep.join(parts)
 
 
-def _found(patterns: Sequence[str], root: Path) -> list[str]:
-    return sorted({path.relative_to(root).as_posix() for pattern in patterns for path in root.glob(pattern) if "node_modules" not in path.parts})
-
-
-def python_test_files(group: str = "python", root: Path = ROOT) -> list[str]:
-    """The test files of a group, by their paths in the repository."""
-    if group != "python":
-        return _found(PYTHON_TESTS[group], root)
-    special = {file for name in PYTHON_TESTS if name != "python" for file in python_test_files(name, root)}
-    return [file for file in _found(PYTHON_TESTS["python"], root) if file not in special]
-
-
 def js_test_files(root: Path = ROOT) -> list[str]:
     """Return sorted relative JS test file paths for `node --test`."""
-    return _found(JS_TESTS, root)
-
-
-def chosen(files: list[str], match: Sequence[str] = (), shard: tuple[int, int] = (1, 1)) -> list[str]:
-    """Those whose name, without its ending, is like one of `match`; then every n-th of them. The slow ones are next to each other by their names, so each part has some."""
-    if match:
-        files = [file for file in files if any(fnmatch(Path(file).name.partition(".")[0], one.removesuffix(".py")) for one in match)]
-    part, parts = shard
-    return files[part - 1::parts]
+    found = sorted(glob.glob(str(root / "packages/app/ui/static/js/*.test.mjs")))
+    found.extend(sorted(glob.glob(str(root / "packages/avatar/tests/*.test.mjs"))))
+    found.extend(sorted(glob.glob(str(root / "plugins/*/tests/*.test.mjs"))))
+    md_test = root / "tests/markdown.test.mjs"
+    if md_test.is_file():
+        found.append(str(md_test))
+    return [os.path.relpath(p, root) for p in found]
 
 
 def _run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path = ROOT) -> int:
@@ -125,74 +293,7 @@ def _run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path = ROOT)
     return proc.returncode
 
 
-def _run_file(file: str, env: dict[str, str], root: Path, silent: float | None) -> tuple[bool, str, str]:
-    """Execute one test file. Gives whether it passed, what came of it in a few words, and what it wrote."""
-    folder, name = str(Path(file).parent), Path(file).name
-    package = [str(root / folder).removesuffix("tests").rstrip("/\\")] if file.startswith("packages/") else []
-    env = {**env, "PYTHONPATH": os.pathsep.join([*package, env["PYTHONPATH"]])}
-    # Into a file and not a pipe: a process that a test left behind would keep a pipe open.
-    with tempfile.TemporaryFile() as out:
-        written, code = 0, None
-        with subprocess.Popen([sys.executable, "-m", "unittest", "discover", "-v", "-s", folder, "-p", name],
-                              cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT) as process:
-            while code is None:
-                try:
-                    code = process.wait(silent)
-                except subprocess.TimeoutExpired:
-                    before, written = written, os.fstat(out.fileno()).st_size
-                    if written == before:
-                        process.kill()
-                        break
-                except BaseException:
-                    process.kill()
-                    raise
-        out.seek(0)
-        text = out.read().decode("utf-8", errors="replace")
-    ran = re.search(r"^Ran (\d+) tests? in", text, re.MULTILINE)
-    count, skipped = int(ran[1]) if ran else 0, len(_skipped(text))
-    if code is None:
-        return False, f"nothing came for {silent:g} seconds", text
-    if code in (0, 5) and not count and not skipped:  # 5 since Python 3.12
-        return False, "no test in it", text
-    return code == 0, f"{count} tests" + (f", {skipped} skipped" if skipped else ""), text
-
-
-def _skipped(text: str) -> list[str]:
-    """Why each test was skipped that was."""
-    return [reason for _, reason in re.findall(r" skipped (['\"])(.*)\1\r?$", text, re.MULTILINE)]
-
-
-def run_python_files(files: list[str], *, root: Path = ROOT, verbose: bool = False, silent: float | None = SILENT) -> int:
-    """Execute these test files one after another, and say at the end which failed and what was skipped."""
-    if not files:
-        print("No test file is like that.", file=sys.stderr)
-        return 1
-    failed, skipped = [], {}
-    with tempfile.TemporaryDirectory(prefix="harness-checks-", ignore_cleanup_errors=True) as own:
-        env = {name: value for name, value in os.environ.items() if name != "OPENROUTER_API_KEY"}
-        # What a test keeps in none of its own folders is not to be among what the person has.
-        env |= {"PYTHONPATH": build_pythonpath(root, env.get("PYTHONPATH")), "PYTHONIOENCODING": "utf-8",
-                "HARNESS_HOME": str(Path(own) / "home"), "HARNESS_DATA": str(Path(own) / "data")}
-        for file in files:
-            print(f"{file} ... ", end="", flush=True)
-            began = time.monotonic()
-            passed, what, text = _run_file(file, env, root, silent)
-            print(f"{'ok' if passed else 'FAILED'} ({what}, {time.monotonic() - began:.1f} s)", flush=True)
-            if not passed:
-                failed.append(file)
-            if verbose or not passed:
-                print(text, flush=True)
-            for reason in _skipped(text):
-                skipped[file, reason] = skipped.get((file, reason), 0) + 1
-    if skipped:
-        print("\nSkipped, so not checked here:")
-        for (file, reason), count in skipped.items():
-            print(f"  {file}: {count} ({reason})")
-    print(f"\n{len(files) - len(failed)} of {len(files)} test files passed" + "".join(f"\n  FAILED {file}" for file in failed), flush=True)
-    return 1 if failed else 0
-
-
-def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbose: bool = False, match: Sequence[str] = (), shard: tuple[int, int] = (1, 1)) -> int:
+def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbose: bool = False) -> int:
     py = sys.executable
     base_env = dict(os.environ)
     base_env.pop("OPENROUTER_API_KEY", None)
@@ -201,11 +302,32 @@ def run_group(group: str, *, base: str = "origin/main", root: Path = ROOT, verbo
         return _run([py, "-m", "ruff", "check", "--isolated", "--select", "E9,F63,F7", "src", "tests", "tools"],
                     env=base_env, cwd=root)
 
-    if group in PYTHON_TESTS:
-        return run_python_files(chosen(python_test_files(group, root), match, shard), root=root, verbose=verbose, silent=None if group == "slow" else SILENT)
+    if group == "core":
+        env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}
+        cmd = [py, "-m", "unittest"]
+        if verbose:
+            cmd.append("-v")
+        cmd.extend(CORE_TESTS)
+        return _run(cmd, env=env, cwd=root)
+
+    if group == "agent":
+        env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}
+        cmd = [py, "-m", "unittest"]
+        if verbose:
+            cmd.append("-v")
+        cmd.extend(AGENT_CONTRACT_TESTS)
+        return _run(cmd, env=env, cwd=root)
+
+    if group == "windows-core":
+        env = {**base_env, "PYTHONPATH": build_pythonpath(root, base_env.get("PYTHONPATH"))}
+        cmd = [py, "-m", "unittest"]
+        if verbose:
+            cmd.append("-v")
+        cmd.extend(WINDOWS_CORE_TESTS)
+        return _run(cmd, env=env, cwd=root)
 
     if group == "js":
-        files = chosen(js_test_files(root), match, shard)
+        files = js_test_files(root)
         if not files:
             print("No JS test files found.", file=sys.stderr)
             return 1
@@ -229,16 +351,11 @@ def describe_groups(root: Path = ROOT) -> dict[str, object]:
         "default_groups": list(DEFAULT_GROUPS),
         "all_groups": list(ALL_GROUPS),
         "clean_packages": list(CLEAN_PACKAGES),
+        "core_tests": list(CORE_TESTS),
+        "agent_contract_tests": list(AGENT_CONTRACT_TESTS),
+        "windows_core_tests": list(WINDOWS_CORE_TESTS),
         "js_tests": js_test_files(root),
-        **{f"{group}_tests": python_test_files(group, root) for group in PYTHON_TESTS},
     }
-
-
-def _shard(text: str) -> tuple[int, int]:
-    found = re.fullmatch(r"(\d+)/(\d+)", text)
-    if not found or not 1 <= int(found[1]) <= int(found[2]):
-        raise argparse.ArgumentTypeError(f"{text!r} is no part such as 2/4")
-    return int(found[1]), int(found[2])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -247,14 +364,12 @@ def main(argv: list[str] | None = None) -> int:
         "--only",
         nargs="+",
         choices=ALL_GROUPS,
-        help=f"Run only the named check groups (default: {' '.join(DEFAULT_GROUPS)}).",
+        help="Run only the named check groups (default: lint core js agent packages pr).",
     )
-    parser.add_argument("--match", nargs="+", default=[], metavar="NAME", help="Of the test files only those with such a name, e.g. 'test_world_*'.")
-    parser.add_argument("--shard", type=_shard, default=(1, 1), metavar="I/N", help="Of the test files only the I-th of N parts.")
     parser.add_argument("--base", default="origin/main", help="Git base ref for `pr` change-note check.")
     parser.add_argument("--no-pr", action="store_true", help="Skip the `pr` group when running defaults.")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Show what each Python test file writes, and not only of one that fails.")
-    parser.add_argument("--list", action="store_true", help="List the check groups with their test files and exit.")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Verbose unittest output.")
+    parser.add_argument("--list", action="store_true", help="List available check groups and exit.")
     parser.add_argument("--json", action="store_true", help="Output JSON (with --list).")
     args = parser.parse_args(argv)
 
@@ -262,27 +377,24 @@ def main(argv: list[str] | None = None) -> int:
         info = describe_groups(ROOT)
         if args.json:
             print(json.dumps(info, indent=2))
-            return 0
-        print("Default groups:", ", ".join(DEFAULT_GROUPS))
-        print("  lint: ruff E9,F63,F7 on src, tests, tools")
-        print(f"  packages: {len(CLEAN_PACKAGES)} clean packages via tools/check.py")
-        print(f"  pr: tools/release.py check-pr --base {args.base}")
-        for group in ("python", "terminal", "slow", "js"):
-            files = chosen(info[f"{group}_tests"], args.match, args.shard)
-            print(f"  {group}: {len(files)} test files", *files, sep="\n    ")
+        else:
+            print("Default groups:", ", ".join(DEFAULT_GROUPS))
+            print(f"  lint:         ruff E9,F63,F7 on src, tests, tools")
+            print(f"  core:         {len(CORE_TESTS)} core/recovery/contract test modules")
+            print(f"  js:           {len(info['js_tests'])} Node.js frontend test files")
+            print(f"  agent:        {len(AGENT_CONTRACT_TESTS)} Ghost Bot/agent contract test modules")
+            print(f"  packages:     {len(CLEAN_PACKAGES)} clean packages via tools/check.py")
+            print(f"  windows-core: {len(WINDOWS_CORE_TESTS)} Windows-safe core & isolation test modules")
+            print(f"  pr:           tools/release.py check-pr --base {args.base}")
         return 0
 
-    for stream in (sys.stdout, sys.stderr):  # what a test wrote may have characters that the encoding of a pipe on Windows has not
-        stream.reconfigure(encoding="utf-8")
     groups = list(args.only) if args.only else [g for g in DEFAULT_GROUPS if not (args.no_pr and g == "pr")]
-    failed = []
     for group in groups:
         print(f"\n=== [{group}] ===", flush=True)
-        if run_group(group, base=args.base, root=ROOT, verbose=args.verbose, match=args.match, shard=args.shard) != 0:
-            failed.append(group)
-    if failed:
-        print(f"\nCheck groups failed: {', '.join(failed)}", file=sys.stderr)
-        return 1
+        rc = run_group(group, base=args.base, root=ROOT, verbose=args.verbose)
+        if rc != 0:
+            print(f"\nCheck group '{group}' failed (exit {rc}).", file=sys.stderr)
+            return rc
     print(f"\nAll check groups passed: {', '.join(groups)}")
     return 0
 

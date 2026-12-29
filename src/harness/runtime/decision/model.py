@@ -8,17 +8,16 @@ harness content parts (`input_text`, `input_image`).
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
-from http.client import HTTPException, InvalidURL
+from http.client import HTTPException
 import json
 import os
 import random
 import re
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from harness.core.http import open_url, post_json, read_sse, redact
-from harness.spending import SpendingLimit
 
 
 # The usage of model calls, one call's (ChatReply.usage, with its finish_reason) or a
@@ -53,8 +52,6 @@ class ChatReply:
     tool_calls: list[dict] = field(default_factory=list)
     # What the provider attached to the reply (the pages a web search cited: url_citation).
     annotations: list = field(default_factory=list)
-    # What it gave that is neither text nor a call, by its type, such as "image".
-    other: list[str] = field(default_factory=list)
 
 
 # The keys of a model role (configs/models/<name>.toml: [main], [vlm], [pointer],
@@ -82,8 +79,7 @@ MODEL_KEYS = {
     "retries": "retries of a failed request (default 4)",
     "retry_seconds": "keep retrying transient failures until this long after the request started",
     "extra_body": "extra request fields for OpenAI-compatible servers (e.g. max_image_side)",
-    "images": "whether the model reads images, as the model list says it: with false none is sent to it (default: nothing says it, and it is taken to read them; "
-              "an agent's world sends it some only with true)",
+    "images": "false for a model that reads no images: none is sent to it (default: it reads them)",
     "prices": "{input, output}: US dollars per million tokens, for a provider that reports no cost; a spending "
               "account estimates a call's cost from them (spending.py)",
     "context_window": "maximum context window in tokens (from the provider catalog or model config), used for "
@@ -216,8 +212,6 @@ def chat_part(part):
         return {"type": "text", "text": part["text"]}
     if part["type"] == "input_image":
         return {"type": "image_url", "image_url": {"url": part["image_url"]}}
-    if part["type"] == "input_file":
-        return {"type": "file", "file": {"filename": part["filename"], "file_data": part["file_data"]}}
     raise ValueError(f"Unsupported content part: {part['type']}")
 
 
@@ -341,7 +335,7 @@ def _fold_mid_system_into_user(converted: list[dict], *, has_initial_system: boo
 
 class AgentChoice:
     """An agent chosen where a model is chosen (Claude Code, Codex, any other that speaks ACP).
-    It runs its own turns with its own prompt and tools (extensions.py complete_with_tool), so
+    It runs its own turns with its own prompt and tools (extensions.py conversation_runner), so
     it is never called as a model; this says which one it is and that it runs under its user's
     own plan (spending.py)."""
 
@@ -354,7 +348,6 @@ class AgentChoice:
         self.model = config["model"]
         self.agent = config.get("agent")
         self.reasoning_effort = config.get("reasoning_effort")
-        self.model_options = config.get("model_options")
         self.context_window = config.get("context_window")
         self.prices: dict = {}
 
@@ -399,7 +392,6 @@ class ChatModel:
             if isinstance(raw_win, (int, float)) and not isinstance(raw_win, bool) and int(raw_win) > 0
             else None
         )
-        self.images = config.get("images")  # None: nothing says it
         self.url = endpoint_url(self.provider, self.base_url)
         hostname = (urlsplit(self.url).hostname or "").lower()
         # Separate provider identity / endpoint characteristics from wire protocol internally.
@@ -453,11 +445,6 @@ class ChatModel:
         self._api_key = os.environ.get(key_env) if key_env else None
         if self.provider == "openrouter" and not self._api_key:
             raise ValueError(f"Set {key_env} before selecting the openrouter backend")
-
-    @property
-    def takes_files(self) -> bool:
-        """Whether the interface that is asked has a part for a file (`input_file`): that of OpenAI has, and of those that are like it it is not known."""
-        return self._is_official_openai
 
     @property
     def uses_native_tools(self) -> bool:
@@ -668,22 +655,6 @@ class ChatModel:
             oldest = next(iter(self._reasoning_prefix_fingerprints))
             del self._reasoning_prefix_fingerprints[oldest]
 
-    @staticmethod
-    def usage_of(body) -> dict:
-        """What the provider says a request used: input_tokens (all of them; of these cached_tokens
-        read from its cache and cache_write_tokens written to it), output_tokens, cost_usd,
-        and where it says so context_tokens and context_window."""
-        if not isinstance(body, dict) or body.get("error"):
-            return {"cost_usd": 0.0}
-        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
-        found = {"input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
-                 "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
-                 "cached_tokens": details.get("cached_tokens"), "cache_write_tokens": details.get("cache_write_tokens"),
-                 "cost_usd": usage.get("cost"),
-                 "context_tokens": usage.get("context_tokens"), "context_window": usage.get("context_window")}
-        return {key: value for key, value in found.items() if value is not None}
-
     def close(self) -> None:
         """Let go of what the transport holds (nothing for HTTP)."""
         close = getattr(self.transport, "close", None)
@@ -698,15 +669,13 @@ class ChatModel:
         ) or bool(getattr(self.transport, "streams_text", False))
 
     def complete(self, system: str, messages: list[dict], on_text=None, *,
-                 cancellation=None, tools: list[dict] | None = None, request=None) -> ChatReply:
+                 cancellation=None, tools: list[dict] | None = None) -> ChatReply:
         """One completion of `messages` under `system`, starting an on-demand service through
         the broker first. Failed requests are retried (`retries` times, or until
         `retry_seconds` have passed), except client errors other than HTTP 429; the last
         failure is raised as a RuntimeError. When it streams (streams_text), `on_text(kind,
         text)` gets each piece of the reply ("text") and of its reasoning ("reasoning") as
-        it comes. A cancellation closes built-in transports and stops retries. `request(send,
-        usage_of)` sends each request in its place: it calls `send()` for the body, whose usage
-        is `usage_of(body)`, or raises SpendingLimit and nothing is sent (an agent's quota)."""
+        it comes. A cancellation closes built-in transports and stops retries."""
         if cancellation is not None:
             cancellation.check()
         if self.on_demand:
@@ -753,18 +722,12 @@ class ChatModel:
             if cancellation is not None:
                 cancellation.check()
             attempt += 1
-
-            def send(payload=payload):
-                return self.transport(self.url, headers, payload, self.timeout,
+            try:
+                body = self.transport(self.url, headers, payload, self.timeout,
                                       **({"cancellation": cancellation} if cancellation is not None
                                          and (self.transport in (sse_transport, responses_sse_transport, urllib_transport)
                                               or getattr(self.transport, "cancellable", False)) else {}),
                                       **({"on_text": on_text} if on_text is not None and self.streams_text else {}))
-
-            try:
-                body = send() if request is None else request(send, self.usage_of)
-            except SpendingLimit:
-                raise
             except Exception as error:
                 if cancellation is not None:
                     cancellation.check()
@@ -882,9 +845,6 @@ class ChatModel:
                 reasoning_details=reasoning_details,
                 tool_calls=structured_calls,
                 annotations=list(message.get("annotations") or ()),
-                other=[*("image" for _ in message.get("images") or ()), *(["audio"] if message.get("audio") else []),
-                       *(str(part.get("type")) for part in (raw_content if isinstance(raw_content, list) else ())
-                         if isinstance(part, dict) and part.get("type") not in ("text", "output_text", None))],
                 usage={"input_tokens": usage.get("prompt_tokens", 0),
                        "output_tokens": usage.get("completion_tokens", 0),
                        "cost_usd": usage.get("cost"),
@@ -996,8 +956,6 @@ def _responses_user_parts(content):
             if part.get("detail"):
                 img["detail"] = part["detail"]
             parts.append(img)
-        elif ptype == "input_file":
-            parts.append({name: part[name] for name in ("type", "filename", "file_data")})
         elif ptype == "image_url":
             raw_img = part.get("image_url")
             url = raw_img.get("url") if isinstance(raw_img, dict) else raw_img
@@ -1081,7 +1039,6 @@ def _normalize_responses_reply(
     reasoning_items: list[dict] = []
     raw_function_calls: list[dict] = []
     annotations: list[dict] = []
-    other: list[str] = []
 
     for item in body.get("output") or ():
         if not isinstance(item, dict):
@@ -1121,8 +1078,6 @@ def _normalize_responses_reply(
                     text_parts.append(part)
         elif itype == "function_call":
             raw_function_calls.append(item)
-        elif itype:
-            other.append(str(itype))
 
     if not text_parts and isinstance(body.get("output_text"), str) and body["output_text"]:
         text_parts.append(body["output_text"])
@@ -1185,7 +1140,6 @@ def _normalize_responses_reply(
         reasoning_details=reasoning_items or None,
         tool_calls=structured_calls,
         annotations=annotations,
-        other=other,
         usage=usage_dict,
         response_id=body.get("id"),
         seconds=time.perf_counter() - started,
@@ -1304,14 +1258,9 @@ def sse_transport(url, headers, payload, timeout, on_text=None, *, cancellation=
         return _read_sse(response, on_text)
 
 
-# The answers of a server that are no refusal: something behind it failed, or did not answer in time, and the model may have been at it.
-_MAY_HAVE_BEGUN = (500, 502, 504)
-
-
 @contextmanager
 def _provider_errors():
-    """A failed request as a RuntimeError that says what the provider answered. It has `refused` = True if the model did certainly not begin: the
-    provider refused the request, or could not be reached, so that the request was not sent whole."""
+    """A failed request as a RuntimeError that says what the provider answered."""
     try:
         yield
     except HTTPError as error:
@@ -1321,14 +1270,10 @@ def _provider_errors():
             403: "Check that your account has access to the selected model and endpoint.",
             429: "Wait before retrying, or check the provider's rate limit and remaining quota.",
         }.get(error.code, "The provider is temporarily unavailable; retry later." if error.code >= 500 else "")
-        failed = RuntimeError(f"Provider HTTP {error.code}: {detail}" + (f"\n{hint}" if hint else ""))
-        failed.refused = error.code not in _MAY_HAVE_BEGUN
-        raise failed from error
+        raise RuntimeError(f"Provider HTTP {error.code}: {detail}" + (f"\n{hint}" if hint else "")) from error
     except (OSError, HTTPException) as error:
-        failed = RuntimeError(f"Provider request failed: {getattr(error, 'reason', error)}\n"
-                              "Check the model endpoint and network connection, then retry.")
-        failed.refused = isinstance(error, (URLError, InvalidURL))  # what fails once the request is sent urllib raises as it is
-        raise failed from error
+        raise RuntimeError(f"Provider request failed: {getattr(error, 'reason', error)}\n"
+                           "Check the model endpoint and network connection, then retry.") from error
 
 
 def _merge_reasoning_details(acc: list[dict], incoming) -> None:
@@ -1357,7 +1302,6 @@ def _read_sse(lines, on_text=None):
     content, reasoning = [], []
     reasoning_details: list[dict] = []
     annotations: list = []
-    images, audio = [], False
     finish = None
     # Native tool calls, by slot index: id, type, name and streamed argument fragments.
     tools: dict[int, dict] = {}
@@ -1435,8 +1379,6 @@ def _read_sse(lines, on_text=None):
             content.append(text_piece)
             reasoning.append(reason_piece)
             _merge_reasoning_details(reasoning_details, delta.get("reasoning_details"))
-            images.extend(delta.get("images") or ())
-            audio = audio or bool(delta.get("audio"))
             for ann_source in (delta.get("annotations"), choice.get("annotations")):
                 if isinstance(ann_source, list):
                     annotations.extend(ann_source)
@@ -1481,7 +1423,6 @@ def _read_sse(lines, on_text=None):
                                      **({"reasoning": "".join(reasoning)} if any(reasoning) else {}),
                                      **({"reasoning_details": reasoning_details} if reasoning_details else {}),
                                      **({"annotations": annotations} if annotations else {}),
-                                     **({"images": images} if images else {}), **({"audio": True} if audio else {}),
                                      **({"tool_calls": [tools[index] for index in sorted(tools)]}
                                         if tools else {})},
                          "finish_reason": finish}]}

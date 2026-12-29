@@ -1,7 +1,5 @@
 // Pure settings helpers shared by Settings UI and tests (zero DOM dependencies).
 // Mirrors canonical page structure from src/harness/settings.py (CATALOG_PAGES).
-import { when, word } from './i18n.js'
-import { QUOTA_DOLLARS } from './words.js'
 
 export const PAGE_ALIASES = {
     models: 'model',
@@ -12,11 +10,13 @@ export const PAGE_ALIASES = {
     integrations: 'mcp',
     personalization: 'profile',
     data: 'profile',
-    access: 'tools',
+    memory: 'learned',
+    capabilities: 'access',
+    tools: 'access',
 }
 
 export const GLOBAL_PAGES = ['general', 'model', 'safety', 'rules', 'skills', 'mcp', 'packages', 'about']
-export const IDENTITY_PAGES = ['profile', 'channels', 'tools', 'budget', 'usage']
+export const IDENTITY_PAGES = ['profile', 'access', 'learned', 'channels', 'budget', 'usage']
 export const ALL_PAGE_IDS = [...GLOBAL_PAGES, ...IDENTITY_PAGES]
 
 export function resolveSection(id) {
@@ -58,6 +58,38 @@ export function filterIdentities(identities, query = '', currentId = '') {
     })
 }
 
+function formatUsd(v) {
+    const n = Number(v) || 0
+    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`
+}
+
+// Unified second line for Ghost Bot switcher rows (sidebar & settings):
+// "<id> · <N> 个环境 · $<cost> 今天" / "<id> · <N> places · $<cost> today".
+// Omits today's cost segment when budget/cost tracking is unavailable (e.g. ACP agents).
+export function identitySubtitle(identity, { lang = 'en', placesCount, todayCostUsd } = {}) {
+    const row = identity || {}
+    const id = String(row.id || '')
+    if (row.moved) {
+        return [id, lang === 'zh' ? '已停用' : 'Retired'].filter(Boolean).join(' · ')
+    }
+    const places = placesCount != null ? Number(placesCount) || 0 : Number(row.places_count) || 0
+    const placesText = lang === 'zh' ? `${places} 个环境` : `${places} place${places === 1 ? '' : 's'}`
+    const budgetOk = row.budget_available !== false && !(todayCostUsd == null && row.today_cost_usd === null)
+    if (!budgetOk) return [id, placesText].filter(Boolean).join(' · ')
+    const cost = todayCostUsd != null ? Number(todayCostUsd) || 0 : Number(row.today_cost_usd) || 0
+    const costText = `${formatUsd(cost)} ${lang === 'zh' ? '今天' : 'today'}`
+    return [id, placesText, costText].filter(Boolean).join(' · ')
+}
+
+// Clean slug for identity id from display name.
+export function slugifyIdentityId(name) {
+    return String(name || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64)
+}
+
 // Extract compact human tags from bracketed model variants, e.g.:
 // "grok-4.7[context=256k,reasoning effort=high,fast=true]" -> "256k · Fast"
 export function modelVariantTags(modelId, lang = 'en') {
@@ -87,28 +119,31 @@ export function modelVariantTags(modelId, lang = 'en') {
     return tags.join(' · ')
 }
 
-// The settings of this computer that are shown and answer what was typed, each with its page. Those of a partner are on its own pages.
-export function searchSettings(schema, query, lang = 'en') {
+// Search all shown settings across schema (returns grouped matches with canonical page id).
+export function searchSettings(schema, ownSchema, query, lang = 'en') {
     const q = String(query || '').trim().toLowerCase()
     if (!q) return []
     const seen = new Set()
     const out = []
     const inspect = (name, spec) => {
-        if (!spec || spec.shown === false || spec.scope === 'identity' || seen.has(name)) return
+        if (!spec || spec.shown === false || seen.has(name)) return
         if (Array.isArray(spec.surfaces) && spec.surfaces.length && !spec.surfaces.includes('app')) return
         seen.add(name)
         const titleObj = spec.title || {}
         const title = (lang === 'zh' ? titleObj.zh || titleObj.en : titleObj.en || titleObj.zh) || name
         const details = [spec.hint, spec.placeholder, spec.about || spec.description]
             .map((text) => typeof text === 'string' ? text : text?.[lang] || text?.en || text?.zh || '').join(' ')
-        const optionsText = Object.entries(spec.labels || {}).map(([value, o]) => `${value} ${o.en || ''} ${o.zh || ''}`).join(' ')
+        const optionsText = Array.isArray(spec.options)
+            ? spec.options.map((o) => `${o.value} ${o.en || ''} ${o.zh || ''}`).join(' ')
+            : ''
         const hay = `${name} ${titleObj.en || ''} ${titleObj.zh || ''} ${details} ${optionsText}`.toLowerCase()
         if (!hay.includes(q)) return
         const score = title.toLowerCase().includes(q) ? 3 : name.toLowerCase().includes(q) ? 2 : 1
         out.push({
             name,
             title,
-            page: resolveSection(spec.page || 'general'),
+            page: resolveSection(spec.page || (spec.scope === 'identity' ? 'profile' : 'general')),
+            scope: spec.scope === 'identity' ? 'identity' : 'global',
             advanced: !!spec.advanced,
             score,
         })
@@ -117,6 +152,7 @@ export function searchSettings(schema, query, lang = 'en') {
         if (!keys || typeof keys !== 'object') continue
         for (const [k, spec] of Object.entries(keys)) inspect(`${sec}.${k}`, spec)
     }
+    for (const [name, spec] of Object.entries(ownSchema || {})) inspect(name, spec)
     return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
 }
 
@@ -141,17 +177,155 @@ export function filterUsageRows(rows, { query = '', sortBy = 'calls', hideDelete
     return { rows: shown, total, more: Math.max(0, total - shown.length) }
 }
 
-// The quota of an agent's model as every page shows it ({limit, left, next} of /api/agent/usage,
-// `next` in seconds): the limit, and what is left with the time when the model can execute again.
-export const quotaText = (quota) => ({
-    limit: quota.limit == null ? word('quota', 'none') : `$${quota.limit}`,
-    left: `${quota.left}%${quota.next == null ? '' : ` · ${when(quota.next, { day: false })}`}`,
-})
+// ── Ghost Bot Optimize Modal State Helpers (pure, zero DOM) ──
+// Recommendation rules live in Python SSOT: packages/agent/harness_agent/identity/optimize.py
+// served via GET /api/agent/optimize.
 
-// The 24-hour limit as it is typed: null for none (empty), a number of dollars, or undefined when it is neither.
-export function quotaLimit(text) {
-    const value = String(text ?? '').trim()
-    if (!value) return null
-    const dollars = Number(value)
-    return dollars >= QUOTA_DOLLARS[0] && dollars <= QUOTA_DOLLARS[1] ? dollars : undefined
+function settingTitle(schema, key, lang, fallback) {
+    const spec = (schema && schema[key]) || {}
+    const t = spec.title || {}
+    return (lang === 'zh' ? t.zh || t.en : t.en || t.zh) || fallback || key
+}
+
+function valuesEqual(a, b) {
+    if (a === b) return true
+    if (a == null || b == null) return false
+    if (typeof a === 'number' || typeof b === 'number') {
+        const na = Number(a), nb = Number(b)
+        if (Number.isFinite(na) && Number.isFinite(nb)) return Math.abs(na - nb) < 1e-9
+    }
+    return String(a) === String(b)
+}
+
+export function shortenHomePath(fullPath, homeDir = '') {
+    const raw = String(fullPath || '').trim()
+    const home = String(homeDir || '').trim().replace(/[\\/]+$/, '')
+    if (!raw || !home) return raw
+    if (raw === home) return '~'
+    if (raw.startsWith(`${home}/`) || raw.startsWith(`${home}\\`)) {
+        return `~${raw.slice(home.length)}`
+    }
+    return raw
+}
+
+export function normalizeOptimizeRecommendation(rec) {
+    if (!rec || !rec.key) return null
+    return {
+        key: rec.key,
+        actionKind: rec.action_kind ?? rec.actionKind ?? 'accept',
+        icon: rec.icon || 'sliders',
+        title: rec.title || rec.key,
+        currentValue: rec.current_value !== undefined ? rec.current_value : rec.currentValue,
+        recommendedValue: rec.recommended_value !== undefined ? rec.recommended_value : rec.recommendedValue,
+        fromLabel: rec.from_label !== undefined ? rec.from_label : (rec.fromLabel || ''),
+        toLabel: rec.to_label !== undefined ? rec.to_label : (rec.toLabel || ''),
+    }
+}
+
+export function mergeOptimizeModalItems({
+    recommendations = [],
+    dismissed = {},
+    applied = {},
+    values = {},
+    schema = {},
+    lang = 'en',
+} = {}) {
+    const dismissedMap = dismissed && typeof dismissed === 'object' ? dismissed : {}
+    const appliedMap = applied && typeof applied === 'object' ? applied : {}
+    const cleanedApplied = {}
+    for (const [key, entry] of Object.entries(appliedMap)) {
+        if (!entry || typeof entry !== 'object') continue
+        if (valuesEqual(values[key], entry.appliedValue)) {
+            cleanedApplied[key] = entry
+        }
+    }
+
+    const items = []
+    const seen = new Set()
+    let pendingCount = 0
+    let dismissedCount = 0
+
+    for (const rawRec of (Array.isArray(recommendations) ? recommendations : [])) {
+        const rec = normalizeOptimizeRecommendation(rawRec)
+        if (!rec) continue
+        if (Object.prototype.hasOwnProperty.call(cleanedApplied, rec.key)) {
+            const entry = cleanedApplied[rec.key]
+            if (rec.actionKind === 'pick_project' || valuesEqual(rec.recommendedValue, entry.appliedValue)) {
+                seen.add(rec.key)
+                items.push({
+                    ...rec,
+                    actionKind: rec.actionKind || entry.actionKind || 'accept',
+                    title: settingTitle(schema, rec.key, lang, rec.title || entry.title || rec.key),
+                    fromLabel: entry.fromLabel || rec.fromLabel,
+                    toLabel: entry.toLabel || rec.toLabel,
+                    recommendedValue: entry.appliedValue,
+                    hadOwn: !!entry.hadOwn,
+                    prevOwn: entry.prevOwn ?? null,
+                    state: 'accepted',
+                })
+                continue
+            }
+        }
+        if (Object.prototype.hasOwnProperty.call(dismissedMap, rec.key)
+            && valuesEqual(dismissedMap[rec.key], rec.recommendedValue)) {
+            dismissedCount += 1
+            seen.add(rec.key)
+            continue
+        }
+        seen.add(rec.key)
+        pendingCount += 1
+        items.push({ ...rec, state: 'pending' })
+    }
+
+    for (const [key, entry] of Object.entries(cleanedApplied)) {
+        if (seen.has(key)) continue
+        seen.add(key)
+        items.push({
+            key,
+            actionKind: entry.actionKind || 'accept',
+            icon: entry.icon || 'sliders',
+            title: settingTitle(schema, key, lang, entry.title || key),
+            currentValue: entry.prevOwn ?? null,
+            recommendedValue: entry.appliedValue,
+            fromLabel: entry.fromLabel || '',
+            toLabel: entry.toLabel || String(entry.appliedValue ?? ''),
+            hadOwn: !!entry.hadOwn,
+            prevOwn: entry.prevOwn ?? null,
+            state: 'accepted',
+        })
+    }
+
+    return { items, pendingCount, dismissedCount, cleanedApplied }
+}
+
+export function reconcileOptimizeSessionItems(sessionItems, freshItems) {
+    const freshByKey = new Map((Array.isArray(freshItems) ? freshItems : []).filter((it) => it && it.key).map((it) => [it.key, it]))
+    const out = []
+    for (const item of (Array.isArray(sessionItems) ? sessionItems : [])) {
+        if (!item || !item.key) continue
+        const fresh = freshByKey.get(item.key)
+        if (item.state === 'accepted') {
+            out.push(fresh && fresh.state === 'accepted'
+                ? {
+                    ...item,
+                    actionKind: fresh.actionKind || item.actionKind || 'accept',
+                    hadOwn: !!fresh.hadOwn,
+                    prevOwn: fresh.prevOwn ?? null,
+                    fromLabel: fresh.fromLabel || item.fromLabel,
+                    toLabel: fresh.toLabel || item.toLabel,
+                }
+                : item)
+            continue
+        }
+        if (fresh && fresh.state === 'pending') {
+            out.push({
+                ...item,
+                actionKind: fresh.actionKind || item.actionKind || 'accept',
+                recommendedValue: fresh.recommendedValue,
+                fromLabel: fresh.fromLabel,
+                toLabel: fresh.toLabel,
+            })
+        }
+    }
+    return out
 }

@@ -15,9 +15,7 @@ from agent_space.space import Failed, Refused, Uncertain
 from .mime import compose, parse_message
 
 FETCH_BYTES = 256 * 1024
-WHOLE_BYTES = 30 * 1024 * 1024  # of a mail with attachments, which are a third longer in it
 BATCH = 20
-LOGIN = "email.login"  # the code of what fails because the mail server does not let the account in
 TIMEOUT = 30
 
 
@@ -54,20 +52,12 @@ def _uids(client, *criteria):
     return sorted({int(uid) for row in rows if row for uid in row.split()})
 
 
-def _fetch(client, folder, chat, validity, uid, *, me, body=False, files=False):
-    def got(most):
-        rows = _ok(client.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{most}>)"))
-        raw = next((item[1] for item in rows if isinstance(item, tuple)), None)
-        if raw is None:
-            raise Refused("email.missing", "Message unavailable. Search the folder again.")
-        return raw[:most]
-
-    raw = got(FETCH_BYTES)
-    message = parse_message(raw, me)
-    if files and len(raw) == FETCH_BYTES and "files" in message:  # it was cut, and there is something attached
-        message = parse_message(got(WHOLE_BYTES), me)
-    if not files:
-        message.pop("files", None)
+def _fetch(client, folder, chat, validity, uid, *, body=False):
+    rows = _ok(client.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{FETCH_BYTES}>)"))
+    raw = next((item[1] for item in rows if isinstance(item, tuple)), None)
+    if raw is None:
+        raise Refused("email.missing", "Message unavailable. Search the folder again.")
+    message = parse_message(raw[:FETCH_BYTES])
     if not body:
         message.pop("body")
     return {**message, "message": f"{chat}:{validity}:{uid}", "chat": chat, "folder": folder, "uid": uid}
@@ -111,10 +101,7 @@ class Mailbox:
         try:
             client = imaplib.IMAP4_SSL(self.imap_host, 993, ssl_context=self._tls, timeout=TIMEOUT)
             try:
-                try:
-                    _ok(client.login(_quote(self.username), self._password))
-                except (imaplib.IMAP4.error, Failed):
-                    raise Failed(LOGIN, "the mail server refuses the user name or the password") from None
+                _ok(client.login(_quote(self.username), self._password))
                 if folder is not None:
                     _ok(client.select(_folder(folder), readonly=not writable))
                 yield client
@@ -143,7 +130,7 @@ class Mailbox:
             # A reversed range (n:*) includes the last UID even when it is below n.
             uids = _uids(client, "UID", f"{watermark + 1}:*")
             pending = [uid for uid in uids if uid > watermark][:BATCH]
-            messages = [_fetch(client, folder, chat, validity, uid, me=self.username, files=True) for uid in pending]
+            messages = [_fetch(client, folder, chat, validity, uid) for uid in pending]
             return [validity, pending[-1] if pending else watermark], messages
 
     def list_folders(self):
@@ -162,7 +149,7 @@ class Mailbox:
                 uids = _uids(client, "CHARSET", "UTF-8", "TEXT")
             else:
                 uids = _uids(client, "ALL")
-            return {"messages": [_fetch(client, folder, chat, validity, uid, me=self.username) for uid in reversed(uids[-BATCH:])]}
+            return {"messages": [_fetch(client, folder, chat, validity, uid) for uid in reversed(uids[-BATCH:])]}
 
     @contextmanager
     def _message(self, message, *, writable=False):
@@ -180,7 +167,7 @@ class Mailbox:
 
     def read_message(self, message):
         with self._message(message) as (client, folder, chat, validity, uid):
-            return _fetch(client, folder, chat, validity, uid, me=self.username, body=True)
+            return _fetch(client, folder, chat, validity, uid, body=True)
 
     def mark_read(self, message, read=True):
         with self._message(message, writable=True) as (client, _, _, _, uid), _writing():
@@ -198,9 +185,9 @@ class Mailbox:
                 _ok(client.uid("MOVE", str(uid), _folder(destination)))
         return {"message": message, "destination": destination}
 
-    def _compose(self, to, subject, body, **answers):
+    def _compose(self, to, subject, body):
         try:
-            return compose(self.username, to, subject, body, **answers)
+            return compose(self.username, to, subject, body)
         except ValueError:
             raise Refused("email.invalid", "Check sender, recipient and subject. Use one plain address.") from None
 
@@ -210,8 +197,8 @@ class Mailbox:
             _ok(client.append(_folder(self.drafts), r"(\Draft)", None, mail.as_bytes(policy=policy.SMTP)))
         return {"folder": self.drafts, "message_id": str(mail["Message-ID"])}
 
-    def send_email(self, to, subject, body, **answers):
-        mail = self._compose(to, subject, body, **answers)
+    def send_email(self, to, subject, body):
+        mail = self._compose(to, subject, body)
         try:
             client = smtplib.SMTP_SSL(self.smtp_host, 465, timeout=TIMEOUT, context=self._tls)
             try:

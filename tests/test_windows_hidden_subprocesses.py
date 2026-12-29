@@ -44,8 +44,6 @@ _IGNORED_PARTS = frozenset({".venv", "node_modules", "__pycache__", "target", "b
 # Keyed by (posix_relative_path, enclosing_qualname). Every entry MUST stay live
 # (stale entries fail the contract test).
 EXEMPT_SUBPROCESS_CALLS: dict[tuple[str, str], str] = {
-    ("packages/workspace/harness_workspace/utf8_console.py", "<module>"):
-        "Inherits, on purpose, the hidden console it was started in, whose code page it has set.",
     ("src/harness/cli.py", "_config"):
         "Interactive `harness config edit` foreground editor ($VISUAL/$EDITOR/notepad/vi).",
     ("src/harness/update.py", "main"):
@@ -377,6 +375,63 @@ class HiddenWindowHelperTests(unittest.TestCase):
 
 
 class RuntimeSubprocessRegressionTests(unittest.TestCase):
+    def test_tree_git_run_git_passes_create_no_window_and_new_process_group(self):
+        from harness_agent.tree import tree_git
+
+        fake_proc = mock.MagicMock()
+        fake_proc.communicate.return_value = ("ok", "")
+        fake_proc.returncode = 0
+        captured: dict = {}
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return fake_proc
+
+        with (
+            mock.patch.object(tree_git.os, "name", "nt"),
+            mock.patch.object(procs.os, "name", "nt"),
+            mock.patch.object(tree_git, "_GIT_BIN", "git"),
+            mock.patch.object(tree_git.subprocess, "Popen", side_effect=fake_popen),
+        ):
+            tree_git._run_git(Path("."), "status")
+
+        flags = captured["kwargs"].get("creationflags", 0)
+        self.assertTrue(
+            flags & WIN32_CREATE_NO_WINDOW,
+            f"tree_git._run_git missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
+        )
+        self.assertTrue(
+            flags & WIN32_CREATE_NEW_PROCESS_GROUP,
+            f"tree_git._run_git missing CREATE_NEW_PROCESS_GROUP: creationflags={hex(flags)}",
+        )
+
+    def test_tree_git_terminate_process_tree_taskkill_passes_create_no_window(self):
+        from harness_agent.tree import tree_git
+
+        fake_proc = mock.MagicMock()
+        fake_proc.poll.return_value = None
+        fake_proc.pid = 42424
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with (
+            mock.patch.object(tree_git.os, "name", "nt"),
+            mock.patch.object(procs.os, "name", "nt"),
+            mock.patch.object(tree_git.subprocess, "run", side_effect=fake_run),
+        ):
+            tree_git._terminate_process_tree(fake_proc)
+
+        flags = captured["kwargs"].get("creationflags", 0)
+        self.assertTrue(
+            flags & WIN32_CREATE_NO_WINDOW,
+            f"tree_git._terminate_process_tree taskkill missing CREATE_NO_WINDOW: creationflags={hex(flags)}",
+        )
+
     def test_external_agents_registry_quiet_passes_create_no_window(self):
         from harness_external_agents import registry
 
@@ -401,11 +456,10 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
 
     def test_harness_app_shell_focus_and_version_pass_create_no_window_stdlib_only(self):
         from harness_app import shell
-        from helpers import SystemNamed
 
-        with mock.patch.object(shell, "os", SystemNamed("nt")):
+        with mock.patch.object(shell.os, "name", "nt"):
             self.assertEqual(shell._hidden_window_kwargs(), {"creationflags": WIN32_CREATE_NO_WINDOW})
-        with mock.patch.object(shell, "os", SystemNamed("posix")):
+        with mock.patch.object(shell.os, "name", "posix"):
             self.assertEqual(shell._hidden_window_kwargs(), {})
 
         captured_focus: dict = {}
@@ -416,7 +470,7 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
         with (
-            mock.patch.object(shell, "os", SystemNamed("nt")),
+            mock.patch.object(shell.os, "name", "nt"),
             mock.patch.object(shell, "find", return_value=Path("the-harness.exe")),
             mock.patch.object(shell.subprocess, "run", side_effect=fake_focus_run),
         ):
@@ -432,7 +486,7 @@ class RuntimeSubprocessRegressionTests(unittest.TestCase):
 
         shell._versions.clear()
         with (
-            mock.patch.object(shell, "os", SystemNamed("nt")),
+            mock.patch.object(shell.os, "name", "nt"),
             mock.patch.object(shell.subprocess, "run", side_effect=fake_ver_run),
         ):
             self.assertEqual(shell._version(Path("fake-harness.exe")), "0.88.0")

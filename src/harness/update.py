@@ -20,8 +20,6 @@ import sys
 import time
 from urllib.request import Request, urlopen
 
-from .texts import t
-
 PACKAGE = "the-harness"
 PYPI = f"https://pypi.org/pypi/{PACKAGE}/json"
 CACHE = "update-check.json"
@@ -122,7 +120,7 @@ def notice() -> str | None:
     """The terminal chat's line when the kept answer names a newer release."""
     version = cached().get("version")
     if version and newer(version, current()):
-        return t("update", "newer", version=version, now=current())
+        return f"— The Harness {version} is available (this is {current()}): the-harness update"
     return None
 
 
@@ -186,7 +184,7 @@ def main(arguments=None) -> int:
 
     command, env = python_launch([sys.executable, "-c", "import harness; print(harness.__version__)"])
     after = subprocess.run(command, env=env, capture_output=True, text=True, **hidden_window_kwargs()).stdout.strip() or before
-    print("+ the-harness install --update", flush=True)
+    print(f"+ the-harness install --update", flush=True)
     command, env = python_launch([sys.executable, "-m", "harness", "install", "--update"])
     packages = subprocess.run(command, env=env).returncode
     try:

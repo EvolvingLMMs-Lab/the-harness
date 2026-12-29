@@ -6,8 +6,6 @@
 // catalog (ui/static/locales/<code>.json) is keyed by the English string, and a string it does
 // not have falls back to that English one.
 
-import { WORDS } from './words.js'
-
 let lang = detect()
 let catalog = {}
 let wanted = null
@@ -65,19 +63,12 @@ export function setLanguage(choice) {
 export const language = () => lang
 // The English string is the key of a community catalog; what it lacks is read in English.
 export const tt = (zh, en) => (lang === 'zh' ? zh : lang === 'en' ? en : (catalog[en] ?? en))
-// What every frontend calls `name` of `group` (words.js); one that is not there is shown as it is. `given` fills in `{…}`.
-export const word = (group, name, given = {}) => {
-    const found = Object.hasOwn(WORDS[group], name) ? WORDS[group][name] : null
-    return found ? tt(...found).replace(/\{(\w+)\}/g, (whole, key) => given[key] ?? whole) : String(name ?? '')
-}
-// A problem as the host says it, in English and in Chinese where it can (problems.py): what went wrong and what to do, each a line.
-// After a Chinese one there is no English sentence.
-export const problemSaid = (said) => (lang === 'zh' && said.error_zh ? { error: said.error_zh, fix: said.fix_zh || '' } : { error: said.error || '', fix: said.fix || '' })
-export const problemLines = (said) => (said ? Object.values(problemSaid(said)).filter(Boolean) : [])
+
+export const pauseOwnLabel = () => tt('暂停自主运行', 'Pause autonomous work')
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],
-    ['model', '模型与外部 Agent', 'Models & External Agents'],
+    ['model', '模型与代理', 'Models & Agents'],
     ['safety', '权限与安全', 'Safety & Defaults'],
     ['rules', '规则', 'Rules'],
     ['skills', '技能', 'Skills'],
@@ -86,29 +77,38 @@ export const GLOBAL_SECTIONS = [
     ['about', '数据与关于', 'Data & About'],
 ]
 export const IDENTITY_SECTIONS = [
-    ['profile', '概览', 'Profile'],
+    ['profile', '概览与人设', 'Profile & Persona'],
+    ['access', '工具与权限', 'Tools & Access'],
+    ['learned', '记忆与学习', 'Memory & Learning'],
     ['channels', '渠道', 'Channels'],
-    ['tools', '工具与权限', 'Tools & Permissions'],
-    ['budget', '额度', 'Budget'],
+    ['budget', '额度与自主', 'Budget & Autonomy'],
     ['usage', '用量', 'Usage'],
 ]
 export const SECTIONS = [...GLOBAL_SECTIONS, ...IDENTITY_SECTIONS]
 const ALL_SECTIONS = [
     ...SECTIONS,
-    ['models', '模型与外部 Agent', 'Models & External Agents'],
+    ['models', '模型与代理', 'Models & Agents'],
     ['permissions', '权限与安全', 'Safety & Defaults'],
     ['computer', '权限与安全', 'Safety & Defaults'],
     ['instructions', '规则', 'Rules'],
     ['connectors', 'MCP 服务', 'MCP'],
     ['integrations', 'MCP 服务', 'MCP'],
-    ['personalization', '概览', 'Profile'],
-    ['data', '概览', 'Profile'],
-    ['access', '工具与权限', 'Tools & Permissions'],
+    ['personalization', '概览与人设', 'Profile & Persona'],
+    ['data', '概览与人设', 'Profile & Persona'],
+    ['memory', '记忆与学习', 'Memory & Learning'],
+    ['capabilities', '工具与权限', 'Tools & Access'],
+    ['tools', '工具与权限', 'Tools & Access'],
 ]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 
-// how something ended, as every frontend names it
-export const outcome = (end) => word('outcome', Object.hasOwn(WORDS.outcome, end) ? end : 'unknown')
+// the five outcomes, the evidence levels and the scopes, as every frontend names them
+export const OUTCOME = { done: ['完成', 'done'], refused: ['拒绝', 'refused'], failed: ['失败', 'failed'], cancelled: ['取消', 'cancelled'],
+    unknown: ['不确定', 'unknown'], pending: ['进行中', 'in progress'], missed: ['错过', 'missed'] }
+export const outcome = (end) => { const o = OUTCOME[end] || OUTCOME.unknown; return tt(o[0], o[1]) }
+export const EVIDENCE = { proposed: ['提议', 'proposed', 'prop'], own_test: ['自测通过', 'own test', 'own'], replayed: ['重放通过', 'replayed', 'rep'],
+    effective: ['实际有效', 'effective', 'eff'], owner: ['手动添加', 'added by user', 'owner'], builtin: ['内置', 'built-in', 'builtin'],
+    private: ['私人', 'private', 'private'], chat: ['本对话', 'this chat', 'chat'] }
+export const evidence = (e) => { const v = EVIDENCE[e]; return v ? { text: tt(v[0], v[1]), cls: v[2] } : { text: e || '—', cls: 'none' } }
 
 // One way to write a time, everywhere. The plain form names a moment: 17:59, 昨天 17:59, 12月21日 17:59.
 // `age` counts the last hour instead (for a list that keeps itself fresh), `brief` leaves the clock
@@ -149,4 +149,14 @@ const BRANDS = { deepseek: 'DeepSeek', openai: 'OpenAI', gpt: 'GPT', glm: 'GLM',
 export function modelName(id) {
     if (!id) return ''
     return String(id).split('/').pop().split(/[-_:]/).map((w) => BRANDS[w.toLowerCase()] || (/^v?\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1))).join(' ')
+}
+
+export function treeNodeLabel(node) {
+    if (!node) return ''
+    const lbl = node.label
+    if (lbl && typeof lbl === 'object') {
+        const picked = lbl[lang] || lbl.en || lbl.zh
+        if (picked) return picked
+    }
+    return node.about || node.name || ''
 }

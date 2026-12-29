@@ -21,11 +21,11 @@ test('overlay keeps colliding entries separate and does not change the source ca
     const result = await readCalendars(sources, read)
     assert.deepEqual(calls, ['home', 'work'])
     assert.deepEqual(result.entries.map(e => e.start), [3, 3, 12, 12])
-    assert.equal(new Set(result.entries.map(e => `${e.source}/${e.id}`)).size, 4)
+    assert.equal(new Set(result.entries.map(e => e.id)).size, 4)
     assert.equal(result.entries.filter(e => e.id.startsWith('log-')).length, 2)
-    assert.deepEqual(result.entries.slice(2).map(e => [e.source, e.label, e.title]), [['home', 'Study (home)', 'Call'], ['work', 'Study (work)', 'Call']])
+    assert.deepEqual(result.entries.slice(2).map(e => e.title), ['Study (home) · Call', 'Study (work) · Call'])
     assert.equal(result.paused_own, undefined)
-    assert.equal(entry.source, undefined)
+    assert.equal(entry.title, 'Call')
 })
 
 test('a failed calendar read identifies the missing source instead of reporting an empty agenda', async () => {

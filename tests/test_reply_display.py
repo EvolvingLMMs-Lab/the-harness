@@ -31,7 +31,6 @@ class ReplyDisplayTests(unittest.TestCase):
         self.run.directory = Path(self.temp.name)
         self.run._recorded, self.run._recorded_last = 0, None
         self.run.config = SimpleNamespace(runtime={})
-        self.run.chat = SimpleNamespace(uses_native_tools=False)
         self.loop = SimpleNamespace(empties=0, kinds=('python', 'verify', 'finish'),
                                     call=0, thought=None, malformed_from=None,
                                     revision=0, urgent=0)

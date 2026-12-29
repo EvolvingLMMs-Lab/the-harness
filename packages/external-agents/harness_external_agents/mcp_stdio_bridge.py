@@ -16,7 +16,6 @@ import urllib.error
 import urllib.request
 
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-TIMEOUT = float(os.environ.get("HARNESS_BRIDGE_TIMEOUT", "").strip() or 300) or None  # seconds of one call; 0: none
 
 
 def _load_endpoint(bridge_file: str, fallback_url: str, fallback_token: str) -> tuple[str, str]:
@@ -48,7 +47,7 @@ def _rpc(url: str, token: str, payload: dict) -> dict:
     )
     # Bypass any system HTTP(S) proxy for local 127.0.0.1 loopback calls.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=TIMEOUT) as resp:
+    with opener.open(req, timeout=300) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -95,10 +94,8 @@ def main() -> int:
         )
         return 2
 
-    agreed: dict = {}  # the version of the protocol, from `initialize` on
-
     def _base_payload(action: str, **extra) -> dict:
-        payload = {"action": action, **agreed, **extra}
+        payload = {"action": action, **extra}
         if server_key:
             payload["server"] = server_key
         return payload
@@ -129,7 +126,7 @@ def main() -> int:
 
         if method == "initialize":
             asked = params.get("protocolVersion")
-            version = agreed["protocol"] = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
+            version = asked if asked in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
             _write({
                 "jsonrpc": "2.0",
                 "id": identifier,

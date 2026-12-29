@@ -51,8 +51,6 @@ test('editable context menu follows T3 Code / OpenCode Cut-Copy-Paste-SelectAll 
         editable: { readOnly: false, disabled: false, hasSelection: false, valueLength: 0 },
     })
     assert.deepEqual(ids(empty), ['edit-cut', 'edit-copy', 'edit-paste', '-', 'edit-select-all'])
-    const area = buildContextMenuSpec({ editable: { readOnly: false, disabled: false, hasSelection: false, valueLength: 0, multiline: true } })
-    assert.deepEqual(ids(area), ['edit-cut', 'edit-copy', 'edit-paste', 'edit-paste-plain', '-', 'edit-select-all'])
     assert.equal(byId(empty, 'edit-cut').disabled, true)
     assert.equal(byId(empty, 'edit-copy').disabled, true)
     assert.equal(byId(empty, 'edit-paste').disabled, false)
@@ -90,16 +88,13 @@ test('links, images, selection, code blocks, and messages compose without duplic
     assert.ok(list.includes('quote-selection'))
     assert.ok(list.includes('copy-code'))
     assert.ok(list.includes('msg-copy'))
+    assert.ok(list.includes('msg-regen'))
     assert.ok(list.includes('select-all-scope'))
     assert.notEqual(list[0], '-')
     assert.notEqual(list[list.length - 1], '-')
     for (let i = 1; i < list.length; i++) {
         assert.notEqual(list[i] === '-' && list[i - 1] === '-', true, 'no consecutive separators')
     }
-
-    const branch = buildContextMenuSpec({ message: { seq: '4', role: 'assistant', hasText: true, canBranch: true } })
-    assert.deepEqual(ids(branch), ['msg-copy', 'msg-branch'])
-    assert.ok(!list.includes('msg-branch'))
 
     const mail = buildContextMenuSpec({
         link: { href: 'mailto:dev@example.com', external: false, mailto: 'dev@example.com' },
@@ -113,16 +108,14 @@ test('links, images, selection, code blocks, and messages compose without duplic
     })
     assert.ok(ids(userMsg).includes('view-image'))
     assert.ok(ids(userMsg).includes('copy-image'))
+    assert.ok(ids(userMsg).includes('msg-rewind'))
+    assert.equal(ids(userMsg).includes('msg-regen'), false)
 
     // Lightbox image context menu offers Copy Image + Download Image and omits redundant View Image
     const lbImg = buildContextMenuSpec({
         image: { src: '/api/app/attachment?id=1', hasLightbox: false, inLightbox: true, downloadName: 'shot.png' },
     })
     assert.deepEqual(ids(lbImg), ['copy-image', 'download-image'])
-
-    // The file of a message; only one that is on this computer has a place in the file manager.
-    assert.deepEqual(ids(buildContextMenuSpec({ file: { kept: true } })), ['preview-file', 'save-file', 'reveal-file'])
-    assert.deepEqual(ids(buildContextMenuSpec({ file: { kept: false } })), ['preview-file', 'save-file'])
 })
 
 test('file tree, inline files, file viewer, SSH, and diff cards expose the appropriate local actions', () => {
@@ -165,6 +158,35 @@ test('file tree, inline files, file viewer, SSH, and diff cards expose the appro
 
     // Blank UI chrome returns empty spec so WebView native menu is suppressed silently
     assert.deepEqual(buildContextMenuSpec({}), [])
+})
+
+test('artifact menus reveal local files and offer Copy Markdown only in the Markdown viewer', () => {
+    const markdown = buildContextMenuSpec({
+        artifact: { viewing: true, kind: 'markdown', path: '/local/art.md' },
+        inSelectableArea: true,
+    })
+    assert.deepEqual(ids(markdown), ['artifact-copy', 'artifact-open-external', 'open-folder', '-', 'select-all-scope'])
+
+    for (const kind of ['image', 'video']) {
+        const media = buildContextMenuSpec({
+            artifact: { viewing: true, kind, path: '/local/art' },
+        })
+        assert.deepEqual(ids(media), ['artifact-open-external', 'open-folder'], kind)
+    }
+
+    const html = buildContextMenuSpec({ artifact: { viewing: true, kind: 'html', path: '/local/art.html' } })
+    assert.deepEqual(ids(html), ['artifact-copy', 'artifact-open-external', 'open-folder'])
+    assert.equal(byId(html, 'artifact-copy').label, 'Copy HTML')
+
+    const inline = buildContextMenuSpec({ artifact: { path: '/local/art.mp4' } })
+    assert.deepEqual(ids(inline), ['open-folder'])
+    assert.deepEqual(ids(buildContextMenuSpec({ artifact: { viewing: true, kind: 'video' } })), [])
+
+    const fileInArtifact = buildContextMenuSpec({
+        fileRef: { path: 'app.js', fullPath: '/repo/app.js', source: 'inline' },
+        artifact: { viewing: true, kind: 'markdown', path: '/local/art.md' },
+    })
+    assert.equal(ids(fileInArtifact).filter((it) => it === 'open-folder').length, 1)
 })
 
 test('URL, mailto, and quote helpers handle edge cases safely', () => {
@@ -282,6 +304,7 @@ test('every context menu item specifies a registered icon with a non-empty SVG p
         { selectionText: 'hello', codeBlock: true, message: { seq: 1, role: 'assistant', hasText: true }, inSelectableArea: true },
         { message: { seq: 2, role: 'user', hasText: true }, inSelectableArea: true },
         { fileRef: { path: 'src/a.js', fullPath: '/repo/src/a.js', isDir: true, ssh: false, source: 'tree' }, diffPath: 'src/a.js' },
+        { artifact: { viewing: true, kind: 'markdown', path: '/tmp/plan.md' }, inSelectableArea: true },
     ]
     for (const ctx of scenarios) {
         const items = buildContextMenuSpec(ctx).filter((x) => x !== '-')

@@ -12,13 +12,13 @@ harness                              # the chat
 the-harness "explain this folder"        # the chat, started with that message
 the-harness -p "what changed today?"     # answer and exit
 git diff | the-harness -p "review this"  # what is piped in goes with the question
-the-harness -c                           # open the main conversation
-the-harness -r "trip notes"              # open a conversation, by its id or title; -r alone lists them
+the-harness -c                           # go on with the most recent chat
+the-harness -r "trip notes"              # go on with a chat, by its id or title; -r alone lists them
 ```
 
 不是命令的词就是对话的第一句话。和某条命令只差一点的单个词会被当成打错了：`harness udpate` 打印 `Did you mean harness update?`，以退出状态 2 结束，什么都不启动。`the-harness --help` 用一屏列出所有命令，`the-harness COMMAND --help` 说明其中一条。
 
-`-p`（`--print`）不显示对话界面，直接回答：这个问题是和 agent 身份的主对话里的一条消息，这一回合结束时命令结束，答出来了退出状态就是 0。`--output-format` 可以是 `text`（答案）、`json`（一个对象：`result`、`is_error`、`session_id`、`identity`）或 `stream-json`（这一回合的每条记录各一行，最后是那个对象）。Ctrl+C 停下这一回合。`the-harness run "question" -p --model MODEL` 用另一个模型回答一次，`the-harness agent say "text" --chat CHAT` 是在另一个对话里说一句。
+`-p`（`--print`）不显示对话界面，直接回答：agent 身份在它自己的一个新对话里接下这个问题（`-c`：在最近的对话里，`-r CHAT`：在指定的对话里），这一回合结束时命令结束，答出来了退出状态就是 0。`--output-format` 可以是 `text`（答案）、`json`（一个对象：`result`、`is_error`、`session_id`、`identity`）或 `stream-json`（这一回合的每条记录各一行，最后是那个对象）。`--model ENTRY` 让这个对话用模型列表里的另一个模型。Ctrl+C 停下这一回合。
 
 | 命令 | |
 |---|---|
@@ -29,14 +29,14 @@ the-harness -r "trip notes"              # open a conversation, by its id or tit
 | `the-harness sessions` | 身份的对话：`list`（`-q TEXT`、`--archived`）、`new`、`rename CHAT TITLE`、`pin`、`archive`、`delete`；以及任务的会话（`ls`、`show`、`stop`、`resume` 等） |
 | `the-harness logs [NAME] [-n N] [-f]` | 一个日志的最后几行（默认是会话宿主的）；`the-harness logs list` 列出有哪些日志 |
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | 会话宿主：它怎么运行、启动或停止它、登录时启动它 |
-| `the-harness usage`、`the-harness calendar`、`the-harness agent`、`the-harness library` | 一个身份的花费和日历；身份本身，包括和它说话、它的工作区、行为树和记忆；任务的各个库（[身份](/docs/zh-cn/use/identities/)、[花费](/docs/zh-cn/use/spending/)） |
-| `the-harness channels`、`the-harness mcp`、`the-harness agents` | 接入的东西；每一类都有 `list`、`add`、`remove` 和 `test`，`mcp` 另有 `browse`、`install`、`import`、`edit`、`tools`、`login` 和 `logout`（[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/)） |
+| `the-harness usage`、`the-harness calendar`、`the-harness agent`、`the-harness library` | 一个身份的花费、日历、身份本身，以及它学到的东西（[身份](/docs/zh-cn/use/identities/)、[花费](/docs/zh-cn/use/spending/)） |
+| `the-harness channels`、`the-harness mcp`、`the-harness agents`、`the-harness skills` | 它接入的东西；每一类都有 `list`、`add`、`remove` 和 `test`，`mcp` 另有 `browse`、`install`、`import`、`edit`、`tools`、`login` 和 `logout`（[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/)） |
 | `the-harness update` | 更新 The Harness 和已安装的扩展包 |
 | `the-harness completion bash \| zsh \| fish` | 打印补全脚本：`the-harness completion bash >> ~/.bashrc` |
 
 有两条扩展包的命令和上面的同名：`the-harness config EXPERIMENT` 是评测包的（一个实验解析后的配置），带服务名或 `--deploy` 的 `the-harness status` 是 `local-models` 包的（一个 deploy 的服务）。
 
-选项写在命令之后，例如 `the-harness run "task" --model MODEL`。终端和 `the-harness run` 续接时都保留会话原来的模型、工作区和运行设置，不接受 `--model`、`--effort`、`--folder` 等新对话选项。打开终端后，`/effort LEVEL` 改变当前对话，`/model` 只选择新对话的模型；在和 agent 身份的对话里，两者改的都是这个身份的。重新启动已结束的会话，需要它保存的模型条目仍处于启用状态。终端的 `--agent` 也不接受 `--model` 或 `--effort`；要给外部 agent 的单次任务指定推理强度，使用 `the-harness run "task" --agent NAME --effort LEVEL`。
+选项写在命令之后，例如 `the-harness run "task" --model MODEL`。终端和 `the-harness run` 续接时都保留会话原来的模型、工作区和运行设置，不接受 `--model`、`--effort`、`--folder` 等新对话选项。打开终端后，`/effort LEVEL` 改变当前对话，`/model` 只选择新对话的模型。重新启动已结束的会话，需要它保存的模型条目仍处于启用状态。终端的 `--agent` 也不接受 `--model` 或 `--effort`；要给外部 agent 的单次任务指定推理强度，使用 `the-harness run "task" --agent NAME --effort LEVEL`。
 
 ## 一个任务：harness run
 

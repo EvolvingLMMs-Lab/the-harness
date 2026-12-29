@@ -1,5 +1,5 @@
 // Pure per-chat workbench tab state machine (zero DOM dependencies).
-// Supports multi-instance browser/file tabs alongside singleton tools (files, changes)
+// Supports multi-instance browser/file/artifact tabs alongside singleton tools (files, changes, space)
 // while preserving open tabs when returning to Overview (activeId === null).
 
 export function normalizeTabPath(relPath) {
@@ -25,9 +25,10 @@ export function browserHostLabel(rawUrl) {
     }
 }
 
-export function createBrowserData(url = '') {
+export function createBrowserData(url = '', mode = 'preview') {
     const clean = String(url || '').trim()
     return {
+        mode: mode === 'agent' ? 'agent' : 'preview',
         url: clean,
         title: '',
         history: clean ? [clean] : [],
@@ -39,7 +40,12 @@ export function createBrowserData(url = '') {
 export function tabIdForSpec(spec) {
     if (!spec || !spec.kind) return ''
     if (spec.kind === 'file') return `file:${normalizeTabPath(spec.path)}`
-    if (spec.kind === 'files' || spec.kind === 'changes') return spec.kind
+    if (spec.kind === 'artifact') return `artifact:${String(spec.name || '').trim()}`
+    if (spec.kind === 'space') {
+        const p = String(spec.place || '').trim()
+        return p ? `space:${p}` : 'space'
+    }
+    if (spec.kind === 'files' || spec.kind === 'changes' || spec.kind === 'timeline') return spec.kind
     return ''
 }
 
@@ -103,10 +109,11 @@ export function createTabStore() {
                 }
             }
             if (replaceIdx < 0 && spec.reuseBlank && url) {
-                const blank = (cur && cur.kind === 'browser' && !cur.data.url)
+                const blank = (cur && cur.kind === 'browser' && !cur.data.url && cur.data.mode === 'preview')
                     ? cur
-                    : st.items.find((t) => t.kind === 'browser' && !t.data.url)
+                    : st.items.find((t) => t.kind === 'browser' && !t.data.url && t.data.mode === 'preview')
                 if (blank) {
+                    blank.data.mode = 'preview'
                     blank.data.url = url
                     blank.data.history = [url]
                     blank.data.index = 0
@@ -119,7 +126,7 @@ export function createTabStore() {
             const tab = {
                 id,
                 kind: 'browser',
-                data: createBrowserData(url),
+                data: createBrowserData(url, spec.mode),
             }
             if (replaceIdx >= 0) st.items.splice(replaceIdx, 1, tab)
             else st.items.push(tab)
@@ -134,6 +141,10 @@ export function createTabStore() {
             if (kind === 'file') {
                 if (spec.targetLine !== undefined) existing.data.targetLine = spec.targetLine
                 if (spec.viewing !== undefined) existing.data.viewing = spec.viewing
+            } else if (kind === 'artifact' && spec.viewing !== undefined) {
+                existing.data.viewing = spec.viewing
+            } else if (kind === 'space' && spec.place !== undefined) {
+                existing.data.place = spec.place
             }
             if (replaceIdx >= 0) st.items.splice(replaceIdx, 1)
             st.activeId = existing.id
@@ -147,6 +158,13 @@ export function createTabStore() {
                 viewing: spec.viewing || null,
                 targetLine: spec.targetLine ?? null,
             }
+        } else if (kind === 'artifact') {
+            data = {
+                name: String(spec.name || '').trim(),
+                viewing: spec.viewing || null,
+            }
+        } else if (kind === 'space') {
+            data = { place: spec.place || null }
         }
 
         const tab = { id, kind, data }

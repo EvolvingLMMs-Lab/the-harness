@@ -72,7 +72,7 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `general.language` | `system`, `zh`, `en`, or a shipped community language such as `ja` (default `system`) | the language of the app and of the terminal chat; `system` follows the browser, and in a terminal the computer. A community language reads `packages/app/ui/static/locales/<code>.json`, falling back to English for strings it lacks; the terminal chat is in English then. A code typed into `config.toml` or set with `harness config set` works too |
+| `general.language` | `system`, `zh`, `en`, or a shipped community language such as `ja` (default `system`) | the language of the app's page; `system` follows the browser, and a community language reads `packages/app/ui/static/locales/<code>.json`, falling back to English for strings it lacks. A code typed into `config.toml` or set with `harness config set` works too |
 | `general.theme` | `system`, `light`, `dark` (default `system`) | light or dark page; `system` follows the computer |
 | `general.open_browser` | `true`, `false` (default `true`) | open the app's page in the browser when the app starts |
 | `general.notifications` | `true`, `false` (default `true`) | a notification when the agent asks something or finishes, while the page is in the background |
@@ -141,9 +141,10 @@ levels and their rules work, and [CLI workspaces](/docs/use/cli/) for the Settin
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `learning.mode` | `on`, `review_first`, `frozen`, `off`, `replay_always` (default `on`) | how tasks learn: new learning takes effect at once and can be undone (`on`), waits for your review (`review_first`), is not made while what it learned is still used (`frozen`), or nothing is learned or loaded (`off`); `replay_always` also rechecks eligible entries at the start of ordinary conversations |
+| `learning.mode` | `on`, `review_first`, `frozen`, `off`, `replay_always` (default `on`) | how an agent identity learns (each may set its own): new learning takes effect at once and can be undone (`on`), waits for your review (`review_first`), is not made while what it learned is still used (`frozen`), or nothing is learned or loaded (`off`); `replay_always` also rechecks eligible entries at the start of ordinary conversations |
 | `learning.active_minutes` | 1 to 240 (default 30) | minutes of live time a "learn this environment" conversation takes |
 | `learning.admission` | `off`, `fixture`, `own_test` (default `fixture`) | how a skill or reactive rule the agent wrote itself is admitted: only by a fixture this computer provides (`fixture`), also by the entry's own test run by the host where the environment is not physical (`own_test`), or never (`off`). `HARNESS_LEARNING_ADMISSION` wins over it. See [How code is admitted](/docs/learn/while-working/#how-code-is-admitted) |
+| `learning.review_model` | an entry of the model list (default: empty) | the model an identity's background review and dreaming use; empty: the identity's own model |
 
 ## computer
 
@@ -206,18 +207,24 @@ everything.
 
 ## agent
 
-The `agent` package's settings, one value for each identity, kept in its folder:
-`the-harness config set agent.reasoning_effort high --identity work` sets one, `the-harness config unset
-... --identity work` takes it back, and `the-harness config show --identity work` lists what holds for it.
+The `agent` package's settings. They apply per agent identity: the value in `config.toml`
+is every identity's, and an identity's own value, kept in its folder, wins over it:
+`the-harness config set agent.daily_budget 3 --identity work` sets one, `the-harness config unset
+... --identity work` goes back to the global value, `the-harness config show --identity work`
+lists what holds for it. `learning.mode`, `learning.admission` and `learning.review_model`
+may be an identity's own in the same way.
 
 | Key | Values (default) | What it does |
 |---|---|---|
-| `agent.model` | an entry of the model list (default: empty) | the identity's model; empty: the default model |
-| `agent.reasoning_effort` | a level (default: empty) | the reasoning effort of its model; empty: as the default model's; `default`: the model's own |
-| `agent.model_options` | options of the model (default: none) | such as a context window; what the model does not have is ignored |
-| `agent.wakes_at_once` | 1 to 32 (default 4) | how many external agents (Claude Code, Codex, ...) execute at once as its model; the others wait for their turn |
-| `access.capabilities` | `web_search`, `browser` (default: both on) | whether it may search the web and open pages |
-| `agent.autostart` | `true`, `false` (default `true`) | for all identities: start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
+| `agent.daily_budget` | US dollars, 0 to 10000 (default `0.0`: no limit) | what an identity's model calls may cost a day, reset at 0:00 local time (0: no limit); checked before every call; a call already made finishes. `the-harness usage --raise-today DOLLARS` raises it for today only ([Limit what an identity spends](/docs/use/spending/)) |
+| `agent.daily_calls` | 0 to 1000000 (default `0`: no limit) | an identity's model calls a day that have no price (0: no limit): a model on this computer or this network, or a provider that reports no cost and has no `prices` in the model list |
+| `agent.reserve` | US dollars (default `0.0`: none) | the part of the daily budget kept for what you ask; its own work cannot use it |
+| `agent.proactive` | `on`, `learn_only`, `off` (default `on`) | whether it acts on its own when the world changes, an intention or calendar entry is due, or practice is ready: on (`on`), only to learn (`learn_only`), or only when invoked (`off`) |
+| `agent.stale_hours` | 0 to 720 (default `0`: keep real timestamps) | on waking, events older than this reach the model as one summary (`0`: keep all events with their real timestamps) |
+| `agent.keep_days` | 0 to 3650 (default `0`: for good) | days the raw record of its conversations is kept (0: for good); what it learned and its summaries stay, and an item whose record is gone shows it as expired |
+| `agent.model` | an entry of the model list (default: empty) | the identity's model; empty: the default model. One chat may use another for itself |
+| `agent.autostart` | `true`, `false` (default `true`) | start the session host at login; the value is whether the login item exists, and changing it installs or removes the item |
+| `agent.auto_resume` | `true`, `false` (default `true`) | automatically resume work interrupted by an app restart or reboot when the host starts |
 
 Read and change any setting from the command line by its name, `section.key`:
 

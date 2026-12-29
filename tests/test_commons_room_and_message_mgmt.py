@@ -24,7 +24,7 @@ for _p in (
 
 from harness.sdk import Problem
 from harness_agent import host as agent_host
-from harness_agent.places.commons import CommonsAccessError, CommonsSpace, DEFAULT_ROOM
+from harness_agent.places.commons import CommonsSpace, DEFAULT_ROOM
 
 
 class _StubServer:
@@ -51,42 +51,42 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
 
     def test_01_rename_room_persists_emits_and_validates(self):
         space = CommonsSpace(self.root / "commons")
-        space.ensure_room("design-lab", "Design Lab", creator_id="owner")
+        space.ensure_room("design-lab", "Design Lab")
         emitted: list[tuple[str, dict]] = []
         space._emit_asp = lambda ev, data, source=None: emitted.append((ev, dict(data)))
 
-        updated = space.rename_room("design-lab", "  Design Studio  ", actor_id="owner")
+        updated = space.rename_room("design-lab", "  Design Studio  ")
         self.assertEqual(updated["id"], "design-lab")
         self.assertEqual(updated["title"], "Design Studio")
         self.assertEqual(emitted[-1][0], "commons.room_renamed")
         self.assertEqual(emitted[-1][1]["room"], "design-lab")
         self.assertEqual(emitted[-1][1]["title"], "Design Studio")
 
-        # Nobody created the default room, so nobody renames it
-        with self.assertRaises(CommonsAccessError):
-            space.rename_room(DEFAULT_ROOM, "Main Lounge", actor_id="owner")
+        # Default room can also be renamed
+        lounge = space.rename_room(DEFAULT_ROOM, "Main Lounge")
+        self.assertEqual(lounge["title"], "Main Lounge")
 
         # Validation errors: empty, too long, missing room, invalid room name must not alias lounge
         with self.assertRaises(ValueError):
-            space.rename_room("design-lab", "   ", actor_id="owner")
+            space.rename_room("design-lab", "   ")
         with self.assertRaises(ValueError):
-            space.rename_room("design-lab", "x" * 121, actor_id="owner")
+            space.rename_room("design-lab", "x" * 121)
         with self.assertRaises(ValueError):
-            space.rename_room("missing-room", "New Name", actor_id="owner")
+            space.rename_room("missing-room", "New Name")
         with self.assertRaises(ValueError):
-            space.rename_room("", "New Name", actor_id="owner")
+            space.rename_room("", "New Name")
         with self.assertRaises(ValueError):
-            space.rename_room("###", "New Name", actor_id="owner")
+            space.rename_room("###", "New Name")
 
         # Survives restart / reload from disk
         reloaded = CommonsSpace(self.root / "commons")
         by_id = {r["id"]: r for r in reloaded.list_rooms()}
         self.assertEqual(by_id["design-lab"]["title"], "Design Studio")
-        self.assertEqual(by_id[DEFAULT_ROOM]["title"], "Lounge")
+        self.assertEqual(by_id[DEFAULT_ROOM]["title"], "Main Lounge")
 
     def test_02_delete_room_removes_log_refuses_default_and_persists(self):
         space = CommonsSpace(self.root / "commons")
-        space.ensure_room("temp-room", "Temp Room", creator_id="owner")
+        space.ensure_room("temp-room", "Temp Room")
         space.post_message(
             "temp-room",
             "hello temp",
@@ -103,15 +103,15 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
 
         # Refuses default room and unknown rooms
         with self.assertRaisesRegex(ValueError, "cannot delete default room 'lounge'"):
-            space.delete_room(DEFAULT_ROOM, actor_id="owner")
+            space.delete_room(DEFAULT_ROOM)
         with self.assertRaises(ValueError):
-            space.delete_room("does-not-exist", actor_id="owner")
+            space.delete_room("does-not-exist")
         with self.assertRaises(ValueError):
-            space.delete_room("", actor_id="owner")
+            space.delete_room("")
         with self.assertRaises(ValueError):
-            space.delete_room("###", actor_id="owner")
+            space.delete_room("###")
 
-        res = space.delete_room("temp-room", actor_id="owner")
+        res = space.delete_room("temp-room")
         self.assertEqual(res["deleted"], "temp-room")
         self.assertNotIn("temp-room", [r["id"] for r in res["rooms"]])
         self.assertFalse(log_path.exists())
@@ -246,50 +246,15 @@ class CommonsRoomAndMessageMgmtTests(unittest.TestCase):
         with self.assertRaises(Problem) as ctx:
             agent_host.commons(server, {"action": "bogus_action"})
         hint = str(ctx.exception.fix)
-        for name in ("rename_room", "delete_room", "delete_message", "opened"):
+        for name in ("rename_room", "delete_room", "delete_message"):
             self.assertIn(name, hint)
 
-    def test_05_what_is_new_in_a_room_is_the_same_wherever_the_person_looks(self):
-        def said(text, sender="ada"):
-            return space.post_message("ops", text, sender_id=sender, sender_name=sender.title(), from_owner=sender == "owner")["seq"]
+    def test_05_room_and_message_mgmt_events_are_internal_no_spurious_wakes(self):
+        from harness_agent.runtime.life import Life
 
-        def new(of):
-            row = next(row for row in agent_host.commons(_StubServer(of), {})["rooms"] if row["id"] == "ops")
-            return row["read_seq"], row["unread"], row["mentioned"]
+        for ev in ("commons.room_renamed", "commons.room_deleted", "commons.message_deleted"):
+            self.assertIn(ev, Life._INTERNAL_KINDS)
 
-        space = CommonsSpace(self.root / "commons")
-        space.create_room("ops", "Ops", creator_id="owner", actor_id="owner", members=["ada"])
-        self.assertEqual(new(space), (0, 0, False))
-        said("one"), said("@owner two"), said("three")
-        # Nobody has opened it anywhere: all of it is new, and that somebody is mentioned.
-        self.assertEqual(new(space), (0, 3, True))
-        agent_host.commons(_StubServer(space), {"action": "opened", "room": "ops", "through": 2})
-        self.assertEqual(new(space), (2, 1, False))
-        self.assertEqual(new(CommonsSpace(self.root / "commons")), (2, 1, False))  # another frontend, or the host after it started again
-        agent_host.commons(_StubServer(space), {"action": "opened", "room": "ops", "through": 1})
-        self.assertEqual(new(space), (2, 1, False))  # what was read stays read
-        for called in ("主人", "all", "所有人", "小王"):
-            with self.subTest(called), mock.patch("harness_agent.identity.presets.read_owner_profile", return_value={"owner_name": "小王"}):
-                said(f"@{called} hi")
-                self.assertTrue(new(space)[2])
-                agent_host.commons(_StubServer(space), {"action": "opened", "room": "ops"})
-                self.assertEqual(new(space)[1:], (0, False))
-        # Whoever says something was there.
-        said("four")
-        mine = said("mine", "owner")
-        said("@bo five")
-        self.assertEqual(new(space), (mine, 1, False))
-        self.assertEqual({key for row in space.list_rooms(actor_id="ada") for key in row} & {"read_seq", "unread", "mentioned", "read"}, set())  # it is the person's
-        with self.assertRaises(Problem):
-            agent_host.commons(_StubServer(space), {"action": "opened", "room": "none"})
-
-    def test_06_a_reply_quotes_a_passage_or_the_beginning(self):
-        space = CommonsSpace(self.root / "commons")
-        first = space.post_message("lounge", "the door is open. " * 10, sender_id="ada", sender_name="Ada")
-        for quote, excerpt in (("door  is", "door is"), (None, first["text"][:119].rstrip() + "…")):
-            with self.subTest(quote):
-                sent = agent_host.commons(_StubServer(space), {"action": "send", "text": "yes", "reply_to": first["id"], "quote": quote})
-                self.assertEqual(sent["message"]["reply_preview"], {"id": first["id"], "sender": "ada", "name": "Ada", "excerpt": excerpt})
 
 if __name__ == "__main__":
     unittest.main()

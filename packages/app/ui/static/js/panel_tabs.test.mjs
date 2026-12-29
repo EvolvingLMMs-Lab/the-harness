@@ -35,18 +35,20 @@ test('browser reuseBlank fills an empty tab and reuseExisting focuses existing b
     assert.equal(store.activeTab('chat-1').id, blank.tab.id)
 })
 
-test('file tabs deduplicate by path while allowing multiple distinct files', () => {
+test('file and artifact tabs deduplicate by path/name while allowing multiple distinct files', () => {
     const store = createTabStore()
     const f1 = store.openTab('chat-1', { kind: 'file', path: './src/a.js', targetLine: 10 })
     const f2 = store.openTab('chat-1', { kind: 'file', path: 'src\\b.js' })
     const f1Again = store.openTab('chat-1', { kind: 'file', path: 'src/a.js', targetLine: 42 })
+    const art = store.openTab('chat-1', { kind: 'artifact', name: 'implementation_plan.md' })
 
     assert.equal(f1.created, true)
     assert.equal(f2.created, true)
     assert.equal(f1Again.created, false)
     assert.equal(f1Again.tab.id, f1.tab.id)
     assert.equal(f1Again.tab.data.targetLine, 42)
-    assert.equal(store.getChat('chat-1').items.length, 2)
+    assert.equal(art.created, true)
+    assert.equal(store.getChat('chat-1').items.length, 3)
 })
 
 test('returning to overview preserves tabs; closing activates neighbor or returns to overview', () => {
@@ -97,7 +99,7 @@ test('label helpers produce compact domain and filename strings', () => {
 })
 
 test('all workbench tab bar icons exist in icons.js with non-empty SVG paths', () => {
-    for (const name of ['home', 'plus', 'close', 'browser', 'file', 'files', 'changes']) {
+    for (const name of ['home', 'plus', 'close', 'browser', 'file', 'files', 'changes', 'timeline']) {
         const svg = icon(name, 14)
         const match = svg.match(/<path d="([^"]+)"/)
         assert.ok(match && match[1].trim().length > 0, `missing SVG path for workbench icon "${name}"`)
@@ -107,7 +109,7 @@ test('all workbench tab bar icons exist in icons.js with non-empty SVG paths', (
 test('newtab opens launcher tab and replaces itself in-place when user picks a view or URL', () => {
     const store = createTabStore()
     const b1 = store.openTab('chat-1', { kind: 'browser', url: 'https://a.test' }).tab
-    const ch = store.openTab('chat-1', { kind: 'changes' }).tab
+    const tl = store.openTab('chat-1', { kind: 'timeline' }).tab
     const nt = store.openTab('chat-1', { kind: 'newtab' }).tab
 
     assert.equal(nt.kind, 'newtab')
@@ -117,15 +119,15 @@ test('newtab opens launcher tab and replaces itself in-place when user picks a v
     const b2 = store.openTab('chat-1', { kind: 'browser', reuseExisting: true }).tab
     assert.equal(b2.kind, 'browser')
     assert.notEqual(b2.id, b1.id)
-    assert.deepEqual(store.getChat('chat-1').items.map((t) => t.id), [b1.id, ch.id, b2.id])
+    assert.deepEqual(store.getChat('chat-1').items.map((t) => t.id), [b1.id, tl.id, b2.id])
 
     // Opening another newtab and picking an already-open singleton cleans up the placeholder newtab
     const nt2 = store.openTab('chat-1', { kind: 'newtab' }).tab
     assert.equal(store.getChat('chat-1').items.length, 4)
-    const focused = store.openTab('chat-1', { kind: 'changes' })
+    const focused = store.openTab('chat-1', { kind: 'timeline' })
     assert.equal(focused.created, false)
-    assert.equal(focused.tab.id, ch.id)
-    assert.equal(store.activeTab('chat-1').id, ch.id)
+    assert.equal(focused.tab.id, tl.id)
+    assert.equal(store.activeTab('chat-1').id, tl.id)
     assert.equal(store.getChat('chat-1').items.some((t) => t.id === nt2.id), false)
 
     // Opening a newtab and picking a new file replaces the newtab in-place

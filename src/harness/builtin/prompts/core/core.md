@@ -148,6 +148,8 @@ Programs and units.
   own, and who has the environment. Read it before you leave something running or start
   a unit yourself.
 
+<!-- if: resident -->
+<!-- else -->
 The tree of reflexes.
 <!-- if: strict_reflex -->
 - The world goes on by itself and does not wait for your replies. Reacting to what
@@ -172,6 +174,7 @@ The tree of reflexes.
   monitoring a long-running job or answering incoming space events).
 - Do not build reflexes or call guide("tree") for ordinary synchronous inspection or
   one-shot edits.
+<!-- end -->
 <!-- end -->
 
 <!-- if: machine -->
@@ -225,11 +228,14 @@ The calls every agent has. The guides have the details of those that name one.
   act at the same time on the environment's channels (CHANNELS). guide("units").
 <!-- end -->
 <!-- end -->
+<!-- if: resident -->
+<!-- else -->
 - set_reflex(name, when, do, over=None, under=None, before=None, every=None,
   ends=False, tell=None, tell_failed="now", about=None, report=None, test=None,
   covers=None), reflexes(name=None), drop_reflex(names=None), start_reflex(names=None),
   stop_reflex(names=None), situations(*lines): the tree of reflexes and the list of what
   it has to answer. guide("tree").
+<!-- end -->
 - facts.set(name, value), facts.get(name, default=None), facts.drop(name): what the run
   knows, shared by your programs and reflexes (view["facts"]). Keep progress there, so
   that what you start again goes on from what was done.
@@ -256,6 +262,8 @@ Your call is paused where it is and goes on by itself when the reflex's program 
 <!-- else -->
 Your call ends there with the event PREEMPTED, and you are told at once.
 <!-- end -->
+<!-- if: resident -->
+<!-- else -->
 <!-- if: memory -->
 <!-- if: legacy_memory -->
 - recall(query): what earlier runs kept about a situation like this one.
@@ -277,5 +285,6 @@ Your call ends there with the event PREEMPTED, and you are told at once.
   skill); ClosedLoop is the base of a skill that acts, checks and tries again.
   library.retire(kind, name, why) takes out an entry that is wrong or out of date.
   More on learning below.
+<!-- end -->
 <!-- end -->
 <!-- end -->

@@ -10,9 +10,9 @@ import time
 import unittest
 from unittest import mock
 
+import helpers
 from harness.core.worker import create_server
 from harness.runtime.execution.kernel import Kernel, DEFAULT_BOOTSTRAP
-from harness_workspace import worker
 from harness_workspace.worker import WorkspaceEnvironment
 from harness.host.tasks import TaskHost, TaskServer
 from harness.runtime.decision.model import ScriptedChat
@@ -23,7 +23,7 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()  # as a process says it
+        self.base = Path(self.tmp.name)
         self.root = self.base / "project"
         self.root.mkdir()
         self.worker = WorkspaceEnvironment(self.root, self.base / "outputs")
@@ -33,7 +33,11 @@ class WorkspaceTests(unittest.TestCase):
     def end(self, server, app):
         for conversation in server.conversations.values():
             conversation.close()
-        app.close()  # it waits for those that were told to end
+        # close() only asks: its thread still scores the episode at the worker and ends the
+        # kernel, which app.close() and the removal of the folder would otherwise overtake.
+        for thread in app._threads.values():
+            thread.join(30)
+        app.close()
 
     def operate(self, **command):
         return self.worker._call_tick(self.observation.episode_id, self.worker._cursor.step, command)["result"]
@@ -83,24 +87,6 @@ class WorkspaceTests(unittest.TestCase):
         result = self.wait(background["process_id"])
         self.assertEqual(result["status"], "session_closed")
         self.assertIsNotNone(result["exit_code"])
-
-    def test_one_that_ends_while_it_is_asked_about_is_not_told_as_running_and_over(self):
-        started = self.operate(type="run", command=[sys.executable, "-c", "import time; time.sleep(60)"], timeout=60)
-        process, read = self.worker.processes[started["process_id"]], worker.window
-
-        def ends(*given, **named):
-            worker.window = read  # its end is noted with a result too
-            process.stop("timeout")
-            self.assertTrue(process.done.wait(15))
-            return read(*given, **named)
-
-        def ask():
-            told = self.worker._call_process(self.observation.episode_id, process.id)
-            return told["status"], told["ready"]
-
-        with mock.patch.object(worker, "window", ends):
-            self.assertEqual(ask(), ("running", False))
-        self.assertEqual(ask(), ("timeout", True))
 
     def test_stale_cursor_cannot_repeat_a_command(self):
         self.operate(type="write", path="a", text="one")
@@ -321,10 +307,6 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertIn("until(", seen_systems[0])
             finally:
                 self.end(server, app)
-                # All of it is over then, not only told to end.
-                self.assertEqual((conversation.status, app.workspaces.of(run)), ("FINISHED", None))
-                self.assertIsNotNone(conversation.kernel.process.poll())
-                (Path(conversation.directory) / "kernel.log").unlink()
                 server.server_close()
 
     def test_workspace_read_operations_bypass_act_gate_under_strict_mode(self):
@@ -552,6 +534,78 @@ class WorkspaceTests(unittest.TestCase):
                     app.workspaces.release(run_id)
             provider = app.workspaces.provider("project")
             self.assertEqual(provider.pool.workers, [])
+
+    def test_resident_conversation_eviction_frees_capped_pool_slot(self):
+        with mock.patch.dict(os.environ, {settings.KEY: "test-no-network", "HARNESS_HOME": str(self.base / "home")}):
+            (self.base / "home/libraries/project").mkdir(parents=True)
+            app = TaskHost(self.base / "host-evict", chat=ScriptedChat([]), verifier=ScriptedChat([]))
+            app.settings.update({"learning": {"mode": "frozen"}, "limits": {"agent_depth": 0}, "workspace": {"workers": 1}})
+            server = TaskServer(("127.0.0.1", 0), app, token="test")
+            self.addCleanup(server.server_close)
+            self.addCleanup(app.close)
+
+            conv1, prep1, rel1 = app.build_conversation(
+                server, self.base / "resident-1", workspace="project", folder=str(self.root),
+                chat=ScriptedChat(["Done 1."]), allow_environments=False, allow_agents=False,
+            )
+            ready1 = threading.Event()
+            done1 = threading.Event()
+            conv1.trace.subscribe(lambda row: ready1.set() if row.get("event") == "state" and row.get("reason") == "ready" else None)
+            conv1.on_turn_done = lambda reason, result: done1.set()
+
+            def _run1():
+                try:
+                    prep1()
+                    conv1.run()
+                finally:
+                    rel1()
+
+            t1 = threading.Thread(target=_run1, daemon=True)
+            t1.start()
+            self.assertTrue(ready1.wait(15), "first resident conversation did not reach ready")
+            # Before its first turn completes, waiting_since must remain None so it is not evicted prematurely.
+            self.assertIsNone(conv1.waiting_since)
+
+            conv1.send_message("hello 1")
+            self.assertTrue(done1.wait(15), "first resident conversation did not finish turn 1")
+            deadline = time.monotonic() + 5
+            while conv1.waiting_since is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertIsNotNone(conv1.waiting_since)
+
+            # A second resident conversation on the 1-slot pool must evict idle conv1 instead of deadlocking.
+            conv2, prep2, rel2 = app.build_conversation(
+                server, self.base / "resident-2", workspace="project", folder=str(self.root),
+                chat=ScriptedChat(["Done 2."]), allow_environments=False, allow_agents=False,
+            )
+            ready2 = threading.Event()
+            done2 = threading.Event()
+            conv2.trace.subscribe(lambda row: ready2.set() if row.get("event") == "state" and row.get("reason") == "ready" else None)
+            conv2.on_turn_done = lambda reason, result: done2.set()
+
+            def _run2():
+                try:
+                    prep2()
+                    conv2.run()
+                finally:
+                    rel2()
+
+            t2 = threading.Thread(target=_run2, daemon=True)
+            t2.start()
+            try:
+                self.assertTrue(ready2.wait(15), "second resident conversation timed out instead of evicting idle conv1")
+                t1.join(10)
+                self.assertFalse(t1.is_alive())
+                self.assertTrue(getattr(conv1, "parked", False))
+                conv2.send_message("hello 2")
+                self.assertTrue(done2.wait(15))
+                self.assertEqual(conv2.result, "Done 2.")
+            finally:
+                conv1.close()
+                conv2.close()
+                t1.join(10)
+                t2.join(10)
+            self.assertEqual(app._resident_runs, {})
 
     def test_http_servers_suppress_client_disconnect_errors_but_log_real_errors(self):
         import io

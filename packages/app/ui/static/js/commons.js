@@ -1,10 +1,9 @@
-// Unified Commons (multi-agent local rooms + shared files),
-// Showcase (shared works and comments), Tasks, and Feeds (world subscriptions).
+// Unified Commons (multi-agent local rooms + shared files + permission policy),
+// Showcase (passive works), and Feeds (world subscriptions).
 // Consumes the single-source-of-truth host endpoints `/api/agent/commons`, `/api/agent/showcase`,
-// `/api/agent/tasks`, and `/api/agent/feeds` identically to TUI (/commons, /showcase, /tasks, /feeds) and CLI.
+// and `/api/agent/feeds` identically to TUI (/commons, /showcase, /feeds) and CLI.
 import { agent } from './api.js'
-import { esc, tt, when, word } from './i18n.js'
-import { WORDS } from './words.js'
+import { esc, tt, when } from './i18n.js'
 import { $, ic, on, toast, ask, confirm, empty, copy } from './ui.js'
 import { icon } from './icons.js'
 import { renderMarkdown } from './markdown.js'
@@ -12,13 +11,17 @@ import { avatarRevision, renderAvatarHtml } from './avatars.js'
 import { roomAccess, roomPeople, spaceWide, newRoomDialog, manageRoomDialog } from './room_access.js'
 import { pageHeader } from './page-header.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
-import { participantLabel, renderTasksHtml, taskActions, writeDialog } from './tasks.js'
 
 export const TABS = [
     ['commons', '房间', 'Rooms', 'chat'],
     ['showcase', '作品橱窗', 'Showcase', 'model'],
-    ['tasks', '任务', 'Tasks', 'plan'],
     ['feeds', '世界订阅', 'Feeds', 'browser'],
+]
+
+const POLICIES = [
+    ['do', () => tt('自由', 'Allow')],
+    ['ask', () => tt('需审批', 'Ask')],
+    ['off', () => tt('禁言', 'Off')],
 ]
 
 const QUICK_REACTIONS = ['👍', '👌', '😂', '✨']
@@ -85,11 +88,8 @@ let selectedShowcaseId = null
 let commonsData = null
 let showcaseItems = []
 let showcaseDetail = null
-let tasksData = []
-const workDrafts = new Map() // comments being written, by work
 let feedsData = { feeds: [], items: [], counts: {} }
 let loadingTab = false
-let refreshAgain = false // something changed while it was being loaded
 let lastRenderKey = ''
 let lastMsgKey = ''
 let boundApp = null
@@ -361,7 +361,7 @@ export function resolveSenderIdentity(app, senderId, senderName) {
 }
 
 const MENTION_TRIGGER_RE = /(?:^|[\s(\[「（，、。！？:：])@([A-Za-z0-9_\-\u4e00-\u9fff]*)$/
-const MENTION_CHARS = 'A-Za-z0-9_\\-\\u4e00-\\u9fff'
+const MENTION_INLINE_RE = /(^|[\s(\[「（，、。！？:：>])(@[A-Za-z0-9_\-\u4e00-\u9fff]{1,48})/g
 
 export function matchMentionTrigger(value, cursor) {
     const text = String(value || '')
@@ -416,16 +416,24 @@ export function mentionCandidates(app, data, query = '') {
     return out
 }
 
-// `names`: those of people there, which can have spaces.
-export function highlightMentionsHtml(html, names = []) {
-    const known = names.map((name) => esc(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).sort((a, b) => b.length - a.length)
-    const mention = new RegExp(`(^|[\\s(\\[「（，、。！？:：>])(@(?:${[...known.map((name) => `${name}(?![${MENTION_CHARS}])`), `[${MENTION_CHARS}]{1,48}`].join('|')}))`, 'g')
+export function highlightMentionsHtml(html) {
     // Highlight @mentions in rendered markdown text nodes only (never inside HTML tags or <code>/<pre>).
     const parts = String(html || '').split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/gi)
     return parts.map((chunk, idx) => {
         if (idx % 2 === 1) return chunk
-        return chunk.replace(mention, '$1<span class="cm-mention">$2</span>')
+        return chunk.replace(MENTION_INLINE_RE, '$1<span class="cm-mention">$2</span>')
     }).join('')
+}
+
+function renderPolicyControl(policy) {
+    const cur = policy || 'do'
+    const pills = POLICIES.map(([id, labelFn]) =>
+        `<button type="button" class="cu-scope-pill${cur === id ? ' on' : ''}" data-act="commons-policy" data-arg="${id}">${esc(labelFn())}</button>`
+    ).join('')
+    return `<div class="cm-policy-wrap" title="${esc(tt('当前身份在公共空间的发言与写文件权限', 'Permission policy for this identity in Commons'))}">
+      <span class="cm-policy-lbl">${esc(tt('权限', 'Policy'))}</span>
+      <div class="cu-scope-pills">${pills}</div>
+    </div>`
 }
 
 function renderFileViewer(file) {
@@ -744,11 +752,12 @@ function renderMembersHtml(members) {
         : `<div class="cm-rail-empty">${esc(tt('暂无在线成员', 'No members online'))}</div>`
 }
 
-function renderRoomBarHtml(curRoom, msgCount) {
+function renderRoomBarHtml(curRoom, msgCount, policy) {
     return `<b>#${esc(curRoom.title || curRoom.id)}</b>
           <span class="cm-muted">${msgCount} ${esc(tt('条消息', 'messages'))}</span>
           <span class="grow"></span>
-          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员', 'Members'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
+          ${roomAccess(commonsData, curRoom.id)?.can_manage ? ic('settings', tt('群成员与工作区', 'Members & workspace'), { act:'commons-room-access', arg:curRoom.id, cls:'pa' }) : ''}
+          ${renderPolicyControl(policy)}
           ${ic('more', tt('房间操作', 'Room actions'), { act: 'commons-room-menu', arg: curRoom.id, cls: 'pa' })}`
 }
 
@@ -886,6 +895,7 @@ function renderCommonsBody(app) {
     const messages = (commonsData && commonsData.messages) || []
     const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
+    const policy = (commonsData && commonsData.policy) || 'do'
     const curRoom = (commonsData && commonsData.room) || { id: activeRoom, title: activeRoom }
 
     const roomListHtml = renderRoomListHtml(rooms, curRoom.id)
@@ -903,7 +913,7 @@ function renderCommonsBody(app) {
         const replyBarHtml = renderReplyBarHtml(curRoom.id)
 
         stageHtml = `<div class="cm-room-bar">
-          ${renderRoomBarHtml(curRoom, messages.length)}
+          ${renderRoomBarHtml(curRoom, messages.length, policy)}
         </div>
         <div class="cm-feed-wrap">
           <div class="cm-feed" data-room="${esc(curRoom.id)}" tabindex="-1">${msgHtml}</div>
@@ -942,26 +952,7 @@ function renderCommonsBody(app) {
     </div>`
 }
 
-// What is not as it should end up: nothing for a work that is published or a comment that arrived.
-const workState = (it, reason = it.reason) => Object.hasOwn(WORDS.work, it.state ?? '') ? word('work', it.state) + (reason ? ` · ${reason}` : '') : ''
-
-function renderWorkComments(app, it) {
-    const list = Array.isArray(it.comments) ? it.comments : []
-    const rows = list.map((one) => `<div class="cm-sc-comment">
-        <div class="cm-muted"><b>${esc(participantLabel(app, one.by))}</b> ${esc(fmtClock(one.time))}${workState(one) ? ` · ${esc(workState(one))}` : ''}</div>
-        <div class="cm-sc-comment-text">${esc(one.text)}</div>
-      </div>`).join('')
-    return `<section class="cm-sc-comments">
-      <div class="cm-muted">${esc(tt('评论', 'Comments'))} (${it.comment_count || list.length})</div>
-      ${rows}
-      ${it.state === 'published' ? `<form class="cm-sc-say" data-work="${esc(it.id)}">
-        <input class="field" name="text" autocomplete="off" aria-label="${esc(tt('评论', 'Comment'))}" placeholder="${esc(tt('评论', 'Comment'))}">
-        <button type="submit" class="b sm">${esc(tt('发送', 'Send'))}</button>
-      </form>` : ''}
-    </section>`
-}
-
-function renderShowcaseBody(app = boundApp) {
+function renderShowcaseBody() {
     const cardsHtml = showcaseItems.length
         ? showcaseItems.map((it) => `
           <button type="button" class="cm-sc-card${it.id === selectedShowcaseId ? ' on' : ''}" data-act="showcase-select" data-arg="${esc(it.id)}">
@@ -970,7 +961,7 @@ function renderShowcaseBody(app = boundApp) {
               <span class="cm-badge">${esc(it.kind || 'file')}</span>
             </div>
             ${it.summary || it.preview ? `<div class="cm-sc-sum">${esc(it.summary || it.preview)}</div>` : ''}
-            <div class="cm-sc-foot"><span title="${esc(participantLabel(app, it.by))}">${esc(participantLabel(app, it.by))}</span><span>${esc(workState(it, '') || fmtClock(it.updated || it.created))}</span></div>
+            <div class="cm-sc-foot"><span>${esc(it.name)}</span><span>${esc(fmtClock(it.updated || it.created))}</span></div>
           </button>
         `).join('')
         : empty(tt('橱窗里还没有作品', 'No works in showcase'))
@@ -997,20 +988,18 @@ function renderShowcaseBody(app = boundApp) {
         previewHtml = `<div class="cm-sc-detail-head">
           <div>
             <h3>${esc(it.title)}</h3>
-            <div class="cm-muted">${[participantLabel(app, it.by), it.name, fmtClock(it.updated || it.created), workState(it)].filter(Boolean).map(esc).join(' · ')}</div>
+            <div class="cm-muted">${esc(it.name)} · ${esc(fmtClock(it.updated || it.created))}</div>
           </div>
-          ${it.by === 'owner' && it.state === 'published' ? `<button type="button" class="b sm" data-act="showcase-remove" data-arg="${esc(it.id)}">${icon('trash', 13)}<span>${esc(tt('移除', 'Remove'))}</span></button>` : ''}
+          <button type="button" class="b sm" data-act="showcase-remove" data-arg="${esc(it.id)}">${icon('trash', 13)}<span>${esc(tt('移除', 'Remove'))}</span></button>
         </div>
         ${it.summary ? `<div class="cm-sc-detail-sum">${esc(it.summary)}</div>` : ''}
-        <div class="cm-sc-detail-body">${body}</div>
-        ${renderWorkComments(app, it)}`
+        <div class="cm-sc-detail-body">${body}</div>`
     }
 
     return `<div class="cm-sc-layout">
       <div class="cm-sc-list">
         <div class="cu-bar">
           <span class="cm-muted">${esc(tt('作品列表', 'Works'))} (${showcaseItems.length})</span>
-          <button type="button" class="b sm cm-bar-end" data-act="showcase-publish">${icon('plus', 12)}<span>${esc(tt('发布', 'Publish'))}</span></button>
         </div>
         <div class="cm-sc-list-body">${cardsHtml}</div>
       </div>
@@ -1074,7 +1063,7 @@ function renderFeedsBody() {
     </div>`
 }
 
-function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, msgKey) {
+function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey) {
     const roomsEl = root.querySelector('.cm-rooms')
     if (roomsEl) roomsEl.innerHTML = renderRoomListHtml(rooms, curRoom.id)
     syncFilesSection(root, files, { keepFilterInput: true })
@@ -1083,7 +1072,7 @@ function patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members
     const membersEl = root.querySelector('.cm-members')
     if (membersEl) membersEl.innerHTML = renderMembersHtml(members)
     const barEl = root.querySelector('.cm-room-bar')
-    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length)
+    if (barEl) barEl.innerHTML = renderRoomBarHtml(curRoom, messages.length, policy)
     syncReplyBar(root, curRoom.id)
 
     const feed = root.querySelector('.cm-feed')
@@ -1339,7 +1328,7 @@ export function draw(app = boundApp, { force = false } = {}) {
     const key = JSON.stringify([
         activeTab, activeRoom, selectedFilePath, selectedFileDetail, fileEditMode,
         selectedShowcaseId, theme,
-        app.identity && app.identity.id || '', avatarKey, commonsData, showcaseItems, showcaseDetail, tasksData, feedsData,
+        app.identity && app.identity.id || '', avatarKey, commonsData, showcaseItems, showcaseDetail, feedsData,
     ])
     if (!force && key === lastRenderKey && root.children.length) {
         if (activeTab === 'commons' && !selectedFilePath) restoreVisibleScroll(root, curRoom.id)
@@ -1353,11 +1342,12 @@ export function draw(app = boundApp, { force = false } = {}) {
     const messages = (commonsData && commonsData.messages) || []
     const members = roomPeople(commonsData, app.identities)
     const files = (commonsData && commonsData.files) || []
+    const policy = (commonsData && commonsData.policy) || 'do'
     const msgKey = JSON.stringify([curRoom.id, messages, avatarKey, theme])
 
     const existingFeed = root.querySelector('.cm-feed')
     if (!force && activeTab === 'commons' && !selectedFilePath && existingFeed && existingFeed.dataset.room === String(curRoom.id)) {
-        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, msgKey)
+        patchCommonsInPlace(root, app, curRoom, messages, rooms, files, members, policy, msgKey)
         return
     }
 
@@ -1381,14 +1371,9 @@ export function draw(app = boundApp, { force = false } = {}) {
         lastMsgKey = ''
     }
 
-    const sayBefore = root.querySelector('.cm-sc-say .field')
-    if (sayBefore) workDrafts.set(sayBefore.form.dataset.work, sayBefore.value)
-    const saying = !!sayBefore && document.activeElement === sayBefore
-
     let body = ''
     if (activeTab === 'commons') body = renderCommonsBody(app)
-    else if (activeTab === 'showcase') body = renderShowcaseBody(app)
-    else if (activeTab === 'tasks') body = renderTasksHtml(app, tasksData, fmtClock)
+    else if (activeTab === 'showcase') body = renderShowcaseBody()
     else body = renderFeedsBody()
 
     root.innerHTML = `${renderHeader()}<div class="cm-body">${body}</div>`
@@ -1542,26 +1527,6 @@ export function draw(app = boundApp, { force = false } = {}) {
             await refresh(app)
         }
     }
-    const sayForm = root.querySelector('.cm-sc-say')
-    if (sayForm) {
-        const work = sayForm.dataset.work
-        const field = sayForm.querySelector('.field')
-        field.value = workDrafts.get(work) || ''
-        if (saying && sayBefore.form.dataset.work === work) field.focus()
-        sayForm.onsubmit = async (e) => {
-            e.preventDefault()
-            const text = field.value.trim()
-            const send = sayForm.querySelector('button')
-            if (!text || send.disabled) return
-            send.disabled = true
-            const r = await agent.showcaseAct(app.identity.id, 'comment', { id: work, text })
-            send.disabled = false
-            if (!r.ok) return toast(r.error || tt('评论失败', 'Failed to comment'))
-            workDrafts.delete(work)
-            field.value = ''
-            await refresh(app)
-        }
-    }
     const feedForm = root.querySelector('.cm-feed-add')
     if (feedForm) {
         feedForm.onsubmit = async (e) => {
@@ -1586,8 +1551,7 @@ export function draw(app = boundApp, { force = false } = {}) {
 }
 
 export async function refresh(app = boundApp) {
-    if (!app) return
-    if (loadingTab) { refreshAgain = true; return }
+    if (!app || loadingTab) return
     loadingTab = true
     try {
         const identId = (app.identity && app.identity.id) || 'default'
@@ -1634,9 +1598,6 @@ export async function refresh(app = boundApp) {
                     showcaseDetail = null
                 }
             }
-        } else if (activeTab === 'tasks') {
-            const res = await agent.tasks(identId)
-            if (res && Array.isArray(res.tasks)) tasksData = res.tasks
         } else if (activeTab === 'feeds') {
             const res = await agent.feeds()
             if (res) feedsData = {
@@ -1648,10 +1609,6 @@ export async function refresh(app = boundApp) {
         draw(app)
     } finally {
         loadingTab = false
-    }
-    if (refreshAgain) {
-        refreshAgain = false
-        await refresh(app)
     }
 }
 
@@ -1812,6 +1769,15 @@ export function actions(app) {
         if (!rid || !app || !app.openCommonsRoomMenu) return
         app.openCommonsRoomMenu(rid, n)
     })
+    on('commons-policy', async (n) => {
+        const pol = n && n.dataset && n.dataset.arg
+        if (!pol) return
+        const identId = (app.identity && app.identity.id) || 'default'
+        const r = await agent.commonsAct('set_policy', { identity: identId, policy: pol })
+        if (!r.ok) return toast(r.error || tt('设置失败', 'Failed to update policy'))
+        if (commonsData) commonsData = { ...commonsData, policy: (r.data && r.data.policy) || pol }
+        draw(app, { force: true })
+    })
     on('commons-mention', (n) => {
         const handle = n && n.dataset && n.dataset.arg
         if (!handle) return
@@ -1871,22 +1837,9 @@ export function actions(app) {
         showcaseDetail = (det && det.item) || null
         draw(app)
     })
-    taskActions(app, refresh)
-    on('showcase-publish', () => writeDialog({
-        title: tt('发布作品', 'Publish work'), titled: tt('标题', 'Title'), label: tt('内容', 'Content'), yes: tt('发布', 'Publish'),
-        submit: async (content, title) => {
-            const r = await agent.showcaseAct(app.identity.id, 'publish', { title, content })
-            if (!r.ok) return r.error || tt('发布失败', 'Failed to publish')
-            selectedShowcaseId = (r.data && r.data.item && r.data.item.id) || selectedShowcaseId
-            refresh(app)
-        },
-    }))
     on('showcase-remove', async (n) => {
         const id = n && n.dataset && n.dataset.arg
         if (!id) return
-        const title = (showcaseItems.find((it) => it.id === id) || {}).title || id
-        const ok = await confirm({ title: tt(`移除作品“${title}”？`, `Remove "${title}"?`), text: tt('作品和评论移除后无法恢复。', 'The work and its comments cannot be restored.'), yes: tt('移除', 'Remove'), danger: true })
-        if (!ok) return
         const r = await agent.showcaseAct(app.identity.id, 'remove', { id })
         if (!r.ok) return toast(r.error || tt('移除失败', 'Remove failed'))
         selectedShowcaseId = null

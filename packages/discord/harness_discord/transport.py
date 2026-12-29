@@ -12,7 +12,6 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from agent_space.space import Failed, Refused, Uncertain
-from harness.sdk import space_media as media
 
 DEFAULT_API_BASE = "https://discord.com/api/v10"
 TIMEOUT = 20.0
@@ -116,7 +115,6 @@ class DiscordAPI:
         *,
         body: dict[str, Any] | None = None,
         timeout: float | None = None,
-        file: media.File | None = None,
     ) -> Any:
         effective_timeout = self._timeout if timeout is None else timeout
 
@@ -129,8 +127,6 @@ class DiscordAPI:
             if body is not None:
                 headers["Content-Type"] = "application/json"
             data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-            if file is not None:
-                headers["Content-Type"], data = media.multipart({"payload_json": json.dumps(body or {})}, {"files[0]": file})
             request = Request(url, method=method, headers=headers, data=data)
             try:
                 response = urlopen(request, timeout=effective_timeout)
@@ -163,13 +159,12 @@ class DiscordAPI:
         body: dict[str, Any] | None = None,
         timeout: float | None = None,
         is_send: bool = False,
-        file: media.File | None = None,
     ) -> Any:
         """Execute a Discord REST API call and return parsed JSON or raise an ASP outcome."""
         if not self.token:
             raise Refused("discord.auth_failed", "HARNESS_DISCORD_TOKEN is not set")
         try:
-            payload = await self._request_json(method, path, body=body, timeout=timeout, **({"file": file} if file is not None else {}))
+            payload = await self._request_json(method, path, body=body, timeout=timeout)
         except (OSError, ValueError, HTTPException, TimeoutError) as error:
             detail = self.redact(str(error) or type(error).__name__)
             if is_send:
@@ -211,17 +206,11 @@ class DiscordAPI:
         reply_to_message_id: str | None = None,
     ) -> dict[str, Any]:
         """Send a message to a Discord channel."""
-        return await self._post(channel_id, {"content": content}, reply_to_message_id)
-
-    async def send_file(self, channel_id: str, file: media.File, *, reply_to_message_id: str | None = None) -> dict[str, Any]:
-        """Send a message that is a file."""
-        return await self._post(channel_id, {}, reply_to_message_id, file)
-
-    async def _post(self, channel_id: str, body: dict[str, Any], reply_to_message_id: str | None, file: media.File | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"content": content}
         if reply_to_message_id is not None:
             body["message_reference"] = {"message_id": str(reply_to_message_id), "fail_if_not_exists": False}
         data = await self.request("POST", f"/channels/{quote(str(channel_id), safe='')}/messages",
-                                  body=body, is_send=True, **({"file": file, "timeout": 120.0} if file is not None else {}))
+                                  body=body, is_send=True)
         if not isinstance(data, dict) or not data.get("id"):
             raise Uncertain(
                 "discord.delivery_unknown",

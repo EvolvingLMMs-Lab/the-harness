@@ -10,7 +10,7 @@ Both human developers and autonomous agents are welcome to contribute to **The H
 Browse the [Contributor Start Here](https://github.com/EvolvingLMMs-Lab/the-harness/issues/580) dashboard to see live unclaimed queues (`-linked:pr`) across every subsystem:
 
 - **Direct pull requests welcome**: Issues labeled `good first issue` or `ready-for-dev`, bug fixes with reproduction tests, desktop or terminal UX fixes, documentation and translations, and self-contained channel, space, or skill packages.
-- **Align before coding (`needs-rfc`)**: Changes to the core runtime, safety and approval boundaries, or the behavior tree should start with an issue or a [GitHub Discussion](https://github.com/EvolvingLMMs-Lab/the-harness/discussions) so the design is agreed before implementation.
+- **Align before coding (`needs-rfc`)**: Changes to the core runtime, safety and approval boundaries, or the Growing Behavior Tree protocol should start with an issue or a [GitHub Discussion](https://github.com/EvolvingLMMs-Lab/the-harness/discussions) so the design is agreed before implementation.
 
 ## Set up locally
 
@@ -42,9 +42,9 @@ python tools/dev_check.py
 Or run only the groups affected by your change:
 
 ```bash
-python tools/dev_check.py --only lint packages pr
+python tools/dev_check.py --only lint core pr
 python tools/dev_check.py --only js
-python tools/dev_check.py --only python --match test_packages 'test_world_agent_*'
+python tools/dev_check.py --only agent packages
 python tools/dev_check.py --list
 ```
 

@@ -197,9 +197,8 @@ class TestRemainingProcessTreeCallsites(unittest.TestCase):
                     self.terminated = True
 
             class _FakeTree:
-                @classmethod
-                def start(cls, _command, **_options):
-                    return child, cls()
+                def __init__(self, _child):
+                    pass
 
                 def terminate(self, *, force=True, grace=0.5):
                     tree_events.append(("terminate", force))
@@ -213,6 +212,7 @@ class TestRemainingProcessTreeCallsites(unittest.TestCase):
                 mock.patch("harness.host._reachable", return_value=None),
                 mock.patch("harness.host.read_address", return_value=None),
                 mock.patch.object(login.signal, "signal", side_effect=fake_signal),
+                mock.patch.object(login.subprocess, "Popen", return_value=child),
                 mock.patch.object(login, "ProcessTree", _FakeTree),
             ):
                 code = login.run()
