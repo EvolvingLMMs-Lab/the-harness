@@ -9,7 +9,9 @@ import { esc, tt } from './i18n.js'
 import { $, ic, loading, problem } from './ui.js'
 import { icon } from './icons.js'
 import { perChat } from './prefs.js'
-import { renderFeed, fmtDur, isMessageRecord } from './chat.js'
+import { renderFeed, isMessageRecord } from './chat.js'
+import { patchRow } from './steps.js'
+import { tookText } from './agent_text.js'
 import { label } from './keys.js'
 import { hydrateLocalMedia } from './place_media.js'
 import { isWorkspace } from './workspaces.js'
@@ -42,7 +44,7 @@ function selectionInTail(feed, fromIndex) {
     return false
 }
 
-const isLiveHtml = (s) => /class="pe think/.test(s || '')
+const isLiveHtml = (s) => /data-now/.test(s || '')
 
 const distance = (feed) => feed.scrollHeight - feed.scrollTop - feed.clientHeight
 
@@ -54,9 +56,8 @@ export function tickTimers(feed, nowSec = Date.now() / 1000) {
     for (const el of nodes) {
         const since = Number(el.getAttribute('data-since'))
         if (!Number.isFinite(since)) continue
-        const minSec = Number(el.getAttribute('data-min-sec') || '1')
-        const elapsed = Math.max(0, nowSec - since)
-        const text = elapsed >= minSec ? fmtDur(elapsed) : ''
+        const elapsed = Math.floor(nowSec - since)
+        const text = elapsed >= 1 ? tookText(elapsed) : ''
         if (el.textContent !== text) el.textContent = text
     }
     return nodes.length
@@ -84,19 +85,6 @@ function parseFragment(html) {
     const tpl = document.createElement('template')
     tpl.innerHTML = html
     return tpl.content.firstElementChild
-}
-
-// What it does now changes in place, so that its spinner turns on.
-function patchNow(cur, next) {
-    if (!cur.classList.contains('think') || !next.classList.contains('think')) return false
-    cur.className = `${next.className} still`
-    const [curT, nextT] = [cur, next].map((el) => el.querySelector('.t'))
-    if (curT.textContent !== nextT.textContent) curT.textContent = nextT.textContent
-    const [curD, nextD] = [cur, next].map((el) => el.querySelector('[data-since]'))
-    if (curD && nextD) curD.setAttribute('data-since', nextD.getAttribute('data-since'))
-    else if (nextD) cur.append(nextD)
-    else if (curD) curD.remove()
-    return true
 }
 
 // Reconcile rendered row HTML against the live feed DOM: a changed row is replaced without its entrance, with
@@ -128,7 +116,7 @@ export function reconcileFeed(feed, html, { prepend = false } = {}) {
     for (let i = k; i < shared; i++) {
         if (old[i] === html[i]) continue
         const cur = feed.children[i], next = parseFragment(html[i])
-        if (patchNow(cur, next)) continue
+        if (patchRow(cur, next)) continue
         next.classList.add('still')
         feed.replaceChild(next, cur)
     }
@@ -240,7 +228,8 @@ export function draw(app, { anchorPrepend = false } = {}) {
         earlier: app.hasMore[chat],
         workspaceName: app.workspaceName,
         asks: own ? consent.rows(app.identity.id, app.identity.name, isWorkspace(chat) ? chat : null) : [],
-        ...(isWorkspace(chat) ? { commands: app.commands[chat], opened: app.opened[chat], more: app.hasMore[chat] } : {}),
+        works: app.works[chat],
+        opened: app.opened[chat],
         handoffUrls: (app.handoff && app.handoff[chat]) || null,
     }
     let html
@@ -279,12 +268,9 @@ export function draw(app, { anchorPrepend = false } = {}) {
     if (!first && !anchorPrepend && feed.scrollHeight > feed.clientHeight && distance(feed) >= NEAR) {
         follow = false
     }
-    const command = document.activeElement?.closest?.('.pg-feed [data-command]')?.dataset.command
     const keepFocus = consent.keepFocus(feed)
     const { changed, grew } = reconcileFeed(feed, html, { prepend: anchorPrepend && !first })
     if (changed) {
-        // the row of a command is drawn anew when something becomes of it, and the keyboard stays on it
-        if (command && !feed.contains(document.activeElement)) feed.querySelector(`[data-command="${command}"] button`)?.focus({ preventScroll: true })
         keepFocus()
         if (!first && !anchorPrepend && !follow && (hasNewMessage || (grew && pending.length > 0))) unseen = true
         if (findOpen()) refind()

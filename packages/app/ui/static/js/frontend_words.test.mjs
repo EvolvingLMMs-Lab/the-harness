@@ -31,6 +31,7 @@ const SAID = {
     rule: (rule) => ({ on: consent.allowed(rule), text: consent.whoMay(rule) }),
     workspace: workspaces.stateOf, command: workspaces.became, task: stateLabel,
     quota: quotaText, 'typed quota': typed, content: contentOf,
+    step: text.stepText, 'step words': text.stepWords, work: text.workText, took: text.tookText,
 }
 
 test('every kind of case is said here', () => assert.deepEqual(Object.keys(cases).sort(), Object.keys(SAID).sort()))

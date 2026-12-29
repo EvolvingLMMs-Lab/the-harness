@@ -63,7 +63,7 @@ class FrontendCase(life_terminal.ConnectingTests.__base__):
 
         def answer(context, call, stopped):
             if "external event chat/message" not in cause_in(context) or not steps:
-                return life_terminal.something(context, call, stopped)
+                return Reply()
             return Reply([steps.pop(0)])
 
         self.ada.given_ask.answer = answer
@@ -83,26 +83,27 @@ class WindowTests(FrontendCase):
 
     @staticmethod
     def shown(records):
-        return [row["text"] if row["event"] != "command" else f"$ {row['command']}" for row in records if row["event"] in ("user", "reply", "command")]
+        return [row["text"] if row["event"] != "steps" else life_view.lines(row)[0][0] for row in records if row["event"] in ("user", "reply", "command", "steps")]
 
     def test_a_window_has_what_is_said_about_it_and_what_is_executed_there(self):
         self.works()
         window, following = self.follow(self.path)
         window.send("do it")
-        self.assertTrue(until(lambda: {"do it", "$ echo hi", "done"} <= set(self.shown(following.records)), 60))
+        self.assertTrue(until(lambda: {"do it", "● Run echo hi", "done"} <= set(self.shown(following.records)), 60))
         self.settled(self.ada)
         self.assertEqual((window.title, "by the way" in self.shown(following.records)), ("papers", False))
-        self.assertEqual(self.shown(window.transcript_records()), ["do it", "$ echo hi", "done"])
-        command = next(row for row in window.transcript_records() if row["event"] == "command")
-        self.assertEqual(life_view.lines(command), [("$ echo hi  · Exit 0", "dim"), ("  hi", "dim")])
-        self.assertEqual([one for _, one in life_view.details([command])][0][1:], ["          hi"])
+        self.assertEqual(self.shown(window.transcript_records()), ["do it", "● Run echo hi", "done", "● Send message You"])
+        step = next(row for row in window.transcript_records() if row["event"] == "steps")
+        self.assertEqual(life_view.lines(step), [("● Run echo hi", ""), ("  ⎿  1 line", "dim")])
+        [(_, detail)] = life_view.details([step])
+        self.assertEqual([line.strip() for line in detail[1:] if not line.strip()[0].isdigit()], [f"{self.path} execute", "command: echo hi", "⎿  1 line", "hi"])
         again, before = self.follow(self.path)
-        self.assertTrue(until(lambda: len(self.shown(before.records)) == 3))
-        self.assertEqual(self.shown(before.records), ["do it", "$ echo hi", "done"])
+        self.assertTrue(until(lambda: len(self.shown(before.records)) == 4))
+        self.assertEqual(self.shown(before.records), ["do it", "● Run echo hi", "done", "● Send message You"])
         self.assertEqual(self.ada.world_chat.meta("main")["unread"], 2)  # the window does not have all of it
 
         main, following = self.follow()
-        self.assertTrue(until(lambda: len(self.shown(following.records)) == 3))
+        self.assertTrue(until(lambda: len(self.shown(following.records)) == 4))  # the step too: it was asked for here
         self.assertEqual([life_view.lines(row)[-1] for row in following.records if row["event"] in ("user", "reply")],
                          [("› do it  [papers]", "bold"), ("  [papers]", "dim"), ("answer", "by the way")])
 

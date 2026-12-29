@@ -2,7 +2,7 @@
 // blackboard and memory give them. Nothing here computes a value: a number is only shortened.
 // The names are those of words.js; the terminal chat and the command line say the same (src/harness/agent_text.py), which tests/frontend_cases.json holds.
 import { when, word } from './i18n.js'
-import { WORDS } from './words.js'
+import { OWN_TOOLS, PROGRAMS, WORDS } from './words.js'
 
 const EXTERNAL = 'external event '
 const CLOCK = 'clock'
@@ -140,4 +140,98 @@ export async function readRecords(read, before, wanted = () => true) {
         if (!page || !wanted() || page.records.length || page.before == null) return page
         at = page.before
     }
+}
+
+// What it did, step by step, as /api/agent/steps gives it.
+
+const lastStep = (path) => String(path || '').replace(/\/+$/, '').split('/').pop()
+const oneLine = (value) => String(value ?? '').split(/\s+/).filter(Boolean).join(' ')
+
+// How long something took: whole seconds from ten on.
+export function tookText(seconds) {
+    const given = Math.max(Number(seconds) || 0, 0)
+    if (given < 9.95) return word('took', 'seconds', { seconds: numberText(Math.floor(given * 10 + 0.5) / 10) })
+    const whole = Math.floor(given + 0.5)
+    if (whole < 60) return word('took', 'seconds', { seconds: whole })
+    if (whole < 3600) return word('took', 'minutes', { minutes: Math.floor(whole / 60), seconds: whole % 60 })
+    return word('took', 'hours', { hours: Math.floor(whole / 3600), minutes: Math.floor(whole % 3600 / 60) })
+}
+
+// Of which component of the App or the Agent an object is, by the names of PROGRAMS.
+function componentOf(path) {
+    const [top, component = ''] = String(path || '').replace(/^\/+|\/+$/g, '').split('/')
+    if (top === 'App' && lastStep(path).startsWith('attachment-')) return 'attachments'
+    if (top === 'App') return !component ? 'app' : Object.hasOwn(PROGRAMS, component) ? component : 'connected'
+    if (top === 'Agent') return Object.hasOwn(PROGRAMS, component) ? component : 'agent'
+    return 'file'
+}
+
+// What an argument names: a participant by the account, an object by the last step of its path.
+function saidOf(value) {
+    if (value && typeof value === 'object') {
+        const account = String(value.account || lastStep(value.object))
+        return account === '@user' ? word('participant', 'you') : account.replace(/^@+/, '')
+    }
+    const text = oneLine(value)
+    return text.startsWith('/') ? lastStep(text) : text
+}
+
+const fieldsOf = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
+
+function ownTool(step, names) {
+    const [kind, verb] = OWN_TOOLS[Object.hasOwn(OWN_TOOLS, step.own_tool) ? step.own_tool : 'other']
+    const given = fieldsOf(step.input)
+    const named = kind === 'execute' ? given.command : ['search', 'web'].includes(kind) ? ['pattern', 'query', 'url'].map((name) => given[name]).find(Boolean) : null
+    return { kind, verb, object: oneLine(Array.isArray(named) ? named.join(' ') : named) || names || oneLine(step.title) }
+}
+
+function calledProgram(step, names) {
+    const programs = PROGRAMS[names ? 'file' : componentOf(step.path)], given = fieldsOf(step.arguments), program = String(step.program || '')
+    const [kind, verb, about] = Object.hasOwn(programs, program) ? programs[program] : ['other', program || 'use', []]
+    const name = about.map((one) => given[one]).find((one) => one != null && one !== '')
+    const place = String(step.path || '').split('/').length > 3 ? lastStep(step.path) : ''
+    return { kind, verb, object: kind === 'execute' && name ? oneLine(name) : names || (name != null ? saidOf(name) : place) }
+}
+
+// One step in words: {kind, verb, object, outcome, failed}.
+export function stepText(step) {
+    const files = step.files || [], names = files.map((one) => one.name).join(', ')
+    const { kind, verb, object } = 'own_tool' in step ? ownTool(step, names) : calledProgram(step, names)
+    const changes = [...new Set(files.map((one) => one.change || ''))]
+    const became = kind === 'edit' && verb === 'edit' && changes.length === 1 ? { created: 'create', removed: 'delete' }[changes[0]] : null
+    const { state, exit_code: code, lines } = step, failed = state === 'failed', ended = code == null ? '' : word('command', 'ended', { code })
+    const outcome = []
+    if (failed) outcome.push(ended, oneLine(step.reason) || (ended ? '' : word('command', 'failed')))
+    else if (state === 'waiting') outcome.push(word('step', 'waiting'))
+    else if (state === 'done') outcome.push(lines && ['read', 'search', 'execute', 'web'].includes(kind) ? word('step', lines === 1 ? 'line' : 'lines', { count: lines }) : ended)
+    else if (state !== 'in progress') outcome.push(word('answered', state))
+    return { kind, verb: word('step', became || verb), object, outcome: outcome.filter(Boolean).join(' · '), failed }
+}
+
+// The words that a step sent or wrote down. Not for a file: that is opened.
+export function stepWords(step) {
+    const given = (step.files || []).length ? {} : fieldsOf(step.arguments)
+    const said = ['content', 'body', 'text'].map((name) => given[name]).find(Boolean)
+    if (said && typeof said === 'object') return said.text || (said.blocks || []).map((one) => (one && (one.text || one.name)) || '').join('\n')
+    return typeof said === 'string' ? said : ''
+}
+
+// The steps of a work without what it said in the conversation, which is shown as a message.
+export const stepsDone = (work) => (work.steps || []).filter((one) => !('said' in one))
+
+// How many steps of each kind there were, and how many that were asked for and not allowed, or not yet.
+export function countsText(work) {
+    const counts = {}
+    for (const step of stepsDone(work)) {
+        const kind = ['waiting', 'refused', 'unanswered', 'cancelled'].includes(step.state) ? 'not done' : stepText(step).kind
+        counts[kind] = (counts[kind] || 0) + 1
+    }
+    if (work.not_recorded) counts['not recorded'] = work.not_recorded
+    return Object.keys(WORDS.steps).filter((kind) => counts[kind]).map((kind) => word('steps', kind, { count: counts[kind] })).join(' · ')
+}
+
+// A work in one line, {text, state, reason}: how long it took, how it ended if not as it should, and what it did.
+export function workText(work) {
+    const took = work.ended == null ? '' : word('took', 'took', { time: tookText(work.ended - work.time) })
+    return { text: [took, countsText(work)].filter(Boolean).join(' · '), state: work.state === 'done' ? '' : word('result', work.state), reason: String(work.reason || '') }
 }

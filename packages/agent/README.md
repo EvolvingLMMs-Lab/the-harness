@@ -61,6 +61,7 @@ A model executes nowhere else: `runtime/world_ask.py` asks it for a wake. Any mo
 with tools of its own (Claude Code, Codex) if those can be turned off for the wake.
 
 `/api/agent/behavior_tree`, `/api/agent/blackboard` and `/api/agent/memory?text=&before=&limit=` read the world and change nothing in it.
+`/api/agent/steps?chat=&about=` gives what the agent did for a conversation, step by step (`runtime/life_steps.py`), and `?step=` all that is known of one step.
 `/api/agent/pause` stops the whole world until `/api/agent/resume`.
 
 ## Quota and spending

@@ -1,12 +1,12 @@
 // A conversation as the page shows it: what was said, by whom and what became of it, the messages
-// that wait while the agent is stopped, and what it does now. In the window of a workspace also the
-// commands that were executed there.
+// that wait while the agent is stopped, and what it did and does now (steps.js).
 import { esc, tt, when } from './i18n.js'
 import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
 import { lifeState } from './chat-state.js'
 import { isWorkspace, became as commandState } from './workspaces.js'
+import * as steps from './steps.js'
 import { branchLabel, byMessage, countLabel, fromLabel, lineAt } from './branches.js'
 
 const FILE_MENTION_RE = /(^|[^A-Za-z0-9._%+-])@file:([^\s@,;，。！？、）)》」』\]"']+)/g
@@ -105,10 +105,10 @@ function said(r, ctx) {
         + `${foot(r, sentState(r), tt('复制 Markdown', 'Copy Markdown'), ctx)}</div>`
 }
 
-// A command in the window of its workspace. `opened`: null while it is closed, else all that is known of it, or {} until that is read.
-// One that was requested (consent.js) has the `name` of what was answered, and `more` that is shown with it opened; its state is "refused" or
-// "allowed" if there is no command, or it is not known any more; "unanswered" or "cancelled" if nobody answered. One with `by` the model did by itself.
-export function commandRow(command, opened = null, { attrs = `data-command="${command.number}"`, act = 'command-toggle', name: answer = '', more = '' } = {}) {
+// A command that was requested (consent.js), with the `name` of what was answered. `opened`: null while it is closed, else all that is known of it, or {} until that is
+// read; then `more` is shown with it. Its state is "refused" or "allowed" if there is no command, or it is not known any more; "unanswered" or "cancelled" if nobody
+// answered. One with `by` the model did by itself.
+export function commandRow(command, opened, { attrs, act, name: answer, more }) {
     const { number, state, exit_code: code, reason } = command, executed = !['refused', 'allowed', 'unanswered', 'cancelled'].includes(state)
     const failed = state === 'failed' || (state === 'ended' && !command.by && code !== 0)
     const became = !executed ? '' : commandState(command)
@@ -137,28 +137,23 @@ export function stateCard({ state, problem } = {}) {
         + `<div class="na">${acts}</div></div>`
 }
 
-// What it does now: the last call of the wake that goes on for this conversation, and since when.
-export function liveRow(live, { stopping = false } = {}) {
-    const since = Number(live && live.since)
-    const label = stopping ? tt('正在停止…', 'Stopping…') : (live && live.step && live.step.label) || tt('工作中', 'Working')
-    const timer = !stopping && Number.isFinite(since) && since > 0 ? `<span class="tk ts-elapsed" data-since="${since}"></span>` : ''
-    return `<div class="pe think${stopping ? ' stopping' : ''}" role="status"><span class="spin"></span><span class="t">${esc(label)}</span>${timer}</div>`
-}
-
 // The rows of the open conversation, the earliest first. `ctx`: name, identity, chat, handoffUrls, busy, stopping, live, waiting, state, problem,
-// workspaceName (what a path is called); in the window of a workspace its commands, `opened` (by number: what `commandRow` takes) and
-// `more`: there are earlier messages, so the commands before the first of these are left out. `asks`: the rows of what was requested here (consent.js),
-// which take the place of the commands that were executed for them; what waits for an answer is after all that was said.
+// workspaceName (what a path is called), `works`: what it did, and `opened`: what is open of that (steps.js); `asks`: the rows of what was requested here
+// (consent.js), without those that are steps; what waits for an answer is after all that was said. Of all these those before the first message are left out while there are earlier ones.
 // `own`: the person says something here, so they can branch from its messages; `meta`: what the host says of it, with its branches; `earlier`: there are earlier messages.
 export function renderFeed(records, given) {
     const ctx = { ...given, from: byMessage(given.meta) }, { branched } = given.meta || {}
     const rows = [], shown = records.filter(isMessageRecord), line = lineAt(shown.map((r) => r.seq), branched, ctx.earlier)
     const branchLine = () => rows.push(`<div class="pe branch-line"><button type="button" data-act="branch-origin">${icon('branch', 12)}<span>${esc(fromLabel(branched))}</span></button></div>`)
-    const from = ctx.more && shown.length ? shown[0].time : 0
-    const asks = ctx.asks || [], asked = new Set(isWorkspace(ctx.chat) ? asks.map((one) => one.command) : [])
-    const between = [...(ctx.commands || []).filter((one) => !asked.has(one.number)).map((one) => ({ time: one.time, html: commandRow(one, ctx.opened?.[one.number]) })), ...asks]
+    const from = ctx.earlier && shown.length ? shown[0].time : 0
+    const works = steps.rows(ctx.works || [], ctx.opened || {}), asked = steps.requested(ctx.works || [])
+    const between = [...works, ...(ctx.asks || []).filter((one) => one.time === Infinity || !asked.has(one.key))]
         .filter((one) => one.time >= from).sort((a, b) => (a.time === b.time ? 0 : a.time - b.time))
-    const until = (time) => { while (between.length && between[0].time < time) rows.push(between.shift().html) }
+    // What it does now is the last row of what it did, or a row of its own if something was said since.
+    const lately = ctx.busy && !ctx.waiting?.length && between.findLast((one) => one.time !== Infinity)
+    const within = lately && lately.open && lately.work === ctx.live?.work && !shown.some((r) => r.time > lately.time) ? lately : null
+    const htmlOf = (one) => (one.work == null ? one.html : one.html({ live: ctx.live, stopping: ctx.stopping, last: one === within }))
+    const until = (time) => { while (between.length && between[0].time < time) rows.push(htmlOf(between.shift())) }
     for (const [at, r] of shown.entries()) {
         until(r.time)
         if (at === line) branchLine()
@@ -167,18 +162,12 @@ export function renderFeed(records, given) {
         } else rows.push(said(r, ctx))
     }
     if (line === shown.length) branchLine()
-    rows.push(...between.map((one) => one.html))
+    rows.push(...between.map(htmlOf))
     for (const m of ctx.waiting || []) {
         rows.push(mine({ text: m.text, files: m.files, time: m.queued, about: m.about }, ctx, { attrs: `data-waiting="${esc(m.id || '')}"`, waiting: true }))
     }
-    if (ctx.busy) rows.push(liveRow(ctx.live, ctx))
+    if (ctx.busy && !within) rows.push(steps.nowHtml(ctx.live, ctx.stopping))
     const why = stateCard(ctx)
     if (why) rows.push(why)
     return rows
-}
-
-export function fmtDur(sec) {
-    if (typeof sec !== 'number' || !Number.isFinite(sec) || sec < 0) return ''
-    if (sec < 60) return `${Math.floor(sec)}s`
-    return `${Math.floor(sec / 60)}m ${Math.floor(sec % 60)}s`
 }

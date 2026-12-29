@@ -80,6 +80,35 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "done": ("完成", "Done"), "failed": ("失败", "Failed"), "stopped": ("已停止", "Stopped"), "not begun": ("未开始", "Not begun"), "interrupted": ("中断", "Interrupted"),
         "in progress": ("进行中", "In progress"), "due": ("需要唤醒", "Due"), "not due": ("无需唤醒", "Not due"), "model": ("模型", "Model"),
     },
+    # What an agent did for a conversation (/api/agent/steps): how long it took, what each step is and what came of it, and how many there were of each kind.
+    "took": {
+        "took": ("用时 {time}", "Worked for {time}"), "seconds": ("{seconds} 秒", "{seconds}s"), "minutes": ("{minutes} 分 {seconds} 秒", "{minutes}m {seconds}s"),
+        "hours": ("{hours} 小时 {minutes} 分", "{hours}h {minutes}m"),
+    },
+    "steps": {
+        "read": ("读取 {count}", "Read {count}"), "search": ("搜索 {count}", "Searched {count}"), "edit": ("修改 {count}", "Edited {count}"), "execute": ("执行 {count}", "Ran {count}"),
+        "web": ("网页 {count}", "Web {count}"), "browser": ("浏览器 {count}", "Browser {count}"), "memory": ("记忆 {count}", "Memory {count}"), "message": ("消息 {count}", "Messages {count}"),
+        "calendar": ("日历 {count}", "Calendar {count}"), "task": ("任务 {count}", "Tasks {count}"), "moments": ("动态 {count}", "Moments {count}"), "showcase": ("作品 {count}", "Works {count}"),
+        "app": ("连接 {count}", "Connections {count}"), "tree": ("行为树 {count}", "Behavior tree {count}"), "other": ("其他 {count}", "Other {count}"),
+        "not done": ("未执行 {count}", "Not done {count}"), "not recorded": ("未记录 {count}", "Not recorded {count}"),
+    },
+    "step": {
+        "read": ("读取", "Read"), "read output": ("读取输出", "Read output"), "search": ("搜索", "Search"), "edit": ("修改", "Edit"), "create": ("新建", "Create"), "delete": ("删除", "Delete"),
+        "move": ("移动", "Move"), "permissions": ("修改权限", "Change permissions"), "run": ("执行", "Run"), "open": ("打开", "Open"), "subscribe": ("订阅", "Subscribe to"),
+        "unsubscribe": ("取消订阅", "Unsubscribe from"), "write memory": ("写入记忆", "Write memory"), "search memory": ("搜索记忆", "Search memory"), "read memory": ("读取记忆", "Read memory"),
+        "create entry": ("新建日程", "Create entry"), "change entry": ("修改日程", "Change entry"), "delete entry": ("删除日程", "Delete entry"), "read calendar": ("查看日历", "Read calendar"),
+        "send": ("发送消息", "Send message"), "read messages": ("读取消息", "Read messages"), "read contacts": ("查看联系人", "Read contacts"), "admit": ("放行", "Admit"),
+        "read who waits": ("查看等待的人", "Read who waits"), "join": ("加入群", "Join group"), "leave": ("退出群", "Leave group"), "post": ("发布动态", "Post"), "comment": ("评论", "Comment"), "like": ("点赞", "Like"),
+        "read moments": ("查看动态", "Read moments"), "publish": ("发布作品", "Publish work"), "remove work": ("移除作品", "Remove work"), "read works": ("查看作品", "Read works"),
+        "create task": ("新建任务", "Create task"), "claim": ("领取任务", "Claim task"), "read tasks": ("查看任务", "Read tasks"), "install": ("安装", "Install"), "disconnect": ("断开", "Disconnect"),
+        "remove": ("移除", "Remove"), "request": ("请求", "Request"), "read connections": ("查看连接", "Read connections"), "read tree": ("查看行为树", "Read behavior tree"),
+        "change tree": ("修改行为树", "Change behavior tree"), "read blackboard": ("查看黑板", "Read blackboard"), "go to": ("前往", "Go to"), "look around": ("查看周围", "Look around"),
+        "wear": ("穿戴", "Wear"), "take off": ("取下", "Take off"), "in order": ("依次调用", "Call in order"),
+        "think": ("思考", "Think"), "switch mode": ("切换模式", "Switch mode"), "use": ("使用", "Use"),
+        "line": ("{count} 行", "{count} line"), "lines": ("{count} 行", "{count} lines"), "waiting": ("等待批准", "Waiting for approval"),
+        "working": ("工作中", "Working"), "copy": ("复制原始记录", "Copy raw record"),
+        "earlier": ("前面 {count} 步", "{count} earlier steps"), "left out": ("省略 {count} 个字符", "{count} characters left out"),
+    },
     # A branch of the conversation.
     "branch": {"from": ("分支自 {title}", "Branched from {title}"), "main": ("主对话", "Main conversation")},
     # What everybody does in the App: tasks, the Showcase, the calendar.
@@ -101,6 +130,67 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "range": ("请输入 {least}–{most}，留空为不限", "Enter {least}–{most}, or leave empty for no limit"),
     },
 }
+
+# {component: {program: (kind of `steps`, verb of `step`, the arguments that say what it was about, the first that is given)}}. A file is any object that is in none of the components;
+# "connected" is every platform that is connected. A program that is not here is a step of the kind "other" by its own name.
+PROGRAMS: dict[str, dict[str, tuple[str, str, tuple[str, ...]]]] = {
+    "file": {
+        "read": ("read", "read", ()), "read_as_text": ("read", "read", ()), "write": ("edit", "edit", ()), "create": ("edit", "create", ("name",)), "remove": ("edit", "delete", ("name",)),
+        "change_permissions": ("edit", "permissions", ()),
+    },
+    "terminal": {"execute": ("execute", "run", ("command",)), "request": ("execute", "run", ("command",)), "read": ("read", "read output", ("number",)), "describe": ("read", "read", ())},
+    "browser": {
+        "open": ("browser", "open", ("url",)), "search": ("search", "search", ("query",)), "read": ("browser", "read", ("page",)), "describe": ("browser", "read", ()),
+        "subscribe": ("browser", "subscribe", ("title", "url")), "unsubscribe": ("browser", "unsubscribe", ("url",)),
+    },
+    "attachments": {"read": ("read", "read", ()), "read_as_text": ("read", "read", ())},
+    "calendar": {
+        "create": ("calendar", "create entry", ("text",)), "change": ("calendar", "change entry", ("text", "entry")), "remove": ("calendar", "delete entry", ("entry",)),
+        "read": ("calendar", "read calendar", ()),
+    },
+    "chat": {
+        "send": ("message", "send", ("participant",)), "read": ("message", "read messages", ("participant",)), "accounts": ("message", "read contacts", ()),
+        "admit": ("message", "admit", ("request",)), "read_request": ("message", "read who waits", ("request",)),
+    },
+    "group_chat": {
+        "send": ("message", "send", ("group",)), "read": ("message", "read messages", ("group",)), "join": ("message", "join", ("group",)), "leave": ("message", "leave", ("group",)),
+        "admit": ("message", "admit", ("request",)), "read_request": ("message", "read who waits", ("request",)),
+    },
+    "connected": {
+        "send": ("message", "send", ("to",)), "begin": ("message", "send", ("to",)), "reply": ("message", "send", ()), "read": ("message", "read messages", ()),
+        "admit": ("message", "admit", ("request",)), "read_request": ("message", "read who waits", ("request",)), "request": ("app", "request", ("program",)),
+    },
+    "moments": {
+        "send": ("moments", "post", ()), "comment": ("moments", "comment", ("post",)), "like": ("moments", "like", ("post",)), "read": ("moments", "read moments", ("post",)),
+        "read_components": ("moments", "read moments", ()), "read_one": ("moments", "read moments", ()),
+    },
+    "showcase": {
+        "publish": ("showcase", "publish", ("title",)), "comment": ("showcase", "comment", ("work",)), "remove": ("showcase", "remove work", ("work",)), "read": ("showcase", "read works", ("work",)),
+        "read_as_text": ("showcase", "read works", ()), "summary": ("showcase", "read works", ()), "request_install": ("app", "install", ()),
+    },
+    "tasks": {"create": ("task", "create task", ("text",)), "claim": ("task", "claim", ("task",)), "read": ("task", "read tasks", ("task",))},
+    "app": {
+        "connections": ("app", "read connections", ()), "install": ("app", "install", ("title", "what", "connection")), "disconnect": ("app", "disconnect", ("connection",)),
+        "remove": ("app", "remove", ("connection",)), "request": ("app", "request", ("program",)),
+    },
+    "memory": {"create": ("memory", "write memory", ()), "find": ("memory", "search memory", ("text",)), "read": ("memory", "read memory", ("record",))},
+    "behavior_tree": {
+        "read": ("tree", "read tree", ("node",)), "add": ("tree", "change tree", ("under",)), "change": ("tree", "change tree", ("node",)), "remove": ("tree", "change tree", ("node",)),
+        "permit": ("tree", "permissions", ("object",)),
+    },
+    "blackboard": {"read": ("tree", "read blackboard", ())},
+    "agent": {
+        "create": ("edit", "create", ("name",)), "move": ("other", "go to", ("step",)), "adjacent_objects": ("other", "look around", ("path",)), "permit": ("other", "permissions", ()),
+        "call_in_order": ("other", "in order", ()), "wear": ("other", "wear", ("name",)), "take_off": ("other", "take off", ("name",)), "read": ("other", "read", ()),
+    },
+}
+
+# The same by the kind that an external agent gives a tool of its own, as the Agent Client Protocol names them.
+OWN_TOOLS: dict[str, tuple[str, str]] = {
+    "read": ("read", "read"), "search": ("search", "search"), "fetch": ("web", "open"), "edit": ("edit", "edit"), "delete": ("edit", "delete"), "move": ("edit", "move"),
+    "execute": ("execute", "run"), "think": ("other", "think"), "switch_mode": ("other", "switch mode"), "other": ("other", "use"),
+}
+
 
 def word(group: str, name, /, language: str = "en", **given) -> str:
     """What `name` of `group` is called; a name that is not in the table is shown as it is."""

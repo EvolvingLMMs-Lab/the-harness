@@ -99,6 +99,11 @@ class MockElement {
     hasAttribute(name) { return this._attrs.has(name.toLowerCase()) }
     setAttribute(name, val) { this._attrs.set(name.toLowerCase(), String(val)) }
     removeAttribute(name) { this._attrs.delete(name.toLowerCase()) }
+    get className() { return this.getAttribute('class') || '' }
+    set className(v) { this.setAttribute('class', v) }
+    get outerHTML() { return `<${this.tagName}${[...this._attrs].map(([k, v]) => ` ${k}="${v}"`).join('')}>${this.innerHTML}</${this.tagName}>` }
+    get innerHTML() { return this._text + this.children.map((c) => c.outerHTML).join('') }
+    isEqualNode(other) { return this.outerHTML === other.outerHTML }
     get open() { return this._attrs.has('open') }
     set open(v) { if (v) this._attrs.set('open', ''); else this._attrs.delete('open') }
     get firstElementChild() { return this.children[0] || null }
@@ -202,7 +207,7 @@ setLanguage('en')
 function makeApp({ chat = 'main', records = [], pending = [], waiting = [], live = null, busy = false, life = {}, hasMore = false, meta = {} } = {}) {
     return {
         identity: { id: 'default', name: 'Nova' }, chat, view: 'chat', chats: [], meta: { [chat]: meta },
-        records: { [chat]: records }, pending: pending.length ? { [chat]: pending } : {}, waiting: { [chat]: waiting }, handoff: {},
+        records: { [chat]: records }, pending: pending.length ? { [chat]: pending } : {}, waiting: { [chat]: waiting }, handoff: {}, works: {}, opened: {},
         loaded: { [chat]: true }, hasMore: { [chat]: hasMore }, problems: {}, live: { [chat]: live },
         life, busy: () => busy, isStopping: () => false,
     }
@@ -221,18 +226,50 @@ test('a row that did not change stays the same element, and only a new one is ad
 })
 
 test('what it does now changes in place while its wake goes on, and goes away after it', () => {
-    const app = makeApp({ chat: 'live', records: [said(1, 'user')], busy: true, live: { since: 100, step: { label: '/App/Chat read' } } })
+    const app = makeApp({ chat: 'live', records: [said(1, 'user')], busy: true, live: { since: 100, step: { path: '/App/chat', program: 'read' } } })
     draw(app)
     const row = feed.querySelector('.think')
-    assert.match(row.textContent, /\/App\/Chat read/)
-    app.live.live = { since: 100, step: { label: '/Agent move' } }
+    assert.match(row.textContent, /Read messages/)
+    app.live.live = { since: 100, step: { path: '/Agent', program: 'move', arguments: { step: 'App' } } }
     draw(app)
     assert.equal(feed.querySelector('.think'), row)
-    assert.match(row.textContent, /\/Agent move/)
+    assert.match(row.textContent, /Go to App/)
     app.busy = () => false
     app.records.live = [...app.records.live, said(2)]
     draw(app)
     assert.equal(feed.querySelector('.think'), null)
+})
+
+test('while it goes on, what it did stays as it is and the last row turns; once it is over it closes, unless the person opened it', () => {
+    const step = (at, more = {}) => ({ step: `7.${at}`, path: '/notes.md', program: 'read', files: [{ path: '/w/notes.md', name: 'notes.md' }], state: 'done', lines: 3, ...more })
+    const work = (state, steps) => ({ work: 7, time: 1001.5, ended: state === 'in progress' ? null : 1009, state, steps })
+    const app = makeApp({ chat: 'steps', records: [said(1, 'user')], busy: true, live: { since: 1001, work: 7 } })
+    app.works.steps = [work('in progress', [step(0)])]
+    draw(app)
+    const row = feed.querySelector('[data-work="7"]'), first = feed.querySelector('[data-step="7.0"]'), turning = feed.querySelector('[data-now]')
+    assert.equal(feed.querySelectorAll('[data-now]').length, 1)
+    assert.equal(turning.parentElement.parentElement, row)
+    app.works.steps = [work('in progress', [step(0), step(1), step(2, { state: 'in progress', time: 1003 })])]
+    app.live.steps = { since: 1001, work: 7, step: step(2, { state: 'in progress', time: 1003 }) }
+    draw(app)
+    assert.equal(feed.querySelector('[data-work="7"]'), row)
+    assert.equal(feed.querySelector('[data-step="7.0"]'), first)
+    assert.equal(feed.querySelector('[data-now]'), turning)
+    assert.match(turning.textContent, /Read notes\.md/)
+    assert.deepEqual(row.querySelector('.work-steps').children.map((el) => el.dataset.step || 'now'), ['7.0', '7.1', 'now'])
+    app.records.steps.push(said(2)) // it said something meanwhile, so what it does now is after that
+    draw(app)
+    assert.equal(feed.children.at(-1).hasAttribute('data-now'), true)
+    assert.equal(feed.querySelectorAll('[data-now]').length, 1)
+    app.busy = () => false
+    app.live.steps = null
+    app.works.steps = [work('done', [step(0), step(1), step(2)])]
+    draw(app)
+    assert.equal(row.querySelector('.work-steps'), null)
+    assert.match(row.textContent, /Worked for 7\.5s · Read 3/)
+    app.opened.steps = { 'work 7': true }
+    draw(app)
+    assert.equal(row.querySelector('.work-steps').children.length, 3)
 })
 
 test('older messages are put before those that are shown, which stay', () => {

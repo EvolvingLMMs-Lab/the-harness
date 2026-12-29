@@ -40,7 +40,7 @@ What you say to an agent and what it answers is the same on the Messages page, i
 
 - **Enter** sends and **Shift+Enter** starts a new line. While you compose with an input method, Enter belongs to it.
 - **Stop** (the square button, or Esc) stops what it is doing for you. What was already done stays.
-- While it works, the last line says which program it called last, and for how long it has been at it.
+- **What it did.** Each time it did something for the conversation there is a row before what it said: how long it took, and how many things of each kind it did. Opened, it has every step: reading, editing, running and the rest, with failures in red and why; a step opens to the output of a command, what was read, or the files that changed, and a file opens beside the conversation. While it works the row is open and the last step turns. It closes when the work is over, unless you opened it yourself.
 - What you send while the agent is paused, or has no model, waits below the conversation and is received when it goes on.
 - **Drafts** and the **reading position** are kept for each window of the list.
 - **Branches.** Point at a message and choose **Branch from here**, or type `/branch` for the last one. A branch has what was said up to that message and goes on by itself; the conversation it is from stays as it is, and both can go on. From a message of your own, the branch ends before it and the message is in the input again, to be changed. The branch is there once you send something in it. It is one agent with one memory, and the files are the same in every branch.
@@ -56,9 +56,9 @@ A message that could not be sent says so, and why. When the model could not exec
 A **workspace** is a folder on this computer, or on another machine over SSH, that you connected. The agent executes commands there.
 
 - **Connect** one with the two buttons above the list, the picker below the composer, or the File menu of the desktop app. A folder that holds the work directory of an agent, or is inside one, cannot be connected.
-- **Open** one by clicking it. Its window shows the messages about it and the commands that were executed there, by time. A command shows its state and its exit code; click it for its output. What you say in this window is about the workspace.
+- **Open** one by clicking it. Its window shows the messages about it and what the agent did there, by time. What you say in this window is about the workspace.
 - In the main conversation such a message carries the name of the workspace; click the name to open its window. An agent's answer is in the window only if the agent said that it is about the workspace.
-- **Disconnect** is in the menu of a workspace. It stays in the list with its messages and commands, and **Connect** in the same menu makes it usable again.
+- **Disconnect** is in the menu of a workspace. It stays in the list with its messages and what was done there, and **Connect** in the same menu makes it usable again.
 - Drag the workspaces, or press Alt+Up and Alt+Down, to change their order. The order is kept by this window only.
 
 When a message about a workspace wakes the agent, it has the [instruction files](/docs/configure/instructions/) of that folder before it.

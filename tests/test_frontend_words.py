@@ -38,9 +38,11 @@ SAID = {
     "rule": lambda rule: {"on": requests.allowed(rule), "text": requests.rule_text(rule).split(" · ")[0]},
     "workspace": workspaces.state_of, "command": workspaces.became, "task": lambda state: words.word("task", state),
     "quota": quota, "typed quota": typed, "content": agent_text.content_of,
+    "step": agent_text.step_text, "step words": agent_text.step_words, "work": agent_text.work_text, "took": agent_text.took_text,
 }
-# Those that are said in both languages outside the app: what a page of settings shows, and the state in the status line.
-IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True)}
+# Those that are said in both languages outside the app: what a page of settings shows, the state in the status line, and what it did.
+IN_CHINESE = {"life": lambda *given: agent_text.life_text(*given, language="zh"), "quota": lambda row: quota(row, True),
+              **{name: lambda given, say=SAID[name]: say(given, language="zh") for name in ("step", "work", "took")}}
 
 
 class FrontendWordsTests(unittest.TestCase):

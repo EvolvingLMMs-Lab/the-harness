@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from harness.spending import QUOTA_DOLLARS  # noqa: E402
-from harness.words import WORDS  # noqa: E402
+from harness.words import OWN_TOOLS, PROGRAMS, WORDS  # noqa: E402
 
 TARGET = ROOT / "packages" / "app" / "ui" / "static" / "js" / "words.js"
 
@@ -27,7 +27,10 @@ def text() -> str:
              f"export const QUOTA_DOLLARS = {quoted(list(QUOTA_DOLLARS))}", "export const WORDS = {"]
     for group, names in WORDS.items():
         lines += [f"    {quoted(group)}: {{", *(f"        {quoted(name)}: {quoted(list(both))}," for name, both in names.items()), "    },"]
-    return "\n".join([*lines, "}", ""])
+    lines += ["}", "export const PROGRAMS = {"]
+    for component, programs in PROGRAMS.items():
+        lines += [f"    {quoted(component)}: {{", *(f"        {quoted(name)}: {quoted(list(one))}," for name, one in programs.items()), "    },"]
+    return "\n".join([*lines, "}", f"export const OWN_TOOLS = {quoted(OWN_TOOLS)}", ""])
 
 
 def main(arguments=None) -> int:
