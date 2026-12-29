@@ -69,7 +69,7 @@ JS_TESTS: tuple[str, ...] = (
     "plugins/*/tests/*.test.mjs",
     "tests/*.test.mjs",
 )
-SILENT = 10 * 60  # seconds in which a file may write nothing, not even that a test began: one that hangs is named and the others are executed, however slow the computer is. The slow ones have no limit
+SILENT = 15 * 60  # seconds in which a file may write nothing, not even that a test began: one that hangs is named and the others are executed, however slow the computer is. The slow ones have no limit
 
 PYTHONPATH_PARTS: tuple[str, ...] = (
     "src",

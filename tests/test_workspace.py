@@ -23,7 +23,7 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        self.base = Path(self.tmp.name).resolve()  # as a process says it
         self.root = self.base / "project"
         self.root.mkdir()
         self.worker = WorkspaceEnvironment(self.root, self.base / "outputs")

@@ -12,7 +12,7 @@ from harness import instructions
 
 class InstructionFilesTests(unittest.TestCase):
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp())
+        self.base = Path(tempfile.mkdtemp()).resolve()  # what is read is told by its whole path
         self.data = self.base / "data"
         self.data.mkdir()
         patcher = mock.patch.dict(os.environ, {"HARNESS_DATA": str(self.data)})

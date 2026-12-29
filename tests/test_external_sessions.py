@@ -153,7 +153,7 @@ class AcpClientTests(unittest.TestCase):
     def test_host_starts_acp_without_a_harness_model_and_routes_approval(self):
         with tempfile.TemporaryDirectory() as temporary, patch("harness_external_agents.acp.home",
                                                                return_value=Path(temporary)):
-            directory = Path(temporary)
+            directory = Path(temporary).resolve()  # as TaskHost does
             app = object.__new__(TaskHost)
             app.directory, app.conversations_dir = directory, directory / "conversations"
             app.starting, app.focus_chat = {}, None
