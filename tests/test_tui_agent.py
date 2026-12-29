@@ -24,6 +24,7 @@ from harness import agent_text
 from harness.host.client import RemoteError
 from harness.problems import Problem
 from harness.tui import agent as life_view, views, world
+from harness.words import word
 from harness_agent.agent import Reply
 from test_tui_recovery import chat as bare_chat
 from test_world_agent_wake import calls_in, cause_in
@@ -84,7 +85,7 @@ class MainConversationTests(TalkCase):
         conversation, following = self.follow()
         self.assertEqual(life_view.state_text(conversation.life), "")
         self.ada.pause()
-        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == "Paused"))
+        self.assertTrue(until(lambda: life_view.state_text(conversation.life) == word("life", "paused")))
         conversation.send("later")
         self.assertTrue(until(lambda: [row["text"] for row in conversation.waiting] == ["later"]))
         self.assertEqual(self.said(following), [])

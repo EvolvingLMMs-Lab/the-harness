@@ -34,6 +34,7 @@ from harness.host.client import RemoteError
 from harness.tui import agent as life_view
 from harness.tui import keys, views
 from harness.tui.chat import Chat, console
+from harness.words import word
 
 ENTER, ESC, UP, DOWN, TAB = "\r", "\x1b", "\x1b[A", "\x1b[B", "\t"
 CTRL_C, CTRL_D, CTRL_J, CTRL_R, CTRL_S, CTRL_UNDERSCORE = "\x03", "\x04", "\n", "\x12", "\x13", "\x1f"
@@ -360,7 +361,7 @@ class WorkingTests(Driven):
         await self.press("first", ENTER)
         await self.until(lambda: len(chat.unsent) == 1)
         self.assertEqual(self.text(chat._waits()), "› [waiting] first")
-        self.assertIn("Paused", self.text(chat._status()))
+        self.assertIn(word("life", "paused"), self.text(chat._status()))
         await self.press("second", ENTER)
         await self.until(lambda: len(chat.unsent) == 2)
         await self.press(UP)                                # the history, not what waits

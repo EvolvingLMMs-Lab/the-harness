@@ -14,6 +14,7 @@ import helpers  # noqa: F401
 
 from harness.core import format as formats
 from harness.tui import agent as life_view, calendar, connectors, settings as tui_settings, usage, views, world
+from harness.words import word
 
 
 class Client:
@@ -658,7 +659,7 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "confirm", side_effect=AssertionError("going on asks nothing")):
             await tui_settings.identities_view(host, "neon")
-        self.assertEqual(["Paused" in row for row in shown[0]], [True, False])
+        self.assertEqual([word("life", "paused") in row for row in shown[0]], [True, False])
         host.post.assert_called_once_with("/api/agent/resume", {"identity": "neon"})
 
 
