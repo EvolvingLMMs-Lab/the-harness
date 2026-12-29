@@ -152,6 +152,11 @@ def _sender_name(sender: dict[str, Any], fallback: str) -> str:
     return fallback
 
 
+def _entity_text(text: str, offset: int, length: int) -> str:
+    """The part of a text an entity is about: Telegram counts its offset and length in UTF-16 code units, not in characters."""
+    return text.encode("utf-16-le", "surrogatepass")[offset * 2:(offset + length) * 2].decode("utf-16-le", "replace")
+
+
 def _extract_text_and_mention(
     message: dict[str, Any],
     *,
@@ -180,7 +185,7 @@ def _extract_text_and_mention(
         if etype == "mention" and target_mention:
             offset, length = entity.get("offset"), entity.get("length")
             if isinstance(offset, int) and isinstance(length, int) and offset >= 0 and length > 0:
-                if raw_text[offset:offset + length].lower() == target_mention:
+                if _entity_text(raw_text, offset, length).lower() == target_mention:
                     mentioned = True
         elif etype == "text_mention" and self_id:
             ent_user = entity.get("user")

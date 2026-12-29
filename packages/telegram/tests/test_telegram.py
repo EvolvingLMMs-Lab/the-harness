@@ -539,6 +539,34 @@ class GroupAndSendingTests(unittest.TestCase):
 
         run(go())
 
+    def test_a_mention_after_an_emoji_is_a_mention(self):
+        # Telegram counts where an entity is in UTF-16 code units: an emoji outside the BMP is two of them and one character
+        tag = "@harness_test_bot"
+
+        def said(text, offset, field="text"):
+            entities = "entities" if field == "text" else "caption_entities"
+            return telegram._extract_text_and_mention({field: text, entities: [{"type": "mention", "offset": offset, "length": len(tag)}]},
+                                                      self_id="999001", username="harness_test_bot")[1]
+
+        self.assertTrue(said(f"aa {tag} plain", 3))
+        self.assertTrue(said(f"\U0001F606 {tag} one emoji", 3))
+        self.assertTrue(said(f"\U0001F30F\U0001F606 {tag} two", 5))
+        self.assertTrue(said(f"\U0001F606 {tag} caption", 3, "caption"))
+        self.assertTrue(said(f"\u4f60\u597d {tag} inside the BMP", 3))
+        self.assertFalse(said(f"\U0001F606 @somebody_else_bot {tag}", 3))  # the entity is somebody else's name
+        self.assertFalse(said(f"\U0001F606 {tag}", 300))
+
+        async def go():
+            async with World() as w:
+                text = f"\U0001F606 {tag} are you there"
+                w.server.push_update({"message": {"message_id": 41, "from": {"id": 77, "first_name": "Bob"}, "chat": {"id": -100123, "type": "supergroup", "title": "Dev Group"},
+                                                  "text": text, "entities": [{"type": "mention", "offset": 3, "length": len(tag)}]}})
+                await w.until(lambda: len(w.messages()) == 1)
+                heard = w.messages()[0]["data"]
+                self.assertEqual((heard["text"], heard["named"], heard["addressed"]), (text, True, True))
+
+        run(go())
+
     def test_send_outcomes_and_refusals(self):
         async def go():
             async with World() as w:
