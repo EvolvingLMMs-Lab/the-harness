@@ -68,8 +68,7 @@ class Component:
     created in it, by names that begin with the name of the component. `brought_in` has those of them that are the program `read` of an
     object which stands for something outside that a participant connected (`participants`).
     `open` are the programs for other objects, of which participants decide who may call them (`consent`). A component that has some also gets the
-    program for that, and `receive` hands it the events by which they do. `renewed` is called with the object, with the content of `RENEWED` when
-    the object of an earlier version has got what one has now, for the objects it contains. `at_first` are those of the `open` programs that the
+    program for that, and `receive` hands it the events by which they do. `at_first` are those of the `open` programs that the
     Agent may call and no other object, until a participant decides otherwise.
     """
 
@@ -78,7 +77,6 @@ class Component:
     receive: str
     natives: Mapping[str, Native] = field(default_factory=dict)
     open: tuple[str, ...] = ()
-    renewed: Callable[[Any, dict[str, Any]], None] | None = None
     brought_in: tuple[str, ...] = ()
     at_first: tuple[str, ...] = ()
 

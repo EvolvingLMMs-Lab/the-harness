@@ -16,7 +16,7 @@ for _sub in ("src", "packages/agent", "tests"):
     if str(REPO / _sub) not in sys.path:
         sys.path.insert(0, str(REPO / _sub))
 
-from harness_agent.agent import AgentExecutions, Reply, behavior_tree, context, growth, initial, nodes, situation, thresholds
+from harness_agent.agent import Reply, context, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.tick import FAILURE, SUCCESS, read_tree, walk
 from harness_agent.app import ANYONE, COMPONENTS, Component, exchanged, having, native, only
 from harness_agent.app.browser import BROWSER
@@ -25,7 +25,7 @@ from harness_agent.app.tasks import TASKS
 from harness_agent.app.terminal import TERMINAL
 from harness_agent.world import EXTERNAL_EVENT, SIGNAL, signals
 from test_world_agent_context import programs_in, records_in
-from test_world_agent_growth import LAST, NOTHING, GrowthCase, group_earlier, grown_earlier
+from test_world_agent_growth import LAST, NOTHING, GrowthCase
 from test_world_agent_tick import ADA, CAUSED, DEEP, FIRST, PROBE, happens, judged, leaf, of_most
 from test_world_agent_wake import BOB, call, calls_in, cause_in, one_after_another
 
@@ -58,6 +58,17 @@ def NEAR(whole, distance):
 def caused(given):
     """The objects that the context says the wake was caused by."""
     return re.findall(r"What caused this wake: [^\n]*?, about (\S+), with", cause_in(given))
+
+
+def grown_to_wake(condition, action=None):
+    """What grew in version 8, in place of `growth._leaf`, if the model had changed something: a Sequence that wakes it, in which first a leaf for each thing that came writes what is of that."""
+    if action is None or action["kind"] == "nothing":
+        return {"kind": "leaf", "condition": condition, "action": NOTHING}
+    [judgment] = condition
+    items = judgment["item"].get("any", [judgment["item"]])
+    writes = [{"kind": "leaf", "condition": [judgment | {"item": one}], "action": {"kind": "call"} | call("/Agent", "write_came", **one)} for one in items]
+    return {"kind": "Sequence", "condition": [], "children": [{"kind": "Parallel", "condition": [], "succeeds": "one", "children": writes},
+            {"kind": "leaf", "condition": [judgment | {"item": nodes.any_of(items)}], "action": {"kind": "wake", "before": [call("/Agent", "write_facts")]}}]}
 
 
 class SignalCase(GrowthCase):
@@ -512,7 +523,7 @@ class GroupTests(SignalCase):
 
     def test_what_grew_to_wake_the_model_is_taken_out(self):
         """In a world of an earlier version. What the model added stays, and so does what it rewrote."""
-        with mock.patch.object(growth, "_leaf", group_earlier):
+        with mock.patch.object(growth, "_leaf", grown_to_wake):
             group = self.three()
             self.acts = {PROBING: call(PROBING, "ok", n=1)}
             self.arrive(PROBING)
@@ -723,101 +734,6 @@ class TextTests(SignalCase):
         for path in (CHATTING, WORKING) * 3:
             self.arrive(path)
         self.assertEqual([one for one in self.w.executions(before) if one.path == self.WRITER and one.program == "determine"], [])
-
-
-class EarlierTests(SignalCase):
-    """The world was begun by an earlier version: one thing caused each tick, and the first node wrote the record there was at the beginning."""
-
-    PROGRAMS = ("write_came", nodes.IN_ORDER)
-
-    def setUp(self):
-        planted = behavior_tree.initial
-
-        def earlier(*given):
-            first = planted(*given)
-            first["children"] = first["children"][-1:]  # there was no other
-            first["children"][0]["action"]["before"].insert(1, call("/Agent", "write_record", record="/Agent/memory/1"))
-            return first
-
-        with mock.patch("test_world_agent_tick.INITIAL_AGENT", initial.initial_agent(initial.beginning(TEXT))), mock.patch.object(behavior_tree, "initial", earlier), \
-                mock.patch.object(behavior_tree, "writer_of", None), mock.patch.object(growth, "_leaf", grown_earlier), \
-                mock.patch.dict(initial._PROGRAMS), \
-                mock.patch.dict(initial.INITIAL_AGENT.natives, {"Agent.behavior_tree.plant": self.plant_earlier}), \
-                mock.patch.object(AgentExecutions, "_bring", lambda _self, _execution: None):
-            for program in self.PROGRAMS:
-                del initial._PROGRAMS[program]
-            super().setUp()
-            with self.w._changing():
-                own = self.w.content(self.agent)
-                self.w._change(self.agent, own | {"permissions": own["permissions"] | {"tick": {"*": False}}})
-            self.grow()
-            self.as_of_an_earlier_version()
-
-    @staticmethod
-    def plant_earlier(me, _arguments):
-        whole = [behavior_tree.initial(me.drawn)]
-        me.create("1", nodes.content(whole[0] | {"children": []}, me.id(), me.id(me.path() + "/.."), me.time()))
-        behavior_tree._put_in(me, FIRST, whole[0]["children"][0], 0)
-
-    def grow(self):
-        self.acts = {CHATTING: call(PROBING, "ok", n=1)}
-        self.arrive(CHATTING)
-        self.acting = self.grew()
-        self.not_handled.clear()  # it wakes the model, as it did then
-        self.arrive(WORKING)
-        self.resting = self.grew()
-        self.assertEqual([self.content(path)["condition"][0]["item"].get("cause") for path in (self.acting, self.resting)], [True, None])
-        with self.w._changing():
-            for path in (self.resting,):
-                own = self.content(path)
-                self.w._change(self.w.resolve(path), own | {"condition": [own["condition"][0] | {"item": own["condition"][0]["item"] | {"cause": True}}]})
-
-    def opened(self):
-        self.open()
-        self.answers()
-        self.w.begin()
-
-    def test_what_rests_goes_on_to_and_what_woke_the_model_is_taken_out_and_the_record_has_a_node(self):
-        self.opened()
-        given, _ = self.woken(self.arrive, CHATTING)
-        self.assertEqual((len(given), str(given[0]).count(TEXT)), (1, 1))
-        self.assertEqual(self.woken(self.arrive, WORKING)[0], [])
-        grown = self.ended[-1].grown[0]
-        self.assertEqual((set(self.children()), self.action(grown)), ({self.resting, grown, LAST}, "call"))
-        self.assertEqual([self.items(path) for path in (grown, self.resting)], [[{"what": ARRIVED, "object": path}] for path in (CHATTING, WORKING)])
-        self.assertEqual(self.content(TREE)["children"], ["2", "1"])
-        self.assertNotIn("'write_record'", str(self.content(LAST)["action"]))
-        [_], ticks = self.woken(self.arrive, CHATTING, WORKING, BROWSING)
-        self.assertEqual(sorted(map(self.came, ticks)), sorted([[CHATTING], [WORKING], [BROWSING]]))
-        # What is recorded of before there was the node that writes the record has other results than that, and is nothing by which it is determined.
-        self.assertEqual([one for one in self.w.executions() if one.path == f"{TREE}/2" and one.program == "determine"], [])
-        before = self.disk_of_the_tree()
-        self.opened()
-        last = self.last()
-        self.arrive(WORKING)
-        self.assertEqual([one.path for one in self.w.executions(last) if one.program in ("determine", "plant")], [])
-        self.assertEqual(self.disk_of_the_tree(), before)
-
-    def disk_of_the_tree(self):
-        return [(one["node"], one["kind"], one.get("children"), one.get("action")) for one in self.do(TREE, "read")]
-
-    def test_of_an_earlier_record_only_what_was_said_to_have_caused_the_tick_came(self):
-        """The model acted, and it was for the conversation; that the signal of the browser came too says nothing of that."""
-        record = self.content("/Agent/memory")["records"]
-        with self.w._changing():
-            obj = self.w.resolve("/Agent/memory")
-            one = next(one for one in self.records() if one.get("node") == LAST and (one["result"] or {}).get("due") and one["result"]["changed_by"])
-            items = [situation.item(ARRIVED, 60, CHATTING), situation.item(ARRIVED, 70, BROWSING), situation.item("clock", 1_000_000.0)]
-            self.w._create(obj, str(record + 1), one | {"tick": -1, "situation": {"items": items, "cause": 0}})
-            self.w._change(obj, self.w.content(obj) | {"records": record + 1})
-        self.opened()
-        self.acts = {}
-        self.world_clock.now += 60
-        self.arrive(CHATTING, BROWSING)
-        by = {self.items(path)[0]["object"]: [one["what"] for one in self.items(path)] for path in self.ended[-1].grown}
-        self.assertEqual(by, {CHATTING: [ARRIVED, situation.TIME_OF_DAY], BROWSING: [ARRIVED]})  # that nothing is to be done for the conversation is so only since then
-        found = self.do("/Agent/memory", "read", record=f"/Agent/memory/{record + 1}")
-        self.assertEqual(found["situation"], {"items": items, "cause": 0})
 
 
 class ParallelTests(unittest.TestCase):

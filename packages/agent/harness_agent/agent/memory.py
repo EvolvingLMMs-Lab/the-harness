@@ -17,18 +17,13 @@ What a record is about is in `is_about`. The model creates one in a wake, and th
 So that `find` reads only the records it gives, the memory writes down what each is about: one line for each
 record, its number and then, as JSON, of a trigger what `About` has, of a record that the model created
 the number of the record of that trigger, and null of any other. It writes a line when it creates the record, and anew when the result
-is known; of two lines for one record the later one holds. A line with the number 0 has the participants of objects by their paths, for all lines
-before it.
+is known; of two lines for one record the later one holds.
 
 The last lines are in its own content, as `lines`, from the record on whose number is `first`. When there are `LOOKED_AT` of them they are put away: the
 memory calls its own program `record` with them, and there they stay, in the records of its executions (`_segments`). So what is written for one
 record is as much however many there are, and `find` looks at the lines from the latest back until it has enough. They are not the only place where
 this is known: how many times lines were put away is in the content, as `put_away`, and if one of these is not found when it is read, all lines are made
-of the records anew, as for an earlier version, and put away again (`Missing`).
-
-A memory of an earlier version has all lines in one text, `index`, or none. That is changed when the next record is created, once. If there were none they
-are made of the records, and then the participants are asked for, with that record and with those that follow, `LOOKED_AT` objects each time;
-`unasked` is the number of the record from which on back that is still to be done.
+of the records anew, and put away again (`Missing`).
 
 CHOICE, REPLACEABLE: that lines are put away there. A content is written as a whole with each change, so not in it; and the memory contains nothing
 but records.
@@ -52,14 +47,12 @@ from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import NOT_BEGUN
 from harness_agent.app.component import ANYONE, having, mine, native, only, takes
 from harness_agent.app.exchange import participant_name
-from harness_agent.app.participants import participant_of
 from harness_agent.world.programs import RECORDED_SIZE, RECORDED_TEXT, ReadingOwn
 
 NAME = "memory"
 LINES = "lines"
 FIRST = "first"
 PUT_AWAY = "put_away"
-UNASKED = "unasked"
 APP = "/App/"  # where the objects are that are of participants
 TEXT = "text"  # the kinds of records, for `find`
 OF_TRIGGER = "trigger"
@@ -71,6 +64,11 @@ LOOKED_AT = 200  # records at most, for one `find` that is not told what they ar
 
 def content(agent: str) -> dict[str, Any]:
     return {"records": 0, LINES: "", FIRST: 1, PUT_AWAY: 0} | having(**{name: (native(f"Agent.memory.{name}"), only(agent)) for name in ("create", "find", "keep", "read", "record")})
+
+
+def of_record(agent: str) -> dict[str, Any]:
+    """The programs of a record."""
+    return having(read=(native("Agent.memory.record.read"), ANYONE), complete=(native("Agent.memory.record.complete"), only(agent)))
 
 
 @takes({"text": "what the record says"})
@@ -102,15 +100,14 @@ def _record(me: Any, arguments: dict[str, Any]) -> str | None:
         return None
     if (path := arguments.get("completed")) is not None:
         only_in(me, me.id(mine(me, "..")), CONCLUDE)
-        before, number = me.content(), _number(path)
-        own = _with_lines(me, before)
+        own, number = me.content(), _number(path)
         line = _line(number, about_of(me.call(path, "read", {"brief": True}), me.path(mine(me, ".."))))
         lines = own[LINES]
         if (start := f"\n{lines}".rfind(f"\n{number} ")) < 0:
             lines += line  # the one there was is put away already
         else:
             lines = lines[:start] + line + lines[lines.index("\n", start) + 1:]
-        if own | {LINES: lines} != before:
+        if lines != own[LINES]:
             _keep_lines(me, own | {LINES: lines})
         return path
     only_in(me, me.id(mine(me, "..")), TRIGGER)
@@ -119,16 +116,11 @@ def _record(me: Any, arguments: dict[str, Any]) -> str | None:
 
 
 def _new(me: Any, fields: dict[str, Any], about: Any, *, time: float | None = None) -> str:
-    own = _with_lines(me, me.content())
-    try:
-        own = _asked_some(me, own)
-    except Missing:  # they were put away by the present change, which has no record yet, and the next one asks; or they are gone, and `find` makes them anew
-        pass
+    own = me.content()
     number = own["records"] + 1
     name = str(number)
     _keep_lines(me, own | {"records": number, LINES: own[LINES] + _line(number, about)})
-    me.create(name, fields | {"time": me.time() if time is None else time} | having(
-        read=(native("Agent.memory.record.read"), ANYONE), complete=(native("Agent.memory.record.complete"), only(me.id(mine(me, ".."))))))
+    me.create(name, fields | {"time": me.time() if time is None else time} | of_record(me.id(mine(me, ".."))))
     return mine(me, name)
 
 
@@ -170,7 +162,7 @@ def _find(me: Any, arguments: dict[str, Any]) -> dict[str, Any]:
     if kind not in (None, TEXT, OF_TRIGGER) or type(acted) is not bool:
         raise ValueError(f"the kind of a record is {TEXT!r} or {OF_TRIGGER!r}, and `acted` is true or false")
     about, without = _scope(me, arguments), _scope(me, arguments["without"], only=True) if arguments.get("without") is not None else None
-    own = _with_lines(me, me.content())
+    own = me.content()
     last = own["records"]
     if before is not None:
         last = min(last, before - 1)
@@ -277,7 +269,7 @@ class About(NamedTuple):
 def is_about(about: About, scope: Scope) -> bool:
     """CHOICE, REPLACEABLE: a record of a trigger is about an object if the tick was about that or about what it contains, or if one of the calls that
     followed created, changed or removed one of these; and about a participant if what the tick was about, or one of the objects that changed, is of
-    that participant. An earlier record does not have what the calls changed, and there it is the objects whose programs were called."""
+    that participant."""
     return not set(scope.causes).isdisjoint(one_or_more(about.cause)) or not set(scope.participants).isdisjoint(about.participants) or any(
         f"{path}/".startswith(f"{one.rstrip('/')}/") for path in about.paths for one in scope.objects)
 
@@ -285,11 +277,7 @@ def is_about(about: About, scope: Scope) -> bool:
 def about_of(record: dict[str, Any], agent: str) -> About:
     """What a record of a trigger is about, from what it has. `agent` is the path of the Agent."""
     result = record["result"] or {}
-    by, calls = result.get("changed_by"), result.get("calls", [])
-    if by is None or any(not set(CHANGES) & set(one) for one in by):
-        paths = [one.get("path") for one in calls if isinstance(one, dict)]
-    else:
-        paths = [path for one in by for how in CHANGES for path in one.get(how, ())]
+    paths = [path for one in result.get("changed_by", ()) for how in CHANGES for path in one.get(how, ())]
     participants = [participant_name(one) for one in (*one_or_more(record.get("participant")), *result.get("participants", ()))]
     came = record["cause"].get("each") or [record["cause"]]
     causes = list(dict.fromkeys(one["what"] for one in came))
@@ -325,7 +313,6 @@ class Lines:
         self._first: float = math.inf  # what is known are the records from this number on
         self.triggers: dict[int, About] = {}
         self.created: dict[int, int | None] = {}
-        self.participants: dict[str, str | None] = {}  # of objects, by their paths
 
     def reach(self, number: int) -> None:
         """Know what the record with a number is about."""
@@ -334,9 +321,7 @@ class Lines:
             for one, of in reversed(lines):  # a later line for the same record is there already
                 if one in self.triggers or one in self.created:
                     continue
-                if not one:
-                    self.participants = of | self.participants
-                elif isinstance(of, list):
+                if isinstance(of, list):
                     self.triggers[one] = About(*of)
                 else:
                     self.created[one] = of
@@ -358,8 +343,7 @@ class Lines:
                 return True
             if number in self.created:
                 return (of := self.created[number]) is not None and (self.reach(of), is_of(scope, of))[1]
-            one = self.triggers[number]
-            return is_about(one, scope) or bool(scope.participants) and any(self.participants.get(path) in scope.participants for path in one.paths)
+            return is_about(self.triggers[number], scope)
 
         for number in range(last, 0, -1):
             self.reach(number)
@@ -382,7 +366,7 @@ class Missing(Exception):
 def _segments(me: Any, own: dict[str, Any]) -> Iterator[tuple[int, Iterable[tuple[int, Any]]]]:
     """The lines, the latest first: those in the content of the memory, and then what was put away each time, read as it is asked for. With each the
     number of the first record whose line is in it or in one before."""
-    first, before, time = own[FIRST], None, own.get(PUT_AWAY, 0)
+    first, before, time = own[FIRST], None, own[PUT_AWAY]
     yield first, _read_lines(own[LINES])
     while first > 1:
         pieces, part = [], None
@@ -410,7 +394,7 @@ def _keep_lines(me: Any, own: dict[str, Any]) -> None:
         me.change(own)
         return
     permissions = own["permissions"] | {"record": own["permissions"]["record"] | {me.id(): True}}
-    places, times = range(0, len(lines), LOOKED_AT), own.get(PUT_AWAY, 0)
+    places, times = range(0, len(lines), LOOKED_AT), own[PUT_AWAY]
     me.change(own | {LINES: "", FIRST: own["records"] + 1, PUT_AWAY: times + len(places), "permissions": permissions})
     for time, place in enumerate(places, times + 1):
         some = lines[place:place + LOOKED_AT]
@@ -432,52 +416,17 @@ def _number(path: str) -> int:
     return int(path.rpartition("/")[2])
 
 
-# A memory of an earlier version.
-
-
-def _with_lines(me: Any, own: dict[str, Any]) -> dict[str, Any]:
-    """The content of a memory with the lines, all of them if they were in one text, or made of the records if there are none yet. The records stay as they
-    are. They do not have which participants they are about, so that is still to be asked of the objects (`_asked_some`)."""
-    if LINES in own:
-        return own
-    number, unasked = own["records"], own.get(UNASKED)
-    if (text := own.get("index")) is None:
-        # In which wake the model created a record is in what was recorded of that wake; for one of an earlier version only the executions say it.
-        unasked, lines = {"until": number}, {}
-        wakes = {one: of for one, wake in _created_in_wakes(me) if (of := _began(me, wake)) is not None}
-        for one in range(1, number + 1):
-            record = me.call(mine(me, str(one)), "read", {"brief": True})
-            lines[one] = None if "text" in record else about_of(record, me.path(mine(me, "..")))
-            if lines[one] is not None:
-                wakes |= {_number(path): one for path in lines[one].paths if path.rpartition("/")[0] == me.path()}
-        text = "".join(_line(one, wakes.get(one) if of is None else of) for one, of in lines.items())
-    return {name: value for name, value in own.items() if name not in ("about", "index", UNASKED)} | {LINES: text, FIRST: 1, PUT_AWAY: own.get(PUT_AWAY, 0)} | (
-        {UNASKED: unasked["until"]} if unasked else {})
-
-
 def _made_anew(me: Any, own: dict[str, Any]) -> dict[str, Any]:
     """The content of a memory with all lines made of the records, whatever lines there were. The times they were put away
     are counted on, so what is left of the earlier ones is not taken for one of these."""
-    return _with_lines(me, {name: value for name, value in own.items() if name not in (LINES, FIRST, UNASKED)})
-
-
-def _asked_some(me: Any, own: dict[str, Any]) -> dict[str, Any]:
-    """The content of a memory after some of the objects that are still to be asked were, each once. One that is gone, or does not say, leaves the
-    participant out for good. What is not asked yet counts as having none."""
-    if UNASKED not in own:
-        return own
-    lines, number, asked = Lines(_segments(me, own)), own[UNASKED], {}
-    while number and len(asked) < LOOKED_AT:
-        lines.reach(number)
-        left = [path for path in (lines.triggers[number].paths if number in lines.triggers else ())
-                if path.startswith(APP) and path not in lines.participants and path not in asked]
-        for path in left[:LOOKED_AT - len(asked)]:
-            of = participant_of(me, path)
-            asked[path] = None if of is None else participant_name(of)
-        if all(path in asked for path in left):
-            number -= 1
-    return {name: value for name, value in own.items() if name != UNASKED} | ({UNASKED: number} if number else {}) | (
-        {LINES: own[LINES] + _line(0, asked)} if asked else {})
+    # In which wake the model created a record is in what was recorded of that wake; until it has ended only the executions say it.
+    lines, wakes = {}, {number: of for number, wake in _created_in_wakes(me) if (of := _began(me, wake)) is not None}
+    for number in range(1, own["records"] + 1):
+        record = me.call(mine(me, str(number)), "read", {"brief": True})
+        lines[number] = None if "text" in record else about_of(record, me.path(mine(me, "..")))
+        if lines[number] is not None:
+            wakes |= {_number(path): number for path in lines[number].paths if path.rpartition("/")[0] == me.path()}
+    return own | {LINES: "".join(_line(number, wakes.get(number) if about is None else about) for number, about in lines.items()), FIRST: 1}
 
 
 def _began(me: Any, wake: int) -> int | None:

@@ -4,6 +4,7 @@ do not allow is refused, and the objects from before that was so are as open as 
 from __future__ import annotations
 
 import contextlib
+import json
 import sqlite3
 import sys
 import unittest
@@ -135,8 +136,6 @@ class EarlierObjectTests(PermissionCase):
                 execute(self.w, self.w.resolve(place), "make", {"name": "bare", "content": {"text": "hi"}})
         self.closed()
         as_format_9(self.base / "world")
-        with contextlib.closing(sqlite3.connect(self.base / "world" / "app.db", isolation_level=None)) as db:
-            db.execute("DROP TABLE earlier")
         self.before = self.rows()
 
     def open(self):
@@ -152,7 +151,7 @@ class EarlierObjectTests(PermissionCase):
         found = {}
         for file in ("world.db", "app.db"):
             with contextlib.closing(sqlite3.connect(self.base / "world" / file)) as db:
-                found |= {(file, id): content for id, content in db.execute("SELECT id, CAST(content AS BLOB) FROM objects")}
+                found |= {(file, id): json.loads(content) for id, content in db.execute("SELECT id, content FROM objects WHERE id > 0")}
         return found
 
     def check(self):
@@ -166,13 +165,17 @@ class EarlierObjectTests(PermissionCase):
                             with self.assertRaisesRegex(Refused, "does not let"):
                                 self.call("/a", f"{place}/{name}", program)
 
-    def test_what_was_allowed_stays_so_and_no_content_is_another(self):
+    def test_what_was_allowed_stays_so_and_each_says_it_itself(self):
         for _ in range(2):
             self.open()
             self.check()
             self.assertEqual({path for path in everything(self.w) if path.endswith("bare")}, {"/a/bare", "/app/chat/bare"})
             self.closed()
-            self.assertEqual(self.rows(), self.before)
+            for at, content in self.rows().items():
+                written, permissions = self.before[at].get("permissions"), content["permissions"]
+                self.assertEqual(content, self.before[at] | {"permissions": permissions})
+                self.assertEqual(permissions, written if isinstance(written, str) else
+                                 OPEN | {program: who if who == {"*": 1} else {"*": True} | who for program, who in (written or {}).items()})
 
     def test_an_object_that_is_created_there_now_is_as_any_new_one(self):
         self.open()
@@ -186,17 +189,15 @@ class EarlierObjectTests(PermissionCase):
                 self.denied("/a", f"{place}/shut", "one")
             self.check()
             self.closed()
-            self.assertEqual({at: content for at, content in self.rows().items() if at in self.before}, self.before)
             self.open()
 
     def test_one_that_changes_its_content_stays_as_open_as_it_was(self):
         self.open()
         for place in ("/a", "/app/chat"):
             self.call("/a", f"{place}/none", "put", field="x", value=1)
-            self.assertNotIn("permissions", self.w.content(self.w.resolve(f"{place}/none")))
         self.check()
 
-    def test_a_first_creation_that_is_undone_does_not_make_a_new_object_an_earlier_one(self):
+    def test_a_creation_that_is_undone_is_no_earlier_one(self):
         self.open()
         with self.assertRaises(WorldError):
             execute(self.w, self.w.resolve("/app/chat"), "make", {"name": "none"})

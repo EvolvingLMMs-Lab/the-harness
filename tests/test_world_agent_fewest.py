@@ -142,11 +142,11 @@ class FewestTests(unittest.TestCase):
                 counts.append(counted.call_count)
         self.assertEqual(counts[:2], counts[2:])
 
-    def test_another_thing_that_came_is_the_same_if_an_earlier_record_does_not_say_its_id(self):
+    def test_another_thing_at_the_same_path_is_another(self):
         def point(number, outcome, id, strength):
             return Point((*recorded(number, None, of_most(60)).items, (ARRIVED, "/App/browser", of_most(strength), id)), {"/n": Did(outcome, record=number)}, number)
 
-        for id, expected in ((None, 45), ("1", 45), ("2", None)):  # with another id it was not there
+        for id, expected in (("1", 45), ("2", None)):  # with another id it was not there
             points = [point(1, CHANGED_NOTHING, "1", 50), point(2, CHANGED, id, 40)]
             [_, judgment] = growth._Apart.of(points, growth._Does(CHANGED_NOTHING), HAD).condition([points[0].situation()], lambda _name: 0.5)
             self.assertEqual(judgment["item"], {"what": ARRIVED, "object": "/App/browser", "id": "1"})
@@ -487,23 +487,6 @@ class AnewTests(TerminalCase):
         self.w.begin()
         self.assertEqual((self.happened("a"), self.content(grown)["condition"]), ([LAST], before))
         self.assertEqual(self.content("/Agent")[initial.BROUGHT], initial.VERSION)
-
-    def test_a_record_without_the_clock(self):
-        self.stand_in.answer = self.by_itself
-        self.arrives(60)
-        record = self.w.resolve(self.ended[-1].record)
-        with self.w._changing():
-            own = self.w.content(record)
-            self.w._change(record, own | {"situation": {"items": [one for one in own["situation"]["items"] if one["what"] not in (CLOCK, situation.TIME_OF_DAY)]}})
-        self.go._records = None  # they are read again
-        self.stand_in.answer = mock.Mock(side_effect=OSError("no network"))
-        self.world_clock.now += DAY
-        self.assertEqual(self.arrives(60)[0], LAST)
-        self.assertEqual(self.judges(self.grew())[1], (CLOCK, NOT_ABOVE))
-        self.stand_in.answer = lambda _given, _stopped: Reply()
-        self.world_clock.now += DAY
-        node = self.rests()
-        self.assertEqual(self.arrives(60), (node, False))
 
 
 if __name__ == "__main__":

@@ -349,7 +349,7 @@ class EndTests(HttpCase):
                 result = self.content(wake.record)["result"]
                 self.assertEqual((result["ended"], result["executed"], "due" in result, wake.grown, self.names(FIRST)), ("not begun", False, False, [], there))
                 self.assertIn(reason, result["reason"])
-                self.assertEqual(self.content("/Agent")["answered"], [])
+                self.assertEqual(self.content("/Agent")["executed"], [])
 
     def test_two_wakes_at_once(self):
         both = threading.Barrier(2, timeout=20)

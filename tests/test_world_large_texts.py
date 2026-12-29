@@ -126,6 +126,7 @@ class StoredTests(LargeTextCase):
         self.w.close()
         with contextlib.closing(sqlite3.connect(self.base / "world" / "world.db", isolation_level=None)) as db:
             db.execute("DROP TABLE apart")
+            db.execute("CREATE TABLE earlier AS SELECT 0 AS last")
             db.execute("PRAGMA user_version=10")
         self.w = self.world(attached={"store": self.store})
         self.assertEqual(self.w._own.format(), WorldStore.FORMAT)

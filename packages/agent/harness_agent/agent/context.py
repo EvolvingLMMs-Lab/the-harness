@@ -11,7 +11,7 @@ What the model is given for an entry are content blocks (`blocks_of`, `harness_a
 the context to the model reads no object. A result that is nothing but such blocks has no `result`; in another one there is in the place of each which one it is.
 A content that the model does not take is replaced by one that it does before it is given to it (`fitting`).
 
-Of a wake whose model has begun, or may have (`wake`), the number is also in the field `answered`, until the context is dropped. So is that of one
+Of a wake whose model has begun, or may have (`wake`), the number is also in the field `executed`, until the context is dropped. So is that of one
 whose model has not begun yet in `queued`, until it begins. And what the model has done in it by tools of its own, as an external agent does, is in the field
 `own_tools`, by the number: that is no part of the context, and is there for the record of the wake.
 
@@ -48,7 +48,7 @@ from harness_agent.app import attachments
 from harness_agent.app.component import mine, takes
 
 CONTEXTS = "contexts"
-EXECUTED = "answered"  # as it is named in the worlds there are
+EXECUTED = "executed"
 QUEUED = "queued"
 OWN_TOOLS = "own_tools"
 TICKS = "ticks"
@@ -177,13 +177,13 @@ def take(content: dict[str, Any], tick: int, wake: int) -> dict[str, Any]:
 
 
 def drop(content: dict[str, Any], number: int) -> dict[str, Any]:
-    return content | {field: {name: kept for name, kept in content.get(field, {}).items() if name != str(number)} for field in (CONTEXTS, TICKS, OWN_TOOLS)} | {
-        field: [one for one in content.get(field, []) if one != number] for field in (EXECUTED, QUEUED)}
+    return content | {field: {name: kept for name, kept in content[field].items() if name != str(number)} for field in (CONTEXTS, TICKS, OWN_TOOLS)} | {
+        field: [one for one in content[field] if one != number] for field in (EXECUTED, QUEUED)}
 
 
 def of_tick(content: dict[str, Any], number: int, **fields: Any) -> dict[str, Any]:
     """Keep something for as long as a tick goes on."""
-    ticks = content.get(TICKS, {})  # the Agent of an earlier world has none yet
+    ticks = content[TICKS]
     return content | {TICKS: ticks | {str(number): ticks.get(str(number), {}) | fields}}
 
 
@@ -194,11 +194,11 @@ def executed(content: dict[str, Any], number: int, has: bool) -> dict[str, Any]:
 
 def queued(content: dict[str, Any], number: int, waits: bool) -> dict[str, Any]:
     """Whether the model still has to begin in a wake."""
-    return content | {QUEUED: [*(one for one in content.get(QUEUED, []) if one != number), *([number] if waits else [])]}
+    return content | {QUEUED: [*(one for one in content[QUEUED] if one != number), *([number] if waits else [])]}
 
 
 def by_own_tool(content: dict[str, Any], number: int, entry: dict[str, Any]) -> dict[str, Any]:
-    kept = content.get(OWN_TOOLS, {})
+    kept = content[OWN_TOOLS]
     return content | {OWN_TOOLS: kept | {str(number): [*kept.get(str(number), []), entry]}}
 
 
@@ -210,7 +210,7 @@ class _Page:
 
     def __init__(self, me: Any) -> None:
         self.me, self.number, self.texts, self.contents = me, only_in(me, me.id(), TICK), [], []
-        self.kept = dict(me.content().get(TICKS, {}).get(str(self.number), {}))
+        self.kept = dict(me.content()[TICKS].get(str(self.number), {}))
 
     def write(self, kind: str | None, text: str) -> None:
         if text:
@@ -371,7 +371,7 @@ def _came(me: Any) -> list[dict[str, Any]]:
 
 
 def _of_this_tick(me: Any) -> dict[str, Any]:
-    return me.content().get(TICKS, {}).get(str(only_in(me, me.id(), TICK)), {})
+    return me.content()[TICKS].get(str(only_in(me, me.id(), TICK)), {})
 
 
 def _about_this(me: Any) -> dict[str, Any]:
@@ -453,7 +453,7 @@ def _in_progress(me: Any, about: dict[str, Any]) -> list[dict[str, Any]]:
             record, made = begun["arguments"]["record"], calls.get(str(number), [])
             now = me.call(mine(me, "memory"), "read", {"record": record})["situation"]
             about_made = memory.about_of({"tick": 0, "cause": situation.cause(now), "result": {"changed_by": [one for one in made if set(memory.CHANGES) & set(one)]}}, me.path())
-            found.append({"time": begun["time"], "came": situation.causes(now), "record": record, "calls": made, "queued": number in own.get(QUEUED, []),
+            found.append({"time": begun["time"], "came": situation.causes(now), "record": record, "calls": made, "queued": number in own[QUEUED],
                           "about_this": memory.is_about(about_made, scope)})
     return found
 
