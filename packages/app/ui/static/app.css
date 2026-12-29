@@ -1293,6 +1293,7 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .pg-tools { gap: 4px; margin-top: 6px; min-width: 0; flex-wrap: nowrap; }
 .pg-tools .send, .pg-tools .stop { flex: none; border-radius: var(--r-pill); }
 .pg-tools .pick, .pg-status .pick { height: 24px; padding: 0 8px; border: 1px solid transparent; background: transparent; color: var(--ar-muted); font: 400 var(--fs-12) var(--ar-body); min-width: 0; flex: 0 1 auto; max-width: 190px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.pg-status .pick.consent { max-width: none; } /* what is asked, whole wherever there is room */
 .pg-tools .pick span, .pg-status .pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pg-tools .pick:hover, .pg-tools .pick[aria-expanded="true"], .pg-status .pick:hover, .pg-status .pick[aria-expanded="true"] { background: var(--ar-raise); color: var(--ar-fg); border-color: transparent; }
 .pg-tools .pick.own, .pg-status .pick.own { color: var(--ar-fg); border-color: transparent; }
