@@ -319,8 +319,6 @@ shape follows the command and may change between releases.
 | `the-harness config --json` | the resolved agent: `agent`, `version`, `identity`, `main`, `runtime`, `placement`, `lock`; for an experiment also its tasks, seeds, layouts and strictness |
 | `the-harness services --json` | one row per service: `service`, `kind`, `protocol`, `port`, `vram_gb`, `summary` |
 | `the-harness up --json`, `the-harness status --json` | one row per service of the deploy: where it runs and whether it answers |
-| `harness report RUNS --json` | the score table over the runs' episodes |
-| `harness audit-run RUN --json` | the audit's report, as `audit.json` |
 
 ## Errors
 

@@ -49,7 +49,7 @@ A conversation works in a workspace of one of four kinds:
 Every new conversation asks where it works: choose it in the app beside the model, or in the terminal chat's opening choice (`/environment` picks for the next conversation). `computer.mode` is the kind highlighted before you have chosen one. For a suite, pass the workspace explicitly:
 
 ```bash
-harness run configs/experiments/computer.toml --workspace display --workspaces 4
+harness run experiment computer --workspace display --workspaces 4
 ```
 
 From Python, pass `workspace="display"` to `host.start(...)`. Where a kind cannot run (no Chrome, a Wayland session, no image for a virtual machine), the app hides it and **Settings → Computer** says what is missing.
@@ -59,7 +59,7 @@ From Python, pass `workspace="display"` to `host.start(...)`. Where a kind canno
 **A display of its own** on Linux is an X display you never see: the apps the agent launches run there, and its clicks and keys use that display's own pointer and keyboard. On Windows and macOS it is a virtual machine started from an image you choose, with no window on your screen. Each machine runs over a copy-on-write layer of the image, deleted when the workspace ends, so the image never changes. Set `computer.vm_image` in Settings, or pass it to a run:
 
 ```bash
-harness run configs/experiments/computer.toml --workspace display --vm-image PATH --workspaces 2
+harness run experiment computer --workspace display --vm-image PATH --workspaces 2
 ```
 
 The image is an x86-64 desktop as qcow2, vmdk, vhdx, vdi, raw or a live ISO, a VMware folder, or on macOS a Tart VM folder. On a macOS guest, the machine's screen is the guest's screen sharing, so turn that on in the guest; the user is the `vm_user` setting and the password `$HARNESS_VM_PASSWORD` (both `admin` by default, as in Tart's images).

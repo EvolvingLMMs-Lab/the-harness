@@ -27,10 +27,10 @@ The environments are built with [uv](https://docs.astral.sh/uv/) when it is on `
 
 ## Use
 
-Run an experiment with the self-hosted model file:
+Run an experiment (here the `computer` package's) with the self-hosted model file:
 
 ```bash
-harness run dev --model qwen3-vl-32b --output runs/local
+harness run experiment computer --model qwen3-vl-32b --output runs/local
 ```
 
 The run installs the service if it is missing, places it on a GPU with room for it, starts it, and waits until it answers. The model file `configs/models/qwen3-vl-32b.toml` points each role at the service:

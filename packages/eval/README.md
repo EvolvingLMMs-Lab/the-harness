@@ -11,9 +11,13 @@ installs a benchmark's checkout and assets ahead of its first run. Every benchma
 depends on it.
 
 ```bash
-harness install eval
-harness run dev --model grok-low --tasks stack_bowls --seeds 0-2
+harness install eval computer                            # eval, and a package that has an experiment
+harness run experiment computer --seeds 0-2 --dry-run    # the resolved run; without --dry-run it runs
 ```
+
+`EXPERIMENT` is a name of `configs/experiments/` in an installed package (`computer` above) or a
+`.toml` file. `harness run experiment EXPERIMENT` says so when there is none by that name; after
+`harness run` alone, a word that names no experiment is a task in words.
 
 ## Benchmark & evaluation conventions
 

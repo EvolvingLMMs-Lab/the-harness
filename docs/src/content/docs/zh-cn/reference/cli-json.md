@@ -313,8 +313,6 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | `the-harness config --json` | 解析后的 agent：`agent`、`version`、`identity`、`main`、`runtime`、`placement`、`lock`；对实验还有它的任务、seed、layout 和 strict 设置 |
 | `the-harness services --json` | 每个服务一行：`service`、`kind`、`protocol`、`port`、`vram_gb`、`summary` |
 | `the-harness up --json`、`the-harness status --json` | deploy 的每个服务一行：它在哪里运行，是否有响应 |
-| `harness report RUNS --json` | 这些运行的 episode 的分数表 |
-| `harness audit-run RUN --json` | 审计报告，与 `audit.json` 相同 |
 
 ## 错误
 

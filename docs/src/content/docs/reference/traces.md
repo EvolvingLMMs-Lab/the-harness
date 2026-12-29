@@ -155,7 +155,7 @@ back at once: with the program's result when it was over within
 | `web_search` | harness | `query` and `results` (how many), or `error`: a program's `search()` |
 | `private_paths` | harness | `paths`: the worker's private files (its profile's `private_paths`, such as a game's instance); `guarded`: the roots the kernel refuses to programs from its start |
 | `file_access` | program | `operation` (`open`, `os.listdir`, ...), `path`: a program tried to open or list one of the worker's private files; it was refused |
-| `modules` | harness | `loaded`: the modules of the `skills` and `benches` packages the kernel imported, those of its start first, then the new ones after each program; `harness audit-run` reads them |
+| `modules` | harness | `loaded`: the modules of the `skills` and `benches` packages the kernel imported, those of its start first, then the new ones after each program; a benchmark's compliance audit reads them |
 | `kernel_died` | harness | `message`: the kernel process died |
 
 ### The environment and input
