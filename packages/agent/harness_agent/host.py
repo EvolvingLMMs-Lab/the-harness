@@ -1337,20 +1337,21 @@ def behavior_tree(server, body):
     from harness_agent.agent.nodes import REWRITTEN, TRIGGER
     from harness_agent.runtime.life_calendar import PERSON
 
-    identity, nodes = _read_there(server, body, TREE, "read")
     found = _life(server, body)
-    there = found._content_there
-    latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
-    running = {one["node"] for one in latest["records"] if one.get("result") is None}
-    for node in nodes:
-        if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
-            node[REWRITTEN] = rewritten["records"]
-        node["learned"] = bool(rewritten) or node["node"].removeprefix(TREE) not in FIRST_NODES
-        node["triggers"] = found.times_executed(node["node"], TRIGGER)
-        if node["node"] in running:
-            node["running"] = True
-    return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0),
-            "allowed": found.lets_by_the_app(TREE, BY_PERMISSION, PERSON)}
+    with found.seeing_world():  # all of it is of one moment
+        identity, nodes = _read_there(server, body, TREE, "read")
+        there = found._content_there
+        latest = found.world_gives("/Agent/memory", "find", kind="trigger", limit=20) or {"records": []}
+        running = {one["node"] for one in latest["records"] if one.get("result") is None}
+        for node in nodes:
+            if rewritten := (there(node["node"]) or {}).get(REWRITTEN):
+                node[REWRITTEN] = rewritten["records"]
+            node["learned"] = bool(rewritten) or node["node"].removeprefix(TREE) not in FIRST_NODES
+            node["triggers"] = found.times_executed(node["node"], TRIGGER)
+            if node["node"] in running:
+                node["running"] = True
+        return {"identity": identity, "nodes": nodes, "rewrites": (there(TREE) or {}).get(REWRITES, 0),
+                "allowed": found.lets_by_the_app(TREE, BY_PERMISSION, PERSON)}
 
 
 def behavior_tree_changes(server, body):
@@ -1364,11 +1365,12 @@ def behavior_tree_changes(server, body):
     from harness_agent.agent.behavior_tree import FIRST_NODES
 
     found = _life(server, body)
-    changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
-    for one in changes:
-        if one["program"] == "plant":
-            _, now = _read_there(server, body, TREE, "read")
-            one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
+    with found.seeing_world():
+        changes, before = found.tree_changes(TREE, before, min(max(limit or 30, 1), 100))
+        for one in changes:
+            if one["program"] == "plant":
+                _, now = _read_there(server, body, TREE, "read")
+                one["nodes"] = [node["node"] for node in now if node["node"].removeprefix(TREE) in FIRST_NODES]
     return {"identity": found.identity.id, "changes": changes, "before": before}
 
 
@@ -1390,19 +1392,21 @@ def memory(server, body):
     GET {identity, record: the path of one that the model made}: {identity, record, made_in, objects}: the record of the trigger that led to it, None if that is not known."""
     if path := _one(body.get("record")):
         found = _life(server, body)
-        made_in = found.memory_made_in(path)
-        led = None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]
-        return {"identity": found.identity.id, "record": path, "made_in": led, "objects": _named_in(found, [led] if led else [])}
+        with found.seeing_world():
+            made_in = found.memory_made_in(path)
+            led = None if made_in is None else {"record": made_in} | _read_there(server, body, made_in, "read", brief=True)[1]
+            return {"identity": found.identity.id, "record": path, "made_in": led, "objects": _named_in(found, [led] if led else [])}
     asked = {name: value for name in ("text", "node", "kind") if (value := _one(body.get(name)))}
     try:
         asked |= {name: int(value) for name in ("before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("before and limit are numbers", "refresh the page", code="not_read") from None
     found = _life(server, body)
-    if found.world is not None and found._content_there("/Agent/memory") is None:
-        return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
-    identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
-    return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
+    with found.seeing_world():
+        if found.world is not None and found._content_there("/Agent/memory") is None:
+            return {"identity": found.identity.id, "records": [], "before": None, "objects": {}}
+        identity, read = _read_there(server, body, "/Agent/memory", "find", **asked)
+        return {"identity": identity, **read, "objects": _named_in(found, read["records"])}
 
 
 def _named_in(found, records) -> dict:
@@ -1440,9 +1444,10 @@ def workspaces(server, body):
         asked = {name: int(value) for name in ("number", "before", "limit") if (value := _one(body.get(name))) not in (None, "")}
     except ValueError:
         raise Problem("number, before and limit are numbers", "refresh the page", code="not_read") from None
-    if path != TERMINAL or "number" not in asked:
-        path = mine.row(path)["workspace"]
-    identity, read = _read_there(server, body, path, "read", **asked)
+    with found.seeing_world():
+        if path != TERMINAL or "number" not in asked:
+            path = mine.row(path)["workspace"]
+        identity, read = _read_there(server, body, path, "read", **asked)
     return {"identity": identity, "command": read} if "number" in asked else {"identity": identity, "workspace": {"workspace": path} | read}
 
 

@@ -81,6 +81,13 @@ class WhileAnEventOccursTests(HeldCase):
         self.settled(self.ada)
         self.assertEqual([record["text"] for record in self.ask("chat")["records"]], ["before", "during"])
 
+    def test_what_is_read_is_of_one_moment(self):
+        [record] = self.ask("memory", limit=1)["records"]
+        for route, body in [*READS.items(), ("behavior_tree", {}), ("memory", {"record": record["record"]}), ("workspaces", {"workspace": self.workspace}), ("chat", {"about": self.workspace})]:
+            with self.subTest(route, **body), mock.patch.object(World, "committed", autospec=True, side_effect=World.committed) as looked:
+                self.ask(route, **body)
+                self.assertLessEqual(len([one for one in looked.call_args_list if one.args[0] is self.ada.world]), 1)
+
     def test_a_message_that_took_effect_is_there_while_the_agent_goes_on_with_it(self):
         """The event has made its first change and is held in the next one. The frontend knows the message by what it calls it already then."""
         reached = self.held(self.ada, change=2)
