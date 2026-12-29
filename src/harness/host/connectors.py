@@ -319,10 +319,10 @@ def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=
     `command` (with `args`) or `url` points it elsewhere, also from a command to an address
     or back; `args` alone changes a command's arguments. `env` and `headers` are its whole
     set, as for _secrets: a key with None or "" keeps its secret. Its last test is forgotten
-    when what it connects to changes. The server as listed."""
+    when what it connects to, or how long it may take to answer, changes. The server as listed."""
     settings, credentials = _settings(directory)
     record = dict(_record(settings, name))
-    reached = {key: record.get(key) for key in ("transport", "command", "args", "url", "env", "headers", "secrets")}
+    reached = {key: record.get(key) for key in ("transport", "command", "args", "url", "env", "headers", "secrets", "timeout_seconds")}
     if title is not None:
         record["name"] = str(title).strip() or name
     if timeout is not None:
@@ -483,7 +483,7 @@ def _reached(name: str, directory=None):
     record = next((row for row in settings.get().get("connectors", []) if row.get("id") == name), None)
     if record is None:
         return None
-    return ({key: record.get(key) for key in ("transport", "command", "args", "url", "env", "headers", "auth")},
+    return ({key: record.get(key) for key in ("transport", "command", "args", "url", "env", "headers", "auth", "timeout_seconds")},
             {field: credentials.secret(_secret_name(name, field)) for field in record.get("secrets") or ()})
 
 

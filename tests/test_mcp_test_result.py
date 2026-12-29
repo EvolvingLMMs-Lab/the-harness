@@ -69,7 +69,7 @@ class TestResultTests(TestCase):
     def test_an_answer_that_comes_after_the_server_was_changed_is_not_kept_as_its_test(self):
         connectors.mcp_add("stale", command=sys.executable, args=[str(self.server), TOOLS], env={"KEY": "one"})
         probe = connectors._probe
-        for change in ({"command": "no-such-command-anywhere", "args": []}, {"env": {"KEY": "two"}}):
+        for change in ({"command": "no-such-command-anywhere", "args": []}, {"env": {"KEY": "two"}}, {"timeout": 1}):
             def changed_meanwhile(name, directory=None, change=change):
                 tools = probe(name, directory)
                 connectors.mcp_update(name, **change)
