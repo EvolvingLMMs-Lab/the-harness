@@ -324,4 +324,6 @@ description: "the-harness run、inspect、runs 和 doctor 输出的 JSON，suite
 | --- | --- | --- |
 | `error` | 字符串 | 命令行有误时为 `usage: ...`（退出状态 2）；否则为错误的类型和消息，例如 `ValueError: limits.max_steps is between 1 and 1000`（退出状态 1） |
 
+在命令运行之前就被拒绝的命令行（例如缺少操作数或有未知选项）则以文本输出用法和原因，并以退出状态 2 退出。
+
 Ctrl-C 以退出状态 130 结束命令。

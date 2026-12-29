@@ -331,4 +331,7 @@ status.
 | --- | --- | --- |
 | `error` | string | `usage: ...` for a wrong command line (exit status 2); otherwise the error's type and message, such as `ValueError: limits.max_steps is between 1 and 1000` (exit status 1) |
 
+A command line that is refused before the command runs, such as one with a missing operand or an
+unknown option, prints its usage and the reason as text instead, and exits with status 2.
+
 Ctrl-C ends a command with exit status 130.
