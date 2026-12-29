@@ -34,7 +34,7 @@ import time
 from urllib.error import URLError
 from urllib.parse import quote
 
-from ..core.procs import file_lock, responsible_process_path, start_detached
+from ..core.procs import file_lock, pid_alive, responsible_process_path, start_detached
 from ..core.wait import wait_until
 from ..interpreter import python_launch
 from ..paths import PACKAGE, data, python_path
@@ -384,9 +384,20 @@ class Host:
         window = overlay()
         return window.for_session(session, window.Options(**options), host=self)
 
-    def stop(self, force: bool = False) -> None:
-        """Make the host exit; with `force` it ends the open sessions first."""
-        self.post("/api/host/stop", {"force": bool(force)})
+    def stop(self, force: bool = False, wait: float | None = None) -> bool:
+        """Make the host exit; with `force` it ends the open sessions first. It answers, then
+        ends its sessions and lets go of what it holds. With `wait` this returns once its
+        process has ended, at most that many seconds later: whether it has. A host that no
+        longer answers the request is then one that another caller already told to exit."""
+        try:
+            self.post("/api/host/stop", {"force": bool(force)})
+        except (URLError, OSError):
+            if wait is None:
+                raise
+        if wait is None:
+            return True
+        pid = self.pid or (self.state or {}).get("pid")
+        return bool(wait_until(lambda: not pid_alive(pid), float(wait)))
 
 
 def connect(start: bool = True, **options) -> Host | None:

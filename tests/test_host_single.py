@@ -89,6 +89,15 @@ class SingleHostTests(unittest.TestCase):
         self.assertEqual(first.wait(timeout=30), 0)
         self.assertIsNone(read_address(self.data))
 
+    def test_stop_returns_once_the_process_has_ended_and_a_second_stop_finds_it_ended(self):
+        first = self.serve()
+        host, other = self.answering(), self.answering()   # two callers that found it before either stopped it
+        self.assertTrue(host.stop(force=True, wait=30))
+        self.assertEqual(first.poll(), 0)                   # ended, not ending: what it held is free
+        self.assertTrue(other.stop(force=True, wait=30))    # it no longer answers: it was told already
+        with self.assertRaises(OSError):
+            other.stop(force=True)                          # without a wait the caller hears that nothing answered
+
 
 if __name__ == "__main__":
     unittest.main()

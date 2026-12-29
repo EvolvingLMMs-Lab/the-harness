@@ -1817,10 +1817,15 @@ def host_lines(host) -> list[str]:
     return lines
 
 
+# Seconds `host stop` waits for a host told to stop to end.
+HOST_ENDED_SECONDS = 60.0
+
+
 def _host_command(words) -> int:
     """harness host: how the session host runs; harness host stop: end it (actions in progress
     end as cancelled, or unknown where that cannot be confirmed)."""
     from .host import Host
+    from .problems import Problem
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
@@ -1835,7 +1840,10 @@ def _host_command(words) -> int:
                 working += len(host.get(f"/api/agent/life?identity={row['id']}").get("busy") or [])
         except Exception:
             pass
-        host.stop(force=True)
+        # Stopped is said once its process has ended: what it held (identities, ports) is free for the next command.
+        if not host.stop(force=True, wait=HOST_ENDED_SECONDS):
+            raise Problem(f"the session host (process {host.pid}) was told to stop and has not ended yet",
+                          "it is ending its sessions: the-harness host status shows when it is gone", code="host_ending")
         if working:
             print(f"  {working} action{'s' if working != 1 else ''} in progress → cancelled")
         on = False
