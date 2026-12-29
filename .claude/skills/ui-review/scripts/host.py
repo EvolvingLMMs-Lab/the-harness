@@ -2,8 +2,9 @@
 
     python .claude/skills/ui-review/scripts/host.py [--port N] [--language zh|en] [--new]
 
-No model is called and nothing of the user's is read: the folder is new and removed at the end. With --new it is
-a computer on which the app was never opened: no model, no agent, and an agent of OpenClaw to bring over.
+No model is called and nothing of the user's is read: the folder is new and removed at the end. No external agent
+is started or installed either: a stand-in that is not signed in has the name of each. With --new it is a computer
+on which the app was never opened: no model, no agent, and an agent of OpenClaw to bring over.
 """
 import argparse
 import json
@@ -108,6 +109,39 @@ def spent(account):
             account.charge(chat, usage, {"kind": "chat", "id": "main"} if n % 2 else {"kind": "learning", "id": "x", "title": LONG})
 
 
+def apart(folder):
+    """External agents stay out of it, by the list that their package has of them. Codex finds the user's folder without HOME, so each is told its own.
+    PATH has a stand-in of each program first and is not read from the system again, where the real ones are; nobody is asked whether they are signed in,
+    and no adapter is installed."""
+    from harness import onboarding, providers
+    from harness.core import user_env
+    from harness_external_agents import agents, host, registry
+
+    def install(identifier):
+        raise ValueError("nothing is installed here")
+
+    registry.install = install
+    onboarding.signed_in = lambda path, agent: False if agent.status else None
+    programs = {agent.executable for agent in providers.AGENTS.values()} | {row["argv"][0] for row in host.TERMINALS.values()} \
+        | {kind.program for kind in agents.ExternalAgent.__subclasses__()}
+    for name in list(os.environ):
+        if name.upper().startswith(tuple(f"{program.upper()}_" for program in programs)):
+            del os.environ[name]
+    own = ["APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]
+    for name in own + [f"{program.upper()}_{what}" for program in programs for what in ("HOME", "CONFIG_DIR")]:
+        os.environ[name] = str(Path(folder, "user", name))
+        Path(os.environ[name]).mkdir(parents=True)
+    stand_ins = Path(folder, "bin")
+    stand_ins.mkdir()
+    for program in programs:
+        path = stand_ins / (f"{program}.cmd" if os.name == "nt" else program)
+        path.write_text("@exit /b 1\n" if os.name == "nt" else "#!/bin/sh\nexit 1\n")
+        path.chmod(0o755)
+    os.environ["PATH"] = os.pathsep.join([str(stand_ins), os.environ["PATH"]])
+    user_env.refresh_user_path = lambda *_, **__: os.environ["PATH"]
+    user_env.hydrate_user_env = lambda **_: {}
+
+
 def main():
     options = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     options.add_argument("--port", type=int, default=0)
@@ -120,6 +154,7 @@ def main():
                 del os.environ[name]
         os.environ.update(HARNESS_HOME=f"{folder}/home", HARNESS_DATA=f"{folder}/data", HOME=folder, USERPROFILE=folder)
         sys.path[:0] = [str(ROOT / "src"), *(str(p) for p in (ROOT / "packages").iterdir() if p.is_dir()), str(ROOT / "tests")]
+        apart(folder)
 
         import harness
         from harness.host import login
