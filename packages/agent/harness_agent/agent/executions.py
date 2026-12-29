@@ -45,7 +45,7 @@ import functools
 import logging
 import threading
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from harness_agent.agent import behavior_tree, blackboard, context, fitting, growth, memory, nodes, situation
@@ -862,14 +862,19 @@ class Calling:
         self.touched()
         return result
 
-    def did(self, entry: Mapping[str, Any], *, changed_by: Iterable[Mapping[str, Any]] = (), notes: Iterable[tuple[str, Mapping[str, Any]]] = ()) -> None:
+    def did(self, entry: Mapping[str, Any], *, changed_by: Iterable[Mapping[str, Any]] = (), notes: Iterable[tuple[str, Mapping[str, Any]]] = (),
+            files: Collection[tuple[str, bytes | None, bytes | None]] = ()) -> None:
         """What the model did by a tool of its own, with `own_tool`, which one, in the `entry`, and if it failed `failed`. It goes into the record of the wake, and not into
         the context. `changed_by` are the objects that changed by it, as in the record; each of the `notes` is written down by the object at a path, the Terminal or a
-        workspace. All of it is one step, so what was said before the wake is cut short is there."""
+        workspace. `files` are those that it changed, each with what was there before and after, which is kept with the execution of the wake: `file_changes` in the entry is which
+        part of that this is (`FileChange`). All of it is one step, so what was said before the wake is cut short is there."""
         wake, execution = self._wake, self._wake.execution
         entry = shortened(dict(entry)) | ({"changed_by": list(changed_by)} if changed_by else {})
 
         def do(me: Own) -> None:
+            nonlocal entry
+            if files:  # first, as what is long is what the record of the wake leaves out
+                entry = {"own_tool": entry["own_tool"], "file_changes": me.changed_outside(files)} | entry
             for path, note in notes:
                 me.call(path, NOTE, note)
             me.change(context.used(context.by_own_tool(me.content(), execution.number, entry), execution.number, wake.used()))

@@ -22,10 +22,11 @@ import struct
 import sys
 import threading
 import uuid
+import zlib
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from harness_agent.memory.state import STORAGE, is_storage
 from harness_agent.world import blocks, layout
@@ -138,6 +139,13 @@ def natives(kind: str, names: Iterable[str]) -> dict[str, Any]:
     return {name: {"native": f"{kind}.{name}"} for name in names}
 
 
+class Held(NamedTuple):
+    """What a file holds, or held: how many bytes, and which; None in their place if they are too many to be kept."""
+
+    size: int
+    data: bytes | None
+
+
 class Backend(Protocol):
     """Storage of a tree of objects.
 
@@ -194,6 +202,9 @@ class Backend(Protocol):
     def forget(self, keys: Collection[str]) -> None:
         """The world knows from now on that these objects are gone. Nothing of them is kept any more, and what is found at the place of one is
         another object, with another key. Only asked of a storage that is `shared`, in a change."""
+
+    def held(self, key: str, most: int) -> Held | None:
+        """Only of a storage that is `shared`: what the file holds that an object is, with the bytes if they are at most so many. None if it is no file."""
 
     def file_size(self, key: str) -> int | None:
         """How many bytes the file has that an object is; None if it is none. Only asked of a storage that is `shared`."""
@@ -311,7 +322,7 @@ class WorldStore:
     top = "0"
     shared = False
     LAYOUT = layout.WORLD
-    FORMAT = 14
+    FORMAT = 15
     UPGRADED = range(7, FORMAT)  # the formats that `upgrade` makes the present one of
     PAGE = 256
     APART = 32_768  # characters. CHOICE, REPLACEABLE: it is only how a content is stored
@@ -661,6 +672,26 @@ class WorldStore:
             rows = self._db.execute("SELECT how, object, path FROM changed_later WHERE execution = ? ORDER BY rowid",
                                     (number,)).fetchall()
         return [(how, json.loads(id), json.loads(path)) for how, id, path in rows]
+
+    def keep_file_changes(self, number: int, part: int, changes: Iterable[tuple[str, Held | None, Held | None]]) -> None:
+        """What files held before and after an execution changed them, by their paths."""
+        def kept(held: Held | None) -> tuple[int | None, bytes | None]:
+            return (None, None) if held is None else (held.size, None if held.data is None else zlib.compress(held.data))
+
+        self._db.executemany("INSERT INTO file_changes (execution, part, path, before_size, before, after_size, after) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             [(number, part, json.dumps(path), *kept(before), *kept(after)) for path, before, after in changes])
+
+    def file_changes(self, number: int, part: int) -> list[tuple[str, Held | None, Held | None]]:
+        def held(size: int | None, data: bytes | None) -> Held | None:
+            return None if size is None else Held(size, None if data is None else zlib.decompress(data))
+
+        with self._lock:
+            rows = self._db.execute("SELECT path, before_size, before, after_size, after FROM file_changes WHERE execution = ? AND part = ? ORDER BY number", (number, part)).fetchall()
+        return [(json.loads(path), held(*rest[:2]), held(*rest[2:])) for path, *rest in rows]
+
+    def last_part_of(self, number: int) -> int:
+        """The last `part` of an execution that has changes of files, -1 if none has."""
+        return self._row("SELECT COALESCE(MAX(part), -1) FROM file_changes WHERE execution = ?", number)[0]
 
     def keep_unfinished(self, number: int, value: str) -> None:
         """This execution goes on."""
@@ -1320,6 +1351,15 @@ class WorkDirectory:
         if found is None or not stat.S_ISREG(found[1].st_mode) or kept is not None and kept.bare and found[1].st_size == 0:
             return None
         return found[1].st_size
+
+    def held(self, key: str, most: int) -> Held | None:
+        found = self._state(key)
+        if found is None or not stat.S_ISREG(found[1].st_mode):
+            return None
+        if found[1].st_size > most:
+            return Held(found[1].st_size, None)
+        data = Path(self._file(found[0])).read_bytes()
+        return Held(len(data), data)
 
     def programs(self, key: str) -> Mapping[str, Any]:
         found = self._fields(key).get("programs")

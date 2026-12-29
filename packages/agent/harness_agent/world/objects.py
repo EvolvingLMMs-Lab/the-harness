@@ -76,13 +76,13 @@ from typing import Any
 
 from harness_agent.world import signals, upgrade
 from harness_agent.world.arrivals import Arrival, Changes, Creation, arrivals, written
-from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
+from harness_agent.world.backends import (NO_OBJECT, NO_PROGRAM, NOT_GIVEN, Backend, Failed, Held, NoSuchObject, NoSuchProgram, OtherFormat, Refused, WorkDirectory,
                                           WorldError, WorldStore, is_text, said_to_take)
 from harness_agent.world.distances import Distances, LinkWays, Surroundings
 from harness_agent.world.events import CLOCK_EVENT, EXTERNAL_EVENT, SIGNAL, Call, Cause, Event, Occurred, Startup, check_event, check_time, next_time
 from harness_agent.world.kept import KeptFields, steps
 from harness_agent.world.model import Model
-from harness_agent.world.programs import (PARAMETERS, Changed, Execution, ExecutionTree, Own, Stopped, UnfinishedExecution, copied,
+from harness_agent.world.programs import (KEPT_BYTES, KEPT_FILES, PARAMETERS, Changed, Execution, ExecutionTree, FileChange, Own, Stopped, UnfinishedExecution, copied,
                                           native_own, outgoing_text, outgoing_value, shortened)
 from harness_agent.world.sandbox import source_error
 
@@ -903,6 +903,25 @@ class World:
             self._note_pointed(content.get("location"))
         return True
 
+    def _in_files(self, obj: WorldObject) -> dict[str, Held]:
+        """What the files hold that an object is or contains, by their paths: of as many as are kept of one change, and one more if there are more."""
+        found, left, ahead = {}, KEPT_BYTES, [(self.path(obj), obj)]
+        while ahead and len(found) <= KEPT_FILES:
+            path, one = ahead.pop()
+            backend = self._backend(one.backend)
+            if not backend.shared:
+                continue
+            if (held := backend.held(one.key, left)) is None:
+                ahead += reversed([(f"{path}/{name}", inside) for name, inside in self.components(one)])
+                continue
+            found[path] = held
+            left -= len(held.data or b"")
+        return found
+
+    def _keep_file_changes(self, number: int, part: int, changes: list[FileChange]) -> None:
+        self._own.keep_file_changes(number, part, [
+            (one.path, one.before, one.after) for one in changes if one.before != one.after or one.before is not None and one.before.data is None])
+
     def _remove(self, obj: WorldObject) -> None:
         self._entry(obj)
         gone = {obj, *self._inside(obj)}
@@ -1378,6 +1397,15 @@ class World:
             return record
 
         return map(whole, found)
+
+    def file_changes(self, number: int, part: int = 0) -> tuple[list[FileChange], bool]:
+        """What the execution with a number changed in files, in that order (`FileChange`), and whether there was more than is kept."""
+        found = [FileChange(*one) for one in self._own.file_changes(number, part)]
+        return found[:KEPT_FILES], len(found) > KEPT_FILES
+
+    def changed_files(self, number: int) -> bool:
+        """Whether `file_changes` has anything of an execution. What the files held is not read for it."""
+        return self._own.last_part_of(number) >= 0
 
     def times_executed(self, object: WorldObject, program: str) -> int:
         """How often a program of an object was executed. No record is read for it."""
