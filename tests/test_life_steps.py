@@ -274,6 +274,24 @@ class InProgressTests(StepsCase):
         self.assertEqual(([self.names(one) for one in more["steps"]], more["after"], more["state"]), (["create"], first["step"], "done"))
         self.assertEqual(self.one()["steps"][0], first)
 
+    def test_that_it_works_is_known_while_the_world_is_held(self):
+        """Else whoever follows a conversation is told of a short wake only when it is over."""
+        reached, go_on, busy = threading.Event(), threading.Event(), []
+        self.addCleanup(go_on.set)
+
+        def use(_own, _call, _stopped):
+            reached.set()
+            go_on.wait(30)
+
+        self.by_itself(use)
+        self.say("go")
+        self.assertTrue(reached.wait(30))
+        with self.ada._world_lock:
+            looks = threading.Thread(target=lambda: busy.append(self.ada.world_chat.busy("main")), daemon=True)
+            looks.start()
+            looks.join(5)
+            self.assertEqual(busy, [True])
+
     def test_a_command_goes_on_after_the_wake(self):
         """The work is over once what it has executed is and that was looked at."""
         there = self.root / "go"

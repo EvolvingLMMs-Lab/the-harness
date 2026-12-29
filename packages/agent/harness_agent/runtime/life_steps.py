@@ -32,7 +32,7 @@ from harness_agent.agent.situation import came
 from harness_agent.agent.tick import FAILURE
 from harness_agent.agent.wake import NOT_BEGUN, Wake
 from harness_agent.app.consent import ALLOWED, REQUEST, WAITING
-from harness_agent.app.conversations import place_of
+from harness_agent.app.conversations import MESSAGE, place_of
 from harness_agent.app.exchange import NOT_SENT, SENT
 from harness_agent.app.terminal import ENDED, EXECUTE, FAILED, NOTE, OF_A_WAKE, PATH as TERMINAL, STARTED
 from harness_agent.runtime.own_tools import CHANGING_NOTHING
@@ -60,6 +60,7 @@ class LifeSteps:
         self._made: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()  # by the path of a record: all calls of a wake that is over
         self._over: OrderedDict[int, tuple[Any, dict[str, Any]]] = OrderedDict()  # works that nothing is added to, and what of the world they are made of
         self._origins: dict[int, int] = {}  # by the number of a record, that of the first record of its work
+        self._causes: dict[str, list[str]] = {}  # by the path of the record of a wake that goes on: what caused the first of its work (`caused_by`)
         self._called: dict[int, tuple[int, list[Any]]] = {}  # by the number of a wake that goes on: up to which execution it was read what it called, and these
         self._commands: dict[tuple[str, int], tuple[dict[str, Any], float | None]] = {}  # by the object and the number: commands that are over, and since when
 
@@ -68,6 +69,7 @@ class LifeSteps:
         self._made.clear()
         self._over.clear()
         self._origins.clear()
+        self._causes.clear()
         self._called.clear()
         self._commands.clear()
 
@@ -77,6 +79,7 @@ class LifeSteps:
         while len(self._made) > KEPT:
             self._made.popitem(last=False)
         self._called.pop(wake.execution.number, None)
+        self._causes.pop(wake.record, None)
 
     # Which there are.
 
@@ -134,12 +137,18 @@ class LifeSteps:
         raise Problem(f"there is no step {name!r}", "refresh the page", code="no_step")
 
     def caused_by(self, wake: Wake) -> list[str]:
-        """The paths of the objects that what caused a wake is about, and what caused the first of the work that it is of."""
-        objects = [one["object"] for one in came(wake.tick.situation) if one["object"]] if wake.tick.situation else []
-        with self._life._world_lock:
-            if (record := self._record(_number(wake.record))) is not None and (origin := self._origin(record)) != _number(wake.record):
-                objects += _objects(self._record(origin) or record)
-        return objects
+        """The paths of the objects that what caused a wake is about, and what caused the first of the work that it is of. A message is the first of one itself; so whether a
+        wake goes on for a conversation is known while the world is held by another."""
+        items = came(wake.tick.situation) if wake.tick.situation else []
+        first = [] if all(one["what"].endswith(f"/{MESSAGE}") for one in items) else self._causes.get(wake.record)
+        if first is None:
+            with self._life._world_lock:
+                record = self._record(_number(wake.record))
+                if record is not None and (origin := self._origin(record)) != _number(wake.record):
+                    first = _objects(self._record(origin) or record)
+            if record is not None and not wake.over:
+                self._causes[wake.record] = first or []
+        return [one["object"] for one in items if one["object"]] + (first or [])
 
     def now(self, wake: Wake) -> dict[str, Any]:
         """Which `work` a wake is of, how many calls it `made` until now, and the `step` that it is at, if one is known."""

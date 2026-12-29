@@ -435,7 +435,8 @@ def _going_on(found, chat: str, about: str | None = None) -> dict:
     """What goes on for a conversation, in the answers of `chat` and `stream`. `state` and `problem` are those of `life`; `waiting` are the
     messages that enter when the world goes on, {id, text, queued: the time, files, about?}, in the order they were sent."""
     chats = found.world_chat
-    return {"live": chats.live(chat, about), "busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about),
+    # What it does now is asked last: that waits for the world, and meanwhile the wake can be over.
+    return {"busy": chats.busy(chat, about), "stopping": chats.stopping(chat, about), "live": chats.live(chat, about),
             "state": found.state(), "problem": found.problem, "waiting": chats.waiting(chat, about)}
 
 
