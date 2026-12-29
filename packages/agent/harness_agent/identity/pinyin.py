@@ -1,4 +1,7 @@
-"""How a Chinese character is read: one reading of each of U+4E00 to U+9FFF, in the letters a to z. The readings are those by which ICU writes Chinese in Latin letters (`Han-Latin`, from Unicode's `kMandarin`)."""
+"""How a Chinese character is read: one reading of each of U+4E00 to U+9FFF, in the letters a to z.
+
+The table is data of ICU 72.1 (CLDR 42), under the license in `pinyin.LICENSE`. It is what the ICU of Windows (`icu.dll`) writes for each of these characters, one at a time, with the transform
+`Han-Latin; Latin-ASCII; Lower`, sorted by the reading; a character for which that is not letters only is left out."""
 
 READINGS = {character: line.partition(" ")[0] for line in """
 a 啊嗄锕阿

@@ -5,16 +5,18 @@
 import { Face } from './partner_face.js'
 import { faceModel, initialFace, portraitPng, switchFace, validUpload, wornBy } from './partner_recipe.js'
 import { editor, fresh, inks, label, nameOf, randomize, uploadError, uploadInput } from './partner_studio.js'
-import { esc, language, tt } from './i18n.js'
+import { esc, language, tt, word } from './i18n.js'
 import { get, post } from './api.js'
-import { $$, closeDialog, confirmOver, dialog, ic, press, refocus, steps, toast } from './ui.js'
+import { $$, closeDialog, confirmOver, copy, dialog, ic, press, refocus, steps, toast } from './ui.js'
 import { avatarPayload, imageFileToPngDataUrl } from './avatars.js'
 import { modelDialog } from './onboarding.js'
 import { quotaLimit } from './settings_logic.js'
 import * as models from './models.js'
+import { WORDS } from './words.js'
 
 const KIND = { hermes: 'Hermes', openclaw: 'OpenClaw' }
 const titled = one => esc(nameOf(one.label))
+const called = (name, given) => word('new agent', name, given)
 const isDark = () => document.documentElement.dataset.theme === 'dark'
 // The name the look is drawn from: a plan may call its model "default", and is then known by the plan.
 const modelName = m => faceModel([m?.model, m?.model_name, m?.name, models.isAgent(m) && m.provider])
@@ -29,7 +31,7 @@ const ASK = {
         label: models.modelLabel(form.model()) || form.draft.model,
         attrs: `data-model data-value="${esc(form.draft.model)}"`,
     })}</label>`,
-    persona: (field, form) => `<div class="ps-text"><span>${titled(field)}${label('persona', tt('帮我写…', 'Write it for me…'))}</span>
+    persona: (field, form) => `<div class="ps-text"><span>${titled(field)}${label('persona', called('write for me'))}</span>
         <textarea class="field" rows="4" data-field="${field.id}" aria-label="${titled(field)}" placeholder="${esc(nameOf(field.example))}">${esc(form.draft[field.id])}</textarea></div>`,
     folder: (field, form) => `<div class="ps-workspace"><span>${titled(field)}</span>${label('folder', esc(form.draft[field.id] || tt('选择文件夹…', 'Choose folder…')), `data-value="${field.id}" title="${esc(form.draft[field.id])}"`)}
         ${form.draft[field.id] ? ic('close', tt('清除', 'Clear'), { attrs: `data-ps="unlink" data-value="${field.id}"` }) : ''}</div>`,
@@ -47,7 +49,7 @@ function portrait(field, { look, choice }) {
       <div class="ps-pop" hidden>
         <div class="ps-mini">${label('free', tt('随机形象', 'Shuffle'))}<img alt="" src="${picture(180)}">${label('done', tt('完成', 'Done'))}</div>
         ${!look.upload && color ? `<nav>${colors.map(v => label('mini', esc(nameOf(v)), `data-value="${v.tab}.${v.id}" aria-pressed="${v === color}"`)).join('')}</nav>${inks('tint', color)}` : ''}
-        <footer>${label('upload', tt('上传', 'Upload'))}${label('random', tt('生成', 'Generate'))}${label('edit', tt('装扮', 'Customize'))}${uploadInput}</footer>
+        <footer>${label('upload', tt('上传', 'Upload'))}${label('random', tt('生成', 'Generate'))}${label('edit', titled(field))}${uploadInput}</footer>
       </div>`
 }
 
@@ -62,33 +64,24 @@ const personaRow = (one, value) => `<div class="ps-choice" data-one="${esc(one.i
 // What is sent of what was chosen.
 export function chosen(fields, draft, look) {
     const given = Object.fromEntries(fields.filter(field => field.kind !== 'avatar' && String(draft[field.id] || '').trim())
-        .map(field => [field.id, field.kind === 'money' ? quotaLimit(draft[field.id]) : String(draft[field.id]).trim()]))
+        .map(field => [field.id, field.kind === 'money' && quotaLimit(draft[field.id]) || String(draft[field.id]).trim()]))
     return { action: 'new', lang: language(), ...given, accessories: wornBy(look.face) }
 }
 
-// The first thing on the card that cannot be as it is: [its field, why].
-export function wrong(fields, draft, agents = []) {
-    const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
-    for (const { id, kind } of fields) {
-        const given = String(draft[id] || '').trim()
-        if (!given) continue
-        if (id === 'name' && agents.some(one => same(one.name, given))) return [id, tt(`已经有一个伙伴叫“${given}”，换一个名字`, `Another agent is called ${given}. Enter another name`)]
-        if (kind === 'id' && !/^[A-Za-z0-9][\w-]{0,63}$/.test(given)) return [id, tt('ID 只能有字母、数字、- 和 _', 'An ID has only letters, digits, - and _')]
-        if (kind === 'id' && agents.some(one => same(one.id, given))) return [id, tt(`ID ${given} 已经有了，换一个`, `The ID ${given} is taken. Enter another`)]
-        if (kind === 'money' && quotaLimit(given) === undefined) return [id, tt('请输入 1–1000，留空为不限', 'Enter 1–1000, or leave it empty for no limit')]
-    }
-    return null
-}
+// What a request says when it did not do it: the sentence that the host has for the person (creation.py, `wrong`), else by
+// its code, else that `why` was not done.
+const unanswered = (r, why) => /^(name|id|limit)_/.test(r.code) ? r.error
+    : word('new agent failed', Object.hasOwn(WORDS['new agent failed'], r.code || '') ? r.code : why)
 
 // What is typed of a persona and is in no draft: it stays when another draft is made.
 export const ownWords = (text, drafted) => !drafted ? text : text.startsWith(drafted) ? text.slice(drafted.length).trim() : text
 
 export async function newAgent(app, { first = false, initial = {} } = {}) {
-    const [offered, got, status, here, there] = await Promise.all([
-        get('/api/agent/presets'), get('/api/app/models'), get('/api/app'), get('/api/app/elsewhere'), get('/api/agent/identities'),
+    const [offered, got, status, here] = await Promise.all([
+        get('/api/agent/presets'), get('/api/app/models'), get('/api/app'), get('/api/app/elsewhere'),
     ])
     const { title = {}, fields = [], persona = [] } = offered || {}
-    const llm = status?.llm || {}, found = here?.found || [], agents = Array.isArray(there) ? there : there?.identities || []
+    const llm = status?.llm || {}, found = here?.found || []
     let all = got?.models || []
     const draft = initial.draft || Object.fromEntries(fields.map(field => [field.id, '']))
     const traits = initial.traits || Object.fromEntries(persona.map(one => [one.id, one.value]))
@@ -123,40 +116,44 @@ export async function newAgent(app, { first = false, initial = {} } = {}) {
     const $ = selector => d.querySelector(selector)
     const say = text => { $('.ps-status').textContent = text }
     const failed = text => { $('.ps-status').innerHTML = `<span class="c-failed">✕ ${esc(text)}</span>` }
-    // What a request says when it did not do it: that the host is not there, that a folder cannot be the agent's own, or what was not done.
-    const unanswered = (r, text) => ({
-        unreachable: tt('连不上 The Harness，再试一次', 'No connection to The Harness. Try again'),
-        workspace_refused: tt('个人空间不能用这个文件夹，换一个空文件夹', 'This folder cannot be its own folder. Choose an empty one'),
-    })[r.code] || text
-    // What is wrong is said as it is typed, and there is no making it until it is right.
+    // What is wrong is said as it is typed, by the host, and there is no making it until it is right. If the host does not answer
+    // that, making it says so.
+    let faults = {}, asked = 0
     const lacking = () => fields.find(field => field.required && !draft[field.id].trim())
-    const check = () => {
-        const fault = wrong(fields, draft, agents)
-        if (fault) failed(fault[1])
+    const ready = () => { $('[data-create]').disabled = !!(Object.keys(faults).length || lacking()) }
+    const check = async () => {
+        const mine = ++asked
+        ready()
+        const r = await post('/api/agent/presets', { ...chosen(fields, draft, look), action: 'check' })
+        if (mine !== asked || page !== 'card' || !d.isConnected) return
+        faults = r.ok ? r.data.wrong : {}
+        const [fault] = Object.values(faults)
+        if (fault) failed(language() === 'zh' ? fault.error_zh : fault.error)
         else say('')
-        $('[data-create]').disabled = !!(fault || lacking())
+        ready()
     }
 
     const submit = async () => {
         if (busy || !d.isConnected) return
-        const at = lacking()?.id || wrong(fields, draft, agents)?.[0]
+        const at = lacking()?.id || Object.keys(faults)[0]
         if (at) return $(`[data-field="${at}"]`)?.focus()
         ++revision
+        ++asked
         busy = true
         $('[data-create]').setAttribute('aria-busy', 'true')
-        say(tt('正在创建…', 'Creating…'))
+        say(called('creating'))
         const made = await (look.upload ? Promise.resolve() : portraitPng(look.face)).then(
             recipe => post('/api/agent/identity', { ...chosen(fields, draft, look), ...avatarPayload({ upload: look.upload, recipe }) }), () => ({ ok: false }))
         if (!made.ok) {
             busy = false
             $('[data-create]').removeAttribute('aria-busy')
-            return failed(unanswered(made, tt('没有创建成功，再试一次', 'It was not created. Try again')))
+            return failed(unanswered(made, 'not created'))
         }
         const { identity, name, problem } = made.data
         await seen(autostart)
         leaving = true
         closeDialog()
-        toast(problem ? tt(`已创建 ${name}，工作区没有打开`, `Created ${name}. The workspace was not opened`) : tt(`已创建 ${name}`, `Created ${name}`), problem ? { error: true } : {})
+        toast(called(problem ? 'workspace not opened' : 'created', { name }), problem ? { error: true } : {})
         await app.agentMade(identity)
     }
 
@@ -167,7 +164,7 @@ export async function newAgent(app, { first = false, initial = {} } = {}) {
         page = 'persona'
         d.onkeydown = null
         d.innerHTML = `<h5>${titled(field)}</h5><div class="ps-body ps-persona"></div><div class="ps-end"><div class="ps-status" role="status"></div>
-            <div class="ps-foot">${label('back', tt('返回', 'Back'))}<button type="button" class="btn" data-draft data-default>${tt('生成', 'Write')}</button></div></div>`
+            <div class="ps-foot">${label('back', tt('返回', 'Back'))}<button type="button" class="btn" data-draft data-default>${called('write')}</button></div></div>`
         const draw = focus => {
             $('.ps-persona').innerHTML = persona.map(one => personaRow(one, traits[one.id])).join('')
             $$('[data-line]', d).forEach(input => { input.oninput = () => { traits[input.closest('[data-one]').dataset.one] = input.value } })
@@ -188,7 +185,7 @@ export async function newAgent(app, { first = false, initial = {} } = {}) {
             const name = fields.find(one => one.kind === 'text')
             const made = await post('/api/agent/presets', { action: 'synthesize', persona: traits, name: draft[name.id], lang: language() })
             if (!d.isConnected || page !== 'persona') return
-            if (!made.ok) return failed(unanswered(made, tt('没有写成，再试一次', 'It was not written. Try again')))
+            if (!made.ok) return failed(unanswered(made, 'not written'))
             const own = ownWords(draft[field.id], drafted)
             drafted = made.data.text
             draft[field.id] = [drafted, own].filter(Boolean).join('\n\n')
@@ -213,18 +210,18 @@ export async function newAgent(app, { first = false, initial = {} } = {}) {
         d.classList.remove('ps-wide')
         d.classList.add('ps-card')
         d.innerHTML = `${first ? steps(newAgentSteps(offered), 1) : ''}<h5 id="dlg-title"><span>${esc(nameOf(title))}</span>${ic('download', tt('导入', 'Import'), { attrs: 'data-ps="import"' })}</h5>
-          ${found.length ? `<button type="button" class="imp" data-ps="import">${esc(tt(`导入本机的 ${KIND[found[0].kind] || found[0].kind}`, `Import ${KIND[found[0].kind] || found[0].kind} from this computer`))}</button>` : ''}
+          ${found.length ? `<button type="button" class="imp" data-ps="import">${esc(called('import', { name: KIND[found[0].kind] || found[0].kind }))}</button>` : ''}
           <div class="ps-body">
             <div class="ps-name">${row(picture)}${row(name)}</div>
             ${rows.filter(field => !field.more).map(row).join('')}
-            <button type="button" class="ps-more" data-ps="more" aria-expanded="${more}">${tt('更多', 'More')}</button>
+            <button type="button" class="ps-more" data-ps="more" aria-expanded="${more}">${called('more')}</button>
             ${more ? rows.filter(field => field.more).map(row).join('') : ''}
           </div>
-          ${first ? `<label class="check ps-auto"><input type="checkbox" data-autostart${autostart ? ' checked' : ''}><span>${tt('开机后继续工作', 'Keep working after restart')}</span></label>` : ''}
+          ${first ? `<label class="check ps-auto"><input type="checkbox" data-autostart${autostart ? ' checked' : ''}><span>${called('keep working')}</span></label>` : ''}
           <div class="ps-end"><div class="ps-status" role="status"></div>
           <div class="ps-foot">
             ${label('cancel', first ? tt('稍后', 'Later') : tt('取消', 'Cancel'), 'data-cancel')}
-            <button type="button" class="btn" data-create>${tt('创建', 'Create')}</button>
+            <button type="button" class="btn" data-create>${called('create')}</button>
           </div></div>`
         const pop = $('.ps-pop')
         const toggle = on => {
@@ -308,7 +305,7 @@ export async function newAgent(app, { first = false, initial = {} } = {}) {
                 d.onkeydown = null
                 changed = { ...structuredClone(look), manual: false }
                 const back = () => render({ focus: '[data-portrait]' })
-                editor(d, changed, { title: draft[name.id].trim() || tt('装扮', 'Customize'), onSave: () => { if (changed.manual) look = changed; back() }, onBack: back })
+                editor(d, changed, { title: draft[name.id].trim() || nameOf(picture.label), onSave: () => { if (changed.manual) look = changed; back() }, onBack: back })
                 refocus(d)
             },
             random: () => { look = { ...fresh(randomize(look.face, modelName(model()))), manual: true }; render({ open: true }) },
@@ -318,7 +315,7 @@ export async function newAgent(app, { first = false, initial = {} } = {}) {
                 const turn = ++revision
                 const picked = await post('/api/app/pick_folder', draft[id] ? { initial: draft[id] } : {})
                 if (!d.isConnected || turn !== revision) return
-                if (!picked.ok) failed(unanswered(picked, tt('没有打开文件夹，再试一次', 'The folder was not opened. Try again')))
+                if (!picked.ok) failed(unanswered(picked, 'folder not opened'))
                 else if (picked.data?.path) { draft[id] = picked.data.path; render({ focus: `[data-ps=folder][data-value="${id}"]` }) }
             },
             unlink: id => { draft[id] = ''; render({ focus: `[data-ps=folder][data-value="${id}"]` }) },
@@ -347,18 +344,28 @@ export async function importDialog(app, { first = false, back } = {}) {
     const d = dialog(`<h5>${tt('导入', 'Import')}</h5>
 ${here.map((f) => `<button type="button" class="opt" data-kind="${esc(f.kind)}"><b>${esc(KIND[f.kind] || f.kind)}</b><small>${esc(f.folder)}</small></button>`).join('')}
 <label><span>${tt('来源', 'Source')}</span><input class="field" placeholder="${tt('分享链接、文件或角色卡', 'a share link, a file or a character card')}"></label>
-<div class="row"><span class="res" role="status"></span><button type="button" class="btn quiet" ${back ? 'data-back' : 'data-cancel'}>${back ? tt('返回', 'Back') : tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('导入', 'Import')}</button></div>`, { onEscape: () => back && (back(), true) })
+<div class="src-said" role="status"></div>
+<div class="row"><button type="button" class="btn quiet" ${back ? 'data-back' : 'data-cancel'}>${back ? tt('返回', 'Back') : tt('取消', 'Cancel')}</button><button type="button" class="btn" data-default>${tt('导入', 'Import')}</button></div>`, { onEscape: () => back && (back(), true) })
     let kind = here.length ? here[0].kind : null
     $$('[data-kind]', d).forEach((b, i) => { b.classList.toggle('on', i === 0); b.onclick = () => { kind = b.dataset.kind; $$('[data-kind]', d).forEach((x) => x.classList.toggle('on', x === b)) } })
     if (back) d.querySelector('[data-back]').onclick = back
     press(d.querySelector('[data-default]'), async () => {
-        const source = d.querySelector('input').value.trim(), res = d.querySelector('.res')
-        res.innerHTML = '<span class="spin"></span>'
-        const r = source ? await post('/api/agent/take', { action: 'adopt', source }) : kind ? await post('/api/agent/take', { action: 'import', kind }) : { ok: false, error: tt('请选择一项或输入来源', 'Select an option or enter a source') }
-        if (!r.ok) { res.innerHTML = `<span class="c-failed">✕ ${esc(r.error)}</span>${r.fix ? `<small class="fix">${esc(r.fix)}</small>` : ''}`; return }
+        const source = d.querySelector('input').value.trim(), said = d.querySelector('.src-said')
+        const failed = (text, more = '') => { said.innerHTML = `<span class="c-failed">✕ ${esc(text)}</span>${more}` }
+        if (!source && !kind) return failed(tt('请选择一项或输入来源', 'Select an option or enter a source'))
+        said.innerHTML = '<span class="spin"></span>'
+        const r = await post('/api/agent/take', source ? { action: 'adopt', source } : { action: 'import', kind })
+        if (!r.ok) {
+            // What the host said is for whoever is asked for help.
+            const detail = [r.error, r.fix, r.log].filter(Boolean).join('\n')
+            failed(unanswered(r, 'not imported'), r.code === 'unreachable' ? '' : `<details><summary>${tt('详情', 'Details')}</summary><pre>${esc(detail)}</pre><button type="button" class="btn quiet" data-copy>${tt('复制', 'Copy')}</button></details>`)
+            const button = said.querySelector('[data-copy]')
+            if (button) button.onclick = () => copy(detail)
+            return
+        }
         if (first) await post('/api/app/onboarded', {})
         closeDialog()
-        toast(tt(`已创建 ${r.data.name}`, `Created ${r.data.name}`))
+        toast(called('created', { name: r.data.name }))
         await app.agentMade(r.data.identity)
     })
 }

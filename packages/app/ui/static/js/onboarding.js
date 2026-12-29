@@ -406,7 +406,7 @@ ${showDefaultToggle ? `<label class="check opt-default"><input type="checkbox" d
         more = !more
         toggle.setAttribute('aria-expanded', more)
         if (more && !others) {
-            say(tt('正在读取…', 'Loading…'))
+            say(word('source doing', 'reading'))
             const got = await get('/api/app/acp', { registry: 1 })
             if (!d.isConnected) return
             if (!got) { more = false; toggle.setAttribute('aria-expanded', false); return failed(failure({ code: 'network' }, tt('外部 Agent 目录', 'the list of external agents'))) }
@@ -437,7 +437,7 @@ ${showDefaultToggle ? `<label class="check opt-default"><input type="checkbox" d
             say(tt('装好后这一行会变', 'This row changes once it is installed'))
             return look(() => chosen === o && o.state === 'not installed')
         }
-        say(tt(`正在安装 ${o.title}…`, `Installing ${o.title}…`))
+        say(word('source doing', 'installing', { name: o.title }))
         const mine = turn
         const r = await post('/api/app/acp', { action: 'add', id: o.provider })
         if (mine !== turn || !d.isConnected) return
@@ -448,7 +448,7 @@ ${showDefaultToggle ? `<label class="check opt-default"><input type="checkbox" d
     const signIn = async (o) => {
         stopWaiting()
         const mine = turn
-        say(tt('正在打开登录网页…', 'Opening the sign-in page…'))
+        say(word('source doing', 'opening'))
         if (!o.ways) {
             const r = await post('/api/app/acp', { action: 'sign_in', id: o.provider })
             if (mine !== turn || !d.isConnected) return
@@ -458,7 +458,7 @@ ${showDefaultToggle ? `<label class="check opt-default"><input type="checkbox" d
         }
         waiting = o.provider
         label()
-        say(tt('在打开的网页里完成登录…', 'Finish signing in on the page that opened…'))
+        say(word('source doing', 'signing in'))
         post('/api/app/acp', { action: 'sign_in', id: o.provider, method: o.way || o.ways[0].id }).then((r) => {
             if (mine !== turn || !d.isConnected) return
             waiting = ''
@@ -491,7 +491,7 @@ ${showDefaultToggle ? `<label class="check opt-default"><input type="checkbox" d
             extraState.combobox.close()
         }
         body.set_default = wantsDefault()
-        say(tt(`正在连接 ${name}…`, `Connecting to ${name}…`))
+        say(word('source doing', 'connecting', { name }))
         const mine = turn
         const r = await post('/api/app/onboard', body)
         if (mine !== turn || !d.isConnected) return

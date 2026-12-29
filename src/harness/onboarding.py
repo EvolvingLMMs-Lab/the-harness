@@ -1018,7 +1018,7 @@ def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, s
     return next(row for row in saved if row["id"] == wanted)
 
 
-def next_steps() -> list[str]:
+def next_steps(lang: str = "en") -> list[str]:
     """What is shown right after the first run: where the commands are, as Claude Code's
     first screen does, and nothing that explains the product."""
-    return ["/help for commands · /model to change the model"]
+    return ["/help 查看命令 · /model 更换模型" if lang == "zh" else "/help for commands · /model to change the model"]

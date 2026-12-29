@@ -312,7 +312,7 @@ globalThis.fetch = async (url, init = {}) => {
 
 const { failure, modelDialog, sources } = await import('./onboarding.js')
 const { closeDialog, escapeDialog } = await import('./ui.js')
-const { newAgent } = await import('./new_agent.js')
+const { importDialog, newAgent } = await import('./new_agent.js')
 const { WORDS } = await import('./words.js')
 
 const flush = () => new Promise((r) => setTimeout(r, 10))
@@ -640,14 +640,15 @@ const named = (en) => ({ zh: en, en })
 const card = async (given = {}) => {
     resetState()
     const made = []
-    answers = {
-        '/api/agent/presets': { title: named('New partner'), persona: [{ id: 'mood', kind: 'one', label: named('Mood'), options: [{ id: 'calm', label: named('Calm') }], value: 'calm' }], fields: [
+    const offered = { title: named('New partner'), persona: [{ id: 'mood', kind: 'one', label: named('Mood'), options: [{ id: 'calm', label: named('Calm') }], value: 'calm' }], fields: [
             { id: 'name', kind: 'text', label: named('Name'), required: true }, { id: 'avatar', kind: 'avatar', label: named('Look') }, { id: 'model', kind: 'model', label: named('Model') },
-            { id: 'text', kind: 'persona', label: named('Persona'), example: named('Brief.') }] },
+            { id: 'text', kind: 'persona', label: named('Persona'), example: named('Brief.') }] }
+    const taken = (name) => ({ error: `Another agent is called ${name}. Enter another name`, error_zh: `已经有一个伙伴叫“${name}”，换一个名字`, code: 'name_taken' })
+    answers = {
+        '/api/agent/presets': (body) => !body ? offered : { wrong: String(body.name).toLowerCase() === 'nova' ? { name: taken(body.name) } : {} },
         '/api/app/models': { models: [{ id: 'm1', provider: 'acp:claude-acp', model: 'opus', name: 'Opus 5.5', enabled: true }] },
         '/api/app': { llm: { id: 'm1', ready: true } },
         '/api/app/elsewhere': { found: [] },
-        '/api/agent/identities': { identities: [{ id: 'nova', name: 'Nova' }] },
         ...given,
     }
     const d = await newAgent({ agentMade: (id) => made.push(id) })
@@ -711,11 +712,55 @@ test('a failure is said in the card, which keeps the keyboard and takes another 
     assert.equal(layer.classList.contains('open'), false)
 })
 
-test('a name that another agent has is said at once and is not sent', async () => {
+test('what the host says cannot be is said while it is typed, and is not sent', async () => {
     const { d, type, status } = await card()
     type('name', 'nova')
+    await flush()
     assert.equal(status(), '✕ Another agent is called nova. Enter another name')
     assert.equal(d.querySelector('[data-create]').disabled, true)
+    d.onkeydown({ key: 'Enter', ctrlKey: true, target: d, preventDefault() {}, stopPropagation() {} })
+    assert.equal(requests.some((one) => one.url === '/api/agent/identity'), false)
     type('name', 'Nova 2')
+    await flush()
     assert.deepEqual([status(), d.querySelector('[data-create]').disabled], ['', false])
+})
+
+test('an answer to what was typed before says nothing of what is typed now', async () => {
+    const waiting = []
+    const { type, status, d } = await card()
+    const presets = answers['/api/agent/presets']
+    answers['/api/agent/presets'] = (body) => new Promise((done) => waiting.push(() => done(presets(body))))
+    type('name', 'nova')
+    type('name', 'Juno')
+    await flush()
+    waiting[1]()
+    await flush()
+    waiting[0]()
+    await flush()
+    assert.deepEqual([status(), d.querySelector('[data-create]').disabled], ['', false])
+})
+
+test('a name that was taken in the meantime is said as the host says it', async () => {
+    const { d, type, at, status } = await card({ '/api/agent/identity': { error: 'Another agent is called Juno. Enter another name', code: 'name_taken' } })
+    type('name', 'Juno')
+    await flush()
+    d.onkeydown({ key: 'Enter', ctrlKey: true, target: at('name'), preventDefault() {}, stopPropagation() {} })
+    await flush()
+    assert.equal(status(), '✕ Another agent is called Juno. Enter another name')
+})
+
+test('an import that fails says what to do, and what the host said is in the details', async () => {
+    resetState()
+    answers = { '/api/app/elsewhere': { found: [] }, '/api/agent/take': { error: "ValueError: no identity there", fix: 'a <share> link', code: 'ValueError' } }
+    await importDialog({})
+    const d = doc.body.querySelector('.dlg')
+    const said = () => d.querySelector('.src-said')
+    await d.querySelector('[data-default]').click()
+    assert.equal(said().querySelector('.c-failed').textContent, '✕ Select an option or enter a source')
+    d.querySelector('input').value = 'C:/x.png'
+    await d.querySelector('[data-default]').click()
+    await flush()
+    assert.equal(said().querySelector('.c-failed').textContent, '✕ It was not imported. Check the source, then try again')
+    assert.match(said().querySelector('pre').textContent, /^ValueError: no identity there\na (<|&lt;)share/)
+    assert.ok(said().querySelector('[data-copy]'))
 })

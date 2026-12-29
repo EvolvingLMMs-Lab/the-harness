@@ -435,7 +435,7 @@ class CatalogTransientCredentialsTests(unittest.TestCase):
         or_index = provider_ids.index("openrouter")
         select_calls = []
 
-        def fake_select(title, rows, **kwargs):
+        def fake_select(title, rows, _lang, **kwargs):
             select_calls.append((title, rows, kwargs))
             return or_index if len(select_calls) == 1 else 1
 
@@ -445,7 +445,7 @@ class CatalogTransientCredentialsTests(unittest.TestCase):
         ]
         with mock.patch.object(first, "select", side_effect=fake_select), \
                 mock.patch.object(first, "prompt", return_value="sk-or-test"), \
-                mock.patch.object(first, "wait", side_effect=lambda _t, fn: fn(lambda _m: None)), \
+                mock.patch.object(first, "wait", side_effect=lambda _text, _lang, fn: fn()), \
                 mock.patch("harness.providers.catalog", return_value=sample) as cat:
             choice, key = first.ask_key(self.directory)
         cat.assert_called_once_with(self.directory, "openrouter", base_url=None, key="sk-or-test")

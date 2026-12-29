@@ -184,6 +184,7 @@ class TestAgentPackageLayout(unittest.TestCase):
             self.assertIn(f"harness_agent/{subpkg}/__init__.py", archived)
             for mod in mods:
                 self.assertIn(f"harness_agent/{subpkg}/{mod}.py", archived)
+        self.assertIn("harness_agent/identity/pinyin.LICENSE", archived)  # what the table is given under goes where it goes
 
     def test_life_runtime_decomposition_and_mro_hygiene(self) -> None:
         from harness_agent.runtime import life as life_mod

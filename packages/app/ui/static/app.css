@@ -942,6 +942,9 @@ body.sashing iframe, body.sashing webview, body.sashing-y iframe, body.sashing-y
 .src-said { font-size: var(--fs-13); color: var(--ar-muted); overflow-wrap: anywhere; }
 .src-said:not(:empty) { margin-top: 10px; }
 .src-said .fix { display: block; margin-top: 2px; font-size: var(--fs-12); }
+.src-said details { margin-top: 6px; }
+.src-said summary { cursor: pointer; }
+.src-said pre { max-height: 140px; margin: 6px 0; overflow: auto; white-space: pre-wrap; font: 400 var(--fs-12)/1.5 var(--ar-mono); user-select: text; -webkit-user-select: text; }
 /* a question over the dialog that is open (ui.js confirmOver) */
 .dlg-over { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: var(--ar-scrim); }
 .dlg-over > .dlg { width: 360px; }
