@@ -229,26 +229,25 @@ def read_tree(world: World, tree: WorldObject) -> Tree:
 
 @dataclass(frozen=True)
 class Written:
-    """The tree as it is written in the world, with the time up to which the thresholds of each node are computed there, by its path."""
+    """The tree as it is written in the world, with the content of each node in it, by its path."""
 
     tree: Tree
-    computed_until: dict[str, float]
+    contents: dict[str, dict[str, Any]]
 
     def at(self, time: float) -> Tree:
         """The tree with its thresholds as they are at a time."""
         def now(node: Node) -> Node:
-            until = self.computed_until.get(node.path, time)
-            return replace(node, condition=nodes.up_to(node.condition, time - until), children=tuple(map(now, node.children)))
+            content = self.contents.get(node.path)  # there is none of the tree itself, which has no condition
+            return replace(node, condition=nodes.up_to(content, time) if content else node.condition, children=tuple(map(now, node.children)))
 
         return replace(self.tree, root=now(self.tree.root))
 
 
 def written_tree(world: World, tree: WorldObject) -> Written:
-    computed_until = {}
+    contents = {}
 
     def read(obj: WorldObject, path: str) -> Node:
-        node = world.content(obj)
-        computed_until[path] = node["computed_until"]
+        node = contents[path] = world.content(obj)
         return Node(path, node["kind"], node["condition"], node.get("action"),
                     within(obj, path, node.get("children", ())), node.get(nodes.SUCCEEDS), node.get(nodes.REWRITTEN))
 
@@ -261,7 +260,7 @@ def written_tree(world: World, tree: WorldObject) -> Written:
             [root] = within(tree, path, [name for name, _ in world.components(tree)])
         else:
             root = Node(path, own["kind"], own["condition"], None, within(tree, path, own["children"]), own.get(nodes.SUCCEEDS))
-        return Written(Tree(root, own.get("rewrites", 0)), computed_until)
+        return Written(Tree(root, own.get("rewrites", 0)), contents)
 
 
 def signals_asked_for(tree: Tree) -> list[str]:

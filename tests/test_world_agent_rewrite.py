@@ -17,6 +17,7 @@ for _sub in ("src", "packages/agent", "tests"):
 from harness_agent.agent import Reply, growth, initial, nodes, situation, thresholds
 from harness_agent.agent.thresholds import NOT_ABOVE, NOT_BELOW
 from harness_agent.world import Failed, WorldError
+from harness_agent.world.signals import LEAST_RECEIVED, MOST
 from test_world_agent_growth import LAST, NOTHING, TerminalCase
 from test_world_agent_signals import CHATTING, PROBING, TEXT, TREE, WORKING, SignalCase, TextTests
 from test_world_agent_tick import CAUSED, FIRST, happens, judged, leaf, of_most
@@ -339,6 +340,60 @@ class RemoveTests(RewriteCase):
         self.assertEqual((self.happened("a"), self.happened("b")), ([rests], [last]))
         grown = self.grew()
         self.assertEqual((self.children()[-1], self.happened("b")), (last, [grown]))
+
+
+class LastNodeTests(RewriteCase):
+    """Whichever node handles what no other does is always triggered by the least that can come, and only that one is."""
+
+    WHATEVER = {"item": "cause", "direction": NOT_BELOW}
+    WHY = "would not be triggered by the weakest signal"
+
+    def year(self):
+        self.world_clock.now += 365 * 86400
+
+    def becomes_the_last(self, node):
+        self.do(TREE, "change", node=FIRST, children=[{"node": path} for path in (*(path for path in self.parts(FIRST) if path != node), node)])
+
+    def test_it_is_refused_that_it_holds_for_less(self):
+        for number in (100, 2 * LEAST_RECEIVED):
+            for asked in (change(LAST, condition=[self.WHATEVER | {"threshold": of_most(number)}]), add(self.wakes([self.WHATEVER | {"threshold": of_most(number)}]), position=len(self.parts(FIRST)))):
+                with self.subTest(str(asked)):
+                    self.refused(asked, self.WHY)
+        self.do(TREE, "change", node=LAST, condition=[self.WHATEVER | {"threshold": LEAST_RECEIVED}])
+        self.assertEqual((self.threshold(LAST), self.arrives(100 * LEAST_RECEIVED / MOST)), (LEAST_RECEIVED, (LAST, True)))
+
+    def test_another_one_takes_its_place(self):
+        new = self.add(self.wakes([self.WHATEVER]), position=len(self.parts(FIRST)))
+        self.year()
+        self.assertGreater(self.threshold(LAST), MOST)
+        self.assertLess(self.threshold(new), LEAST_RECEIVED)
+        self.assertEqual(self.arrives(100 * LEAST_RECEIVED / MOST), (new, True))
+        for asked in (remove(new), change(FIRST, children=[{"node": path} for path in (new, LAST)])):  # the other one would be the last again
+            self.refused(asked, self.WHY)
+        self.do(TREE, "change", node=LAST, condition=[self.WHATEVER | {"threshold": LEAST_RECEIVED / 2}])
+        self.becomes_the_last(LAST)
+        self.year()
+        self.assertGreater(self.threshold(new), MOST)
+        self.assertLess(self.threshold(LAST), LEAST_RECEIVED)
+
+    def test_the_time_until_then_counts_as_for_what_it_was_then(self):
+        node = self.add(self.wakes([self.WHATEVER]), position=0)
+        self.world_clock.now += 1200
+        before = self.threshold(node)
+        self.becomes_the_last(node)
+        self.assertEqual(self.threshold(node), before)
+        self.year()
+        self.assertLess(self.threshold(node), LEAST_RECEIVED)
+
+    def test_it_is_put_into_another_selector_after_a_long_time(self):
+        """There it is a new node, and as easy to trigger as it has to be, whatever is drawn."""
+        for draw in (0.0, 0.999):
+            with self.subTest(draw):
+                self.tearDownWorld()
+                self.world_clock.now += 20 * 365 * 86400
+                with mock.patch("harness_agent.world.objects.World.drawn", lambda _world, _name, draw=draw: draw):
+                    self.do(TREE, "change", node=LAST, kind="Selector", children=[nothing(happens("a")), {"node": LAST}])
+                self.assertEqual(self.arrives(100 * LEAST_RECEIVED / MOST), (self.parts(LAST)[-1], True))
 
 
 class ByNodeTests(RewriteCase):

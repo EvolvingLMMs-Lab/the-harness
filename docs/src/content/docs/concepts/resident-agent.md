@@ -62,7 +62,8 @@ caused the wake, what the node looks up beforehand, and what its own calls retur
 answers without a call, the wake is over.
 
 The tree changes by itself. A threshold is easier to pass after each trigger, and
-harder as time goes by without one. After a wake a node can grow for the situation there was, so that the
+harder as time goes by without one. The last node, which wakes the model for what no other node handles, never gets so hard that
+something new does not reach it. After a wake a node can grow for the situation there was, so that the
 next time the same thing happens it is handled without being asked anew. The model can also add, change and remove
 nodes, and so can a program that a node calls. The app and the terminal show the tree as it is.
 
