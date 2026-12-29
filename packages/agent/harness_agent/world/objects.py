@@ -1374,6 +1374,10 @@ class World:
 
         return map(whole, found)
 
+    def times_executed(self, object: WorldObject, program: str) -> int:
+        """How often a program of an object was executed. No record is read for it."""
+        return self._own.executions_of(self._of_this_world(object).id, program)
+
     def _records(self, after: int, *, before: int | None, object: WorldObject | None, program: str | None, since: float | None,
                  caller: WorldObject | None, limit: int | None, latest_first: bool, failed: bool | None) -> Iterator[Execution]:
         """The same without what an execution changed after its program returned."""

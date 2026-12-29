@@ -9,7 +9,8 @@ import { mountMoments } from './moments.js'
 import { mountModules } from './modules_workbench.js'
 import { mountAppearance } from './partner_studio.js'
 import { mountRail } from './rail.js'
-import { mountMemory, mountTree } from './agent_pages.js'
+import { mountMemory } from './agent_pages.js'
+import { mountTree } from './tree_page.js'
 import { CUSTOMIZE_TABS } from './shell_logic.js'
 
 export function mountUnifiedShell(app, first = 'messages') {

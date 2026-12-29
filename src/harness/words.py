@@ -73,8 +73,15 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
     "tree": {
         "cause": ("任何到达项", "Whatever arrived"), "external event": ("外部事件", "External event"), "no object": ("无对象", "no object"), "or": ("或", "or"),
         "not above": ("不高于", "not above"), "not below": ("不低于", "not below"), "leaf": ("叶", "Leaf"),
+        "root": ("行为树", "Behavior tree"), "Selector": ("选择", "Selector"), "Sequence": ("顺序", "Sequence"), "Parallel": ("并行", "Parallel"), "context": ("写入上下文", "Write to the context"),
         "wake": ("唤醒模型", "Wake the model"), "call": ("调用", "Call"), "nothing": ("无操作", "Nothing"), "own tool": ("自带工具", "Own tool"),
         "rewritten": ("已改写", "Rewritten"), "rewrite": ("改写 {count} 次", "{count} rewrite"), "rewrites": ("改写 {count} 次", "{count} rewrites"), "this tick": ("本次处理", "This tick"),
+    },
+    # The programs of the Agent that write to the context of a wake, by which a node says what the model is given.
+    "step": {
+        "write_facts": ("写入当前情况", "Write the facts"), "write_programs": ("写入可用程序", "Write the programs"), "write_container": ("写入所在会话", "Write what contains it"),
+        "write_records": ("写入相关记忆", "Write the records"), "write_wakes": ("写入其他唤醒", "Write the other wakes"), "write_cause": ("写入起因", "Write the cause"),
+        "write_came": ("写入到达内容", "Write what came"), "write_record": ("写入固定记忆", "Write a record"), "call_in_order": ("依次调用", "Calls in order"),
     },
     "result": {
         "done": ("完成", "Done"), "failed": ("失败", "Failed"), "stopped": ("已停止", "Stopped"), "not begun": ("未开始", "Not begun"), "interrupted": ("中断", "Interrupted"),

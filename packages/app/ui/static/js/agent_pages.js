@@ -1,16 +1,15 @@
-// What an agent consists of, on its pages of Customize, to be read: the behavior tree with the
-// blackboard beside it, and the memory. The host says when something changed (`refresh`).
+// The memory of an agent, on its page of Customize. The host says when something changed (`refresh`).
 import { esc, tt, when, word } from './i18n.js'
 import { agent, failed } from './api.js'
 import { empty, loading, mark, problem } from './ui.js'
 import { icon } from './icons.js'
 import { pageHeader } from './page-header.js'
-import { actionText, directionText, itemsText, judgmentText, nested, readRecords, recordText, rewritesText, thresholdText, valueText, whatText, withLatest } from './agent_text.js'
+import { readRecords, recordText, withLatest } from './agent_text.js'
 
 const SEARCH_MS = 250
 
 // One read at a time; what changes meanwhile is read once after it.
-function reader(read) {
+export function reader(read) {
     let going = null, again = false
     return function refresh() {
         if (going) { again = true; return going }
@@ -22,100 +21,12 @@ function reader(read) {
     }
 }
 
-function put(box, html) {
+export function put(box, html) {
     if (box._html === html) return
     box._html = html
     box.innerHTML = html
 }
 
-// ── the behavior tree and the blackboard ──
-function judgmentHtml(judgment) {
-    const items = itemsText(judgment.item).map(({ name, about }) => `<b>${esc(name)}</b>${about.map((one) => `<code>${esc(one)}</code>`).join('')}`)
-    return `<li title="${esc(judgmentText(judgment))}">${items.join(`<span>${word('tree', 'or')}</span>`)}`
-        + `<span>${esc(directionText(judgment.direction))}</span><b class="ag-num">${esc(thresholdText(judgment))}</b></li>`
-}
-
-function nodeHtml(node, state = '') {
-    const action = actionText(node.action)
-    const kind = word('tree', node.kind)
-    const head = `<span class="ag-kind">${esc(kind)}</span><code title="${esc(node.node)}">${esc(node.name)}</code>`
-        + (action ? `<span class="ag-act">${esc(action.name)}</span>` : `<small>${node.nodes.length}</small>`)
-        + (node.rewritten == null ? '' : mark(word('tree', 'rewritten'))) + state
-    const body = ((node.condition || []).length ? `<ul class="ag-judge">${node.condition.map(judgmentHtml).join('')}</ul>` : '')
-        + (action && action.calls.length ? `<ol class="ag-calls">${action.calls.map((call) => `<li><code>${esc(call)}</code></li>`).join('')}</ol>` : '')
-    if (!node.nodes.length) return `<li><div class="ag-node"><div class="ag-node-head">${head}</div>${body}</div></li>`
-    return `<li><details data-node="${esc(node.node)}" open><summary class="ag-node-head">${icon('right', 12)}${head}</summary>${body}<ul class="ag-tree">${node.nodes.map((one) => nodeHtml(one)).join('')}</ul></details></li>`
-}
-
-export function treeHtml(nodes, rewrites = 0) {
-    const root = nested(nodes), times = rewrites ? mark(rewritesText(rewrites)) : ''
-    return root ? `<ul class="ag-tree ag-root">${nodeHtml(root, times)}</ul>` : empty(tt('空', 'Empty'), '')
-}
-
-// The items that the last tick was for are marked: `came` has their numbers.
-export function blackboardHtml({ items = [], came = [] } = {}) {
-    if (!items.length) return empty(tt('空', 'Empty'), '')
-    return `<table class="ag-board"><thead><tr><th>${tt('条目', 'Item')}</th><th>${tt('对象', 'Object')}</th><th class="num">${tt('值', 'Value')}</th></tr></thead><tbody>`
-        + items.map((item, at) => `<tr${came.includes(at) ? ' class="on"' : ''}><td>${esc(whatText(item.what))}${came.includes(at) ? ' ' + mark(word('tree', 'this tick'), 'prop') : ''}</td>`
-            + `<td>${item.object ? `<code>${esc(item.object)}</code>` : ''}</td><td class="num">${esc(valueText(item.what, item.value))}</td></tr>`).join('')
-        + `</tbody></table>`
-}
-
-const VIEWS = {
-    tree: { path: '/api/agent/behavior_tree', read: agent.behaviorTree, html: (got) => treeHtml(got.nodes, got.rewrites), name: () => tt('行为树', 'Behavior tree') },
-    blackboard: { path: '/api/agent/blackboard', read: agent.blackboard, html: blackboardHtml, name: () => tt('黑板', 'Blackboard') },
-}
-
-let view = 'tree' // the one that was open last
-
-export function mountTree(app, host, first = null) {
-    if (first && VIEWS[first]) view = first
-    const id = app.identity.id
-    host.innerHTML = `<div class="ag-page">${pageHeader('', {
-        tabLabel: tt('行为树', 'Behavior tree'),
-        tabs: Object.entries(VIEWS).map(([key, one]) => `<button type="button" role="tab" data-view="${key}">${one.name()}</button>`).join(''),
-    })}<div class="cu-body ag-body" tabindex="-1">${loading()}</div></div>`
-    const root = host.firstElementChild, body = root.querySelector('.ag-body')
-    const refresh = reader(async () => {
-        const shown = view, one = VIEWS[shown]
-        const got = await one.read(id)
-        if (!root.isConnected || shown !== view) return
-        if (!got) { if (body.dataset.view !== shown) put(body, problem(failed.get(one.path), { retry: 'agent-page-retry' })); return }
-        const closed = new Set([...body.querySelectorAll('details:not([open])')].map((node) => node.dataset.node))
-        const top = body.dataset.view === shown ? body.scrollTop : 0
-        put(body, one.html(got))
-        body.dataset.view = shown
-        for (const node of body.querySelectorAll('details[data-node]')) if (closed.has(node.dataset.node)) node.open = false
-        body.scrollTop = top
-    })
-    const tabs = [...root.querySelectorAll('[role="tab"]')]
-    const choose = (key) => {
-        view = key
-        for (const tab of tabs) {
-            const on = tab.dataset.view === key
-            tab.classList.toggle('on', on)
-            tab.setAttribute('aria-selected', String(on))
-            tab.tabIndex = on ? 0 : -1
-        }
-        if (body.dataset.view !== key) { delete body.dataset.view; put(body, loading()) }
-        return refresh()
-    }
-    for (const tab of tabs) {
-        tab.onclick = () => choose(tab.dataset.view)
-        tab.onkeydown = (e) => {
-            const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key]
-            if (!step) return
-            e.preventDefault()
-            const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length]
-            next.focus()
-            choose(next.dataset.view)
-        }
-    }
-    choose(view)
-    return { refresh, show: choose }
-}
-
-// ── the memory ──
 const part = (name, summary, inside) => `<details data-part="${name}"><summary>${icon('right', 12)}${esc(summary)}</summary>${inside}</details>`
 
 const cameHtml = ({ name, object, value }, named = true) => `${named || !object ? `${esc(name)} ` : ''}${object ? `<code>${esc(object)}</code> ` : ''}<span class="ag-num">${esc(value)}</span>`

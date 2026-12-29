@@ -83,6 +83,26 @@ export function actionText(action) {
     return { name: word('tree', 'nothing'), calls: [] }
 }
 
+// The calls of an action, each {name, given: its arguments in a line, path: of the object, where that is not the agent itself}.
+export function callsText(action) {
+    const calls = !action ? [] : action.kind === 'wake' ? action.before || [] : action.kind !== 'call' ? [] : Array.isArray(action.arguments?.calls) ? action.arguments.calls : [action]
+    return calls.map(({ path, program, arguments: given }) => ({
+        name: word('step', program), path: path === '/Agent' ? '' : String(path ?? ''),
+        given: !given || typeof given === 'string' ? given || '' : Object.entries(given).map(([name, value]) => `${name}: ${argumentText(value)}`).join(', '),
+    }))
+}
+
+// What a node is called where there is room for a few words: a call by its program, else by what it is for, else by what it is.
+export function nodeName({ kind, condition = [], action }, depth = 1) {
+    if (!depth) return word('tree', 'root')
+    if (action?.kind === 'call') {
+        const object = String(action.path || '').split('/').pop(), program = word('step', action.program)
+        return WORDS.step[action.program] || !object || object === 'Agent' ? program : `${object} ${program}`
+    }
+    if (condition.length) return itemsText(condition[0].item)[0].name
+    return word('tree', action ? action.kind : kind)
+}
+
 // The nodes as they are nested, from the list in walking order: the root, each with `name` and `nodes`.
 export function nested(nodes) {
     const byPath = new Map((nodes || []).map((node) => [node.node, { ...node, name: String(node.node).split('/').pop(), nodes: [] }]))

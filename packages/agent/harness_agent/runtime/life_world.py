@@ -30,6 +30,8 @@ import time
 import traceback
 from collections.abc import Callable
 from contextlib import ExitStack, closing
+from heapq import merge
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -52,13 +54,14 @@ from harness_agent.runtime.world_exchange import others_here
 from harness_agent.runtime.world_outside import Held, Outside, Performer, execute_command, open_page, search_web
 from harness_agent.world import CLOCK_EVENT, EXTERNAL_EVENT, Occurred, OtherFormat, UnfinishedExecution, World, WorldError, open_model, open_world
 from harness_agent.world.backends import READ_AS_TEXT
-from harness_agent.world.programs import outgoing_text, outgoing_value, shortened, sizes_for_bytes
+from harness_agent.world.programs import Call, outgoing_text, outgoing_value, shortened, sizes_for_bytes
 
 ENTERING = "world-entering.json"  # beside it: external events that came while the world was stopped
 ASIDE = "to-bring.json"  # in the storage of the world: the name of that of the one that was put aside, until what can be read there is brought
 RETRY = 60.0  # seconds until the clock is looked at again after that failed
 LOOK_FOR_MODEL = 5.0  # seconds from one look to the next whether there is a model, while the world is stopped for want of one
 CLOSING = 10.0  # seconds that closing and pausing wait for the wakes that were stopped
+CHANGES_TREE = ("plant", "grow", "add", "change", "remove")  # the programs of the behavior tree by which it gets other nodes
 LISTED = 50  # objects at once, if the asker does not say
 LISTED_AT_MOST = 200
 SHOWN_FILE = 1_000_000  # bytes; of a larger file only the size is shown
@@ -594,6 +597,28 @@ class _LifeWorldMixin:
         """What a program that only reads gives, for a frontend. Nothing is executed for the world (`World.given_by`). None if no world is open."""
         with self._world_lock:
             return None if self.world is None else self.world.given_by(path, program, arguments)
+
+    def times_executed(self, path: str, program: str) -> int:
+        """How often a program of an object was executed, for a frontend."""
+        with self._world_lock:
+            return 0 if self.world is None else self.world.times_executed(self.world.resolve(path), program)
+
+    def tree_changes(self, path: str, before: int | None, limit: int) -> tuple[list[dict[str, Any]], int | None]:
+        """The last executions that changed the behavior tree at a path, for a frontend, the latest first, and the number to look on from, None if there are no more."""
+        with self._world_lock:
+            if (world := self.world) is None:
+                return [], None
+            tree = world.resolve(path)
+            found = merge(*(world.executions(before=before, object=tree, program=program, latest_first=True, failed=False) for program in CHANGES_TREE),
+                          key=lambda one: one.number, reverse=True)
+            last = list(islice(found, limit + 1))
+        changes = []
+        for one in last[:limit]:
+            about = [one.arguments.get("node")] if one.program in ("change", "remove") else []
+            new = one.result if isinstance(one.result, list) else [one.result]
+            nodes = [each for each in dict.fromkeys([*about, *new]) if isinstance(each, str) and each.startswith(path)]
+            changes.append({"number": one.number, "time": one.time, "program": one.program, "by": one.cause.path if isinstance(one.cause, Call) else None, "nodes": nodes, "given": one.arguments})
+        return changes, changes[-1]["number"] if len(last) > limit else None
 
     def world_view(self, path: str = "/", *, offset: int = 0, limit: int = LISTED) -> dict[str, Any] | None:
         """An object as it is, for a frontend; the top level has neither programs nor content. `parameters` is what
