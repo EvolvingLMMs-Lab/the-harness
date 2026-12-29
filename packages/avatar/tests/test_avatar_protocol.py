@@ -291,6 +291,25 @@ class BundleIntegrityAndSecurityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mutable slot fields"):
                 update_slots(pack_dir, dna={"id": "hijacked"})
 
+    def test_update_slots_leaves_dna_and_anchor_as_they_are_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack_dir, _ = _build_sample_charpack(Path(tmp) / "written.charpack")
+            path = pack_dir / "manifest.json"
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest["anchor"]["views"] = {}
+            manifest["dna"]["proportions"]["height_scale"] = 1
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertTrue(verify_charpack(pack_dir).ok)
+
+            update_slots(pack_dir, outfit="coat")
+
+            after = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(after["slots"]["outfit"], "coat")
+            for part in ("dna", "anchor"):
+                self.assertEqual(json.dumps(after[part]), json.dumps(manifest[part]))
+            self.assertEqual(list(after), list(manifest))
+            self.assertTrue(verify_charpack(pack_dir).ok)
+
 
 class ProtocolTargetsAndGuardsTests(unittest.TestCase):
     def setUp(self) -> None:

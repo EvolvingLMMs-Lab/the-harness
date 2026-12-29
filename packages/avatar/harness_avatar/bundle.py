@@ -434,8 +434,13 @@ def update_slots(charpack_dir: Path | str, **slot_updates: Any) -> CharacterMani
     if after_dna_bytes != before_dna_bytes or after_anchor_bytes != before_anchor_bytes:
         raise RuntimeError("invariant violation: dna or anchor changed during update_slots")
 
+    # What is written is the manifest as it is on disk with its slots replaced, not the
+    # validated copy: that one writes dna and anchor in its own way (1 as 1.0, no empty
+    # views), and they stay as their author wrote them.
     manifest_path = root / MANIFEST_FILENAME
-    payload = json.dumps(after_dict, indent=2, ensure_ascii=False) + "\n"
+    written = json.loads(manifest_path.read_text(encoding="utf-8"))
+    written["slots"] = after_dict["slots"]
+    payload = json.dumps(written, indent=2, ensure_ascii=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=str(root))
     tmp_path = Path(tmp_name)
     try:
