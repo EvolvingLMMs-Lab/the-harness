@@ -206,8 +206,8 @@ test('calendar filters overlapping schedules by identity without switching, and 
     assert.equal(await inChromium(page), 'PASS')
 })
 
-// An entry of every day since ten days ago, half an hour long: each of its times is that one entry.
-const repeatedFixture = `<!doctype html><html lang="en"><meta charset="utf-8">
+// An entry of every day since ten days ago, half an hour long: each of its times is that one entry, and the host gives those of the stretch it is asked for.
+const repeatedFixture = (steps) => `<!doctype html><html lang="en"><meta charset="utf-8">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/unified_shell.css">
 <div class="app" data-view="calendar" data-unified-page="calendar"><div class="pc"></div><div class="pg-layer"></div></div>
@@ -225,32 +225,52 @@ try {
     const identity = { id: 'a', name: 'Alpha' }, writes = []
     const at = (days) => { const d = new Date(); d.setDate(d.getDate() + days); return d.setHours(7, 0, 0, 0) / 1000 }
     const first = at(-10)
-    const entries = [1, 2, 3].map((days) => ({ id: 'c1', title: 'Run', kind: 'task', repeat: 'daily', planned: true, by: 'owner', chat: 'main', note: '', has_end: true, first, start: at(days), end: at(days) + 1800 }))
+    const entry = { id: 'c1', title: 'Run', kind: 'task', repeat: 'daily', planned: true, by: 'owner', chat: 'main', note: '', has_end: true }
+    const entries = Array.from({ length: 60 }, (_, n) => ({ ...entry, first, start: at(n - 10), end: at(n - 10) + 1800 }))
+    let given = []
+    const within = (from, to) => { given = entries.filter((e) => e.end > new Date(from) / 1000 && e.start < new Date(to) / 1000); return given }
     window.fetch = async (url, init = {}) => {
-        if (init.method === 'POST') { writes.push(JSON.parse(init.body)); return Response.json({ entries, result: { id: 'c1', repeat: 'daily' } }) }
-        return Response.json(new URL(url, location.href).pathname === '/api/agent/calendar' ? { entries } : {})
+        if (init.method === 'POST') { const said = JSON.parse(init.body); writes.push(said); return Response.json({ entries: within(said.from, said.to), result: { id: 'c1', repeat: 'daily' } }) }
+        const { pathname, searchParams } = new URL(url, location.href)
+        return Response.json(pathname === '/api/agent/calendar' ? { entries: within(searchParams.get('from'), searchParams.get('to')) } : {})
     }
     const app = { view: 'calendar', identity, doingText: () => '', identities: [identity] }
     calendar.actions(app, { blocked: () => false })
     wireActions(document.body)
     await calendar.open(app)
-    await calendar.locate({ ...entries[1], identity: 'a' })
-    $('.pc-pop [data-edit]').click()
-    const end = $('.dlg [data-e]')
-    end.value = end.value.replace('07:30', '08:00')
-    $('.dlg [data-default]').click()
-    await settle()
-    // the host counts how long it is from the entry's own time, unless it is given another one
-    const { until, at: moved } = writes[0]
-    check(until - (moved ?? first) === 3600, 'a later one made an hour long gives an entry that lasts, in hours: ' + (until - (moved ?? first)) / 3600)
-    $('.pc-ev').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))
-    check($$('.menu button').map((b) => b.textContent.trim()).join() === 'Open,Edit,Delete', 'its menu')
+    ${steps}
     $('#result').textContent = 'PASS'
 } catch (err) { $('#result').textContent = 'FAIL: ' + err.message }
 </script>`
 
 test('changing the end of an entry that repeats changes how long each of its times is', { skip }, async () => {
-    assert.equal(await inChromium(repeatedFixture), 'PASS')
+    const page = repeatedFixture(`
+        await calendar.locate({ ...entries[12], identity: 'a' })
+        $('.pc-pop [data-edit]').click()
+        const end = $('.dlg [data-e]')
+        end.value = end.value.replace('07:30', '08:00')
+        $('.dlg [data-default]').click()
+        await settle()
+        // the host counts how long it is from the entry's own time, unless it is given another one
+        const { until, at: moved } = writes[0]
+        check(until - (moved ?? first) === 3600, 'a later one made an hour long gives an entry that lasts, in hours: ' + (until - (moved ?? first)) / 3600)
+        $('.pc-ev').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))
+        check($$('.menu button').map((b) => b.textContent.trim()).join() === 'Open,Edit,Delete', 'its menu')
+    `)
+    assert.equal(await inChromium(page), 'PASS')
+})
+
+test('every view shows each time of an entry that repeats', { skip }, async () => {
+    const page = repeatedFixture(`
+        for (const view of ['day', 'week', 'month', 'schedule']) {
+            $('[data-act="cal-view"][data-arg="' + view + '"]').click()
+            await settle()
+            const shown = $$('.pc-body [data-key]').map((node) => node.dataset.key)
+            check(given.length && shown.join() === given.map((e) => 'a|c1|' + e.start).join(), view + ' shows ' + shown.length + ' of ' + given.length)
+        }
+        check(given.length === 28, 'the schedule goes on for four weeks: ' + given.length)
+    `)
+    assert.equal(await inChromium(page), 'PASS')
 })
 
 test('all-identities search follows membership changes without a new query', { skip }, async () => {

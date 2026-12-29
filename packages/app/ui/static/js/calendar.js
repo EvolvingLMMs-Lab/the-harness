@@ -336,8 +336,7 @@ function draw() {
 }
 
 function schedule(body) {
-    const seen = new Set() // what repeats is there once
-    const planned = visible().filter((e) => scheduled(e) && !seen.has(`${e.source}|${e.id}`) && seen.add(`${e.source}|${e.id}`))
+    const planned = visible().filter(scheduled)
     if (!planned.length) {
         body.innerHTML = `<div class="pc-sched"><div class="st st-empty"><b>${tt('空', 'Empty')}</b><button type="button" class="b" data-act="cal-create">${icon('plus', 14)}${tt('新建日程', 'New event')}</button></div></div>`
         return
