@@ -102,13 +102,13 @@ It shows entries that you, an agent or another agent made, and what was done. An
 | Page | What is there |
 |---|---|
 | Look | The portrait |
-| Profile | Its name, its model, its own folder, the persona it was created with, and its data: share, export a card, back up, restore, bring one over, retire, delete ([Take an identity with you](/docs/use/take-it-with-you/)) |
+| Profile | Its name, its model, its own folder, the persona it was created with, pause, and its data: share, export a card, back up, restore, bring one over, retire, delete ([Take an identity with you](/docs/use/take-it-with-you/)) |
 | Behavior tree | The tree as a drawing, in four layouts, or as a list; all nodes, or only those the agent learned. Select a node to see when it is triggered, what it does and its last five triggers. **History** has each change of the tree, and selecting one rings its nodes. **Export** saves the drawing as PNG or SVG. **Blackboard** has what the last tick measured. Read only |
 | Memory | What it remembered, and its history: what came and what it did. Select one to see what it is about and where it was written. Read only |
 | Tools & Permissions | Whether it asks before it runs commands and who can approve, web search and web pages, its workspaces, its MCP servers and channels |
 | Modules | The packages an agent can use |
 | Channels | Its accounts on chat platforms |
-| Budget | The 24-hour limit of its model and what is left, and pause |
+| Budget | The 24-hour limit of its model and what of it is available now |
 | Usage | What was spent, what a plan covers, the calls whose price is not known, by day, conversation and model |
 
 What an agent does and remembers is changed by telling it, not on these pages ([Ghost Bot](/docs/concepts/resident-agent/)).

@@ -1,7 +1,7 @@
-// Customize › Budget: the 24-hour limit of the model and what is left of it, and the pause of the partner.
+// Customize › Budget: the 24-hour limit of the model and what of it is available now.
 import { esc, tt, word } from '../i18n.js'
 import { get, post, failed } from '../api.js'
-import { press, confirm, toggle, flash, lock, problem } from '../ui.js'
+import { press, flash, lock, problem } from '../ui.js'
 import { quotaText, quotaLimit } from '../settings_logic.js'
 import { QUOTA_DOLLARS } from '../words.js'
 
@@ -47,37 +47,10 @@ function wireQuota(ctx, pane) {
     wireFill()
 }
 
-export function pauseSection(life) {
-    if (typeof life?.paused !== 'boolean') return problem(failed.get('/api/agent/life'), { title: tt('读不到运行状态', 'Failed to load whether it runs'), retry: 'settings' })
-    return `<div class="sr" data-life><div><b>${word('pause', 'pause')}</b></div><div class="ctl">${toggle(life.paused, word('pause', 'pause'))}</div></div>`
-}
-
 export async function draw(ctx) {
-    const [life, usage] = await Promise.all([
-        get('/api/agent/life', { identity: ctx.id }),
-        get('/api/agent/usage', { identity: ctx.id }),
-    ])
-    return quotaSection(usage?.quota) + pauseSection(life)
+    return quotaSection((await get('/api/agent/usage', { identity: ctx.id }))?.quota)
 }
 
 export function wire(ctx, pane) {
     wireQuota(ctx, pane)
-    for (const t of pane.querySelectorAll('[data-life] .tog')) {
-        t.onclick = () => {
-            if (t.getAttribute('aria-busy') === 'true') return
-            const pause = t.getAttribute('aria-checked') !== 'true'
-            return lock(t, (async () => {
-                if (pause && !await confirm({ title: word('pause', 'ask'),
-                    text: word('pause', 'cost'),
-                    yes: word('pause', 'pause'), danger: true })) return
-                const r = await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
-                if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
-                const checked = r.data.paused
-                t.classList.toggle('on', checked)
-                t.setAttribute('aria-checked', String(checked))
-                flash(t.parentElement, tt('已保存', 'Saved'))
-                ctx.app.refresh()
-            })())
-        }
-    }
 }

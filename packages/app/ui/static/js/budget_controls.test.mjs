@@ -5,6 +5,7 @@ if (!globalThis.navigator) Object.defineProperty(globalThis, "navigator", { valu
 globalThis.location = { search: '' }
 globalThis.document ??= { createElement: () => ({ setAttribute() {}, remove() {} }), documentElement: {} }
 const { draw, wire } = await import('./pages/budget.js')
+const { pauseSection, wirePause } = await import('./pages/profile.js')
 const ctx = { id: 'default', get: async () => null, setting: () => '', group: () => '' }
 
 // A switch as wire() finds it in its row: enough of an element for lock() and flash().
@@ -24,11 +25,18 @@ const switchIn = (html, row) => new RegExp(`${row}[^>]*>[\\s\\S]*?aria-checked="
 
 test('the pause shows its own value', async () => {
     for (const paused of [true, false]) {
-        globalThis.fetch = async () => new Response(JSON.stringify({ paused }))
-        const html = await draw(ctx)
-        assert.equal(switchIn(html, 'data-life'), String(paused))
-        assert.doesNotMatch(html, /data-own-mode/)
+        assert.equal(switchIn(pauseSection({ paused }), 'data-life'), String(paused))
     }
+})
+test('the pause is a row of the partner, not of its budget', async () => {
+    const asked = []
+    globalThis.fetch = async (url) => { asked.push(String(url).split('?')[0]); return Response.json({ paused: false, quota: { limit: 10, left: 62, next: null } }) }
+    assert.doesNotMatch(await draw(ctx), /data-life|class="tog/)
+    assert.deepEqual(asked, ['/api/agent/usage'])
+    const { draw: profile } = await import('./pages/profile.js')
+    const drawn = (moved) => profile({ ...ctx, name: 'Ada', advanced: [], value: () => null, app: { identity: { id: 'default' }, identities: [{ id: 'default', name: 'Ada', moved }] } })
+    assert.equal(switchIn(await drawn(false), 'data-life'), 'false')
+    assert.doesNotMatch(await drawn(true), /data-life/) // one that is retired here does not run here
 })
 test('the switch writes its state and shows the answer', async () => {
     const writes = []
@@ -38,7 +46,7 @@ test('the switch writes its state and shows the answer', async () => {
     }
     let refreshed = 0
     const life = control('data-life', true)
-    wire({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: () => null, querySelectorAll: () => [life] })
+    wirePause({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: (s) => (s === '[data-life] .tog' ? life : null) })
     await life.onclick()
     assert.deepEqual(writes, [['/api/agent/resume', { identity: 'default' }]])
     assert.equal(life.getAttribute('aria-checked'), 'false')
@@ -46,10 +54,11 @@ test('the switch writes its state and shows the answer', async () => {
 })
 test('an unavailable life state offers retry instead of an actionable switch', async () => {
     globalThis.fetch = async () => new Response('{}', { status: 503 })
-    const html = await draw(ctx)
-    assert.doesNotMatch(html, /class="tog|data-quota-limit/)
-    assert.equal(html.match(/role="alert"/g).length, 2) // the limit, and whether it runs
-    assert.equal(html.match(/data-act="settings"/g).length, 2)
+    for (const html of [await draw(ctx), pauseSection(null)]) { // the limit, and whether it runs
+        assert.doesNotMatch(html, /class="tog|data-quota-limit/)
+        assert.equal(html.match(/role="alert"/g).length, 1)
+        assert.equal(html.match(/data-act="settings"/g).length, 1)
+    }
 })
 
 test('the quota has one field, a button that fills it up, and what is left', async () => {

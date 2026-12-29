@@ -1,8 +1,8 @@
 // Customize › Profile: the look, the name, the persona it was given, its model (saved at once) and its own
-// folder; its files and key among what is advanced; and backup, sharing and deletion.
+// folder; its files and key among what is advanced; whether it is paused; and backup, sharing and deletion.
 import { esc, tt, word } from '../i18n.js'
-import { post } from '../api.js'
-import { flash, lock, row, ic } from '../ui.js'
+import { get, post, failed } from '../api.js'
+import { confirm, flash, lock, row, ic, problem, toggle } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarHtml } from '../avatars.js'
@@ -56,7 +56,30 @@ export async function draw(ctx) {
         + `<div class="sr" data-own-model-row><div><b id="sr-own-model">${tt('模型', 'Model')}</b></div><div class="ctl">${models.modelTriggerHtml({ html: triggerHtml, attrs: `aria-labelledby="sr-own-model" data-own-model data-value="${esc(mine)}"` })}</div></div>`
         + (wsSnap ? fact(word('workspace', 'work directory'), `${wsSnap.path} · ${wsSnap.used_mb} MB`, copy(wsSnap.path)) : '')
 
-    return dataPage.drawRetiredNotice(ctx) + overview + dataActions
+    const paused = dataPage.isIdentityRetired(ctx) ? '' : pauseSection(await get('/api/agent/life', { identity: ctx.id }))
+    return dataPage.drawRetiredNotice(ctx) + overview + paused + dataActions
+}
+
+export function pauseSection(life) {
+    if (typeof life?.paused !== 'boolean') return problem(failed.get('/api/agent/life'), { title: tt('读不到运行状态', 'Failed to load whether it runs'), retry: 'settings' })
+    return `<div class="sr" data-life><div><b>${word('pause', 'pause')}</b></div><div class="ctl">${toggle(life.paused, word('pause', 'pause'))}</div></div>`
+}
+
+export function wirePause(ctx, pane) {
+    const t = pane.querySelector('[data-life] .tog')
+    if (t) t.onclick = () => {
+        if (t.getAttribute('aria-busy') === 'true') return
+        const pause = t.getAttribute('aria-checked') !== 'true'
+        return lock(t, (async () => {
+            if (pause && !await confirm({ title: word('pause', 'ask'), text: word('pause', 'cost'), yes: word('pause', 'pause'), danger: true })) return
+            const r = await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
+            if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
+            t.classList.toggle('on', r.data.paused)
+            t.setAttribute('aria-checked', String(r.data.paused))
+            flash(t.parentElement, tt('已保存', 'Saved'))
+            ctx.app.refresh()
+        })())
+    }
 }
 
 const LONG = 280 // characters of a persona that are shown before it is opened
@@ -64,6 +87,7 @@ export const personaHtml = (text) => (text.length <= LONG && text.split('\n').le
     : `<details class="fold pf-persona"><summary><span>${esc(text)}</span><i>${tt('展开', 'Show all')}</i><i>${tt('收起', 'Show less')}</i></summary></details>`)
 
 export function wire(ctx, pane) {
+    wirePause(ctx, pane)
     const look = pane.querySelector('[data-face]')
     if (look) look.onclick = () => ctx.app.openCustomizations('appearance')
     const name = pane.querySelector('[data-rename] input')
