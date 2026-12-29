@@ -47,7 +47,6 @@ from harness_agent.agent.nodes import TICK, WAKE
 from harness_agent.agent.permission import lets
 from harness_agent.app import AGENT, AGENT_STORAGE, APP, COMPONENTS, STORAGE, ObjectStore, create_conversations, create_initial_objects, natives
 from harness_agent.app.browser import NAME as BROWSER, OPEN, SEARCH
-from harness_agent.app.chat import MESSAGE, NAME as CHAT
 from harness_agent.app.terminal import EXECUTE, NAME as TERMINAL
 from harness_agent.memory import earlier_world, state
 from harness_agent.memory.state import read, save

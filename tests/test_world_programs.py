@@ -10,7 +10,6 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
-from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 for _sub in ("src", "packages/agent", "tests"):

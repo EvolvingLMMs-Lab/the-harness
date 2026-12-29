@@ -274,13 +274,6 @@ class LifeChat:
         return {"reply_to": to, "reply_preview": {"id": to, "sender": "owner" if own["sender"] == PERSON else self._life.identity.id,
                                                   "excerpt": reply_excerpt(text or ", ".join(file["name"] for file in files), str(passage or ""))}}
 
-    def entered(self, id: str, occurred: Occurred) -> None:
-        """The event of a message with this id has entered, if it has: the frontend that sent it knows it by that."""
-        if occurred.entered and (happened := self._life.world_happened(occurred)) is not None:  # else it was not let in
-            self._called[happened["object"]] = id
-            while len(self._called) > CALLED:
-                del self._called[next(iter(self._called))]
-
     def name_account(self) -> None:
         """What the account of this agent is called on this host is in the chat as it is here. In the thread of the loop."""
         life, account = self._life, self._life.identity.id

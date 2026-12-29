@@ -18,7 +18,7 @@ from harness_agent.app.consent import ALLOW, ALLOW_ONCE, CHOOSE, CONSENTING, CON
 from harness_agent.app.installing import OPEN as OF_THE_APP
 from harness_agent.app.terminal import NAME as TERMINAL, OPEN_THERE, where_of
 from harness_agent.runtime.life_calendar import PERSON
-from harness_agent.world import NoSuchObject, WorldError, WorldObject
+from harness_agent.world import NoSuchObject, World, WorldError, WorldObject
 
 if TYPE_CHECKING:
     from harness_agent.runtime.life import Life

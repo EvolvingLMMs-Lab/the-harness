@@ -5,7 +5,6 @@ import contextlib
 import io
 import json
 import threading
-import time
 import unittest
 from unittest import mock
 
