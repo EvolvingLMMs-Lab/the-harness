@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -342,13 +343,20 @@ def share(library, where: str, *, name: str | None = None, version: str | None =
     name = package_name(name or library.name)
 
     def write(folder, version, source):
-        install = f"the-harness install {source}"
+        install = f"the-harness install {_shell_word(source)}"
         built = build(library, folder, name=name, version=version, summary=summary, with_memory=with_memory,
                       install=install)
         return {"library": str(library), "library_version": built["version"], "entries": built["entries"],
                 "warnings": built["warnings"], "memory": with_memory, "install": install, "summary": built["summary"]}
 
     return send(where, name, write, version=version, private=private, url=url, confirm=confirm, log=log)
+
+
+def _shell_word(text: str) -> str:
+    """`text` as one word of a line pasted into this computer's shell (a path with spaces)."""
+    if os.name == "nt":
+        return f'"{text}"' if re.search(r"\s", text) else text
+    return shlex.quote(text) if re.search(r"[^\w@%+=:,./#-]", text) else text
 
 
 def send(where: str, name: str, write, *, version: str | None = None, private: bool = False, url: str = "",

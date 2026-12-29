@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -191,6 +192,17 @@ class SharedLibraryTests(Temporary):
         self.assertEqual(Library(library).capture().entries, ())
         with self.assertRaisesRegex(ValueError, "no entry"):
             ask("retire", why="Twice")
+
+    def test_the_install_line_of_an_archive_in_a_folder_with_spaces_works_when_pasted(self):
+        library = self.learned()
+        code, out, err = self.run_cli("share", str(library), str(self.root / "QA folder"), "--yes", "--json")
+        self.assertEqual(code, 0, err)
+        install = json.loads(out)["install"]
+        argv = shlex.split(install)
+        self.assertEqual(argv[:2], ["the-harness", "install"])
+        self.assertEqual(Path(argv[2]), (self.root / "QA folder" / "my-app.tar.gz").resolve())
+        with tarfile.open(self.root / "QA folder" / "my-app.tar.gz") as tar:
+            self.assertIn(install, tar.extractfile("my-app/README.md").read().decode())
 
     def test_a_share_that_stops_while_writing_keeps_the_earlier_archive(self):
         library = self.learned()
