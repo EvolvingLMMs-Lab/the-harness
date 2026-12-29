@@ -6,6 +6,7 @@ import { confirm, flash, lock, row, ic, problem, toggle } from '../ui.js'
 import * as models from '../models.js'
 import * as dataPage from './data.js'
 import { renderAvatarHtml } from '../avatars.js'
+import { lifeState } from '../chat-state.js'
 
 export const identity = true
 let modelsList = []
@@ -62,8 +63,10 @@ export async function draw(ctx) {
 
 export function pauseSection(life) {
     if (typeof life?.paused !== 'boolean') return problem(failed.get('/api/agent/life'), { title: tt('读不到运行状态', 'Failed to load whether it runs'), retry: 'settings' })
-    return `<div class="sr" data-life><div><b>${word('pause', 'pause')}</b></div><div class="ctl">${toggle(life.paused, word('pause', 'pause'))}</div></div>`
+    return `<div class="sr" data-life><div><b>${word('pause', 'pause')}</b></div><div class="ctl"><span class="ro">${esc(runsText(life))}</span>${toggle(life.paused, word('pause', 'pause'))}</div></div>`
 }
+// How it is now: what keeps it from going on, as everywhere (chat-state.js), or that it runs.
+const runsText = (life) => lifeState(life.state, life.problem) || word('workspace', 'running')
 
 export function wirePause(ctx, pane) {
     const t = pane.querySelector('[data-life] .tog')
@@ -76,7 +79,7 @@ export function wirePause(ctx, pane) {
             if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
             t.classList.toggle('on', r.data.paused)
             t.setAttribute('aria-checked', String(r.data.paused))
-            flash(t.parentElement, tt('已保存', 'Saved'))
+            pane.querySelector('[data-life] .ro').textContent = runsText(r.data)
             ctx.app.refresh()
         })())
     }

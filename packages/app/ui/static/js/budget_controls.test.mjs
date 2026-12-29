@@ -23,9 +23,16 @@ function control(row, checked) {
 // The state of the first switch after a row's marker.
 const switchIn = (html, row) => new RegExp(`${row}[^>]*>[\\s\\S]*?aria-checked="(\\w+)"`).exec(html)?.[1]
 
-test('the pause shows its own value', async () => {
-    for (const paused of [true, false]) {
-        assert.equal(switchIn(pauseSection({ paused }), 'data-life'), String(paused))
+// What stands between the name of the pause and its switch.
+const stateIn = (html) => /class="ro">([^<]*)</.exec(html)?.[1]
+
+test('the pause shows its own value, and how the partner is now', async () => {
+    const { setLanguage } = await import('./i18n.js')
+    for (const [language, running, paused, off] of [['zh', '运行中', '已暂停', '未运行'], ['en', 'Running', 'Paused', 'Not running']]) {
+        setLanguage(language)
+        for (const [life, on, said] of [[{ paused: true, state: 'paused' }, 'true', paused], [{ paused: false, state: 'running' }, 'false', running], [{ paused: false, state: 'not open' }, 'false', off]]) {
+            assert.deepEqual([switchIn(pauseSection(life), 'data-life'), stateIn(pauseSection(life))], [on, said])
+        }
     }
 })
 test('the pause is a row of the partner, not of its budget', async () => {
@@ -42,14 +49,15 @@ test('the switch writes its state and shows the answer', async () => {
     const writes = []
     globalThis.fetch = async (url, init) => {
         writes.push([url, JSON.parse(init.body)])
-        return new Response(JSON.stringify({ paused: false }))
+        return new Response(JSON.stringify({ paused: false, state: 'running' }))
     }
     let refreshed = 0
-    const life = control('data-life', true)
-    wirePause({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: (s) => (s === '[data-life] .tog' ? life : null) })
+    const life = control('data-life', true), state = { textContent: 'Paused' }
+    wirePause({ id: 'default', app: { refresh: () => { refreshed++ } } }, { querySelector: (s) => ({ '[data-life] .tog': life, '[data-life] .ro': state })[s] || null })
     await life.onclick()
     assert.deepEqual(writes, [['/api/agent/resume', { identity: 'default' }]])
     assert.equal(life.getAttribute('aria-checked'), 'false')
+    assert.equal(state.textContent, 'Running')
     assert.equal(refreshed, 1)
 })
 test('an unavailable life state offers retry instead of an actionable switch', async () => {
