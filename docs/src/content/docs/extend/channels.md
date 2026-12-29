@@ -92,7 +92,8 @@ a `data:` URL), `url` (a link to open), `text` (a line).
 The `online` event says with `online: true` that the account is there, and with `user` what it is called;
 the same account that was disconnected goes on in its object by that name. `online: false` with
 `login: false` and a `reason` says that the login is refused, and the object says so too. Without
-`login` it is only cut off for a while, and nothing in the world changes.
+`login` it is only cut off for a while, and nothing in the world changes. A space in Python tells
+it in this way with `harness.sdk.space_online`.
 
 ### Groups: `groups`
 

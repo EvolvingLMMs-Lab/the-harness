@@ -15,6 +15,7 @@ from pathlib import Path
 
 from agent_space.space import Failed, Refused, Space, Uncertain
 from agent_space.util import now
+from harness.sdk import space_online
 
 from .transport import DeliveryUnknown, Rejected, Stream, valid_reply_url
 
@@ -69,8 +70,6 @@ class DingTalkSpace:
         self.stream = stream
         self._clock = clock
         self.account = account
-        self._refused = False
-        self.online = False
         self._messages = OrderedDict()
         self._replies = {}
         self._seen = OrderedDict()
@@ -88,14 +87,15 @@ class DingTalkSpace:
             },
             vocabulary=VOCABULARY,
         )
+        self.online = space_online.Online(self.space, "dingtalk.online", lambda: {"account": self.account} if self.account else {})
         handlers = self.space.handlers
         handlers.observe = self._observe
         handlers.verbs["dingtalk.reply"] = self._reply
 
     def _observe(self, ctx):
         confirmed = now()
-        account = {"id": "account", "type": "dingtalk.account", "online": self.online, "confirmed": confirmed,
-                   **({"account": self.account} if self.account else {}), **({"login": False} if self._refused else {})}
+        account = {"id": "account", "type": "dingtalk.account", **self.online.shown(), "confirmed": confirmed,
+                   **({"account": self.account} if self.account else {})}
         messages = list(self._messages.values())
         chats = {
             m["chat"]: {
@@ -110,17 +110,9 @@ class DingTalkSpace:
             value["forms"] = {"text": {"media": "text/plain", "data": "\n".join(lines)}}
         return value
 
-    def _set_online(self, online):
-        if self.online != online:
-            self.online = online
-            self.space.emit("dingtalk.online", {"online": online, **({"account": self.account} if self.account else {})}, things=["account"], source="outside")
-
     def _connection_failed(self, refused=False):
         self.space.emit("dingtalk.connection_failed", {}, things=["account"], source="outside")
-        if refused != self._refused:
-            self._refused = refused
-            if refused:
-                self.space.emit("dingtalk.online", {"online": False, "login": False, "reason": "DingTalk refuses the app"}, things=["account"], source="outside")
+        self.online.is_now(False, "DingTalk refuses the app" if refused else "the connection to DingTalk failed", refused)
 
     def receive(self, delivery, data):
         if data.get("msgtype") != "text":
@@ -183,7 +175,7 @@ class DingTalkSpace:
 
     async def serve(self, listen, ready):
         listener = await self.space.listen(listen)
-        connection = asyncio.create_task(self.stream.run(self.receive, self._set_online, self._connection_failed))
+        connection = asyncio.create_task(self.stream.run(self.receive, self.online.is_now, self._connection_failed))
         close = asyncio.create_task(self.space.wait_closed())
         try:
             ready(listener.address)

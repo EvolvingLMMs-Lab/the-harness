@@ -357,8 +357,8 @@ class Arriving(unittest.TestCase):
             async with World() as w:
                 w.gh.failing = ("gh.failed", "gh: Requires authentication (HTTP 401)")
                 await w.until(lambda: not w.space.online)
-                self.assertIn("gh auth login", w.space.reason)
-                self.assertTrue(w.space.refused)
+                self.assertIn("gh auth login", w.space.online.reason)
+                self.assertTrue(w.space.online.refused)
                 w.gh.failing = None
                 w.gh.notify(7, updated="2026-12-01T10:00:00Z")
                 await w.arrived()

@@ -69,7 +69,7 @@ online = "chat.online"    # the event (data: online, user, reason, login)
 
 账号等待登录时，前端显示 `text`（其中的 `{<id>}` 换成字段的值）。声明了 `verb` 时，会以主人的身份调用它，并把它的结果也显示出来：`qr`（一张图片，`data:` URL）、`url`（一个要打开的链接）、`text`（一行文字）。
 
-`online` 事件带 `online: true` 时表示账号在线，`user` 是它在那里叫什么；断开过的同一个账号按这个名字接着用原来的对象。`online: false` 加 `login: false` 和 `reason` 表示登录被拒绝，对象里也会写明。没有 `login` 时只是一时断线，世界里没有变化。
+`online` 事件带 `online: true` 时表示账号在线，`user` 是它在那里叫什么；断开过的同一个账号按这个名字接着用原来的对象。`online: false` 加 `login: false` 和 `reason` 表示登录被拒绝，对象里也会写明。没有 `login` 时只是一时断线，世界里没有变化。用 Python 写的 space 用 `harness.sdk.space_online` 这样上报。
 
 ### 群：`groups`
 
