@@ -17,14 +17,16 @@ A request goes to the user as a `physical_request` record (its `sensitive` kind 
 `target` in words, or the app and window of physical input); the conversation answers it
 (confirm), in every frontend.
 
-WORDS is one key table for every frontend: English with {placeholders}; the terminals
-say() them, the pages get them in GET /api/info and translate by key."""
+WORDS is one key table for every frontend: both languages with {placeholders}; the terminals
+say() them, the pages get the English in GET /api/info."""
 
 import hmac
 import json
 import os
 import re
 import secrets
+
+from harness.words import spoken
 
 
 WORKER_APPROVAL_KEY = "HARNESS_WORKER_APPROVAL_KEY"
@@ -88,31 +90,32 @@ def request(kind: str, target: str, actions=(), **detail) -> dict:
 
 
 # doing.*: what a step does (a rule's actions); answer.* and allowed.*: one per REMEMBER value
-# (runtime/safety/input.py), then the others; label.*: an app and a window as rules and requests name them.
+# (runtime/safety/input.py), then the others; label.*: an app and a window as rules and requests name them. {key: (Chinese, English)}.
 WORDS = {
-    "doing.pointer": "click", "doing.drag": "drag", "doing.keyboard": "press keys", "doing.clipboard": "type",
-    "doing.foreground": "switch windows", "doing.other": "act",
-    "request": "it wants to {doing} in {app}{window} with your mouse and keyboard",
-    "asks": "agent {agent} of session {session} wants to use your mouse and keyboard: {what}",
-    "sensitive": "it wants to do something that waits for you ({kind}): {target}",
-    "sensitive.credentials": "credentials", "sensitive.payment": "a payment", "sensitive.sending": "sending",
-    "sensitive.deleting": "deleting", "sensitive.irreversible": "a step that cannot be undone",
-    "sensitive.environment": "another environment", "sensitive.agents": "sub-agents",
-    "sensitive.program": "a step of its program on this computer",
-    "answer.once": "allow this time", "answer.app": "{app} is fine for this chat",
-    "answer.session": "anything is fine for this chat", "answer.always": "always allow {app}",
-    "answer.no": "don't allow", "answer.later": "not now", "answer.why": "reason (optional, it will see this)",
-    "allowed.once": "allowed this time", "allowed.app": "{app} is allowed for this chat",
-    "allowed.session": "anything is allowed for this chat",
-    "allowed.always": "{app} is always allowed now: a rule in your settings", "refused": "not allowed{reason}",
-    "label.app": "app (e.g. wechat)", "label.window": "words in the window title", "label.that_app": "that app",
-    "label.this_window": "this window", "label.the_window": "the window {title}",
+    "doing.pointer": ("点击", "click"), "doing.drag": ("拖动", "drag"), "doing.keyboard": ("按键", "press keys"),
+    "doing.clipboard": ("输入文字", "type"), "doing.foreground": ("切换窗口", "switch windows"), "doing.other": ("操作", "act"),
+    "request": ("它要用你的鼠标和键盘在 {app}{window} 里{doing}", "it wants to {doing} in {app}{window} with your mouse and keyboard"),
+    "asks": ("对话 {session} 里的 {agent} 要用你的鼠标和键盘：{what}", "agent {agent} of session {session} wants to use your mouse and keyboard: {what}"),
+    "sensitive": ("它要做一件等你决定的事（{kind}）：{target}", "it wants to do something that waits for you ({kind}): {target}"),
+    "sensitive.credentials": ("凭证", "credentials"), "sensitive.payment": ("付款", "a payment"), "sensitive.sending": ("发送", "sending"),
+    "sensitive.deleting": ("删除", "deleting"), "sensitive.irreversible": ("不能撤销的一步", "a step that cannot be undone"),
+    "sensitive.environment": ("另一个环境", "another environment"), "sensitive.agents": ("子 Agent", "sub-agents"),
+    "sensitive.program": ("它的程序在这台电脑上的一步", "a step of its program on this computer"), "answer.once": ("允许这一次", "allow this time"),
+    "answer.app": ("这段对话里可以用 {app}", "{app} is fine for this chat"), "answer.session": ("这段对话里都可以", "anything is fine for this chat"),
+    "answer.always": ("以后都允许 {app}", "always allow {app}"), "answer.no": ("拒绝", "don't allow"), "answer.later": ("稍后", "not now"),
+    "answer.why": ("理由（可不填，它会看到）", "reason (optional, it will see this)"), "allowed.once": ("已允许这一次", "allowed this time"),
+    "allowed.app": ("这段对话里可以用 {app}", "{app} is allowed for this chat"),
+    "allowed.session": ("这段对话里都可以", "anything is allowed for this chat"),
+    "allowed.always": ("以后都允许 {app}：已写进设置里的规则", "{app} is always allowed now: a rule in your settings"),
+    "refused": ("已拒绝{reason}", "not allowed{reason}"), "label.app": ("应用（例如 wechat）", "app (e.g. wechat)"),
+    "label.window": ("窗口标题里的字", "words in the window title"), "label.that_app": ("那个应用", "that app"),
+    "label.this_window": ("这个窗口", "this window"), "label.the_window": ("窗口 {title}", "the window {title}"),
 }
 
 
 def say(key: str, **values) -> str:
-    """WORDS[key] with its placeholders filled in (one not given: nothing)."""
-    return re.sub(r"\{(\w+)\}", lambda match: str(values.get(match.group(1), "") or ""), WORDS[key])
+    """WORDS[key], in the language of this process, with its placeholders filled in (one not given: nothing)."""
+    return re.sub(r"\{(\w+)\}", lambda match: str(values.get(match.group(1), "") or ""), WORDS[key][0 if spoken() == "zh" else 1])
 
 
 # The confirmation policies: never ask (evaluation), or ask before every program.

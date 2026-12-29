@@ -23,7 +23,7 @@ the-harness -r "trip notes"              # open a conversation, by its id or tit
 | 命令 | |
 |---|---|
 | `the-harness status` | 一屏显示版本、模型、身份、会话宿主和接入的东西（`--json`） |
-| `the-harness doctor` | 这台电脑缺什么，每一行带修法：Python、模型及其 key 或登录状态、会话宿主能否启动、被跳过的扩展包、这个终端里的 `the-harness` 是哪一个。什么都不缺时退出状态为 0，否则为 1（`--json`） |
+| `the-harness doctor` | 这台电脑缺什么，每一行带修法：Python、模型及其 key 或登录状态、会话宿主能否启动、被跳过的模块、这个终端里的 `the-harness` 是哪一个。什么都不缺时退出状态为 0，否则为 1（`--json`） |
 | `the-harness setup`、`the-harness model` | 重新走一遍首次引导；只选模型 |
 | `the-harness config show \| get KEY \| set KEY VALUE \| unset KEY \| edit \| path` | 设置，每一项的名字是 `section.key`（[设置](/docs/zh-cn/reference/settings/)）；`--identity ID` 读写一个 agent 身份自己的值；提供商的 key 用它的变量名设置（`the-harness config set OPENROUTER_API_KEY ...`），和凭据存在一起 |
 | `the-harness sessions` | 身份的对话：`list`（`-q TEXT`、`--archived`）、`new`、`rename CHAT TITLE`、`pin`、`archive`、`delete`；以及任务的会话（`ls`、`show`、`stop`、`resume` 等） |
@@ -31,10 +31,10 @@ the-harness -r "trip notes"              # open a conversation, by its id or tit
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | 会话宿主：它怎么运行、启动或停止它、登录时启动它 |
 | `the-harness usage`、`the-harness calendar`、`the-harness agent`、`the-harness library` | 一个身份的花费和日历；身份本身，包括和它说话、它的工作区、行为树和记忆；任务的各个库（[身份](/docs/zh-cn/use/identities/)、[花费](/docs/zh-cn/use/spending/)） |
 | `the-harness channels`、`the-harness mcp`、`the-harness agents` | 接入的东西；每一类都有 `list`、`add`、`remove` 和 `test`，`mcp` 另有 `browse`、`install`、`import`、`edit`、`tools`、`login` 和 `logout`（[接入 MCP 服务器和 Agent Skills](/docs/zh-cn/extend/mcp/)） |
-| `the-harness update` | 更新 The Harness 和已安装的扩展包 |
+| `the-harness update` | 更新 The Harness 和已安装的模块 |
 | `the-harness completion bash \| zsh \| fish` | 打印补全脚本：`the-harness completion bash >> ~/.bashrc` |
 
-有两条扩展包的命令和上面的同名：`the-harness config EXPERIMENT` 是评测包的（一个实验解析后的配置），带服务名或 `--deploy` 的 `the-harness status` 是 `local-models` 包的（一个 deploy 的服务）。
+有两条模块的命令和上面的同名：`the-harness config EXPERIMENT` 是评测包的（一个实验解析后的配置），带服务名或 `--deploy` 的 `the-harness status` 是 `local-models` 包的（一个 deploy 的服务）。
 
 选项写在命令之后，例如 `the-harness run "task" --model MODEL`。终端和 `the-harness run` 续接时都保留会话原来的模型、工作区和运行设置，不接受 `--model`、`--effort`、`--folder` 等新对话选项。打开终端后，`/effort LEVEL` 改变当前对话，`/model` 只选择新对话的模型；在和 agent 身份的对话里，两者改的都是这个身份的。重新启动已结束的会话，需要它保存的模型条目仍处于启用状态。终端的 `--agent` 也不接受 `--model` 或 `--effort`；要给外部 agent 的单次任务指定推理强度，使用 `the-harness run "task" --agent NAME --effort LEVEL`。
 

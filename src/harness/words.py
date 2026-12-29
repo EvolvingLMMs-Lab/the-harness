@@ -3,15 +3,21 @@
     word("life", "paused")                         "Paused"
     word("cost", "there", machine="ada@far")       the sentence with what is in it
 
-The terminal chat and the command line read this table (their fixed text is English), and the desktop app reads
-`packages/app/ui/static/js/words.js`, which `python tools/words.py` writes from it. A test fails when that file is not
-what would be written now. A name that is not here is what a package or a platform calls something: it is shown as it is.
+The terminal chat and the command line read this table, and the desktop app reads `packages/app/ui/static/js/words.js`, which
+`python tools/words.py` writes from it. A test fails when that file is not what would be written now. A name that is not
+here is what a package or a platform calls something: it is shown as it is.
+
+A process says them in one language, English until `speak` sets another: the terminal chat sets that of the settings, and
+the command line, whose output is English, sets none. What only a terminal says is in `texts.py`.
 
 What is composed of these names (a judgment, a request, a workspace) is in `agent_text.py`, `requests.py` and
 `workspaces.py`, and for the app in its modules of the same kind; `tests/frontend_cases.json` holds what both say.
 
 Standard library only."""
 from __future__ import annotations
+
+import locale
+import os
 
 # {group: {name: (Chinese, English)}}. `{…}` is filled in where it is shown.
 WORDS: dict[str, dict[str, tuple[str, str]]] = {
@@ -207,23 +213,40 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "created by you": ("由你创建", "Created by you"), "created by the agent": ("由助手创建", "Created by assistant"), "created by": ("由 {name} 创建", "Created by {name}"),
         "requested": ("受托执行", "Requested task"), "on its own": ("自主执行", "Autonomous run"),
         "task": ("任务", "Task"), "reminder": ("提醒", "Reminder"), "goal": ("目标", "Goal"), "plan": ("打算", "Plan"),
+        "no repeat": ("不重复", "Does not repeat"), "daily": ("每天", "Every day"), "weekly": ("每周", "Every week"),
+        "paused": ("已暂停", "Paused"), "asleep": ("已休眠", "Asleep"),
+        # What is asked before an entry that repeats is deleted: it goes with all of its times.
+        "delete repeated": ("删除全部重复的“{name}”？", "Delete all occurrences of “{name}”?"), "delete all": ("全部删除", "Delete all"),
+        "not one deleted": ("不能只删这一次。", "It cannot be deleted for one occurrence only."),
+    },
+    # How what was on the calendar ended.
+    "outcome": {
+        "done": ("完成", "done"), "refused": ("拒绝", "refused"), "failed": ("失败", "failed"), "cancelled": ("取消", "cancelled"), "unknown": ("不确定", "unknown"),
+        "pending": ("进行中", "in progress"), "missed": ("错过", "missed"),
     },
     # What was paid for besides a conversation.
     "spent on": {
         "learning": ("学习", "Learning"), "task": ("任务", "Task"), "skill": ("技能", "Skill"), "title": ("标题生成", "Titles"), "other": ("其他", "Other"),
     },
+    # What an MCP server is now.
+    "server": {
+        "off": ("已关闭", "off"), "waiting": ("等待登录", "waiting for sign-in"), "sign_in": ("需要登录", "sign-in needed"), "untested": ("未测试", "not tested"),
+        "failed": ("连接失败", "failed"), "tools": ("{count} 个工具", "{count} tools"),
+    },
     # What a module brings, by the keys of its manifest, and the facts of it (packages/describe.py).
     "brings": {
         "kinds": ("环境种类", "Kinds of environment"), "embodiments": ("环境", "Environments"), "skills": ("技能", "Skills"), "agent_skills": ("Agent 技能", "Agent Skills"),
         "benches": ("评测", "Benchmarks"), "services": ("服务", "Services"), "spaces": ("渠道", "Channels"), "prompts": ("提示词", "Prompts"), "profiles": ("配置", "Profiles"),
-        "experiments": ("实验", "Experiments"), "libraries": ("学到的", "What was learned"), "pages": ("页面", "Pages"), "identity": ("伙伴", "Agents"), "settings": ("设置", "Settings"),
+        "experiments": ("实验", "Experiments"), "libraries": ("记忆库", "Libraries"), "pages": ("页面", "Pages"), "identity": ("伙伴", "Agents"), "settings": ("设置", "Settings"),
         "config_keys": ("配置项", "Configuration keys"), "commands": ("命令", "Commands"), "agents": ("外部 Agent", "External agents"), "host": ("后台", "Background"),
         "workspaces": ("工作区", "Workspaces"),
     },
     "module fact": {
-        "installed": ("已安装", "Installed"), "problem": ("问题", "Problem"), "services": ("能启动的服务", "Services it can start"), "environment": ("会安装的环境", "Installs an environment for"),
-        "skill": ("为技能安装", "Installs for the skill"), "commands": ("命令", "Commands"), "code": ("含 Python 代码", "Contains Python code"), "versions": ("版本", "Versions"),
-        "registry": ("来源", "Registry"),
+        "name": ("名称", "Name"), "version": ("版本", "Version"), "scope": ("范围", "Scope"), "on": ("启用", "On"), "source": ("来源", "Source"), "provides": ("提供", "Provides"),
+        "problem": ("问题", "Problem"), "installed": ("已安装", "Installed"), "summary": ("简介", "Summary"), "depends": ("依赖", "Depends on"),
+        "services": ("能启动的服务", "Services it can start"), "environment": ("会安装的环境", "Installs an environment for"), "skill": ("为技能安装", "Installs for the skill"),
+        "commands": ("命令", "Commands"), "code": ("含 Python 代码", "Contains Python code"), "platforms": ("运行于", "Runs on"), "versions": ("版本", "Versions"),
+        "registry": ("目录", "Registry"),
     },
     # What stays on this computer when an agent is shared, by what the preview says of it.
     "kept here": {
@@ -305,10 +328,33 @@ OWN_TOOLS: dict[str, tuple[str, str]] = {
 }
 
 
-def word(group: str, name, /, language: str = "en", **given) -> str:
-    """What `name` of `group` is called; a name that is not in the table is shown as it is."""
+_spoken = "en"
+
+
+def speak(language: str) -> None:
+    """Say everything in `language` from now on: "zh", or English."""
+    global _spoken
+    _spoken = "zh" if language == "zh" else "en"
+
+
+def spoken() -> str:
+    return _spoken
+
+
+def lang_of(values: dict | None = None) -> str:
+    """The language that the settings say, that of the computer when they say none: "zh" or "en", which is read where there is no
+    translation into the one that is set."""
+    choice = str(((values or {}).get("general") or {}).get("language") or "system").strip().lower()
+    if choice == "system":
+        choice = os.environ.get("LC_ALL") or os.environ.get("LANG") or locale.getlocale()[0] or ""
+    return "zh" if choice.lower().startswith(("zh", "chinese")) else "en"  # Windows says Chinese (Simplified)_China
+
+
+def word(group: str, name, /, language: str | None = None, **given) -> str:
+    """What `name` of `group` is called, in `language` if it is not that of the process; a name that is not in the table is
+    shown as it is."""
     found = WORDS[group].get(name)
     if found is None:
         return str(name or "")
-    text = found[0 if language == "zh" else 1]
+    text = found[0 if (language or _spoken) == "zh" else 1]
     return text.format(**given) if given else text

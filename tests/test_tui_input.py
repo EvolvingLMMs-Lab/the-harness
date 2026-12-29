@@ -18,6 +18,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 from harness.settings import ChoiceRequired
+from harness.texts import t
 from harness.tui import views
 from harness.tui.chat import Completions
 
@@ -235,9 +236,9 @@ class LeaveTests(unittest.TestCase):
 
     def test_a_lost_host_stops_showing_the_conversation_as_working(self):
         chat = bare(status="RUNNING", interrupted=True, ask=None, generation=3)
-        chat._lost(3, "(the session host at http://127.0.0.1:1 does not answer)")
+        chat._came({"event": "connection", "error": OSError("refused")}, 3)
         self.assertNotEqual(chat.status, "RUNNING")
-        self.assertIn("does not answer", chat.notes[-1])
+        self.assertEqual(chat.notes[-1], t("conversation", "lost"))
 
 
 class ApproveCompletionTest(unittest.TestCase):

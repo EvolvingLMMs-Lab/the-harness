@@ -55,7 +55,7 @@ Setting = namedtuple("Setting", "default kind bounds about applies fields exampl
 _CORE_SCHEMA = {section: {key: Setting(*row) for key, row in rows.items()} for section, rows in {
     "general": {
         "language": ("system", "choice", ("system", "zh", "en", "ja"),
-                     "the page's language (system: the browser's)", "now"),
+                     "the language of the app and of the terminal chat (system: the computer's)", "now"),
         "theme": ("system", "choice", ("system", "light", "dark"), "the theme of the page: light or dark (system: the computer's)", "now"),
         "thinking": ("collapsed", "choice", ("collapsed", "expanded", "hidden"),
                      "how model thinking is shown in chats: collapsed (single-line header, click or Ctrl+O to inspect), "

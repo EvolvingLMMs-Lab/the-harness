@@ -42,7 +42,7 @@ in another conversation.
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | the session host: how it runs, start or stop it, start it at login |
 | `the-harness usage`, `the-harness calendar`, `the-harness agent`, `the-harness library` | an identity's spending and calendar; the identities themselves, with what is said to one, its workspaces, its behavior tree and its memory; the libraries of tasks ([Identities](/docs/use/identities/), [Spending](/docs/use/spending/)) |
 | `the-harness channels`, `the-harness mcp`, `the-harness agents` | what is connected; each takes `list`, `add`, `remove` and `test`, and `mcp` also `browse`, `install`, `import`, `edit`, `tools`, `login` and `logout` ([Connect MCP servers and Agent Skills](/docs/extend/mcp/)) |
-| `the-harness update` | update The Harness and the installed packages |
+| `the-harness update` | update The Harness and the installed modules |
 | `the-harness completion bash \| zsh \| fish` | print a completion script: `the-harness completion bash >> ~/.bashrc` |
 
 Two commands of packages share a name with these: `the-harness config EXPERIMENT` is the

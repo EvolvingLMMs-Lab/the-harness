@@ -21,8 +21,9 @@ from rich.console import Console
 from harness.core.lanes import Lanes
 from harness.settings import ChoiceRequired
 from harness.tui import editing, keymap, views
-from harness.host.client import RemoteError
-from harness.tui.chat import Chat, LOST
+from harness.host.client import HostGone, RemoteError
+from harness.texts import t
+from harness.tui.chat import Chat, LOST, _records
 from harness.tui.history import History
 
 HISTORY = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -49,7 +50,7 @@ def chat(**fields):
         host=None, start=None, learning=None, armed={}, model=None, workspace=None,
         seen=[], answers=[], skills=[], printed=[], lanes=Lanes(), names={}, program=None, last_program=None,
         programs=0, said=None, keymap=keymap.Keymap(keymap.defaults()), attachments=editing.Attachments(),
-        history=History(HISTORY.name, "here"))
+        history=History(HISTORY.name, "here"), unread=False)
     found.console = Console(file=io.StringIO(), force_terminal=False, width=80)
     found.app = SimpleNamespace(output=DummyOutput(), invalidate=lambda: None, is_running=False, loop=None)
     found.notes, found.sent = [], []
@@ -140,12 +141,55 @@ class SessionTests(unittest.TestCase):
     def test_lost_host_invalidates_reference_and_resume_reconnects(self):
         old, replacement = object(), object()
         found = chat(host=old, status='RUNNING')
-        found._lost(0, 'gone')
+        found._came({'event': 'connection', 'error': OSError('gone')}, 0)
         self.assertIsNone(found.host)
         self.assertEqual(found.status, LOST)
         with patch('harness.host.Host.connect', return_value=replacement) as connect:
             self.assertIs(found._host(), replacement)
         connect.assert_called_once_with(start=True)
+
+    def test_a_host_that_answers_again_is_gone_on_with(self):
+        again = object()
+        found = chat(host=object(), status='RUNNING', conversation=SimpleNamespace(status='IDLE'))
+        found._came({'event': 'connection', 'error': OSError('gone')}, 0)
+        found._came({'event': 'connection', 'error': None, 'host': again}, 0)
+        self.assertEqual((found.host, found.status), (again, 'IDLE'))
+        self.assertEqual(found.notes, [t('conversation', 'lost'), t('conversation', 'found again')])
+
+    def test_a_record_that_cannot_be_read_is_said_once_and_the_next_is_shown(self):
+        shown = []
+        def show(record):
+            if 'text' not in record:
+                raise KeyError('text')
+            shown.append(record['text'])
+        found = chat(status='RUNNING', show=show)
+        for record in ({'text': 'one'}, {}, {'event': 'unread', 'error': ValueError('x')}, {'text': 'two'}):
+            found._came(record, 0)
+        self.assertEqual((shown, found.status), (['one', 'two'], 'RUNNING'))
+        self.assertEqual([note for note in found.notes if t('conversation', 'unreadable') in note], found.notes)
+        self.assertEqual(len(found.notes), 1)
+
+    def test_a_session_goes_on_after_what_cannot_be_read_and_where_its_host_answers_again(self):
+        host, stop, asked = SimpleNamespace(url='http://new', token='new', find_again=lambda: None), threading.Event(), []
+        class Session:
+            url, token, answers = 'http://old', 'old', iter([OSError('refused'), {}])
+            def records(self, after, stop):
+                asked.append((self.url, after))
+                if len(asked) == 1:
+                    yield {'seq': 4}
+                    raise KeyError('seq')
+                if len(asked) == 2:
+                    raise HostGone('no answer')
+                yield {'seq': 6}
+            def describe(self):
+                answer = next(self.answers)
+                if isinstance(answer, Exception):
+                    raise answer
+        with patch('harness.tui.chat.RECONNECT', 0.01):
+            came = list(_records(Session(), host, stop))
+        self.assertEqual([record.get('seq') or (record['event'], record['error'] is None) for record in came],
+                         [4, ('unread', False), ('connection', False), ('connection', True), 6])
+        self.assertEqual(asked, [('http://old', -1), ('http://old', 5), ('http://new', 5)])
 
     def test_input_height_counts_soft_wrapped_wide_characters_and_status_fits(self):
         found = chat()
@@ -262,7 +306,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
             changed = await views.packages_view(host)
         host.post.assert_called_once_with('/api/app/packages/enable', {'name': 'workspace', 'on': False}, timeout=3600)
         self.assertEqual(activate.call_count, 2)
-        self.assertEqual(changed, ['turn off workspace: done'])
+        self.assertEqual(changed, ['Turn off workspace: done'])
 
     async def test_library_memory_loader_runs_outside_ui_thread(self):
         main = threading.get_ident()
@@ -562,7 +606,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(views, 'choose', side_effect=[0, 1, 0, 1, 1, None]), \
                 patch.object(views, 'working', side_effect=work), patch('harness.packages.activate'):
             changed = await views.packages_view(host)
-        self.assertEqual(changed, ['install workspace: done'])
+        self.assertEqual(changed, ['Install workspace: done'])
         self.assertEqual(host.post.call_args_list, [
             call('/api/app/packages/install', {'source': 'workspace'}, timeout=3600),
             call('/api/app/packages/install', {'source': 'workspace', 'trust': True}, timeout=3600)])
@@ -628,7 +672,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                 await _wait_until(lambda: apps and apps[0].is_running and apps[0].render_counter > 0)
                 title = apps[0].layout.container.children[0].content.create_content(100, 1)
-                self.assertIn('Esc return; operation keeps running', ''.join(text for _, text in title.get_line(0)))
+                self.assertIn('Esc return; it goes on', ''.join(text for _, text in title.get_line(0)))
                 pipe.send_text('\x1b')
                 result, error = await asyncio.wait_for(task, 2)
                 self.assertIs(result, views._DISMISSED)
@@ -657,7 +701,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(views, 'working', side_effect=work), patch('harness.packages.activate') as activate, \
                 patch.object(views, 'read') as read:
             changed = await views.packages_view(host)
-        self.assertEqual(changed, ['Stopped waiting; check /packages for outcome'])
+        self.assertEqual(changed, ['Stopped waiting; /packages shows the outcome'])
         host.post.assert_called_once_with('/api/app/packages/update', {'names': ['workspace']}, timeout=3600)
         self.assertEqual(activate.call_count, 1)  # refresh on entry; no late mutation callback
         read.assert_not_awaited()
@@ -679,7 +723,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(views, 'working', side_effect=work), patch('harness.packages.activate'), \
                 patch.object(views, 'read') as read:
             changed = await views.packages_view(host)
-        self.assertEqual(changed, ['Stopped waiting; check /packages for outcome'])
+        self.assertEqual(changed, ['Stopped waiting; /packages shows the outcome'])
         self.assertEqual(host.post.call_count, 2)
         read.assert_not_awaited()
 

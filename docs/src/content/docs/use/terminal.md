@@ -74,7 +74,7 @@ In a session, when a step waits for you, the chat asks above the input box: what
   git push origin main
   It waits for you because it is a step of the kind "send" · A7 · cancelled in 30 min if nobody answers
 
-  Do you want to proceed?
+  Proceed?
   ❯ 1. Allow once
     2. Allow for this session
     3. Deny
@@ -140,7 +140,7 @@ The lists that open over the whole terminal (`/model`, `/workspaces`, `/config`,
 | `/permissions` (`/allowed-tools`) | the approval rules of tasks |
 | `/mcp`, `/acp` (`/external-agents`) | the MCP servers and the external agents of tasks: list, add, test, remove |
 | `/skills` | the skills on this computer; in a session each is a command, `/name` |
-| `/packages` (`/plugin`) | the installed packages and the registry's |
+| `/packages` (`/plugin`) | the installed modules and the registry's |
 | `/library` | the libraries, and in a session what it remembers |
 | `/transcript` | every step in detail |
 | `/copy [N]` | copy the last response (the Nth latest); with code blocks, pick one |
@@ -175,7 +175,7 @@ Each of these opens over the whole terminal, shows the same data as the app's pa
 
 | View | What it does |
 |---|---|
-| `/calendar` | The agent's calendar: what is planned and by whom, what was done and how it ended, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it; `z` undoes; `/` searches titles and notes. An entry put at a time already past is marked `◌ missed`: it was never due. |
+| `/calendar` | The agent's calendar: what is planned and by whom, what was done and how it ended, when it was paused. `d` `w` `m` show a day, a week, a month; `t` today; `n` and `p` the next stretch and the one before; `c` creates; Enter opens an entry, `e` edits it; `x` or Delete removes it, and one that repeats as a whole, after a question; `z` undoes; `/` searches titles and notes. An entry put at a time already past is marked `◌ missed`: it was never due. |
 | `/tree` | The nodes of the behavior tree, each with its condition and what it does; Enter shows one in full. Read only. |
 | `/blackboard` | The items the behavior tree judges by, each with its value and object; those the last tick was for are marked. `r` reads them again. Read only. |
 | `/memory` | The records of the memory, the latest first; Enter shows one, `/` searches their text. Read only. |

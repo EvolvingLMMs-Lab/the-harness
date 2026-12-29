@@ -79,6 +79,8 @@ class ChipTests(unittest.TestCase):
         chip = kept.paste(long)
         self.assertEqual(chip, "[Pasted text #1 +120 lines]")
         self.assertEqual(kept.paste("x" * 801), "[Pasted text #2]")
+        self.assertEqual(helpers.in_language("zh", kept.paste, "y\n" * 9), "[粘贴的文本 #3 +9 行]")
+        self.assertEqual(kept.expand("a [粘贴的文本 #3 +9 行]")[0], "a " + "y\n" * 9)
         text, files = kept.expand(f"look at {chip} please")
         self.assertEqual((text, files), (f"look at {long} please", []))
 

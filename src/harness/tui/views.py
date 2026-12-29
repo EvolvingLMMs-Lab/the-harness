@@ -12,7 +12,7 @@ import asyncio
 import threading
 import time
 
-from prompt_toolkit.application import Application, in_terminal
+from prompt_toolkit.application import Application, get_app, in_terminal
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
@@ -27,6 +27,8 @@ from rich.text import Text
 
 from ..core import format as formats
 from ..core import lanes as timeline_lanes
+from ..texts import t
+from ..words import word
 from . import keymap as keymaps, keys as keyboard, timeline_rows
 
 # What asks for a look: read on a light terminal as well as on a dark one, where the terminal's own yellow is not.
@@ -63,11 +65,31 @@ def _bound(context: str, handlers: dict, close=None) -> KeyBindings:
     return bound
 
 
+def hint_of(enter: str = "", *, move=True, filter=False, back: str = "back", more: str = "") -> str:
+    """The keys at the foot of a view: what Enter and Esc do there, by their names in texts.py ("act"), and `more` that it takes."""
+    return " · ".join([*([t("hint", "move")] if move else []), *([t("hint", "enter", does=t("act", enter))] if enter else []), *([more] if more else []),
+                       *([t("hint", "filter")] if filter else []), t("hint", "esc", does=t("act", back))])
+
+
+def _foot(hint: str, keys: dict | None = None):
+    """The last line of a view: `hint`, with what `keys` do before the last of it, and ? for all of them. What a narrow terminal has no room for is left to ?."""
+    *rest, leave = hint.split(" · ")
+    rest += [f"{key} {does}" for key, does in (keys or {}).items()]
+
+    def line():
+        room, shown = get_app().output.get_size().columns, list(rest)
+        while shown and formats.cells(" · ".join([*shown, leave, t("hint", "keys")])) > room:
+            shown.pop()
+        return [("class:dim", " · ".join([*shown, leave, t("hint", "keys")]))]
+
+    return Window(FormattedTextControl(line), height=1)
+
+
 def _keys_of(context: str, actions) -> str:
     """The lines ? shows in a view: each action's keys and what it does."""
     found = _map()
-    return "\n".join(f"  {' / '.join(found.of(action)) or '(unbound)':<22} {keymaps.ACTIONS[action][1]}"
-                     for action in actions if keymaps.ACTIONS[action][0] == context)
+    return "\n".join(f"  {formats.fit(' / '.join(found.of(action)) or t('list', 'unbound'), 22)} {keymaps.does(action)}"
+                     for action in actions if keymaps.ACTIONS[action] == context)
 
 
 SELECT = ("select:previous", "select:next", "select:pageUp", "select:pageDown", "select:first", "select:last",
@@ -75,7 +97,7 @@ SELECT = ("select:previous", "select:next", "select:pageUp", "select:pageDown", 
 
 
 async def choose(title: str, rows: list[str], *, hint: str = "", current: int = 0, typed: bool = False,
-                 text: str = "", settle: float = 0.0, empty: str = "Nothing here yet.", about=None,
+                 text: str = "", settle: float = 0.0, empty: str = "", about=None,
                  keywords: list[str] | None = None):
     """A full-screen list to pick from, under `text` (lines about it), filtered as the user
     types: the index picked (in `rows`), None when closed; with `typed`, Enter on a text that
@@ -104,8 +126,8 @@ async def choose(title: str, rows: list[str], *, hint: str = "", current: int = 
         if out:
             return out
         if not rows:
-            return [("class:dim", f"  {empty}")]
-        return [("class:dim", "  Nothing matches" + (": Enter takes what you typed" if typed else ""))]
+            return [("class:dim", f"  {empty or t('answer', 'empty')}")]
+        return [("class:dim", "  " + t("list", "no match") + (t("list", "typed") if typed else ""))]
 
     def move(step):
         state["at"] = max(0, min(state["at"] + step, max(len(shown()) - 1, 0)))
@@ -136,7 +158,7 @@ async def choose(title: str, rows: list[str], *, hint: str = "", current: int = 
         if found:
             state["at"] = min(state["at"], len(found) - 1)
             async with in_terminal(render_cli_done=False):
-                await read("Selected row", rows[found[state["at"]]])
+                await read(t("list", "row"), rows[found[state["at"]]])
 
     def selected():
         found = shown()
@@ -144,16 +166,15 @@ async def choose(title: str, rows: list[str], *, hint: str = "", current: int = 
         return (about or rows)[found[state["at"]]] if found else ""
 
     lines = [Window(FormattedTextControl([("class:title", title)]), height=1),
-             Window(BufferControl(query), height=1, get_line_prefix=lambda *_: [("class:dim", "filter: ")]),
+             Window(BufferControl(query), height=1, get_line_prefix=lambda *_: [("class:dim", t("list", "filter"))]),
              Window(height=1, char="─", style="class:dim"),
              Window(FormattedTextControl(listing, focusable=False, get_cursor_position=lambda: Point(0, state["at"])),
                     wrap_lines=False),
              Window(FormattedTextControl(selected), height=3, wrap_lines=True),
              ConditionalContainer(Window(FormattedTextControl(lambda: [("class:dim", _keys_of("Select", SELECT)
-                                                                        + "\n  F2                     the whole row")]),
+                                                                        + f"\n  {'F2':<22} {t('list', 'whole row')}")]),
                                          dont_extend_height=True), Condition(lambda: state["help"])),
-             Window(FormattedTextControl([("class:dim", (hint or "↑↓ move · Enter pick · type to filter · Esc close")
-                                           + " · ? keys")]), height=1)]
+             _foot(hint or hint_of("pick", filter=True, back="close"))]
     if text:
         lines.insert(1, Window(FormattedTextControl(text), wrap_lines=True, dont_extend_height=True))
     app = Application(Layout(HSplit(lines), focused_element=lines[2 if text else 1]), key_bindings=bound, style=STYLE,
@@ -162,11 +183,11 @@ async def choose(title: str, rows: list[str], *, hint: str = "", current: int = 
 
 
 async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", current: int = 0,
-                 keys: str = "", headers=(), back: bool = False, empty: str = "Nothing here yet."):
+                 keys: dict | None = None, also: dict | None = None, headers=(), back: bool = False, empty: str = ""):
     """A full-screen list that is browsed rather than filtered, as a file manager is: `top`
     (a line under the title: where it is, a path), the rows in order (`headers`: indices of rows
     that name a group and are not picked), `hint` at the foot, `empty` when there are no
-    rows. Returns (key, index): "enter" on a row, one of `keys` pressed on a row (index None
+    rows, `keys`: {key: what it does}, `also`: {another key: the one of `keys` it is the same as}. Returns (key, index): "enter" on a row, one of `keys` pressed on a row (index None
     when there are no rows), "left" with `back` (← or Backspace: up a level); None when closed.
     It moves with the keymap's Select keys, as every list; ? shows them."""
     headers = set(headers)
@@ -182,7 +203,7 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
             else:
                 out += [("class:selected" if index == chosen else "", f"{'❯' if index == chosen else ' '} {row}"),
                         ("", "\n")]
-        return out or [("class:dim", f"  {empty}")]
+        return out or [("class:dim", f"  {empty or t('answer', 'empty')}")]
 
     def move(step):
         state["at"] = max(0, min(state["at"] + step, len(picks) - 1))
@@ -203,8 +224,8 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
         "select:pageUp": lambda event: move(-page(event)), "select:pageDown": lambda event: move(page(event)),
         "select:first": lambda event: move(-len(rows)), "select:last": lambda event: move(len(rows)),
         "select:accept": accept, "select:cancel": close}, close)
-    for key in keys:
-        bound.add(key)(lambda event, key=key: event.app.exit(result=(key, chosen())))
+    for key, same in {**{key: key for key in keys or ()}, **(also or {})}.items():
+        bound.add(key)(lambda event, same=same: event.app.exit(result=(same, chosen())))
     if back:
         @bound.add("left")
         @bound.add("backspace")
@@ -224,10 +245,10 @@ async def browse(title: str, rows: list[str], *, top: str = "", hint: str = "", 
         parts.append(Window(FormattedTextControl(top), height=1))
     parts += [Window(height=1, char="─", style="class:dim"),
               Window(FormattedTextControl(listing, focusable=True, get_cursor_position=cursor), wrap_lines=False),
-              ConditionalContainer(Window(FormattedTextControl(lambda: [("class:dim", _keys_of("Select", SELECT))]),
+              ConditionalContainer(Window(FormattedTextControl(lambda: [("class:dim", "\n".join([
+                  _keys_of("Select", SELECT), *(f"  {' / '.join([key, *(other for other, same in (also or {}).items() if same == key)]):<22} {does}" for key, does in (keys or {}).items())]))]),
                                           dont_extend_height=True), Condition(lambda: state["help"])),
-              Window(FormattedTextControl([("class:dim", (hint or "↑ ↓ move · Enter open · Esc back") + " · ? keys")]),
-                     height=1)]
+              _foot(hint or hint_of("open"), keys)]
     app = Application(Layout(HSplit(parts), focused_element=parts[-3]), key_bindings=bound, style=STYLE,
                       full_screen=True)
     return await app.run_async()
@@ -241,12 +262,12 @@ async def failed(title: str, error) -> None:
     await read(title, "\n".join(problem_lines(error if isinstance(error, BaseException) else Problem(str(error)))))
 
 
-async def confirm(title: str, text: str = "", yes: str = "Yes", no: str = "No", hint: str = "↑↓ move · Enter choose · Esc cancel") -> bool:
+async def confirm(title: str, text: str = "", yes: str = "", no: str = "") -> bool:
     """A question answered yes or no (no is the one chosen when it opens; Esc is no)."""
-    return await choose(title, [no, yes], text=text, hint=hint) == 1
+    return await choose(title, [no or t("answer", "no"), yes or t("answer", "yes")], text=text, hint=hint_of("pick", back="cancel")) == 1
 
 
-async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc cancel", secret: bool = False,
+async def ask(title: str, default: str = "", hint: str = "", secret: bool = False,
               *, placeholder: str = "", lines: bool = False, check=None) -> str | None:
     """One line typed full screen (a setting's value): the text, None when cancelled.
     `secret`: what is typed is not shown. `lines`: it has more than one, and Ctrl+J begins another.
@@ -285,7 +306,7 @@ async def ask(title: str, default: str = "", hint: str = "Enter keep · Esc canc
                   get_line_prefix=lambda number, wrapped: "› " if not number and not wrapped else "  ")
     said = ConditionalContainer(Window(FormattedTextControl(lambda: [("class:error", f"✗ {wrong['said']}")]), wrap_lines=True, dont_extend_height=True), Condition(lambda: bool(wrong["said"])))
     app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", title)]), height=1), body, said,
-                                     Window(FormattedTextControl([("class:dim", hint)]), height=1)]),
+                                     Window(FormattedTextControl([("class:dim", hint or hint_of("save", move=False, back="cancel"))]), height=1)]),
                              focused_element=body), key_bindings=bound, style=STYLE, full_screen=True)
     return await app.run_async()
 
@@ -349,9 +370,9 @@ async def read(title: str, text, *, live=None, end=False, toggle=None, close=(),
 
     def foot():
         exits = " ".join(found.of("transcript:exit")) or "ctrl+c"
-        more = f" · {found.key('transcript:toggleShowAll')} show all" if toggle is not None and \
+        more = t("list", "show all", key=found.key('transcript:toggleShowAll')) if toggle is not None and \
             found.key("transcript:toggleShowAll") else ""
-        return [("class:dim", f"↑↓ PgUp PgDn Home End scroll{more} · {exits} close · ? keys")]
+        return [("class:dim", t("list", "read hint", more=more, exits=exits))]
 
     body = Window(BufferControl(buffer), wrap_lines=False)
     app = Application(Layout(HSplit([
@@ -402,7 +423,7 @@ async def tabs(title: str, pages: list) -> None:
         Window(FormattedTextControl(head), height=1), Window(height=1, char="─", style="class:dim"),
         Window(FormattedTextControl(body, focusable=True, get_cursor_position=lambda: Point(0, state["at"])),
                wrap_lines=True),
-        Window(FormattedTextControl([("class:dim", "← → or Tab change the page · ↑↓ scroll · Esc close")]), height=1)])),
+        Window(FormattedTextControl([("class:dim", t("list", "tabs hint"))]), height=1)])),
         key_bindings=bound, style=STYLE, full_screen=True)
     await app.run_async()
 
@@ -451,11 +472,11 @@ async def working(title: str, function, *, cancellable=False, dismissible=False)
                 if dismissible:
                     done["dismissed"] = True
                 else:
-                    done["error"] = InterruptedError("Stopped waiting; the host request may still finish.")
+                    done["error"] = InterruptedError(t("wait", "stopped"))
             event.app.exit()
 
-    hint = " · Esc return; operation keeps running" if dismissible else " · Esc cancel" if cancellable else ""
-    app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", f"{title} ...{hint}")]), height=1),
+    hint = t("wait", "leave") if dismissible else t("wait", "cancel") if cancellable else ""
+    app = Application(Layout(HSplit([Window(FormattedTextControl([("class:title", f"{title}…{hint}")]), height=1),
                                      Window(FormattedTextControl(lambda: "\n".join(said[-40:])), wrap_lines=True)])),
                       style=STYLE, key_bindings=keys, full_screen=True, refresh_interval=0.3)
     app.pre_run_callables.append(lambda: threading.Thread(target=run, daemon=True).start())
@@ -489,18 +510,18 @@ async def packages_view(host) -> list[str]:
     changed, registry = [], False
     while True:
         # The registry may be read over the network: on a thread, as installing is.
-        payload = await _load("Reading the packages", lambda: host.get("/api/app/packages/search?q=") if registry
+        payload = await _load(t("wait", "packages"), lambda: host.get("/api/app/packages/search?q=") if registry
                               else host.get("/api/app/packages"))
         problem = payload.get("error")
         found, which = payload.get("results" if registry else "packages", []), "available" if registry else "installed"
-        table, columns = rows(found, which, 40), COLUMNS[which]
-        widths = {column: min(max([len(column)] + [len(str(row[column])) for row in table]), 40) for column in columns}
-        lines = ["↔ " + ("the installed packages" if registry else "the registry's packages")] + [
-            "  ".join(formats.clip(row[column], widths[column]).ljust(widths[column]) for column in columns)
+        table = rows(found, which, 40)
+        columns = [column for column in COLUMNS[which] if any(row[column] for row in table)]
+        widths = {column: min(max([formats.cells(word("module fact", column)), *(formats.cells(row[column]) for row in table)]), 40) for column in columns}
+        lines = ["↔ " + (t("packages", "show installed") if registry else t("packages", "show registry"))] + [
+            "  ".join(formats.fit(row[column], widths[column]) for column in columns)
             for row in table]
-        heading = "  " + "  ".join(column.ljust(widths[column]) for column in columns)
-        picked = await choose(f"Packages: {'the registry' if registry else 'installed'}", lines, text=(
-            f"{problem}" if problem else heading if found else "Nothing installed yet." if not registry else ""))
+        heading = "  " + "  ".join(formats.fit(word("module fact", column), widths[column]) for column in columns)
+        picked = await choose(t("packages", "registry title" if registry else "installed title"), lines, text=f"{problem}" if problem else heading if found else "")
         if picked is None:
             return changed
         if picked == 0:
@@ -508,46 +529,44 @@ async def packages_view(host) -> list[str]:
             continue
         row = found[picked - 1]
         try:
-            info = await _load("Reading package details", lambda: host.get("/api/app/packages/info?name=" + quote(row["name"])))
-            about = "\n".join((info.get("shown") or describe(info))["lines"])
+            info = await _load(t("wait", "packages"), lambda: host.get("/api/app/packages/info?name=" + quote(row["name"])))
+            about = "\n".join(describe(info)["lines"])
         except Exception as error:
             about = f"{row['name']}: {error}"
         if registry:
             actions = ["update", "remove"] if row.get("installed") else ["install"]
         else:
-            actions = ["update", "turn " + ("off" if row.get("enabled") else "on"), "remove"]
-        action = await choose(row["name"], actions + ["back"], text=about)
+            actions = ["update", "turn off" if row.get("enabled") else "turn on", "remove"]
+        action = await choose(row["name"], [*(t("packages", one) for one in actions), t("approval", "back")], text=about)
         if action is None or action == len(actions):
             continue
         action = actions[action]
         name = row["name"]
-        if action in ("install", "remove") and await choose(
-                f"{action.capitalize()} {name}?" + (" Its skills, embodiments and services go with it."
-                                                    if action == "remove" else ""), ["no", "yes"]) != 1:
+        said = {"action": t("packages", action), "name": name}
+        if action in ("install", "remove") and not await confirm(t("packages", "sure", **said) + (t("packages", "goes with it") if action == "remove" else "")):
             continue
         if action.startswith("turn"):
             calls = lambda log: host.post("/api/app/packages/enable", {"name": name, "on": action.endswith("on")}, timeout=3600)  # noqa: E731
         else:
             body = {"source": name} if action == "install" else {"names": [name]} if action == "update" else {"name": name}
             calls = lambda log: host.post("/api/app/packages/" + action, body, timeout=3600)  # noqa: E731
-        result, error = await working(f"{action.capitalize()} {name}", calls, dismissible=True)
+        result, error = await working(t("packages", "doing", **said), calls, dismissible=True)
         if result is _DISMISSED:
-            return [*changed, "Stopped waiting; check /packages for outcome"]
+            return [*changed, t("packages", "check later")]
         if not error and result and result.get("needs_trust"):
             # Non-registry sources require a separate explicit trust decision.
-            if await choose("Trust and install this package?", ["no", "yes"],
-                            text="\n".join(str(row) for row in result["found"])) == 1:
-                result, error = await working(f"Install {name}", lambda log: host.post(
+            if await confirm(t("packages", "trust"), "\n".join(str(row) for row in result["found"])):
+                result, error = await working(t("packages", "installing", name=name), lambda log: host.post(
                     "/api/app/packages/install", {"source": name, "trust": True}, timeout=3600), dismissible=True)
                 if result is _DISMISSED:
-                    return [*changed, "Stopped waiting; check /packages for outcome"]
+                    return [*changed, t("packages", "check later")]
             else:
                 continue
         if not error:
             await asyncio.to_thread(activate)
-        changed.append(f"{action} {name}: " + (f"failed: {error}" if error else "done"))
+        changed.append(t("packages", "failed because", **said, error=error) if error else t("packages", "done", **said))
         if error:
-            await read(f"{action} {name} failed", str(error))
+            await read(t("packages", "failed", **said), str(error))
 
 
 async def library_view(memory=None) -> None:
@@ -560,33 +579,33 @@ async def library_view(memory=None) -> None:
     from harness.core.memory import COLUMNS, rows as memory_rows
 
     while True:
-        found = await _load("Reading libraries", learner.libraries)
-        lines = [f"{row['name']:<28} {row['entries']:>4} entries   version {row['version'][:12]}" for row in found]
-        picked = await choose("Memory: this conversation's and the libraries'",
-                              (["this conversation: what it saw and where, and its library"] if memory else []) + lines,
-                              text="" if found or memory else "No library entries.")
+        found = await _load(t("wait", "libraries"), learner.libraries)
+        lines = [t("library", "row", name=f"{row['name']:<28}", entries=f"{row['entries']:>4}", version=row['version'][:12]) for row in found]
+        picked = await choose(t("library", "title"),
+                              ([t("library", "this")] if memory else []) + lines,
+                              text="" if found or memory else t("library", "none"))
         if picked is None:
             return
         if memory and picked == 0:
-            title, load = "this conversation", memory
+            title, load = t("library", "this"), memory
         else:
             row = found[picked - (1 if memory else 0)]
-            title, load = f"{row['name']}: version {row['version'][:12]}", \
+            title, load = t("library", "one", name=row['name'], version=row['version'][:12]), \
                 (lambda directory=Path(row["directory"]): memory_rows(library=directory))
         while True:
-            entries = await _load("Reading memory", load)
-            at = await choose(title, ["  ".join(f"{cell:<12}" for cell in row["cells"][:7]) for row in entries],
-                              hint="Enter read · type to filter · Esc back")
+            entries = await _load(t("wait", "memory"), load)
+            at = await choose(title, ["  ".join(formats.fit(cell, 12) for cell in row["cells"][:7]) for row in entries],
+                              hint=hint_of("read", move=False, filter=True))
             if at is None:
                 break
             row = entries[at]
             from json import dumps
 
-            details = [f"{column}: {cell}" for column, cell in zip(COLUMNS, row["cells"][:-1])]
+            details = [f"{t('memory', column)}: {cell}" for column, cell in zip(COLUMNS, row["cells"][:-1])]
             if row.get("summary"):
-                details.append(f"summary: {row['summary']}")
+                details.append(t("library", "summary", summary=row['summary']))
             if row.get("history"):
-                details.append("history: " + dumps(row["history"], ensure_ascii=False, indent=2))
+                details.append(t("library", "history") + dumps(row["history"], ensure_ascii=False, indent=2))
             await read(f"{row['scope']} {row['kind']} {row['name'] or row['id']}",
                        "\n".join([row["text"] or "", "", *details]))
 
@@ -598,13 +617,13 @@ async def _rules(row, spec) -> list | None:
     rules = list(row["value"] or [])
     section_schema = SCHEMA.get(row["section"]) or {}
     levels = list(getattr(section_schema.get("level"), "bounds", None) or ())
-    picked = await choose(row["title"], [_rule(rule) for rule in rules] + ["+ add a rule"], text=row["hint"],
-                          hint="Enter on a rule removes it · Esc back")
+    picked = await choose(row["title"], [_rule(rule) for rule in rules] + [t("rules", "add")], text=row["hint"],
+                          hint=hint_of("remove", move=False))
     if picked is None:
         return None
     if picked < len(rules):
         return rules[:picked] + rules[picked + 1:]
-    level = await choose("Its level", levels) if levels else None
+    level = await choose(t("rules", "level"), levels) if levels else None
     if level is None:
         return None
     rule = {"level": levels[level]}
@@ -612,7 +631,7 @@ async def _rules(row, spec) -> list | None:
     while True:
         names = list(fields)
         labels = [f"{name}: {rule[name]}" if name in rule else name for name in names]
-        field = await choose("What it is for", [*labels, "Save rule"], current=len(names) if len(rule) > 1 else 0)
+        field = await choose(t("rules", "about"), [*labels, t("rules", "save")], current=len(names) if len(rule) > 1 else 0)
         if field is None:
             return None
         if field == len(names):
@@ -639,19 +658,19 @@ def timeline_lines(lanes, width: int, seconds: float | None = None) -> list:
     """The timeline as formatted lines: an axis with the times at its ends, then each lane's
     name and its bars (core/lanes.rows), no other text."""
     if lanes.t0 is None:
-        return [("class:dim", "no records yet")]
+        return [("class:dim", t("answer", "empty"))]
     now = lanes.now(time.time())
     start = lanes.t0 if seconds is None else max(lanes.t0, now - seconds)
     start = min(start, now - 1.0)
     cells = max(width - LABEL - 1, 10)
     left, right = formats.clock(start - lanes.t0), formats.clock(now - lanes.t0)
     axis = "├" + "─" * (cells - 2) + "┤"
-    out = [("", " " * (LABEL + 1)), ("class:dim", left + right.rjust(cells - len(left))), ("", "\n"),
+    out = [("", " " * (LABEL + 1)), ("class:dim", left + formats.fit(right, cells - formats.cells(left), right=True)), ("", "\n"),
            ("", " " * (LABEL + 1)), ("class:dim", axis), ("", "\n")]
     for row in timeline_rows.rows(lanes, start, now, cells, now):
         lane = row["lane"]
         style = "class:error" if lane.get("status") == "failed" else "class:dim" if lane.get("end") is not None else ""
-        out += [(style, f"{formats.clip(row['label'], LABEL):<{LABEL}} "),
+        out += [(style, f"{formats.fit(row['label'], LABEL)} "),
                 (f"class:lane.{lane['kind'] if lane['kind'] in LANE_KINDS else 'other'}", row["cells"]), ("", "\n")]
     return out
 
@@ -703,9 +722,9 @@ async def timeline_view(lanes, feed=None) -> None:
         return lines
 
     app = Application(Layout(HSplit([
-        Window(FormattedTextControl([("class:title", "Timeline")]), height=1),
+        Window(FormattedTextControl([("class:title", t("list", "timeline"))]), height=1),
         Window(FormattedTextControl(draw, get_cursor_position=lambda: Point(0, window["at"])), wrap_lines=False),
-        Window(FormattedTextControl([("class:dim", "↑↓ PgUp PgDn scroll · + - zoom · 0 whole run · Esc close")]), height=1)])),
+        Window(FormattedTextControl([("class:dim", t("list", "timeline hint"))]), height=1)])),
         key_bindings=bound, style=STYLE, full_screen=True, refresh_interval=0.5)
     await app.run_async()
 

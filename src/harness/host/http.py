@@ -257,7 +257,7 @@ class Server(OwnPort, ThreadingHTTPServer):
     def info(self) -> dict:
         """What the page is told about the server, the statuses of a conversation and the words of an approval."""
         return {"version": __version__, "root": str(self.root), "live": True, "statuses": {"live": LIVE, "ended": ENDED},
-                "words": approval.WORDS}
+                "words": {key: english for key, (_, english) in approval.WORDS.items()}}
 
     def touch(self) -> None:
         """A client asked for something (the session host counts this as activity)."""

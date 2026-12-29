@@ -1411,14 +1411,19 @@ body.ws-dragging .pg-ws .ws-acts { opacity: 0 !important; }
 .pc-create { height: var(--nav-item-h, 32px); padding: 0 14px 0 10px; border-radius: var(--r-sm); font-size: var(--fs-13); font-weight: 600; background: var(--ar-accent); color: var(--on-accent); border: 0; }
 .pc-create:hover { opacity: .9; }
 .pc-today { height: 28px; padding: 0 10px; border: 1px solid var(--line-card); border-radius: var(--r-sm); font-size: var(--fs-13); }
-.pc-find { margin-left: auto; flex: 1 1 64px; min-width: 64px; max-width: 170px; width: auto; height: 28px; padding: 0 9px; border-radius: var(--r-sm); font-size: var(--fs-13); }
+.pc-find { margin-left: auto; flex: 0 1 170px; min-width: 120px; height: 28px; padding: 0 9px; border-radius: var(--r-sm); font-size: var(--fs-13); }
 .pc-views { flex: none; }
 .pc-views-sel { display: none; width: auto; height: 28px; padding: 0 8px; border: 1px solid var(--line-card); border-radius: var(--r-sm); background: var(--ar-surface); color: var(--ar-fg); font-size: var(--fs-13); flex: none; }
 @container (max-width: 720px) {
 	.pc-views { display: none; }
 	.pc-views-sel { display: inline-flex; }
 }
-@container (max-width: 460px) { .pc-find:not(:focus) { flex-basis: 28px; min-width: 28px; } }
+.pc-find-open { display: none; margin-left: auto; }
+@container (max-width: 560px) {
+	.pc-head:not(.finding) .pc-find, .pc-head.finding h2 { display: none; }
+	.pc-head:not(.finding) .pc-find-open { display: grid; }
+	.pc-head.finding .pc-find { flex: 1; }
+}
 @media (max-width: 960px) {
 	.pc-views { display: none; }
 	.pc-views-sel { display: inline-flex; }
