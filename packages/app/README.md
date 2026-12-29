@@ -1,7 +1,7 @@
 # The Harness app
 
 The `app` package is the window onto an agent's life: a page the session host serves at `/`,
-with every identity's chats, calendar, Commons, behavior tree, memory, and settings. The page reads and
+with every identity's chats, calendar, behavior tree, memory, and settings. The page reads and
 writes only the host's API; the agent's life runs in the host, so closing the page (or never
 opening it) changes nothing about what the agent does.
 
@@ -21,13 +21,12 @@ desktop shell (`shell/`, a Tauri window) is installed, it opens the shell's wind
 | Messages | Direct and group chats with stickers, reactions, forwarding, recall, multi-select, and screenshots (`Alt+A`, `⌃⌘A` on macOS; from any program in the desktop app) |
 | Workspace column | The main conversation, the workspaces with their state, the read-only conversations of connected platforms, and the partner switcher at the bottom |
 | Chat | Title bar, messages (sent, waiting, received) with attachments, what the model is doing now, why the agent takes nothing (paused, no model, out of quota), composer (workspace, model, effort), and status bar. The window of a workspace has the messages about it and the commands that were executed there |
-| Right panel & terminal | Resizable panel (`Overview`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``), of the workspace whose window is open, or the agent's work directory |
+| Right panel & terminal | Resizable panel (`Overview`, `Review / Changes`, `Files`, `Browser`) plus independent bottom `Terminal` drawer (`Ctrl+\``), of the workspace whose window is open, or the agent's own folder |
 | Calendar | Day, week, month, year, and schedule views of agent activity, refusals, sleep windows, and scheduled events |
-| Commons | Local multi-agent rooms and shared files (`Rooms`), shared works and comments (`Showcase`), the tasks of the Ghost Bot (`Tasks`), and RSS/Atom/JSON/webpage subscriptions (`Feeds`) |
 | Behavior tree | Read-only: the nodes with their judgments and actions, and the `Blackboard` as its second view |
-| Memory | Read-only: the records by time, with search |
-| Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile`, `Channels`, `Budget`, `Usage`), with live cross-page search |
-| New partner | One card with what `/api/agent/presets` declares (name, look, model, persona, workspace; more: id, 24-hour limit, work directory). The first run shows it after the model. Import from OpenClaw or Hermes, or of a shared agent, is in it |
+| Memory | Read-only: what it remembered and its history, by time, with search |
+| Settings | SSOT `CATALOG_PAGES` split into **Settings** (global: `General`, `Models & External Agents`, `Safety & Defaults`, `Rules`, `Skills`, `MCP`, `Packages`, `Data & About`) and **Customize** (of one partner: `Profile`, `Channels`, `Tools & Permissions`, `Budget`, `Usage`), with live cross-page search |
+| New partner | One card with what `/api/agent/presets` declares (name, look, model, persona, workspace; more: id, 24-hour limit, own folder). The first run shows it after the model. Import from OpenClaw or Hermes, or of a shared agent, is in it |
 
 The desktop shell raises system notifications from `/api/agent/notifications`.
 

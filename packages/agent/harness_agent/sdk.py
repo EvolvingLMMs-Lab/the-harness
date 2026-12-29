@@ -63,7 +63,11 @@ class Ghost:
         state.use(id)
 
     def rename(self, name) -> None:
-        """Change the display name; the id stays."""
+        """Change the display name, to one that no other agent has; the id stays."""
+        from harness_agent.identity.creation import wrong_name
+
+        if problem := wrong_name(name, besides=self.id):
+            raise problem
         self._identity.rename(name)
 
     def delete(self) -> None:

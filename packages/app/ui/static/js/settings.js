@@ -3,15 +3,16 @@
 //   - Top search bar filters all shown settings live and renders interactive rows inline.
 import { esc, tt, language, sectionName, GLOBAL_SECTIONS } from './i18n.js'
 import { get as fetchJson, post, failed } from './api.js'
-import { $, $$, on, loading, problem, dialogOpen, menuOpen, empty, confirm } from './ui.js'
+import { $, $$, on, act, row, loading, problem, dialogOpen, menuOpen, empty, confirm } from './ui.js'
+import { openShortcuts } from './palette.js'
 import { icon } from './icons.js'
 import { renderAvatarHtml } from './avatars.js'
 import { settingRow, wireSettings } from './fields.js'
 import { rulesDialog } from './rules.js'
 import { prefs } from './prefs.js'
 import { closeModelConfigPopover, modelConfigPopoverOpen } from './models.js'
-import { resolveSection, isIdentityPage, searchSettings } from './settings_logic.js'
-import { isPartnerPage } from './shell_logic.js'
+import { resolveSection, searchSettings } from './settings_logic.js'
+import { isPartnerPage, pages } from './shell_logic.js'
 import * as plugins from './plugins.js'
 import * as general from './pages/general.js'
 import * as model from './pages/model.js'
@@ -24,11 +25,12 @@ import * as about from './pages/about.js'
 import * as profile from './pages/profile.js'
 import * as channels from './pages/channels.js'
 import * as budget from './pages/budget.js'
+import * as tools from './pages/tools.js'
 import * as usage from './pages/usage.js'
 
 const PAGES = {
     general, model, safety, rules, skills, mcp: connectors, packages, about,
-    profile, channels, budget, usage,
+    profile, channels, tools, budget, usage,
 }
 
 // What the pages read, by request; kept while the window is open.
@@ -174,7 +176,7 @@ function settle(app, id) {
 export function renderNav(app, id) {
     const navBtn = ([sid, zh, en]) => `<button type="button" data-act="settings" data-arg="${sid}" class="${sid === id && !navSearch ? 'on' : ''}"${sid === id && !navSearch ? ' aria-current="page"' : ''}>${tt(zh, en)}</button>`
     return `<div class="nt">${tt('设置', 'Settings')}</div>`
-        + `<div class="nav-search"><input type="search" data-settings-search value="${esc(navSearch)}" placeholder="${tt('搜索设置…', 'Search settings…')}" aria-label="${tt('搜索设置', 'Search settings')}"></div>`
+        + `<div class="nav-search"><input type="search" data-settings-search value="${esc(navSearch)}" placeholder="${tt('搜索设置', 'Search settings')}" aria-label="${tt('搜索设置', 'Search settings')}"></div>`
         + `<div class="nav-scroll">`
         + GLOBAL_SECTIONS.filter(([sid]) => PAGES[sid] && !isPartnerPage(sid)).map(navBtn).join('')
         + `</div>`
@@ -182,18 +184,20 @@ export function renderNav(app, id) {
 }
 
 function renderSearchPane(c, query) {
-    const hits = searchSettings(core.schema, own && own.schema, query, language())
-    const head = `<div class="lt"><h2>${tt('搜索结果', 'Search results')}</h2><span class="fv">${tt(`${hits.length} 项`, `${hits.length} match${hits.length === 1 ? '' : 'es'}`)}</span></div>`
-    if (!hits.length) return head + empty(tt(`没有找到与“${query}”相关的设置`, `No settings match "${query}"`))
+    const hits = searchSettings(core.schema, query, language()), typed = query.toLowerCase()
+    const places = [...pages().map(({ id, title, also }) => [title, `${title} ${also}`, 'settings-jump', id]),
+        [tt('快捷键', 'Keyboard shortcuts'), '快捷键 Keyboard shortcuts', 'settings-shortcuts', '']].filter(([, words]) => words.toLowerCase().includes(typed))
+    const n = hits.length + places.length
+    const head = `<div class="lt"><h2>${tt('搜索结果', 'Search results')}</h2><span class="fv">${tt(`${n} 项`, `${n} match${n === 1 ? '' : 'es'}`)}</span></div>`
+    if (!n) return head + empty(tt('没有找到', 'Nothing found'))
     const groups = new Map()
     for (const h of hits) {
         if (!groups.has(h.page)) groups.set(h.page, [])
         groups.get(h.page).push(h)
     }
-    let body = ''
+    let body = places.map(([title, , action, arg]) => row({ title: esc(title), actions: act(tt('打开', 'Open'), action, arg) })).join('')
     for (const [pageId, items] of groups) {
-        const scopeTag = isIdentityPage(pageId) ? ` · ${esc(c.name)}` : ''
-        body += `<div class="lg"><span>${esc(sectionName(pageId))}${scopeTag}</span><button type="button" class="lb" data-act="settings-jump" data-arg="${esc(pageId)}">${tt('打开页面', 'Open page')}</button></div>`
+        body += `<div class="lg"><span>${esc(sectionName(pageId))}</span><button type="button" class="lb" data-act="settings-jump" data-arg="${esc(pageId)}">${tt('打开页面', 'Open page')}</button></div>`
         body += items.map((h) => c.setting(h.name, { inline: true })).join('')
     }
     return head + body
@@ -400,8 +404,10 @@ export function actions(app) {
     })
     on('settings-jump', (n) => {
         navSearch = ''
-        return open(app, n.dataset.arg || 'general')
+        const id = n.dataset.arg || 'general'
+        return PAGES[id] ? open(app, id) : app.openCustomizations(id)
     })
+    on('settings-shortcuts', openShortcuts)
     on('settings-close', () => closeSettings(app))
     for (const page of Object.values(PAGES)) if (page.actions) page.actions(app)
 }

@@ -47,7 +47,7 @@ class UsageTests(Base):
         kept.write_text(json.dumps({"title": "Photos"}), encoding="utf-8")
         week = Agent().usage("week")
         self.assertEqual((week["range"], week["cost_usd"], week["plan_usd"]), ("week", 0.03, 0.4))
-        self.assertEqual(week["calls"], {"total": 4, "priced": 2, "plan": 1, "unpriced": 1})
+        self.assertEqual(week["calls"], {"total": 4, "priced": 2, "plan": 1, "unpriced": 1, "unknown": 0})
         self.assertEqual((len(week["days"]), week["days"][-1]["calls"], week["days"][-1]["plan_calls"],
                           week["days"][-3]["unpriced_calls"], week["days"][0]["calls"]), (7, 3, 1, 1, 0))
         self.assertEqual([(row["chat"], row["title"], row["calls"], row["plan_usd"]) for row in week["by_chat"]],

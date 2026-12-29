@@ -146,6 +146,49 @@ class PagesTests(AgentCase):
                 self.ask("memory", **wrong)
         self.assertEqual((self.everything(self.ada), len(self.records(self.ada, program="tick"))), (still, ticks))
 
+    def test_what_it_remembered_apart_from_what_it_went_through(self):
+        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="The Red umbrella")] if all(entry["from"] == "node" for entry in context) else [])
+        self.say("hello")
+        self.settled(self.ada)
+        remembered, triggers = (self.ask("memory", kind=kind, limit=100)["records"] for kind in ("text", "trigger"))
+        self.assertTrue(remembered and triggers)
+        self.assertTrue(all("text" in one and "node" not in one for one in remembered))
+        self.assertTrue(all("node" in one and "text" not in one for one in triggers))
+        self.assertEqual(len(remembered) + len(triggers), len(self.ask("memory", limit=100)["records"]))
+        still, one = self.everything(self.ada), next(one for one in remembered if one["text"] == "The Red umbrella")
+        made_in = self.ask("memory", record=one["record"])["made_in"]
+        self.assertEqual({name: made_in[name] for name in ("record", "node", "time")}, {name: found[name] for found in triggers if found["record"] == made_in["record"] for name in ("record", "node", "time")})
+        self.assertIn(one["record"], [call.get("result") for call in made_in["result"]["calls"]])
+        self.assertNotIn("situation", made_in)
+        for other in (triggers[0]["record"], "/Agent/memory/999"):
+            self.assertIsNone(self.ask("memory", record=other)["made_in"])
+        with self.assertRaises(Problem):
+            self.ask("memory", kind="something")
+        self.assertEqual(self.everything(self.ada), still)
+
+    def test_a_record_names_objects_as_a_person_knows_them(self):
+        self.ada.given_ask.answer = lambda context, _call, _stopped: Reply([asked("/Agent/memory", "create", text="They are called Alex")] if all(entry["from"] == "node" for entry in context) else [])
+        self.say("My name is Alex\nand this is more")
+        self.settled(self.ada)
+        still, shown = self.everything(self.ada), self.ask("memory", kind="text", limit=100)
+        one = next(one for one in shown["records"] if one["text"] == "They are called Alex")
+        path = next(path for path in one["about"] if path.startswith(f"{CHAT}/"))
+        told = shown["objects"][path]
+        self.assertEqual({name: told[name] for name in ("text", "by", "chat", "path")}, {"text": "My name is Alex", "by": {"platform": "harness", "account": "@user"}, "chat": "main", "path": path})
+        page = self.service.life("ada").world_chat.page("main")
+        self.assertEqual(next(row["id"] for row in page["records"] if row["seq"] == told["seq"]), path)
+        led = self.ask("memory", record=one["record"])
+        self.assertEqual(led["objects"][led["made_in"]["cause"]["object"]], told)
+        self.assertEqual(self.ada.world_chat.told([path, "/App/chat/nobody/1", "/no/file.md", "/App", ""]), {path: told})  # of what is not there there is nothing
+        self.assertEqual(self.everything(self.ada), still)
+        event = self.call(self.ada, "/App/calendar", "create", text="Weekly review\nin the office", time=self.ada.clock() + 86400)
+        told = self.ada.world_chat.told([event, "/Agent/memory", CHAT])
+        self.assertEqual({path: (one["text"], one["by"], "time" in one, "chat" in one) for path, one in told.items()}, {event: ("Weekly review", {"platform": "harness", "account": "ada"}, True, False)})
+
+    def test_an_agent_that_did_not_begin_has_an_empty_memory(self):
+        with mock.patch.object(type(self.ada), "_content_there", return_value=None):
+            self.assertEqual(self.ask("memory"), {"identity": "ada", "records": [], "before": None, "objects": {}})
+
     def test_a_page_of_many_records_reads_only_these(self):
         for number in range(2000):
             self.call(self.ada, "/Agent/memory", "create", text=f"number {number}")
@@ -257,6 +300,17 @@ class BeginningTests(AgentCase):
         life.identity.rename("Later")
         self.ask("resume", identity="cy")
         self.assertIn("by the name Later.", self.facts_for(life, "again"))
+
+    def test_a_name_is_there_once_and_not_empty(self):
+        self.begun_as("cy", name="Cy")
+        for given, code in (("", "name_empty"), ("  ", "name_empty"), ("a\nb", "name_long"), (Identity("ada").name.upper(), "name_taken")):
+            with self.subTest(given), self.assertRaises(Problem) as refused:
+                host.api["identity"](self.server, {"action": "rename", "id": "cy", "name": given})
+            self.assertEqual(refused.exception.code, code)
+            self.assertRegex(refused.exception.as_dict()["error_zh"], "[\u4e00-\u9fff]")
+        self.assertEqual(Identity("cy").name, "Cy")
+        host.api["identity"](self.server, {"action": "rename", "id": "cy", "name": "CY"})  # its own name, written otherwise
+        self.assertEqual(Identity("cy").name, "CY")
 
     def test_a_world_whose_app_has_no_names(self):
         """As one that began before the chat had them."""

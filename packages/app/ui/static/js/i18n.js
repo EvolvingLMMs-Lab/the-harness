@@ -73,7 +73,7 @@ export const word = (group, name, given = {}) => {
 
 export const GLOBAL_SECTIONS = [
     ['general', '通用', 'General'],
-    ['model', '模型与代理', 'Models & Agents'],
+    ['model', '模型与外部 Agent', 'Models & External Agents'],
     ['safety', '权限与安全', 'Safety & Defaults'],
     ['rules', '规则', 'Rules'],
     ['skills', '技能', 'Skills'],
@@ -84,13 +84,14 @@ export const GLOBAL_SECTIONS = [
 export const IDENTITY_SECTIONS = [
     ['profile', '概览', 'Profile'],
     ['channels', '渠道', 'Channels'],
+    ['tools', '工具与权限', 'Tools & Permissions'],
     ['budget', '额度', 'Budget'],
     ['usage', '用量', 'Usage'],
 ]
 export const SECTIONS = [...GLOBAL_SECTIONS, ...IDENTITY_SECTIONS]
 const ALL_SECTIONS = [
     ...SECTIONS,
-    ['models', '模型与代理', 'Models & Agents'],
+    ['models', '模型与外部 Agent', 'Models & External Agents'],
     ['permissions', '权限与安全', 'Safety & Defaults'],
     ['computer', '权限与安全', 'Safety & Defaults'],
     ['instructions', '规则', 'Rules'],
@@ -98,6 +99,7 @@ const ALL_SECTIONS = [
     ['integrations', 'MCP 服务', 'MCP'],
     ['personalization', '概览', 'Profile'],
     ['data', '概览', 'Profile'],
+    ['access', '工具与权限', 'Tools & Permissions'],
 ]
 export const sectionName = (id) => { const s = ALL_SECTIONS.find((x) => x[0] === id); return s ? tt(s[1], s[2]) : id }
 

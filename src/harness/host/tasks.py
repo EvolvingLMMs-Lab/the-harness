@@ -2102,8 +2102,8 @@ class TaskHandler(Handler):
         self._json(self.server.app.packages_state())
 
     def post_app_packages_update(self, body):
-        self.server.app.packages.update(body.get("names") or [], log=lambda message: None)
-        self._json(self.server.app.packages_state())
+        done = self.server.app.packages.update(body.get("names") or [], log=lambda message: None)
+        self._json({**self.server.app.packages_state(), "updated": [one["name"] for one in done["installed"]], "problems": done["problems"]})
 
     def post_app_packages_enable(self, body):
         self.server.app.packages.enable(str(body.get("name")), bool(body.get("on")))

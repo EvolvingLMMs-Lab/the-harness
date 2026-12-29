@@ -48,7 +48,8 @@ test('an unavailable life state offers retry instead of an actionable switch', a
     globalThis.fetch = async () => new Response('{}', { status: 503 })
     const html = await draw(ctx)
     assert.doesNotMatch(html, /class="tog|data-quota-limit/)
-    assert.match(html, /data-act="settings" data-arg="budget"/)
+    assert.equal(html.match(/role="alert"/g).length, 2) // the limit, and whether it runs
+    assert.equal(html.match(/data-act="settings"/g).length, 2)
 })
 
 test('the quota has one field, a button that fills it up, and what is left', async () => {
@@ -63,7 +64,7 @@ test('the quota has one field, a button that fills it up, and what is left', asy
     Object.assign(quota, { limit: null, left: 100 })
     html = await draw(ctx)
     assert.match(html, /data-quota-limit value="" placeholder="No limit"/)
-    assert.doesNotMatch(html, /data-quota-fill/)      // there is nothing to fill up
+    assert.doesNotMatch(html, /data-quota-fill|100%/)      // there is nothing to fill up, and nothing is left of no limit
     setLanguage('system')
 })
 test('a limit that is none is not sent, and a change shows what is left after it', async () => {

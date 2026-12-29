@@ -5,7 +5,8 @@
 import { esc, tt } from './i18n.js'
 import { $, $$, el, dialog, closeDialog } from './ui.js'
 import { icon } from './icons.js'
-import { SHORTCUTS, GROUPS, label, nameOf, mac } from './keys.js'
+import { SHORTCUTS, GROUPS, label, nameOf } from './keys.js'
+import { pages } from './shell_logic.js'
 
 // Rows drawn at once; typing narrows a longer list.
 const ROWS = 60
@@ -39,7 +40,7 @@ function draw() {
     at = Math.min(at, Math.max(0, shown.length - 1))
     list.innerHTML = shown.length ? shown.map((c, i) => `<div class="po${i === at ? ' on' : ''}" role="option" id="pal-${i}" aria-selected="${i === at}" data-i="${i}">`
         + `<span class="pi">${c.icon ? icon(c.icon, 14) : ''}</span><span class="pt">${esc(c.title)}</span>${c.group ? `<span class="pg">${esc(c.group)}</span>` : ''}${c.keys ? `<kbd>${esc(c.keys)}</kbd>` : ''}</div>`).join('')
-        : `<div class="pal-none">${esc(tt('空', 'Empty'))}</div>`
+        : `<div class="pal-none">${esc(whole ? tt('没有找到', 'Nothing found') : tt('空', 'Empty'))}</div>`
     input.setAttribute('aria-activedescendant', shown.length ? `pal-${at}` : '')
     const on = list.querySelector('.po.on')
     if (on) on.scrollIntoView({ block: 'nearest' })
@@ -59,7 +60,7 @@ export function openPalette(commands, { find = null } = {}) {
     found = []
     returnTo = document.activeElement
     all = commands; at = 0
-    const name = tt('搜索与命令', 'Search and commands')
+    const name = tt('全局搜索', 'Search')
     box = el('div', 'pal-layer', `<div class="pal" role="dialog" aria-modal="true" aria-label="${esc(name)}">`
         + `<div class="pal-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="${esc(tt('搜索会话、消息、日程、命令', 'Search chats, messages, events, commands'))}"></div>`
         + `<div class="pal-list" id="pal-list" role="listbox" aria-label="${esc(name)}"></div>`
@@ -107,7 +108,7 @@ export function openShortcuts() {
         const found = SHORTCUTS.filter((s) => s.group === id && s.keys.length && [nameOf(s), ...s.keys.map(label)].join(' ').toLowerCase().includes(q))
         return found.length ? `<div class="kg">${esc(tt(zh, en))}</div><div class="keys">`
             + found.map((s) => `<div class="kr"><span>${esc(nameOf(s))}</span><span class="kk">${keys(s)}</span></div>`).join('') + '</div>' : ''
-    }).join('') || `<div class="pal-none">${esc(tt('无匹配快捷键', 'No matching shortcuts'))}</div>`
+    }).join('') || `<div class="pal-none">${esc(tt('没有找到', 'Nothing found'))}</div>`
     const close = tt('关闭', 'Close'), find = tt('搜索快捷键', 'Search shortcuts')
     const d = dialog(`<header class="dlg-head"><h5>${esc(tt('快捷键', 'Keyboard shortcuts'))}</h5>`
         + `<input type="search" class="field" placeholder="${esc(find)}" aria-label="${esc(find)}">`
@@ -117,31 +118,11 @@ export function openShortcuts() {
     d.querySelector('[data-dismiss]').onclick = closeDialog
 }
 
-export function buildViewCommands({
-    tt: t = tt,
-    go = t('前往', 'Go to'),
-    commonsTabs = [],
-    openCalendar,
-    openCommons,
-    openCustomizations,
-    openSettings,
-    settingsKeys = '',
-}) {
-    return [
-        { title: t('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() },
-        { title: t('公共空间', 'Commons'), group: go, icon: 'chat', also: 'commons rooms spaces 公共空间 空间 房间', run: () => openCommons('commons') },
-        ...commonsTabs
-            .filter(([id]) => id !== 'commons')
-            .map(([id, zh, en, icName]) => ({
-                title: `${t('公共空间', 'Commons')} › ${t(zh, en)}`,
-                group: go,
-                icon: icName || 'chat',
-                also: `commons ${id} ${zh} ${en} 公共空间`,
-                run: () => openCommons(id),
-            })),
-        { title: t('行为树', 'Behavior tree'), group: go, icon: 'branch', also: 'behavior tree customize 行为树 自定义', run: () => openCustomizations('tree') },
-        { title: t('黑板', 'Blackboard'), group: go, icon: 'branch', also: 'blackboard 黑板', run: () => openCustomizations('tree', { view: 'blackboard' }) },
-        { title: t('记忆', 'Memory'), group: go, icon: 'archive', also: 'memory records 记忆', run: () => openCustomizations('memory') },
-        { title: t('设置', 'Settings'), group: go, icon: 'settings', keys: settingsKeys, run: () => openSettings() },
-    ]
+// The pages, each under where it is: the calendar, those of the partner, those of this computer.
+export function buildViewCommands({ go, openCalendar, openCustomizations, openSettings, settingsKeys = '' }) {
+    const found = pages().map(({ id, icon, partner, title, also }) => ({ title, group: go, icon, also, run: () => (partner ? openCustomizations(id) : openSettings(id)) }))
+    found.find((one) => one.icon === 'settings').keys = settingsKeys
+    found.splice(1 + found.findIndex((one) => one.also.startsWith('customize tree')), 0,
+        { title: `${tt('自定义', 'Customize')} › ${tt('黑板', 'Blackboard')}`, group: go, icon: 'branch', also: 'blackboard 黑板', run: () => openCustomizations('tree', { view: 'blackboard' }) })
+    return [{ title: tt('日历', 'Calendar'), group: go, icon: 'calendar', also: 'calendar schedule 日历 日程', run: () => openCalendar() }, ...found]
 }

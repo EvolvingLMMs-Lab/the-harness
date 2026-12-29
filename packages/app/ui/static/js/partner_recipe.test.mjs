@@ -6,7 +6,7 @@ import { faceModel, dressing, faceOf, initialFace, switchFace, validUpload, worn
 
 globalThis.location ??= { search: '' }
 globalThis.navigator ??= { language: 'en' }
-const { outfitChange, outfitStatus } = await import('./partner_studio.js')
+const { changed, fresh, outfitChange, outfitStatus, step, uploadError } = await import('./partner_studio.js')
 
 const seed = '12345678-0000-4000-a000-123456789abc'
 const deep = initialFace('deepseek', seed)
@@ -137,8 +137,31 @@ test('another look takes the place of the picture that covers it, and what becam
     assert.deepEqual(outfitChange(state), { accessories: { take_off: ['photo'], wear: [] } })
     assert.deepEqual(outfitChange({ ...state, shown: true }).accessories.take_off, ['photo', 'hood'])
     assert.deepEqual(outfitChange({ ...state, upload: 'data:' }), {})
-    const said = [outfitStatus({}, true), outfitStatus({}, false), outfitStatus({ waits: true }, true), outfitStatus({ refused: [{ program: 'wear' }] }, true), outfitStatus({ refused: [{ program: 'take_off' }] }, true)]
-    assert.equal(new Set(said).size, 5)
+    const said = [outfitStatus({}), outfitStatus({ waits: true }), outfitStatus({ refused: [{ program: 'wear' }] }), outfitStatus({ refused: [{ program: 'take_off' }] })]
+    assert.equal(new Set(said).size, 4)
+})
+
+test('a change is undone and done again, one at a time, until another is made', () => {
+    const first = initialFace('local', 'abcd'), second = Face.pick(first, 'hair', 'long'), third = Face.pick(second, 'wear', 'robe')
+    const state = Object.assign(fresh(first), { currentPortrait: 'worn' })
+    const put = (face) => { changed(state); Object.assign(state, { face, currentPortrait: '', manual: true }) }
+    assert.ok(!step(state, 'undo', 'redo'))
+    put(second); put(third)
+    assert.ok(step(state, 'undo', 'redo'))
+    assert.deepEqual([state.face, state.currentPortrait, state.manual], [second, '', true])
+    assert.ok(step(state, 'undo', 'redo'))
+    assert.deepEqual([state.face, state.currentPortrait, state.manual], [first, 'worn', false]) // as it was before anything was changed
+    assert.ok(step(state, 'redo', 'undo'))
+    assert.equal(state.face, second)
+    put(first)
+    assert.ok(!step(state, 'redo', 'undo'))
+})
+
+test('a file that is too large and one of another kind are told apart', () => {
+    const large = uploadError({ type: 'image/png', size: 9 * 1024 ** 2 }), other = uploadError({ type: 'image/gif', size: 100 })
+    assert.match(large, /9\.0 MB.*8 MB/)
+    assert.match(other, /PNG/)
+    assert.notEqual(large, other)
 })
 
 test('what can be drawn is the same for the host', () => {

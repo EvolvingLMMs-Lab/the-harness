@@ -7,7 +7,9 @@ Each system's own way to start a program when its user logs in, as OpenClaw's an
   Windows  a scheduled task at logon, "The Harness host"; where creating one is refused, a
            launcher in the user's Startup folder
   (Each channel has its own item, so the dev channel's host starts beside the stable one:
-  "The Harness Dev host", com.lmms-lab.harness.dev.host, harness-dev-host.service.)
+  "The Harness Dev host", com.lmms-lab.harness.dev.host, harness-dev-host.service. So does each
+  set of folders that HARNESS_DATA or HARNESS_HOME moved: "The Harness host 0a1b2c3d4e5f" and
+  the like (paths.moved). Everything here is about the item of this process's channel and folders.)
   macOS    a launchd LaunchAgent, ~/Library/LaunchAgents/com.lmms-lab.harness.host.plist (the
            system shows its "background item added" notice the first time it loads)
   Linux    a systemd user service, ~/.config/systemd/user/harness-host.service; on a server it
@@ -45,13 +47,10 @@ import time
 import traceback
 from xml.sax.saxutils import escape
 
-from .. import channel
+from .. import channel, paths
 from ..core.procs import ProcessTree, hidden_window_kwargs, responsible_process_path
 from ..problems import Problem, explain
 
-NAME = f"{channel.product()} host"
-LABEL = channel.tag("com.lmms-lab.harness", ".") + ".host"
-UNIT = channel.tag("harness") + "-host.service"
 COMMAND_ENV = "HARNESS_HOST_COMMAND"
 # Seconds a read of the system stands for autostart() (Settings reads it often).
 CACHE_SECONDS = 60.0
@@ -59,6 +58,26 @@ _cache: list = [0.0, None]
 _refresh_lock = threading.Lock()
 _refreshing = threading.Event()
 _refresh_done: threading.Event | None = None
+
+
+def _own(name: str, separator: str) -> str:
+    """The name of the login item of these folders: `name` for the channel's own, else with which they are after it."""
+    return separator.join(filter(None, (name, paths.moved())))
+
+
+def task() -> str:
+    """The item's name on Windows: of the scheduled task, and of the launcher in the Startup folder."""
+    return _own(f"{channel.product()} host", " ")
+
+
+def label() -> str:
+    """The LaunchAgent's label, and its file's name."""
+    return _own(channel.tag("com.lmms-lab.harness", ".") + ".host", ".")
+
+
+def unit() -> str:
+    """The systemd user service's name."""
+    return _own(channel.tag("harness") + "-host", "-") + ".service"
 
 
 def system() -> str:
@@ -113,7 +132,7 @@ def directory() -> str:
 
 def _startup_file() -> Path:
     base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / f"{NAME}.cmd"
+    return Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / f"{task()}.cmd"
 
 
 def _task_xml(words: list[str], folder: str) -> str:
@@ -182,9 +201,9 @@ def _startup_approved(name: str) -> bool:
 
 
 def _windows_status() -> dict:
-    found = _run(["schtasks", "/Query", "/TN", NAME, "/FO", "CSV", "/NH"])
+    found = _run(["schtasks", "/Query", "/TN", task(), "/FO", "CSV", "/NH"])
     if found.returncode == 0:
-        return {"on": "disabled" not in (found.stdout or "").lower(), "kind": "scheduled task", "where": NAME}
+        return {"on": "disabled" not in (found.stdout or "").lower(), "kind": "scheduled task", "where": task()}
     file = _startup_file()
     if file.is_file():
         return {"on": _startup_approved(file.name), "kind": "startup folder", "where": str(file)}
@@ -195,12 +214,12 @@ def _windows_install(words: list[str], folder: str, scratch: Path) -> dict:
     xml = scratch / "harness-host-task.xml"
     xml.write_text(_task_xml(words, folder), encoding="utf-16")
     try:
-        made = _run(["schtasks", "/Create", "/TN", NAME, "/XML", str(xml), "/F"])
+        made = _run(["schtasks", "/Create", "/TN", task(), "/XML", str(xml), "/F"])
     finally:
         xml.unlink(missing_ok=True)
     if made.returncode == 0:
         _startup_file().unlink(missing_ok=True)
-        return {"kind": "scheduled task", "where": NAME}
+        return {"kind": "scheduled task", "where": task()}
     # Creating a task is refused (policy, a locked-down account): a login item in the
     # Startup folder instead.
     file = _startup_file()
@@ -212,8 +231,8 @@ def _windows_install(words: list[str], folder: str, scratch: Path) -> dict:
 
 
 def _windows_uninstall() -> None:
-    if _run(["schtasks", "/Query", "/TN", NAME]).returncode == 0:
-        removed = _run(["schtasks", "/Delete", "/TN", NAME, "/F"])
+    if _run(["schtasks", "/Query", "/TN", task()]).returncode == 0:
+        removed = _run(["schtasks", "/Delete", "/TN", task(), "/F"])
         if removed.returncode != 0:
             raise RuntimeError(f"schtasks /Delete: {(removed.stderr or removed.stdout).strip()}")
     _startup_file().unlink(missing_ok=True)
@@ -222,7 +241,7 @@ def _windows_uninstall() -> None:
 # -- macOS -----------------------------------------------------------------------------------
 
 def _plist() -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    return Path.home() / "Library" / "LaunchAgents" / f"{label()}.plist"
 
 
 def _domain() -> str:
@@ -234,23 +253,23 @@ def _macos_status() -> dict:
     if not file.is_file():
         return {"on": False, "kind": None, "where": None}
     disabled = _run(["launchctl", "print-disabled", _domain()]).stdout
-    off = any(f'"{LABEL}"' in line and ("disabled" in line or "true" in line) for line in disabled.splitlines())
+    off = any(f'"{label()}"' in line and ("disabled" in line or "true" in line) for line in disabled.splitlines())
     return {"on": not off, "kind": "launchd LaunchAgent", "where": str(file)}
 
 
 def _macos_install(words: list[str], folder: str) -> dict:
     file = _plist()
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_bytes(plistlib.dumps({"Label": LABEL, "ProgramArguments": words, "WorkingDirectory": folder,
+    file.write_bytes(plistlib.dumps({"Label": label(), "ProgramArguments": words, "WorkingDirectory": folder,
                                      "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                                      "ProcessType": "Interactive"}))
     # A LaunchAgent the user turned off stays off until it is enabled again.
-    _run(["launchctl", "enable", f"{_domain()}/{LABEL}"])
+    _run(["launchctl", "enable", f"{_domain()}/{label()}"])
     return {"kind": "launchd LaunchAgent", "where": str(file)}
 
 
 def _macos_uninstall() -> None:
-    _run(["launchctl", "bootout", f"{_domain()}/{LABEL}"])
+    _run(["launchctl", "bootout", f"{_domain()}/{label()}"])
     _plist().unlink(missing_ok=True)
 
 
@@ -258,7 +277,7 @@ def _macos_uninstall() -> None:
 
 def _unit() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "systemd" / "user" / UNIT
+    return Path(base) / "systemd" / "user" / unit()
 
 
 def _quoted(word: str) -> str:
@@ -283,7 +302,7 @@ def linger_hint() -> str:
 
 
 def _linux_status() -> dict:
-    enabled = _run(["systemctl", "--user", "is-enabled", UNIT]).stdout.strip()
+    enabled = _run(["systemctl", "--user", "is-enabled", unit()]).stdout.strip()
     on = enabled in ("enabled", "enabled-runtime")
     return {"on": on, "kind": "systemd user service" if on or _unit().is_file() else None,
             "where": str(_unit()) if _unit().is_file() else None, "linger": linger()}
@@ -294,7 +313,7 @@ def _linux_install(words: list[str], folder: str) -> dict:
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(_unit_text(words, folder), encoding="utf-8")
     _run(["systemctl", "--user", "daemon-reload"])
-    enabled = _run(["systemctl", "--user", "enable", UNIT])
+    enabled = _run(["systemctl", "--user", "enable", unit()])
     if enabled.returncode != 0:
         file.unlink(missing_ok=True)
         raise RuntimeError("systemd user services are not available here (systemctl --user enable: "
@@ -303,7 +322,7 @@ def _linux_install(words: list[str], folder: str) -> dict:
 
 
 def _linux_uninstall() -> None:
-    _run(["systemctl", "--user", "disable", UNIT])
+    _run(["systemctl", "--user", "disable", unit()])
     _unit().unlink(missing_ok=True)
     _run(["systemctl", "--user", "daemon-reload"])
 
@@ -318,7 +337,7 @@ def status() -> dict:
 
 
 def install() -> dict:
-    """Register the login item (replacing one there is); what the system now has."""
+    """Register the login item, in place of the one that these folders have; what the system now has."""
     import tempfile
 
     words, folder = command(), directory()
@@ -376,7 +395,8 @@ def autostart(value=None) -> bool:
     """agent.autostart: with no value, whether the login item is on. Asking the system takes a
     subprocess (schtasks, launchctl, systemctl), so a settings read never waits for it: the
     last answer is given and a stale one is refreshed in the background (the first read of a
-    process waits once). With true or false, install or uninstall it."""
+    process waits once). With true or false, have it or uninstall it: one that is on already stays
+    as it is, since it may start the installed app where a command line says this."""
     if value is None:
         if _cache[1] is not None:
             if time.monotonic() - _cache[0] >= CACHE_SECONDS and not _refreshing.is_set():
@@ -397,7 +417,10 @@ def autostart(value=None) -> bool:
             return False
     if not isinstance(value, bool):
         raise ValueError("true or false")
-    (install if value else uninstall)()
+    if not value:
+        uninstall()
+    elif not status()["on"]:
+        install()
     _mark_autostart_chosen()
     _cache[:] = [time.monotonic(), value]  # what was just done, until the system is asked again
     return value
