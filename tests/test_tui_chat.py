@@ -11,9 +11,11 @@ answered with the arrows, a number, Enter, Esc or a note, Shift+Tab changes the 
 Alt+P opens the models and keeps the draft. The user's keybindings file applies without a
 restart and its mistakes are said."""
 import asyncio
+import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 import unittest
@@ -26,11 +28,12 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from rich.text import Text
 
 from harness.host.client import RemoteError
 from harness.tui import agent as life_view
 from harness.tui import keys, views
-from harness.tui.chat import Chat
+from harness.tui.chat import Chat, console
 
 ENTER, ESC, UP, DOWN, TAB = "\r", "\x1b", "\x1b[A", "\x1b[B", "\t"
 CTRL_C, CTRL_D, CTRL_J, CTRL_R, CTRL_S, CTRL_UNDERSCORE = "\x03", "\x04", "\n", "\x12", "\x13", "\x1f"
@@ -45,6 +48,7 @@ class Host:
     def __init__(self):
         self.records, self.waiting, self.live, self.busy = [], [], None, False
         self.calls, self.state, self.works, self.quota, self.titles = [], "running", [], None, {}
+        self.stopping, self.takes_a_while = False, False  # what goes on is to stop; it does not stop at once
 
     def record(self, event, **data):
         self.records.append({"seq": len(self.records) + 1, "event": event, "time": time.time(), **data})
@@ -70,7 +74,7 @@ class Host:
             return {"chats": [{"chat": "main", "title": "Main conversation", "updated": 1.0}]}
         if name == "chat":
             return {"records": [row for row in self.records if row["seq"] > int(query.get("after") or 0)], "live": self.live,
-                    "busy": self.busy, "stopping": False, "state": self.state, "problem": None, "waiting": list(self.waiting)}
+                    "busy": self.busy, "stopping": self.stopping, "state": self.state, "problem": None, "waiting": list(self.waiting)}
         if name == "steps":
             return {"works": self.works, "before": None}
         raise RemoteError("no such route")
@@ -90,6 +94,9 @@ class Host:
             return {"id": "att1", "uri": "attachment:att1", "name": body.get("name"), "mime": body.get("type")}
         if name == "opened":
             return {"ok": True}
+        if name == "stop" and self.takes_a_while:
+            self.stopping = self.busy
+            return {"chat": "main", "stopped": self.busy, "stopping": self.busy}
         if name == "stop":
             stopped, self.busy, self.live = self.busy, False, None
             self.works = [{"work": 1, "time": time.time(), "ended": time.time(), "state": "stopped", "steps": []}] if stopped else []
@@ -98,6 +105,19 @@ class Host:
 
     def posted(self, name):
         return [body for method, route, body in self.calls if method == "POST" and route == name]
+
+
+class ColourTests(unittest.TestCase):
+    def test_what_asks_for_a_look_is_read_on_a_light_and_on_a_dark_terminal(self):
+        def light(colour):
+            return sum(part * ((value / 12.92) if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+                       for part, value in zip((0.2126, 0.7152, 0.0722), (one / 255 for one in colour)))
+
+        out = io.StringIO()
+        console("truecolor", file=out, width=80).print(Text("careful", style="yellow"))
+        said = light([int(one) for one in re.search(r"38;2;(\d+);(\d+);(\d+)m", out.getvalue()).groups()])
+        self.assertGreaterEqual(1.05 / (said + 0.05), 4.5)
+        self.assertGreaterEqual((said + 0.05) / (light((12, 12, 12)) + 0.05), 3)
 
 
 class Driven(unittest.IsolatedAsyncioTestCase):
@@ -340,7 +360,7 @@ class WorkingTests(Driven):
         await self.press("first", ENTER)
         await self.until(lambda: len(chat.unsent) == 1)
         self.assertEqual(self.text(chat._waits()), "› [waiting] first")
-        self.assertIn("paused", self.text(chat._status()))
+        self.assertIn("Paused", self.text(chat._status()))
         await self.press("second", ENTER)
         await self.until(lambda: len(chat.unsent) == 2)
         await self.press(UP)                                # the history, not what waits
@@ -358,6 +378,21 @@ class WorkingTests(Driven):
         await self.until(lambda: "  ⎿  Stopped" in self.printed, 4)
         self.assertEqual(host.posted("stop"), [{"identity": "default", "chat": "main"}])
         self.assertEqual((chat.status, chat.interrupted), ("IDLE", False))
+
+    async def test_what_begins_after_a_stop_goes_on_and_can_be_stopped(self):
+        host = Host()
+        host.takes_a_while = True
+        chat = await self.open(host)
+        await self.press("a long task", ENTER)
+        await self.until(lambda: chat.status == "RUNNING")
+        await self.press(ESC)
+        await self.until(lambda: host.stopping and "Stopping" in self.text(chat._working()), 4)
+        host.stopping = False  # that is over, and a new message led to another
+        await self.until(lambda: "esc to interrupt" in self.text(chat._working()), 4)
+        await self.press(ESC)
+        await self.until(lambda: len(host.posted("stop")) == 2, 4)
+        host.busy = host.stopping = False
+        await self.until(lambda: (chat.status, chat.interrupted) == ("IDLE", False), 4)
 
     async def test_what_it_does_shows_with_the_time_it_takes(self):
         host = Host()

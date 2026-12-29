@@ -65,7 +65,7 @@ class TestTuiAgentChatCommandsAndCalendarRepeat(unittest.TestCase):
         chat.note = lambda text, *_: notes.append(text)
         for name in ("clear", "new", "reset"):
             self.assertTrue(chat.run_command(name))
-        self.assertEqual(notes, ["An identity has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"] * 3)
+        self.assertEqual(notes, ["An agent has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"] * 3)
         for name in (*SESSION, *OWN):
             chat.run_command(name)
         self.assertFalse([note for note in notes if "not for this conversation" in note])

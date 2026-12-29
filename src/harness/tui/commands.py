@@ -391,7 +391,7 @@ class Commands:
             identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         opts = getattr(self.conversation, "model_options", None) or getattr(self, "model_options", None)
         opts_line = ("  Model options " + ", ".join(f"{k}={v}" for k, v in opts.items())) if isinstance(opts, dict) and opts else None
-        lines = [f"The Harness {__version__}", f"  Identity      {who}", f"  Model         {self.model or 'none: /login'}",
+        lines = [f"The Harness {__version__}", f"  Agent         {who}", f"  Model         {self.model or 'none: /login'}",
                  *([opts_line] if opts_line else []),
                  f"  Directory     {os.getcwd()}",
                  *([] if self._identity_chat() else
@@ -748,7 +748,7 @@ class Commands:
         why = "The conversation is not open yet" if conversation is None else \
             "The branch begins with what is said in it next: it can be renamed then" if conversation.chat.startswith(life.BRANCH) else \
             "Only a branch can be renamed: this is the window of a workspace" if conversation.about else \
-            "Only a branch can be renamed: an identity has one main conversation" if conversation.chat == life.MAIN else \
+            "Only a branch can be renamed: an agent has one main conversation" if conversation.chat == life.MAIN else \
             "Only a branch can be renamed: this conversation is on a platform" if not conversation.is_branch else None
         if why is not None:
             self.note(why, "yellow")
@@ -853,7 +853,7 @@ class Commands:
             if name:
                 if name.lower() == "options":
                     if not isinstance(self.conversation, life.AgentChat):
-                        self.note("Model options require an identity chat.", "yellow")
+                        self.note("Model options are for the chat of an agent.", "yellow")
                         return
                     if not current or not current.get("options"):
                         self.note(f"{model_name(current) if current else 'This model'} has no configurable options.")
@@ -1240,7 +1240,7 @@ class Commands:
             self.note("Use /usage, /usage week, /usage month, /usage limit DOLLARS or /usage fill", "red")
             return
         if not getattr(self, "identity", None):
-            self.note("Spending is kept per agent identity: the-harness --identity ID", "yellow")
+            self.note("Spending is kept per agent: the-harness --identity ID", "yellow")
             return
         try:
             change = {"fill": True} if first == "fill" else {"limit": spending.quota_limit(rest)} if first == "limit" else None
@@ -1566,7 +1566,7 @@ class Commands:
             if picked is None or conversation is not self.conversation:
                 return
             if getattr(conversation, "decide", None) is None:
-                return self.note("No conversation with an identity is open", "yellow")
+                return self.note("No conversation with an agent is open", "yellow")
             conversation.consent = found
             if picked < len(waits):
                 return self._ask_request(waits[picked])

@@ -446,10 +446,11 @@ class AgentChat:
         return self.client.get("chat", **self.at, before=before, limit=HISTORY)
 
     def stop(self) -> bool:
-        """Stop what goes on for it; whether anything did."""
+        """Stop what goes on for it; whether something that goes on is to stop."""
         answer = self.client.post("stop", self.at)
+        self.stopping = bool(answer.get("stopping"))  # what begins after that is told as a change of it
         self.nudge()
-        return bool(answer.get("stopped"))
+        return self.stopping
 
     def rename(self, title: str) -> str:
         """Give a branch this title, "" for its first message again; the title that it has then."""

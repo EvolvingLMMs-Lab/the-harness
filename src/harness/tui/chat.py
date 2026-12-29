@@ -55,6 +55,7 @@ from prompt_toolkit.utils import get_cwidth
 from rich.console import Console
 from rich.syntax import Syntax
 from rich.text import Text
+from rich.theme import Theme
 
 from .. import transcript
 from ..core import format as formats
@@ -75,15 +76,23 @@ from .commands import Commands
 from .history import History
 
 STYLE = Style.from_dict({"rule": "#585858", "status": "#8a8a8a", "status.state": "bold", "status.busy": "#d7875f",
-                         "status.wait": "bold #ffaf00", "status.hint": "#6c6c6c", "placeholder": "#6c6c6c",
+                         "status.wait": f"bold {views.AMBER}", "status.hint": "#6c6c6c", "placeholder": "#6c6c6c",
                          "mode": "#af87ff", "queued": "#6c6c6c", "shell": "#d75f87",
-                         "ask": "bold", "ask.title": "bold #ffaf00", "ask.selected": "bold #5f87ff", "ask.why": "#8a8a8a",
+                         "ask": "bold", "ask.title": f"bold {views.AMBER}", "ask.selected": "bold #5f87ff", "ask.why": "#8a8a8a",
                          "help": "#8a8a8a", "search": "#8a8a8a",
                          "completion-menu": "bg:default #8a8a8a",
                          "completion-menu.completion": "bg:default #8a8a8a",
                          "completion-menu.completion.current": "bg:default #5f87ff bold",
                          "completion-menu.meta.completion": "bg:default #6c6c6c",
                          "completion-menu.meta.completion.current": "bg:default #5f87ff"})
+
+
+def console(color_system, **more) -> Console:
+    """What the chat prints on, into the terminal or a text that is drawn there."""
+    return Console(force_terminal=True, legacy_windows=False, highlight=False, soft_wrap=False, color_system=color_system,
+                   theme=Theme({"yellow": views.AMBER}), **more)
+
+
 # Rich styles of the roles of transcript items (transcript.items).
 ROLES = {"task": "bold", "you": "bold", "call": "dim", "thinking": "dim italic", "code": "#5f87ff", "skill": "magenta",
          "result": "green", "verifier": "cyan", "note": "yellow", "turn": "dim", "outcome": "bold green", "end": "bold",
@@ -177,9 +186,7 @@ class Chat(Commands):
         self.stamps = (keymaps.stamp(data()), _stamp(data() / "config.toml"))
         self._read_settings()
         # sys.stdout when it prints: patch_stdout's, above the live region.
-        self.console = Console(force_terminal=True, legacy_windows=False, highlight=False, soft_wrap=False,
-                               color_system="truecolor" if os.environ.get("WT_SESSION") or os.environ.get("COLORTERM")
-                               in ("truecolor", "24bit") else "256")
+        self.console = console("truecolor" if os.environ.get("WT_SESSION") or os.environ.get("COLORTERM") in ("truecolor", "24bit") else "256")
         self.buffer = Buffer(multiline=True, completer=Completions(self), complete_while_typing=True)
         self.buffer.on_text_changed += lambda _: self._next_request()
         self.app = self._application(input, output)
@@ -286,15 +293,7 @@ class Chat(Commands):
         kept = self.__dict__.get("_thought_written")
         if not kept or kept[0] != (text, size.columns):
             stream = io.StringIO()
-            Console(
-                file=stream,
-                force_terminal=True,
-                legacy_windows=False,
-                highlight=False,
-                soft_wrap=False,
-                color_system=self.console.color_system,
-                width=size.columns,
-            ).print(Text(text, style="dim italic"))
+            console(self.console.color_system, file=stream, width=size.columns).print(Text(text, style="dim italic"))
             kept = self._thought_written = ((text, size.columns), stream.getvalue().rstrip("\n").split("\n"))
         return ANSI("\n".join(kept[1][-max_rows:]))
 
@@ -305,8 +304,7 @@ class Chat(Commands):
         kept = self.__dict__.get("_written")
         if not kept or kept[0] != (text, size.columns):
             stream = io.StringIO()
-            Console(file=stream, force_terminal=True, legacy_windows=False, highlight=False, soft_wrap=False,
-                    color_system=self.console.color_system, width=size.columns).print(Answer(text))
+            console(self.console.color_system, file=stream, width=size.columns).print(Answer(text))
             kept = self._written = ((text, size.columns), stream.getvalue().rstrip("\n").split("\n"))
         return ANSI("\n".join(kept[1][-max(3, size.rows - 14):]))
 
@@ -1096,8 +1094,7 @@ class Chat(Commands):
         elif kind == "meta_now":
             self._sync_agent_meta(record["meta"])
         elif kind == "agent_state":
-            running = record["status"] == "RUNNING"
-            self.interrupted = running and (self.interrupted or bool(record.get("stopping")))
+            self.interrupted = record["stopping"]
             self._state(record["status"])
         else:
             if kind != "notice":
@@ -1199,7 +1196,7 @@ class Chat(Commands):
     def _client(self):
         """The identity's /api/agent routes on the host; None (and a note) without an identity."""
         if not getattr(self, "identity", None):
-            self.note("This is an agent identity's: the-harness --identity ID", "yellow")
+            self.note("This is an agent's: the-harness --identity ID", "yellow")
             return None
         return life.Client(self._host(), self.identity["id"])
 
@@ -1244,10 +1241,9 @@ class Chat(Commands):
             return
         self.printed_size = size
         stream = io.StringIO()
-        console = Console(file=stream, force_terminal=True, legacy_windows=False, highlight=False, soft_wrap=False,
-                          color_system=self.console.color_system, width=size.columns)
+        again = console(self.console.color_system, file=stream, width=size.columns)
         for renderable in self.printed:
-            console.print(renderable)
+            again.print(renderable)
         # Home, clear the screen, then the scrollback (clearing the screen copies it there in tmux).
         app.output.write_raw("\x1b[H\x1b[2J\x1b[3J" + stream.getvalue().replace("\n", "\r\n"))
         app.output.flush()
@@ -1771,11 +1767,11 @@ class Chat(Commands):
         if name in SESSION and (self.conversation is None or identity):
             return f"/{name} is for a session with another agent, and none is open here"
         if name == "clear" and identity:
-            return "An identity has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"
+            return "An agent has one main conversation: /branch begins another from one of its messages, /workspaces opens a workspace"
         if name in OWN and identity:
             return f"/{name} is for a session, and none is open here"
         if name == "tree" and not getattr(self, "identity", None):
-            return f"/{name} is for an agent identity: the-harness --identity ID"
+            return f"/{name} is for an agent: the-harness --identity ID"
         if name in IDENTITY and not identity:
             return f"/{name} is for the conversation with an agent identity"
         if name == "experiment":
@@ -1921,12 +1917,11 @@ class Chat(Commands):
             self.app.invalidate()
 
             def stop():
-                stopped = False
+                stopping = False
                 try:
-                    stopped = conversation.stop()
-                finally:
-                    if not stopped:  # it was over already, or goes on
-                        self._later(lambda: generation == self.generation and setattr(self, "interrupted", False))
+                    stopping = conversation.stop()
+                finally:  # asked for, it is as the host says
+                    self._later(lambda: generation == self.generation and setattr(self, "interrupted", stopping))
 
             self._background(stop)
         elif self.status == "RUNNING":
