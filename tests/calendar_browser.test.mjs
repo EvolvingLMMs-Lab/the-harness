@@ -355,6 +355,80 @@ test('where there is no room for the search field, a button opens it', { skip },
     assert.equal(await inChromium(page), 'PASS')
 })
 
+// New York, wherever this runs: at 02:00 on 14 March 2027 it is 03:00, and at 02:00 on 7 November 2027 it is 01:00 again.
+test('on the days the clocks change, a day is drawn, and changed, by its clock', { skip }, async (t) => {
+    const before = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before })
+    const page = repeatedFixture(`
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+        check(zone === 'America/New_York', 'the page is in ' + zone)
+        const time = (text) => new Date(text).getTime() / 1000, clock = (at) => new Date(at * 1000).toTimeString().slice(0, 5)
+        const put = (id, start, end) => ({ ...entry, repeat: null, id, title: id, first: time(start), start: time(start), end: time(end) })
+        entries.splice(0, entries.length,
+            put('march', '2027-03-14T09:00', '2027-03-14T10:00'), put('over march', '2027-03-14T01:00', '2027-03-14T04:00'), put('day before', '2027-03-13T09:00', '2027-03-13T10:00'),
+            put('november', '2027-11-07T09:00', '2027-11-07T10:00'), put('over november', '2027-11-07T00:30', '2027-11-07T02:30'), put('twice', '2027-11-07T01:30-05:00', '2027-11-07T03:00'),
+            put('late', '2027-11-08T23:30', '2027-11-09T00:30'))
+        const node = (id) => $('.pc-body [data-key^="a|' + id + '|"]')
+        const rows = (id) => { const s = node(id).style; return [parseFloat(s.top) / 44, (parseFloat(s.height) + 2) / 44].join() }
+        const point = (type, target, x, y) => target.dispatchEvent(new PointerEvent(type, { button: 0, pointerId: 1, bubbles: true, cancelable: true, clientX: x, clientY: y }))
+        const from = (target, hours, y = 2) => {
+            const box = target.getBoundingClientRect(), x = box.left + 5, at = y < 0 ? box.bottom + y : box.top + y
+            point('pointerdown', target, x, at); point('pointermove', target, x, at + hours * 44)
+            const ghost = $('.pc-ev.ghost')?.querySelector('small').textContent
+            point('pointerup', target, x, at + hours * 44)
+            return ghost
+        }
+        const day = async (id) => { writes.length = 0; await calendar.locate({ ...entries.find((e) => e.id === id), identity: 'a' }); calendar.escape() }
+        const slot = async (hour) => {
+            const col = $('.pc-col'), box = col.getBoundingClientRect()
+            point('pointerdown', col, box.right - 3, box.top + hour * 44 + 2); point('pointerup', col, box.right - 3, box.top + hour * 44 + 2)
+            const said = $('.pc-pop.quick p').textContent.split(' · ')[1]
+            calendar.escape()
+            return said
+        }
+
+        await day('march')
+        check(rows('march') === '9,1', '09:00 on 14 March is at ' + rows('march'))
+        check(rows('over march') === '1,3', '01:00 to 04:00 is drawn as ' + rows('over march'))
+        check(await slot(13) === '13:00 – 14:00', 'the slot at 13:00')
+        check(await slot(2) === '03:00 – 04:00', 'the slot of the hour that does not happen')
+        let ghost = from(node('march'), 2)
+        await settle()
+        check(ghost === '11:00–12:00' && clock(writes[0].at) === '11:00', 'dragged two hours down it is at 11:00: ' + ghost + ' ' + clock(writes[0]?.at))
+        await day('march')
+        ghost = from(node('march').querySelector('.rs'), 1, -1)
+        await settle()
+        check(ghost === '09:00–11:00' && clock(writes[0].until) === '11:00', 'made an hour longer it ends at 11:00: ' + ghost)
+
+        $('[data-act="cal-view"][data-arg="week"]').click()
+        await settle()
+        check(node('march').style.top === node('day before').style.top, 'in the week 09:00 is on one line')
+
+        await day('november')
+        check(rows('november') === '9,1', '09:00 on 7 November is at ' + rows('november'))
+        check(rows('over november') === '0.5,2', '00:30 to 02:30 is drawn as ' + rows('over november'))
+        check(rows('twice') === '1.5,1.5', 'the second 01:30 is at ' + rows('twice'))
+        check(await slot(1) === '01:00 – 02:00', 'the slot of the hour that happens twice')
+        node('over november').focus()
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        check($('.pc-pop.card p').textContent.includes('00:30 – 02:30'), 'its card')
+        calendar.escape()
+        ghost = from(node('twice').querySelector('b'), 0.1, 5)
+        await settle()
+        check(ghost && !writes.length, 'put where it was, the second 01:30 is still that')
+
+        await day('late')
+        $('[data-act="cal-step"][data-arg="1"]').click()
+        await settle()
+        $('.pc-scroll').scrollTop = 0 // near the edge the hours scroll under the pointer
+        ghost = from(node('late').querySelector('.rs'), 1, -1)
+        await settle()
+        check(writes[0]?.until === time('2027-11-09T01:30'), 'the end of what began the day before is on the day it is dragged on: ' + ghost)
+    `)
+    assert.equal(await inChromium(page), 'PASS')
+})
+
 test('all-identities search follows membership changes without a new query', { skip }, async () => {
     const page = identitiesFixture(`
         app.identities = [identities[0], { ...identities[1], moved: true }, { id: 'c', name: 'Gamma' }]
