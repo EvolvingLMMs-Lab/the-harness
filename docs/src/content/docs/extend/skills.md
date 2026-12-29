@@ -13,7 +13,8 @@ write your own.
 Every skill is listed in the [skills reference](/docs/reference/skills/) with its
 functions and what the model reads about them. A skill can be off because the
 configuration leaves it out, or because it needs a service this computer does not run;
-a run's `manifest.json` lists the skills it had and why the others were off. To change
+a run's `manifest.json` lists the skills it had and why the others were off (a conversation of an agent
+that works on its own, such as Codex, has no `manifest.json`: its tools are its own). To change
 the skills of a run:
 
 ```toml

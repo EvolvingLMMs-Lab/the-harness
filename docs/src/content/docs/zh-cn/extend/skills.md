@@ -9,7 +9,7 @@ description: "使用 agent 已有的 skill，然后编写你自己的：一份�
 ## 使用 skill
 
 每个 skill 都列在 [skill 参考](/docs/zh-cn/reference/skills/)中，附有它的函数以及模型读到的关于它们的说明。一个 skill
-可能因为配置没有包含它而关闭，也可能因为它需要这台电脑没有运行的服务而关闭；一次运行的 `manifest.json` 列出它拥有的 skill，以及其他 skill 关闭的原因。要修改一次运行的 skill：
+可能因为配置没有包含它而关闭，也可能因为它需要这台电脑没有运行的服务而关闭；一次运行的 `manifest.json` 列出它拥有的 skill，以及其他 skill 关闭的原因（自己干活的 agent（如 Codex）的对话没有 `manifest.json`：工具是它自己的）。要修改一次运行的 skill：
 
 ```toml
 [overrides.agent.skills]

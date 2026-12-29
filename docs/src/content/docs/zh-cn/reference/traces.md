@@ -13,7 +13,7 @@ trace），以及如何结束（`summary.json`）。[`the-harness replay`](/docs
 
 | 文件 | 内容 |
 |---|---|
-| `manifest.json` | episode 运行时的配置、它的哈希、seed、worker 的 profile，以及代码的来源（[下文](#manifestjson)） |
+| `manifest.json` | episode 运行时的配置、它的哈希、seed、worker 的 profile，以及代码的来源（[下文](#manifestjson)）；[自己干活的 agent](/docs/zh-cn/configure/models/#自己干活的-agent)（Claude Code、Codex）的对话没有这个文件，它的配置是 agent 自己的 |
 | `events.jsonl` | trace：每行一条记录，发生时追加（[下文](#eventsjsonl)） |
 | `summary.json` | episode 如何结束、花费了多少、调用情况如何（[下文](#summaryjson)）；它存在即表示 episode 已结束 |
 | `kernel.log` | 运行 agent 程序的进程的输出 |

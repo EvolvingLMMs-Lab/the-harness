@@ -14,7 +14,7 @@ these files; nothing else is needed to follow a run afterwards.
 
 | File | What it holds |
 |---|---|
-| `manifest.json` | the configuration the episode ran with, its hash, the seed, the worker's profile and where the code came from ([below](#manifestjson)) |
+| `manifest.json` | the configuration the episode ran with, its hash, the seed, the worker's profile and where the code came from ([below](#manifestjson)); a conversation of [an agent that works on its own](/docs/configure/models/#an-agent-that-works-on-its-own) (Claude Code, Codex) has none, its configuration being the agent's |
 | `events.jsonl` | the trace: one record per line, appended as it happens ([below](#eventsjsonl)) |
 | `summary.json` | how the episode ended, what it spent and how its calls went ([below](#summaryjson)); its presence marks the episode as finished |
 | `kernel.log` | the output of the process the agent's programs run in |
