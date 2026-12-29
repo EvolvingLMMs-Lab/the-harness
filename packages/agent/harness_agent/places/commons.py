@@ -835,7 +835,8 @@ class CommonsSpace:
             raw_text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return
-        for line in raw_text.splitlines():
+        # Rows end at "\n" only: `splitlines` also breaks at U+2028, U+0085 and the like, which JSON keeps unescaped in a text.
+        for line in raw_text.split("\n"):
             if not line.strip():
                 continue
             try:
