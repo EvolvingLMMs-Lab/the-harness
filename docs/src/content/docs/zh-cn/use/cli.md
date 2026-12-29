@@ -26,7 +26,7 @@ the-harness -r "trip notes"              # go on with a chat, by its id or title
 | `the-harness doctor` | 这台电脑缺什么，每一行带修法：Python、模型及其 key 或登录状态、会话宿主能否启动、被跳过的扩展包、这个终端里的 `the-harness` 是哪一个。什么都不缺时退出状态为 0，否则为 1（`--json`） |
 | `the-harness setup`、`the-harness model` | 重新走一遍首次引导；只选模型 |
 | `the-harness config show \| get KEY \| set KEY VALUE \| unset KEY \| edit \| path` | 设置，每一项的名字是 `section.key`（[设置](/docs/zh-cn/reference/settings/)）；`--identity ID` 读写一个 agent 身份自己的值；提供商的 key 用它的变量名设置（`the-harness config set OPENROUTER_API_KEY ...`），和凭据存在一起 |
-| `the-harness sessions` | 身份的对话：`list`（`-q TEXT`、`--archived`）、`new`、`rename CHAT TITLE`、`pin`、`archive`、`delete`；以及任务的会话（`ls`、`show`、`stop`、`resume` 等） |
+| `the-harness sessions` | 一个身份的对话（`-q TEXT`），以及任务的会话（`ls`、`show`、`stop`、`resume` 等） |
 | `the-harness logs [NAME] [-n N] [-f]` | 一个日志的最后几行（默认是会话宿主的）；`the-harness logs list` 列出有哪些日志 |
 | `the-harness host [status \| start \| stop \| restart \| install \| uninstall]` | 会话宿主：它怎么运行、启动或停止它、登录时启动它 |
 | `the-harness usage`、`the-harness calendar`、`the-harness agent`、`the-harness library` | 一个身份的花费和日历；身份本身，包括和它说话、它的工作区、行为树和记忆；任务的各个库（[身份](/docs/zh-cn/use/identities/)、[花费](/docs/zh-cn/use/spending/)） |
