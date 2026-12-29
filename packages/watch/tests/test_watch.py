@@ -2,6 +2,8 @@
 told once, and how a service that does not answer is told."""
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,9 +19,9 @@ from agent_space import Participant, generate_key
 from harness.sdk import hidden_window_kwargs
 
 from harness_watch import feed
-from harness_watch.huggingface import HuggingFace
-from harness_watch.overleaf import Overleaf, parse_projects, run_git
-from harness_watch.wandb import WandB, wandb_key
+from harness_watch.huggingface import HuggingFace, main as huggingface_main
+from harness_watch.overleaf import Overleaf, main as overleaf_main, parse_projects, run_git
+from harness_watch.wandb import WandB, main as wandb_main, wandb_key
 
 PACKAGE = Path(__file__).resolve().parents[1]
 PROJECT = "0123456789abcdef01234567"
@@ -335,6 +337,30 @@ class RecordTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(asyncio.run(go(folder, [{"notifications": []}, {"notifications": [a]}])), ([], ["A"], ["A"]))
             self.assertEqual(asyncio.run(go(folder, [{"notifications": [a]}, {"notifications": [b, a]}])), (["A"], ["A", "B"], ["A", "B"]))
+
+
+class EntryTest(unittest.TestCase):
+    def refused(self, main, argv):
+        said = io.StringIO()
+        with self.assertRaises(SystemExit) as ended, contextlib.redirect_stderr(said):
+            main(argv)
+        self.assertEqual(ended.exception.code, 2)
+        return said.getvalue()
+
+    def test_a_project_that_is_none_is_said_as_usage(self):
+        said = self.refused(overleaf_main, ["--projects", "oops"])
+        self.assertIn("error: not an Overleaf project id or link: 'oops'", said)
+        self.assertNotIn("Traceback", said)
+
+    def test_a_damaged_account_file_is_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "account.json"
+            for text in ('{"seen":', "[]"):
+                config.write_text(text)
+                for main in (huggingface_main, wandb_main, overleaf_main):
+                    with self.subTest(text=text, main=main.__module__):
+                        said = self.refused(main, ["--config", str(config)])
+                        self.assertIn(f"error: the account's file {config} cannot be read", said)
 
 
 class DeclarationTest(unittest.TestCase):

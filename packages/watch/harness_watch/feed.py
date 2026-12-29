@@ -72,7 +72,14 @@ class Settings:
 
     def __init__(self, path: Path | None):
         self.path = path
-        self.data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+        self.data: dict[str, Any] = {}
+        if path and path.is_file():
+            try:
+                self.data = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError as error:   # not JSON, or not UTF-8
+                raise ValueError(f"the account's file {path} cannot be read: {error}") from None
+            if not isinstance(self.data, dict):
+                raise ValueError(f"the account's file {path} cannot be read: it is not a JSON object")
         self.seen: dict[str, Any] = self.data.get("seen") or {}
 
     def get(self, name: str, default=None):
@@ -247,9 +254,12 @@ def serve_main(make_source, prog: str, description: str, argv=None, extra=None) 
     data = Path(args.data) if args.data else None
     if data:
         data.mkdir(parents=True, exist_ok=True)
-    settings = Settings(Path(args.config) if args.config else None)
-    space = WatchSpace(make_source(args, settings), settings=settings, poll=args.poll, data=data,
-                       owner_identity=args.owner)
+    try:
+        settings = Settings(Path(args.config) if args.config else None)
+        source = make_source(args, settings)
+    except ValueError as error:       # the account's file or an argument is wrong: that is said, with how it is called
+        parser.error(str(error))
+    space = WatchSpace(source, settings=settings, poll=args.poll, data=data, owner_identity=args.owner)
 
     def ready(address):
         if address != "stdio":
