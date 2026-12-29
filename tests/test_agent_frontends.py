@@ -244,6 +244,21 @@ class ChannelTests(Base):
         status, out, _ = run(channels_main, "remove", "qq")
         self.assertEqual((status, Agent().channels()), (0, []))
 
+    def test_an_add_that_waits_gives_the_account_as_it_is_after_the_login(self):
+        """With --json too: what is printed is how the login ended, as the exit status says, and not how the account was when it was added."""
+        from harness_agent.frontends import channels_main
+
+        for state, reason, status in (("not connected", "Unauthorized", 1), ("connected", None, 0)):
+            first = {"account": "telegram", "kind": "telegram", "state": "connecting", "reason": None, "login": {"text": {"en": "", "zh": ""}}}
+            client = mock.Mock(identity="default")
+            client.channel_kinds.return_value = {"kinds": [{"kind": "telegram", "name": {"en": "Telegram", "zh": "Telegram"}, "fields": []}]}
+            client.channels.side_effect = lambda account=None: [first | {"state": state, "reason": reason}] if account else []
+            client.channel.return_value = {"identity": "default", "account": "telegram", "result": {"account": "telegram", "kind": "telegram"}, "channels": [first]}
+            with mock.patch("harness_agent.frontends._client", lambda args: client):
+                found, out, err = run(channels_main, "add", "telegram", "--token", "t", "--json")
+            given = json.loads(out)
+            self.assertEqual((found, given["account"], [(row["state"], row["reason"]) for row in given["channels"]]), (status, "telegram", [(state, reason)]), err)
+
     def test_what_is_decided_needs_an_account(self):
         from harness_agent.frontends import channels_main
 

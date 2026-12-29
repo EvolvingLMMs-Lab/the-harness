@@ -599,6 +599,7 @@ def _channel_add(args, client, values):
         return 0
     row = _wait(lambda: next((r for r in client.channels(account) if r.get("state") in ("connected", "not connected")), None), 600,
                 "waiting for the account to log in")
+    answer = answer | {"channels": [row] if row is not None else client.channels(account)}  # as it is now, and not as it was when it was added
     if row is None:
         _print(args, answer, [f"{account} is added; it has not logged in yet. the-harness channels shows when it has"])
         return 1
