@@ -297,6 +297,40 @@ class TryAndKeepTests(Fresh):
         self.assertTrue(answer["ok"])
         self.assertEqual(settings.read(self.directory)["keys"]["OPENROUTER_API_KEY"], "from-the-shell")
 
+    def test_a_model_of_the_list_chosen_as_the_default_keeps_what_the_list_says_of_it(self):
+        route = {"provider": "custom", "model": "demo", "base_url": "http://127.0.0.1:9/v1"}
+        kept = {"name": "QA label", "images": False, "stream": False, "prices": {"input": 1.0, "output": 2.0},
+                "context_window": 8192, "efforts": ["low", "high"], "effort_default": "high"}
+        # Its endpoint lists the model by its bare id and says nothing else of it.
+        for answer in ({"models": [{"id": "demo", "name": "demo"}, {"id": "qa", "name": "qa"}], "current": None, "efforts": []}, None):
+            self.offers(answer)
+            onboarding.choose(self.directory, {**route, "model": "qa"})
+            model_list.models(self.directory, {"action": "save", **route, **kept})
+            entry = onboarding.choose(self.directory, route)
+            self.assertEqual({name: entry.get(name) for name in kept}, kept, answer)
+            self.assertEqual(providers.load(self.directory), route)
+            saved = next(row for row in json.loads((self.directory / "models.json").read_text()) if row["model"] == "demo")
+            self.assertEqual({name: saved.get(name) for name in kept}, kept, answer)
+        # What the source does say is taken: the levels its catalog names, and its name where the list had the bare id.
+        model_list.models(self.directory, {"action": "save", **route, "prices": {"input": 1.0, "output": 2.0}, "enabled": False})
+        self.offers({"models": [{"id": "demo", "name": "Demo One", "efforts": ["minimal"], "context_window": 4096}],
+                     "current": None, "efforts": []})
+        entry = onboarding.choose(self.directory, route)
+        self.assertEqual((entry["name"], entry["efforts"], entry["context_window"], entry["prices"], entry["enabled"]),
+                         ("Demo One", ["minimal"], 4096, {"input": 1.0, "output": 2.0}, True))
+
+    def test_an_agents_model_chosen_again_takes_its_levels_from_the_agent_and_keeps_its_given_name(self):
+        choice = {"provider": "acp:claude-acp", "model": "opus"}
+        self.offers({**CLAUDE, "options": [{"id": "speed", "name": "Speed", "options": [{"value": "fast", "name": "Fast"}]}]})
+        first = onboarding.choose(self.directory, choice)
+        self.assertEqual((first["name"], first["efforts"], [row["id"] for row in first["options"]]),
+                         ("Opus 5.5", ["low", "medium", "high"], ["speed"]))
+        model_list.models(self.directory, {"action": "save", **first, "name": "My Opus"})
+        self.offers({**CLAUDE, "efforts": ["low", "max"]})
+        again = onboarding.choose(self.directory, choice)
+        self.assertEqual((again["id"], again["name"], again["efforts"], again.get("options")),
+                         (first["id"], "My Opus", ["low", "max"], None))
+
 
 class PlanTests(unittest.TestCase):
     def test_a_call_under_the_users_plan_counts_as_a_call_not_as_dollars(self):

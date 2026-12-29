@@ -962,7 +962,7 @@ def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, s
         value = (key or "").strip() or os.environ.get(provider.key_env) or ""
         if value and credentials.secret(provider.key_env) != value:
             credentials.save(value, provider.key_env)
-    kept = described(directory, entry, log)
+    kept = _with_saved(directory, described(directory, entry, log))
     saved = model_list.models(directory, {"action": "save", **kept})
     entry = {name: kept[name] for name in ("provider", "model", "base_url")}
     wanted = model_list.entry(entry)["id"]
@@ -971,6 +971,32 @@ def choose(directory: Path, choice: dict, key: str | None = None, log=None, *, s
     if should_set_default:
         providers.save(directory, entry)
     return next(row for row in saved if row["id"] == wanted)
+
+
+def _with_saved(directory: Path, told: dict) -> dict:
+    """`told` (described) over the entry the model list already has of that model, so that one
+    chosen again keeps what the list says of it and its source does not: the name it was given,
+    its prices, whether it streams and reads images, its context window, and a provider's
+    effort levels where its catalog names none. What an agent declares (its levels and
+    options) is the agent's."""
+    from . import model_list
+
+    saved = model_list.resolve_entry(directory, model_list.entry(told)["id"])
+    if saved is None:
+        return told
+    merged = {**{name: value for name, value in saved.items() if name != "id"}, **told}
+    if saved["name"] not in (saved["model"], saved["provider"]):
+        merged["name"] = saved["name"]
+    if isinstance(saved.get("images"), bool):
+        merged["images"] = saved["images"]
+    if providers.is_agent(told["provider"]):
+        if "efforts" in told:  # the agent was asked: what it no longer declares is gone
+            for name in ("effort_default", "effort_labels", "options"):
+                if name not in told:
+                    merged.pop(name, None)
+    elif not told.get("efforts") and saved.get("efforts"):
+        merged["efforts"] = saved["efforts"]
+    return merged
 
 
 def next_steps() -> list[str]:
