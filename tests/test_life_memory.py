@@ -91,7 +91,7 @@ class PersonTests(MemoryCase):
         for why, asked in (("contains no", lambda: self.asked("remove", record=f"{MEMORY}/999")), ("contains no", lambda: self.asked("remove", record="/App")), ("is a text", lambda: self.asked("change", record=one, text="")),
                            ("has to begin with '/'", lambda: self.asked("remove", record=one.lstrip("/"))), ("does not let", lambda: self.asked("permit", permissions=NOT_LET)), ("does not let", lambda: self.asked("create", text="x")),
                            ("for whom it is done is not among them", lambda: self.asked("remove", record=one, participant=EVE)),
-                           ("no more than", lambda: self.ask("exchange", component="App", kind="memory", content={"program": "remove", "arguments": {"record": one}, "by": EVE}))):
+                           ("not by", lambda: self.ask("exchange", component="App", kind="memory", content={"program": "remove", "arguments": {"record": one}, "by": EVE}))):
             with self.subTest(why):
                 self.refused(asked(), why)
         self.assertEqual(self.notes(), before)
