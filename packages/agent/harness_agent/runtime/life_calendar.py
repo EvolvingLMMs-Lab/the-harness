@@ -90,10 +90,13 @@ def _times(row: dict[str, Any], low: float, high: float) -> list[float]:
         return [first] if low <= first < high else []
     n = max(0, int((low - first) // (REPEATS[repeat] * 86400)) - 1)  # a day can have an hour more or less
     found = []
-    while (at := _nth(first, repeat, n)) < high:
-        if at >= low:
-            found.append(at)
-        n += 1
+    try:
+        while (at := _nth(first, repeat, n)) < high:
+            if at >= low:
+                found.append(at)
+            n += 1
+    except (OverflowError, ValueError, OSError):  # the days after the last date there is are no days of a repeat
+        pass
     return found
 
 

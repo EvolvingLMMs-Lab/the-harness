@@ -82,6 +82,19 @@ class RepeatLocalTimeTests(TestCase):
                 self.assertEqual(week["end"], start.timestamp() + 7 * 86400)
                 self.assertEqual([row["title"] for row in week["entries"]], ["last"])
 
+    def test_a_week_of_the_last_days_there_are_has_the_repeats_that_are_in_it_and_no_more(self):
+        def row(id, first):
+            return {"id": id, "title": id, "at": first.timestamp(), "until": first.timestamp() + 3600, "kind": "task", "repeat": "daily",
+                    "by": "owner", "chat": "main", "note": "", "done": None}
+
+        calendar = LifeCalendar(SimpleNamespace(clock=datetime(2027, 1, 4).timestamp, paused=False, activity=SimpleNamespace(shown=lambda *a: [])))
+        calendar._rows = [row("early", datetime(2030, 7, 1, 10)), row("late", datetime(9999, 12, 29, 10)),
+                          {**row("weekly", datetime(9999, 12, 20, 10)), "repeat": "weekly"}]
+        week = calendar.week(start=datetime(9999, 12, 27).isoformat())  # the days after the last one are no days of a repeat
+        shown = [(entry["title"], self.local(entry["start"])) for entry in week["entries"]]
+        self.assertEqual(shown, [("early", datetime(9999, 12, 27, 10)), ("weekly", datetime(9999, 12, 27, 10)), ("early", datetime(9999, 12, 28, 10))]
+                         + [(title, datetime(9999, 12, day, 10)) for day in (29, 30, 31) for title in ("early", "late")])
+
     def test_tomorrow_at_a_time_is_the_next_local_date(self):
         for now, expected in ((datetime(2026, 3, 7, 10), datetime(2026, 3, 8, 9)),
                               (datetime(2026, 10, 31, 10), datetime(2026, 11, 1, 9))):
