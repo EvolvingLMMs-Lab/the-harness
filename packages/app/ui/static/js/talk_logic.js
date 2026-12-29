@@ -30,6 +30,8 @@ export const plain = text => String(text || '')
     .replace(/(\*\*|~~)(?=\S)(.+?)\1/g, '$2')
     .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, '')
     .replace(/\s+/g, ' ').trim()
+// A piece that was cut from a message, already on one line: what is left of a mark goes too.
+export const excerpt = text => plain(String(text || '').replace(/\|(?:\s*:?-{2,}:?\s*\|?)+/g, ' ')).replace(/\*\*|`/g, '').replace(/^…\*/, '…')
 
 // The conversation of the person at the frontend and an agent.
 export function directMessages(rows, id, previous = []) {

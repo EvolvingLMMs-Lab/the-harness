@@ -41,7 +41,7 @@ import { localFileContext, revealInFileManager } from './file-reveal.js'
 import * as steps from './steps.js'
 import { isWorkspace, nameOf, ordered, stateText, whereOf } from './workspaces.js'
 import { byMessage, draftOf, draftText, isDraft } from './branches.js'
-import { plain } from './talk_logic.js'
+import { excerpt } from './talk_logic.js'
 import * as plugins from './plugins.js'
 import * as consent from './consent.js'
 import { label as inboxLabel } from './inbox.js'
@@ -1200,7 +1200,7 @@ async function findEverywhere(words, signal) {
         ...got.chats.filter((c) => c.room).map((c) => ({ title: '#' + c.title, icon: 'users', group: tt('群聊', 'Group'), run: () => app.shell?.reveal(c) })),
         ...got.chats.filter((c) => !c.room && (c.identity !== app.identity.id || !own.has(c.chat))).map((c) => ({ title: c.title, icon: 'chat', group: name(c.identity), run: () => app.shell?.openWork(c.identity, c.chat) })),
         ...got.messages.map((m) => ({
-            title: plain(m.text), icon: 'chat',
+            title: excerpt(m.text), icon: 'chat',
             group: `${m.room ? '#' + m.title : m.chat === 'main' ? name(m.identity) : `${name(m.identity)} · ${m.title}`} · ${when(m.time, { brief: true })}`,
             run: async () => {
                 if (m.room || m.chat === 'main') return app.shell?.reveal(m)

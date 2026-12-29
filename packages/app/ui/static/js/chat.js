@@ -125,9 +125,10 @@ export function commandRow(command, opened, { attrs, act, name: answer, more }) 
 }
 
 // Why it takes nothing now, or why its model failed the last time.
-export function stateCard({ state, problem } = {}) {
-    const name = lifeState(state, problem)
+export function stateCard({ state, problem, busy } = {}) {
+    const name = lifeState(state, problem, busy)
     if (!name) return ''
+    if (state === 'paused') problem = null // the person paused it, whatever happened before
     const act = (id, glyph, label, arg = '') => `<button type="button" data-act="${id}"${arg ? ` data-arg="${arg}"` : ''}>${icon(glyph, 14)}${label}</button>`
     const acts = state === 'paused' ? act('agent-resume', 'play', word('pause', 'resume'))
         : state === 'out of quota' ? act('settings', 'sliders', tt('额度', 'Budget'), 'budget')

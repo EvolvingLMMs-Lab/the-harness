@@ -1,7 +1,7 @@
 // The workspace's right side: the panel with its overview (tools, pull requests, previews, background
 // tasks) and its tabs (changes, files, a file, the browser), and the terminal
 // drawer below the conversation. All of it is of the workspace whose window is open, or else of the agent's work directory.
-import { esc, tt, word } from './i18n.js'
+import { esc, sectionName, tt, word } from './i18n.js'
 import { get, post, failed, sessionKey } from './api.js'
 import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding, opening, closed } from './ui.js'
 import { icon } from './icons.js'
@@ -247,6 +247,13 @@ function showSide() {
     sidePanelOpen = true
 }
 
+function openSide(app) {
+    const toggle = $('.pg-bar .overview-toggle'), had = !!toggle && document.activeElement === toggle
+    showSide()
+    render(app, { force: false })
+    if (had) $('.pg-panel [data-act="tools-close"]')?.focus() // it is where the toggle was
+}
+
 export function open(app, id = 'home') {
     if (id === 'terminal') {
         openTerminal(app)
@@ -261,8 +268,7 @@ export function open(app, id = 'home') {
     } else {
         tabStore.openTab(key, { kind: target })
     }
-    showSide()
-    render(app, { force: false })
+    openSide(app)
 }
 
 export function openNewTab(app, { focusInput = true } = {}) {
@@ -338,8 +344,7 @@ export function backToOverview(app) {
 
 export function toggle(app) {
     if (sidePanelOpen) { closePanel(app); return }
-    showSide()
-    render(app, { force: false })
+    openSide(app)
 }
 
 export function toggleExpand(app) {
@@ -1321,7 +1326,7 @@ function buildOverviewSections(app, snap, { mode = 'card' } = {}) {
         files: isFull ? tt('打开文件', 'Open File') : tt('文件', 'Files'),
         terminal: tt('终端', 'Terminal'),
         browser: tt('浏览器', 'Browser'),
-        plugins: tt('插件', 'Plugins'),
+        plugins: sectionName('mcp'),
     }[t.id] || t.label || t.id)
     const unavailableReason = (t) => (t.id === 'changes'
         ? tt('不是 Git 仓库', 'Not a Git repository')

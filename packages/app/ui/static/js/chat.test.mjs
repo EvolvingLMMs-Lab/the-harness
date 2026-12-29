@@ -67,8 +67,12 @@ test('a message from which something branches says how many do, and a branch say
 
 test('why it takes nothing is one card with what can be done about it', () => {
     assert.equal(stateCard({ state: 'running' }), '')
-    const paused = stateCard({ state: 'paused' })
+    const ended = { ...ctx, state: 'running', problem: { error: 'no answer' } }
+    assert.match(renderFeed([], ended).join(''), /no answer/)
+    assert.doesNotMatch(renderFeed([], { ...ended, busy: true }).join(''), /no answer/)
+    const paused = stateCard({ ...ended, state: 'paused' })
     assert.deepEqual([...paused.matchAll(/data-act="([^"]+)">.*?<\/svg>([^<]+)/g)].map((m) => [m[1], m[2]]), [['agent-resume', 'Resume']])
+    assert.doesNotMatch(paused, /no answer/)
     assert.match(stateCard({ state: 'out of quota' }), /Out of quota[\s\S]*data-act="settings" data-arg="budget"/)
     const failed = stateCard({ state: 'running', problem: { error: '<401>', fix: 'sign in' } })
     assert.match(failed, /Model error[\s\S]*&lt;401&gt;[\s\S]*sign in[\s\S]*data-act="model-pick"/)
