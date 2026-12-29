@@ -205,3 +205,29 @@ test('app.js wires app.exportChat to complete server history instead of the 800-
     assert.match(body, /get\('\/api\/agent\/chat',\s*\{[^}]*after:\s*0,\s*all:\s*1/)
     assert.doesNotMatch(body, /app\.records/)
 })
+
+test('a message of files alone is exported with their names, and the count is of what was written', async () => {
+    const records = [
+        { seq: 1, event: 'user', text: 'see these', files: [{ id: 'f1', name: 'plan.pdf' }] },
+        { seq: 2, event: 'reply', text: 'read' },
+        { seq: 3, event: 'user', text: '', files: [{ id: 'f2', name: '你好 旅行✓.txt' }, { id: 'f3', name: 'dot.png' }] },
+        { seq: 4, event: 'reply', text: '', files: [{ id: 'f4', name: 'chart.png' }] },
+        { seq: 5, event: 'user', text: '' },
+        { seq: 6, event: 'tool', text: 'not a turn' },
+    ]
+    assert.equal(formatChatMarkdown('T', records), [
+        '# T', '',
+        '## User', '', 'see these', '', '- File: plan.pdf', '',
+        '## Assistant', '', 'read', '',
+        '## User', '', '- File: 你好 旅行✓.txt', '- File: dot.png', '',
+        '## Assistant', '', '- File: chart.png', '',
+    ].join('\n'))
+    const res = await exportChatMarkdown({
+        identity: 'default', chat: 'main',
+        fetchHistory: async () => ({ meta: { title: 'T' }, records, complete: true }),
+        download: () => {},
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.count, 4)
+    assert.equal((res.markdown.match(/^## User$/gm) || []).length, 2)
+})

@@ -2,11 +2,19 @@
 // Reads complete history from the host instead of the page's bounded record cache,
 // and reports an error rather than claiming a full export when history cannot be loaded.
 
+const HEADINGS = { user: '## User', reply: '## Assistant' }
+const filesOf = (r) => (Array.isArray(r.files) ? r.files : []).filter((f) => f && f.name)
+
+// The records that are written: what the person and the agent said, as text, as files, or as both.
+export const exportedRecords = (records) => (records || []).filter((r) => r && HEADINGS[r.event] && (r.text || filesOf(r).length))
+
 export function formatChatMarkdown(title, records) {
     const lines = [`# ${title}`, '']
-    for (const r of records || []) {
-        if (r && r.event === 'user' && r.text) lines.push('## User', '', r.text, '')
-        else if (r && r.event === 'reply' && r.text) lines.push('## Assistant', '', r.text, '')
+    for (const r of exportedRecords(records)) {
+        lines.push(HEADINGS[r.event], '')
+        if (r.text) lines.push(r.text, '')
+        const files = filesOf(r)
+        if (files.length) lines.push(...files.map((f) => `- File: ${f.name}`), '')
     }
     return lines.join('\n')
 }
@@ -87,5 +95,5 @@ export async function exportChatMarkdown({
         return { ok: false, error }
     }
     if (notify) notify(t('已导出对话 Markdown', 'Exported conversation Markdown'))
-    return { ok: true, filename, markdown: md, count: got.records.length }
+    return { ok: true, filename, markdown: md, count: exportedRecords(got.records).length }
 }
