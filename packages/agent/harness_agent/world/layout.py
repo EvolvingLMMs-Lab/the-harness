@@ -74,6 +74,18 @@ WORLD = (
         path      TEXT NOT NULL,
         UNIQUE (execution, object, how)
     )""",
+    # What a file held before and after a change, in the order of the changes, compressed. No size: there was no such file. A size and no bytes: these were too many to keep.
+    """CREATE TABLE IF NOT EXISTS file_changes (
+        number      INTEGER PRIMARY KEY,
+        execution   INTEGER NOT NULL,
+        part        INTEGER NOT NULL, -- 0 for what the program itself changed (`programs.FileChange`)
+        path        TEXT NOT NULL,
+        before_size INTEGER,
+        before      BLOB,
+        after_size  INTEGER,
+        after       BLOB
+    )""",
+    "CREATE INDEX IF NOT EXISTS file_changes_of ON file_changes (execution, part)",
     # A number is never given twice, so it tells one value from every other.
     "CREATE TABLE IF NOT EXISTS outgoing (number INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS creations (seed TEXT NOT NULL, number INTEGER NOT NULL)",  # how many there were

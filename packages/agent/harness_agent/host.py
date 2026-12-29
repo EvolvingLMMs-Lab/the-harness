@@ -544,7 +544,7 @@ def steps(server, body):
     `harness.words`, if it is one that the world says in its own words, time?, seconds?, lines?: of what it gave, files?: [{path,
     name, change?: "created" | "changed" | "removed"}]} with {path, program, arguments} of a program that was called, or {own_tool: its kind, title, input?} of
     a tool of the model itself; `command` and exit_code? of a command; `asked`, "<object>#<number>", of one that was requested; `said`, the path of a message,
-    if that is what it sent here.
+    if that is what it sent here; `file_changes`, {execution, part?}, if the route `file_changes` has with these what the files held before and after.
     `used` is what the model used for the work, all its wakes together and up to now while it goes on: {input_tokens: all that went in, cached_tokens: of these those read
     from the cache of the provider, cache_write_tokens: those written to it, output_tokens, context_tokens: how many the context of the last wake had at last,
     context_window: how many it can have, context_share: which part of that it is, 0 to 1}. What is not known is not there; an external agent says its tokens only at the end.
@@ -561,6 +561,20 @@ def steps(server, body):
     except ValueError:
         raise Problem("since, record, before, limit and work are numbers", "refresh the page", code="not_read") from None
     return {"chat": name} | found.steps.works(name, _about(found, body), whole=_flag(body.get("whole")), **asked)
+
+
+def file_changes(server, body):
+    """GET {execution: its number, part?}: {execution, part, files, more?}: what an execution changed in files, in that order (`harness_agent.world.FileChange`). A step has both numbers in
+    `file_changes`. A file is {path, name} as in `steps`, with {change: "created" | "changed" | "removed"}, and `before` and `after`: null if there was no file, else
+    {size: in bytes, text?, data?: in base64, if it is no text}; only the size if it was too much to keep. `more` is true if there were more files than are kept. With a `part` it is what a tool of the model itself
+    did, as it says it: `excerpt` is true in place of `change`, as `before` and `after` can be only the piece that is different, and one file can be there several times. `files` is empty for an execution that
+    changed none, and for one of an earlier version."""
+    found, (execution, part) = _life(server, body), (_one(body.get(name)) or "0" for name in ("execution", "part"))
+    try:
+        execution, part = int(execution), int(part)
+    except ValueError:
+        raise Problem("execution and part are numbers", "refresh the page", code="not_read") from None
+    return {"execution": execution, "part": part} | found.steps.file_changes(execution, part)
 
 
 def stop(server, body):
@@ -1753,7 +1767,7 @@ def artifact_preview(server, body):
 
 
 api = {"dialogue": dialogue, "take": take, "calendar": calendar, "notifications": notifications, "settings": settings, "life": life, "chats": chats, "chat": chat,
-       "stream": stream, "steps": steps, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "doing": doing, "owner": owner, "find": find,
+       "stream": stream, "steps": steps, "file_changes": file_changes, "say": say, "stop": stop, "opened": opened, "attach": attach, "commons": commons, "pulse": pulse, "doing": doing, "owner": owner, "find": find,
        "moments": moments, "moment_media": moment_media, "artifact_preview": artifact_preview, "showcase": showcase, "tasks": tasks,
        "feeds": feeds, "world": world, "behavior_tree": behavior_tree, "behavior_tree_changes": behavior_tree_changes, "blackboard": blackboard, "memory": memory, "workspaces": workspaces, "worktrees": worktrees,
        "exchange": exchange, "consent": consent, "pause": pause, "resume": resume, "places": places, "identities": identities, "identity": identity_change,

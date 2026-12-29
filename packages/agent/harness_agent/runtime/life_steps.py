@@ -17,6 +17,7 @@ time only if it was written down so, and is known only once it is over, unless a
 
 from __future__ import annotations
 
+import base64
 import codecs
 import re
 from collections import OrderedDict
@@ -137,6 +138,18 @@ class LifeSteps:
                 if one["step"] == name:
                     return {field: value for field, value in one.items() if field != "result"}
         raise Problem(f"there is no step {name!r}", "refresh the page", code="no_step")
+
+    def file_changes(self, execution: int, part: int = 0) -> dict[str, Any]:
+        """What files held before and after they were changed by an execution, or by what a tool of the model did in one `part` of it (`harness_agent.world.FileChange`)."""
+        with self._life._world_lock:
+            if (world := self._life.world) is None or self._execution(execution) is None:
+                raise Problem(f"there is no execution {execution}", "refresh the page", code="no_execution")
+            with world.reading():
+                found, more = world.file_changes(execution, part)
+                files = _Files(self._life.identity.world_directory, world)
+                rows = [files.named(one.path if part else files.real(one.path)) | (
+                    {"excerpt": True} if part else {"change": "created" if one.before is None else "removed" if one.after is None else "changed"}) for one in found]
+        return {"files": [row | {"before": _side(one.before), "after": _side(one.after)} for row, one in zip(rows, found)]} | ({"more": True} if more else {})
 
     def caused_by(self, wake: Wake) -> list[str]:
         """The paths of the objects that what caused a wake is about, and what caused the first of the work that it is of. A message is the first of one itself; so whether a
@@ -395,8 +408,7 @@ class _Reader:
         cut = MORE.match(made[-1]) if made and isinstance(made[-1], str) else None
         self._made, self._left = (made[:-1], int(cut[1])) if cut else (made, 0)
         self._work = of._life.identity.world_directory
-        self._files: dict[str, dict[str, str]] = {}  # by the path that was given
-        self._folders: list[Path] | None = None
+        self._files = _Files(self._work, self._world)
         self._own_changes: dict[str, str] = {}  # by the path of a file, what tools of the model did to it
 
     def steps(self, changed_by: list[dict[str, Any]], live: bool) -> list[dict[str, Any]]:
@@ -485,9 +497,11 @@ class _Reader:
         request = self._request_of(entry, asked)
         code, refused = note.get("exit_code"), None if request is None or request["state"] in (ALLOWED, WAITING) else request["state"]
         given = entry.get("input")
+        part = entry.get("file_changes")
         return self._as_recorded(entry, notes) | self._step({"own_tool": kind, "title": str(entry.get("title") or "")} | ({} if given is None else {"input": given}) | {"paths": paths},
                           state=refused or (FAILED if failed is not None or code else DONE), time=notes[0].time if notes else None, exit_code=code,
                           reason=_end_of(failed or output) if code else None if failed is None else str(failed), asked=None if request is None else f"{request['object']}#{request['number']}",
+                          file_changes=None if part is None or self._begun is None else {"execution": self._begun.number, "part": part},
                           **self._outcome(output))
 
     def _as_recorded(self, entry: Mapping[str, Any], executions: list[Any]) -> dict[str, Any]:
@@ -517,7 +531,8 @@ class _Reader:
             return self._step(about, **self._command(path, result, *begun))
         if program == REQUEST and type(result) is int:
             return self._step(about, asked=f"{path}#{result}", **self._requested(path, result, times.get("time")))
-        return self._step(about, state=DONE, result=result if isinstance(result, str) and len(result) < BRIEF else None, **times,
+        kept = {"execution": execution.number} if changed and self._world.changed_files(execution.number) else None
+        return self._step(about, state=DONE, result=result if isinstance(result, str) and len(result) < BRIEF else None, **times, file_changes=kept,
                           **self._outcome(entry.get("content") if result is None else result))
 
     def _command(self, path: str, number: int, after: int, time: float) -> dict[str, Any]:
@@ -550,20 +565,46 @@ class _Reader:
         return ({"lines": len(text.splitlines())} if whole else {}) | ({"output": text} if self._whole else {})
 
     def _real(self, path: str) -> str:
+        return self._files.real(path)
+
+    def _file(self, path: str) -> dict[str, str]:
+        return self._files.named(path)
+
+
+class _Files:
+    """Files as a step has them. Used with the lock of the world."""
+
+    def __init__(self, work: Path, world: Any) -> None:
+        self._work, self._world = work, world
+        self._known: dict[str, dict[str, str]] = {}  # by the path that was given
+        self._folders: list[Path] | None = None
+
+    def real(self, path: str) -> str:
         """Where the file is that is this object of the work directory."""
         return str(self._work / path.lstrip("/"))
 
-    def _file(self, path: str) -> dict[str, str]:
-        """A file of a step: its `path` on this computer, and its `name` from the folder it is worked in."""
-        if (known := self._files.get(path)) is not None:
+    def named(self, path: str) -> dict[str, str]:
+        """The `path` of a file on this computer, and its `name` from the folder it is worked in."""
+        if (known := self._known.get(path)) is not None:
             return known
         if self._folders is None:
             places = (self._world.content(obj)["place"] for _, obj in self._world.components(self._world.resolve(TERMINAL)))
             self._folders = [self._work, *(Path(place["folder"]) for place in places if "folder" in place)]
         file = self._work / path
         folder = next((folder for folder in sorted(self._folders, key=lambda one: -len(one.parts)) if file.is_relative_to(folder)), None)
-        self._files[path] = found = {"path": str(file), "name": file.as_posix() if folder is None or file == folder else file.relative_to(folder).as_posix()}
+        self._known[path] = found = {"path": str(file), "name": file.as_posix() if folder is None or file == folder else file.relative_to(folder).as_posix()}
         return found
+
+
+def _side(held: Any) -> dict[str, Any] | None:
+    """What a file held, as it is given to a frontend: as `text`, or if it is none as `data` in base64."""
+    if held is None or held.data is None:
+        return None if held is None else {"size": held.size}
+    try:
+        text = held.data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = "\0"
+    return {"size": held.size} | ({"data": base64.b64encode(held.data).decode("ascii")} if "\0" in text else {"text": text})
 
 
 def _number(record: str) -> int:

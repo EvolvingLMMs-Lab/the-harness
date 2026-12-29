@@ -68,13 +68,17 @@ def _text_of(tool: dict[str, Any]) -> str:
 
 def _told(tool: dict[str, Any]) -> dict[str, Any]:
     """What is known of a tool call of the agent, for whoever asked it: `id`, `title`, `kind`, the `paths` it is about, `input`, and of one that is over
-    the `output`, or in `failed` why it did not succeed. Of a command that was executed to its end there is the `exit_code`, if the agent says it, and always the `output`."""
+    the `output`, or in `failed` why it did not succeed. Of a command that was executed to its end there is the `exit_code`, if the agent says it, and always the `output`. If it says what
+    it changed in files (a content of the type `diff`, agentclientprotocol.com/protocol/tool-calls), `changes` are these: of each the `path`, and the text `before`, None if there was none, and `after`.
+    That can be only a piece of the file."""
     paths = [one.get("path") for one in (*(tool.get("locations") or ()), *(tool.get("content") or ())) if isinstance(one, dict)]
     told = {"id": tool.get("toolCallId"), "title": str(tool.get("title") or tool.get("name") or tool.get("kind") or "tool"), "kind": str(tool.get("kind") or "other"),
             "paths": list(dict.fromkeys(path for path in paths if isinstance(path, str) and path)), "input": tool.get("rawInput")}
     ended = {"exit_code": tool[TERMINAL_EXIT], "output": _text_of(tool)} if TERMINAL_EXIT in tool else {}
     if tool.get("status") == "completed":
-        return told | {"output": _text_of(tool)} | ended
+        changes = [{"path": one["path"], "before": one.get("oldText"), "after": one["newText"]} for one in tool.get("content") or () if isinstance(one, dict) and one.get("type") == "diff"
+                   and isinstance(one.get("path"), str) and isinstance(one.get("newText"), str) and isinstance(one.get("oldText"), (str, type(None)))]
+        return told | {"output": _text_of(tool)} | ended | ({"changes": changes} if changes else {})
     return told | ({"failed": _text_of(tool) or "it failed"} | ended if tool.get("status") == "failed" else {})
 
 
