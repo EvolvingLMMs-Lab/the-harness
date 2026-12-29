@@ -56,6 +56,21 @@ class MentionNameTests(unittest.TestCase):
         agent_host.identity_change(server, {"action": "rename", "id": "third", "name": "Crow"})
         self.assertNotIn("third", [row["id"] for row in self.space.members()])
 
+    def test_the_command_line_renames_through_a_host_that_runs(self):
+        from harness_agent import cli as agent_cli
+
+        agent_host.identity_change(None, {"action": "new", "id": "second", "name": "Wren"})
+        self.space.register_member("second", "Wren")
+        server = SimpleNamespace(background={"agent": SimpleNamespace(_commons=self.space, lives={})})
+        host = SimpleNamespace(post=lambda path, body: agent_host.identity_change(server, body) if path == "/api/agent/identity" else None)
+        with mock.patch("harness.host.Host.connect", return_value=host), mock.patch("sys.stdout"):
+            self.assertEqual(agent_cli.main(["rename", "Lark", "--identity", "second"]), 0)
+        self.assertEqual(Identity("second", create=False).name, "Lark")
+        self.assertEqual(self.mentions("@Lark checking"), ["second"])
+        with mock.patch("harness.host.Host.connect", return_value=None), mock.patch("sys.stdout"):  # none runs: renamed here
+            self.assertEqual(agent_cli.main(["rename", "Crow", "--identity", "second"]), 0)
+        self.assertEqual(Identity("second", create=False).name, "Crow")
+
 
 if __name__ == "__main__":
     unittest.main()

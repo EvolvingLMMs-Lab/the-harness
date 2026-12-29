@@ -284,7 +284,8 @@ def _run(args):
         _print(args, row, "\n".join(f"{key}: {value}" for key, value in row.items()))
         return 0
     if command == "rename":
-        identity.rename(args.name)
+        _rename(identity, args.name)
+        identity = Identity(identity.id, create=False)
         _print(args, identity.to_dict(), f"{identity.id} is now called {identity.name}")
         return 0
     return _dialogue(args, identity)
@@ -347,6 +348,21 @@ def _workspaces(args, client, path):
     else:
         rows = client.workspaces()
         _print(args, rows, "\n".join(workspace_lines(rows)) or "none")
+
+
+def _rename(identity, name):
+    """Give `identity` another name; a session host that runs does it, so that its Commons calls the
+    member that at once, as when the app renames it (none is started for this)."""
+    from harness.sdk import Host
+
+    host = Host.connect(start=False)
+    if host is None:
+        identity.rename(name)
+        return
+    try:
+        host.post("/api/agent/identity", {"action": "rename", "id": identity.id, "name": name})
+    except Problem as error:
+        raise IdentityError(str(error)) from None
 
 
 def _delete(args):
