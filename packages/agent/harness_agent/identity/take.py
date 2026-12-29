@@ -94,6 +94,12 @@ def _free_id(wanted: str, root=None) -> str:
     return chosen
 
 
+def _new_id(id, wanted: str, root=None) -> str:
+    """The id of a new identity: `id` as it was given (state.create refuses one that is no id or is taken), else a free
+    one made of `wanted`."""
+    return id.strip() if isinstance(id, str) and id.strip() else _free_id(wanted, root)
+
+
 # -- what goes ---------------------------------------------------------------------------
 
 
@@ -286,7 +292,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
     note = {"from": text, "time": time.time()}
     if _is_card(local):
         card = cards.read(local)
-        identity = state.create(_free_id(id or card["name"], root), display=card["name"], text=cards.soul(card), root=root,
+        identity = state.create(_new_id(id, card["name"], root), display=card["name"], text=cards.soul(card), root=root,
                                 avatar_bytes=None if card["avatar"] is None else Path(card["avatar"]).read_bytes())
         return _told(identity, note | {"kind": "character card", "name": card["name"]})
     github = re.match(r"^github:([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?(?:#(.*))?$", text)
@@ -305,7 +311,7 @@ def adopt(source, *, id=None, root=None, log=print) -> dict:
                     pass
                 break
         soul, avatar = folder / "SOUL.md", folder / "avatar.png"
-        identity = state.create(_free_id(id or folder.name, root), display=state.display_name(folder), root=root,
+        identity = state.create(_new_id(id, folder.name, root), display=state.display_name(folder), root=root,
                                 text=state.persona_text(soul), avatar_bytes=avatar.read_bytes() if avatar.is_file() else None,
                                 avatar_preset=None if avatar.is_file() else _color_in(folder))
         return _told(identity, note | {"kind": "package", "origin": origin, **package})
@@ -727,8 +733,8 @@ def import_from(kind, folder=None, *, id=None, root=None) -> dict:
     elif (folder / "profile.yaml").is_file():
         found = re.search(r"(?m)^display_name:\s*[\"']?(.+?)[\"']?\s*$", _text(folder / "profile.yaml"))
         display = found.group(1) if found else None
-    wanted = id or display or (folder.parent.name if kind == "openclaw" and folder.name == "workspace" else folder.name)
-    identity = state.create(_free_id(wanted.lstrip("."), root), display=display, root=root, text="\n\n".join(one for one in texts if one) or None)
+    wanted = display or (folder.parent.name if kind == "openclaw" and folder.name == "workspace" else folder.name)
+    identity = state.create(_new_id(id, wanted.lstrip("."), root), display=display, root=root, text="\n\n".join(one for one in texts if one) or None)
     save(identity.directory / "adopted.json", {"kind": kind, "from": str(folder), "time": time.time()})
     stop = {"openclaw": "openclaw gateway stop", "hermes": "hermes gateway stop"}[kind]
     return {"identity": identity.id, "name": identity.name, "not_brought": ["memory", "skills", "channel tokens", "keys", "configuration"],

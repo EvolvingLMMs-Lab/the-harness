@@ -148,6 +148,17 @@ class Take(TestCase):
                 self.assertEqual(json.loads((new.directory / "adopted.json").read_text(encoding="utf-8"))["from"], source)
                 self.assertNotIn(OLD.encode(), everything(new.directory))
 
+    def test_an_identity_adopted_with_an_id_has_that_id(self):
+        from harness_agent.identity import take
+        from harness_agent.memory.state import IdentityError
+
+        card = self.root / "card.json"
+        card.write_text(json.dumps({"name": "Alba", "description": "Hiking guide"}), encoding="utf-8")
+        self.assertEqual(take.adopt(str(card), id="lab_", log=lambda text: None)["identity"], "lab_")
+        with self.assertRaisesRegex(IdentityError, "exists already"):
+            take.adopt(str(card), id="lab_", log=lambda text: None)
+        self.assertEqual(take.adopt(str(card), log=lambda text: None)["identity"], "Alba")
+
     def test_backup_restored_elsewhere_carries_on_and_wrong_passphrase_fails(self):
         from harness_agent.identity import take
         from harness_agent.sdk import Agent
