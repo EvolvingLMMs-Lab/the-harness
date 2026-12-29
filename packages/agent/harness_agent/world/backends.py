@@ -339,6 +339,7 @@ class WorldStore:
         self._file, self._lock = str(file), threading.RLock()
         self._db = sqlite3.connect(self._file, timeout=10.0, check_same_thread=False, isolation_level=None)
         self._texts: dict[tuple[int, str], str] = {}  # those that are kept apart and were read or written since the file was opened
+        self._found: dict[tuple[Any, ...], Any] | None = None  # in `reading`, what each query gave so far
         if only_reads:
             self._db.execute("PRAGMA query_only=ON")
             return
@@ -549,15 +550,18 @@ class WorldStore:
 
     @contextmanager
     def reading(self) -> Iterator[None]:
-        """Every read inside sees one state of the world, which no change comes between."""
+        """Every read inside sees one state of the world, which no change comes between. So the same is asked of SQLite once: with each query a thread lets the others of the
+        process go on, and waits for its turn when they are busy."""
         with self._lock:
             if self._db.in_transaction:
                 yield
                 return
             self._db.execute("BEGIN")
+            self._found = {}
             try:
                 yield
             finally:
+                self._found = None
                 self._db.execute("ROLLBACK")
 
     def reader(self) -> WorldStore:
@@ -750,8 +754,15 @@ class WorldStore:
             self._db.execute("COMMIT")
 
     def _row(self, query: str, *values: Any) -> tuple | None:
+        return self._asked(sqlite3.Cursor.fetchone, query, values)
+
+    def _asked(self, fetch: Callable[[sqlite3.Cursor], Any], query: str, values: tuple[Any, ...]) -> Any:
         with self._lock:
-            return self._db.execute(query, values).fetchone()
+            if self._found is None:
+                return fetch(self._db.execute(query, values))
+            if (query, values) not in self._found:
+                self._found[query, values] = fetch(self._db.execute(query, values))
+            return self._found[query, values]
 
     def entry(self, key: str) -> tuple[str, str] | None:
         row = self._row("SELECT container, name FROM objects WHERE id = ?", int(key))
@@ -883,8 +894,7 @@ class WorldStore:
             yield str(id)
 
     def links_in(self, key: str) -> list[tuple[str, str]]:
-        with self._lock:
-            found = self._db.execute("SELECT name, id FROM objects WHERE container = ? AND link = 1 ORDER BY id", (int(key),)).fetchall()
+        found = self._asked(sqlite3.Cursor.fetchall, "SELECT name, id FROM objects WHERE container = ? AND link = 1 ORDER BY id", (int(key),))
         return [(name, str(id)) for name, id in found]
 
     def linked(self, key: str) -> list[tuple[str, Any]]:

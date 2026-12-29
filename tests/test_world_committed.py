@@ -52,6 +52,18 @@ class CommittedTests(unittest.TestCase):
         with self.world.committed() as world:
             return self.numbers(world, self.paths)
 
+    def test_the_same_is_asked_of_a_storage_once_until_there_is_a_change(self):
+        asked = []
+        with self.world.committed() as world:
+            for name in ("inside", "beside"):
+                world._outside[name]._db.set_trace_callback(lambda query, name=name: asked.append((name, query)))
+            for _ in range(3):
+                self.assertEqual(self.numbers(world, self.paths), [0, 0, 0])
+        there = [one for one in asked if "FROM objects" in one[1]]
+        self.assertEqual((bool(there), sorted(there)), (True, sorted(set(there))))
+        self.change(1)
+        self.assertEqual(self.seen(), [1, 1, 1])
+
     def test_a_change_under_way_is_neither_seen_nor_waited_for(self):
         reached, go = threading.Event(), threading.Event()
         self.addCleanup(go.set)
