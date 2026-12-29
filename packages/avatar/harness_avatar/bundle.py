@@ -378,6 +378,10 @@ def pack_charpack(source_dir: Path | str, out_zip: Path | str, *, allow_drift: b
         raise ValueError("; ".join(walk_errors))
 
     out_path = Path(out_zip)
+    # An archive written inside its source (charpack/latest.charpack) is no file of the
+    # bundle: packed again, it would hold the archive packed before.
+    target = out_path.resolve()
+    files = [rel for rel in files if src.joinpath(*rel.split("/")).resolve() != target]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".charpack-", suffix=".tmp", dir=str(out_path.parent))
     os.close(fd)

@@ -310,6 +310,16 @@ class BundleIntegrityAndSecurityTests(unittest.TestCase):
             self.assertEqual(list(after), list(manifest))
             self.assertTrue(verify_charpack(pack_dir).ok)
 
+    def test_pack_into_the_source_leaves_the_archive_out_of_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack_dir, _ = _build_sample_charpack(Path(tmp) / "inside.charpack")
+            outside = pack_charpack(pack_dir, Path(tmp) / "outside.charpack").read_bytes()
+            for _ in range(3):
+                packed = pack_charpack(pack_dir, pack_dir / "latest.charpack")
+                with zipfile.ZipFile(packed) as archive:
+                    self.assertNotIn("latest.charpack", archive.namelist())
+                self.assertEqual(packed.read_bytes(), outside)
+
 
 class ProtocolTargetsAndGuardsTests(unittest.TestCase):
     def setUp(self) -> None:
