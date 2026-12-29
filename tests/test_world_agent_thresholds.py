@@ -38,6 +38,7 @@ def nothing(condition):
 
 WHATEVER, NAMED = None, "signal that arrived"
 LEAST = LEAST_RECEIVED / MOST  # the hardness of a threshold that is the least strength there is
+WEAK = max(of_most(3), LEAST_RECEIVED)  # a weak signal, and none is weaker than the least that is received
 
 
 def hardness(threshold, what, direction):
@@ -345,9 +346,9 @@ class ThresholdCase(GrowthCase):
     def pass_days(self, days):
         self.world_clock.now += days * DAY
 
-    def weak_signal_of(self, path, strength=3):
-        """The signal of an object arrives, and is so weak where the Agent is. Strengths are in hundredths of the greatest there is."""
-        with mock.patch.object(signals, "received", lambda whole, distance: whole if distance == 0 else of_most(strength) if distance == 1 else 0.0):
+    def weak_signal_of(self, path):
+        """The signal of an object arrives, and is `WEAK` where the Agent is."""
+        with mock.patch.object(signals, "received", lambda whole, distance: whole if distance == 0 else WEAK if distance == 1 else 0.0):
             return self.signal_of(path)
 
 
@@ -536,7 +537,7 @@ class TriggerTests(ThresholdCase):
     def test_the_last_node_stays_easy_when_something_new_comes_each_day(self):
         for day in range(40):
             self.pass_days(1)
-            self.assertLess(self.threshold(LAST), of_most(3))
+            self.assertLess(self.threshold(LAST), WEAK)
             self.assertEqual(self.happened(f"new {day}"), [LAST])
         self.pass_days(1)
         self.assertEqual(self.weak_signal_of("/App/terminal"), [LAST])
@@ -653,12 +654,12 @@ class GivenTests(ThresholdCase):
     def test_what_a_node_gets_by_itself_keeps_all_that_is_recorded_where_it_is(self):
         """Also what is between the two outcomes and of which the outcome is not known."""
         item = {"what": NAMED, "object": "/App/terminal"}
-        now = lambda value: {"items": [situation.item(NAMED, value, "/App/terminal")]}
+        now = lambda value: {"items": [situation.item(NAMED, of_most(value), "/App/terminal")]}
         for direction, mine, other, unknown, below, above in ((NOT_BELOW, 60, 40, 50.5, 50.5, 60), (NOT_BELOW, 50.5, 40, 60, 40, 50.5), (NOT_ABOVE, 40, 60, 50, 40, 50)):
             apart = growth._Apart([now(other)], [now(unknown)], [], [item], False, True, lambda _side: False)
             begun = [apart.condition([now(mine)], lambda _name, draw=draw: draw) for draw in (0.0, 0.999)]
             self.assertEqual([[one["direction"] for one in found] for found in begun], [[direction]] * 2)
-            low, high = (found[0]["threshold"] for found in begun)
+            low, high = (100 * found[0]["threshold"] / MOST for found in begun)
             self.assertTrue(below < low != high and high < above and low < above and below < high, (low, high))
 
 
