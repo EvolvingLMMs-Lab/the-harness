@@ -157,6 +157,7 @@ try {
 
     const app = {
         view: 'commons',
+        chatScope: () => ({ chat: 'main' }),
         identity: { id: 'deepseek', name: 'deepseek', avatar_preset: 'ghost-cyan' },
         identities: [
             { id: 'deepseek', name: 'deepseek', avatar_preset: 'ghost-cyan' },
@@ -398,7 +399,7 @@ try {
     targetMsg.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 300 }))
     await nextFrame()
     const msgMenuLabels = [...document.querySelectorAll('.menu [role="menuitem"]')].map((el) => el.textContent.trim())
-    check(msgMenuLabels.some((t) => t.includes('Reply')), 'message context menu includes Reply')
+    check(msgMenuLabels.some((t) => t.includes('Reply')), 'message context menu includes Reply, got ' + JSON.stringify(msgMenuLabels))
     check(msgMenuLabels.some((t) => t.includes('Copy message')), 'message context menu includes Copy message')
     check(msgMenuLabels.some((t) => t.includes('Delete message')), 'message context menu includes Delete message')
     const delMsgItem = [...document.querySelectorAll('.menu [role="menuitem"]')].find((el) => el.textContent.includes('Delete message'))

@@ -254,7 +254,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- packages/app/shell/src-tauri/ "packages/app/shell/Cargo.*")
+          files=$(git diff --name-only "origin/$BASE_REF...HEAD" -- packages/app/shell/src-tauri/ "packages/app/shell/Cargo.*" .github/workflows/checks.yml)
           if [ -n "$files" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else

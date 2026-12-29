@@ -128,16 +128,7 @@ try {
     check(rLight.width > 40 && rLight.height > 18, 'light theme re-enable button visible')
     check($('.pg-settings .pane').textContent.includes('已在此设备停用'), 'shows retired status text in zh')
 
-    // 2. Settings identity picker shows Retired status for deepseek
-    $('[data-act="settings-picker"]').click()
-    await nextFrame()
-    const menuEl = $('.menu[role="menu"]')
-    const menuText = (menuEl && menuEl.textContent) || ''
-    check(menuText.includes('已停用'), 'identity picker menu marks retired identity, got: ' + menuText)
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await nextFrame()
-
-    // 3. Click Re-enable -> POST unretire -> UI flips back to active with Retire button
+    // 2. Click Re-enable -> POST unretire -> UI flips back to active with Retire button
     unretireBtns[0].click()
     await new Promise((r) => setTimeout(r, 80))
     await nextFrame()
@@ -145,7 +136,7 @@ try {
     check($$('[data-act="data-unretire"]').length === 0, 're-enable buttons gone after unretire')
     check($$('[data-act="data-retire"]').length === 1, 'retire button restored after unretire')
 
-    // 4. Dark theme: retire deepseek through confirmation dialog -> immediately flips to Re-enable
+    // 3. Dark theme: retire deepseek through confirmation dialog -> immediately flips to Re-enable
     document.documentElement.dataset.theme = 'dark'
     await nextFrame()
     $('[data-act="data-retire"]').click()

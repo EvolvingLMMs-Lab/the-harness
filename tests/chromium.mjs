@@ -33,12 +33,18 @@ function start(args) {
     })
 }
 
+// An error that the page itself does not catch, such as a module that has not what another asks of it, is what is wrong.
+const UNCAUGHT = `<script>for (const kind of ['error', 'unhandledrejection']) addEventListener(kind, (event) => {
+    const result = document.querySelector('#result')
+    if (result && result.textContent.trim() === 'RUNNING') result.textContent = 'FAIL: not caught: ' + (event.reason?.stack || event.message)
+})</script>`
+
 // What `page` (HTML; its scripts and styles are those of the app) has written into #result when its virtual time of `budget` milliseconds is over: "PASS", or what is wrong.
 // With HARNESS_SCREENSHOT_DIR set it is also photographed, once for each of `shots`: { name: the query of the address }.
 export async function inChromium(page, { lang = 'en', budget = 6000, size = '1280,820', shots = {} } = {}) {
     const server = createServer(async (request, response) => {
         const path = new URL(request.url || '/', 'http://127.0.0.1').pathname
-        if (path === '/') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page)
+        if (path === '/') return response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page.replace(/<meta charset="utf-8">/, (found) => found + UNCAUGHT))
         try {
             const data = await readFile(new URL(path.slice(1), staticRoot))
             response.writeHead(200, { 'Content-Type': TYPES[extname(path)] || 'application/octet-stream' }).end(data)

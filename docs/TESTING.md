@@ -69,7 +69,7 @@ Some tests need more:
   as the package does itself, and prints that interpreter:
   `python -c "import harness_documents; print(harness_documents.interpreter())"`
 
-Without a library, a browser or a terminal that it needs a test is skipped, and the runner says so at the end.
+Without what it needs a test is skipped, and the runner says so at the end; those of DingTalk fail.
 
 Tests set the model key they need themselves; run the suite with `OPENROUTER_API_KEY`
 unset so that none of them depends on a key of yours.

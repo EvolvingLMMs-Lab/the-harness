@@ -34,7 +34,7 @@ function draw() {
     sidebar.draw(app)
     const main = app.chat === 'main'
     $('.pg-feed').innerHTML = renderFeed(records[app.chat], { name: 'Nova', identity: 'nova', chat: app.chat, own: true, busy: main, live: { since: now - 5, step: { label: '/App/terminal execute' } },
-        waiting: main ? [{ id: 'w1', text: '查完顺便发我一眼', queued: now }] : [], state: main ? 'open' : 'paused', meta: main ? {} : { kind: 'branch', branched: { chat: 'main', seq: 2, after: 1 } } }).join('')
+        waiting: main ? [{ id: 'w1', text: '查完顺便发我一眼', queued: now }] : [], state: main ? 'open' : 'paused', meta: main ? {} : { kind: 'branch', branched: { chat: 'main', seq: 2, after: 2 } } }).join('')
 }
 try {
     setLanguage('zh')

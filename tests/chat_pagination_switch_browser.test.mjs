@@ -24,7 +24,6 @@ const fixture = `<!doctype html><html lang="zh-CN" data-theme="light"><meta char
 <output id="result">RUNNING</output>
 <script type="module">
 import * as thread from '/js/thread.js'
-import { mergeChatRecords } from '/js/chat.js'
 import { setLanguage } from '/js/i18n.js'
 import { on, wireActions } from '/js/ui.js'
 
@@ -53,6 +52,10 @@ try {
         life: { busy: [], stopping: [] },
         records: { main: allRecords.slice(80) }, // initial latest 40 records (seq 81..120)
         pending: {},
+        waiting: {},
+        meta: {},
+        commands: {},
+        opened: {},
         handoff: {},
         live: {},
         loaded: { main: true },
@@ -74,7 +77,7 @@ try {
             const oldest = app.records[chat][0].seq
             const start = Math.max(0, oldest - 41)
             const older = allRecords.slice(start, oldest - 1)
-            app.records[chat] = mergeChatRecords(older, app.records[chat])
+            app.records[chat] = [...older, ...app.records[chat]]
             app.hasMore[chat] = start > 0
             delete app.loadingOlder[chat]
             thread.draw(app, { anchorPrepend: true })
