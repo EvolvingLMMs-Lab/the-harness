@@ -271,19 +271,6 @@ def _flatten_tools(host_tools: dict | None) -> dict[str, tuple[str, str, Callabl
     return flat
 
 
-def session_meta(agent: str, names, *, kept: bool = True) -> dict[str, Any]:
-    """The `_meta` of a session that has host tools, for the ACP adapters that read it.
-
-    `names` (tools of this bridge, or "*") are allowed there before Claude Code asks: the host authorizes their calls itself. A session that is not to be
-    `kept` stays out of the history that the user has in the agent: for Claude Code by the option of its Agent SDK that is `--no-session-persistence`,
-    for Codex as the documentation of its adapter says (docs/ephemeral-sessions.md)."""
-    low = str(agent or "").lower()
-    if "claude" in low:
-        options = {"allowedTools": [f"mcp__harness-host__{name}" for name in names]} | ({} if kept else {"persistSession": False})
-        return {"claudeCode": {"options": options}}
-    return {"codex": {"ephemeral": True}} if "codex" in low and not kept else {}
-
-
 def _write_bridge_file(path: Path, url: str, token: str) -> None:
     """Atomically persist the live loopback RPC endpoint and token to `path` with owner-only permissions."""
     path.parent.mkdir(parents=True, exist_ok=True)
