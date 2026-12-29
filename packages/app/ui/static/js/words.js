@@ -331,6 +331,8 @@ export const WORDS = {
         "write memory": ["写入记忆", "Write memory"],
         "search memory": ["搜索记忆", "Search memory"],
         "read memory": ["读取记忆", "Read memory"],
+        "change memory": ["修改记忆", "Change memory"],
+        "remove memory": ["移除记忆", "Remove memory"],
         "create event": ["新建日程", "Create event"],
         "change event": ["修改日程", "Change event"],
         "remove event": ["移除日程", "Remove event"],
@@ -566,6 +568,9 @@ export const PROGRAMS = {
         "create": ["memory", "write memory", []],
         "find": ["memory", "search memory", ["text"]],
         "read": ["memory", "read memory", ["record"]],
+        "change": ["memory", "change memory", ["text", "record"]],
+        "remove": ["memory", "remove memory", ["record"]],
+        "permit": ["memory", "permissions", []],
     },
     "behavior_tree": {
         "read": ["behavior_tree", "read tree", ["node"]],

@@ -194,7 +194,7 @@ class EarlierTests(MemoryCase):
             for key, text in db.execute("SELECT rowid, content FROM objects").fetchall():
                 own = json.loads(text)
                 if initial.BROUGHT in own:
-                    own[initial.BROUGHT] = 14
+                    own[initial.BROUGHT] = 15
                 elif "put_away" in own or "text" in own and "programs" in own:
                     for name in ("change", "remove", "permit"):
                         own["programs"].pop(name, None)

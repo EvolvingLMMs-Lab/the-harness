@@ -179,6 +179,7 @@ WORDS: dict[str, dict[str, tuple[str, str]]] = {
         "move": ("移动", "Move"), "permissions": ("修改权限", "Change permissions"), "run": ("执行", "Run"), "open": ("打开", "Open"), "search web": ("搜索网页", "Search web"),
         "subscribe": ("订阅", "Subscribe to"), "unsubscribe": ("取消订阅", "Unsubscribe from"),
         "write memory": ("写入记忆", "Write memory"), "search memory": ("搜索记忆", "Search memory"), "read memory": ("读取记忆", "Read memory"),
+        "change memory": ("修改记忆", "Change memory"), "remove memory": ("移除记忆", "Remove memory"),
         "create event": ("新建日程", "Create event"), "change event": ("修改日程", "Change event"), "remove event": ("移除日程", "Remove event"), "read calendar": ("查看日历", "Read calendar"),
         "send": ("发消息", "Send message"), "send to group": ("发群消息", "Send to group"), "read messages": ("读取消息", "Read messages"), "read contacts": ("查看联系人", "Read contacts"),
         "admit": ("允许", "Admit"), "read who waits": ("查看等待的人", "Read who waits"), "join": ("加入群", "Join group"), "leave": ("退出群", "Leave group"),
@@ -287,7 +288,8 @@ PROGRAMS: dict[str, dict[str, tuple[str, str, tuple[str, ...]]]] = {
         "connections": ("app", "read connections", ()), "install": ("app", "install", ("title", "what", "connection")), "disconnect": ("app", "disconnect", ("connection",)),
         "remove": ("app", "remove", ("connection",)), "request": ("app", "request", ("program",)),
     },
-    "memory": {"create": ("memory", "write memory", ()), "find": ("memory", "search memory", ("text",)), "read": ("memory", "read memory", ("record",))},
+    "memory": {"create": ("memory", "write memory", ()), "find": ("memory", "search memory", ("text",)), "read": ("memory", "read memory", ("record",)),
+               "change": ("memory", "change memory", ("text", "record")), "remove": ("memory", "remove memory", ("record",)), "permit": ("memory", "permissions", ())},
     "behavior_tree": {
         "read": ("behavior_tree", "read tree", ("node",)), "add": ("behavior_tree", "add node", ("under",)), "change": ("behavior_tree", "change node", ("node",)), "remove": ("behavior_tree", "remove node", ("node",)),
         "permit": ("behavior_tree", "permissions", ("object",)),
