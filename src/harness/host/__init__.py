@@ -83,6 +83,21 @@ def serving_pid(base: Path | None = None) -> int | None:
         return None
 
 
+def serving(base: Path | None = None) -> bool:
+    """Whether a host's process serves DATA now: it holds serving_file, whether or not the
+    address file names it."""
+    path = serving_file(base)
+    if not path.is_file():
+        return False
+    try:
+        with file_lock(path, blocking=False):
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
 def failure_file(base: Path | None = None) -> Path:
     """DATA/host/failed.json: why the host's process last ended while starting (server.main)."""
     return folder(base) / "failed.json"

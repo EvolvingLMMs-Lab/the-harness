@@ -1817,20 +1817,32 @@ def host_lines(host) -> list[str]:
     return lines
 
 
-# Seconds `host stop` waits for a host told to stop to end.
+# Seconds `host stop` waits for a host whose address file was lost to write it again, and for a host told to stop to end.
+HOST_FOUND_SECONDS = 40.0
 HOST_ENDED_SECONDS = 60.0
 
 
 def _host_command(words) -> int:
     """harness host: how the session host runs; harness host stop: end it (actions in progress
     end as cancelled, or unknown where that cannot be confirmed)."""
-    from .host import Host
+    from .core.wait import wait_until
+    from .host import Host, address_file, serving, serving_pid
+    from .paths import data
     from .problems import Problem
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a console whose code page lacks ✓ or →
     host = Host.connect(start=False)
     if "stop" in words:
+        if host is None and serving():
+            # One runs that host.json does not name: it writes the file again (HostServer.watch), and is stopped then.
+            _note(f"harness: {address_file()} does not name the session host that runs; waiting for the host to write it again")
+            host = wait_until(lambda: Host.connect(start=False), HOST_FOUND_SECONDS, 0.5)
+            if host is None:
+                pid = serving_pid()
+                raise Problem(f"a session host runs for {data()}" + (f" (process {pid})" if pid else "")
+                              + f", and {address_file()} does not name it", "it was not stopped: try again in a minute"
+                              + (f", or end process {pid}" if pid else ""), code="host_hidden")
         if host is None:
             print("no session host runs")
             return 0

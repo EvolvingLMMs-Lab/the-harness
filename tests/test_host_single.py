@@ -98,6 +98,38 @@ class SingleHostTests(unittest.TestCase):
         with self.assertRaises(OSError):
             other.stop(force=True)                          # without a wait the caller hears that nothing answered
 
+    def stop_command(self):
+        return subprocess.run([sys.executable, "-m", "harness", "host", "stop"], env=self.env, text=True,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+
+    def test_host_stop_ends_a_host_whose_address_was_damaged(self):
+        first = self.serve()
+        self.answering()
+        address_file(self.data).write_text("{", encoding="utf-8")
+        done = self.stop_command()   # the host writes its address again within seconds (HARNESS_HOST_IDLE / 4)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "✓ stopped"), done.stderr)
+        self.assertEqual(first.poll(), 0)
+        again = self.stop_command()
+        self.assertEqual((again.returncode, again.stdout.strip()), (0, "no session host runs"), again.stderr)
+
+    def test_host_stop_fails_while_a_host_serves_that_cannot_be_found(self):
+        from unittest import mock
+
+        from harness import cli
+        from harness.core.procs import file_lock
+        from harness.host import serving, serving_file
+        from harness.problems import Problem
+
+        self.assertFalse(serving(self.data))
+        serving_file(self.data).parent.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {DATA_ENV: str(self.data), HOME_ENV: str(self.folder / "home")}), \
+                mock.patch.object(cli, "HOST_FOUND_SECONDS", 0.3), file_lock(serving_file(self.data)):
+            self.assertTrue(serving(self.data))
+            with self.assertRaises(Problem) as refused:   # never "no session host runs" with exit status 0
+                cli._host_command(["stop"])
+        self.assertEqual(refused.exception.code, "host_hidden")
+        self.assertIn(str(self.data), str(refused.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
