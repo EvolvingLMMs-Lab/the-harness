@@ -540,10 +540,10 @@ export async function stop(app) {
     const chat = app.chat
     if (stopButtonState(app) !== 'ready') return app.busy(chat)
     const asked = app.stopping, id = app.identity.id
-    asked[chat] = true
+    asked.set(chat, true)
     app.drawChat()
     const r = await agent.stop(id, chat)
-    delete asked[chat]
+    asked.delete(chat)
     if (app.identity.id === id) {
         if (r.ok) app.setStopping(chat, r.data?.stopping)
         app.drawChat()

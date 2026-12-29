@@ -61,8 +61,8 @@ const workspaceOrder = perIdentity('workspaces.order') // paths, as this window 
 const rememberIdentityChat = (identityId, chat) => { if (identityId && chat && !isDraft(chat)) lastChats.set(identityId, chat) }
 
 // What the app keeps for each chat, under the chat's name. A name can come from the address, so these have no prototype: __proto__ is one more name.
-const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder', 'stopping']
-const byChat = () => ({ ...Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)])), works: new Map(), opened: new Map() })
+const BY_CHAT = ['records', 'pending', 'handoff', 'meta', 'last', 'live', 'waiting', 'loaded', 'problems', 'hasMore', 'loadingOlder']
+const byChat = () => ({ ...Object.fromEntries(BY_CHAT.map((name) => [name, Object.create(null)])), works: new Map(), opened: new Map(), stopping: new Map() })
 const app = window.harnessApp = {
     identity: { id: null, name: '' }, identities: [], life: { busy: [], stopping: [] }, chats: [], workspaces: [], chat: 'main',
     ...byChat(),
@@ -104,7 +104,7 @@ app.busy = (chat) => !!app.live[chat] || (app.life.busy || []).includes(chat)
 // Whether the host says so of a conversation: `name` is busy or stopping.
 const setLife = (name, chat, on) => { app.life[name] = [...(app.life[name] || []).filter((c) => c !== chat), ...(on ? [chat] : [])] }
 // What goes on is to stop: the host says so, or was asked for it and has not answered (app.stopping). What begins after that is not.
-app.isStopping = (chat = app.chat) => app.busy(chat) && (Boolean(app.stopping[chat]) || (app.life.stopping || []).includes(chat))
+app.isStopping = (chat = app.chat) => app.busy(chat) && (app.stopping.has(chat) || (app.life.stopping || []).includes(chat))
 app.setStopping = (chat, on) => setLife('stopping', chat, on)
 // The list's row of a conversation (the open one by default), or what its own record says of it.
 app.row = (chat = app.chat) => app.chats.find((c) => c.chat === chat)
@@ -652,6 +652,7 @@ app.branched = (draft, chat) => {
     for (const name of BY_CHAT) delete app[name][draft]
     app.works.delete(draft)
     app.opened.delete(draft)
+    app.stopping.delete(draft)
     return chat
 }
 // A message of a conversation, wherever it is in it.
