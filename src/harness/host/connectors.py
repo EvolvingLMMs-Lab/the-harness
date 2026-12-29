@@ -242,6 +242,20 @@ def _words(args) -> list:
     return [str(arg) for arg in args]
 
 
+def _seconds(timeout) -> float:
+    """How long a server may take to answer: a number of seconds above 0, as a conversation asks of it."""
+    import math
+
+    try:
+        seconds = None if isinstance(timeout, bool) else float(timeout)
+    except (TypeError, ValueError):
+        seconds = None
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        raise Problem(f"{timeout!r} is not a time a server may take to answer", "give a number of seconds above 0",
+                      code="mcp_value")
+    return seconds
+
+
 def _target(record: dict, command, args, url) -> None:
     """Point `record` at `command` (and `args`) on this computer or at the address `url`."""
     if command and url:
@@ -312,7 +326,7 @@ def mcp_add(name=None, *, command=None, args=(), url=None, env=None, headers=Non
     if on_demand:
         record["on_demand"] = True
     if timeout is not None:
-        record["timeout_seconds"] = float(timeout)
+        record["timeout_seconds"] = _seconds(timeout)
     _target(record, command, args, url)
     if builtin:
         record["builtin"] = str(builtin)
@@ -338,7 +352,7 @@ def mcp_update(name: str, *, title=None, command=None, args=None, url=None, env=
     if title is not None:
         record["name"] = str(title).strip() or name
     if timeout is not None:
-        record["timeout_seconds"] = float(timeout)
+        record["timeout_seconds"] = _seconds(timeout)
     if on_demand is not None:
         if bool(on_demand):
             record["on_demand"] = True

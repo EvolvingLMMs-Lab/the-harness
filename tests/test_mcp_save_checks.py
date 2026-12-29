@@ -73,3 +73,14 @@ class SaveCheckTests(TestCase):
         self.refused("mcp_target", connectors.mcp_update, "files", command="other", args="--verbose")
         row = connectors.mcp_update("files", args=("--root", "/srv"))
         self.assertEqual((row["command"], row["args"]), ("files-server", ["--root", "/srv"]))
+
+    def test_a_timeout_that_no_server_can_meet_is_not_saved(self):
+        for timeout in (0, -5, "0", float("inf"), float("nan"), "soon", True):
+            self.refused("mcp_value", connectors.mcp_add, "zero", command="files-server", timeout=timeout)
+        self.assertEqual(connectors.mcp_servers(), [])
+        connectors.mcp_add("files", command="files-server", timeout="30")
+        self.refused("mcp_value", connectors.mcp_update, "files", timeout=0)
+        connectors.mcp_update("files", timeout=1.5)
+        from harness.settings import Settings
+
+        self.assertEqual(Settings(self.folder.name).get()["connectors"][0]["timeout_seconds"], 1.5)
