@@ -32,7 +32,7 @@ from harness.sdk import git_command, hidden_window_kwargs
 from .shell import focus  # noqa: F401  (extensions.focus)
 from . import preview as _preview
 from . import terminal as _terminal
-from .attachments import PDF_MIME, file_response, serve_attachment as attachments
+from .attachments import PDF_MIME, attachment_path, file_response, serve_attachment as attachments
 from .github_star import github_star
 from .overview import overview
 from .preview import is_storage
@@ -1246,7 +1246,13 @@ def _reveal_path(target: Path) -> None:
 
 
 def open_path(server, body):
-    """POST {path, reveal?, editor?, identity?, chat?, workspace?, base_dir?}: open or reveal a local path."""
+    """POST {path, reveal?, editor?, identity?, chat?, workspace?, base_dir?}: open or reveal a local path;
+    or {attachment, identity, reveal: true}: reveal the file of an attachment, by its id."""
+    if attachment := _one(body, "attachment"):
+        if not _one(body, "reveal"):
+            raise ValueError("an attachment is only revealed")
+        _reveal_path(attachment_path(server, _one(body, "identity"), str(attachment)))
+        return {"ok": True, "opened_with": "file_manager"}
     raw = str(_one(body, "path") or "").strip()
     if not raw or "\x00" in raw:
         raise ValueError("path is required")
