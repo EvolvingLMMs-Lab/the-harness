@@ -259,6 +259,35 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(chat.conversation.identity, chat.identity)   # the same conversation, not a new one
             self.assertIn("Pine (main)", chat._identity_part())
 
+    async def test_a_rename_from_elsewhere_is_the_name_in_status_and_in_the_list_of_conversations(self):
+        host = FakeHost()
+        real_get = host.get
+        host.get = lambda path, timeout=None: [{"id": "main", "name": "Check1", "current": True}] \
+            if path == "/api/agent/identities" else {"chats": [{"chat": "main", "title": "Main", "kind": "main"}]} \
+            if path.startswith("/api/agent/chats") else real_get(path, timeout)
+        chat = make_agent_chat(host)
+        chat.identity["name"] = "Check0"       # as it was when the chat opened; another terminal renamed it since
+        chat._host = lambda *a, **kw: host
+        chat._guarded = lambda function: function()
+
+        with mock.patch("harness.cli.host_lines", return_value=["host running", "  identities  main Check1 (1 places)"]), \
+                mock.patch("harness.providers.load", side_effect=ValueError("skip")):
+            lines = chat._status_lines()
+        self.assertIn("  Identity      Check1 (main)", lines)
+        self.assertIn("Check1 (main)", chat._identity_part())
+
+        chat.identity["name"] = "Check0"
+        titles = []
+
+        async def choose(title, *a, **kw):
+            titles.append(title)
+
+        with mock.patch.object(views, "choose", new=choose):
+            chat.do_sessions("")
+            await asyncio.gather(*chat._tasks)
+        self.assertEqual(titles, ["Conversations of Check1"])
+        self.assertIs(chat.conversation.identity, chat.identity)   # the same conversation, with the one identity
+
 
 if __name__ == "__main__":
     unittest.main()

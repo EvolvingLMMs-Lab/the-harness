@@ -187,17 +187,27 @@ class Commands:
                 self._print(Text(f"── {picked['name']} " + "─" * 40, style="dim"))
                 self._follow(life.AgentChat(host, picked))
             elif open_here:
-                # The one open here may have been renamed in the view: its name as the host has it now.
-                found = await self._request(host.get, "/api/agent/identities")
-                rows = found if isinstance(found, list) else (found or {}).get("identities") or []
-                name = next((row.get("name") for row in rows if row.get("id") == open_here["id"]), None)
-                if name and name != open_here.get("name"):
-                    open_here["name"] = name
-                    self.app.invalidate()
+                await self._request(self._name_now, host)  # it may have been renamed in the view
 
         self.app.create_background_task(self._guarded(manage))
 
     do_agent = do_ghost
+
+    def _name_now(self, host) -> None:
+        """The identity open here takes the name the host has for it now: it may have been renamed in the view of /agent, in
+        another terminal or in the app. Every place that shows the name reads it from the one identity."""
+        open_here = getattr(self, "identity", None)
+        if not open_here or host is None:
+            return
+        try:
+            found = host.get("/api/agent/identities")
+        except Exception:  # noqa: BLE001 - a host that does not answer: the name stays as it was
+            return
+        rows = found if isinstance(found, list) else (found or {}).get("identities") or []
+        name = next((row.get("name") for row in rows if isinstance(row, dict) and row.get("id") == open_here.get("id")), None)
+        if name and name != open_here.get("name"):
+            open_here["name"] = name
+            self.app.invalidate()
 
     def _connectors(self, group):
         async def show():
@@ -402,6 +412,10 @@ class Commands:
         from .chat import LEVELS
 
         identity = getattr(self, "identity", None)
+        try:
+            self._name_now(self._host(start=False))  # the name the host's own lines below give it
+        except (HostGone, OSError):
+            pass
         who = "none" if not identity else \
             identity["name"] if identity["name"] == identity["id"] else f"{identity['name']} ({identity['id']})"
         opts = getattr(self.conversation, "model_options", None) or getattr(self, "model_options", None)
@@ -693,6 +707,7 @@ class Commands:
                 rows = [f"{name[:34]:<34} {time.strftime('%H:%M', time.localtime(row.get('updated') or 0)):<6} {state(row)}"
                         for row, name in found]
                 current = next((index for index, row in enumerate(listed) if row["chat"] == conversation.chat), 0)
+                await self._request(self._name_now, conversation.host)
                 picked = await self._view(views.choose(f"Conversations of {self.identity['name']}", rows, current=current,
                                                        hint="↑↓ move · Enter switch · type filter · Esc back"))
                 if picked is not None and {"chat": listed[picked]["chat"]} != conversation.at:
