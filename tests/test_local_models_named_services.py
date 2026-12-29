@@ -1,7 +1,10 @@
-"""A service someone names is answered for by name: the-harness up."""
+"""A service someone names is answered for by name: the-harness up, doctor and fetch."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -44,3 +47,57 @@ class UpTests(TestCase):
         self.assertEqual(self.up(placed(units="resident", other="resident"), ["units"]), ["units"])
         self.assertEqual([call.args[1] for call in self.spawn.call_args_list], ["units"])
         self.assertEqual(self.up(placed(units="resident", policy="on_demand"), None), ["units"])
+
+
+class DoctorAndFetchTests(TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        patch = mock.patch.dict(os.environ, {"HARNESS_HOME": str(self.folder / "home")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("HARNESS_DEPLOY", None)
+
+    def doctor(self, deploy, names):
+        from harness_local_models import provision, tools
+
+        row = lambda deploy, name: {"name": name, "what": "service", "installed": False}  # noqa: E731
+        with mock.patch.object(tools, "gpus", return_value=None), \
+                mock.patch.object(provision, "service_status", side_effect=row):
+            return tools.doctor(deploy, names=names)
+
+    def test_doctor_of_a_named_service_this_machine_cannot_place_is_not_ready(self):
+        from harness_local_models.deploy import load_deploy
+
+        report = self.doctor(load_deploy(None), [SERVICE])
+        self.assertFalse(report["ok"])
+        self.assertEqual([row["name"] for row in report["installed"]], [SERVICE])
+        self.assertEqual(report["installed"][0]["installed"], "no")
+        self.assertEqual(report["to_install"], [])
+        self.assertRegex(report["problems"][0], f"^{SERVICE}: off here: no GPU of this machine has .* GB free")
+
+    def test_doctor_of_a_service_a_deploy_file_turns_off_says_so(self):
+        from harness_local_models.deploy import load_deploy
+
+        path = self.folder / "mine.toml"
+        path.write_text(f'[services.{SERVICE}]\nmode = "off"\n', encoding="utf-8")
+        report = self.doctor(load_deploy(path), [SERVICE])
+        self.assertFalse(report["ok"])
+        self.assertRegex(report["problems"][0], f"^{SERVICE}: off in deploy mine: ")
+
+    def test_doctor_without_names_still_leaves_services_that_are_off_alone(self):
+        from harness_local_models.deploy import load_deploy
+
+        path = self.folder / "mine.toml"
+        path.write_text(f'[services.{SERVICE}]\nmode = "off"\n', encoding="utf-8")
+        report = self.doctor(load_deploy(path), None)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["installed"], [])
+
+    def test_fetch_of_an_unknown_service_names_the_services(self):
+        from harness_local_models import tools
+        from harness_local_models.deploy import load_deploy
+
+        with self.assertRaisesRegex(ValueError, "Unknown service 'nope'; known: "):
+            tools.fetch(load_deploy(None), "nope")

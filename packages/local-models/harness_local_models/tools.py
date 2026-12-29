@@ -53,6 +53,11 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
     problems, notes = [], []
     if sys.version_info < (3, 11):
         problems.append(f"Python {sys.version.split()[0]}: 3.11 or newer is needed")
+    # Services someone named are checked whatever their mode; without a deploy file they
+    # are placed first, as the-harness status and the-harness up place them.
+    named = [] if core else [name for name in names or [] if name in deploy.services]
+    if named and deploy.automatic:
+        deploy = deploys.automatic(named, log=notes.append)
     if deploy.path is None:
         notes.append("No deploy file, and no GPU here with room for the agent's models: hosted models only.")
     elif deploy.path.parent == deploys.home() / "deploy":
@@ -70,7 +75,7 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
             problems.append(f"no model set up ({model['provider']}: {model['key_env']} is not set): run the-harness once "
                             "in a terminal, or export the key")
     installed = [service_status(deploy, name) for name in names if name in deploy.services
-                 and deploy.placement(name).mode != "off"]
+                 and (deploy.placement(name).mode != "off" or name in named)]
     names = [name for name in names if name in deploy.services]
     planned: dict[int, float] = {}
     groups: dict[tuple, float] = {}
@@ -79,6 +84,11 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
         placement = deploy.placement(name)
         spec = deploy.services[name]
         if placement.mode == "off":
+            if name in named:
+                problems.append(
+                    f"{name}: off here: no GPU of this machine has {spec.vram_gb:g} GB free for it"
+                    if deploy.automatic or deploy.path.parent == deploys.home() / "deploy" else
+                    f"{name}: off in deploy {deploy.name}: give it a mode under [services.{name}] of {deploy.path}")
             continue
         if placement.mode == "external":
             if not rows[name].get("up"):
@@ -124,7 +134,8 @@ def doctor(deploy, *, names=None, keys=(), agent=None, core=False) -> dict:
         if not os.environ.get(key):
             problems.append(f"{key} is not set (export it, or keep it in [keys] of the configuration file)")
     to_install = [row["name"] for row in installed if not row["installed"]
-                  and (row["what"] == "service" or row["name"] == "robodojo")]
+                  and (row["what"] == "service" or row["name"] == "robodojo")
+                  and deploy.placement(row["name"]).mode != "off"]
     return {"schema_version": 1, "deploy": deploy.name, "ok": not problems, "problems": problems, "notes": notes,
             "gpus": devices, "services": [rows[name] for name in names if name in rows],
             "installed": [{**row, "installed": "yes" if row["installed"] else "no"} for row in installed],
@@ -172,7 +183,8 @@ def model_keys(agent) -> dict:
 
 def fetch(deploy, name: str, *, log=print) -> int:
     """Download the weights of one service into the deploy's weights root. Returns
-    the number of entries that failed."""
+    the number of entries that failed. An unknown service is an error (Deploy.placement)."""
+    deploy.placement(name)
     return sum(not download(entry, Path(deploy.weights) / entry["dir"], label=name, log=log)
                for entry in deploy.services[name].weights)
 
