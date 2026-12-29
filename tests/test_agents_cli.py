@@ -58,3 +58,25 @@ class AgentsCliTests(TestCase):
         self.assertEqual(self.kept(), {"acp:custom/good": {"argv": [sys.executable, "--", "x"]},
                                        "acp:custom/bare": {"argv": [sys.executable]}})
         self.assertEqual(json.loads(out), self.kept())
+
+    def test_a_terminal_agent_and_a_cloud_provider_that_were_saved_are_listed_and_got(self):
+        self.assertEqual(run("add", "--terminal", "localterm", "--", sys.executable, "-c", "pass")[0], 0)
+        cloud = Path(self.folder.name) / "cloud.json"
+        cloud.write_text('{"project": "qa"}', encoding="utf-8")
+        self.assertEqual(run("configure-cloud", "openai", str(cloud))[0], 0)
+        status, out, _ = run("list", "--json")
+        rows = {row["id"]: row for row in json.loads(out)}
+        self.assertEqual({key: (rows[key]["kind"], rows[key]["state"]) for key in rows if not key.startswith("acp:")},
+                         {"terminal:localterm": ("terminal", "connected"), "cloud:openai": ("cloud", "connected")})
+        self.assertIn("acp:codex-acp", rows)
+        out = run("list")[1]
+        self.assertRegex(out, r"terminal:localterm +localterm +connected")
+        self.assertRegex(out, r"cloud:openai +openai +connected")
+        status, out, err = run("get", "terminal:localterm", "--json")
+        self.assertEqual((status, json.loads(out)["id"]), (0, "terminal:localterm"), err)
+        self.assertEqual(run("get", "cloud:openai")[0], 0)
+        # One that was not set up is not listed, and one removed is gone.
+        self.assertNotIn("terminal:aider", rows)
+        self.assertNotIn("cloud:anthropic", rows)
+        self.assertEqual(run("rm", "terminal:localterm")[0], 0)
+        self.assertEqual(run("get", "terminal:localterm")[0], 1)

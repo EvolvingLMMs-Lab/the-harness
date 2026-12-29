@@ -24,7 +24,11 @@ from . import hooks, host, registry
 def _rows(with_registry: bool) -> list:
     from harness.sdk import connectors
 
-    return connectors.agents(registry=with_registry)
+    # A command driven in a terminal and a cloud provider are agents of this package alone: the ones set up.
+    own = [{"id": row["id"], "name": row["name"], "kind": row["kind"], "source": row["source"], "state": "connected",
+            "version": None, "signed_in": None, "sign_in": "", "plan": ""}
+           for row in host.agents() if row["kind"] in ("terminal", "cloud") and row["id"] in host.configured()]
+    return connectors.agents(registry=with_registry) + own
 
 
 def _state(row) -> str:
