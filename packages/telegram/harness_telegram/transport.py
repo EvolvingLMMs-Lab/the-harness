@@ -127,7 +127,12 @@ class TelegramAPI:
         if not payload["ok"]:
             code = payload.get("error_code")
             description = self.redact(str(payload.get("description") or "Telegram API rejected the request"))
-            raise Failed("telegram.api_error", description, data={"error_code": code})
+            data = {"error_code": code}
+            parameters = payload.get("parameters")
+            wait = parameters.get("retry_after") if isinstance(parameters, dict) else None
+            if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0:  # flood control: how many seconds before the next request
+                data["retry_after"] = wait
+            raise Failed("telegram.api_error", description, data=data)
         return payload.get("result")
 
     async def get_me(self) -> dict[str, Any]:

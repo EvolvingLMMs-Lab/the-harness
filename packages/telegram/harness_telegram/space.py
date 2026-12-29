@@ -572,7 +572,8 @@ class TelegramSpace:
                 self._set_online(False)
                 self.space.emit("telegram.connection_failed", {"error": self.error}, source="outside")
                 if not self._closing:
-                    await asyncio.sleep(wait)
+                    asked = (getattr(error, "data", None) or {}).get("retry_after") or 0  # how long Telegram says to wait (429)
+                    await asyncio.sleep(max(wait, asked))
                     wait = min(wait * 2, 30.0)
 
     async def serve(self, listen: str, ready=None) -> None:

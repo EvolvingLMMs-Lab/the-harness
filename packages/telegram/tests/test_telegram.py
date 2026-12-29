@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 from urllib.parse import urlparse
@@ -25,7 +26,7 @@ for path in (str(ROOT / "src"), str(PKG)):
         sys.path.insert(0, path)
 
 from agent_space import End, Participant, generate_key  # noqa: E402
-from agent_space.space import Refused  # noqa: E402
+from agent_space.space import Failed, Refused  # noqa: E402
 
 from harness_telegram import space as telegram  # noqa: E402
 from harness_telegram.transport import TelegramAPI  # noqa: E402
@@ -49,6 +50,8 @@ class MockTelegramServer:
         self.get_me_mode = "ok"
         self.get_updates_mode = "ok"
         self.send_mode = "ok"
+        self.retry_after = 2
+        self.flooded: list[float] = []  # when each getUpdates was answered 429
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.api_base = ""
@@ -116,6 +119,12 @@ class MockTelegramServer:
                 if endpoint == "getUpdates":
                     if parent.get_updates_mode == "unauthorized":
                         self._reply_json(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
+                        return
+                    if parent.get_updates_mode == "flood":
+                        with parent.lock:
+                            parent.flooded.append(time.monotonic())
+                        self._reply_json(429, {"ok": False, "error_code": 429, "description": f"Too Many Requests: retry after {parent.retry_after}",
+                                               "parameters": {"retry_after": parent.retry_after}})
                         return
                     if parent.get_updates_mode == "error":
                         self._reply_json(502, {"ok": False, "error_code": 502, "description": "Bad Gateway"})
@@ -400,6 +409,29 @@ class LoginPollingAndBackoffTests(unittest.TestCase):
 
                 w.server.get_updates_mode = "ok"
                 await w.until(lambda: w.channel.online)
+
+        run(go())
+
+    def test_a_poll_told_to_wait_waits_as_long_as_telegram_says(self):
+        async def go():
+            async with World() as w:
+                w.server.get_updates_mode = "flood"
+                await w.until(lambda: len(w.server.flooded) >= 2)
+                first, second = w.server.flooded[:2]
+                self.assertGreaterEqual(second - first, w.server.retry_after - 0.1)  # not the half second of its own backoff
+                w.server.get_updates_mode = "ok"
+                await w.until(lambda: w.channel.online)
+
+        run(go())
+
+    def test_what_telegram_says_to_wait_is_kept_with_the_failure(self):
+        async def answer(method, endpoint, **_):
+            return {"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 12", "parameters": {"retry_after": 12}}
+
+        async def go():
+            with self.assertRaises(Failed) as ctx:
+                await TelegramAPI("999:SECRET_TOKEN", request_json=answer).get_updates()
+            self.assertEqual(ctx.exception.data, {"error_code": 429, "retry_after": 12})
 
         run(go())
 
