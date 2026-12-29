@@ -68,6 +68,36 @@ class DesktopModeTests(unittest.TestCase):
             background['click'](10, 20, window='w1')
             self.assertEqual(session._input.call_args.args[1]['window'], 'w1')
 
+    def test_elements_takes_its_filters_in_the_order_each_prompt_gives(self):
+        from skills.windowtools import WindowTools
+        calls = []
+
+        def call(name, **arguments):
+            calls.append(arguments)
+            return {"elements": [], "outline": ""}
+
+        session = WindowTools()
+        session.env, session.episode_id, session.profile = SimpleNamespace(call=call), "e", {"elements": True}
+        elements = session.elements
+        # A browser's page: elements(role=None, text=None, limit=200).
+        elements("button", "Save", 10)
+        self.assertEqual(calls[-1], {"episode_id": "e", "window": None, "role": "button", "text": "Save", "limit": 10})
+        elements(role="button", text="Save", limit=10)
+        self.assertEqual(calls[-1], calls[-2])
+        elements()
+        self.assertEqual(calls[-1], {"episode_id": "e", "window": None, "role": None, "text": None, "limit": 200})
+        elements(window="w1")
+        self.assertEqual(calls[-1]["window"], "w1")     # the worker refuses it, not a filter
+        for wrong in (lambda: elements("button", role="link"), lambda: elements(1, 2, 3, 4), lambda: elements(x=1)):
+            with self.assertRaises(TypeError):
+                wrong()
+        # Windows: elements(window=None, role=None, text=None, limit=200).
+        session.profile = {"windows": True}
+        elements("w1", "button", "Save", 10)
+        self.assertEqual(calls[-1], {"episode_id": "e", "window": "w1", "role": "button", "text": "Save", "limit": 10})
+        elements(role="edit")
+        self.assertEqual(calls[-1], {"episode_id": "e", "window": None, "role": "edit", "text": None, "limit": 200})
+
     def test_managed_desktop_has_no_background_operations(self):
         from harness_computer.dispatch import DESKTOP, BROWSER
         self.assertFalse({'windows', 'use_window', 'elements', 'act'} & set(DESKTOP))

@@ -66,13 +66,29 @@ class WindowTools:
                             max_seconds=60.0)
         return (trace.result or {}).get("window") if trace.ok else None
 
-    def elements(self, window=None, role=None, text=None, limit=200):
-        """The elements of `window` (yours by default): [{"id", "role", "name", "value",
-        "rect" (in the window's picture), "actions", "states"}], those of `role` ("button",
-        "edit", ...) and with `text` in their name or value, at most `limit`; printed, one
-        outline line each (`e7 button "Save" [invoke]`)."""
+    def elements(self, *filters, **named):
+        """elements(window=None, role=None, text=None, limit=200): the elements of `window`
+        (yours by default): [{"id", "role", "name", "value", "rect" (in the window's
+        picture), "actions", "states"}], those of `role` ("button", "edit", ...) and with
+        `text` in their name or value, at most `limit`; printed, one outline line each
+        (`e7 button "Save" [invoke]`). Where there are no windows (a browser's page) it is
+        elements(role=None, text=None, limit=200)."""
         if not self.profile.get("elements"):
             self._require_windows()
+        # A page has no window to name, so there the first filter is the role, as the
+        # browser's prompt gives it.
+        names = ("window", "role", "text", "limit") if self.profile.get("windows") else ("role", "text", "limit")
+        if len(filters) > len(names):
+            raise TypeError(f"elements() takes at most {len(names)} arguments ({', '.join(names)})")
+        for name, value in zip(names, filters):
+            if name in named:
+                raise TypeError(f"elements() got {name} twice")
+            named[name] = value
+        unknown = sorted(set(named) - {"window", "role", "text", "limit"})
+        if unknown:
+            raise TypeError(f"elements() has no argument {unknown[0]}")
+        window, role, text, limit = (named.get("window"), named.get("role"), named.get("text"),
+                                     named.get("limit", 200))
         result = self.env.call("elements", episode_id=self.episode_id, window=window, role=role, text=text, limit=limit)
         if result.get("more"):
             print(f"elements(): {len(result['elements'])} listed, {result['more']} more left out; filter with role= or "
