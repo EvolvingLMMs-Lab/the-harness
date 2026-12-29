@@ -34,16 +34,18 @@ class AgentPathTests(AgentCase):
     def made(self, *calls):
         """What came of these calls, which the model makes in one wake."""
         seen = []
+        self.times = getattr(self, "times", 0) + 1  # another event each time, for which there is no node yet: one that grew for it would make the calls of the last time again
+        kind = f"a{self.times}"
 
         def answer(given, stopped):
-            if "external event probe/a" not in cause_in(given):
+            if f"external event probe/{kind}" not in cause_in(given):
                 return Reply()
             if len(calls_in(given)) == len(calls):
                 seen.append(calls_in(given))
             return one_after_another(*calls)(given, stopped)
 
         self.stand_in.answer = answer
-        self.happen("a")
+        self.happen(kind)
         self.settled()
         self.stand_in.answer = lambda given, stopped: Reply()
         return seen[0]
