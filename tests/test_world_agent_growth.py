@@ -1089,7 +1089,7 @@ class RecordsTests(unittest.TestCase):
                                                             {"calls": [], "failed": 0, "changed_by": [{"path": "/p", "program": "ok"}], "ended": "done"}])}
         for one in contents.values():  # those of one tick have one situation
             one["situation"] = next(other["situation"] for other in contents.values() if other["tick"] == one["tick"])
-        world = mock.Mock(components=lambda _: [(name, name) for name in list(contents)[:200]], resolve=lambda name, _: name, content=contents.__getitem__)
+        world = mock.Mock(components=lambda _: [(name, name) for name in list(contents)[:200]], resolve=lambda name, _: name, content=contents.__getitem__, executions=lambda *_, **__: iter(()))
         records = Records(world, None)
         for step in range(300):
             if step >= 101:

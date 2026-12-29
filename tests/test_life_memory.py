@@ -174,7 +174,9 @@ class PersonaTests(MemoryCase):
         life.given_ask.asked.clear()
         self.ask("say", identity="cy", text="hello again")
         self.settled(life)
-        self.assertNotIn("and loud.", "\n".join(life.given_ask.texts()))
+        given = "\n".join(life.given_ask.texts())
+        self.assertNotIn(f"The record {MEMORY}/1 says", given)
+        self.assertIn(f'"read": {{"text": "You are Cy, and loud."', given)  # what the agent read when it was told of the change is in the record of that, which is another one
 
     def test_there_was_none(self):
         life = self.begun_as("cy", name="Cy")
@@ -192,7 +194,7 @@ class EarlierTests(MemoryCase):
             for key, text in db.execute("SELECT rowid, content FROM objects").fetchall():
                 own = json.loads(text)
                 if initial.BROUGHT in own:
-                    own[initial.BROUGHT] = 13
+                    own[initial.BROUGHT] = 14
                 elif "put_away" in own or "text" in own and "programs" in own:
                     for name in ("change", "remove", "permit"):
                         own["programs"].pop(name, None)
