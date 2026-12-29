@@ -15,6 +15,7 @@ import subprocess
 import sys
 from textwrap import wrap
 import time
+from urllib.parse import urlencode
 
 from prompt_toolkit.application import in_terminal
 from rich.text import Text
@@ -1388,23 +1389,30 @@ class Commands:
     def do_commons(self, words):
         """/commons [room | send <room> <text> | reply <room> <id> <text> | react/unreact <room> <id> <reaction> | new <room> | rename <room> <title> | delete <room> | delmsg <room> <id> | files | read <path>]:
         inspect or join the local multi-agent Commons rooms and shared files (same SSOT as Desktop App & CLI)."""
-        parts = str(words or "").strip().split()
+        typed = str(words or "").strip()
+        parts = typed.split()
         ident = (self.identity or {}).get("id") or "default"
+
+        def rest(after):  # what was typed after the first `after` words, as it was typed: a text, a title or a path
+            return typed.split(maxsplit=after)[after] if len(parts) > after else ""
+
+        def commons_url(**query):
+            return "/api/agent/commons?" + urlencode(query)
 
         async def run():
             host = self._host()
             if parts and parts[0] == "send" and len(parts) >= 3:
-                room, text = parts[1], " ".join(parts[2:])
+                room, text = parts[1], rest(2)
                 await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text}))
                 self.note(f"#{room} sent")
                 return
             if parts and parts[0] == "reply" and len(parts) >= 4:
-                room, reply_to, text = parts[1], parts[2], " ".join(parts[3:])
+                room, reply_to, text = parts[1], parts[2], rest(3)
                 await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "send", "room": room, "text": text, "reply_to": reply_to}))
                 self.note(f"#{room} reply sent")
                 return
             if parts and parts[0] in ("react", "unreact") and len(parts) >= 4:
-                room, mid, tok = parts[1], parts[2], " ".join(parts[3:])
+                room, mid, tok = parts[1], parts[2], rest(3)
                 active = parts[0] == "react"
                 body = {"action": "react", "room": room, "message_id": mid, "reaction": tok, "active": active}
                 await asyncio.to_thread(host.post, "/api/agent/commons", body)
@@ -1412,13 +1420,13 @@ class Commands:
                 return
             if parts and parts[0] == "new" and len(parts) >= 2:
                 room = parts[1]
-                title = " ".join(parts[2:]) or room
+                title = rest(2) or room
                 res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "create_room", "room": room, "title": title}))
                 created = (res or {}).get("room") or {}
                 self.note(f"Created room #{created.get('id', room)}")
                 return
             if parts and parts[0] == "rename" and len(parts) >= 3:
-                room, title = parts[1], " ".join(parts[2:])
+                room, title = parts[1], rest(2)
                 res = await asyncio.to_thread(lambda: host.post("/api/agent/commons", {"action": "rename_room", "room": room, "title": title}))
                 updated = (res or {}).get("room") or {}
                 self.note(f"Renamed room #{updated.get('id', room)} to {updated.get('title', title)}")
@@ -1434,20 +1442,20 @@ class Commands:
                 self.note(f"Deleted message {mid} in #{room}")
                 return
             if parts and parts[0] == "files":
-                data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?identity={ident}"))
+                data_res = await asyncio.to_thread(lambda: host.get(commons_url(identity=ident)))
                 files = (data_res or {}).get("files") or []
                 flines = [f"{f['path']} ({f.get('size', 0)} B · {f.get('author_name') or f.get('author') or '-'})" for f in files] or ["(empty)"]
                 await self._view(views.tabs("Commons · Shared Files", [("files", flines)]))
                 return
             if parts and parts[0] == "read" and len(parts) >= 2:
-                fpath = parts[1]
-                res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?path={fpath}"))
+                fpath = rest(1)
+                res = await asyncio.to_thread(lambda: host.get(commons_url(path=fpath)))
                 f = (res or {}).get("file") or {}
                 lines = [f"{f.get('path', fpath)} ({f.get('size', 0)} B)", ""] + str(f.get("content") or "").splitlines()
                 await self._view(views.tabs(f"Commons · {f.get('path', fpath)}", [("file", lines)]))
                 return
             room = parts[0] if parts else "lounge"
-            data_res = await asyncio.to_thread(lambda: host.get(f"/api/agent/commons?room={room}&identity={ident}"))
+            data_res = await asyncio.to_thread(lambda: host.get(commons_url(room=room, identity=ident)))
             rooms = (data_res or {}).get("rooms") or []
             msgs = (data_res or {}).get("messages") or []
             members = (data_res or {}).get("members") or []

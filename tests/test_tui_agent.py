@@ -423,6 +423,63 @@ class CoreCommandTests(unittest.TestCase):
         removed_rev = run("unreact", ["a"])
         self.assertEqual(run("unreact", ["a"]), removed_rev)
 
+    def _commons_commands(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        from test_commons_room_and_message_mgmt import _StubServer
+        from harness_agent import host
+        from harness_agent.places.commons import CommonsSpace
+
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, {"HARNESS_HOME": tmp, "HARNESS_DATA": tmp}))
+        space = CommonsSpace(Path(tmp))
+        self.addCleanup(space.close)
+        server, notes, shown = _StubServer(space), [], []
+
+        def get(path):
+            path.encode("ascii")  # what goes on the request line, as http.client sends it
+            return host.commons(server, parse_qs(urlsplit(path).query))
+
+        async def view(tabs):
+            shown.append(tabs)
+
+        client = SimpleNamespace(post=lambda path, body: host.commons(server, body), get=get)
+        commands = SimpleNamespace(identity={"id": "主人"}, _host=lambda: client, note=notes.append,
+                                   app=SimpleNamespace(create_background_task=asyncio.run),
+                                   _guarded=lambda fn: fn(), _view=view)
+        return space, commands, notes, shown
+
+    def test_terminal_commons_read_opens_the_file_named(self):
+        from harness.tui.commands import Commands
+        from harness.tui import views
+
+        space, commands, _notes, shown = self._commons_commands()
+        files = {"a+b.txt": "PLUS", "a b.txt": "SPACE", "a&b.txt": "AMPERSAND", "a": "LETTER A", "指南.txt": "GUIDE",
+                 "网页🇨🇳.txt": "WEB", "report": "OLD", "report final.txt": "NEW"}
+        for path, content in files.items():
+            space.write_file(path, content, sender_id="o", sender_name="O")
+        with mock.patch.object(views, "tabs", lambda title, tabs: (title, tabs)):
+            for path in ("a+b.txt", "a&b.txt", "指南.txt", "网页🇨🇳.txt", "report final.txt"):
+                Commands.do_commons(commands, f"read {path}")
+                title, [(_, lines)] = shown.pop()
+                self.assertEqual((title, lines[-1]), (f"Commons · {path}", files[path]))
+            space.ensure_room("東京🇯🇵", "東京🇯🇵")
+            Commands.do_commons(commands, "東京🇯🇵")
+            self.assertEqual(shown.pop()[0], "Commons · #東京🇯🇵")
+
+    def test_terminal_commons_keeps_the_text_as_it_was_typed(self):
+        from harness.tui.commands import Commands
+
+        space, commands, notes, _shown = self._commons_commands()
+        space.ensure_room("spaces", creator_id="owner")
+        for text in ("a    b", "甲\u3000\u3000乙"):
+            Commands.do_commons(commands, f"send spaces {text}")
+        Commands.do_commons(commands, "new desk Front  desk")
+        Commands.do_commons(commands, "rename desk Front\u3000\u3000desk")
+        self.assertEqual([m["text"] for m in space.read_room("spaces")["messages"]], ["a    b", "甲\u3000\u3000乙"])
+        self.assertEqual(space.title("desk"), "Front\u3000\u3000desk")
+        self.assertEqual(notes[:2], ["#spaces sent", "#spaces sent"])
+
     def test_harness_host_shows_the_identities_it_holds(self):
         from harness import cli
 
