@@ -46,3 +46,15 @@ class AgentsCliTests(TestCase):
         self.assertEqual(self.kept()["acp:custom/same"]["argv"], [sys.executable, "first", "--", "last"])
         self.assertEqual(run("add", "--env", "SOME_KEY", "plain", "--", sys.executable, "-c", "pass")[0], 0)
         self.assertEqual(self.kept()["acp:custom/plain"], {"argv": [sys.executable, "-c", "pass"], "env": ["SOME_KEY"]})
+
+    def test_an_editor_file_whose_args_are_one_text_installs_nothing_for_that_server(self):
+        editor = Path(self.folder.name) / "acp.json"
+        editor.write_text(json.dumps({"acpServers": {"bad": {"command": sys.executable, "args": "--verbose"},
+                                                     "good": {"command": sys.executable, "args": ["--", "x"]},
+                                                     "bare": {"command": sys.executable}}}), encoding="utf-8")
+        status, out, err = run("import-editor", "jetbrains", str(editor), "--trust")
+        self.assertEqual(status, 0)
+        self.assertIn("Skipped bad", err)
+        self.assertEqual(self.kept(), {"acp:custom/good": {"argv": [sys.executable, "--", "x"]},
+                                       "acp:custom/bare": {"argv": [sys.executable]}})
+        self.assertEqual(json.loads(out), self.kept())

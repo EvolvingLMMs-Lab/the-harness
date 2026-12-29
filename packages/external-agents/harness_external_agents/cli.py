@@ -177,9 +177,11 @@ def main(arguments=None):
             imported = {}
             for name, item in servers.items():
                 if isinstance(item, dict) and isinstance(item.get("command"), str) and registry.ID.fullmatch(name):
-                    argv = [item["command"], *(item.get("args") or [])]
-                    if all(isinstance(arg, str) for arg in argv):
-                        imported["acp:custom/" + name] = {"argv": argv}
+                    words = item.get("args") or []
+                    if isinstance(words, list) and all(isinstance(arg, str) for arg in words):
+                        imported["acp:custom/" + name] = {"argv": [item["command"], *words]}
+                        continue
+                print(f"Skipped {name}: it needs a command and its args as a list of words", file=sys.stderr)
             print(json.dumps(imported, ensure_ascii=False, indent=2))
             if args.trust:
                 atomic_write(host.config_path(), json.dumps({**host.configured(), **imported}, indent=2), private=True)
