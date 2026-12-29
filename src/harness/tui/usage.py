@@ -7,6 +7,7 @@ import asyncio
 
 from .. import spending
 from ..core import format as formats
+from ..words import word
 from . import settings as tui_settings, views
 
 RANGES = {
@@ -204,12 +205,12 @@ async def change_quota(host, identity, quota: dict, note, *, fill: bool = False,
         change = {"fill": True}
     else:
         limit = quota.get("limit")
-        said = await views.ask("24 小时上限（美元）" if zh else "24-hour limit (US$)", "" if limit is None else f"{limit:g}",
+        said = await views.ask(word("quota", "limit", "zh" if zh else "en") + ("（美元）" if zh else " (US$)"), "" if limit is None else f"{limit:g}",
                                hint="留空为不限 · Enter 确定 · Esc 取消" if zh else "empty: no limit · Enter set · Esc cancel")
         if said is None:
             return
         try:
-            change = {"limit": float(said) if said.strip() else None}
+            change = {"limit": spending.quota_limit(said, zh)}
         except ValueError as error:
             await views.failed("上限未修改" if zh else "The limit was not changed", error)
             return

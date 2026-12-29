@@ -1,23 +1,25 @@
 // Settings › Budget (Identity): the 24-hour limit of the model and what is left of it, the pause of its
 // world, and its workspaces.
-import { esc, tt, language } from '../i18n.js'
+import { esc, tt, word } from '../i18n.js'
 import { get, post, agent } from '../api.js'
 import { on, press, confirm, toggle, flash, row, mark, act, empty, lock } from '../ui.js'
 import { quotaText, quotaLimit } from '../settings_logic.js'
-import { stateText, whereOf } from '../workspaces.js'
+import { stateOf, whereOf } from '../workspaces.js'
+import { QUOTA_DOLLARS } from '../words.js'
 
 export const identity = true
 let c = null
 let rows = []
 
-const LIMIT = () => tt('24 小时上限', '24-hour limit')
+const LIMIT = () => word('quota', 'limit')
+const [LEAST, MOST] = QUOTA_DOLLARS
 
 // What of the quota changes by itself or by a change: the row below the limit.
 function quotaRows(quota) {
-    const text = quotaText(quota, language() === 'zh')
+    const text = quotaText(quota)
     const line = (name, value, more = '') => `<div class="sr"><div><b>${name}</b></div><div class="ctl"><span class="ro">${esc(value)}</span>${more}</div></div>`
-    const fill = quota.limit == null ? '' : `<button type="button" class="b" data-quota-fill>${tt('补满', 'Fill up')}</button>`
-    return line(tt('剩余', 'Left'), text.left, fill)
+    const fill = quota.limit == null ? '' : `<button type="button" class="b" data-quota-fill>${word('quota', 'fill')}</button>`
+    return line(word('quota', 'left'), text.left, fill)
 }
 
 function quotaSection(quota) {
@@ -25,7 +27,7 @@ function quotaSection(quota) {
     if (!quota) return head + `<div class="sr"><div><b>${LIMIT()}</b></div><div class="ctl">${mark(tt('状态未知', 'Unknown'), 'none')}${act(tt('重试', 'Retry'), 'settings', 'budget')}</div></div>`
     return head
         + `<div class="sr" data-quota><div><b>${LIMIT()} (US$)</b></div><div class="ctl">`
-        + `<input type="number" min="1" max="1000" step="1" data-quota-limit value="${quota.limit ?? ''}" placeholder="${tt('不限', 'No limit')}" aria-label="${LIMIT()} (US$)"></div></div>`
+        + `<input type="number" min="${LEAST}" max="${MOST}" step="1" data-quota-limit value="${quota.limit ?? ''}" placeholder="${word('quota', 'none')}" aria-label="${LIMIT()} (US$)"></div></div>`
         + `<div data-quota-left>${quotaRows(quota)}</div>`
 }
 
@@ -48,7 +50,7 @@ function wireQuota(ctx, pane) {
     input.onchange = () => {
         const holder = input.parentElement
         const limit = input.validity?.badInput ? undefined : quotaLimit(input.value)
-        if (limit === undefined) return flash(holder, tt('请输入 1–1000，留空为不限', 'Enter 1–1000, or leave empty for no limit'), { error: true })
+        if (limit === undefined) return flash(holder, word('quota', 'range', { least: LEAST, most: MOST }), { error: true })
         if (String(limit ?? '') === kept) return
         return lock(input, change({ limit }, holder))
     }
@@ -77,8 +79,8 @@ export async function draw(ctx) {
         + (rows.length ? rows.map((w) => row({
             title: esc(w.title),
             sub: esc(whereOf(w)),
-            marks: mark(stateText(w) || tt('已连接', 'Connected'), stateText(w) ? 'prop' : 'eff'),
-            actions: stateText(w) ? act(tt('连接', 'Connect'), 'workspaces-connect', w.workspace) : act(tt('断开', 'Disconnect'), 'workspaces-disconnect', w.workspace),
+            marks: mark(stateOf(w), w.state === 'disconnected' ? 'prop' : 'eff'),
+            actions: w.state === 'disconnected' ? act(tt('连接', 'Connect'), 'workspaces-connect', w.workspace) : act(tt('断开', 'Disconnect'), 'workspaces-disconnect', w.workspace),
         })).join('')
             : empty(tt('空', 'Empty'), ''))
         + `<div class="btns"><button type="button" class="b" data-act="workspaces-folder">${tt('打开文件夹…', 'Open folder…')}</button><button type="button" class="b" data-act="workspaces-ssh">${tt('连接 SSH…', 'Connect SSH…')}</button></div>`
@@ -91,9 +93,9 @@ export function wire(ctx, pane) {
             if (t.getAttribute('aria-busy') === 'true') return
             const pause = t.getAttribute('aria-checked') !== 'true'
             return lock(t, (async () => {
-                if (pause && !await confirm({ title: tt('暂停此身份？', 'Pause this identity?'),
-                    text: tt('发给它的消息会等到继续时才送达。', 'Messages to it wait until it goes on.'),
-                    yes: tt('暂停', 'Pause') })) return
+                if (pause && !await confirm({ title: word('pause', 'ask'),
+                    text: word('pause', 'cost'),
+                    yes: word('pause', 'pause') })) return
                 const r = await post(pause ? '/api/agent/pause' : '/api/agent/resume', { identity: ctx.id })
                 if (!r.ok) return flash(t.parentElement, r.error || tt('修改失败', 'Failed to update'), { error: true, fix: r.fix || '' })
                 const checked = r.data.paused

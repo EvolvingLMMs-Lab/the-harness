@@ -178,7 +178,7 @@ one `chat`. Only what something came of is an object. Without any `things`, ther
 the-harness install ./example-chat          # the package's folder
 the-harness channels kinds                  # the kind and its fields
 the-harness channels add chat --dm pairing  # asks for the rest in a terminal
-the-harness channels                        # the accounts, and who asks to come in
+the-harness channels                        # the accounts, and who waits to come in
 ```
 
 The same steps are `GET` and `POST /api/agent/channels` for a page, and

@@ -583,8 +583,8 @@ def test(life, account) -> dict:
 
 def rows(life, account=None) -> list:
     """The identity's connections, as their objects have them (`LifeConnected.rows`), with what a frontend shows for the login of one that is not connected. One asked for by name also has the groups there
-    are, `known_groups`."""
-    listed = []
+    are, `known_groups`. `asks` are the fields that are asked for when it is connected again: its secrets, and what has no value yet; not what says only how it is at first."""
+    listed, servers = [], None
     for item in life.connected.rows():
         if account and item["account"] != account:
             continue
@@ -595,6 +595,10 @@ def rows(life, account=None) -> list:
             continue
         login = declaration.get("login") or {"text": words(None), "verb": None}
         item["values"] = {name: value for name, value in item["values"].items() if name not in {field["id"] for field in declaration.get("fields") or () if field.get("at_first")}}
+        if item["kind"].startswith(life.connected.SERVER):
+            servers = life.connected.server_kinds() if servers is None else servers
+        fields = declaration.get("fields") or next((one["fields"] for one in servers or () if one["kind"] == item["kind"]), ())
+        item["asks"] = [field["id"] for field in fields if not field.get("at_first") and (field["kind"] == "secret" or field["id"] not in item["values"])]
         item["login"] = {"text": {key: render(text, item["values"]) for key, text in login["text"].items()}}
         if not account or not item["online"]:
             continue
@@ -617,8 +621,8 @@ def rows(life, account=None) -> list:
 
 
 def channels(server, body):
-    """GET {account}: the kinds of channel the installed packages declare (`kinds`; `from`: where channels come from, for when there is none), `mcp`, what else can be connected, and
-    the identity's connections (`channels`: account, object: its path, kind, title, state, reason, values, admission, people, groups, asking). POST {action: add | set | disconnect | remove | test, ...}: `result` is what it
+    """GET {account}: the kinds of channel the installed packages declare (`kinds`; `from`: where channels come from, for when there is none), `mcp`, the servers of tools that can be connected, declared in the same way, and
+    the identity's connections (`channels`: account, object: its path, kind, title, state, reason, values, asks, admission, people, groups, asking). POST {action: add | set | disconnect | remove | test, ...}: `result` is what it
     gave. Who comes in and who may do what there is decided by the route `consent`."""
     from harness_agent.app.connected import DISCONNECT
     from harness_agent.app.installing import REMOVE
@@ -649,6 +653,6 @@ def channels(server, body):
     elif action:
         raise Problem(f"no channel action {action!r}", "the actions are add, set, disconnect, remove and test", code="no_action")
     found, problems = kinds()
-    return {"identity": life.identity.id, "kinds": list(found.values()), "problems": problems, "from": FROM, "mcp": life.connected.servers(),
+    return {"identity": life.identity.id, "kinds": list(found.values()), "problems": problems, "from": FROM, "mcp": life.connected.server_kinds(),
             "channels": rows(life, account), **({"result": result} if result is not None else {}),
             **({"account": account} if action == "add" else {})}

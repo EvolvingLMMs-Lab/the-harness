@@ -10,7 +10,7 @@
 import { mountUnifiedShell } from './unified_shell.js'
 import { SHELL_PAGES, isPartnerPage } from './shell_logic.js'
 import { get, post, failed, onReach, unreachable, agent } from './api.js'
-import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName } from './i18n.js'
+import { esc, tt, when, setLanguage, onLanguageChange, SECTIONS, sectionName, word } from './i18n.js'
 import { $, ic, tips, toast, said, dialog, closeDialog, dialogOpen, wireDialogs, wireActions, on, menu, closeMenu, menuOpen, loading, problem, copy } from './ui.js'
 import { icon } from './icons.js'
 import { sortIdentities } from './settings_logic.js'
@@ -730,7 +730,7 @@ app.showStatus = () => {
         [tt('身份', 'Identity'), app.identity.name || app.identity.id],
         [tt('状态', 'State'), lifeState(app.life.state, app.life.problem) || (app.busy(app.chat) ? tt('运行中', 'Running') : tt('空闲', 'Idle'))],
         [tt('模型', 'Model'), `${m.name || '—'}${m.source ? ` (${m.source})` : ''}`],
-        workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [tt('工作目录', 'Work directory'), home ? home.path : '—'],
+        workspace ? [tt('工作区', 'Workspace'), whereOf(workspace)] : [word('workspace', 'work directory'), home ? home.path : '—'],
     ]
     const d = dialog(`<h5>${tt('状态', 'Status')}</h5>`
         + `<div class="keys">${rows.map(([k, v]) => `<div class="kr"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`).join('')}</div>`

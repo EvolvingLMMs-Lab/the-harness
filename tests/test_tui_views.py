@@ -12,13 +12,14 @@ from unittest import mock
 
 import helpers  # noqa: F401
 
+from harness.core import format as formats
 from harness.tui import agent as life_view, calendar, connectors, settings as tui_settings, usage, views, world
 
 
 class Client:
     """An identity's routes answered from a table; what was posted is kept."""
 
-    identity = "default"
+    identity = "work"
 
     def __init__(self, answers=None):
         self.answers, self.posted, self.asked = answers or {}, [], []
@@ -76,11 +77,11 @@ class CalendarTests(unittest.TestCase):
         rows, headers, items = calendar.rows(self.entries(), "week", start, end, now=self.NOW)
         self.assertEqual([rows[index] for index in headers], ["Thu 11-26 · today", "Fri 11-27"])
         text = "\n".join(rows)
-        self.assertRegex(text, r"09:00 +⊘ +its own +git push origin main +safety refused")
+        self.assertRegex(text, r"09:00 +⊘ +git push origin main +Autonomous run · safety refused")
         self.assertNotIn("battery low", text)
-        self.assertRegex(text, r"11:00–12:00 +⏸ +paused +autonomous paused +until 12:00")
-        self.assertRegex(text, r"13:00–15:00 +☾ +asleep +asleep +until 15:00")
-        self.assertRegex(text, r"09:00–09:30 +· +yours +weekly report +goal · weekly")
+        self.assertRegex(text, r"11:00–12:00 +⏸ +autonomous paused +until 12:00")
+        self.assertRegex(text, r"13:00–15:00 +☾ +asleep +until 15:00")
+        self.assertRegex(text, r"09:00–09:30 +· +weekly report +Created by you · goal · weekly")
         self.assertEqual(items[-1]["id"], "c1")
 
     def test_a_month_has_a_row_for_every_day(self):
@@ -94,7 +95,7 @@ class CalendarTests(unittest.TestCase):
     def test_an_entry_put_in_the_past_is_missed_not_done_refused_or_failed(self):
         missed = {"id": "c9", "title": "call the bank", "start": self.at(25, 9), "end": self.at(25, 9, 30), "kind": "task",
                   "planned": True, "by": "owner", "missed": True, "outcome": "missed"}
-        self.assertRegex(calendar.entry_row(missed), r"09:00 +◌ +yours +call the bank +missed: put at a time already past")
+        self.assertRegex(calendar.entry_row(missed), r"09:00 +◌ +call the bank +Created by you · missed: put at a time already past")
         start, end = calendar.span("month", self.NOW)
         rows, _, _ = calendar.rows([missed, *self.entries()], "month", start, end, now=self.NOW)
         self.assertRegex(rows[24], r"Wed 11-25 +1 missed")
@@ -105,7 +106,7 @@ class CalendarTests(unittest.TestCase):
         running = {"id": "live-j1", "title": "folder.changed in sihan-machine", "start": self.at(26, 11, 30),
                    "end": self.at(26, 12, 0), "has_end": True, "kind": "turn", "by": "agent", "who": "own",
                    "outcome": "pending", "live": True, "place": "sihan-machine"}
-        self.assertRegex(calendar.entry_row(running), r"11:30–now +● +its own +folder\.changed in sihan-machine +in progress")
+        self.assertRegex(calendar.entry_row(running), r"11:30–now +● +folder\.changed in sihan-machine +Autonomous run · in progress")
         start, end = calendar.span("month", self.NOW)
         rows, _, _ = calendar.rows([running, *self.entries()], "month", start, end, now=self.NOW)
         self.assertRegex(rows[25], r"Thu 11-26 · today +1 in progress · 1 refused · paused/asleep")
@@ -180,9 +181,9 @@ CHANNELS = {"identity": "default", "from": {"en": "Channels come from channel pa
                                   {"id": "quiet", "kind": "bool", "label": {"en": "Quiet at night"}, "default": False},
                                   {"id": "token", "kind": "secret", "label": {"en": "Token"}}],
                        "groups": None}],
-            "mcp": [{"what": "mcp-notes", "title": "Notes", "about": "Your notes", "inputs": [{"name": "KEY", "label": "Key", "secret": True}]}],
+            "mcp": [{"kind": "mcp-notes", "name": "Notes", "fields": [{"id": "KEY", "kind": "secret", "label": "Key", "required": False}]}],
             "channels": [{"account": "example-1", "kind": "example", "title": "My account", "state": "not connected", "reason": "the login is refused", "online": False,
-                          "values": {"dm": "pairing"}, "speaks": True, "admission": {"people": "ask first", "groups": "everyone", "each": False}, "people": [], "groups": [],
+                          "values": {"dm": "pairing"}, "asks": ["server", "token"], "speaks": True, "admission": {"people": "ask first", "groups": "everyone", "each": False}, "people": [], "groups": [],
                           "asking": [{"request": "request-1", "name": "Sam", "group": None, "said": 2, "words": [{"name": "Sam", "text": "hello?"}], "time": 0}]}]}
 
 
@@ -233,7 +234,7 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([rows[index] for index in headers], ["Channels", "MCP servers", "External agents"])
         text = "\n".join(rows)
         self.assertRegex(text, r"My account +Example Chat +not connected +· the login is refused · dm pairing")
-        self.assertIn("Sam · 2 messages · asks to come in", text)
+        self.assertIn("Sam · 2 messages · waiting", text)
         self.assertRegex(text, r"files +2/3 tools +node server.js")
         self.assertRegex(text, r"Linear +sign-in needed +https://mcp.linear.app/mcp")
         self.assertIn(("directory", "mcp"), items)
@@ -433,26 +434,60 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorldTests(unittest.IsolatedAsyncioTestCase):
-    NODES = [{"node": "/Agent/behavior_tree/1", "kind": "Selector", "condition": [], "children": ["1", "2"]},
-             {"node": "/Agent/behavior_tree/1/1", "kind": "leaf", "condition": [
-                 {"item": "cause", "direction": "not below", "threshold": 40.25},
-                 {"item": {"what": "clock"}, "direction": "not below", "threshold": {"at": 0, "given": 0}}], "action": {"wake": "all"}},
-             {"node": "/Agent/behavior_tree/1/2", "kind": "leaf", "action": "wake", "condition": [
-                 {"item": {"what": "message", "in": "/App/chat", "cause": True}, "direction": "above", "threshold": 3},
-                 {"item": {"what": "event", "no_object": True}, "direction": "above", "threshold": 3}]}]
+    """What is written in the rows is agent_text.py (test_frontend_words); here is how they are walked and opened."""
+    FOUND = {"rewrites": 2, "nodes": [
+        {"node": "/Agent/behavior_tree/1", "kind": "Selector", "condition": [], "children": ["1", "2"]},
+        {"node": "/Agent/behavior_tree/1/1", "kind": "leaf", "rewritten": 4, "action": {"kind": "wake", "before": [{"path": "/Agent", "program": "look", "arguments": {}}]},
+         "condition": [{"item": "cause", "direction": "not below", "threshold": 40.25}]},
+        {"node": "/Agent/behavior_tree/1/2", "kind": "leaf", "action": {"kind": "nothing"},
+         "condition": [{"item": {"what": "external event chat/message", "in": "/App/chat"}, "direction": "not above", "threshold": 3}]}]}
 
-    def test_the_nodes_are_in_the_order_they_are_walked_under_the_one_that_contains_them(self):
-        clock = time.strftime("%m-%d %H:%M", time.localtime(0))
-        self.assertEqual(world.tree_rows(self.NODES), [
-            "1  ·  Selector", f"  1  ·  leaf  ·  cause not below 40.2  ·  clock not below {clock}",
-            "  2  ·  leaf  ·  message /App/chat (cause) above 3.0  ·  event (no object) above 3.0"])
-        self.assertIn('"wake": "all"', world.node_text(self.NODES[1]))
-        self.assertIn("children   1, 2", world.node_text(self.NODES[0]))
-        self.assertEqual(world.tree_rows([]), [])
+    async def test_the_nodes_are_in_the_order_they_are_walked_under_the_one_that_contains_them(self):
+        shown, picks = [], iter([("enter", 1), None])
+
+        async def browse(title, rows, **options):
+            shown.append((title, rows, options["current"]))
+            return next(picks)
+
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "read", new=mock.AsyncMock()) as read:
+            await world.tree_view(Client({"behavior_tree": self.FOUND}))
+        self.assertEqual(shown[0], ("Behavior tree · work", [
+            "1  Selector  ·  2 rewrites", "  1  Leaf  ·  Whatever arrived not below 40.25  ·  Wake the model  ·  Rewritten",
+            "  2  Leaf  ·  External event chat/message /App/chat/* not above 3  ·  Nothing"], 0))
+        self.assertEqual(shown[1][2], 1)  # back on the one that was open
+        self.assertEqual(read.await_args.args[0], "/Agent/behavior_tree/1/1")
+        self.assertIn("Wake the model\n  /Agent look", read.await_args.args[1])
+
+    async def test_the_blackboard_is_as_it_is_now_and_is_read_again(self):
+        values, shown, picks = iter([40, 30.5]), [], iter([("r", 0), None])
+        client = Client({"blackboard": lambda query: {"items": [{"what": "remaining quota", "object": None, "value": next(values)},
+                                                                {"what": "signal received", "object": "/App/chat", "value": 2}], "came": [1]}})
+
+        async def browse(title, rows, **_):
+            shown.append((title, rows))
+            return next(picks)
+
+        with mock.patch.object(views, "browse", side_effect=browse):
+            await world.blackboard_view(client)
+        self.assertEqual(shown, [("Blackboard · work", ["Remaining quota  40", "Signal received   2  /App/chat  · This tick"]),
+                                 ("Blackboard · work", ["Remaining quota  30.5", "Signal received     2  /App/chat  · This tick"])])
+
+    async def test_the_records_that_contain_what_is_typed(self):
+        asked, shown = [], []
+        client = Client({"memory": lambda query: asked.append(query.get("text")) or {"records": [{"record": "/Agent/memory/3", "time": 1.0, "text": "Fridays"}] if query.get("text") else [], "before": None}})
+        picks = iter([("/", None), None])
+
+        async def browse(title, rows, **_):
+            shown.append((title, len(rows)))
+            return next(picks)
+
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "ask", side_effect=answered("friday")):
+            await world.memory_view(client)
+        self.assertEqual((asked, shown), ([None, "friday"], [("Memory · work", 0), ("Memory · work · friday", 1)]))
 
     async def test_the_memory_is_read_from_the_last_record_on(self):
-        pages = {None: {"records": [{"record": "/Agent/memory/3", "time": 0, "text": "The report\nis on Fridays"}], "before": 3},
-                 3: {"records": [{"record": "/Agent/memory/2", "time": 0, "node": "/Agent/behavior_tree/1/2", "result": None,
+        pages = {None: {"records": [{"record": "/Agent/memory/3", "time": 1.0, "text": "The report\nis on Fridays"}], "before": 3},
+                 3: {"records": [{"record": "/Agent/memory/2", "time": 1.0, "node": "/Agent/behavior_tree/1/2", "result": None,
                                   "cause": {"what": "message", "object": "/App/chat/a/1", "value": 9}}], "before": None}}
         client = Client({"memory": lambda query: pages[query["before"]]})
         shown, read = [], []
@@ -465,9 +500,9 @@ class WorldTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(views, "browse", side_effect=browse), \
                 mock.patch.object(views, "read", new=mock.AsyncMock(side_effect=lambda *given: read.append(given))):
             await world.memory_view(client)
-        when = time.strftime("%m-%d %H:%M", time.localtime(0))
-        self.assertEqual(shown[0], [f"{when}  The report is on Fridays", "More…"])
-        self.assertEqual(shown[-1][1:], [f"{when}  2 · message /App/chat/a/1"])
+        when = formats.when(1.0)
+        self.assertEqual(shown[0], [f"{when:<16} The report is on Fridays", "More…"])
+        self.assertEqual(shown[-1][1:], [f"{when:<16} 2  ·  message /App/chat/a/1 9  ·  In progress"])
         self.assertIn("The report\nis on Fridays", read[0][1])
 
 
@@ -608,7 +643,21 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(views, "browse", side_effect=browse), mock.patch("harness.tui.new_agent.new_agent", new=mock.AsyncMock()) as form:
             await tui_settings.identities_view(host, "neon")
-        self.assertEqual((form.await_args.args[0], options[0]["keys"]), (host, ["n", "r", "x"]))
+        self.assertEqual((form.await_args.args[0], options[0]["keys"]), (host, ["n", "r", "p", "x"]))
+
+    async def test_an_identity_that_is_paused_is_shown_so_and_goes_on(self):
+        host = mock.Mock()
+        host.get.side_effect = lambda path: [{"id": "neon", "name": "Neon", "current": True, "paused": True}, {"id": "ada", "name": "Ada"}] if path.endswith("/identities") else {}
+        picks, shown = iter([("p", 0), None]), []
+
+        async def browse(title, rows, **given):
+            shown.append(rows)
+            return next(picks)
+
+        with mock.patch.object(views, "browse", side_effect=browse), mock.patch.object(views, "confirm", side_effect=AssertionError("going on asks nothing")):
+            await tui_settings.identities_view(host, "neon")
+        self.assertEqual(["Identity paused" in row for row in shown[0]], [True, False])
+        host.post.assert_called_once_with("/api/agent/resume", {"identity": "neon"})
 
 
 class NewAgentTests(unittest.IsolatedAsyncioTestCase):

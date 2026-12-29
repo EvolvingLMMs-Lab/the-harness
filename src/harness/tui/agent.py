@@ -35,9 +35,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from ..core.http import Preempted, RequestCancellation, open_url, read_sse
-from .. import workspaces
+from .. import requests, workspaces
+from ..agent_text import content_of, life_text
 from ..problems import Problem
-from . import requests
+from ..words import word
 
 MAIN = "main"
 BRANCH = "branch:"
@@ -95,7 +96,7 @@ class AgentChat:
         self.at = {"chat": chat, **({"about": about} if about else {})}  # which messages, as the routes take it
         self.commands = {}  # of the workspace: the state of each command that was shown, by its number
         self.client = Client(host, identity["id"])
-        self.title = title or ("Main conversation" if chat == MAIN else chat)
+        self.title = title or (word("branch", "main") if chat == MAIN else chat)
         self.model = None
         self.effort = None
         self.model_options = None
@@ -192,7 +193,7 @@ class AgentChat:
         if (branched := self.meta.get("branched")) is None:
             return rows
         at = next((place for place, row in enumerate(rows) if (row.get("seq") or 0) > branched["after"]), len(rows))
-        line = {"event": "notice", "agent_chat": self.chat, "text": f"Branched from {branched['title']}"}
+        line = {"event": "notice", "agent_chat": self.chat, "text": word("branch", "from", title=branched["title"])}
         return rows if more and at == 0 else [*rows[:at], line, *rows[at:]]
 
     def _can_stream(self) -> bool:
@@ -319,9 +320,12 @@ class AgentChat:
     def _answers(self) -> list[dict]:
         return [one for one in self.consent.get("answered") or () if self._here(one)]
 
+    def _request(self, one: dict) -> dict:
+        return {**one, "event": "request", "time": one["answered"], "place": requests.place_text(one, self.consent), "agent_chat": self.chat}
+
     def _answer(self, one: dict) -> dict:
         """A request that was answered, or once it is over the command that was executed for it, as a record."""
-        command, record = one.get("command"), {**one, "event": "request", "time": one["answered"], "agent_chat": self.chat}
+        command, record = one.get("command"), self._request(one)
         if command is None or command["state"] == "started":
             return record
         try:
@@ -345,7 +349,7 @@ class AgentChat:
         for one in self._answers() if known is not None else ():
             at, state = requests.key(one), self.answered[requests.key(one)]
             if at not in known:
-                yield {**one, "event": "request", "time": one["answered"], "agent_chat": self.chat}
+                yield self._request(one)
             if state not in (None, "started") and known.get(at, "started") == "started" and not self.about:
                 yield self._answer(one)
         yield from self._did_not_enter()
@@ -357,7 +361,7 @@ class AgentChat:
         new = [one for one in failures if self.failed is not None and one["time"] > self.failed]
         self.failed = max([self.failed or 0.0, *(one["time"] for one in failures)])
         for one in new:
-            yield {"event": "notice", "agent_chat": self.chat, "text": f"— {one['kind']}: {requests.reason(one['reason'])}", "style": "red"}
+            yield {"event": "notice", "agent_chat": self.chat, "text": f"— {word('answer', one['kind'])}: {requests.reason(one['reason'])}", "style": "red"}
 
     def _requested(self):
         waits = requests.unanswered(self.consent)
@@ -418,7 +422,7 @@ class AgentChat:
     # What the person does.
 
     def send(self, text, files=()):
-        uploaded = [{"type": "resource_link", "uri": f"attachment:{one['id']}", "name": one["name"]} for one in self.files]
+        uploaded = list(self.files)
         for raw in files or ():
             path = Path(str(raw)).expanduser()
             if not path.is_file():
@@ -431,15 +435,13 @@ class AgentChat:
                               "check file permissions and try again", code="attachment_read") from None
             mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             try:
-                kept = self.client.post("attach", {"chat": self.chat, "name": path.name, "type": mime, "data": encoded})
+                uploaded.append(self.client.post("attach", {"chat": self.chat, "name": path.name, "type": mime, "data": encoded}))
             except Problem:
                 raise
             except Exception as error:
                 raise Problem(f"failed to upload attachment {path.name}: {error}",
                               "try sending again", code="attachment_upload") from None
-            uploaded.append({"type": "resource_link", "uri": kept["uri"], "name": kept["name"]})
-        said = [{"type": "text", "text": text}] if text.strip() else []
-        answer = self.client.post("say", {**self.at, "content": [*said, *uploaded]})
+        answer = self.client.post("say", {**self.at, "content": content_of(text, uploaded)})
         self.files = []
         if self.chat.startswith(BRANCH) and answer.get("chat"):  # it is there now
             self.chat = answer["chat"]
@@ -449,9 +451,9 @@ class AgentChat:
         self.nudge()
         return answer
 
-    def last_message(self) -> dict | None:
-        """The last message, None if there is none."""
-        return next(iter(self.client.get("chat", **self.at, limit=1)["records"]), None)
+    def messages(self, before: int | None = None) -> dict:
+        """A page of its messages, the last ones or those before one: {records, oldest_seq, has_more}."""
+        return self.client.get("chat", **self.at, before=before, limit=HISTORY)
 
     def stop(self) -> bool:
         """Stop what goes on for it; whether anything did."""
@@ -477,13 +479,6 @@ class AgentChat:
         return answer
 
 
-def listed(rows: list) -> list[tuple[dict, str]]:
-    """The conversations as they are listed, each with its name: the branches under the main one, without those that are not to be shown."""
-    branches = [row for row in rows if row.get("kind") == "branch"]
-    return [one for row in rows if row not in branches for one in (
-        (row, str(row["title"])), *(((branch, f"  {branch['title']}") for branch in branches if not branch.get("hidden")) if row["chat"] == MAIN else ()))]
-
-
 def _text(value, limit=160) -> str:
     return " ".join(str(value or "").split())[:limit]
 
@@ -498,17 +493,11 @@ def _by_time(messages: list, commands: list) -> list:
     return out + left
 
 
-def became(command: dict) -> str:
-    """What became of a command, in a word."""
-    state = command["state"]
-    return f"by {command['by']}" if command.get("by") else "running" if state == "started" else f"exit {command['exit_code']}" if state == "ended" else state
-
-
 def _command_lines(record, limit=OUTPUT_LINES) -> list:
     """A command, what became of it, and its output: the first lines, or with `limit` None all."""
     failed = record["state"] == "failed" or record.get("exit_code") not in (0, None)
-    allowed = "allowed · " if record.get("answer") else ""
-    out = [(f"$ {requests.exact(record['command'])}  · {allowed}{became(record)}", "red" if failed else "dim")]
+    allowed = f"{word('answered', 'allowed')} · " if record.get("answer") else ""
+    out = [(f"$ {requests.exact(record['command'])}  · {allowed}{workspaces.became(record)}", "red" if failed else "dim")]
     if record.get("reason"):
         out.append((f"  {record['reason']}", "red"))
     output = str(record.get("output") or "").rstrip().splitlines()
@@ -536,13 +525,9 @@ def presence_text(life_status) -> str:
 
 
 def state_text(life_status) -> str:
-    """Why the identity takes nothing now or its model does not execute (`state` and `problem` of `Life.status()`), "" while it runs."""
+    """Why the identity takes nothing now or its model does not execute, "" while it runs."""
     found = life_status if isinstance(life_status, dict) else {}
-    state = str(found.get("state") or "")
-    if state not in ("", "running"):
-        return state
-    problem = found.get("problem")
-    return _text(f"model error: {problem.get('error')}", 80) if isinstance(problem, dict) else ""
+    return life_text(found.get("state"), found.get("problem"))
 
 
 def spend(life) -> str:

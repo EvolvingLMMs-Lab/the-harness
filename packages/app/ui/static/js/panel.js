@@ -1,7 +1,7 @@
 // The workspace's right side: the panel with its overview (tools, pull requests, previews, background
 // tasks) and its tabs (changes, files, a file, the browser), and the terminal
 // drawer below the conversation. All of it is of the workspace whose window is open, or else of the agent's work directory.
-import { esc, tt } from './i18n.js'
+import { esc, tt, word } from './i18n.js'
 import { get, post, failed, sessionKey } from './api.js'
 import { $, ic, loading, empty, problem, toast, said, confirm, copy, menu, hasOverlayOccluding } from './ui.js'
 import { icon } from './icons.js'
@@ -1631,7 +1631,7 @@ function buildFileHtml(tab) {
 // There is no folder to show: the workspace is disconnected, or its folder is gone.
 function noFolderHtml(workspace) {
     if (workspace?.state !== 'disconnected') return empty(tt('文件夹不可用', 'Folder unavailable'), '')
-    return empty(tt('已断开', 'Disconnected'), '', `<button type="button" class="b" data-act="workspace-connect" data-arg="${esc(workspace.workspace)}">${tt('连接', 'Connect')}</button>`)
+    return empty(word('workspace', 'disconnected'), '', `<button type="button" class="b" data-act="workspace-connect" data-arg="${esc(workspace.workspace)}">${tt('连接', 'Connect')}</button>`)
 }
 
 function buildFilesHtml(st, workspace) {

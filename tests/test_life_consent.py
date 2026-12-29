@@ -3,19 +3,21 @@ model has of it, and how a world that began with an earlier version gets it. The
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import platform
 import threading
 import unittest
 from unittest import mock
 
-from test_life_chat import TalkCase, on_host  # first: it finds the packages
+from test_life_chat import Routes, TalkCase, on_host  # first: it finds the packages
 from test_life_terminal import python, something
 from test_life_world import until
 
 from earlier_agent import before_consent
 from harness.sdk import Problem
-from harness_agent import frontends, host
+from harness_agent import cli, frontends, host
 from harness_agent.agent import Reply
 from harness_agent.app import COMPONENTS, initial_state
 from harness_agent.agent import accessories
@@ -109,6 +111,19 @@ class EntranceTests(AskFirstCase):
     def test_no_command_of_the_command_line_consents(self):
         with open(frontends.__file__, encoding="utf-8") as file:
             self.assertNotIn('"consent"', file.read())
+        # `requests` reads what waits, and is the one place that names it: nothing is posted there.
+        with open(cli.__file__, encoding="utf-8") as file:
+            self.assertEqual([line.strip() for line in file if '"consent"' in line], ['found = client.get("consent")'])
+
+    def test_the_command_line_shows_what_waits_and_what_is_allowed(self):
+        self.requested("ls -l")
+        out = io.StringIO()
+        with mock.patch("harness_agent.frontends.connect", lambda: Routes(self.server)), mock.patch("harness_agent.cli.open_identity", lambda given: self.ada.identity), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["requests"]), 0)
+        rows = [" ".join(line.split()) for line in out.getvalue().splitlines()]
+        self.assertEqual(rows[:2], ["Work directory $ ls -l", ""])
+        self.assertIn("Work directory Run commands Ask first", rows)
+        self.assertEqual([one["state"] for one in self.content(self.ada, T)["requests"]], ["waiting"])
 
     def test_another_agent_whose_consent_counts(self):
         command, marks = self.mark()

@@ -94,9 +94,17 @@ the-harness agent say "and then the photos" --no-wait    # 发出就返回
 the-harness agent say "What changed?" --workspace papers # 关于某个工作区
 the-harness agent stop                                   # 停下它正在为这个对话做的事，和 Esc 一样
 the-harness agent chats                                  # 主对话，以及已连接平台上的对话
+the-harness agent branch                                 # 各条消息和它们的编号
+the-harness agent branch 12 "换一种做法"                   # 从其中一条分支，以这句话开始
+the-harness agent pause                                  # 暂停；发给它的消息等到继续时才送达
+the-harness agent resume
 the-harness agent tree                                   # 它的行为树
+the-harness agent blackboard                             # 行为树据以判断的各项，现在的值
 the-harness agent memory -q ferry                        # 记忆里含有某个词的记录
+the-harness agent requests                               # 等你同意的请求，以及哪些已经允许
 ```
+
+同意与否在应用或终端聊天里定，没有命令能代你同意。
 
 它的工作区：
 

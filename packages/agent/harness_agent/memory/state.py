@@ -1017,7 +1017,8 @@ class Identity:
         from harness.sdk import providers
 
         row = {"id": self.id, "name": self.name, "folder": str(self.directory),
-               **({"moved": True} if (self.directory / RETIRED).exists() else {})}
+               **({"moved": True} if (self.directory / RETIRED).exists() else {}),
+               **({"paused": True} if (read(self.directory / "life-state.json", None) or {}).get("paused") else {})}
         try:
             row["model"] = self.model_entry() or ""
             row["effort"] = self.model_effort() or ""

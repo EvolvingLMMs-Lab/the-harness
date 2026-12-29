@@ -111,7 +111,7 @@ class FrontendTests(Base):
         status, out, _ = run(calendar_main, "list")
         self.assertIn("weekly report", out)
         self.assertIn(f"[{number}]", out)
-        self.assertRegex(out, r"⊘ +own +tidy the spreadsheet")
+        self.assertRegex(out, r"⊘ +tidy the spreadsheet +Autonomous run")
         self.assertIn("asleep", out)
         week = Agent().calendar()
         self.assertEqual({e["title"] for e in week["entries"]}, {"weekly report", "tidy the spreadsheet", "asleep"})
@@ -132,16 +132,16 @@ class FrontendTests(Base):
         self.assertEqual(status, 0)
         self.assertRegex(out, r"^published \d+: Rain\n$")  # what can be installed is there too, and not in this list
         work = out.split(":")[0].split()[1]
-        self.assertEqual(run(showcase_main, "list")[1], f"{work} · Rain [markdown] · owner\n")
+        self.assertEqual(run(showcase_main, "list")[1], f"{work} · Rain [markdown] · You — It rains.\n")
         self.assertEqual(run(showcase_main, "comment", work, "still raining")[0], 0)
-        self.assertEqual(run(showcase_main, "read", work)[1], "Rain · owner\n\nIt rains.\n\nowner: still raining\n")
+        self.assertEqual(run(showcase_main, "read", work)[1], "Rain · You\n\nIt rains.\n\nYou: still raining\n")
         self.assertEqual(run(showcase_main, "remove", work)[0], 0)
         self.assertEqual(run(showcase_main)[1], "(empty)\n")
 
         self.assertEqual(run(tasks_main, "create", "water the plants")[:2], (0, "created water the plants\n"))
         number = run(tasks_main, "list")[1].splitlines()[0].partition(" ")[0]
         self.assertEqual(run(tasks_main, "claim", number)[:2], (0, f"claimed {number}\n"))
-        self.assertEqual(run(tasks_main)[1].splitlines()[0], f"{number} · water the plants [claimed] · owner → owner")
+        self.assertEqual(run(tasks_main)[1].splitlines()[0], f"{number} · water the plants [Claimed] · You → You")
         status, _, err = run(tasks_main, "claim", number)
         self.assertEqual(status, 2)
         self.assertIn("claimed", err)
@@ -208,6 +208,7 @@ class ChannelTests(Base):
         # The kind and what it asks for come from the package's declaration.
         status, out, _ = run(channels_main, "kinds")
         self.assertIn("--dm", out)
+        self.assertRegex(out, r"(?m)^mcp-\S+  ")  # the servers of tools are connected in the same way
         # The account logs in through its own service (here, at once).
         status, out, err = run(channels_main, "add", "qq", "--dm", "pairing", "--address", account.address, "--no-wait")
         self.assertEqual(status, 0, err)
@@ -220,7 +221,7 @@ class ChannelTests(Base):
         request = wait_for(lambda: (Agent().channels()[0]["asking"] or [None])[0])
         self.assertEqual((request["said"], request["words"][0]["text"]), (1, "hello?"))
         status, out, _ = run(channels_main, "list")
-        self.assertRegex(out, r"request-1 · qq · .* · 1 message\(s\) · asks to come in")
+        self.assertRegex(out, r"request-1 · qq · .* · 1 message · waiting")
         self.assertIn("hello?", out)
 
         def decide(kind, **content):
@@ -232,14 +233,27 @@ class ChannelTests(Base):
         row = Agent().channels()[0]
         self.assertEqual((row["asking"], [one["participant"]["account"] for one in row["people"]]), ([], ["777"]))
         status, out, err = run(channels_main, "who", "qq")
-        self.assertRegex(out, r"people listed · groups ask")
-        self.assertRegex(out, r"group +group:456 .* · addressed")
+        self.assertRegex(out, r"qq · Direct messages: Only those listed · Groups: Ask first · Ask before each message is sent: off")
+        self.assertRegex(out, r"group +group:456 .* · Mentions only")
         self.assertRegex(out, r"group +group:123 .* · not admitted")
         status, _, err = run(channels_main, "set", "qq", "--dm", "open")
         self.assertEqual(status, 1)
         self.assertIn("who comes in is decided in", err)
         status, out, _ = run(channels_main, "disconnect", "qq")
         self.assertEqual((status, Agent().channels()[0]["state"]), (0, "disconnected"))
+        wait_for(lambda: "qq" not in life.places)
+        self.assertRegex(run(channels_main, "list")[1], r"qq +qq +disconnected")
+        # One that was disconnected is connected again by its name, and only what is not kept of it is asked for.
+        qq, = [kind for kind in Agent.channel_kinds() if kind["kind"] == "qq"]
+        asks = [field["label"]["en"] for field in qq["fields"] if field["id"] in Agent().channels()[0]["asks"]]
+        asked = []
+        with mock.patch("harness_agent.frontends._interactive", lambda: True), mock.patch("harness_agent.frontends._ask", lambda question, *_, **__: asked.append(question.split("?")[0]) or ""), \
+                mock.patch("harness_agent.frontends._wait", lambda check, *_: check()):
+            run(channels_main, "add", "qq", "--address", account.address, "--no-wait")
+        self.assertEqual((asked, asks), (["OneBot access token"],) * 2)
+        wait_for(lambda: Agent().channels()[0]["state"] == "connected" or None)
+        self.assertEqual([row["account"] for row in Agent().channels()], ["qq"])
+        run(channels_main, "disconnect", "qq")
         wait_for(lambda: "qq" not in life.places)
         status, out, _ = run(channels_main, "remove", "qq")
         self.assertEqual((status, Agent().channels()), (0, []))

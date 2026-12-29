@@ -81,9 +81,12 @@ Ghost Bot 做事之前不会先问你。它执行的命令，不管在它的工�
 |---|---|---|---|---|
 | 对话 | 工作区页、消息页 | `the-harness` | `the-harness agent say` | `Agent.say()` |
 | 工作区 | 左栏 | `/workspaces` | `the-harness agent workspaces` | |
-| 命令请求 | 对话里；输入框下面 | `/requests` | | |
+| 请求 | 对话里；输入框下面 | `/requests` | `the-harness agent requests`（只看） | `Agent.requests()`（只看） |
 | 身份 | 左栏底部 | `/agent` | `the-harness agent new`、`use`、`list` | `Agent.new()` |
+| 暂停 | 自定义 › 额度 | `/agent`，再按 `p` | `the-harness agent pause`、`resume` | `Agent.pause()`、`Agent.resume()` |
+| 分支 | 消息上的**从这里分支** | `/branch` | `the-harness agent branch` | `Agent.say(chat="branch:…")` |
 | 行为树 | 自定义 › 行为树 | `/tree` | `the-harness agent tree` | `Agent.behavior_tree()` |
+| 黑板 | 自定义 › 行为树 | `/blackboard` | `the-harness agent blackboard` | `Agent.blackboard()` |
 | 记忆 | 自定义 › 记忆 | `/memory` | `the-harness agent memory` | `Agent.memory()` |
 | 日历 | 日历 | `/calendar` | `the-harness calendar` | `Agent.calendar()` |
 | 渠道 | 自定义 › 渠道 | `/channels` | `the-harness channels` | `Agent.channels()` |

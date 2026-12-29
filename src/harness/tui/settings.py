@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from .. import model_list, spending
 from ..core import format as formats
 from ..settings import CATALOG_PAGES, page_of as _catalog_page_of, resolve_page as _catalog_resolve_page
+from ..words import word
 from . import views
 
 # Keep ORDER/PAGES/KEYS aliases for backward compatibility with callers and tests,
@@ -115,12 +116,13 @@ def identity_model_label(row: dict, lang: str = "en") -> str:
 
 
 def identity_summary(row: dict, lang: str = "en") -> str:
-    """What an identity spent today; "" when it is not paid for in dollars (e.g. ACP agents)."""
+    """Whether an identity is paused, and what it spent today when it is paid for in dollars (an ACP agent is not)."""
+    paused = word("life", "paused", lang) if row.get("paused") else ""
     if row.get("budget_available") is False or row.get("today_cost_usd") is None:
-        return ""
+        return paused
     cost = float(row.get("today_cost_usd") or 0.0)
     cost_str = f"${cost:.4f}" if 0 < cost < 0.01 else f"${cost:.2f}"
-    return f"{cost_str} 今天" if lang == "zh" else f"{cost_str} today"
+    return " · ".join(filter(None, (paused, f"{cost_str} 今天" if lang == "zh" else f"{cost_str} today")))
 
 
 def described() -> dict:
@@ -147,6 +149,8 @@ def page_title(page_id: str, lang: str = "en") -> str:
 def shown(description: dict, value, lang: str = "en") -> str:
     """A value in words: localized choice name, on/off, rule count, map summary, or clipped value."""
     kind = description.get("type") or description.get("kind")
+    if description.get("widget") == "switches":
+        return ", ".join(tr(label, lang, name) for name, label in description["labels"].items() if (value or {}).get(name, True)) or t("关", "off", lang)
     if kind == "rules":
         n = len(value or ())
         return t(f"{n} 条规则", f"{n} rule{'' if n == 1 else 's'}", lang)
@@ -184,7 +188,7 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
                 continue
             is_identity = description.get("scope") == "identity" and own is not None
             value = own[name] if is_identity and name in own else (values.get(section) or {}).get(key, description.get("default"))
-            out.append({
+            row = {
                 "name": name,
                 "section": section,
                 "key": key,
@@ -198,7 +202,14 @@ def settings_rows(schema: dict, values: dict, own: dict | None = None, pages=Non
                 "scope": "identity" if is_identity else "global",
                 "widget": description.get("widget") or description.get("type") or description.get("kind"),
                 "advanced": bool(description.get("advanced")),
-            })
+            }
+            if row["widget"] != "switches":
+                out.append(row)
+                continue
+            # A map of switches: a row for each that is named; one that is not in the map is on. Saving one saves the map.
+            for switch, label in (description.get("labels") or {}).items():
+                out.append(row | {"switch": switch, "map": dict(value or {}), "title": f"{row['title']} › {tr(label, use_lang, switch)}", "widget": "toggle",
+                                  "value": bool((value or {}).get(switch, True)), "description": description | {"type": "bool", "widget": "toggle"}})
     rank = {page_id: index for index, page_id in enumerate(ORDER)}
     return sorted(out, key=lambda row: (rank.get(row["page_id"], len(ORDER)), row["page_id"], row["advanced"], row["name"]))
 
@@ -566,7 +577,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
             head = f"[{t('身份', 'ID', lang)}] {page_title('budget', lang)} › "
             entries += [{"_action": "quota"}, {"_action": "fill"}]
             lines += [f"{formats.clip(head + name, 62):<64} {value}",
-                      f"{formats.clip(head + t('补满', 'Fill up', lang), 62):<64} "
+                      f"{formats.clip(head + word('quota', 'fill', lang), 62):<64} "
                       + " · ".join(f"{state} {shown_}" for state, shown_ in states)]
             about += ["", ""]
 
@@ -657,6 +668,7 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 value = None if typed is None else int(typed) if kind == "int" else float(typed) if kind == "float" else typed
             if value is None or value == row["value"]:
                 continue
+            said, value = shown(description, value, lang), row["map"] | {row["switch"]: value} if "switch" in row else value
             if row["scope"] == "identity":
                 if resolved_host is not None and active_identity:
                     await asyncio.to_thread(resolved_host.post, "/api/agent/settings",
@@ -667,13 +679,13 @@ async def config_view(directory, client=None, pages=None, title="Settings", host
                 await asyncio.to_thread(resolved_host.post, "/api/app/settings", {row["section"]: {row["key"]: value}})
             else:
                 store.update({row["section"]: {row["key"]: value}})
-            changed.append(f"{row['title']} ({row['name']}) = {shown(description, value, lang)}")
+            changed.append(f"{row['title']} ({row['name']}) = {said}")
         except Exception as error:  # noqa: BLE001
             await views.failed(t("未保存", "Not changed", lang), error)
 
 
 async def identities_view(host, current: str | None):
-    """/agent: list, switch, create, rename and delete identities."""
+    """/agent: list, switch, create, rename, pause and delete identities."""
     at = 0
     try:
         remote_settings = await asyncio.to_thread(host.get, "/api/app/settings")
@@ -696,9 +708,9 @@ async def identities_view(host, current: str | None):
             here = t("（当前对话）", "(open here)", lang) if row["id"] == current else ""
             rows.append(f"{mark} {row['id'][:14]:<14} {str(row.get('name') or '')[:16]:<16} {model_text:<18} {summary_text} {here}".rstrip())
         picked = await views.browse(
-            t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "x"], current=min(at, max(len(rows) - 1, 0)),
-            hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · x 删除 · Esc 返回",
-                   "↑↓ move · Enter use · n new · r rename · x delete · esc back", lang),
+            t("Ghost Bot 管理", "Ghost Bots", lang), rows, keys=["n", "r", "p", "x"], current=min(at, max(len(rows) - 1, 0)),
+            hint=t("↑↓ 移动 · Enter 切换 · n 新建 · r 重命名 · p 暂停或继续 · x 删除 · Esc 返回",
+                   "↑↓ move · Enter use · n new · r rename · p pause or resume · x delete · esc back", lang),
             empty=t("暂无 Ghost Bot", "No Ghost Bots.", lang),
         )
         if picked is None:
@@ -725,6 +737,10 @@ async def identities_view(host, current: str | None):
                                        hint=t("Enter 保存 · Esc 取消", "Enter save · Esc cancel", lang))
                 if name and name.strip():
                     await asyncio.to_thread(change, {"action": "rename", "id": row["id"], "name": name.strip()})
+            elif key == "p":
+                paused = row.get("paused")
+                if paused or await views.confirm(f"{word('pause', 'ask', lang)} · {row['id']}", word("pause", "cost", lang), yes=word("pause", "pause", lang)):
+                    await asyncio.to_thread(host.post, f"/api/agent/{'resume' if paused else 'pause'}", {"identity": row["id"]})
             elif key == "x":
                 if await views.confirm(t(f"删除身份 {row['id']}？", f"Delete the identity {row['id']}?", lang),
                                        await asyncio.to_thread(_goes_with, host, row["id"], lang),

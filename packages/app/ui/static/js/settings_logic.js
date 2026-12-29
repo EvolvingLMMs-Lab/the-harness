@@ -1,5 +1,7 @@
 // Pure settings helpers shared by Settings UI and tests (zero DOM dependencies).
 // Mirrors canonical page structure from src/harness/settings.py (CATALOG_PAGES).
+import { when, word } from './i18n.js'
+import { QUOTA_DOLLARS } from './words.js'
 
 export const PAGE_ALIASES = {
     models: 'model',
@@ -98,9 +100,7 @@ export function searchSettings(schema, ownSchema, query, lang = 'en') {
         const title = (lang === 'zh' ? titleObj.zh || titleObj.en : titleObj.en || titleObj.zh) || name
         const details = [spec.hint, spec.placeholder, spec.about || spec.description]
             .map((text) => typeof text === 'string' ? text : text?.[lang] || text?.en || text?.zh || '').join(' ')
-        const optionsText = Array.isArray(spec.options)
-            ? spec.options.map((o) => `${o.value} ${o.en || ''} ${o.zh || ''}`).join(' ')
-            : ''
+        const optionsText = Object.entries(spec.labels || {}).map(([value, o]) => `${value} ${o.en || ''} ${o.zh || ''}`).join(' ')
         const hay = `${name} ${titleObj.en || ''} ${titleObj.zh || ''} ${details} ${optionsText}`.toLowerCase()
         if (!hay.includes(q)) return
         const score = title.toLowerCase().includes(q) ? 3 : name.toLowerCase().includes(q) ? 2 : 1
@@ -144,22 +144,15 @@ export function filterUsageRows(rows, { query = '', sortBy = 'calls', hideDelete
 
 // The quota of an agent's model as every page shows it ({limit, left, next} of /api/agent/usage,
 // `next` in seconds): the limit, and what is left with the time when the model can execute again.
-export function quotaText(quota, zh = false) {
-    const at = (seconds) => {
-        if (seconds == null) return ''
-        const d = new Date(seconds * 1000)
-        return ` · ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-    }
-    return {
-        limit: quota.limit == null ? (zh ? '不限' : 'No limit') : `$${quota.limit}`,
-        left: `${quota.left}%${at(quota.next)}`,
-    }
-}
+export const quotaText = (quota) => ({
+    limit: quota.limit == null ? word('quota', 'none') : `$${quota.limit}`,
+    left: `${quota.left}%${quota.next == null ? '' : ` · ${when(quota.next, { day: false })}`}`,
+})
 
 // The 24-hour limit as it is typed: null for none (empty), a number of dollars, or undefined when it is neither.
 export function quotaLimit(text) {
     const value = String(text ?? '').trim()
     if (!value) return null
     const dollars = Number(value)
-    return dollars >= 1 && dollars <= 1000 ? dollars : undefined
+    return dollars >= QUOTA_DOLLARS[0] && dollars <= QUOTA_DOLLARS[1] ? dollars : undefined
 }

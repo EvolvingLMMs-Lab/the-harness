@@ -22,7 +22,7 @@ test('the person says something in the conversation with the agent, its branches
 test('a branch is called by its title, and before it has one by where it is from', () => {
     const branched = { chat: 'c-1', title: 'Tea' }
     assert.deepEqual([{ chat: 'main', title: 'Main conversation' }, { chat: 'c-2', title: 'Hall', branched }, { chat: draftOf('/m/1'), title: '', branched }, { chat: draftOf('/m/1') }].map(titleOf),
-        ['Main', 'Hall', 'Branched from Tea', ''])
+        ['Main conversation', 'Hall', 'Branched from Tea', ''])
     assert.deepEqual([...byMessage({ branches: [{ id: 'a', chat: '1' }, { id: 'b', chat: '2' }, { id: 'a', chat: '3' }] })].map(([id, all]) => [id, all.map((one) => one.chat)]), [['a', ['1', '3']], ['b', ['2']]])
 })
 

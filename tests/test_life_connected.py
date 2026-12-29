@@ -355,7 +355,7 @@ class ServerTests(ConnectingCase):
     def test_the_servers_of_the_conversations_come_by_nobody_but_who_installs_them(self):
         self.ada = self.again()
         self.assertNotIn("mcp-notes", self.names(self.ada, "/App"))
-        self.assertIn("mcp-notes", [one["what"] for one in self.ask("channels")["mcp"]])
+        self.assertIn("mcp-notes", [one["kind"] for one in self.ask("channels")["mcp"]])
         self.ask("channels", action="add", kind="mcp-notes")
         self.is_now(N, "connected")
         self.ask("channels", action="remove", account="mcp-notes")

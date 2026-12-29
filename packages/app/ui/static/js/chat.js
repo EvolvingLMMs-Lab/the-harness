@@ -6,7 +6,7 @@ import { icon } from './icons.js'
 import { markdown } from './markdown.js'
 import { renderAttachments } from './attachments.js'
 import { lifeState } from './chat-state.js'
-import { isWorkspace } from './workspaces.js'
+import { isWorkspace, became as commandState } from './workspaces.js'
 import { branchLabel, byMessage, countLabel, fromLabel, lineAt } from './branches.js'
 
 const FILE_MENTION_RE = /(^|[^A-Za-z0-9._%+-])@file:([^\s@,;，。！？、）)》」』\]"']+)/g
@@ -111,7 +111,7 @@ function said(r, ctx) {
 export function commandRow(command, opened = null, { attrs = `data-command="${command.number}"`, act = 'command-toggle', name: answer = '', more = '' } = {}) {
     const { number, state, exit_code: code, reason } = command, executed = !['refused', 'allowed', 'unanswered', 'cancelled'].includes(state)
     const failed = state === 'failed' || (state === 'ended' && !command.by && code !== 0)
-    const became = !executed ? '' : command.by ? tt('由模型自己执行', 'By the model itself') : state === 'started' ? tt('运行中', 'Running') : state === 'failed' ? tt('失败', 'Failed') : tt(`退出码 ${code}`, `Exit ${code}`)
+    const became = !executed ? '' : commandState(command)
     const mark = state === 'started' ? '<span class="spin"></span>' : icon(failed ? 'alert' : !executed && state !== 'allowed' ? 'close' : 'check', 13)
     const name = [answer, became].filter(Boolean).join(' · ')
     const output = !opened || !executed || state === 'started' ? '' : opened.problem ? `<p class="c-failed">${esc(opened.problem)}</p>`

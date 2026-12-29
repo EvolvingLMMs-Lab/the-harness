@@ -2,7 +2,7 @@
 // what branched from its conversation is chosen in the header. Rooms are
 // shared Commons rooms; their presence list is not a membership ACL.
 import { agent, post } from './api.js'
-import { esc, tt, when } from './i18n.js'
+import { esc, tt, when, word } from './i18n.js'
 import { icon } from './icons.js'
 import { sharedCard, showSharedPreview } from './shared_preview.js'
 import { previewQuery, sourceLabel } from './shared_preview_logic.js'
@@ -225,7 +225,7 @@ export function mountTalk(app, host, { openWork, openProfile, onUnread }) {
         if (choose._tkMarkup !== markup) { choose.innerHTML = choose._tkMarkup = markup; choose.title = chosen }
         find('.tk-head small').textContent = t.error ? tt('加载失败 · 点击重试','Unable to load · Retry') :
             t.group ? t.members.length ? tt(`${t.members.length} 人`,`${t.members.length} members`) : '' : t.live ? tt('正在输入…','Typing…') :
-                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? tt('额度已用完','Out of quota') : lifeState(t.state, t.problem) || t.status || ''
+                t.busy ? tt('专注中','Busy') : spent.has(t.id) ? word('life', 'out of quota') : lifeState(t.state, t.problem) || t.status || ''
         find('.tk-head small').title = (!t.group && [t.problem?.error, t.problem?.fix].filter(Boolean).join('\n')) || ''
         const follow = nearEnd(feed)
         const anchor = !reset && !follow && [...rows.children].find(e => e.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)

@@ -109,9 +109,12 @@ where that is not enough.
 |---|---|---|---|---|
 | Conversation | Workspace, Messages | `the-harness` | `the-harness agent say` | `Agent.say()` |
 | Workspaces | the left column | `/workspaces` | `the-harness agent workspaces` | |
-| Command requests | in the conversation; under the composer | `/requests` | | |
+| Requests | in the conversation; under the composer | `/requests` | `the-harness agent requests` (shows them) | `Agent.requests()` (shows them) |
 | Identities | bottom of the left column | `/agent` | `the-harness agent new`, `use`, `list` | `Agent.new()` |
+| Pause | Customize › Budget | `/agent`, then `p` | `the-harness agent pause`, `resume` | `Agent.pause()`, `Agent.resume()` |
+| Branches | **Branch from here** on a message | `/branch` | `the-harness agent branch` | `Agent.say(chat="branch:…")` |
 | Behavior tree | Customize › Behavior tree | `/tree` | `the-harness agent tree` | `Agent.behavior_tree()` |
+| Blackboard | Customize › Behavior tree | `/blackboard` | `the-harness agent blackboard` | `Agent.blackboard()` |
 | Memory | Customize › Memory | `/memory` | `the-harness agent memory` | `Agent.memory()` |
 | Calendar | Calendar | `/calendar` | `the-harness calendar` | `Agent.calendar()` |
 | Channels | Customize › Channels | `/channels` | `the-harness channels` | `Agent.channels()` |

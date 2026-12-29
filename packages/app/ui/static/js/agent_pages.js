@@ -1,11 +1,11 @@
 // What an agent consists of, on its pages of Customize, to be read: the behavior tree with the
 // blackboard beside it, and the memory. The host says when something changed (`refresh`).
-import { esc, tt, when } from './i18n.js'
+import { esc, tt, when, word } from './i18n.js'
 import { agent, failed } from './api.js'
 import { empty, loading, mark, problem } from './ui.js'
 import { icon } from './icons.js'
 import { pageHeader } from './page-header.js'
-import { actionText, directionText, itemsText, judgmentText, nested, readRecords, recordText, thresholdText, valueText, whatText, withLatest } from './agent_text.js'
+import { actionText, directionText, itemsText, judgmentText, nested, readRecords, recordText, rewritesText, thresholdText, valueText, whatText, withLatest } from './agent_text.js'
 
 const SEARCH_MS = 250
 
@@ -31,16 +31,16 @@ function put(box, html) {
 // ── the behavior tree and the blackboard ──
 function judgmentHtml(judgment) {
     const items = itemsText(judgment.item).map(({ name, about }) => `<b>${esc(name)}</b>${about.map((one) => `<code>${esc(one)}</code>`).join('')}`)
-    return `<li title="${esc(judgmentText(judgment))}">${items.join(`<span>${tt('或', 'or')}</span>`)}`
+    return `<li title="${esc(judgmentText(judgment))}">${items.join(`<span>${word('tree', 'or')}</span>`)}`
         + `<span>${esc(directionText(judgment.direction))}</span><b class="ag-num">${esc(thresholdText(judgment))}</b></li>`
 }
 
 function nodeHtml(node, state = '') {
     const action = actionText(node.action)
-    const kind = node.kind === 'leaf' ? tt('叶', 'Leaf') : node.kind
+    const kind = word('tree', node.kind)
     const head = `<span class="ag-kind">${esc(kind)}</span><code title="${esc(node.node)}">${esc(node.name)}</code>`
         + (action ? `<span class="ag-act">${esc(action.name)}</span>` : `<small>${node.nodes.length}</small>`)
-        + (node.rewritten == null ? '' : mark(tt('已改写', 'Rewritten'))) + state
+        + (node.rewritten == null ? '' : mark(word('tree', 'rewritten'))) + state
     const body = ((node.condition || []).length ? `<ul class="ag-judge">${node.condition.map(judgmentHtml).join('')}</ul>` : '')
         + (action && action.calls.length ? `<ol class="ag-calls">${action.calls.map((call) => `<li><code>${esc(call)}</code></li>`).join('')}</ol>` : '')
     if (!node.nodes.length) return `<li><div class="ag-node"><div class="ag-node-head">${head}</div>${body}</div></li>`
@@ -48,7 +48,7 @@ function nodeHtml(node, state = '') {
 }
 
 export function treeHtml(nodes, rewrites = 0) {
-    const root = nested(nodes), times = rewrites ? mark(tt(`改写 ${rewrites} 次`, `${rewrites} rewrite${rewrites === 1 ? '' : 's'}`)) : ''
+    const root = nested(nodes), times = rewrites ? mark(rewritesText(rewrites)) : ''
     return root ? `<ul class="ag-tree ag-root">${nodeHtml(root, times)}</ul>` : empty(tt('空', 'Empty'), '')
 }
 
@@ -56,7 +56,7 @@ export function treeHtml(nodes, rewrites = 0) {
 export function blackboardHtml({ items = [], came = [] } = {}) {
     if (!items.length) return empty(tt('空', 'Empty'), '')
     return `<table class="ag-board"><thead><tr><th>${tt('条目', 'Item')}</th><th>${tt('对象', 'Object')}</th><th class="num">${tt('值', 'Value')}</th></tr></thead><tbody>`
-        + items.map((item, at) => `<tr${came.includes(at) ? ' class="on"' : ''}><td>${esc(whatText(item.what))}${came.includes(at) ? ' ' + mark(tt('本次处理', 'This tick'), 'prop') : ''}</td>`
+        + items.map((item, at) => `<tr${came.includes(at) ? ' class="on"' : ''}><td>${esc(whatText(item.what))}${came.includes(at) ? ' ' + mark(word('tree', 'this tick'), 'prop') : ''}</td>`
             + `<td>${item.object ? `<code>${esc(item.object)}</code>` : ''}</td><td class="num">${esc(valueText(item.what, item.value))}</td></tr>`).join('')
         + `</tbody></table>`
 }
@@ -125,7 +125,7 @@ const callHtml = ({ text, output, failed: why }) => `<li><code>${esc(text)}</cod
 
 export function recordHtml(record) {
     const { trigger, by, text, came, result } = recordText(record)
-    const state = !trigger ? '' : result ? mark(result.state, result.tone) + (result.due ? mark(result.due, 'none') : '') : mark(tt('进行中', 'In progress'), 'prop')
+    const state = !trigger ? '' : result ? mark(result.state, result.tone) + (result.due ? mark(result.due, 'none') : '') : mark(word('result', 'in progress'), 'prop')
     const names = [...new Set(came.map((one) => one.name))]
     const arrived = came.length > 1
         ? part('came', `${names.join(tt('、', ', '))} · ${came.length}`, `<ul class="ag-calls">${came.map((one) => `<li>${cameHtml(one, names.length > 1)}</li>`).join('')}</ul>`)

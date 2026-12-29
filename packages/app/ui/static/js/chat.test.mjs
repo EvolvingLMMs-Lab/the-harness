@@ -46,7 +46,7 @@ test('a message from which something branches says how many do, and a branch say
     const [one, two] = renderFeed(said, { ...ctx, own: true, meta: { branches: [{ chat: 'c-1', id: '/m/1' }, { chat: 'c-2', id: '/m/2' }, { chat: 'c-3', id: '/m/2' }] } })
     assert.match(one, /data-act="msg-branches" data-arg="1".*1 branch</)
     assert.match(two, /2 branches</)
-    const line = (records, more) => renderFeed(records, { ...ctx, ...more, meta: { branched: { chat: 'main', title: 'Main conversation', seq: 2, after: 2 } } }).findIndex((row) => row.includes('Branched from Main<'))
+    const line = (records, more) => renderFeed(records, { ...ctx, ...more, meta: { branched: { chat: 'main', title: 'Main conversation', seq: 2, after: 2 } } }).findIndex((row) => row.includes('Branched from Main conversation<'))
     assert.equal(line(said), 2)
     assert.equal(line(said.slice(0, 2)), 2) // nothing was said in it yet
     assert.equal(line([...said.slice(0, 2), { event: 'user', optimistic: true, clientId: 'p', text: 'c' }]), 2)

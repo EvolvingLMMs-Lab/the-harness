@@ -261,6 +261,9 @@ FIRST_USE = {"ghost": "agent", "agent": "agent", "usage": "agent", "cdl": "agent
              "agents": "external-agents", "mcp": "mcp-server"}
 # harness library's words that are an agent identity's (the agent package's library_command).
 AGENT_LIBRARY = ("tree", "memory")
+# What completion offers after `ghost`: the commands of the agent package, which is not imported for it (a test holds them the same).
+GHOST_COMMANDS = ("new", "use", "list", "about", "share", "adopt", "backup", "restore", "retire", "unretire", "import", "say", "rename", "delete", "tree",
+                  "blackboard", "memory", "chats", "branch", "requests", "stop", "pause", "resume", "workspaces")
 
 
 def _package_command(name: str, arguments) -> int:
@@ -2738,10 +2741,7 @@ def _completion(words) -> int:
               "channels": ("list", "kinds", "add", "set", "who", "test", "disconnect", "remove"),
               "calendar": ("list", "add", "update", "move", "remove", "restore"),
               "sessions": ("list", "ls", "show", "stop", "resume", "attach"),
-              "ghost": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",
-                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
-              "agent": ("new", "use", "list", "about", "rename", "delete", "say", "chats", "stop",
-                        "memory", "share", "adopt", "backup", "restore", "retire", "unretire", "import"),
+              "ghost": GHOST_COMMANDS, "agent": GHOST_COMMANDS,
               "library": ("ls", "show", *AGENT_LIBRARY), "logs": ("list", "host"),
               "usage": ("--range", "--week", "--limit", "--fill")}
     first = sorted(known_commands() - {"chat", "rpc", "help"})
