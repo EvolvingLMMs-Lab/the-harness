@@ -14,6 +14,7 @@ from . import settings as tui_settings, views
 
 RANGES = {"t": "today", "w": "week", "m": "month"}
 SPLITS = {"c": "by_chat", "o": "by_model", "k": "by_task"}
+OF_A_SPLIT = SPLITS | {"d": "by_chat"}  # the keys that there are only with something in it
 BAR = 24
 DEFAULT_TOP = 10
 
@@ -145,7 +146,7 @@ async def usage_view(client, note, stretch: str = "today") -> None:
         picked = await views.browse(
             f"{t('usage', 'title')} · {active_identity or client.identity} · {label}",
             listed, headers=range(len(listed)),
-            keys={key: t("usage key", key) for key in "twmcokilfeda" if key not in SPLITS or SPLITS[key] in spending.splits(answer)},
+            keys={key: t("usage key", key) for key in "twmcokilfeda" if key not in OF_A_SPLIT or OF_A_SPLIT[key] in spending.splits(answer)},
             hint=views.hint_of(move=False),
         )
         if picked is None:

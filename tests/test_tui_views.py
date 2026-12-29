@@ -181,8 +181,19 @@ class UsageTests(unittest.TestCase):
             text = "\n".join(usage.rows(answer, "Today", tab=tab))
             self.assertIn("By model (1)", text)
             self.assertNotRegex(text, "By chat|By task|Other")
-        self.assertEqual(list(spending.splits(answer)), ["by_model"])
+        offered = []
+
+        async def browse(title, rows, *, keys, **_):
+            offered.append("".join(keys))
+
+        def keys():
+            with mock.patch.object(views, "browse", browse):
+                asyncio.run(usage.usage_view(mock.Mock(host=None, identity="ada", get=lambda *_, **__: answer), None))
+            return offered[-1]
+
+        self.assertEqual(keys(), "twmoilfea")
         answer["by_chat"] = [{"chat": "main", "there": True, "calls": 2, "cost_usd": 0.1}]
+        self.assertEqual(keys(), "twmcoilfeda")
         self.assertRegex("\n".join(usage.rows(answer, "Today", tab="by_chat")), r"By chat \(2\)\n  Main conversation .*\n  Other ")
 
     def test_the_numbers_of_the_route_by_day_chat_task_and_model(self):
