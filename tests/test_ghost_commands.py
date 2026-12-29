@@ -54,7 +54,7 @@ class GhostCommandTests(TalkCase):
             self.assertIn("Enter 1–1000, or leave empty for no limit", err)
         status, out, err = self.run_(cli.usage, "--limit", "3")
         self.assertEqual((status, self.asked), (0, ["usage", "usage"]), err)
-        self.assertIn("24-hour limit: $3\nLeft: 100%", out)
+        self.assertIn("24-hour limit: $3\nAvailable now: 100%", out)
         self.assertEqual(self.ask("usage")["quota"]["limit"], 3)
         self.assertIn("24-hour limit: No limit", self.run_(cli.usage, "--limit", "none")[1])
         self.assertEqual(json.loads(self.run_(cli.usage, "--json", "--range", "week")[1])["quota"], self.ask("usage")["quota"])
